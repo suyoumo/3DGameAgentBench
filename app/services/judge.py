@@ -917,16 +917,37 @@ async def _run_deterministic_fusion(
                 await page.wait_for_timeout(3000)
 
                 # Run deterministic assertions per criterion
+                _RESET_KEYS = ["KeyW", "KeyA", "KeyS", "KeyD", "Space", "ShiftLeft",
+                               "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]
                 for c in criteria:
                     det_assertions = [a for a in (c.get("assertions") or [])
                                       if a.get("mode") == "deterministic"]
                     if not det_assertions:
                         continue
+                    # Reset: release all keys + wait for state to stabilize
+                    for k in _RESET_KEYS:
+                        try:
+                            await page.keyboard.up(k)
+                        except Exception:
+                            pass
+                    await page.wait_for_timeout(500)
                     result = await run_criterion_assertions(page, c)
                     fusion_results[c["id"]] = {
                         "deterministic_verdict": result["verdict"],
                         "assertion_results": result.get("sub_verdicts", []),
                     }
+
+                # A software renderer turns every time-sensitive assertion into UNVERIFIED,
+                # which hands those criteria straight back to the LLM. Say so: silently losing
+                # the deterministic channel is the exact failure this path exists to prevent.
+                soft = [r.get("renderer") for f in fusion_results.values()
+                        for r in f.get("assertion_results", [])
+                        if str(r.get("reason") or "").startswith("software_renderer")]
+                if soft:
+                    log.warning(
+                        f"Deterministic fusion ran on software WebGL ({soft[0]}): {len(soft)} "
+                        "time-sensitive assertion(s) UNVERIFIED, those verdicts fall back to the LLM."
+                    )
 
                 # Run telemetry checks
                 state = scene_info.get("state") or scene_info.get("state_final") or {}
@@ -934,14 +955,38 @@ async def _run_deterministic_fusion(
                 state_after = scene_info.get("state_after_input") or {}
                 mismatches = run_all_checks(scene_info, state, state_before, state_after)
                 if mismatches:
-                    # telemetry_mismatch overrides deterministic PASS → FAIL
                     mismatch_checks = [m for m in mismatches
                                        if m.get("verdict") == "telemetry_mismatch"]
                     if mismatch_checks:
-                        for cid in fusion_results:
-                            fusion_results[cid]["telemetry_mismatches"] = mismatch_checks
-                            fusion_results[cid]["deterministic_verdict"] = "FAIL"
-                            fusion_results[cid]["failure_category"] = "telemetry_mismatch"
+                        # Map telemetry checks to the fields they invalidate
+                        _POS_FIELDS = {"player_position", "player_pos", "cue_ball_pos", "boat_pos", "walker_pos"}
+                        _MOTION_FIELDS = {"speed_kmh", "speed", "ball_vel", "player_vel"}
+                        _TELEMETRY_FIELD_MAP = {
+                            "C1_position_consistency": _POS_FIELDS,
+                            "C2_motion_pixels": _MOTION_FIELDS,
+                        }
+                        invalidated_fields: set[str] = set()
+                        for mc in mismatch_checks:
+                            check_name = mc.get("check", "")
+                            invalidated_fields |= _TELEMETRY_FIELD_MAP.get(check_name, set())
+
+                        for cid, fdata in fusion_results.items():
+                            # Only mark criteria whose assertions reference invalidated fields
+                            crit_fields = set()
+                            for ar in fdata.get("assertion_results", []):
+                                # Extract field from assertion results (sampled from the assertion)
+                                pass
+                            # Check the original criterion's assertion fields
+                            crit_obj = next((c for c in criteria if c["id"] == cid), None)
+                            if crit_obj:
+                                for a in (crit_obj.get("assertions") or []):
+                                    fld = (a.get("field") or "").split(".")[0]
+                                    if fld:
+                                        crit_fields.add(fld)
+                            if crit_fields & invalidated_fields:
+                                fdata["telemetry_mismatches"] = mismatch_checks
+                                fdata["deterministic_verdict"] = "FAIL"
+                                fdata["failure_category"] = "telemetry_mismatch"
 
             finally:
                 await browser.close()
