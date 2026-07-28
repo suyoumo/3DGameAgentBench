@@ -163,10 +163,30 @@ async def main(suite_id, harness, gen_timeout, judge_timeout, judge_harness, ret
 
     suite = get_suite(suite_id)
     entry = suite["prompts"][0]
-    milestones = entry["milestones"]
     all_criteria = entry["criteria"]
     full_prompt = build_prompt_with_assets(suite, entry)
     full_text = entry["text"]
+
+    # Import and use split_milestones (runs 4 validation checks)
+    from probe_longhorizon.milestones import split_milestones, MilestoneSpecError
+    spec = entry.get("milestones")
+    try:
+        milestones = split_milestones(entry, spec)
+    except MilestoneSpecError as e:
+        print(f"FATAL: suite {suite_id} fails milestone validation: {e}")
+        sys.exit(1)
+
+    # Lint gate: run task_admission and refuse on ERRORs (unless --force)
+    if not getattr(main, '_force', False):
+        from probe_longhorizon.task_admission import audit_suite
+        result = audit_suite(suite_id, suite)
+        errors = [i for i in result["issues"] if i.sev == "E"]
+        if errors:
+            print(f"FATAL: suite {suite_id} has {len(errors)} ERROR-level lint violations:")
+            for e in errors[:10]:
+                print(f"  {e}")
+            print("Fix these or pass --force to override.")
+            sys.exit(1)
 
     import app.services.executor as executor_mod
     executor_mod.CONTINUE_PROMPT = MILESTONE_PROMPT
@@ -313,6 +333,9 @@ if __name__ == "__main__":
     ap.add_argument("--judge-timeout", type=int, default=1800)
     ap.add_argument("--no-smoke", action="store_true")
     ap.add_argument("--retries", type=int, default=2)
+    ap.add_argument("--force", action="store_true",
+                    help="Skip lint gate (run even with ERROR-level violations)")
     a = ap.parse_args()
+    main._force = a.force
     asyncio.run(main(a.suite, a.harness, a.gen_timeout, a.judge_timeout,
                      a.judge_harness, a.retries, not a.no_smoke))

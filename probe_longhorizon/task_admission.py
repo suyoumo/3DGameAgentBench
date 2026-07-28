@@ -17,8 +17,10 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -33,7 +35,9 @@ REPORT = ARTIFACTS / "task_audit" / "AUDIT_TABLE.md"
 
 # judge.py 的证据路由表词表（判据的 check_type 归一化后必须落在这里，否则 judge 无表可查）
 CHECK_TYPE_ALIASES = {"state_diff": "state_change", "console_errors": "console_error",
-                      "input": "interaction", "keyboard": "interaction", "mouse": "interaction"}
+                      "input": "interaction", "keyboard": "interaction", "mouse": "interaction",
+                      "state_monitoring": "state_change", "state_transition": "state_change",
+                      "state_comparison": "state_change"}
 ROUTED_CHECK_TYPES = {"visual", "scene_graph", "state_change", "interaction", "input_response",
                       "physics", "ai_behavior", "audio", "console_error", "performance"}
 # 以 state 为主证据通道的类型：这些判据若无任何字段锚点才算高方差风险（visual/scene_graph 看 mesh/截图，无锚点是正常的）
@@ -54,11 +58,17 @@ QUANT_RE = re.compile(r"([><≥≤]=?|==|!=|\bexists\b|\bis a number\b|\bis true
 
 
 class Issue:
-    def __init__(self, sev: str, rule: str, msg: str):
+    def __init__(self, sev: str, rule: str, msg: str, crit: str | None = None,
+                 ms: str | None = None, quote: str | None = None):
         self.sev, self.rule, self.msg = sev, rule, msg  # sev in {"E","W","I"}
+        self.crit, self.ms, self.quote = crit, ms, quote  # 人审上下文锚点
 
     def __repr__(self):
         return f"[{self.sev}-{self.rule}] {self.msg}"
+
+    def to_dict(self) -> dict:
+        return {"sev": self.sev, "rule": self.rule, "msg": self.msg,
+                "crit": self.crit, "ms": self.ms, "quote": self.quote}
 
 
 def word_hits(names: list[str], text: str) -> set[str]:
@@ -99,7 +109,167 @@ def get_state_fields(entry: dict) -> list[str]:
         return ms_mod.FIELD_RE.findall(m.group(2))
 
 
-def audit_suite(suite_id: str, suite: dict) -> dict:
+# ══════════════════════ LLM 层（B=语义抽取器，C=设计评审员）══════════════════════
+# 原则：LLM 永远不直接当准入法官。
+#   B 层只做"换说法的引用 → 精确字段/资产名"的映射，可见性判定仍由确定性规则做出；
+#   C 层只产 advisory findings（W 级），可以把题压到 B-需人审，不能单独发 ERROR。
+# 防幻觉闸：每个 LLM finding 必须携带从原文一字不差抄出的 quote，脚本用子串匹配复核，
+#   复核不过直接丢弃并计数。响应按 prompt 哈希落盘缓存（llm_cache/），重跑稳定且留审计痕迹。
+
+LLM_CACHE = ARTIFACTS / "task_audit" / "llm_cache"
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"\s+", " ", s).strip().lower()
+
+
+def llm_call(prompt: str, model: str) -> str:
+    LLM_CACHE.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha1(f"{model}\n{prompt}".encode()).hexdigest()
+    cache = LLM_CACHE / f"{key}.txt"
+    if cache.exists():
+        return cache.read_text()
+    r = subprocess.run(["qwen", "-p", "-m", model], input=prompt, text=True,
+                       capture_output=True, timeout=300,
+                       env={"PATH": "/Users/yuanhang.xiao/.local/bin:/usr/bin:/bin",
+                            "HOME": str(Path.home()),
+                            "QWEN_CODE_SUPPRESS_YOLO_WARNING": "1"})
+    out = r.stdout
+    cache.write_text(out)
+    return out
+
+
+def extract_json(text: str):
+    """从 LLM 输出里捞 JSON：优先 ```json 围栏，其次第一个 { 到最后一个 } 的最大块。"""
+    m = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
+    cand = [m.group(1)] if m else []
+    a, b = text.find("{"), text.rfind("}")
+    if a != -1 and b > a:
+        cand.append(text[a:b + 1])
+    for c in cand:
+        try:
+            return json.loads(c)
+        except Exception:
+            continue
+    return None
+
+
+def quote_ok(quote: str, *sources: str) -> bool:
+    q = _norm(quote or "")
+    return bool(q) and len(q) >= 6 and any(q in _norm(s) for s in sources)
+
+
+def llm_layer_b(crits: dict, fields_all: list[str], a_toks: dict, cum_fields, cum_assets,
+                crit_ms: dict, spec: list[dict], declares_assets: bool,
+                model: str, strict: bool) -> tuple[list[Issue], int]:
+    """B 层：LLM 找换说法的字段/资产引用（附引文）→ 确定性可见性判定。"""
+    clist = "\n".join(f"- id: {cid}\n  description: {c.get('description','')}\n  hint: {c.get('verification_hint','')}"
+                      for cid, c in crits.items())
+    prompt = f"""你是 benchmark 语义审查器。下面是一个 3D 游戏任务的状态字段全集、资产全集，和全部判据。
+任务：找出每条判据在【语义上】依赖、但没有写出精确名字的状态字段/资产引用（如 "the car speeds up"→speed_kmh，"gems"→某资产）。
+规则：
+- field 只能取自字段全集，asset 只能取自资产全集，列表外的一律不输出
+- 字面上已写出字段名/资产名的不要输出（精确匹配已有规则负责），只要【换说法的隐式引用】
+- 每个引用必须带 quote：从该判据 description 或 hint 原文一字不差抄出的短片段（<=80字符）
+- 拿不准的不输出，宁缺毋滥
+只输出 JSON：{{"criteria":[{{"id":"...","field_refs":[{{"field":"...","quote":"..."}}],"asset_refs":[{{"asset":"...","quote":"..."}}]}}]}}
+
+状态字段全集: {json.dumps(fields_all, ensure_ascii=False)}
+资产全集: {json.dumps(list(a_toks), ensure_ascii=False)}
+判据:
+{clist}"""
+    data = extract_json(llm_call(prompt, model))
+    issues: list[Issue] = []
+    dropped = 0
+    if not isinstance(data, dict):
+        return [Issue("I", "B0", "B 层 LLM 响应无法解析为 JSON，本层跳过")], 0
+    sev_hint = "E" if strict else "W"
+    for item in data.get("criteria", []):
+        cid = item.get("id")
+        c = crits.get(cid)
+        mi = crit_ms.get(cid)
+        if c is None or mi is None:
+            continue
+        desc, hint = c.get("description", ""), c.get("verification_hint", "")
+        for ref in item.get("field_refs", []) or []:
+            f, q = ref.get("field"), ref.get("quote", "")
+            if f not in fields_all or not quote_ok(q, desc, hint):
+                dropped += 1
+                continue
+            if f in cum_fields[mi]:
+                continue  # 可见，无事
+            owner = next((m["id"] for m in spec if f in m.get("state_fields", [])), "?")
+            sev = sev_hint if quote_ok(q, hint) else "W"
+            issues.append(Issue(sev, "R2L", f"{cid}(→{spec[mi]['id']}) 隐式引用字段 {f!r}（属 {owner}，该 cp 不可见）"
+                                            f" 证据: “{q[:60]}”", crit=cid, ms=spec[mi]["id"], quote=q))
+        for ref in item.get("asset_refs", []) or []:
+            a, q = ref.get("asset"), ref.get("quote", "")
+            if a not in a_toks or not quote_ok(q, desc, hint) or not declares_assets:
+                dropped += 1
+                continue
+            if a in cum_assets[mi]:
+                continue
+            sev = sev_hint if quote_ok(q, hint) else "W"
+            issues.append(Issue(sev, "R3L", f"{cid}(→{spec[mi]['id']}) 隐式要求资产 {a!r}（该 cp 不可见）"
+                                            f" 证据: “{q[:60]}”", crit=cid, ms=spec[mi]["id"], quote=q))
+    return issues, dropped
+
+
+def llm_layer_c(entry: dict, spec: list[dict], crits: dict, model: str) -> tuple[list[Issue], int]:
+    """C 层：设计评审（依赖链/hint 可操作性/里程碑文本充分性），advisory only。
+
+    输入喂每个里程碑【自己的 sections 原文，不截断】——不要用 split_milestones 的 text
+    （那份每个里程碑都重复带 preamble，白白膨胀 5 倍；截断则会诱发假 SUFF finding）。
+    """
+    try:
+        ms_mod.split_milestones(entry, spec)  # 只为确认 S1 过了
+        _, sections, _ = ms_mod.parse_sections(entry["text"])
+    except Exception:
+        return [Issue("I", "C0", "S1 未过，C 层设计评审跳过")], 0
+    blocks = []
+    for m in spec:
+        body = "\n".join(sections[n] for n in sorted(m.get("sections", [])) if n in sections)
+        cl = "\n".join(f"  - {cid}: {crits[cid].get('description','')} || hint: {crits[cid].get('verification_hint','')}"
+                       for cid in m.get("criteria", []) if cid in crits)
+        blocks.append(f"### {m['id']} ({m.get('title','')})\nstate_fields(本里程碑新增): {m.get('state_fields')}\n判据:\n{cl}\nspec 原文:\n{body}")
+    prompt = f"""你是长程增量 3D 游戏 benchmark 的设计评审员。每个里程碑是一次增量开发请求；每个 checkpoint 会把至今全部判据重判一遍以测回归（前面建好的功能被后面改坏）。
+逐项评审，只输出 JSON：
+1. dep: 对每个 i>=2 的里程碑，实现它是否【必须修改】更早里程碑已建的代码（而非旁边加独立模块）？score: 2=必须(note 里说改哪个系统), 1=可能, 0=完全独立(该环节测不出回归)
+2. hint: 哪些判据的验证动作对自动 judge 不可稳定操作（前置靠运气、无界时长、位置随生成变化而不可知）？
+3. suff: 哪些判据要求的行为在其所属里程碑的 spec 文本里没有描述（模型无从知道要建）？
+每个 finding 带 quote（从上文一字不差抄出，<=80字符）。拿不准不输出。
+格式: {{"dep":[{{"milestone":"...","score":0,"note":"...","quote":"..."}}],"hint":[{{"criterion":"...","note":"...","quote":"..."}}],"suff":[{{"criterion":"...","note":"...","quote":"..."}}]}}
+
+{chr(10).join(blocks)}"""
+    data = extract_json(llm_call(prompt, model))
+    if not isinstance(data, dict):
+        return [Issue("I", "C0", "C 层 LLM 响应无法解析为 JSON，本层跳过")], 0
+    fulltext = "\n".join(b for b in blocks)
+    issues: list[Issue] = []
+    dropped = 0
+    for d in data.get("dep", []) or []:
+        if d.get("score") not in (0, 1) or not quote_ok(d.get("quote", ""), fulltext):
+            dropped += d.get("score") in (0, 1)
+            continue
+        sev = "W" if d["score"] == 0 else "I"
+        issues.append(Issue(sev, "C-DEP", f"{d.get('milestone')}: 依赖链评分 {d['score']}/2 — {d.get('note','')[:120]}",
+                            ms=d.get("milestone"), quote=d.get("quote")))
+    for h in data.get("hint", []) or []:
+        if h.get("criterion") not in crits or not quote_ok(h.get("quote", ""), fulltext):
+            dropped += 1
+            continue
+        issues.append(Issue("W", "C-HINT", f"{h['criterion']}: 验证动作可操作性存疑 — {h.get('note','')[:120]}",
+                            crit=h["criterion"], quote=h.get("quote")))
+    for s in data.get("suff", []) or []:
+        if s.get("criterion") not in crits or not quote_ok(s.get("quote", ""), fulltext):
+            dropped += 1
+            continue
+        issues.append(Issue("W", "C-SUFF", f"{s['criterion']}: 所属里程碑 spec 未覆盖其要求 — {s.get('note','')[:120]}",
+                            crit=s["criterion"], quote=s.get("quote")))
+    return issues, dropped
+
+
+def audit_suite(suite_id: str, suite: dict, llm: dict | None = None) -> dict:
     entry = suite["prompts"][0]
     spec = entry.get("milestones")
     issues: list[Issue] = []
@@ -136,7 +306,7 @@ def audit_suite(suite_id: str, suite: dict) -> dict:
     # R1: 空 state_fields 只 WARN（纯展示里程碑合法，milestones.py 明文允许）
     for m in spec:
         if not m.get("state_fields"):
-            issues.append(Issue("W", "R1", f"{m['id']} state_fields 为空（若非纯展示里程碑则有问题）"))
+            issues.append(Issue("W", "R1", f"{m['id']} state_fields 为空（若非纯展示里程碑则有问题）", ms=m["id"]))
 
     a_toks = asset_tokens(suite)
     if not declares_assets:
@@ -157,9 +327,9 @@ def audit_suite(suite_id: str, suite: dict) -> dict:
         ct_raw = c.get("check_type") or c.get("evidence_channel")
         ct = CHECK_TYPE_ALIASES.get(ct_raw, ct_raw)
         if ct is None:
-            issues.append(Issue("E", "R6", f"{cid}: 无 check_type/evidence_channel，judge 只能按默认 scene_graph 路由"))
+            issues.append(Issue("E", "R6", f"{cid}: 无 check_type/evidence_channel，judge 只能按默认 scene_graph 路由", crit=cid))
         elif ct not in ROUTED_CHECK_TYPES:
-            issues.append(Issue("E", "R6", f"{cid}: check_type={ct_raw!r} 不在 judge 证据路由表内（judge 会自由发挥证据通道）"))
+            issues.append(Issue("E", "R6", f"{cid}: check_type={ct_raw!r} 不在 judge 证据路由表内（judge 会自由发挥证据通道）", crit=cid))
 
         if mi is None:
             continue  # S1 已报未归属
@@ -171,10 +341,10 @@ def audit_suite(suite_id: str, suite: dict) -> dict:
         for f in sorted(hint_f - vis):
             owner = next((m["id"] for m in spec if f in m.get("state_fields", [])), "?")
             issues.append(Issue("E", "R2", f"{cid}(→{spec[mi]['id']}) hint 用了字段 {f!r}，"
-                                           f"但它属 {owner}，cp{mi+1} 时模型未被告知要暴露它"))
+                                           f"但它属 {owner}，cp{mi+1} 时模型未被告知要暴露它", crit=cid, ms=spec[mi]["id"]))
         for f in sorted(desc_f - vis - hint_f):
             owner = next((m["id"] for m in spec if f in m.get("state_fields", [])), "?")
-            issues.append(Issue("W", "R2", f"{cid}(→{spec[mi]['id']}) description 提及未可见字段 {f!r}（属 {owner}）"))
+            issues.append(Issue("W", "R2", f"{cid}(→{spec[mi]['id']}) description 提及未可见字段 {f!r}（属 {owner}）", crit=cid, ms=spec[mi]["id"]))
 
         # R3: 资产可见性，同样 hint=ERROR / description=WARN
         if declares_assets:
@@ -183,20 +353,58 @@ def audit_suite(suite_id: str, suite: dict) -> dict:
                 in_desc = any(word_hits([t], desc) for t in toks)
                 if key not in cum_assets[mi]:
                     if in_hint:
-                        issues.append(Issue("E", "R3", f"{cid}(→{spec[mi]['id']}) hint 要求资产 {key!r}，该里程碑不可见"))
+                        issues.append(Issue("E", "R3", f"{cid}(→{spec[mi]['id']}) hint 要求资产 {key!r}，该里程碑不可见", crit=cid, ms=spec[mi]["id"]))
                     elif in_desc:
-                        issues.append(Issue("W", "R3", f"{cid}(→{spec[mi]['id']}) description 要求资产 {key!r}，该里程碑不可见"))
+                        issues.append(Issue("W", "R3", f"{cid}(→{spec[mi]['id']}) description 要求资产 {key!r}，该里程碑不可见", crit=cid, ms=spec[mi]["id"]))
 
-        # R4: description 里的比较阈值数字必须能在 hint 里找到（>100 vs >50 型双源矛盾）
+        # R4: single-source rule — if assertions exist, description must NOT contain thresholds
         desc_cmp = set(CMP_NUM_RE.findall(desc))
-        hint_nums = set(NUM_RE.findall(hint))
-        stray = sorted(desc_cmp - hint_nums)
-        if stray:
-            issues.append(Issue("W", "R4", f"{cid}: description 含比较阈值 {stray}，hint 中无对应数字 → 双源阈值疑似矛盾"))
+        has_assertions = bool(c.get("assertions"))
+        if has_assertions and desc_cmp:
+            issues.append(Issue("E", "R4", f"{cid}: description 含比较阈值 {sorted(desc_cmp)}，"
+                                           f"但已有 assertions → 阈值只许出现在 assertions（单源规则）", crit=cid))
+        elif not has_assertions:
+            hint_nums = set(NUM_RE.findall(hint))
+            stray = sorted(desc_cmp - hint_nums)
+            if stray:
+                issues.append(Issue("W", "R4", f"{cid}: description 含比较阈值 {stray}，hint 中无对应数字 → 双源阈值疑似矛盾", crit=cid))
+
+        # R2 extension: assertions.field also counts as field references for visibility check
+        assertion_fields: set[str] = set()
+        for a in (c.get("assertions") or []):
+            f = a.get("field")
+            if f and f != "__arena_state":  # __arena_state is the container, always exists
+                # Handle dot-paths: take the root field name
+                assertion_fields.add(f.split(".")[0])
+        for f in sorted(assertion_fields - vis):
+            owner = next((m["id"] for m in spec if f in m.get("state_fields", [])), "?")
+            issues.append(Issue("E", "R2", f"{cid}(→{spec[mi]['id']}) assertion 引用字段 {f!r}，"
+                                           f"但它属 {owner}，cp{mi+1} 时模型未被告知要暴露它", crit=cid, ms=spec[mi]["id"]))
 
         # R5 素材：本判据是否引用了所属里程碑自己新增的字段
         if own_new and not ((hint_f | desc_f) & own_new):
-            issues.append(Issue("W", "R5", f"{cid}(→{spec[mi]['id']}) 未引用本里程碑任何新增字段 {sorted(own_new)[:4]}…"))
+            issues.append(Issue("W", "R5", f"{cid}(→{spec[mi]['id']}) 未引用本里程碑任何新增字段 {sorted(own_new)[:4]}…", crit=cid, ms=spec[mi]["id"]))
+
+        # Assertion schema validation (lightweight, no jsonschema dep)
+        VALID_MODES = {"deterministic", "agent"}
+        VALID_OPS = {">", ">=", "<", "<=", "==", "!=", "exists", "is_number", "is_true",
+                     "is_false", "increases", "decreases", "delta_gt", "matches_regex"}
+        VALID_SAMPLING = {"final", "max_during", "delta", "sustained"}
+        for ai, a in enumerate(c.get("assertions") or []):
+            a_id = a.get("id", f"assertion[{ai}]")
+            if not a.get("id"):
+                issues.append(Issue("E", "R8", f"{cid}: assertion #{ai} 缺 id"))
+            mode = a.get("mode")
+            if mode not in VALID_MODES:
+                issues.append(Issue("E", "R8", f"{cid}/{a_id}: mode={mode!r} 不合法（须 deterministic|agent）"))
+            if mode == "deterministic":
+                if not a.get("field"):
+                    issues.append(Issue("E", "R8", f"{cid}/{a_id}: deterministic 缺 field"))
+                if a.get("op") not in VALID_OPS:
+                    issues.append(Issue("E", "R8", f"{cid}/{a_id}: op={a.get('op')!r} 不合法"))
+            samp = a.get("sampling", "final")
+            if samp not in VALID_SAMPLING:
+                issues.append(Issue("E", "R8", f"{cid}/{a_id}: sampling={samp!r} 不合法"))
 
         # S3 代理：判据可操作化画像（按子句分类，strategy 优先于 det）
         for clause in re.split(r"[.;]\s+", f"{hint}"):
@@ -222,7 +430,7 @@ def audit_suite(suite_id: str, suite: dict) -> dict:
                 coupling_hits += 1
 
     for cid in no_anchor:
-        issues.append(Issue("W", "A1", f"{cid}: 判据无任何状态字段锚点（纯语义判定，judge 方差高危）"))
+        issues.append(Issue("W", "A1", f"{cid}: 判据无任何状态字段锚点（纯语义判定，judge 方差高危）", crit=cid))
 
     # R7: 标注双源检测（目前只有 racing 在代码里有第二份）
     if suite_id == "racing_time_trial":
@@ -247,15 +455,40 @@ def audit_suite(suite_id: str, suite: dict) -> dict:
     if coupling_total and coupling == 0.0:
         issues.append(Issue("W", "S4", "后续里程碑判据从不读取更早字段 → 静态看无回归信号（需人审设计文档确认）"))
 
+    # ── LLM 层（可选）：B=语义抽取→规则终判，C=设计评审 advisory ──────────────
+    llm_dropped = 0
+    if llm:
+        try:
+            bi, d1 = llm_layer_b(crits, fields_all, a_toks, cum_fields, cum_assets,
+                                 crit_ms, spec, declares_assets, llm["model"], llm["strict"])
+            ci, d2 = llm_layer_c(entry, spec, crits, llm["model"])
+            issues += bi + ci
+            llm_dropped = d1 + d2
+        except Exception as e:
+            issues.append(Issue("I", "L0", f"LLM 层异常跳过: {type(e).__name__}: {e}"))
+
     n_e = sum(1 for i in issues if i.sev == "E")
     n_w = sum(1 for i in issues if i.sev == "W")
     tier = "C-需修" if n_e else ("B-需人审" if n_w else "A-待补断言")
+    ctx = {
+        "criteria": {cid: {"description": c.get("description", ""),
+                           "hint": c.get("verification_hint", ""),
+                           "check_type": c.get("check_type") or c.get("evidence_channel"),
+                           "milestone": spec[crit_ms[cid]]["id"] if cid in crit_ms else None,
+                           "has_assertions": bool(c.get("assertions"))}
+                     for cid, c in crits.items()},
+        "milestones": [{"id": m["id"], "title": m.get("title", ""),
+                        "state_fields": m.get("state_fields", []),
+                        "assets": m.get("assets", []), "criteria": m.get("criteria", [])}
+                       for m in spec],
+    }
     return {"suite": suite_id, "tier": tier, "s1": s1_ok, "errors": n_e, "warns": n_w,
             "criteria": len(crits), "milestones": len(spec),
             "det_pct": round(100 * det_n / total_cl) if total_cl else 0,
             "strat_pct": round(100 * strat_n / total_cl) if total_cl else 0,
             "sem_pct": round(100 * sem_n / total_cl) if total_cl else 0,
-            "coupling": round(coupling, 2), "tested": tested, "issues": issues}
+            "coupling": round(coupling, 2), "tested": tested,
+            "llm_dropped": llm_dropped, "issues": issues, "ctx": ctx}
 
 
 def main() -> int:
@@ -263,7 +496,13 @@ def main() -> int:
     ap.add_argument("--suite")
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("--md", default=str(REPORT))
+    ap.add_argument("--llm", action="store_true",
+                    help="启用 LLM 语义层（B=隐式引用抽取→规则终判 W 级，C=设计评审 advisory）")
+    ap.add_argument("--llm-model", default="qwen3.7-plus")
+    ap.add_argument("--strict-llm", action="store_true",
+                    help="B 层 hint 锚定的隐式引用升级为 ERROR（默认 WARN，因抽取层含 LLM）")
     args = ap.parse_args()
+    llm = {"model": args.llm_model, "strict": args.strict_llm} if args.llm else None
 
     results = []
     for d in sorted(BENCH.iterdir()):
@@ -275,7 +514,7 @@ def main() -> int:
         if not isinstance(entry.get("milestones"), list):
             continue
         suite["id"] = d.name
-        results.append(audit_suite(d.name, suite))
+        results.append(audit_suite(d.name, suite, llm=llm))
 
     for r in results:
         flag = {"A-待补断言": "🟢", "B-需人审": "🟡", "C-需修": "🔴"}[r["tier"]]
@@ -313,6 +552,36 @@ def main() -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(md))
     print(f"报告 → {out}")
+
+    # ── findings.json（机器可读）+ review.html（人审工作台）──────────────────
+    import datetime
+    payload = {
+        "generated": datetime.datetime.now().isoformat(timespec="seconds"),
+        "llm_enabled": bool(llm),
+        "llm_model": (llm or {}).get("model"),
+        "suites": [],
+    }
+    for r in results:
+        items = []
+        for i in r["issues"]:
+            d = i.to_dict()
+            d["id"] = hashlib.sha1(f"{r['suite']}|{d['rule']}|{d['msg']}".encode()).hexdigest()[:12]
+            d["source"] = "llm" if d["rule"] in ("R2L", "R3L", "C-DEP", "C-HINT", "C-SUFF", "B0", "C0", "L0") else "rule"
+            items.append(d)
+        payload["suites"].append({k: r[k] for k in ("suite", "tier", "s1", "errors", "warns",
+                                                    "criteria", "milestones", "det_pct", "strat_pct",
+                                                    "sem_pct", "coupling", "tested")}
+                                 | {"issues": items, "ctx": r["ctx"]})
+    fj = out.parent / "findings.json"
+    fj.write_text(json.dumps(payload, ensure_ascii=False, indent=1))
+    print(f"结构化 findings → {fj}")
+    try:
+        from admission_review import render_html
+        hp = out.parent / "review.html"
+        render_html(payload, hp)
+        print(f"人审工作台 → {hp}   （浏览器直接打开；决议存 localStorage，可导出 JSON）")
+    except Exception as e:
+        print(f"review.html 生成失败（findings.json 仍可用）: {type(e).__name__}: {e}")
     return 0
 
 
