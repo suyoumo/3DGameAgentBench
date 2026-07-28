@@ -114,8 +114,7 @@
           ],
           "criteria": [
             "component_library",
-            "properties_panel",
-            "layers_panel"
+            "properties_panel"
           ]
         },
         {
@@ -141,7 +140,6 @@
             "component_block"
           ],
           "criteria": [
-            "drag_drop_canvas",
             "resize_rotate",
             "kanban_board"
           ]
@@ -164,7 +162,8 @@
             "component_block"
           ],
           "criteria": [
-            "form_builder"
+            "form_builder",
+            "layers_panel"
           ]
         },
         {
@@ -189,7 +188,8 @@
             "component_block"
           ],
           "criteria": [
-            "helper_and_achievements"
+            "helper_and_achievements",
+            "drag_drop_canvas"
           ]
         }
       ]

@@ -163,8 +163,7 @@
             "treasure"
           ],
           "criteria": [
-            "trap_system",
-            "treasure_collection"
+            "trap_system"
           ]
         },
         {
@@ -190,7 +189,8 @@
           ],
           "criteria": [
             "door_mechanics",
-            "minimap_discovery"
+            "minimap_discovery",
+            "treasure_collection"
           ]
         }
       ]

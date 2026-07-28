@@ -112,9 +112,7 @@
             "intel_item",
             "guard"
           ],
-          "criteria": [
-            "stealth_movement"
-          ]
+          "criteria": []
         },
         {
           "id": "m2_core",
@@ -157,7 +155,7 @@
           ],
           "criteria": [
             "asset_loading_all_four",
-            "takedown_system"
+            "stealth_movement"
           ]
         },
         {
@@ -190,7 +188,8 @@
             "detection_system",
             "distraction_mechanics",
             "objective_intel_grab",
-            "extraction_and_mission_end"
+            "extraction_and_mission_end",
+            "takedown_system"
           ]
         }
       ]

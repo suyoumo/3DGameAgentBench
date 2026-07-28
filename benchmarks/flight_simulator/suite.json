@@ -112,10 +112,7 @@
             "checkpoint_ring",
             "bird"
           ],
-          "criteria": [
-            "flight_physics_thrust",
-            "pitch_roll_yaw_control"
-          ]
+          "criteria": []
         },
         {
           "id": "m2_core",
@@ -141,7 +138,6 @@
             "bird"
           ],
           "criteria": [
-            "asset_loading_aircraft",
             "wind_and_turbulence"
           ]
         },
@@ -167,7 +163,8 @@
           ],
           "criteria": [
             "checkpoint_race",
-            "birds_obstacles"
+            "birds_obstacles",
+            "asset_loading_aircraft"
           ]
         },
         {
@@ -195,7 +192,9 @@
           ],
           "criteria": [
             "terrain_and_altitude",
-            "instrument_panel"
+            "instrument_panel",
+            "flight_physics_thrust",
+            "pitch_roll_yaw_control"
           ]
         }
       ]

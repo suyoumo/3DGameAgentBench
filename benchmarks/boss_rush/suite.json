@@ -112,9 +112,7 @@
             "minion",
             "healing_orb"
           ],
-          "criteria": [
-            "arena_hazards"
-          ]
+          "criteria": []
         },
         {
           "id": "m2_core",
@@ -138,9 +136,9 @@
             "healing_orb"
           ],
           "criteria": [
-            "player_shooting_and_movement",
             "phase_transitions",
-            "minion_summons"
+            "minion_summons",
+            "arena_hazards"
           ]
         },
         {
@@ -157,9 +155,7 @@
             "minion",
             "healing_orb"
           ],
-          "criteria": [
-            "boss_defeat_and_progression"
-          ]
+          "criteria": []
         },
         {
           "id": "m4_presentation",
@@ -189,7 +185,9 @@
           "criteria": [
             "asset_loading_boss_visible",
             "boss_attack_patterns",
-            "damage_and_i_frames"
+            "damage_and_i_frames",
+            "player_shooting_and_movement",
+            "boss_defeat_and_progression"
           ]
         }
       ]

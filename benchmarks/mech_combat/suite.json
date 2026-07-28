@@ -114,9 +114,7 @@
             "pilot",
             "weapon_crate"
           ],
-          "criteria": [
-            "asset_loading_all_four"
-          ]
+          "criteria": []
         },
         {
           "id": "m2_core",
@@ -139,10 +137,9 @@
             "weapon_crate"
           ],
           "criteria": [
-            "weapon_combat_system",
             "enemy_ai_behavior",
-            "wave_and_boss_system",
-            "hazard_lasers"
+            "hazard_lasers",
+            "asset_loading_all_four"
           ]
         },
         {
@@ -190,7 +187,9 @@
             "weapon_crate"
           ],
           "criteria": [
-            "supply_and_repair"
+            "supply_and_repair",
+            "weapon_combat_system",
+            "wave_and_boss_system"
           ]
         }
       ]

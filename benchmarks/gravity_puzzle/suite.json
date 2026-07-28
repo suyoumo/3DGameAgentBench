@@ -114,10 +114,7 @@
             "portal_frame",
             "companion"
           ],
-          "criteria": [
-            "gravity_shifting",
-            "puzzle_solving_progression"
-          ]
+          "criteria": []
         },
         {
           "id": "m2_core",
@@ -142,8 +139,8 @@
           ],
           "criteria": [
             "asset_loading_all_four",
-            "player_movement_and_jump",
-            "physics_cube_interaction"
+            "physics_cube_interaction",
+            "puzzle_solving_progression"
           ]
         },
         {
@@ -167,7 +164,9 @@
           ],
           "criteria": [
             "pressure_plate_mechanisms",
-            "companion_ai"
+            "companion_ai",
+            "gravity_shifting",
+            "player_movement_and_jump"
           ]
         },
         {

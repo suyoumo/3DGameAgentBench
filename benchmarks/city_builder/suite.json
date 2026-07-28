@@ -117,8 +117,7 @@
             "tree"
           ],
           "criteria": [
-            "asset_loading_and_grid",
-            "building_placement"
+            "asset_loading_and_grid"
           ]
         },
         {
@@ -147,7 +146,8 @@
           "criteria": [
             "resource_economy",
             "citizen_simulation",
-            "traffic_system"
+            "traffic_system",
+            "building_placement"
           ]
         },
         {

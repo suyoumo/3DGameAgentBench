@@ -139,7 +139,6 @@
             "lantern"
           ],
           "criteria": [
-            "day_night_toggle",
             "court_ceremony"
           ]
         },
@@ -188,7 +187,8 @@
           ],
           "criteria": [
             "artifact_collection",
-            "lantern_system"
+            "lantern_system",
+            "day_night_toggle"
           ]
         }
       ]

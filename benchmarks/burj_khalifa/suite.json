@@ -117,8 +117,7 @@
           ],
           "criteria": [
             "tower_architecture",
-            "elevator_ride",
-            "observation_decks"
+            "elevator_ride"
           ]
         },
         {
@@ -142,7 +141,8 @@
             "steel_beam"
           ],
           "criteria": [
-            "weather_atmosphere"
+            "weather_atmosphere",
+            "observation_decks"
           ]
         },
         {
@@ -163,7 +163,6 @@
             "steel_beam"
           ],
           "criteria": [
-            "cross_section",
             "construction_timeline"
           ]
         },
@@ -192,7 +191,8 @@
           ],
           "criteria": [
             "drone_window_cleaning",
-            "fountain_show"
+            "fountain_show",
+            "cross_section"
           ]
         }
       ]

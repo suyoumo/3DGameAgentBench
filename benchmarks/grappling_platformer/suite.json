@@ -48,51 +48,316 @@
       "criteria": [
         {
           "id": "player_movement_and_gravity",
-          "description": "Player falls with gravity (-20 m/s²), jumps with Space (+12 m/s), lands on platforms. is_grounded toggles correctly. Speed > 0 when WASD pressed, speed = 0 when idle on ground.",
+          "description": "Player falls with gravity, jumps with Space, lands on platforms. is_grounded toggles correctly. Speed is positive when WASD pressed, zero when idle on ground.",
           "check_type": "input_response",
-          "verification_hint": "Verify player_pos.y decreases when airborne (gravity). Press Space while grounded, verify player_vel.y jumps to ~12. Walk with W for 2s, verify speed > 5. Release keys, verify speed returns to 0 when grounded."
+          "verification_hint": "Verify player_pos.y decreases when airborne (gravity). Press Space while grounded, verify player_vel.y jumps to ~12. Walk with W for 2s, verify speed > 5. Release keys, verify speed returns to 0 when grounded.",
+          "assertions": [
+            {
+              "id": "gravity_fall",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 1000
+                }
+              ],
+              "field": "player_vel.y",
+              "op": "<",
+              "value": 0,
+              "sampling": "final",
+              "fps_floor": 10
+            },
+            {
+              "id": "jump_impulse",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Space"
+                }
+              ],
+              "field": "player_vel.y",
+              "op": ">",
+              "value": 10,
+              "tolerance": 1.5,
+              "sampling": "max_during"
+            },
+            {
+              "id": "walk_speed",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "hold_key",
+                  "key": "KeyW",
+                  "ms": 2000
+                }
+              ],
+              "field": "speed",
+              "op": ">",
+              "value": 5,
+              "sampling": "max_during"
+            },
+            {
+              "id": "is_grounded_toggles",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Space"
+                },
+                {
+                  "type": "wait",
+                  "ms": 2000
+                }
+              ],
+              "field": "is_grounded",
+              "op": "is_true",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "grapple_swing_physics",
           "description": "Grapple attaches to surfaces on click, player swings in pendulum arc. swing_angle oscillates sinusoidally, swing_velocity non-zero during swing. Rope line visible between player and anchor.",
           "check_type": "state_monitoring",
-          "verification_hint": "After grapple attach, monitor swing_angle over 2s — should oscillate (cross zero at least twice). swing_velocity should be non-zero and change sign. grapple_active = true, grapple_target != null, grapple_length > 0."
+          "verification_hint": "After grapple attach, monitor swing_angle over 2s — should oscillate (cross zero at least twice). swing_velocity should be non-zero and change sign. grapple_active = true, grapple_target != null, grapple_length > 0.",
+          "assertions": [
+            {
+              "id": "grapple_attaches",
+              "mode": "agent",
+              "setup": [
+                {
+                  "type": "agent_action",
+                  "goal": "aim at a grapple-able surface and fire; verify grapple_active becomes true"
+                }
+              ],
+              "field": "grapple_active",
+              "op": "is_true",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "swing_angle_oscillates",
+              "mode": "agent",
+              "setup": [
+                {
+                  "type": "agent_action",
+                  "goal": "attach grapple and observe swing for 2 seconds; verify swing_angle crosses zero at least twice"
+                }
+              ],
+              "field": "swing_angle",
+              "op": null,
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "swing_velocity_nonzero",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "agent_action",
+                  "goal": "attach grapple to a surface"
+                }
+              ],
+              "field": "swing_velocity",
+              "op": "!=",
+              "value": 0,
+              "tolerance": 0.1,
+              "sampling": "max_during"
+            }
+          ]
         },
         {
           "id": "momentum_preservation",
           "description": "Releasing grapple preserves tangential velocity. Player speed after release should be >= swing_velocity at release moment. Player follows ballistic trajectory after release.",
           "check_type": "state_transition",
-          "verification_hint": "Record swing_velocity just before release. After release (grapple_active becomes false), check speed within 0.1s — should be >= 80% of recorded swing_velocity. player_vel should show ballistic arc (y decreasing due to gravity)."
+          "verification_hint": "Record swing_velocity just before release. After release (grapple_active becomes false), check speed within 0.1s — should be >= 80% of recorded swing_velocity. player_vel should show ballistic arc (y decreasing due to gravity).",
+          "assertions": [
+            {
+              "id": "release_preserves_speed",
+              "mode": "agent",
+              "setup": [
+                {
+                  "type": "agent_action",
+                  "goal": "swing on grapple then release; verify speed after release >= 80% of swing_velocity at release"
+                }
+              ],
+              "field": "speed",
+              "op": ">",
+              "value": 0,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "collectible_scoring",
-          "description": "Gems collected on proximity (<1.5m). combo_count increments when collecting within 2s window. score increases by 100 * combo_count per gem. gems_collected increments.",
+          "description": "Gems collected on proximity. combo_count increments when collecting within time window. score increases by base times combo_count per gem. gems_collected increments.",
           "check_type": "state_monitoring",
-          "verification_hint": "Move player near a gem, verify gems_collected increments and score increases. Collect two gems within 2s, verify combo_count >= 2. Wait 3s without collecting, verify combo_count resets to 0 or 1 on next collect."
+          "verification_hint": "Move player near a gem, verify gems_collected increments and score increases. Collect two gems within 2s, verify combo_count >= 2. Wait 3s without collecting, verify combo_count resets to 0 or 1 on next collect.",
+          "assertions": [
+            {
+              "id": "gem_collect_increments",
+              "mode": "agent",
+              "setup": [
+                {
+                  "type": "agent_action",
+                  "goal": "move player near a gem to collect it; verify gems_collected increments"
+                }
+              ],
+              "field": "gems_collected",
+              "op": "increases",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "combo_within_window",
+              "mode": "agent",
+              "setup": [
+                {
+                  "type": "agent_action",
+                  "goal": "collect two gems within 2 seconds of each other; verify combo_count >= 2"
+                }
+              ],
+              "field": "combo_count",
+              "op": ">=",
+              "value": 2,
+              "sampling": "final"
+            },
+            {
+              "id": "score_increases",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "agent_action",
+                  "goal": "collect at least one gem"
+                }
+              ],
+              "field": "score",
+              "op": ">",
+              "value": 0,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "enemy_patrol_and_detection",
           "description": "Enemies patrol back and forth on platforms at 3 m/s. detection_active becomes true when player enters 90° cone within 12m. Chasing enemies move at 5 m/s toward player.",
           "check_type": "state_monitoring",
-          "verification_hint": "Observe enemy positions changing over time (patrol). Approach enemy from front within 12m, verify detection_active = true. Retreat behind enemy, verify detection_active = false after ~4s."
+          "verification_hint": "Observe enemy positions changing over time (patrol). Approach enemy from front within 12m, verify detection_active = true. Retreat behind enemy, verify detection_active = false after ~4s.",
+          "assertions": [
+            {
+              "id": "enemy_moves",
+              "mode": "agent",
+              "setup": [
+                {
+                  "type": "agent_action",
+                  "goal": "observe enemy positions over 3 seconds; verify at least one enemy changes position (patrol)"
+                }
+              ],
+              "field": null,
+              "op": null,
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "detection_toggles",
+              "mode": "agent",
+              "setup": [
+                {
+                  "type": "agent_action",
+                  "goal": "approach an enemy from the front within 12m; verify detection_active becomes true"
+                }
+              ],
+              "field": "detection_active",
+              "op": "is_true",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "swing_kill_mechanic",
-          "description": "Player kills enemy by contacting them while swing_velocity > 15 m/s. kills_by_swing increments. enemies_killed increments. enemies_alive decrements. Normal contact without speed does NOT kill.",
+          "description": "Player kills enemy by contacting them while swing_velocity exceeds threshold. kills_by_swing increments. enemies_killed increments. enemies_alive decrements. Normal contact without speed does NOT kill.",
           "check_type": "state_transition",
-          "verification_hint": "Swing toward enemy at high speed (swing_velocity > 15), verify kills_by_swing increments and enemies_alive decrements. Touch enemy while standing still (speed < 5), verify no kill occurs (player takes damage instead)."
+          "verification_hint": "Swing toward enemy at high speed (swing_velocity > 15), verify kills_by_swing increments and enemies_alive decrements. Touch enemy while standing still (speed < 5), verify no kill occurs (player takes damage instead).",
+          "assertions": [
+            {
+              "id": "swing_kill_increments",
+              "mode": "agent",
+              "setup": [
+                {
+                  "type": "agent_action",
+                  "goal": "swing toward an enemy at speed > 15 m/s and make contact; verify kills_by_swing increments"
+                }
+              ],
+              "field": "kills_by_swing",
+              "op": "increases",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "level_completion",
           "description": "Level completes when all 20 gems collected. level_complete becomes true. Completion time recorded. Player can continue playing after completion (free roam).",
           "check_type": "state_transition",
-          "verification_hint": "This is hard to test fully (requires collecting all gems). Verify level_complete is boolean and starts false. Verify gems_total = 20. If gems_collected reaches 20 in any test scenario, level_complete should become true."
+          "verification_hint": "This is hard to test fully (requires collecting all gems). Verify level_complete is boolean and starts false. Verify gems_total = 20. If gems_collected reaches 20 in any test scenario, level_complete should become true.",
+          "assertions": [
+            {
+              "id": "gems_total_20",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "gems_total",
+              "op": "==",
+              "value": 20,
+              "sampling": "final"
+            },
+            {
+              "id": "level_complete_initially_false",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "level_complete",
+              "op": "is_false",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "hud_and_ghost",
           "description": "HUD displays score, combo, gems count, and timer. After level completion, ghost_active becomes true and a transparent replay character follows recorded path.",
           "check_type": "scene_graph",
-          "verification_hint": "Verify hud_score is a number matching score. Verify hud_timer is a string in MM:SS format. Verify hud_gems shows collected/total format. ghost_active should be false initially (no completion yet)."
+          "verification_hint": "Verify hud_score is a number matching score. Verify hud_timer is a string in MM:SS format. Verify hud_gems shows collected/total format. ghost_active should be false initially (no completion yet).",
+          "assertions": [
+            {
+              "id": "hud_score_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "hud_score",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "hud_timer_format",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "hud_timer",
+              "op": "matches_regex",
+              "value": "\\d+:\\d+",
+              "sampling": "final"
+            },
+            {
+              "id": "ghost_initially_false",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "ghost_active",
+              "op": "is_false",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         }
       ],
       "milestones": [

@@ -114,9 +114,7 @@
             "beacon_torch",
             "wall_block"
           ],
-          "criteria": [
-            "artifact_collection"
-          ]
+          "criteria": []
         },
         {
           "id": "m2_core",
@@ -142,8 +140,7 @@
             "wall_block"
           ],
           "criteria": [
-            "beacon_fire_chain",
-            "enemy_warning"
+            "beacon_fire_chain"
           ]
         },
         {
@@ -166,7 +163,8 @@
           ],
           "criteria": [
             "seasons_weather",
-            "guard_soldiers"
+            "guard_soldiers",
+            "enemy_warning"
           ]
         },
         {
@@ -191,7 +189,8 @@
           "criteria": [
             "wall_architecture",
             "wall_walking",
-            "gate_fortress"
+            "gate_fortress",
+            "artifact_collection"
           ]
         }
       ]

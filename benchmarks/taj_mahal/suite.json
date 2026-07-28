@@ -141,8 +141,7 @@
           ],
           "criteria": [
             "sun_cycle_timelapse",
-            "reflecting_pool",
-            "night_moonlight"
+            "reflecting_pool"
           ]
         },
         {
@@ -163,7 +162,8 @@
             "fountain_piece"
           ],
           "criteria": [
-            "interior_exploration"
+            "interior_exploration",
+            "night_moonlight"
           ]
         },
         {

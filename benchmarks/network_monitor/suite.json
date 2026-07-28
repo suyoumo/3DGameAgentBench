@@ -161,8 +161,7 @@
             "node_block"
           ],
           "criteria": [
-            "log_stream",
-            "alert_system"
+            "log_stream"
           ]
         },
         {
@@ -189,7 +188,8 @@
           ],
           "criteria": [
             "operator_avatar",
-            "dashboard_modes"
+            "dashboard_modes",
+            "alert_system"
           ]
         }
       ]

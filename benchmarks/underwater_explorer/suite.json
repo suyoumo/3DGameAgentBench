@@ -111,9 +111,7 @@
             "helmet",
             "predator"
           ],
-          "criteria": [
-            "six_dof_swimming_movement"
-          ]
+          "criteria": []
         },
         {
           "id": "m2_core",
@@ -134,7 +132,6 @@
             "predator"
           ],
           "criteria": [
-            "asset_loading_all_four",
             "oxygen_depletion_and_recovery",
             "boids_fish_schooling"
           ]
@@ -160,7 +157,9 @@
           ],
           "criteria": [
             "predator_hunt_behavior",
-            "ocean_currents_physics"
+            "ocean_currents_physics",
+            "asset_loading_all_four",
+            "six_dof_swimming_movement"
           ]
         },
         {

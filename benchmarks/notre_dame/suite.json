@@ -140,7 +140,6 @@
             "scaffold"
           ],
           "criteria": [
-            "gargoyle_animation",
             "camera_modes"
           ]
         },
@@ -162,9 +161,7 @@
             "artifact",
             "scaffold"
           ],
-          "criteria": [
-            "artifact_collection"
-          ]
+          "criteria": []
         },
         {
           "id": "m4_presentation",
@@ -191,7 +188,9 @@
             "era_switching",
             "construction_era",
             "atmospheric_changes",
-            "interior_exploration"
+            "interior_exploration",
+            "gargoyle_animation",
+            "artifact_collection"
           ]
         }
       ]

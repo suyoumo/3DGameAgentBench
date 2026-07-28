@@ -110,9 +110,7 @@
             "tank_zombie",
             "supply_drop"
           ],
-          "criteria": [
-            "player_movement_and_shooting"
-          ]
+          "criteria": []
         },
         {
           "id": "m2_core",
@@ -137,9 +135,7 @@
           ],
           "criteria": [
             "asset_loading_all_four",
-            "wave_spawning_system",
-            "zombie_chase_ai",
-            "tank_zombie_behavior"
+            "wave_spawning_system"
           ]
         },
         {
@@ -165,8 +161,9 @@
             "supply_drop"
           ],
           "criteria": [
-            "supply_drop_system",
-            "combat_damage_and_death"
+            "player_movement_and_shooting",
+            "zombie_chase_ai",
+            "tank_zombie_behavior"
           ]
         },
         {
@@ -190,7 +187,9 @@
             "supply_drop"
           ],
           "criteria": [
-            "day_night_cycle"
+            "day_night_cycle",
+            "supply_drop_system",
+            "combat_damage_and_death"
           ]
         }
       ]

@@ -113,9 +113,7 @@
             "trophy",
             "terminal_block"
           ],
-          "criteria": [
-            "achievements"
-          ]
+          "criteria": []
         },
         {
           "id": "m2_core",
@@ -188,7 +186,8 @@
           "criteria": [
             "code_rendering",
             "debugger",
-            "developer_avatar"
+            "developer_avatar",
+            "achievements"
           ]
         }
       ]

@@ -114,7 +114,6 @@
             "speaker"
           ],
           "criteria": [
-            "audio_synthesis",
             "visual_keyboard"
           ]
         },
@@ -145,7 +144,8 @@
           "criteria": [
             "audio_visualization",
             "step_sequencer",
-            "effects_rack"
+            "effects_rack",
+            "audio_synthesis"
           ]
         },
         {

@@ -115,8 +115,7 @@
             "stone_block"
           ],
           "criteria": [
-            "pyramid_geometry",
-            "desert_environment"
+            "pyramid_geometry"
           ]
         },
         {
@@ -160,8 +159,7 @@
             "stone_block"
           ],
           "criteria": [
-            "construction_theory",
-            "sphinx_exploration"
+            "construction_theory"
           ]
         },
         {
@@ -188,7 +186,9 @@
           ],
           "criteria": [
             "interior_exploration",
-            "dig_site"
+            "dig_site",
+            "sphinx_exploration",
+            "desert_environment"
           ]
         }
       ]

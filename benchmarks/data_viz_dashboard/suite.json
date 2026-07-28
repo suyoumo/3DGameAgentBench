@@ -117,8 +117,7 @@
             "widget"
           ],
           "criteria": [
-            "chart_panels_visible",
-            "real_time_updates"
+            "chart_panels_visible"
           ]
         },
         {
@@ -140,8 +139,7 @@
           ],
           "criteria": [
             "chart_animations",
-            "interaction_filtering",
-            "anomaly_detection"
+            "interaction_filtering"
           ]
         },
         {
@@ -164,7 +162,8 @@
           ],
           "criteria": [
             "drag_drop_layout",
-            "mascot_reactions"
+            "mascot_reactions",
+            "anomaly_detection"
           ]
         },
         {
@@ -188,7 +187,8 @@
             "widget"
           ],
           "criteria": [
-            "achievements_system"
+            "achievements_system",
+            "real_time_updates"
           ]
         }
       ]

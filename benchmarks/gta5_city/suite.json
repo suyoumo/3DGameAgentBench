@@ -147,8 +147,7 @@
           ],
           "criteria": [
             "vehicle_enter_exit_mode_switching",
-            "vehicle_driving_mechanics",
-            "race_system_and_window_state"
+            "vehicle_driving_mechanics"
           ]
         },
         {
@@ -192,7 +191,8 @@
             "xbot"
           ],
           "criteria": [
-            "player_on_foot_movement_and_animation"
+            "player_on_foot_movement_and_animation",
+            "race_system_and_window_state"
           ]
         }
       ]

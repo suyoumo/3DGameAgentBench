@@ -47,105 +47,328 @@
       "criteria": [
         {
           "id": "asset_loading_car_visible",
-          "description": "Ferrari GLB loaded and visible as player car. Boost pads (box_animated.glb) visible on track. Driver (cesium_man) visible. Track geometry exists.",
+          "description": "Ferrari GLB loaded and visible as player car. Track geometry exists.",
           "check_type": "scene_graph",
-          "verification_hint": "Check window.__arena_state exists. Verify speed_kmh is a number. Check scene for car mesh (GLTF). Verify track geometry exists (road mesh)."
+          "verification_hint": "Check window.__arena_state exists. Verify speed_kmh is a number. Check scene for car mesh (GLTF). Verify track geometry exists (road mesh).",
+          "assertions": [
+            {
+              "id": "state_readable",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "speed_kmh",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "speed_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "speed_kmh",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "car_mesh_in_scene",
+              "mode": "agent",
+              "setup": [
+                {
+                  "type": "agent_action",
+                  "goal": "verify a GLTF car mesh is visible in the 3D scene"
+                }
+              ],
+              "field": null,
+              "op": null,
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "car_acceleration_and_steering",
-          "description": "W accelerates (speed increases from 0). A/D steers (car turns). S brakes. Car follows track. Speed reaches >100 km/h on straights.",
+          "description": "W accelerates (speed increases from 0). A/D steers (car turns). S brakes. Car follows track. Speed increases on straights.",
           "check_type": "input_response",
-          "verification_hint": "Send W for 3s, verify speed_kmh > 50. Send A, verify player_position.x or z changes (turning). Send S, verify speed decreases."
+          "verification_hint": "Send W for 3s, verify speed_kmh > 50. Send A, verify player_position.x or z changes (turning). Send S, verify speed decreases.",
+          "assertions": [
+            {
+              "id": "accel_speed",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "hold_key",
+                  "key": "KeyW",
+                  "ms": 3000
+                }
+              ],
+              "field": "speed_kmh",
+              "op": ">",
+              "value": 50,
+              "tolerance": null,
+              "sampling": "max_during"
+            },
+            {
+              "id": "steering_changes_pos",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "hold_key",
+                  "key": "KeyW",
+                  "ms": 2000
+                },
+                {
+                  "type": "hold_key",
+                  "key": "KeyA",
+                  "ms": 1500
+                }
+              ],
+              "field": "player_position",
+              "op": "delta_gt",
+              "value": 0.5,
+              "sampling": "delta"
+            }
+          ]
         },
         {
           "id": "drift_mechanics",
           "description": "Space + steer at speed initiates drift. Car slides (rotation exceeds steering). Drift score accumulates. Tire smoke particles appear.",
           "check_type": "input_response",
-          "verification_hint": "Get to speed > 60, send Space+A, verify drift_score > 0 or drift_combo > 0. Verify car rotation changes more than normal steering."
+          "verification_hint": "Get to speed > 60, send Space+A, verify drift_score > 0 or drift_combo > 0. Verify car rotation changes more than normal steering.",
+          "assertions": [
+            {
+              "id": "drift_score_positive",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "hold_key",
+                  "key": "KeyW",
+                  "ms": 2000
+                },
+                {
+                  "type": "hold_key",
+                  "key": "Space",
+                  "ms": 2000
+                }
+              ],
+              "field": "drift_score",
+              "op": ">",
+              "value": 0,
+              "sampling": "max_during"
+            },
+            {
+              "id": "drift_rotation_exceeds_normal",
+              "mode": "agent",
+              "setup": [
+                {
+                  "type": "agent_action",
+                  "goal": "perform a drift maneuver and verify rotation exceeds normal steering"
+                }
+              ],
+              "field": null,
+              "op": null,
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "checkpoint_lap_system",
           "description": "8 checkpoints on track. Passing them in order increments checkpoint counter. Completing all 8 + crossing finish = lap complete. Lap time recorded.",
           "check_type": "state_change",
-          "verification_hint": "Drive around track, verify checkpoint increments from 0 to 8. After crossing finish, verify lap increments to 2 and lap_time was recorded."
+          "verification_hint": "Drive around track, verify checkpoint increments from 0 to 8. After crossing finish, verify lap increments to 2 and lap_time was recorded.",
+          "assertions": [
+            {
+              "id": "checkpoint_increments",
+              "mode": "agent",
+              "setup": [
+                {
+                  "type": "agent_action",
+                  "goal": "drive through at least one checkpoint and verify checkpoint counter increments"
+                }
+              ],
+              "field": "checkpoint",
+              "op": "increases",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "lap_completes",
+              "mode": "agent",
+              "setup": [
+                {
+                  "type": "agent_action",
+                  "goal": "complete one full lap by passing all checkpoints"
+                }
+              ],
+              "field": "lap",
+              "op": "increases",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "boost_pads",
           "description": "Boost pads exist on track. Driving over them gives speed boost (+40 km/h). Visual effect on activation. boost_active flag changes.",
           "check_type": "interaction",
-          "verification_hint": "Drive over a boost pad location, verify speed_kmh jumps up. Check boost_active becomes true briefly."
+          "verification_hint": "Drive over a boost pad location, verify speed_kmh jumps up. Check boost_active becomes true briefly.",
+          "assertions": [
+            {
+              "id": "boost_speed_increase",
+              "mode": "agent",
+              "setup": [
+                {
+                  "type": "agent_action",
+                  "goal": "drive over a boost pad and verify speed increases beyond normal max"
+                }
+              ],
+              "field": "speed_kmh",
+              "op": "increases",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "boost_active_flag",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "agent_action",
+                  "goal": "drive over a boost pad"
+                }
+              ],
+              "field": "boost_active",
+              "op": "is_true",
+              "value": null,
+              "sampling": "max_during"
+            }
+          ]
         },
         {
           "id": "ghost_car_replay",
           "description": "After completing a lap, a transparent ghost car appears and replays the previous lap. Ghost follows the recorded path. Ghost is visually distinct (transparent).",
           "check_type": "state_change",
-          "verification_hint": "Complete lap 1, verify ghost car appears on lap 2. Check ghost_ahead flag changes. Verify a second car mesh exists in scene with transparent material."
+          "verification_hint": "Complete lap 1, verify ghost car appears on lap 2. Check ghost_ahead flag changes. Verify a second car mesh exists in scene with transparent material.",
+          "assertions": [
+            {
+              "id": "ghost_visible_after_lap",
+              "mode": "agent",
+              "setup": [
+                {
+                  "type": "agent_action",
+                  "goal": "complete lap 1, then verify a ghost car appears on lap 2"
+                }
+              ],
+              "field": null,
+              "op": null,
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "track_environment",
           "description": "Track is a closed loop with visible road surface, boundaries, and surroundings. Elevation changes exist. Track has proper width. Start/finish line visible.",
           "check_type": "visual",
-          "verification_hint": "Verify track geometry is a closed loop (spline-based). Check for elevation changes (y varies along track). Verify boundaries prevent leaving track."
+          "verification_hint": "Verify track geometry is a closed loop (spline-based). Check for elevation changes (y varies along track). Verify boundaries prevent leaving track.",
+          "assertions": [
+            {
+              "id": "track_geometry_exists",
+              "mode": "agent",
+              "setup": [
+                {
+                  "type": "agent_action",
+                  "goal": "verify closed-loop track geometry with boundaries exists in scene"
+                }
+              ],
+              "field": null,
+              "op": null,
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "speed_hud_and_timing",
           "description": "HUD shows speed (km/h), lap time, best lap, current lap number. Timing is millisecond precision. Delta display shows +/- vs best.",
           "check_type": "state_change",
-          "verification_hint": "Verify speed_kmh updates continuously. Verify lap_time increases while driving. Check HUD elements exist in DOM."
+          "verification_hint": "Verify speed_kmh updates continuously. Verify lap_time increases while driving. Check HUD elements exist in DOM.",
+          "assertions": [
+            {
+              "id": "speed_kmh_changes",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "hold_key",
+                  "key": "KeyW",
+                  "ms": 2000
+                }
+              ],
+              "field": "speed_kmh",
+              "op": "increases",
+              "value": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "lap_time_advances",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 3000
+                }
+              ],
+              "field": "lap_time",
+              "op": "increases",
+              "value": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "hud_dom_exists",
+              "mode": "agent",
+              "setup": [
+                {
+                  "type": "agent_action",
+                  "goal": "verify HUD DOM elements for speed and timing are visible on screen"
+                }
+              ],
+              "field": null,
+              "op": null,
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         }
       ],
       "milestones": [
         {
           "id": "m1_foundation",
-          "title": "Foundation",
+          "title": "Foundation: track, car, state object",
           "sections": [
             1,
             2
           ],
           "state_fields": [
-            "race_finished"
+            "gear",
+            "player_position",
+            "speed_kmh"
           ],
           "assets": [
             "race_car",
-            "ghost_car",
-            "driver",
-            "boost_pad"
+            "driver"
           ],
           "criteria": [
             "asset_loading_car_visible",
-            "car_acceleration_and_steering",
-            "track_environment"
+            "track_environment",
+            "car_acceleration_and_steering"
           ]
         },
         {
           "id": "m2_core",
-          "title": "Core mechanics",
+          "title": "Core mechanics: drift, laps, collision",
           "sections": [
             3,
-            4
-          ],
-          "state_fields": [
-            "drift_score",
-            "drift_combo",
-            "boost_active"
-          ],
-          "assets": [
-            "race_car",
-            "ghost_car",
-            "driver",
-            "boost_pad"
-          ],
-          "criteria": [
-            "drift_mechanics",
-            "boost_pads"
-          ]
-        },
-        {
-          "id": "m3_systems",
-          "title": "Systems",
-          "sections": [
-            5,
-            6
+            6,
+            9
           ],
           "state_fields": [
             "lap",
@@ -154,39 +377,46 @@
             "total_time",
             "checkpoint",
             "checkpoints_total",
-            "ghost_ahead",
-            "player_position",
-            "wrong_way"
+            "drift_score",
+            "drift_combo",
+            "wrong_way",
+            "race_finished"
+          ],
+          "assets": [],
+          "criteria": [
+            "drift_mechanics",
+            "checkpoint_lap_system"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems: boost pads, ghost replay",
+          "sections": [
+            4,
+            5
+          ],
+          "state_fields": [
+            "boost_active",
+            "ghost_ahead"
           ],
           "assets": [
-            "race_car",
-            "ghost_car",
-            "driver",
-            "boost_pad"
+            "boost_pad",
+            "ghost_car"
           ],
           "criteria": [
-            "checkpoint_lap_system",
+            "boost_pads",
             "ghost_car_replay"
           ]
         },
         {
           "id": "m4_presentation",
-          "title": "Presentation",
+          "title": "Presentation: HUD, visual effects",
           "sections": [
             7,
-            8,
-            9
+            8
           ],
-          "state_fields": [
-            "speed_kmh",
-            "gear"
-          ],
-          "assets": [
-            "race_car",
-            "ghost_car",
-            "driver",
-            "boost_pad"
-          ],
+          "state_fields": [],
+          "assets": [],
           "criteria": [
             "speed_hud_and_timing"
           ]
