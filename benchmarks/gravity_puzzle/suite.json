@@ -1,0 +1,200 @@
+{
+  "name": "Gravity Puzzle",
+  "description": "Gravity manipulation puzzle: switch gravity direction, portal mechanics, momentum conservation, pressure plates, moving platforms. Tests physics simulation, spatial reasoning puzzles, portal rendering, state-based level design.",
+  "version": "1.0",
+  "assets": {
+    "player_char": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - player character"
+    },
+    "puzzle_cube": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - physics puzzle cube (affected by gravity)"
+    },
+    "portal_frame": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - portal anchor point / key object"
+    },
+    "companion": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - AI companion that follows player"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CharacterEntity, Arena.CameraController, Arena.CollisionUtils.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All 4 GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "gravity_shift",
+      "text": "Build a gravity manipulation puzzle game on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD, minimap\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.minimap` — .addEntity(entity, color, size), .update(centerPos)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `Arena.CollisionUtils.checkDistance(a,b,r)`, `.resolveCollisions(entity, obstacles)`\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## GAME LOGIC TO IMPLEMENT\n\n### 1. PUZZLE CHAMBERS\n- 5 sequential puzzle rooms (each 20x20x10m)\n- Room 1: Tutorial — basic gravity switch (floor→ceiling)\n- Room 2: Momentum — gravity switch mid-jump to cross gap\n- Room 3: Cube puzzle — move physics cube to pressure plate\n- Room 4: Portals — enter one portal, exit another (with gravity change)\n- Room 5: Final — combine all mechanics (gravity + portals + cubes + companion)\n- Each room: white/light gray walls, clean geometric aesthetic\n- Exit door: opens when puzzle solved (green glow)\n- Transition: camera pan + \"ROOM X\" text\n\n### 2. GRAVITY MECHANICS\n- Default gravity: down (0, -9.8, 0)\n- G key: cycle gravity direction (down→right→up→left→down)\n- Gravity shift: 0.3s transition (player rotates to new 'down')\n- Player sticks to new 'floor' after shift\n- Momentum conservation: velocity preserved during shift (redirected)\n- Visual: arrow indicator showing current gravity direction\n- Screen rotates with gravity (camera adjusts so 'down' is always screen-bottom)\n- Gravity-affected objects: player, cubes, companion\n- Gravity zones: some areas have local gravity (different from global)\n- Cooldown: 1s between gravity shifts\n\n### 3. PLAYER (cesium_man.glb)\n- Load cesium_man.glb as player\n- WASD: move relative to current gravity (W = 'forward' along floor)\n- Space: jump (5 m/s in opposite gravity direction)\n- G: shift gravity (cycle direction)\n- E: interact (pick up cube, activate portal, open door)\n- Movement speed: 5 m/s on floor, air control 50%\n- Jump: affected by gravity direction\n- Fall damage: none (puzzle game, forgiving)\n- Death: falling into void (below room) → respawn at room start\n- Animation: Idle/Walk/Run, rotates with gravity\n\n### 4. PHYSICS CUBES (box_animated.glb × 3)\n- Load box_animated.glb as puzzle cubes (scale 1.5x)\n- Affected by gravity (falls in gravity direction)\n- Player can pick up (E within 2m) and carry\n- Carried cube: follows player, drops when E pressed again\n- Cube on pressure plate: activates mechanism (door, bridge, portal)\n- Cube momentum: preserved during gravity shift (slides on new floor)\n- Cube collision: blocks player movement, can be stacked\n- Visual: glowing edges (blue), slight rotation animation\n- 3 cubes total across rooms (1 per puzzle that needs it)\n\n### 5. PORTAL SYSTEM\n- 2 portal pairs per room (4 portals total in rooms 4-5)\n- Portal: circular ring (torus geometry, 2m diameter, glowing)\n  - Blue portal: entrance\n  - Orange portal: exit\n- Enter portal: player teleports to paired portal\n- Momentum: preserved through portal (exit velocity = entry velocity rotated)\n- Gravity: can change through portal (exit has different gravity)\n- Portal placement: fixed on walls/floor/ceiling\n- Visual: swirling particle effect inside ring, distortion shader\n- Portal activation: some portals need cube on plate to activate\n- Cooldown: 0.5s between portal uses (prevent spam)\n\n### 6. PRESSURE PLATES & MECHANISMS\n- Pressure plates: 2x2m floor panels (recessed, glow when active)\n- Activated by: player standing OR cube placed\n- Mechanisms triggered:\n  - Door open (slides up, 2s animation)\n  - Bridge extend (platforms slide out over gap)\n  - Portal activate (portal ring lights up)\n  - Gravity zone toggle (local gravity on/off)\n- Multiple plates: some need simultaneous activation (cube + player)\n- Timed plates: deactivate 3s after stepping off (urgency puzzle)\n- Visual: plate glows green when active, red when inactive\n\n### 7. COMPANION (fox.glb)\n- Load fox.glb as AI companion (appears in room 5)\n- Follows player at 3m distance (pathfinding around obstacles)\n- Affected by gravity (falls same as player)\n- Can activate pressure plates (stands on them)\n- Player commands: T = tell companion to stay/go\n- Companion can't enter portals (waits at exit)\n- Companion helps: stands on plate while player proceeds\n- Visual: name tag \"COMPANION\", follows with Walk animation\n- If companion falls in void: respawns at player after 3s\n\n### 8. MOVING PLATFORMS\n- Platforms that move on fixed paths (sinusoidal or linear)\n- Speed: 2 m/s, various directions (horizontal, vertical)\n- Player rides platform (sticks to surface)\n- Gravity-affected: platform movement + gravity = combined motion\n- Some platforms only move when gravity is specific direction\n- Timed platforms: move for 5s, pause 3s\n- Visual: metallic surface, glowing edges, movement trail\n\n### 9. VISUAL DESIGN\n- Clean, minimal aesthetic (Portal-inspired)\n- Walls: white/light gray panels with subtle grid lines\n- Active elements: blue/orange glow (portals, plates, edges)\n- Gravity indicator: large arrow in HUD + screen rotation\n- Particle effects: portal swirl, gravity shift burst, cube glow\n- Background: dark void visible through gaps (depth cue)\n- Lighting: bright ambient (0.7) + directional, clean shadows\n- Room transitions: brief fade + room number display\n\n### 10. HUD & STATE\n- Top-left: Gravity direction arrow (N/S/E/W + visual)\n- Top-right: Room X/5 + puzzle hint text\n- Bottom-left: Cube carried indicator\n- Bottom-right: Portal cooldown + Gravity shift cooldown\n- Center: Interaction prompts (\"Press E to pick up\", \"Press G to shift gravity\")\n- Room complete: \"PUZZLE SOLVED\" + time taken\n- Game complete: total time + \"YOU ESCAPED\" celebration\n\n### 11. WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  room: currentRoom,\n  gravity_direction: gravityDir,\n  player_position: {x, y, z},\n  player_grounded: isGrounded,\n  cube_carried: isCarryingCube,\n  cube_on_plate: isCubeOnPlate,\n  portal_active: isPortalActive,\n  door_open: isDoorOpen,\n  companion_active: hasCompanion,\n  companion_position: {x, y, z} || null,\n  puzzle_solved: isSolved,\n  rooms_completed: completedRooms,\n  total_time: elapsedTimeMs,\n  gravity_shifts: shiftCount,\n  game_complete: isComplete\n};\n```",
+      "difficulty": "hard",
+      "tags": [
+        "gravity",
+        "puzzle",
+        "portal",
+        "physics",
+        "momentum",
+        "pressure-plates",
+        "companion-ai",
+        "moving-platforms",
+        "spatial-reasoning",
+        "level-design"
+      ],
+      "expected_assets": [
+        "player_char",
+        "puzzle_cube",
+        "portal_frame",
+        "companion"
+      ],
+      "criteria": [
+        {
+          "id": "asset_loading_all_four",
+          "description": "All 4 GLB assets loaded: cesium_man (player), box_animated (puzzle cubes), damaged_helmet (portal anchors), fox (companion). Puzzle room environment exists.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check window.__arena_state exists. Verify room=1. Check scene for room geometry (walls, floor). Verify player character visible."
+        },
+        {
+          "id": "gravity_shifting",
+          "description": "G key changes gravity direction. Player falls in new direction. Screen/camera adjusts. Gravity direction shown in state. Cooldown between shifts.",
+          "check_type": "input_response",
+          "verification_hint": "Press G, verify gravity_direction changes. Verify player_position.y changes (falls to new 'floor'). Press G again, verify direction cycles."
+        },
+        {
+          "id": "player_movement_and_jump",
+          "description": "WASD moves player along current floor. Space jumps (opposite gravity). Movement is relative to gravity direction. Player sticks to surfaces.",
+          "check_type": "input_response",
+          "verification_hint": "Send W, verify player_position changes along floor plane. Send Space, verify position moves opposite to gravity. After gravity shift, verify W still moves along new floor."
+        },
+        {
+          "id": "physics_cube_interaction",
+          "description": "Puzzle cubes (box_animated.glb) exist and are affected by gravity. Player picks up cube with E. Cube can be placed on pressure plates. Cube falls with gravity.",
+          "check_type": "interaction",
+          "verification_hint": "Move near cube, press E, verify cube_carried=true. Press E again to drop. Push cube onto plate, verify cube_on_plate=true."
+        },
+        {
+          "id": "pressure_plate_mechanisms",
+          "description": "Pressure plates exist. Standing on them or placing cubes activates mechanisms (doors open, bridges extend). Visual feedback on activation.",
+          "check_type": "interaction",
+          "verification_hint": "Step on pressure plate, verify door_open=true or mechanism activates. Step off timed plate, verify it deactivates after delay."
+        },
+        {
+          "id": "portal_teleportation",
+          "description": "Portals exist (glowing rings). Entering one teleports player to paired portal. Momentum preserved. Some portals need activation.",
+          "check_type": "interaction",
+          "verification_hint": "Walk into portal, verify player_position jumps to exit portal location. Verify portal_active state. Check momentum preservation (velocity similar before/after)."
+        },
+        {
+          "id": "puzzle_solving_progression",
+          "description": "Each room has a solvable puzzle. Solving opens exit door. Player progresses through 5 rooms. rooms_completed increments.",
+          "check_type": "state_change",
+          "verification_hint": "Solve room 1 puzzle (gravity shift to reach exit), verify door_open=true. Enter next room, verify room=2 and rooms_completed=1."
+        },
+        {
+          "id": "companion_ai",
+          "description": "Companion (fox.glb) follows player. Affected by gravity. Can stand on pressure plates. Responds to stay/go commands (T key).",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify companion_active=true in room 5. Move player, verify companion_position follows. Press T, verify companion stops. Step on plate with companion, verify mechanism activates."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [
+            "room",
+            "gravity_direction",
+            "puzzle_solved",
+            "gravity_shifts"
+          ],
+          "assets": [
+            "player_char",
+            "puzzle_cube",
+            "portal_frame",
+            "companion"
+          ],
+          "criteria": [
+            "gravity_shifting",
+            "puzzle_solving_progression"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4,
+            5
+          ],
+          "state_fields": [
+            "cube_carried",
+            "cube_on_plate",
+            "portal_active",
+            "door_open",
+            "rooms_completed"
+          ],
+          "assets": [
+            "player_char",
+            "puzzle_cube",
+            "portal_frame",
+            "companion"
+          ],
+          "criteria": [
+            "asset_loading_all_four",
+            "player_movement_and_jump",
+            "physics_cube_interaction"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            6,
+            7
+          ],
+          "state_fields": [
+            "player_position",
+            "player_grounded",
+            "companion_active",
+            "companion_position"
+          ],
+          "assets": [
+            "player_char",
+            "puzzle_cube",
+            "portal_frame",
+            "companion"
+          ],
+          "criteria": [
+            "pressure_plate_mechanisms",
+            "companion_ai"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            8,
+            9,
+            10
+          ],
+          "state_fields": [
+            "total_time",
+            "game_complete"
+          ],
+          "assets": [
+            "player_char",
+            "puzzle_cube",
+            "portal_frame",
+            "companion"
+          ],
+          "criteria": [
+            "portal_teleportation"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

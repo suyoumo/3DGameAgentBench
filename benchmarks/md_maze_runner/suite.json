@@ -1,0 +1,64 @@
+{
+  "name": "Maze Runner",
+  "description": "中等难度迷宫：程序化生成迷宫（递归回溯/DFS）、玩家网格导航、迷雾视野（只看到附近）、计时、终点判定、重新生成。组合迷宫生成算法、网格移动、视野/迷雾系统、BFS最短路径（提示）、计时计分。",
+  "version": "1.0",
+  "difficulty_tier": "medium",
+  "assets": {},
+  "system_constraints": "MANDATORY RULES:\n1. Build a complete, self-contained single-file HTML app using Canvas 2D (no external assets).\n2. Expose window.__arena_state every frame.\n3. The app must run immediately on load.\n4. Write a complete, working implementation that fully realizes ALL features below — prioritize correctness over line count.",
+  "prompts": [
+    {
+      "id": "maze_runner",
+      "text": "Build a maze game with procedural generation as a single self-contained HTML file using Canvas 2D.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<canvas id=\"c\"></canvas>\n<script>\n// YOUR CODE HERE — complete working implementation\n</script>\n</body></html>\n```\n\n## REQUIREMENTS\n\n### 1. MAZE GENERATION\n- Generate a maze on a grid (e.g. 15x15 cells) using a proper algorithm (recursive backtracker / DFS, or Prim's)\n- The maze must be a perfect maze: exactly one path between any two cells (no loops), fully connected\n- Walls between cells; start cell (top-left) and end cell (bottom-right) marked\n- A \"New Maze\" button regenerates a fresh maze\n\n### 2. PLAYER NAVIGATION\n- A player token at the start cell\n- Arrow keys / WASD move the player one cell in a direction — ONLY if there's no wall blocking\n- Can't move through walls\n- Reaching the end cell → win\n\n### 3. FOG OF WAR (visibility)\n- Only cells within a radius (e.g. 2-3 cells) of the player are visible\n- Visited cells stay dimly visible (memory); unvisited far cells are hidden (dark)\n- This makes navigation a memory/exploration challenge\n\n### 4. TIMER & MOVES\n- Track elapsed time and number of moves\n- Show both; optionally a par based on shortest path length\n\n### 5. HINT (optional but valued)\n- A \"Hint\" button highlights the shortest path to the exit (BFS) for a couple seconds\n\n### 6. STATE (expose every frame)\n```javascript\nwindow.__arena_state = {\n  maze_size: number,        // grid dimension (e.g. 15)\n  player_cell: number,      // current cell index (or {x,y})\n  end_cell: number,\n  moves: number,\n  elapsed: number,          // seconds\n  cells_visited: number,\n  cells_total: number,\n  solved: boolean,\n  shortest_path_len: number, // length of optimal path\n  fps: number\n};\n```\n\n### 7. QUALITY\n- Maze is solvable (path from start to end always exists)\n- Movement respects walls (no passing through)\n- Fog of war reveals only nearby + visited cells\n- Win detection correct (player at end cell)",
+      "difficulty": "medium",
+      "tags": [
+        "2d",
+        "game",
+        "procedural-generation",
+        "maze",
+        "graph-algorithm",
+        "fog-of-war",
+        "pathfinding"
+      ],
+      "expected_assets": [],
+      "criteria": [
+        {
+          "id": "maze_generated",
+          "description": "A maze grid renders with walls. maze_size correct. Start and end cells marked. Maze is connected (perfect maze).",
+          "check_type": "visual",
+          "verification_hint": "Verify maze grid renders with walls. Verify maze_size matches grid. Verify start (top-left) and end (bottom-right) marked."
+        },
+        {
+          "id": "maze_solvable",
+          "description": "A path from start to end always exists (maze is connected). shortest_path_len is a finite number.",
+          "check_type": "state_change",
+          "verification_hint": "Verify shortest_path_len is a positive finite number (path exists). Verify a BFS/DFS from start reaches end."
+        },
+        {
+          "id": "player_movement_walls",
+          "description": "Player moves one cell with arrow keys/WASD. Can't move through walls. moves increments on valid move.",
+          "check_type": "interaction",
+          "verification_hint": "Press a direction with no wall, verify player_cell changes and moves increments. Press into a wall, verify player_cell doesn't change."
+        },
+        {
+          "id": "fog_of_war",
+          "description": "Only cells near the player are visible; far unvisited cells hidden. cells_visited tracks explored cells. Visited cells stay dimly visible.",
+          "check_type": "visual",
+          "verification_hint": "Verify cells near player are visible and far cells are dark/hidden. Move around, verify cells_visited increases. Verify visited cells remain visible."
+        },
+        {
+          "id": "win_detection",
+          "description": "Reaching the end cell sets solved=true. Timer and moves tracked.",
+          "check_type": "state_change",
+          "verification_hint": "Navigate player to the end cell, verify solved becomes true. Verify elapsed and moves are tracked."
+        },
+        {
+          "id": "regenerate_maze",
+          "description": "A New Maze button regenerates a different solvable maze, resetting player to start.",
+          "check_type": "interaction",
+          "verification_hint": "Click New Maze, verify the maze layout changes and player resets to start. Verify new maze is still solvable."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier_basis": "structural: asset-less 2D/DOM suite"
+}

@@ -1,0 +1,200 @@
+{
+  "name": "Network Operations Center",
+  "description": "网络运维中心：实时拓扑图、流量监控、攻击检测、服务器状态、日志分析、告警系统。测试图布局算法、实时数据流、状态监控、异常检测、交互可视化。",
+  "version": "1.0",
+  "assets": {
+    "operator": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - NOC operator"
+    },
+    "threat": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - network threat / intruder visualization"
+    },
+    "server_badge": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - server achievement / security badge"
+    },
+    "node_block": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - network node / server rack"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All 4 GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "noc_shift",
+      "text": "Build a Network Operations Center (NOC) monitoring experience on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## NOC LOGIC TO IMPLEMENT\n\n### 1. NETWORK TOPOLOGY (3D Graph)\n- 30 network nodes in 3D space:\n  - 3 core routers (large, red, center)\n  - 8 distribution switches (medium, blue, mid-ring)\n  - 15 access servers (small, green, outer ring)\n  - 2 firewalls (hexagonal, orange, at edges)\n  - 2 load balancers (diamond, purple, near core)\n- Layout: force-directed graph (spring-electric model)\n  - Nodes repel each other (Coulomb's law)\n  - Edges attract connected nodes (Hooke's law)\n  - Converges to stable layout over 5s\n- Edges: 45 connections (glowing lines between nodes)\n  - Bandwidth: line thickness (1-5px)\n  - Utilization: color (green <50%, yellow 50-80%, red >80%)\n  - Animation: flowing particles along edges (data packets)\n- Node labels: name + IP address (floating text)\n- Camera: orbit around topology, zoom to nodes\n- Click node: focus + detail panel\n\n### 2. TRAFFIC MONITORING\n- Real-time traffic simulation:\n  - Each edge: packets/sec (random walk, 100-10000 pps)\n  - Bandwidth utilization: percentage (0-100%)\n  - Latency: ms (1-50ms, spikes during congestion)\n  - Packet loss: percentage (0-5%)\n- Visualization:\n  - Edge particles: speed = throughput, density = utilization\n  - Node glow: brightness = total traffic through node\n  - Heat overlay: color nodes by load (blue→red)\n- Charts (floating panels):\n  - Top talkers: bar chart (top 5 nodes by traffic)\n  - Time series: line chart (total bandwidth, last 60s)\n  - Protocol mix: pie chart (HTTP/HTTPS/DNS/SSH/Other)\n- Update rate: 1s refresh\n- HUD: total throughput, active connections, error rate\n\n### 3. ATTACK DETECTION\n- 3 attack types (random, every 30-60s):\n  1. DDoS: one node receives 10x traffic\n     - Visual: node pulses red, edges flood with particles\n     - Alert: \"DDoS DETECTED on [node]\"\n     - Mitigation: click node → \"Enable Rate Limiting\"\n  2. Port Scan: sequential connection attempts\n     - Visual: threat creature (fox.glb) probes nodes\n     - Alert: \"Port scan from [IP]\"\n     - Mitigation: click firewall → \"Block IP\"\n  3. Data Exfiltration: unusual outbound traffic\n     - Visual: thick red stream leaving network\n     - Alert: \"Anomalous outbound on [node]\"\n     - Mitigation: click node → \"Isolate Node\"\n- Threat creatures (fox.glb × 3, scale 0.3x, red glow):\n  - Appear at attack source\n  - Move toward target (menacing animation)\n  - Defeated: dissolve when mitigated\n- Attack log: scrolling list (timestamp, type, target, status)\n- Score: attacks mitigated / total attacks\n\n### 4. SERVER STATUS (node_block.glb × 15)\n- Load node_block.glb as server racks (scale 0.5x)\n- 15 servers with status:\n  - Online: green LED, normal hum\n  - Warning: yellow LED, high load\n  - Critical: red LED, alarm sound visual\n  - Offline: dark, no animation\n- Metrics per server:\n  - CPU: 0-100% (bar)\n  - Memory: 0-100% (bar)\n  - Disk: 0-100% (bar)\n  - Network: in/out Mbps\n  - Uptime: days:hours:minutes\n- Click server: detail panel (all metrics + processes)\n- Server room view: zoom to rack level (3D server room)\n  - Racks in rows, blinking LEDs\n  - Hot/cold aisle (color gradient)\n  - Cable management (lines between racks)\n\n### 5. LOG ANALYSIS\n- Log stream: scrolling text (bottom panel)\n  - Format: [timestamp] [level] [source] message\n  - Levels: INFO (white), WARN (yellow), ERROR (red), CRITICAL (red bold)\n  - Rate: 5-20 lines/sec\n- Log patterns:\n  - Normal: \"GET /api/users 200 12ms\"\n  - Warning: \"High memory usage: 85%\"\n  - Error: \"Connection refused: db-primary:5432\"\n  - Critical: \"SERVICE DOWN: payment-gateway\"\n- Filtering: click level to filter (show only errors)\n- Search: type to highlight matching lines\n- Correlation: related logs highlighted (same request ID)\n- Click log: shows context (5 lines before/after)\n\n### 6. ALERT SYSTEM\n- Alert queue: right panel (stacked cards)\n- Alert severity:\n  - Critical: red, pulsing, requires immediate action\n  - Warning: yellow, needs attention\n  - Info: blue, FYI\n- Alert lifecycle:\n  - New: appears with slide-in animation\n  - Acknowledged: click to ack (stops pulsing)\n  - Resolved: auto-resolve when condition clears\n- Alert rules:\n  - CPU > 90% for 30s → Critical\n  - Memory > 80% → Warning\n  - Packet loss > 2% → Warning\n  - Node unreachable → Critical\n  - Attack detected → Critical\n- Sound visual: screen edge flash (red for critical)\n- Escalation: unacked critical → bigger flash + counter\n\n### 7. OPERATOR (cesium_man.glb)\n- Load cesium_man.glb as NOC operator (scale 0.8x)\n- Sits at control desk (multiple monitors)\n- Animations:\n  - Monitoring: looking at screens (head turns)\n  - Alert: stands up, points at screen\n  - Typing: hands on keyboard (mitigating)\n  - Relaxed: leans back (all clear)\n- Desk: 3 monitors (showing topology, logs, alerts)\n- Coffee: mug on desk (steam particles)\n- Click operator: shift stats (uptime, alerts handled)\n- Mood: stressed (many alerts) / calm (all clear)\n\n### 8. SECURITY BADGES (damaged_helmet.glb × 5)\n- Load damaged_helmet.glb as achievement badges:\n  1. \"First Watch\" — monitor for 1 minute\n  2. \"Threat Hunter\" — mitigate 3 attacks\n  3. \"Uptime Guardian\" — keep all servers online 2 min\n  4. \"Log Reader\" — find 5 error patterns\n  5. \"NOC Master\" — handle 10 alerts\n- Badge: golden glow, appears on unlock\n- Collection: \"Security Badges: X/5\"\n- All 5: \"Chief Security Officer\" + network turns gold\n\n### 9. DASHBOARD MODES (M key cycles)\n- Mode 1: Overview (default)\n  - Full topology + all panels\n- Mode 2: Focus (single node)\n  - Zoomed to one node, detailed metrics\n  - Connected nodes shown, others dimmed\n- Mode 3: War Room (attack mode)\n  - Red tint, attack highlights, mitigation tools\n  - Larger alert cards, threat creatures prominent\n- Mode 4: Zen (minimal)\n  - Just topology, no panels\n  - Slow orbit, ambient particles\n  - For \"everything is fine\" moments\n\n### 10. WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  nodes_total: nodeCount,\n  nodes_online: onlineCount,\n  edges_active: edgeCount,\n  total_throughput: throughputGbps,\n  active_alerts: alertCount,\n  critical_alerts: criticalCount,\n  attacks_detected: attackCount,\n  attacks_mitigated: mitigatedCount,\n  threats_visible: threatCount,\n  log_rate: logsPerSecond,\n  operator_mood: operatorMood,\n  dashboard_mode: currentMode,\n  badges_earned: badgeCount,\n  session_uptime: uptimeSeconds,\n  selected_node: selectedNode || 'none',\n  camera_position: {x, y, z}\n};\n```",
+      "difficulty": "hard",
+      "tags": [
+        "network",
+        "monitoring",
+        "topology",
+        "traffic",
+        "security",
+        "alerts",
+        "logs",
+        "graph-layout",
+        "real-time",
+        "operations"
+      ],
+      "expected_assets": [
+        "operator",
+        "threat",
+        "server_badge",
+        "node_block"
+      ],
+      "criteria": [
+        {
+          "id": "network_topology",
+          "description": "30 nodes in 3D force-directed layout. 45 edges with traffic animation. Different node types (routers, switches, servers). Labels visible.",
+          "check_type": "scene_graph",
+          "verification_hint": "Verify nodes_total >= 30. Check edges_active >= 45. Verify different node sizes/colors. Check particle flow along edges. Verify labels (text) visible."
+        },
+        {
+          "id": "traffic_monitoring",
+          "description": "Real-time traffic updates. Edge utilization changes color. Charts show throughput. Protocol mix visible.",
+          "check_type": "state_change",
+          "verification_hint": "Verify total_throughput > 0. Check edge colors change over time (utilization). Verify charts update. Check protocol pie chart."
+        },
+        {
+          "id": "attack_detection",
+          "description": "Attacks occur every 30-60s. Threat creatures (fox.glb) appear. Alerts generated. Mitigation actions work.",
+          "check_type": "interaction",
+          "verification_hint": "Wait for attack, verify attacks_detected increases. Check threat creature visible. Click to mitigate, verify attacks_mitigated increases. Check alert appears."
+        },
+        {
+          "id": "server_status",
+          "description": "15 servers (node_block.glb) with status LEDs. Metrics (CPU/memory/disk). Click for details. Status changes over time.",
+          "check_type": "scene_graph",
+          "verification_hint": "Verify 15 server nodes. Check LED colors (green/yellow/red). Click server, verify detail panel. Check metrics change over time."
+        },
+        {
+          "id": "log_stream",
+          "description": "Scrolling log text. Multiple levels (INFO/WARN/ERROR). Filtering works. Search highlights. Rate 5-20 lines/sec.",
+          "check_type": "visual",
+          "verification_hint": "Verify log_rate > 0. Check different colored lines (white/yellow/red). Click level filter, verify filtering. Type search, verify highlighting."
+        },
+        {
+          "id": "alert_system",
+          "description": "Alert cards appear. Severity levels (critical/warning/info). Acknowledge on click. Auto-resolve. Escalation for unacked.",
+          "check_type": "interaction",
+          "verification_hint": "Wait for alert, verify active_alerts > 0. Check alert card visible. Click to ack, verify it stops pulsing. Check critical alerts flash screen edge."
+        },
+        {
+          "id": "operator_avatar",
+          "description": "Operator (cesium_man.glb) at desk. Reacts to alerts (stands up). Types when mitigating. Mood changes with alert load.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify operator visible at desk. During alert, verify animation changes (stands/points). Check operator_mood changes. Verify typing animation during mitigation."
+        },
+        {
+          "id": "dashboard_modes",
+          "description": "M key cycles 4 modes: Overview, Focus, War Room, Zen. Each has distinct layout and emphasis.",
+          "check_type": "input_response",
+          "verification_hint": "Press M, verify dashboard_mode changes. Check layout differs per mode. Verify War Room has red tint. Verify Zen is minimal."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [
+            "nodes_total",
+            "nodes_online",
+            "edges_active",
+            "total_throughput",
+            "selected_node",
+            "camera_position"
+          ],
+          "assets": [
+            "operator",
+            "threat",
+            "server_badge",
+            "node_block"
+          ],
+          "criteria": [
+            "network_topology",
+            "traffic_monitoring"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4
+          ],
+          "state_fields": [
+            "attacks_detected",
+            "attacks_mitigated"
+          ],
+          "assets": [
+            "operator",
+            "threat",
+            "server_badge",
+            "node_block"
+          ],
+          "criteria": [
+            "attack_detection",
+            "server_status"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            5,
+            6
+          ],
+          "state_fields": [
+            "critical_alerts",
+            "log_rate"
+          ],
+          "assets": [
+            "operator",
+            "threat",
+            "server_badge",
+            "node_block"
+          ],
+          "criteria": [
+            "log_stream",
+            "alert_system"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            7,
+            8,
+            9
+          ],
+          "state_fields": [
+            "active_alerts",
+            "threats_visible",
+            "operator_mood",
+            "dashboard_mode",
+            "badges_earned",
+            "session_uptime"
+          ],
+          "assets": [
+            "operator",
+            "threat",
+            "server_badge",
+            "node_block"
+          ],
+          "criteria": [
+            "operator_avatar",
+            "dashboard_modes"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

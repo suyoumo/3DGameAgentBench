@@ -1,0 +1,116 @@
+{
+  "name": "Survival: Last Haven",
+  "description": "长程生存建造：资源采集、合成、建造、饥渴/生命值管理、昼夜循环、敌人威胁。多系统协同。所有判定基于 __arena_state 的键盘可触发变化（state_diff 通道），不依赖鼠标。",
+  "version": "1.0",
+  "difficulty_tier": "expert",
+  "assets": {
+    "survivor": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - player survivor"
+    },
+    "creature": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated creature - wildlife / hostile creature"
+    },
+    "resource": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - resource node (repurposed)"
+    },
+    "structure": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - building / crafted structure"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Build with the three.js r185 bundled with this host (see THREE.JS STACK below); GLTFLoader and DRACOLoader come attached to `THREE` by arena-boot.js.\n2. Use Arena.AssetLoader (from /assets/_shared/arena-engine.js) to load the GLB assets; it auto-configures DRACOLoader.\n3. Expose window.__arena_state every frame with EXACTLY the fields in the STATE CONTRACT below.\n4. Every state field must change via KEYBOARD input (WASD/arrows/Space/E/Q/C/1-4/F) so automated verification can trigger it — do NOT gate any required state behind mouse-only interaction.\n5. Write a complete, working implementation that fully realizes ALL features below — prioritize correctness over line count.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "last_haven",
+      "text": "Build a survival crafting game as a single self-contained HTML file using Three.js.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR CODE HERE\n</script>\n</body></html>\n```\n\n## FEATURES\n\n### 1. WORLD & RESOURCES\n- A 120x120 terrain with resource nodes:\n  - Trees (wood), rocks (stone), bushes (food/berries)\n- Player (cesium_man.glb) moves with WASD\n- Harvest a resource by pressing E near it (adds to inventory)\n\n### 2. SURVIVAL STATS\n- Health, Hunger, Thirst (all 0-100)\n- Hunger and Thirst decay over time; when they hit 0, Health drains\n- Eating food (press 1) restores Hunger; drinking (press 2) restores Thirst\n\n### 3. INVENTORY & CRAFTING\n- Inventory holds wood, stone, food\n- Press C opens the crafting menu\n- Recipes:\n  - Campfire: 5 wood (lets you cook, restores warmth)\n  - Wall: 3 wood + 2 stone (defense structure)\n  - Cooked food: 1 food + campfire nearby (better hunger restore)\n- Crafting consumes materials and adds the crafted item/structure\n\n### 4. BUILDING\n- Press B to place a built structure (wall/campfire) near the player\n- Structures appear in the world (box_animated.glb)\n\n### 5. DAY/NIGHT & THREATS\n- Day/night cycle (time_of_day advances)\n- At night, hostile creatures (fox.glb) spawn and attack the player\n- Creatures damage Health on contact; walls block them\n- Player can attack creatures (Space)\n\n### STATE CONTRACT (window.__arena_state, update every frame)\n```javascript\nwindow.__arena_state = {\n  player_x: number, player_z: number,    // changes with WASD\n  health: number, hunger: number, thirst: number,  // 0-100\n  wood: number, stone: number, food: number,       // inventory\n  food_eaten: number,                              // times eaten\n  water_drank: number,\n  craft_menu_open: boolean,             // true while crafting menu shown (C key)\n  items_crafted: number,                // total crafted\n  campfires_built: number,\n  walls_built: number,\n  structures_placed: number,\n  time_of_day: string,                  // 'day'|'night'\n  day_count: number,\n  creatures_alive: number,\n  creatures_killed: number,\n  game_status: string,                  // 'playing'|'dead'\n  fps: number\n};\n```\n\n### QUALITY\n- All state fields must respond to keyboard input as specified\n- Survival stats must decay and be restorable\n- Crafting must consume materials and produce items\n- Day/night must cycle; creatures spawn at night\n- No console errors on load",
+      "difficulty": "expert",
+      "tags": [
+        "survival",
+        "crafting",
+        "building",
+        "resource-management",
+        "day-night",
+        "hunger",
+        "long-horizon"
+      ],
+      "expected_assets": [
+        "survivor",
+        "creature",
+        "resource",
+        "structure"
+      ],
+      "criteria": [
+        {
+          "id": "player_moves",
+          "description": "Pressing W changes player_x or player_z.",
+          "check_type": "state_change",
+          "verification_hint": "Hold KeyW; assert player_x or player_z changed."
+        },
+        {
+          "id": "harvest_resource",
+          "description": "Pressing E near a resource node increases wood/stone/food.",
+          "check_type": "state_change",
+          "verification_hint": "Move near a tree/rock/bush, press KeyE; assert wood/stone/food increased."
+        },
+        {
+          "id": "hunger_thirst_decay",
+          "description": "hunger and thirst decrease over time.",
+          "check_type": "state_change",
+          "verification_hint": "Wait 10s; assert hunger and thirst decreased from baseline."
+        },
+        {
+          "id": "eat_restores_hunger",
+          "description": "Pressing 1 with food>0 restores hunger and decreases food.",
+          "check_type": "state_change",
+          "verification_hint": "Press Digit1 with food>0; assert hunger increased, food decreased, food_eaten increased."
+        },
+        {
+          "id": "drink_restores_thirst",
+          "description": "Pressing 2 restores thirst (water_drank increases).",
+          "check_type": "state_change",
+          "verification_hint": "Press Digit2; assert thirst increased and water_drank increased."
+        },
+        {
+          "id": "craft_menu_toggles",
+          "description": "Pressing C toggles craft_menu_open.",
+          "check_type": "state_change",
+          "verification_hint": "Press KeyC; assert craft_menu_open==true. Press KeyC again; assert false."
+        },
+        {
+          "id": "crafting_consumes_and_produces",
+          "description": "Crafting a wall (3 wood + 2 stone) decreases wood/stone and increases items_crafted and walls_built.",
+          "check_type": "state_change",
+          "verification_hint": "With enough materials, craft a wall; assert wood/stone decreased, items_crafted and walls_built increased."
+        },
+        {
+          "id": "day_night_cycle",
+          "description": "time_of_day cycles between 'day' and 'night' over time; day_count increases.",
+          "check_type": "state_change",
+          "verification_hint": "Wait for the cycle; assert time_of_day changes and day_count increases."
+        },
+        {
+          "id": "night_creatures",
+          "description": "At night, creatures spawn (creatures_alive > 0); attacking with Space kills them (creatures_killed increases).",
+          "check_type": "state_change",
+          "verification_hint": "At night, assert creatures_alive > 0; attack with Space; assert creatures_killed increased."
+        },
+        {
+          "id": "health_death",
+          "description": "When health reaches 0, game_status becomes 'dead'.",
+          "check_type": "state_change",
+          "verification_hint": "Reduce health to 0 (starvation/creature damage or test hook); assert game_status=='dead'."
+        },
+        {
+          "id": "no_load_errors",
+          "description": "The page loads with no console errors and all 4 GLB assets return HTTP 200.",
+          "check_type": "console_error",
+          "verification_hint": "Assert console_errors has no error-level entries; assert asset_requests all ok==true."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier_basis": "pre-existing, basis unrecorded"
+}

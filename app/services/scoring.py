@@ -1,0 +1,188 @@
+"""Single source of truth for turning judge output into a run score.
+
+Every writer of `ModelRun.score` MUST go through `score_run()`. Before this module
+existed there were two scoring paths (the orchestrator and an ad-hoc reconciliation
+script) with different formulas, which is how runs ended up with 2x duplicate
+judge rows yet a score of 1.0.
+
+Two rules this module enforces:
+
+1. A criterion is scored at most once (dedupe on criterion_id) and only if it was
+   actually declared in the suite's criteria list. A judge that emits duplicate or
+   invented criterion_ids can no longer move the score.
+2. Harness failure is not model failure. When the judge could not produce a real
+   judgment (not logged in, CLI crashed, page never loaded, verdict unparseable),
+   `JudgeUnmeasurable` is raised instead of returning an all-FAIL result. The run
+   is then recorded as `unmeasurable` with score = NULL and excluded from the
+   leaderboard, rather than being recorded as a 0.0 the model earned.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+# Terminal ModelRun.status values.
+STATUS_COMPLETED = "completed"
+STATUS_FAILED = "failed"          # generation failed (model's problem)
+STATUS_UNMEASURABLE = "unmeasurable"  # judging failed (our problem)
+
+# evidence_type marking a criterion the judge never actually returned a verdict for.
+# These rows are kept for traceability but excluded from the score denominator.
+EVIDENCE_NOT_EVALUATED = "not_evaluated"
+
+# A verdict covering less than this fraction of criteria means the judge died
+# part-way through; the whole run is unmeasurable rather than partially scored.
+MIN_COVERAGE = 0.5
+
+
+class JudgeUnmeasurable(Exception):
+    """The judge could not measure this run. Never becomes a 0.0 score.
+
+    kind: short machine-readable cause.
+    retryable: False for causes where an immediate retry cannot help
+               (auth, quota, missing binary) — retrying those just burns
+               another judge invocation and produces the same failure.
+    """
+
+    NON_RETRYABLE = {"auth", "quota", "binary_missing", "cancelled"}
+
+    def __init__(self, kind: str, detail: str = ""):
+        self.kind = kind
+        self.detail = (detail or "")[:2000]
+        super().__init__(f"{kind}: {self.detail[:300]}" if self.detail else kind)
+
+    @property
+    def retryable(self) -> bool:
+        return self.kind not in self.NON_RETRYABLE
+
+
+# Judge-CLI output patterns that mean "the judge harness itself is broken".
+# Matched case-insensitively against the CLI's stdout/stderr when no verdict was
+# produced. Ordered: first match wins.
+#
+# Bare HTTP status codes are deliberately NOT matched on their own: judge reasoning is full
+# of "line 401" and "y=429", and an earlier version of this list mislabelled four perfectly
+# good runs as infrastructure failures. Every pattern needs a word neighbour.
+_INFRA_PATTERNS: list[tuple[str, str]] = [
+    ("auth", r"not logged in|please run\s*/login|unauthorized|invalid api ?key|authentication failed"
+             r"|api key (not found|missing|invalid)|please (log ?in|login)|401 (unauthorized|error)"
+             r"|http 401|未登录|请先登录"),
+    ("quota", r"rate ?limit(ed|ing|s)?\b|quota exceeded|insufficient balance|out of credits"
+              r"|too many requests|429 (too many|error)|http 429|额度(不足|用尽)|配额(不足|超限)"
+              r"|credit usage limit|upgrade your subscription|reached your .{0,20}limit"),
+    ("stream_idle", r"model stream idle timeout|ModelStreamIdleTimeoutError|ETIMEDOUT"
+                    r"|first payload timeout"),
+    ("service", r"custom model service error|service error|internal server error|500 internal"
+                r"|upstream (error|timeout)|model service unavailable|service unavailable"
+                r"|bad gateway|http 50[023]\b|50[023] (internal|bad gateway|service unavailable)"),
+]
+
+
+def detect_infra_failure(text: str | None) -> tuple[str, str] | None:
+    """Scan judge CLI output for evidence that the harness (not the model) failed.
+
+    Returns (kind, matched_line) or None.
+    """
+    if not text:
+        return None
+    haystack = text[-20000:]
+    for kind, pattern in _INFRA_PATTERNS:
+        m = re.search(pattern, haystack, re.IGNORECASE)
+        if m:
+            line_start = haystack.rfind("\n", 0, m.start()) + 1
+            line_end = haystack.find("\n", m.end())
+            line = haystack[line_start: line_end if line_end != -1 else None].strip()
+            return kind, line[:300]
+    return None
+
+
+@dataclass
+class ScoreOutcome:
+    score: float
+    passed: int
+    judged: int                 # criteria with a real judgment (score denominator)
+    declared: int               # criteria the suite asked about
+    duplicates_dropped: int = 0
+    unknown_ids_dropped: int = 0
+    not_evaluated: list[str] = field(default_factory=list)
+
+    @property
+    def coverage(self) -> float:
+        return self.judged / self.declared if self.declared else 0.0
+
+    def as_metrics(self) -> dict:
+        """Compact record of how the score was derived, stored on the run."""
+        return {
+            "score": self.score,
+            "passed": self.passed,
+            "judged": self.judged,
+            "declared": self.declared,
+            "coverage": round(self.coverage, 3),
+            "duplicates_dropped": self.duplicates_dropped,
+            "unknown_ids_dropped": self.unknown_ids_dropped,
+            "not_evaluated": self.not_evaluated,
+        }
+
+
+def dedupe_results(criteria: list[dict], results: list[dict]) -> tuple[list[dict], int, int]:
+    """One row per declared criterion, first judgment wins.
+
+    Returns (rows, duplicates_dropped, unknown_ids_dropped).
+    """
+    declared_ids = [c["id"] for c in (criteria or []) if c.get("id")]
+    declared = set(declared_ids)
+    seen: dict[str, dict] = {}
+    duplicates = 0
+    unknown = 0
+    for r in results or []:
+        cid = r.get("criterion_id")
+        if not cid:
+            unknown += 1
+            continue
+        if declared and cid not in declared:
+            unknown += 1
+            continue
+        if cid in seen:
+            duplicates += 1
+            continue
+        seen[cid] = r
+    # Preserve suite order so stored rows read in the same order as criteria.json
+    ordered = [seen[cid] for cid in declared_ids if cid in seen]
+    ordered += [r for cid, r in seen.items() if cid not in declared]
+    return ordered, duplicates, unknown
+
+
+def score_run(criteria: list[dict], results: list[dict]) -> tuple[ScoreOutcome, list[dict]]:
+    """Compute the score for one run. Raises JudgeUnmeasurable if it cannot be scored.
+
+    Returns (outcome, rows_to_store) where rows_to_store is deduped.
+    """
+    declared = len([c for c in (criteria or []) if c.get("id")])
+    if not declared:
+        raise JudgeUnmeasurable("no_criteria", "run has no declared criteria")
+
+    rows, duplicates, unknown = dedupe_results(criteria, results)
+
+    judged_rows = [r for r in rows if r.get("evidence_type") != EVIDENCE_NOT_EVALUATED]
+    not_evaluated = [r["criterion_id"] for r in rows if r.get("evidence_type") == EVIDENCE_NOT_EVALUATED]
+
+    if not judged_rows:
+        raise JudgeUnmeasurable("no_verdict", "judge returned no usable per-criterion verdict")
+    if len(judged_rows) / declared < MIN_COVERAGE:
+        raise JudgeUnmeasurable(
+            "partial_verdict",
+            f"judge only returned {len(judged_rows)}/{declared} criteria (< {int(MIN_COVERAGE*100)}% coverage)",
+        )
+
+    passed = sum(1 for r in judged_rows if r.get("passed"))
+    outcome = ScoreOutcome(
+        score=passed / len(judged_rows),
+        passed=passed,
+        judged=len(judged_rows),
+        declared=declared,
+        duplicates_dropped=duplicates,
+        unknown_ids_dropped=unknown,
+        not_evaluated=not_evaluated,
+    )
+    return outcome, rows

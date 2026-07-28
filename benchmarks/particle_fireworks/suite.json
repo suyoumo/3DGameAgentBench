@@ -1,0 +1,201 @@
+{
+  "name": "Particle Fireworks Show",
+  "description": "粒子烟花秀：多种烟花类型、物理模拟、音乐同步、编排系统、交互发射、3D粒子特效。测试粒子系统、物理模拟、GPU渲染、音频同步、编排设计。",
+  "version": "1.0",
+  "assets": {
+    "spectator": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - firework spectator"
+    },
+    "drone": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - firework drone / launcher"
+    },
+    "trophy": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - pyrotechnics award"
+    },
+    "shell": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - firework shell / mortar tube"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All 4 GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "grand_finale",
+      "text": "Build a particle fireworks show on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## FIREWORKS LOGIC TO IMPLEMENT\n\n### 1. PARTICLE SYSTEM ENGINE\n- GPU-accelerated particles (instanced geometry or points):\n  - Max 50,000 active particles\n  - Per-particle: position, velocity, color, size, life, type\n  - Update: physics integration (gravity, drag, wind)\n  - Rendering: point sprites with size attenuation\n  - Blending: additive (glow effect)\n- Particle lifecycle:\n  - Spawn: initial position + velocity + color\n  - Live: physics update, fade over lifetime\n  - Die: remove when life <= 0 or alpha < 0.01\n- Physics:\n  - Gravity: -9.8 m/s² (configurable)\n  - Drag: velocity *= 0.98 per frame\n  - Wind: horizontal force (0-5 m/s, direction varies)\n  - Turbulence: Perlin noise displacement\n- Color: HSL with lifetime fade (bright → dim → transparent)\n- Trails: each particle leaves fading trail (last 5 positions)\n\n### 2. FIREWORK TYPES (10 varieties)\n- Peony: spherical burst (200 particles, uniform)\n- Chrysanthemum: spherical with trails (300 particles, long life)\n- Willow: drooping trails (200 particles, high drag, gold)\n- Palm: thick rising trails then burst (100 particles)\n- Ring: flat ring burst (150 particles, planar)\n- Heart: heart-shaped burst (200 particles, parametric)\n- Spiral: rotating spiral burst (250 particles, angular velocity)\n- Crossette: splits into 4 sub-bursts (50→200 particles)\n- Kamuro: golden waterfall (300 particles, very long life)\n- Strobe: flashing particles (200 particles, blink on/off)\n- Each type: unique color palette, size, lifetime, physics\n- Selection: number keys 1-0 choose type for manual launch\n\n### 3. LAUNCH MECHANICS\n- Mortar launch: shell rises from ground (trail), explodes at apex\n  - Launch tube: cylinder at ground level\n  - Shell: rising particle with spark trail\n  - Apex detection: velocity.y <= 0 → explode\n  - Explosion: spawn burst particles at apex\n- Launch parameters:\n  - Angle: 70-90° (vertical spread)\n  - Velocity: 30-60 m/s (determines height)\n  - Delay: 0-5s (for sequences)\n  - Position: x/z on launch field (100m × 50m)\n- Auto-launch: random fireworks every 1-3s\n- Manual launch: click sky position → firework explodes there\n- Rapid fire: hold mouse → continuous launch (5/s)\n\n### 4. SHOW CHOREOGRAPHY\n- Sequencer: timeline-based show programming\n  - 8 launch positions (spread across field)\n  - Timeline: 60-second show\n  - Events: launch(type, position, time, color)\n  - Patterns:\n    - Fan: 5 launches in arc (0.2s apart)\n    - Cascade: left-to-right sequence (0.5s apart)\n    - Finale: all positions rapid (0.1s apart, 10s)\n    - Heartbeat: 2 launches, pause, 2 launches (rhythm)\n- Preset shows (P key cycles):\n  1. \"Opening\": slow, single colors, building\n  2. \"Rainbow\": sequential colors across positions\n  3. \"Symphony\": synchronized with music beats\n  4. \"Grand Finale\": everything at once, 15s\n- Edit mode: E key → place events on timeline\n- Playback: Space → play show from start\n\n### 5. MUSIC SYNC\n- Simulated music (no audio file, beat-based):\n  - BPM: 120 (beat every 0.5s)\n  - Measures: 4 beats per measure\n  - Phrases: 4 measures per phrase\n- Sync rules:\n  - Beat: small firework (peony, single color)\n  - Measure start: medium firework (chrysanthemum)\n  - Phrase start: large firework (willow + crossette)\n  - Crescendo: rapid fire increasing intensity\n  - Drop: silence then massive burst\n- Visual beat indicator: pulsing ring at bottom\n- Music mode: M key toggles sync on/off\n- Intensity: follows simulated volume envelope\n\n### 6. SKY & ENVIRONMENT\n- Night sky: dark gradient (navy → black)\n- Stars: 2000 point particles (twinkle animation)\n- Moon: large sphere (emissive white, top-right)\n- Clouds: 10 translucent planes (slow drift)\n  - Fireworks illuminate clouds from below (color bleed)\n- City skyline: silhouette (dark boxes, lit windows)\n  - 30 buildings, varying heights (20-100m)\n  - Windows: random lit (yellow dots)\n  - Reflection: fireworks reflect in windows (flash)\n- Ground: dark plane (launch field)\n  - Launch tubes: 8 cylinders (visible)\n  - Crowd area: spectator zone\n- Fog: subtle (far=200m, dark blue)\n\n### 7. SPECTATORS (cesium_man.glb × 30)\n- Load cesium_man.glb as spectators (scale 0.8x)\n- 30 spectators in crowd area (facing sky)\n- Animations:\n  - Idle: standing, looking up\n  - Cheer: arms up, jump (on big bursts)\n  - Point: arm toward firework (on launch)\n  - Clap: hands together (on finale)\n- Reactions:\n  - Small firework: slight look up\n  - Big firework: cheer + point\n  - Finale: continuous cheering\n  - Heart shape: \"aww\" (hands on chest)\n- Crowd noise visual: particle burst above crowd (cheering)\n- Click spectator: \"Best show ever!\" speech bubble\n\n### 8. DRONE SHOW (fox.glb × 10)\n- Load fox.glb as firework drones (scale 0.3x, metallic)\n- 10 drones in formation (V-shape)\n- Drone show mode (D key):\n  - Drones fly to positions (formation changes)\n  - Each drone emits colored light (LED)\n  - Formations: circle, star, heart, arrow, wave\n  - Transition: smooth flight between formations (3s)\n- Drones + fireworks: combined show\n  - Drones frame the fireworks\n  - Synchronized: drones pulse with explosions\n- Click drone: changes its color\n- Drone trails: light trails behind each drone\n\n### 9. INTERACTIVE MODE\n- Click sky: launch firework at click position\n- Drag: aim launch direction (slingshot)\n- Scroll: change firework size (small/medium/large)\n- Number keys 1-0: select firework type\n- Space: random burst at center\n- F: full auto mode (continuous random)\n- G: gravity toggle (normal/low/zero)\n  - Zero-G: particles float (dreamy effect)\n  - Low-G: slow fall (moon-like)\n- W: wind toggle (off/light/strong)\n- C: color mode (random/rainbow/mono/warm/cool)\n- R: reset (clear all particles)\n\n### 10. AWARDS (damaged_helmet.glb × 5)\n- Load damaged_helmet.glb as pyrotechnics awards:\n  1. \"First Spark\" — launch first firework\n  2. \"Pyrotechnician\" — launch 50 fireworks\n  3. \"Show Director\" — complete a preset show\n  4. \"Drone Pilot\" — fly all 5 formations\n  5. \"Grand Master\" — 10000 particles active simultaneously\n- Award: golden glow, appears with fanfare\n- Collection: \"Awards: X/5\"\n- All 5: \"Master Pyrotechnician\" + ultimate finale (30s)\n\n### 11. WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  particles_active: activeParticles,\n  fireworks_launched: totalLaunched,\n  current_type: selectedType,\n  show_playing: isShowPlaying,\n  show_progress: showTimeSeconds,\n  music_sync: isMusicSync,\n  beat_count: beatNumber,\n  drone_mode: isDroneShow,\n  drone_formation: currentFormation,\n  gravity_mode: gravityMode,\n  wind_mode: windMode,\n  color_mode: colorMode,\n  spectators_cheering: isCrowdCheering,\n  awards_earned: awardCount,\n  camera_mode: cameraMode,\n  fps: currentFPS\n};\n```",
+      "difficulty": "hard",
+      "tags": [
+        "particles",
+        "fireworks",
+        "physics",
+        "gpu",
+        "choreography",
+        "music-sync",
+        "drone-show",
+        "night-sky",
+        "interactive",
+        "spectacle"
+      ],
+      "expected_assets": [
+        "spectator",
+        "drone",
+        "trophy",
+        "shell"
+      ],
+      "criteria": [
+        {
+          "id": "particle_system",
+          "description": "Particle system renders thousands of particles. Additive blending (glow). Physics (gravity, drag). Trails. Lifetime fade.",
+          "check_type": "visual",
+          "verification_hint": "Verify particles_active > 0 after launch. Check particles fall (gravity). Verify trails (fading paths). Check additive blending (bright overlaps)."
+        },
+        {
+          "id": "firework_types",
+          "description": "10 firework types with distinct patterns: peony, chrysanthemum, willow, ring, heart, spiral, etc. Number keys select type.",
+          "check_type": "interaction",
+          "verification_hint": "Press 1-0, verify current_type changes. Launch each type, verify different patterns. Check heart shape, ring shape, spiral rotation."
+        },
+        {
+          "id": "launch_mechanics",
+          "description": "Shell rises from ground with trail. Explodes at apex. Burst particles spawn. Launch angle/velocity affect height.",
+          "check_type": "physics",
+          "verification_hint": "Launch firework, verify shell rises (y increases). Verify explosion at apex (particles spawn). Check trail behind shell. Verify height varies with velocity."
+        },
+        {
+          "id": "show_choreography",
+          "description": "Preset shows play (P key). Timeline-based sequences. Patterns: fan, cascade, finale. Space plays show.",
+          "check_type": "interaction",
+          "verification_hint": "Press P, verify show_playing=true. Watch show_progress advance. Verify patterned launches (fan/cascade). Check finale (rapid fire)."
+        },
+        {
+          "id": "music_sync",
+          "description": "M key toggles music sync. Fireworks launch on beats. Intensity follows volume. Beat indicator visible.",
+          "check_type": "state_change",
+          "verification_hint": "Press M, verify music_sync=true. Check fireworks launch on beat_count changes. Verify beat indicator pulses. Check intensity varies."
+        },
+        {
+          "id": "environment",
+          "description": "Night sky with stars, moon, clouds. City skyline silhouette. Clouds illuminated by fireworks. Stars twinkle.",
+          "check_type": "visual",
+          "verification_hint": "Verify stars visible (points). Check moon sphere. Verify city skyline (dark boxes). Check clouds illuminate during firework (color change)."
+        },
+        {
+          "id": "spectator_reactions",
+          "description": "30 spectators (cesium_man.glb) in crowd. React to fireworks: cheer, point, clap. Crowd noise visual.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify 30 spectators visible. Launch big firework, verify spectators_cheering=true. Check arm animations. Verify crowd particle burst."
+        },
+        {
+          "id": "drone_show",
+          "description": "10 drones (fox.glb) in formation. D key toggles drone show. Formations change (circle, star, heart). Light trails.",
+          "check_type": "interaction",
+          "verification_hint": "Press D, verify drone_mode=true. Check drones in formation. Wait for formation change, verify drone_formation changes. Check light trails."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [
+            "particles_active",
+            "current_type"
+          ],
+          "assets": [
+            "spectator",
+            "drone",
+            "trophy",
+            "shell"
+          ],
+          "criteria": [
+            "particle_system"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4,
+            5
+          ],
+          "state_fields": [
+            "show_playing",
+            "show_progress",
+            "music_sync",
+            "beat_count"
+          ],
+          "assets": [
+            "spectator",
+            "drone",
+            "trophy",
+            "shell"
+          ],
+          "criteria": [
+            "launch_mechanics",
+            "show_choreography",
+            "music_sync"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            6,
+            7
+          ],
+          "state_fields": [
+            "spectators_cheering"
+          ],
+          "assets": [
+            "spectator",
+            "drone",
+            "trophy",
+            "shell"
+          ],
+          "criteria": [
+            "environment",
+            "spectator_reactions"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            8,
+            9,
+            10
+          ],
+          "state_fields": [
+            "fireworks_launched",
+            "drone_mode",
+            "drone_formation",
+            "gravity_mode",
+            "wind_mode",
+            "color_mode",
+            "awards_earned",
+            "camera_mode",
+            "fps"
+          ],
+          "assets": [
+            "spectator",
+            "drone",
+            "trophy",
+            "shell"
+          ],
+          "criteria": [
+            "firework_types",
+            "drone_show"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

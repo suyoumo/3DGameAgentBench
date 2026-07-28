@@ -1,0 +1,202 @@
+{
+  "name": "Notre-Dame Time Travel",
+  "description": "Notre-Dame de Paris across 4 eras: construction (1163), medieval (1400s), modern (2000s), post-fire (2019). Time-travel interaction with era switching, historical events, architectural detail progression, atmospheric changes per period.",
+  "version": "1.0",
+  "assets": {
+    "visitor": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - time traveler / visitor character"
+    },
+    "gargoyle": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated creature - repurposed as gargoyle/chimera that animates in medieval era"
+    },
+    "artifact": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - historical artifact collectible per era"
+    },
+    "scaffold": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - construction scaffolding / crane elements"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CharacterEntity, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All 4 GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "four_eras",
+      "text": "Build a Notre-Dame de Paris time-travel architectural experience on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD, minimap\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `Arena.CollisionUtils.checkDistance(a,b,r)`\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## EXPERIENCE LOGIC TO IMPLEMENT\n\n### 1. NOTRE-DAME ARCHITECTURE (Procedural)\n- Full cathedral geometry built from primitives:\n  - Main nave: 130m long, 48m wide, 35m high (box + arched roof)\n  - Two bell towers: 69m high, 15m square base\n  - Flying buttresses: 12 arched supports on each side\n  - Rose window (west): 9.6m diameter circular tracery (torus + radial spokes)\n  - Three portals: pointed arch geometry with recessed layers\n  - Spire: 96m needle (cone on octagonal base) — present/absent per era\n  - Gallery of Kings: 28 statue niches (small cylinders in row)\n  - Gargoyle positions: 12 perches on tower edges\n- Material: limestone (warm beige, slight roughness variation)\n- Scale: 1 unit = 1 meter, camera starts 100m away for full view\n\n### 2. FOUR ERAS (T key cycles, 1-4 direct select)\n- **Era 1: Construction (1163-1345)**\n  - Cathedral 60% complete: nave done, towers half-built, no spire\n  - Scaffolding (box_animated.glb × 20): wooden poles + platforms on towers\n  - Construction crane (procedural: wooden arm + rope + counterweight)\n  - Workers: 10 small figures moving on scaffolding (simple animation)\n  - Atmosphere: dusty, warm afternoon light, construction sounds visual (particles)\n  - Ground: muddy, stone blocks scattered, wooden carts\n  - Interactive: click crane to lift stone block (animation)\n\n- **Era 2: Medieval Glory (1431)**\n  - Cathedral complete: full structure, spire present, stained glass glowing\n  - Gargoyles (fox.glb × 6): perched on towers, animate (turn head) when player near\n  - Market square: 20 market stalls (colored canopies) in front\n  - Citizens: 15 cesium_man.glb instances walking (scale 0.9x, medieval tint)\n  - Atmosphere: golden hour, warm light, festive banners on facade\n  - Bells: click tower to ring (visual shake + expanding ring particles)\n  - Interactive: enter nave (walk inside), see candle-lit interior\n\n- **Era 3: Modern Day (2019 pre-fire)**\n  - Cathedral pristine: clean stone, tourist crowds, modern surroundings\n  - Tourists: 25 cesium_man.glb (varied colors, some taking photos)\n  - Traffic: cars on nearby road (ferrari.glb not available, use boxes)\n  - Information plaques: glowing points that show historical text on hover\n  - Atmosphere: clear blue sky, bright daylight, urban ambient\n  - Interior accessible: full nave with pews, altar, stained glass colors\n  - Interactive: climb towers (spiral staircase, 422 steps → panoramic view)\n\n- **Era 4: After Fire (April 2019)**\n  - Spire GONE (collapsed), roof partially destroyed (charred beams visible)\n  - Smoke particles rising from roof (gray/black, continuous)\n  - Fire damage: blackened areas on upper walls, melted lead patches\n  - Firefighters: 5 figures with equipment around base\n  - Atmosphere: overcast, somber gray light, smoke haze\n  - Protective tarps over damaged sections (blue translucent planes)\n  - Interactive: place memorial candle (click ground, candle appears with glow)\n\n### 3. TIME TRAVEL MECHANICS\n- T key: cycle eras (1→2→3→4→1)\n- 1/2/3/4 keys: jump directly to era\n- Transition: 2s morph animation (geometry fades/scales between states)\n  - Construction elements fade in/out\n  - Spire grows/shrinks\n  - Colors shift (warm→golden→bright→gray)\n  - Particles change (dust→festive→none→smoke)\n- Timeline HUD: horizontal bar showing 1163—1431—2019—2019(fire)\n- Current era indicator: large text \"ERA X: [name]\" + year\n- Sound cue visual: screen flash on era change\n- Each era has unique ambient music visual (particle rhythm changes)\n\n### 4. VISITOR CHARACTER (cesium_man.glb)\n- Load cesium_man.glb as time traveler\n- WASD movement (5 m/s), mouse look (orbit camera around character)\n- Camera modes:\n  - Orbit: default, rotate around cathedral (mouse drag)\n  - Walk: first-person, walk around/inside (V key toggle)\n  - Aerial: top-down view of full complex (B key)\n  - Cinematic: auto-orbit slow rotation (C key)\n- Character visible in Walk mode, hidden in Orbit/Aerial\n- Interaction: E key to interact with era-specific objects\n- Scale: character 1.8m tall for reference against 69m towers\n\n### 5. GARGOYLES (fox.glb × 6)\n- Load fox.glb as gargoyles/chimeras (scale 0.8x, stone-gray material)\n- Positioned on tower edges and gallery\n- Era 2 (Medieval): gargoyles animate — turn head toward player within 15m\n- Era 1: not yet installed (absent)\n- Era 3: static stone (no animation)\n- Era 4: some damaged/fallen (2 on ground, 4 still perched)\n- Click gargoyle: camera zooms to gargoyle POV (looking down at city)\n- Visual: stone texture material, slight moss in Era 2\n\n### 6. HISTORICAL ARTIFACTS (damaged_helmet.glb × 4)\n- Load damaged_helmet.glb as era artifacts (one per era)\n- Era 1: mason's tool (on scaffolding platform)\n- Era 2: royal crown (in nave, on altar)\n- Era 3: tourist guidebook (on information desk)\n- Era 4: firefighter's helmet (at memorial site)\n- Collect: walk within 2m + press E\n- Collection unlocks: historical text panel (5 sentences about the era)\n- HUD: \"Artifacts: X/4\" + collection popup\n- All 4 collected: \"TIME MASTER\" achievement + golden glow on cathedral\n\n### 7. SCAFFOLDING & CONSTRUCTION (box_animated.glb × 20)\n- Load box_animated.glb as scaffold elements (scale: 0.3x, 3x, 0.3x for poles)\n- Era 1: 20 scaffold pieces on towers + nave roof\n  - Wooden poles (brown), platforms (tan), diagonal braces\n  - Construction crane: rotating arm (slow rotation animation)\n  - Stone blocks being lifted (animated up/down on rope)\n- Era 2-3: scaffolding absent (construction complete)\n- Era 4: modern metal scaffolding (gray) on damaged sections (5 pieces)\n- Interactive (Era 1): click crane → lifts block 10m (2s animation)\n- Visual: wood grain color, slight sway animation on platforms\n\n### 8. ATMOSPHERIC SYSTEMS\n- Per-era lighting:\n  - Era 1: warm directional (afternoon sun, 45° angle), dust particles\n  - Era 2: golden hour (low sun, orange tint), festive lanterns\n  - Era 3: bright noon (white light, clear), urban haze\n  - Era 4: overcast (flat gray, no shadows), smoke particles\n- Sky: gradient dome changes per era (blue→golden→bright→gray)\n- Ground: changes per era (mud→cobblestone→asphalt→wet asphalt)\n- Particle systems:\n  - Era 1: dust motes (500, brown, slow drift)\n  - Era 2: festive sparks (200, gold, rising)\n  - Era 3: none (clean)\n  - Era 4: smoke (1000, gray/black, rising from roof)\n- Fog: era-specific (none/light/none/heavy gray)\n\n### 9. INTERIOR EXPLORATION\n- Nave interior (accessible in Era 2, 3, 4):\n  - 3 aisles: central (12m wide) + 2 side (6m each)\n  - Columns: 14 per side (cylinder, 1.5m diameter, 20m high)\n  - Vaulted ceiling: ribbed arches (procedural curves)\n  - Stained glass windows: colored transparent planes (7 per side)\n  - Altar: raised platform at east end\n  - Pews: rows of boxes (Era 3 only)\n  - Candles: 50 point lights (Era 2), electric lights (Era 3)\n- Tower climb (Era 3): spiral staircase (helical path), 422 steps\n  - Camera follows up, panoramic view at top\n  - Gargoyle gallery at 46m level\n- Interior lighting changes with era (candles→electric→emergency)\n\n### 10. HUD & STATE\n- Top-left: Era indicator \"ERA X: [Name] — [Year]\"\n- Top-right: Timeline bar (4 dots, active highlighted)\n- Bottom-left: Artifacts collected (X/4) + current era hint\n- Bottom-right: Camera mode (Orbit/Walk/Aerial/Cinematic)\n- Center: Interaction prompts (\"Press E to collect\", \"Click to ring bell\")\n- Era transition: full-screen flash + era name banner (2s)\n- Achievement popups: \"Artifact found!\", \"Time Master!\"\n\n### 11. WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  era: currentEra,\n  era_name: eraName,\n  era_year: eraYear,\n  camera_mode: cameraMode,\n  artifacts_collected: artifactCount,\n  artifacts_total: 4,\n  gargoyles_active: activeGargoyles,\n  scaffolding_visible: scaffoldingCount,\n  spire_present: hasSpire,\n  interior_accessible: canEnterInterior,\n  visitor_position: {x, y, z},\n  transition_active: isTransitioning,\n  bells_rung: bellsRungCount,\n  candles_placed: candlesPlaced,\n  crane_operated: craneUsed,\n  time_master: allArtifactsCollected\n};\n```",
+      "difficulty": "expert",
+      "tags": [
+        "architecture",
+        "notre-dame",
+        "time-travel",
+        "era-switching",
+        "procedural-building",
+        "atmospheric",
+        "interior-exploration",
+        "historical",
+        "gargoyles",
+        "construction",
+        "paris"
+      ],
+      "expected_assets": [
+        "visitor",
+        "gargoyle",
+        "artifact",
+        "scaffold"
+      ],
+      "criteria": [
+        {
+          "id": "cathedral_geometry",
+          "description": "Notre-Dame cathedral is recognizable: nave, two towers, flying buttresses, rose window, portals, spire (in some eras). Built from primitives at correct proportions (~130m long, 69m towers).",
+          "check_type": "scene_graph",
+          "verification_hint": "Check scene has substantial geometry (100+ meshes). Verify tower-like structures (tall boxes). Verify arched elements. Check overall scale matches cathedral proportions."
+        },
+        {
+          "id": "era_switching",
+          "description": "T key or 1-4 keys switch between 4 eras. Visual changes occur: scaffolding appears/disappears, spire present/absent, lighting changes, particles change. era in state updates.",
+          "check_type": "input_response",
+          "verification_hint": "Press T or 2, verify era changes in state. Verify scaffolding_visible changes. Verify spire_present changes between era 1 (false) and era 2 (true). Check lighting/color changes."
+        },
+        {
+          "id": "construction_era",
+          "description": "Era 1 shows construction: scaffolding (box_animated.glb) visible on towers, crane present, workers visible, cathedral partially complete. Interactive crane operation.",
+          "check_type": "scene_graph",
+          "verification_hint": "Switch to era 1. Verify scaffolding_visible > 0. Verify scaffold meshes exist in scene. Check for crane geometry. Verify spire_present=false."
+        },
+        {
+          "id": "gargoyle_animation",
+          "description": "Gargoyles (fox.glb) positioned on towers. In Era 2, they animate (turn head) when player approaches. In other eras, static or absent.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Switch to era 2. Move visitor near gargoyle position. Verify gargoyle rotation changes (head turn). Check gargoyles_active > 0 in era 2."
+        },
+        {
+          "id": "artifact_collection",
+          "description": "4 artifacts (damaged_helmet.glb) exist, one per era. Player collects with E. artifacts_collected increments. Historical text appears on collection.",
+          "check_type": "interaction",
+          "verification_hint": "Find artifact in current era, press E, verify artifacts_collected increases. Switch eras, find next artifact. Verify collection persists across era changes."
+        },
+        {
+          "id": "atmospheric_changes",
+          "description": "Each era has distinct atmosphere: Era 1 dusty/warm, Era 2 golden/festive, Era 3 bright/clear, Era 4 gray/smoky. Particles, lighting, and sky change per era.",
+          "check_type": "visual",
+          "verification_hint": "Compare screenshots across eras. Verify lighting color/intensity changes. Verify particle systems differ (dust vs smoke vs none). Check sky/fog changes."
+        },
+        {
+          "id": "interior_exploration",
+          "description": "Player can enter cathedral interior (Walk mode). Interior has columns, vaulted ceiling, stained glass. Lighting differs per era (candles vs electric).",
+          "check_type": "interaction",
+          "verification_hint": "Switch to Walk mode (V), walk toward cathedral entrance. Verify camera moves inside. Check for column geometry and stained glass (colored transparent planes)."
+        },
+        {
+          "id": "camera_modes",
+          "description": "4 camera modes work: Orbit (default), Walk (V), Aerial (B), Cinematic (C). Each provides different perspective of the cathedral.",
+          "check_type": "input_response",
+          "verification_hint": "Press V, verify camera_mode='walk' and camera is at ground level. Press B, verify aerial top-down view. Press C, verify auto-rotation. Press V again for orbit."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [
+            "gargoyles_active",
+            "spire_present",
+            "transition_active",
+            "bells_rung",
+            "crane_operated"
+          ],
+          "assets": [
+            "visitor",
+            "gargoyle",
+            "artifact",
+            "scaffold"
+          ],
+          "criteria": [
+            "cathedral_geometry"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4,
+            5
+          ],
+          "state_fields": [
+            "camera_mode",
+            "visitor_position",
+            "time_master"
+          ],
+          "assets": [
+            "visitor",
+            "gargoyle",
+            "artifact",
+            "scaffold"
+          ],
+          "criteria": [
+            "gargoyle_animation",
+            "camera_modes"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            6,
+            7
+          ],
+          "state_fields": [
+            "artifacts_collected",
+            "artifacts_total",
+            "scaffolding_visible"
+          ],
+          "assets": [
+            "visitor",
+            "gargoyle",
+            "artifact",
+            "scaffold"
+          ],
+          "criteria": [
+            "artifact_collection"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            8,
+            9,
+            10
+          ],
+          "state_fields": [
+            "era",
+            "era_name",
+            "era_year",
+            "interior_accessible",
+            "candles_placed"
+          ],
+          "assets": [
+            "visitor",
+            "gargoyle",
+            "artifact",
+            "scaffold"
+          ],
+          "criteria": [
+            "era_switching",
+            "construction_era",
+            "atmospheric_changes",
+            "interior_exploration"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

@@ -1,0 +1,199 @@
+{
+  "name": "Colosseum: Gladiator Arena",
+  "description": "罗马斗兽场角斗体验：观众视角看台、竞技场战斗动画、地下通道探索、历史重现（角斗士vs野兽）、建筑剖面展示。测试环形建筑建模、NPC战斗动画、视角切换、历史叙事。",
+  "version": "1.0",
+  "assets": {
+    "gladiator": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - gladiator fighters and spectators"
+    },
+    "beast": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - repurposed as arena beast (lion/wolf)"
+    },
+    "trophy": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - gladiator helmet trophy / victory prize"
+    },
+    "column_piece": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - architectural fragment / underground mechanism"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CharacterEntity, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All 4 GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "games_of_rome",
+      "text": "Build a Colosseum gladiator arena experience on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## EXPERIENCE LOGIC TO IMPLEMENT\n\n### 1. COLOSSEUM ARCHITECTURE\n- Elliptical structure: 189m × 156m outer, 87m × 55m arena floor\n- 4 tiers of arches (80 arches per tier):\n  - Tier 1: Doric columns (simple cylinders)\n  - Tier 2: Ionic columns (scroll capitals)\n  - Tier 3: Corinthian columns (leaf capitals)\n  - Tier 4: solid wall with windows (Corinthian pilasters)\n- Seating (cavea): 50,000 capacity represented by:\n  - 3 tiers of seats (wedge-shaped sections, 20° incline)\n  - Seat rows: procedural small boxes in curved rows\n  - Color: marble white (lower) → stone gray (upper)\n- Arena floor: sand-colored plane (87×55m) with trap doors (8 dark squares)\n- Velarium: retractable awning (canvas texture, 4 sections, can deploy)\n- Imperial box: elevated platform at north end (purple canopy)\n- 80 entrance arches at ground level (numbered I-LXXX)\n- Partial ruin: south section collapsed (missing tiers, rubble)\n\n### 2. THREE VIEW MODES (V key cycles)\n- **Spectator Mode** (default):\n  - Camera in seating tier, looking down at arena\n  - Can rotate view (mouse drag), zoom (scroll)\n  - Crowd visible: 200 cesium_man.glb instances (tiny, varied colors)\n  - Crowd animation: random standing/sitting, cheering (arms up)\n  - HUD: \"SPECTATOR VIEW — Seat XX, Row XX\"\n\n- **Gladiator Mode** (V key):\n  - First-person on arena floor\n  - WASD movement on sand floor\n  - Can look up at towering stands (50m high walls)\n  - Feel the scale: tiny figure in vast arena\n  - Interactive: pick up weapon (E near weapon rack)\n  - HUD: \"GLADIATOR VIEW — Arena Floor\"\n\n- **Underground Mode** (V key):\n  - Below arena floor (hypogeum)\n  - Dark tunnels, cages, mechanisms\n  - Walk through service corridors\n  - See lift mechanisms (elevators for animals)\n  - Torch lighting (point lights every 5m)\n  - HUD: \"UNDERGROUND — Hypogeum Level\"\n\n### 3. GLADIATOR COMBAT (G key starts)\n- Activates combat demonstration:\n- 2 gladiators (cesium_man.glb, scale 1.2x):\n  - Murmillo: blue tint, sword + shield\n  - Retiarius: red tint, trident + net\n- Combat sequence (auto-play, 20s):\n  1. Salute: both face imperial box, arm raise (\"Ave Caesar!\")\n  2. Circle: orbit each other (3s)\n  3. Exchange: 3 attack/parry animations\n  4. Climax: one disarms the other\n  5. Mercy: winner raises sword, looks at emperor\n  6. Verdict: thumbs up → winner celebrates\n- Crowd reaction: cheering particles, standing animation\n- Camera: cinematic angles (switches between close-up and wide)\n- G key again: resets combat\n\n### 4. BEAST HUNT (H key starts)\n- Activates venatio (beast hunt) demonstration:\n- 3 beasts (fox.glb, scale 1.5x, brown/dark material):\n  - Released from trap doors (floor opens, beast rises)\n  - Run around arena (fast, erratic movement)\n- 1 hunter (cesium_man.glb): chases with spear\n- Sequence (15s):\n  1. Trap doors open (floor panels slide)\n  2. Beasts emerge (rise from below)\n  3. Chase: beasts run, hunter pursues\n  4. Capture: hunter corners beast\n- Crowd: excited cheering (faster animation)\n- Underground view: see beasts in cages before release\n\n### 5. UNDERGROUND (HYPOGEUM)\n- Below arena: network of tunnels and chambers\n- Layout: central corridor + 4 side chambers\n- Features:\n  - Animal cages: 6 iron-bar enclosures (fox.glb inside, pacing)\n  - Lift mechanisms: 4 wooden platforms on ropes (column_piece.glb)\n  - Weapon storage: racks of swords/shields (procedural)\n  - Slave quarters: small cells with straw floors\n  - Drainage channel: central water channel (blue plane)\n- Lighting: torches (warm point lights), very dark ambient (0.1)\n- Interactive: pull lever (E) to activate lift (platform rises 5m)\n- Atmosphere: damp, dark, oppressive (fog, dripping particles)\n\n### 6. CROWD SYSTEM (cesium_man.glb × 200)\n- 200 spectators in seating tiers (scale 0.3x for distance)\n- Varied colors: white/gray/tan (togas), some purple (senators)\n- Idle animation: subtle sway, random head turns\n- Cheer animation: arms up, bounce (triggered by combat events)\n- Wave: sequential stand/sit (Mexican wave, T key)\n- Density: lower tiers fuller, upper tiers sparse\n- Imperial box: 5 figures in purple, one with laurel crown\n\n### 7. ARCHITECTURAL CUTAWAY (X key)\n- Toggles transparent/cutaway view:\n- Outer wall becomes 50% transparent\n- Reveals internal structure: staircases, corridors, seating supports\n- Underground becomes visible from above\n- Labels appear: \"Tier 1: Doric\", \"Cavea\", \"Hypogeum\", \"Arena\"\n- Educational: shows engineering (radial walls, barrel vaults)\n- Camera auto-orbits slowly in cutaway mode\n- X key again: returns to solid view\n\n### 8. TROPHY COLLECTION (damaged_helmet.glb × 4)\n- Load damaged_helmet.glb as gladiator helmets:\n  1. Murmillo helmet (arena floor, after combat)\n  2. Retiarius helmet (weapon rack in underground)\n  3. Emperor's laurel crown (imperial box)\n  4. Champion's trophy (victory podium)\n- Collect: walk within 2m + E key\n- Each unlocks: gladiator type description + combat stats\n- Visual: golden glow, rotating display, spotlight\n- Collection: \"Arena Relics: X/4\"\n- All 4: \"Champion of Rome\" achievement + crowd roar visual\n\n### 9. TIME OF DAY & ATMOSPHERE\n- D key: cycle time (Morning → Noon → Afternoon → Evening)\n- Morning: soft light, empty arena (setup), workers\n- Noon: bright, games active, full crowd, harsh shadows\n- Afternoon: golden light, long shadows, games continue\n- Evening: torches lit, dramatic orange sky, final combat\n- Sky: gradient changes per time\n- Shadows: directional light angle changes\n- Evening special: torches along arches (80 point lights)\n\n### 10. WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  view_mode: currentViewMode,\n  combat_active: isCombatPlaying,\n  combat_phase: combatStep,\n  beast_hunt_active: isHuntPlaying,\n  crowd_count: spectatorCount,\n  crowd_cheering: isCrowdCheering,\n  underground_visible: isUndergroundShown,\n  cutaway_mode: isCutaway,\n  time_of_day: timeOfDay,\n  artifacts_collected: artifactCount,\n  velarium_deployed: isVelariumUp,\n  lifts_active: activeLifts,\n  camera_position: {x, y, z},\n  wave_triggered: isWaveActive\n};\n```",
+      "difficulty": "expert",
+      "tags": [
+        "architecture",
+        "colosseum",
+        "gladiator",
+        "combat-animation",
+        "crowd-system",
+        "underground",
+        "cutaway",
+        "rome",
+        "historical",
+        "view-modes",
+        "npc-animation"
+      ],
+      "expected_assets": [
+        "gladiator",
+        "beast",
+        "trophy",
+        "column_piece"
+      ],
+      "criteria": [
+        {
+          "id": "colosseum_structure",
+          "description": "Colosseum is recognizable: elliptical shape, tiered arches, seating bowl, arena floor. Correct proportions (189m outer, 87m arena). Partial ruin visible.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check scene has elliptical structure (curved walls). Verify tiered levels (4 rows of arches). Verify arena floor (sand-colored plane). Check for ruined section."
+        },
+        {
+          "id": "view_mode_switching",
+          "description": "V key cycles 3 view modes: Spectator (in stands), Gladiator (on floor), Underground (below). Camera position changes dramatically between modes.",
+          "check_type": "input_response",
+          "verification_hint": "Press V, verify view_mode changes. Verify camera y-position changes (high for spectator, low for gladiator, negative for underground). Check HUD text updates."
+        },
+        {
+          "id": "gladiator_combat",
+          "description": "G key starts combat demonstration. Two gladiators fight with animations: salute, circle, exchange, climax, verdict. Crowd reacts.",
+          "check_type": "interaction",
+          "verification_hint": "Press G, verify combat_active=true. Verify combat_phase advances. Check two cesium_man instances animate (position/rotation changes). Verify crowd_cheering=true."
+        },
+        {
+          "id": "beast_hunt",
+          "description": "H key starts beast hunt. Beasts (fox.glb) emerge from trap doors. Hunter chases. Arena floor panels open. Underground cages visible.",
+          "check_type": "interaction",
+          "verification_hint": "Press H, verify beast_hunt_active=true. Verify fox.glb instances appear on arena floor. Check trap door geometry changes (panels open). Verify beasts move."
+        },
+        {
+          "id": "underground_hypogeum",
+          "description": "Underground mode shows tunnels, cages, lift mechanisms. Dark atmosphere with torch lighting. Interactive lever operates lift. Beasts in cages.",
+          "check_type": "scene_graph",
+          "verification_hint": "Switch to underground view. Verify dark ambient (low light). Check for tunnel geometry, cage structures. Verify fox.glb in cages. Check lift mechanism exists."
+        },
+        {
+          "id": "crowd_system",
+          "description": "200 spectators in seating. They animate (sway, cheer). T key triggers Mexican wave. Crowd reacts to combat events.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify crowd_count=200. Check spectator meshes in seating tiers. Press T, verify wave_triggered=true. During combat, verify crowd_cheering=true."
+        },
+        {
+          "id": "cutaway_view",
+          "description": "X key toggles cutaway: walls become transparent, internal structure visible, labels appear. Educational view showing engineering.",
+          "check_type": "input_response",
+          "verification_hint": "Press X, verify cutaway_mode=true. Check wall material opacity changes (< 1.0). Verify label text appears. Check internal structure visible."
+        },
+        {
+          "id": "trophy_collection",
+          "description": "4 gladiator helmets (damaged_helmet.glb) placed around complex. Player collects with E. Collection counter updates. Historical info shown.",
+          "check_type": "interaction",
+          "verification_hint": "Find trophy, press E, verify artifacts_collected increases. Verify info text appears. Check all 4 trophy positions exist in different areas."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [
+            "view_mode",
+            "crowd_count",
+            "underground_visible",
+            "cutaway_mode",
+            "velarium_deployed",
+            "lifts_active",
+            "camera_position"
+          ],
+          "assets": [
+            "gladiator",
+            "beast",
+            "trophy",
+            "column_piece"
+          ],
+          "criteria": [
+            "colosseum_structure",
+            "view_mode_switching",
+            "underground_hypogeum"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4
+          ],
+          "state_fields": [
+            "combat_active",
+            "combat_phase",
+            "beast_hunt_active",
+            "crowd_cheering"
+          ],
+          "assets": [
+            "gladiator",
+            "beast",
+            "trophy",
+            "column_piece"
+          ],
+          "criteria": [
+            "gladiator_combat",
+            "beast_hunt"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            5,
+            6
+          ],
+          "state_fields": [
+            "wave_triggered"
+          ],
+          "assets": [
+            "gladiator",
+            "beast",
+            "trophy",
+            "column_piece"
+          ],
+          "criteria": [
+            "crowd_system"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            7,
+            8,
+            9
+          ],
+          "state_fields": [
+            "time_of_day",
+            "artifacts_collected"
+          ],
+          "assets": [
+            "gladiator",
+            "beast",
+            "trophy",
+            "column_piece"
+          ],
+          "criteria": [
+            "cutaway_view",
+            "trophy_collection"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

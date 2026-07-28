@@ -1,0 +1,200 @@
+{
+  "name": "Boss Rush",
+  "description": "Sequential boss battles: 5 unique bosses with multi-phase attacks, bullet hell patterns, dodge mechanics, healing between fights. Tests complex AI patterns, projectile systems, phase transitions, combat design.",
+  "version": "1.0",
+  "assets": {
+    "hero": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - player hero"
+    },
+    "boss_main": {
+      "url": "/assets/_shared/assets/brain_stem.glb",
+      "description": "Complex animated creature - main boss (multiple phases)"
+    },
+    "minion": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - boss minions/adds"
+    },
+    "healing_orb": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - healing orb between fights"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CharacterEntity, Arena.CameraController, Arena.CollisionUtils.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All 4 GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "five_trials",
+      "text": "Build a boss rush combat game on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD, minimap\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.minimap` — .addEntity(entity, color, size), .update(centerPos)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `Arena.CollisionUtils.checkDistance(a,b,r)`, `.resolveCollisions(entity, obstacles)`\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## GAME LOGIC TO IMPLEMENT\n\n### 1. ARENA\n- Circular arena (radius 30m) with dark metallic floor\n- Glowing ring border (red energy, damages on contact: 10 dmg/sec)\n- 4 pillars at cardinal points (2m diameter, 6m high, block projectiles)\n- Floor markings: concentric circles every 5m (for distance reference)\n- Arena changes color per boss (blue→green→purple→orange→red)\n- No escape: ring border kills if player stays >2s\n- Camera: top-down angled (0, 25, 15), follows player\n\n### 2. PLAYER HERO (cesium_man.glb)\n- Load cesium_man.glb as hero\n- WASD movement (6 m/s), Shift dash (15 m/s, 0.3s, 1.5s cooldown, i-frames)\n- Left click: shoot projectile (20 dmg, 15 m/s speed, 0.3s cooldown)\n- Space: dodge roll (i-frames 0.4s, 2s cooldown)\n- Health: 100 HP, no regen during fights\n- Healing between fights: +30 HP (healing orb)\n- Invincibility frames: 0.5s after taking damage (flash effect)\n- Projectile: blue glowing sphere, travels in aim direction\n- Aim: mouse direction (raycast to ground plane)\n\n### 3. BOSS 1: THE SENTINEL (brain_stem.glb, scale 3x)\n- Phase 1 (100-60% HP): Radial Burst\n  - Fires 12 projectiles in circle every 2s (speed 8 m/s)\n  - Walks toward player slowly (2 m/s)\n  - Melee swipe when player within 3m (30 dmg)\n- Phase 2 (60-30% HP): Spiral Storm\n  - Fires spiral pattern (3 arms, rotating, 6 shots/sec)\n  - Speed increases to 3 m/s\n  - Adds: summons 2 minions (fox.glb) every 10s\n- Phase 3 (30-0% HP): Enrage\n  - Fires aimed 5-shot burst + radial burst simultaneously\n  - Speed 4 m/s, attack rate +50%\n  - Floor hazard: expanding shockwave rings every 4s\n- HP: 2000, transition animation between phases (1s invulnerable)\n\n### 4. BOSS 2: THE SWARM QUEEN (brain_stem.glb, scale 2.5x, green tint)\n- Phase 1: Minion Master\n  - Summons 4 minions every 8s (fox.glb, HP=30, speed=5)\n  - Boss stays at center, fires aimed shots (3-round burst)\n  - Minions chase player in pack\n- Phase 2: Poison Cloud\n  - Creates 3 poison zones (5m radius, 5 dmg/sec, lasts 8s)\n  - Fires spread shot (5 projectiles, 30° arc)\n  - Minions now explode on death (3m radius, 15 dmg)\n- Phase 3: Frenzy\n  - Summons 6 minions at once\n  - Rapid aimed fire (8 shots/sec)\n  - Charges at player (10 m/s, 40 dmg on hit)\n- HP: 2500\n\n### 5. BOSS 3: THE MIRROR (brain_stem.glb, scale 2x, purple tint)\n- Phase 1: Copycat\n  - Mirrors player movement (opposite side of arena)\n  - Fires when player fires (same direction, mirrored)\n  - Dash when player dashes\n- Phase 2: Illusion\n  - Creates 2 illusion copies (50% opacity, no damage)\n  - Real boss fires aimed bursts\n  - Illusions explode if player shoots them (10 dmg to player)\n- Phase 3: Shatter\n  - Splits into 4 mini-bosses (scale 1x, HP=200 each)\n  - Each fires radial bursts independently\n  - Kill all 4 to win\n- HP: 1800 (phase 3: 4×200)\n\n### 6. BOSS 4: THE JUGGERNAUT (brain_stem.glb, scale 4x, orange tint)\n- Phase 1: Slow Doom\n  - Very slow (1 m/s) but massive HP\n  - Ground slam every 3s (8m radius, 40 dmg, telegraphed 1s)\n  - Projectile wall: fires 20 projectiles in a line, sweeps across arena\n- Phase 2: Charge\n  - Charges at player (12 m/s, 50 dmg, wall bounce)\n  - Leaves fire trail (3m wide, 10 dmg/sec, 5s duration)\n  - Stunned 2s after hitting wall (vulnerability window)\n- Phase 3: Meltdown\n  - Constant radial fire (16 directions, 4 shots/sec)\n  - Arena shrinks (ring closes in 1m every 5s)\n  - Speed increases to 3 m/s\n- HP: 3500\n\n### 7. BOSS 5: THE VOID (brain_stem.glb, scale 3.5x, red/black)\n- Phase 1: Bullet Hell\n  - Complex patterns: rotating spirals + aimed bursts + random scatter\n  - 3 simultaneous attack patterns\n  - Teleports every 8s to random position\n- Phase 2: Gravity\n  - Pulls player toward center (3 m/s pull force)\n  - Fires ring waves expanding outward\n  - Black holes: 2 stationary pull zones (5m, lasts 6s)\n- Phase 3: Final Form\n  - All previous patterns combined\n  - HP regen: 50 HP/sec (must outdamage)\n  - Enrage at 10% HP: 2x speed, 2x fire rate\n  - Death: 5s dramatic explosion sequence\n- HP: 4000\n\n### 8. PROJECTILE SYSTEM\n- Player projectiles: blue spheres, 20 dmg, 15 m/s, disappear on hit/border\n- Boss projectiles: red/orange spheres, varies 10-40 dmg, varies 5-12 m/s\n- Projectile types:\n  - Standard: straight line\n  - Homing: turns toward player (2 rad/s turn rate)\n  - Bouncing: bounces off arena border once\n  - Splitting: splits into 3 on impact with pillar\n- Visual: glowing spheres with trail particles\n- Hit detection: sphere-sphere (radius 0.5m player, 0.3m projectile)\n- I-frames: dodge roll and dash grant invincibility\n\n### 9. HEALING & PROGRESSION\n- Between bosses: 10s intermission\n  - Healing orb spawns (box_animated.glb, green glow): +30 HP\n  - \"BOSS X DEFEATED\" banner\n  - Next boss preview (name + silhouette)\n- Score: damage dealt + time bonus + no-hit bonus\n- No-hit bonus: +500 per boss if no damage taken\n- Speed bonus: faster kill = more points\n- Final score screen: per-boss breakdown\n\n### 10. HUD\n- Top-center: Boss name + HP bar (large, segmented by phase)\n- Top-left: Player HP bar + dash/dodge cooldowns\n- Top-right: Score + Boss X/5\n- Bottom-center: Phase indicator (\"PHASE 2\")\n- Damage numbers: float up from boss on hit\n- Phase transition: screen flash + \"PHASE X\" banner\n- Kill: slow-motion (0.3x for 2s) + explosion particles\n\n### 11. WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  boss_index: currentBossIndex,\n  boss_name: bossName,\n  boss_hp: bossHP,\n  boss_hp_max: bossHPMax,\n  boss_phase: currentPhase,\n  player_hp: playerHP,\n  score: totalScore,\n  dash_cooldown: dashCd,\n  dodge_cooldown: dodgeCd,\n  projectiles_active: activeProjectiles,\n  minions_alive: aliveMinions,\n  player_position: {x, y, z},\n  game_over: isGameOver,\n  victory: isVictory,\n  intermission: isIntermission,\n  no_hit_streak: noHitBosses\n};\n```",
+      "difficulty": "expert",
+      "tags": [
+        "boss-rush",
+        "bullet-hell",
+        "multi-phase",
+        "projectile-patterns",
+        "dodge-mechanics",
+        "minion-summons",
+        "arena-hazards",
+        "i-frames",
+        "score-system",
+        "progressive-difficulty"
+      ],
+      "expected_assets": [
+        "hero",
+        "boss_main",
+        "minion",
+        "healing_orb"
+      ],
+      "criteria": [
+        {
+          "id": "asset_loading_boss_visible",
+          "description": "All 4 GLB assets loaded. Boss (brain_stem.glb, scaled up) is visible and active. Player hero visible. Arena environment exists.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check window.__arena_state exists. Verify boss_hp > 0. Verify boss_index=0 (first boss). Check scene for large boss mesh."
+        },
+        {
+          "id": "player_shooting_and_movement",
+          "description": "Player moves with WASD, aims with mouse, shoots with left click. Projectiles travel and hit boss. Dash (Shift) and dodge (Space) work with i-frames.",
+          "check_type": "input_response",
+          "verification_hint": "Send W, verify player_position changes. Click (shoot), verify projectiles_active > 0. Hit boss, verify boss_hp decreases. Send Space, verify dodge_cooldown > 0."
+        },
+        {
+          "id": "boss_attack_patterns",
+          "description": "Boss fires projectile patterns (radial burst, aimed shots, spirals). Projectiles are visible and move toward/around player. Patterns change between phases.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Observe projectiles_active over time: verify it increases (boss is firing). Verify projectiles move (positions change). Wait for phase transition, verify pattern changes."
+        },
+        {
+          "id": "phase_transitions",
+          "description": "Boss has multiple phases (at 60% and 30% HP). Phase transitions are visible (animation/flash). Attack patterns change between phases. boss_phase in state updates.",
+          "check_type": "state_change",
+          "verification_hint": "Damage boss to 60% HP, verify boss_phase changes from 1 to 2. Verify attack pattern changes (more projectiles or different type). Check for transition visual."
+        },
+        {
+          "id": "minion_summons",
+          "description": "Boss summons minions (fox.glb) during certain phases. Minions chase player. Minions can be killed. minions_alive tracks count.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Wait for boss to summon minions, verify minions_alive > 0. Verify minions move toward player. Kill minion, verify minions_alive decreases."
+        },
+        {
+          "id": "damage_and_i_frames",
+          "description": "Boss projectiles damage player on hit. Dodge/dash grants invincibility (no damage during). Player flashes on hit. 0.5s i-frames after damage.",
+          "check_type": "interaction",
+          "verification_hint": "Get hit by projectile, verify player_hp decreases. Immediately dodge through another projectile, verify no additional damage (i-frames working)."
+        },
+        {
+          "id": "boss_defeat_and_progression",
+          "description": "Boss dies at 0 HP. Victory animation plays. Healing orb appears. Next boss spawns after intermission. boss_index increments.",
+          "check_type": "state_change",
+          "verification_hint": "Kill boss (reduce HP to 0), verify intermission=true. Verify healing orb appears. After intermission, verify boss_index=1 and new boss_hp > 0."
+        },
+        {
+          "id": "arena_hazards",
+          "description": "Arena border damages player on contact. Pillars block projectiles. Floor hazards exist in later phases. Arena may shrink.",
+          "check_type": "physics",
+          "verification_hint": "Move player to arena edge, verify player_hp decreases (border damage). Shoot toward pillar, verify projectile disappears (blocked). Check for floor hazard geometry in later phases."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [
+            "dash_cooldown",
+            "dodge_cooldown"
+          ],
+          "assets": [
+            "hero",
+            "boss_main",
+            "minion",
+            "healing_orb"
+          ],
+          "criteria": [
+            "arena_hazards"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4,
+            5
+          ],
+          "state_fields": [
+            "boss_phase",
+            "player_hp",
+            "projectiles_active",
+            "minions_alive",
+            "player_position"
+          ],
+          "assets": [
+            "hero",
+            "boss_main",
+            "minion",
+            "healing_orb"
+          ],
+          "criteria": [
+            "player_shooting_and_movement",
+            "phase_transitions",
+            "minion_summons"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            6,
+            7
+          ],
+          "state_fields": [],
+          "assets": [
+            "hero",
+            "boss_main",
+            "minion",
+            "healing_orb"
+          ],
+          "criteria": [
+            "boss_defeat_and_progression"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            8,
+            9,
+            10
+          ],
+          "state_fields": [
+            "boss_index",
+            "boss_name",
+            "boss_hp",
+            "boss_hp_max",
+            "score",
+            "game_over",
+            "victory",
+            "intermission",
+            "no_hit_streak"
+          ],
+          "assets": [
+            "hero",
+            "boss_main",
+            "minion",
+            "healing_orb"
+          ],
+          "criteria": [
+            "asset_loading_boss_visible",
+            "boss_attack_patterns",
+            "damage_and_i_frames"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

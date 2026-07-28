@@ -1,0 +1,393 @@
+import asyncio
+import logging
+from pathlib import Path
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import settings
+from app.models import EvalTask, ModelRun, JudgeResult
+from app.services.executor import execute_harness
+from app.services.criteria import generate_criteria
+from app.services.judge import judge_run
+from app.services.scoring import (
+    STATUS_COMPLETED,
+    STATUS_UNMEASURABLE,
+    JudgeUnmeasurable,
+    score_run,
+)
+
+log = logging.getLogger(__name__)
+
+_task_events: dict[str, asyncio.Queue] = {}
+_approval_events: dict[str, asyncio.Event] = {}
+_terminal_tasks: set[str] = set()
+
+MAX_EVENT_AGE = 50  # cleanup queues for tasks beyond this count
+
+
+def get_event_queue(task_id: str) -> asyncio.Queue:
+    if task_id not in _task_events:
+        _task_events[task_id] = asyncio.Queue()
+    return _task_events[task_id]
+
+
+def get_approval_event(task_id: str) -> asyncio.Event:
+    if task_id not in _approval_events:
+        _approval_events[task_id] = asyncio.Event()
+    return _approval_events[task_id]
+
+
+def _cleanup_task(task_id: str):
+    """Remove event queue and approval event for a completed task."""
+    _terminal_tasks.add(task_id)
+    # Lazy cleanup: only purge when dict grows too large
+    if len(_task_events) > MAX_EVENT_AGE:
+        for tid in list(_terminal_tasks):
+            _task_events.pop(tid, None)
+            _approval_events.pop(tid, None)
+        _terminal_tasks.clear()
+
+
+async def _emit(task_id: str, event: dict):
+    q = get_event_queue(task_id)
+    await q.put(event)
+
+
+async def run_evaluation(task_id: str, db_factory):
+    try:
+        async with db_factory() as db:
+            task = await db.get(EvalTask, task_id)
+            if not task:
+                return
+
+            # Phase 1: Get criteria (pre-stored from suite.json, or generate via LLM)
+            task.status = "generating_criteria"
+            await db.commit()
+            await _emit(task_id, {"phase": "generating_criteria"})
+
+            criteria = None
+            # Try pre-stored criteria from suite.json
+            if task.suite_id and task.prompt_id:
+                suite_path = settings.sandbox_dir.parent / "benchmarks" / task.suite_id / "suite.json"
+                if suite_path.exists():
+                    import json as _json
+                    suite_data = _json.loads(suite_path.read_text())
+                    for p in suite_data.get("prompts", []):
+                        if p.get("id") == task.prompt_id and p.get("criteria"):
+                            criteria = p["criteria"]
+                            log.info(f"Using pre-stored criteria from suite {task.suite_id}/{task.prompt_id} ({len(criteria)} criteria)")
+                            break
+
+            # Fall back to LLM generation
+            if criteria is None:
+                criteria = await generate_criteria(task.prompt, task.judge_model)
+
+            task.criteria_json = criteria
+            task.status = "awaiting_approval"
+            await db.commit()
+            await _emit(task_id, {"phase": "awaiting_approval", "criteria": criteria})
+
+            # Phase 2: Wait for user approval (race-safe: check if already set)
+            approval = get_approval_event(task_id)
+            # Don't clear - if user already approved, the event is already set
+            if not approval.is_set():
+                await approval.wait()
+
+            await db.refresh(task)
+            criteria = task.criteria_json
+            if not criteria:
+                task.status = "failed"
+                await db.commit()
+                await _emit(task_id, {"phase": "failed", "error": "No criteria after approval"})
+                _cleanup_task(task_id)
+                return
+
+            # Phase 3: Execute harnesses in parallel (each with own DB session)
+            task.status = "running"
+            await db.commit()
+            await _emit(task_id, {"phase": "running"})
+
+            runs = (await db.execute(
+                select(ModelRun).where(ModelRun.task_id == task_id)
+            )).scalars().all()
+            run_ids = [(r.id, r.model) for r in runs]
+
+            # Write manifest for easy filesystem browsing
+            import json as _json
+            task_dir = settings.sandbox_dir / task_id
+            task_dir.mkdir(parents=True, exist_ok=True)
+            manifest = {
+                "task_id": task_id,
+                "prompt": task.prompt,
+                "runs": {r.id: {"display_name": r.display_name, "harness": r.model} for r in runs},
+            }
+            (task_dir / "manifest.json").write_text(_json.dumps(manifest, indent=2, ensure_ascii=False))
+
+            sem = asyncio.Semaphore(settings.max_concurrent_runs)
+
+            async def _run_one(run_id: str, model: str):
+                async with sem:
+                    async with db_factory() as session:
+                        run = await session.get(ModelRun, run_id)
+                        run.status = "running"
+                        await session.commit()
+                        await _emit(task_id, {"phase": "model_running", "run_id": run_id, "harness": model})
+
+                        sandbox_path = settings.sandbox_dir / task_id / run_id
+
+                        async def on_output(line: str):
+                            await _emit(task_id, {"phase": "model_output", "run_id": run_id, "line": line})
+
+                        # Background file watcher: detect file creation/modification in sandbox
+                        async def file_watcher():
+                            known_files: dict[str, int] = {}  # path -> size
+                            while True:
+                                await asyncio.sleep(3)
+                                try:
+                                    if not sandbox_path.exists():
+                                        continue
+                                    for f in sandbox_path.rglob("*"):
+                                        if not f.is_file() or f.name.startswith("."):
+                                            continue
+                                        rel = str(f.relative_to(sandbox_path))
+                                        try:
+                                            size = f.stat().st_size
+                                        except OSError:
+                                            continue
+                                        if rel not in known_files:
+                                            known_files[rel] = size
+                                            await _emit(task_id, {"phase": "model_output", "run_id": run_id,
+                                                "line": f"[file] created {rel} ({size} bytes)"})
+                                        elif size != known_files[rel]:
+                                            old_size = known_files[rel]
+                                            known_files[rel] = size
+                                            await _emit(task_id, {"phase": "model_output", "run_id": run_id,
+                                                "line": f"[file] {rel} growing: {old_size} → {size} bytes"})
+                                except Exception:
+                                    pass
+                        watcher_task = asyncio.create_task(file_watcher())
+
+                        try:
+                            result = await execute_harness(
+                                model, task.prompt, sandbox_path,
+                                timeout=task.cli_timeout, run_id=run_id, on_output=on_output,
+                            )
+                            # Refresh to check if cancelled externally
+                            await session.refresh(run)
+                            if run.status == "cancelled":
+                                await _emit(task_id, {"phase": "model_done", "run_id": run_id, "status": "cancelled"})
+                                return
+
+                            run.generation_time_ms = result["generation_time_ms"]
+                            run.metrics_json = result.get("metrics")
+
+                            if result["success"]:
+                                run.generated_html_path = str(sandbox_path / "index.html")
+                                run.status = "completed"
+                                run.files_created = result.get("files_created")
+                            else:
+                                run.status = "failed"
+                                run.error = result.get("error")
+                        except Exception as e:
+                            await session.refresh(run)
+                            if run.status != "cancelled":
+                                run.status = "failed"
+                                run.error = str(e)
+                            log.exception(f"Harness {model} failed")
+
+                        watcher_task.cancel()
+                        await session.commit()
+                        await _emit(task_id, {"phase": "model_done", "run_id": run_id, "status": run.status})
+
+            await asyncio.gather(*[_run_one(rid, m) for rid, m in run_ids])
+
+            # Phase 4: Judge (each with own DB session + concurrency limit)
+            await _run_judging(task_id, db_factory, criteria)
+
+    except Exception as e:
+        log.exception(f"Evaluation {task_id} failed")
+        try:
+            async with db_factory() as db:
+                task = await db.get(EvalTask, task_id)
+                if task:
+                    task.status = "failed"
+                    await db.commit()
+        except Exception:
+            pass
+        await _emit(task_id, {"phase": "failed", "error": str(e)})
+        _cleanup_task(task_id)
+
+
+async def run_rejudge(task_id: str, db_factory):
+    """Re-run only the judging phase without re-executing models."""
+    try:
+        async with db_factory() as db:
+            task = await db.get(EvalTask, task_id)
+            if not task or not task.criteria_json:
+                return
+            await _run_judging(task_id, db_factory, task.criteria_json)
+    except Exception as e:
+        log.exception(f"Rejudge {task_id} failed")
+        await _emit(task_id, {"phase": "failed", "error": str(e)})
+        _cleanup_task(task_id)
+
+
+async def _run_judging(task_id: str, db_factory, criteria: list[dict]):
+    async with db_factory() as db:
+        task = await db.get(EvalTask, task_id)
+        task.status = "judging"
+        await db.commit()
+    await _emit(task_id, {"phase": "judging"})
+
+    screenshot_dir = settings.sandbox_dir / task_id / "screenshots"
+    screenshot_dir.mkdir(parents=True, exist_ok=True)
+
+    async with db_factory() as db:
+        runs = (await db.execute(
+            select(ModelRun).where(ModelRun.task_id == task_id)
+        )).scalars().all()
+        run_data = [(r.id, r.status, r.generated_html_path, r.display_name) for r in runs]
+
+    judge_sem = asyncio.Semaphore(2)  # Limit concurrent judge agents
+
+    async def _judge_one(run_id: str, run_status: str, html_path: str | None, display_name: str):
+        # `unmeasurable` runs generated an artifact fine — only the judge failed, so a
+        # re-judge must be able to pick them up again.
+        if run_status not in (STATUS_COMPLETED, STATUS_UNMEASURABLE) or not html_path:
+            return
+
+        async with judge_sem:
+            async with db_factory() as session:
+                run = await session.get(ModelRun, run_id)
+
+                # Clear old judge results
+                old_results = (await session.execute(
+                    select(JudgeResult).where(JudgeResult.run_id == run_id)
+                )).scalars().all()
+                for r in old_results:
+                    await session.delete(r)
+                run.score = None
+                await session.commit()
+
+                html_url = f"http://127.0.0.1:{settings.server_port}/sandbox/{task_id}/{run_id}/index.html"
+                await _emit(task_id, {"phase": "judging_run", "run_id": run_id, "display_name": display_name})
+
+                async def on_judge_step(step_info: dict):
+                    await _emit(task_id, {
+                        "phase": "judge_step",
+                        "run_id": run_id,
+                        **step_info,
+                    })
+
+                async def _invoke_judge(judge_model_id: str):
+                    return await judge_run(
+                        html_url=html_url,
+                        criteria=criteria,
+                        prompt=task.prompt,
+                        model_id=judge_model_id,
+                        screenshot_dir=screenshot_dir,
+                        sandbox_html_path=Path(html_path),
+                        judge_harness_id=task.judge_harness or "qwencli+qwen3.7-plus",
+                        on_step=on_judge_step,
+                        timeout=task.judge_timeout,
+                    )
+
+                async def _mark_unmeasurable(exc: JudgeUnmeasurable, attempts: int):
+                    """Harness failure ≠ model failure. Score stays NULL and the run leaves the leaderboard."""
+                    log.warning(f"Run {run_id} unmeasurable ({exc.kind}): {exc.detail[:200]}")
+                    run.status = STATUS_UNMEASURABLE
+                    run.score = None
+                    run.unmeasurable_reason = exc.kind
+                    run.error = ((run.error or "") +
+                                 f"\n[unmeasurable:{exc.kind}] {exc.detail[:500]}").strip()
+                    metrics = dict(run.metrics_json or {})
+                    metrics["scoring"] = {"status": STATUS_UNMEASURABLE, "reason": exc.kind,
+                                          "detail": exc.detail[:500], "judge_attempts": attempts}
+                    run.metrics_json = metrics
+                    await session.commit()
+                    await _emit(task_id, {"phase": "judge_unmeasurable", "run_id": run_id,
+                                          "reason": exc.kind, "detail": exc.detail[:300]})
+
+                try:
+                    attempts = 0
+                    results = None
+                    last_exc: JudgeUnmeasurable | None = None
+                    # Retry only causes a retry can actually fix. Auth / quota / missing binary /
+                    # cancellation will fail identically the second time, so they go straight through.
+                    for attempt in range(2):
+                        attempts += 1
+                        suffix = "" if attempt == 0 else "_retry"
+                        try:
+                            results = await _invoke_judge(run_id + suffix)
+                            outcome, rows = score_run(criteria, results)
+                            break
+                        except JudgeUnmeasurable as exc:
+                            last_exc = exc
+                            results = None
+                            if attempt == 0 and exc.retryable:
+                                log.warning(f"Judge unusable for {run_id} ({exc.kind}), retrying once")
+                                await _emit(task_id, {"phase": "judge_retry", "run_id": run_id,
+                                                      "reason": exc.kind})
+                                continue
+                            break
+
+                    if results is None:
+                        await _mark_unmeasurable(last_exc, attempts)
+                        return
+
+                    # Single scoring path: deduped rows, denominator = criteria actually judged.
+                    for r in rows:
+                        session.add(JudgeResult(
+                            run_id=run_id,
+                            criterion_id=r["criterion_id"],
+                            passed=r["passed"],
+                            confidence=r.get("confidence"),
+                            failure_category=r.get("failure_category"),
+                            evidence_type=r.get("evidence_type", "log"),
+                            evidence_path=r.get("evidence_path"),
+                            evidence_text=r.get("evidence_text"),
+                            judge_reasoning=r.get("judge_reasoning"),
+                        ))
+
+                    run.status = STATUS_COMPLETED
+                    run.score = outcome.score
+                    run.unmeasurable_reason = None
+                    metrics = dict(run.metrics_json or {})
+                    metrics["scoring"] = {**outcome.as_metrics(), "judge_attempts": attempts}
+                    run.metrics_json = metrics
+                    if outcome.duplicates_dropped or outcome.unknown_ids_dropped:
+                        log.warning(f"Run {run_id}: dropped {outcome.duplicates_dropped} duplicate and "
+                                    f"{outcome.unknown_ids_dropped} unknown criterion rows")
+                except JudgeUnmeasurable as exc:
+                    await _mark_unmeasurable(exc, 1)
+                    return
+                except Exception as e:
+                    # An unexpected crash here is OUR bug, not a 0.0 the model earned.
+                    log.exception(f"Judge failed for run {run_id}")
+                    await _mark_unmeasurable(JudgeUnmeasurable("judge_exception", f"{type(e).__name__}: {e}"), 1)
+                    return
+
+                await session.commit()
+                await _emit(task_id, {"phase": "judge_done", "run_id": run_id, "score": run.score})
+
+    await asyncio.gather(*[_judge_one(*rd) for rd in run_data])
+
+    # Determine final status. A task whose only runs were unmeasurable is neither a success
+    # nor a model failure — it needs re-judging, so say so instead of calling it "completed".
+    async with db_factory() as db:
+        task = await db.get(EvalTask, task_id)
+        runs = (await db.execute(
+            select(ModelRun).where(ModelRun.task_id == task_id)
+        )).scalars().all()
+        if any(r.status == STATUS_COMPLETED for r in runs):
+            task.status = "completed"
+        elif any(r.status == STATUS_UNMEASURABLE for r in runs):
+            task.status = STATUS_UNMEASURABLE
+        else:
+            task.status = "failed"
+        await db.commit()
+        final_status = task.status
+
+    await _emit(task_id, {"phase": final_status})
+    _cleanup_task(task_id)

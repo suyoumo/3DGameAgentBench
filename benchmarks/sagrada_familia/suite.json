@@ -1,0 +1,201 @@
+{
+  "name": "Sagrada Familia: Eternal Construction",
+  "description": "圣家堂建造模拟体验：1882至今的建造进度回放、脚手架与工人动画、高迪几何解析、内部光影森林、未来完工预览。测试参数化建筑、时间轴动画、结构解析、光影计算。",
+  "version": "1.0",
+  "assets": {
+    "worker": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - construction worker / architect Gaudí"
+    },
+    "crane_hook": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - repurposed as crane mechanism / construction vehicle"
+    },
+    "model_piece": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - Gaudí's plaster model fragment / design artifact"
+    },
+    "scaffold_block": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - scaffolding / construction crane elements"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CharacterEntity, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All 4 GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "gaudi_vision",
+      "text": "Build a Sagrada Familia construction timeline experience on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## EXPERIENCE LOGIC TO IMPLEMENT\n\n### 1. SAGRADA FAMILIA ARCHITECTURE\n- Latin cross plan: 90m long nave, 60m transept\n- 18 towers total:\n  - 12 apostle towers (100m, 4 per facade)\n  - 4 evangelist towers (120m)\n  - 1 Virgin Mary tower (140m, star top)\n  - 1 Jesus Christ tower (172.5m, tallest, cross top)\n- Tower geometry: hyperboloid/paraboloid shapes (Gaudí's ruled surfaces)\n  - Tapered: wider at base, narrow at top\n  - Perforated: openwork stone (holes for light/wind)\n  - Spiral staircases inside (visible through openings)\n- 3 facades:\n  - Nativity (east): ornate, organic, completed 1930\n  - Passion (west): angular, stark, completed 1976\n  - Glory (south): largest, incomplete (main entrance)\n- Nave interior: tree-like columns (branching at top)\n  - Columns: 30m high, branch into canopy\n  - Hyperboloid vaults: star-shaped openings\n  - Stained glass: abstract colors (green/blue east, red/orange west)\n- Crypt: below apse (Gaudí buried here)\n- Cloister: surrounding garden (palm trees, pond)\n\n### 2. CONSTRUCTION TIMELINE (T key: play/pause)\n- Timeline slider: 1882 → 2026 (current) → 2035 (projected)\n- Auto-play: 60s from 1882 to present\n- Construction stages:\n  - 1882-1926: Crypt + Nativity facade (Gaudí era)\n  - 1926-1950: Slow progress, Spanish Civil War damage\n  - 1950-1980: Passion facade begins, nave foundations\n  - 1980-2000: Nave columns rise, vaults close\n  - 2000-2010: Nave completed, windows installed\n  - 2010-2020: Towers rise, Glory facade begins\n  - 2020-2026: Tower of Jesus construction (crane visible)\n  - 2026-2035: Projected completion (ghost/transparent)\n- Visual: geometry appears progressively (scale from 0)\n  - Scaffolding on active construction zones\n  - Cranes move materials\n  - Workers on active levels\n- HUD: year counter, \"X% complete\", era name\n- Scrub: mouse drag on timeline to jump to any year\n\n### 3. GAUDÍ GEOMETRY LAB (G key)\n- Interactive geometry explanation mode:\n- Shows structural principles:\n  1. Catenary arch: hanging chain model → inverted arch\n     - Animated: chain hangs, then flips to become arch\n  2. Hyperboloid: ruled surface from straight lines\n     - Shows straight beams creating curved surface\n  3. Helicoid: spiral staircase geometry\n     - Rotating line creates spiral\n  4. Paraboloid: tower profile\n     - Cross-section shows parabola\n- Each principle: 3D animated diagram + text explanation\n- Interactive: drag to rotate, scroll to zoom\n- Connection: highlight where principle appears in building\n- G key exits lab, returns to building view\n\n### 4. INTERIOR LIGHT FOREST (E key at entrance)\n- Enter nave interior:\n- Column forest: 30+ tree-like columns\n  - Base: octagonal (earth)\n  - Mid: circular (trunk)\n  - Top: branching (canopy, 4-6 branches)\n  - Height: 30m, spacing: 7.5m grid\n- Light effects:\n  - Morning: green/blue light from east windows (left)\n  - Afternoon: red/orange from west windows (right)\n  - Noon: white from skylights (above)\n  - Combined: rainbow patterns on floor\n- Ceiling: hyperboloid vaults with star openings\n  - Light shafts through openings (volumetric beams)\n  - Pattern: moving with sun angle\n- Floor: geometric tile pattern (Gaudí's hexagonal design)\n- Atmosphere: sacred, forest-like, dappled light\n- Sound visual: echo particles when walking\n\n### 5. SCAFFOLDING & CRANES (scaffold_block.glb × 30)\n- Load scaffold_block.glb as construction elements:\n- Active construction zones (per timeline year):\n  - Scaffolding: metal frame around tower sections\n  - Cranes: 2 tower cranes (rotating arm, cable, hook)\n  - Material hoist: platform rising/falling with blocks\n- Crane animation (crane_hook.glb as hook mechanism):\n  - Rotates slowly (0.1 rad/s)\n  - Hook descends, picks up block, rises, places\n  - Cycle: 10s per block placement\n- Workers on scaffolding (cesium_man.glb × 10):\n  - Walk on platforms, carry tools\n  - Weld (spark particles), hammer (impact animation)\n  - Safety harnesses (line to rail)\n- Timeline: scaffolding appears/disappears with era\n- Present day: scaffolding on upper towers only\n\n### 6. FACADE COMPARISON\n- 3 facades side by side (camera orbits between):\n- Nativity (1930):\n  - Organic, flowing, nature-inspired\n  - 3 portals: Faith, Hope, Charity\n  - Sculptures: rounded, joyful, many figures\n  - Color: warm stone, moss in crevices\n- Passion (1976):\n  - Angular, stark, bone-like columns\n  - Sculptures: geometric, harsh, dramatic\n  - Magic square: 4×4 number grid (sums to 33)\n  - Color: pale, cold, shadow-heavy\n- Glory (incomplete):\n  - Largest facade, 7 towers planned\n  - Construction visible: bare structure, cranes\n  - Future: ghost outline of completed form\n- Camera: auto-orbit showing all 3 (C key)\n- Info: click facade → historical details\n\n### 7. WORKER LIFE (cesium_man.glb × 15)\n- 15 construction workers on site:\n- Roles:\n  - Masons: carving stone (chisel animation, dust)\n  - Crane operators: in cab, control crane\n  - Architects: at drafting table, pointing at plans\n  - Laborers: carrying materials, pushing carts\n  - Gaudí (special): inspecting, sketching, pointing up\n- Daily routine:\n  - Morning: gather, safety briefing\n  - Midday: work intensifies, crane active\n  - Evening: tools down, gather at gate\n- Interactive: talk to worker (E) → construction fact\n- Gaudí special: follow him (camera follows) → design insights\n- Era changes: worker count/style changes with timeline\n\n### 8. FUTURE COMPLETION (2035 preview)\n- P key: toggle future preview\n- Shows completed Sagrada Familia:\n  - All 18 towers complete (full height)\n  - Glory facade finished (largest, most ornate)\n  - Tower of Jesus: 172.5m, glowing cross at top\n  - No scaffolding, no cranes\n  - Surrounding: completed plaza, gardens\n- Ghost effect: future parts semi-transparent (opacity 0.4)\n- Comparison: current vs future side by side (split screen)\n- Info: \"Projected completion: 2035 (100 years after Gaudí's death)\"\n- P key returns to current state\n\n### 9. ARTIFACT COLLECTION (damaged_helmet.glb × 5)\n- Load damaged_helmet.glb as Gaudí artifacts:\n  1. Plaster model fragment (in workshop)\n  2. Original blueprint scroll (in architect's office)\n  3. Catenary chain model (in geometry lab)\n  4. Gaudí's compass (in crypt)\n  5. Cornerstone sample (at foundation)\n- Collect: walk within 2m + E key\n- Each unlocks: Gaudí design philosophy quote\n- Visual: warm glow, rotating, spotlight\n- Collection: \"Gaudí's Legacy: X/5\"\n- All 5: \"Master Builder\" achievement + building glows\n\n### 10. WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  timeline_year: currentYear,\n  construction_percent: completionPercent,\n  era_name: eraName,\n  timeline_playing: isPlaying,\n  geometry_lab: isLabActive,\n  interior_accessed: isInside,\n  scaffolding_count: activeScaffolding,\n  cranes_active: activeCranes,\n  workers_count: activeWorkers,\n  facade_view: currentFacade,\n  future_preview: isFutureShown,\n  artifacts_collected: artifactCount,\n  camera_mode: cameraMode,\n  visitor_position: {x, y, z},\n  light_color: currentLightColor,\n  gaudi_visible: isGaudiShown\n};\n```",
+      "difficulty": "expert",
+      "tags": [
+        "architecture",
+        "sagrada-familia",
+        "gaudi",
+        "construction-timeline",
+        "geometry",
+        "parametric",
+        "barcelona",
+        "interior-light",
+        "cranes",
+        "facades",
+        "historical"
+      ],
+      "expected_assets": [
+        "worker",
+        "crane_hook",
+        "model_piece",
+        "scaffold_block"
+      ],
+      "criteria": [
+        {
+          "id": "sagrada_structure",
+          "description": "Sagrada Familia recognizable: multiple tall tapered towers, 3 facades, nave with tree-columns. Gaudí's organic style visible.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check scene has multiple tall towers (tapered cylinders/cones). Verify at least 3 facade structures. Check for branching columns inside. Verify organic/curved geometry."
+        },
+        {
+          "id": "construction_timeline",
+          "description": "T key plays timeline 1882→2026. Building appears progressively. Scaffolding/cranes on active zones. Year counter updates. Percentage shown.",
+          "check_type": "state_change",
+          "verification_hint": "Press T, verify timeline_playing=true. Watch timeline_year advance. Verify construction_percent increases. Check scaffolding appears/disappears with era."
+        },
+        {
+          "id": "geometry_lab",
+          "description": "G key opens geometry lab. Shows catenary arch, hyperboloid, helicoid, paraboloid with animations. Interactive rotation.",
+          "check_type": "interaction",
+          "verification_hint": "Press G, verify geometry_lab=true. Check for animated geometry demonstrations. Verify text explanations appear. Check interactive rotation works."
+        },
+        {
+          "id": "interior_light_forest",
+          "description": "E key enters nave. Tree-like columns branch at top. Colored light from stained glass. Moving light patterns on floor.",
+          "check_type": "visual",
+          "verification_hint": "Enter interior, verify interior_accessed=true. Check branching column geometry. Verify colored light (green/blue/red). Check light patterns on floor."
+        },
+        {
+          "id": "scaffolding_cranes",
+          "description": "Scaffolding (scaffold_block.glb) on active construction. Cranes rotate and lift blocks. Workers on platforms. Changes with timeline.",
+          "check_type": "scene_graph",
+          "verification_hint": "Verify scaffolding_count > 0 at construction years. Check crane rotation animation. Verify workers on scaffolding. Check scaffolding disappears at completion."
+        },
+        {
+          "id": "facade_comparison",
+          "description": "3 distinct facades visible: Nativity (organic), Passion (angular), Glory (incomplete). Camera orbits between them. Info on click.",
+          "check_type": "visual",
+          "verification_hint": "Verify 3 facade structures with different styles. Check Nativity has rounded forms, Passion has angular. Verify Glory shows construction. Click for info."
+        },
+        {
+          "id": "future_preview",
+          "description": "P key shows 2035 completion preview. All 18 towers complete. Ghost/transparent effect. Comparison with current state.",
+          "check_type": "input_response",
+          "verification_hint": "Press P, verify future_preview=true. Check additional tower geometry appears (semi-transparent). Verify scaffolding/cranes disappear. Check tower count = 18."
+        },
+        {
+          "id": "artifact_collection",
+          "description": "5 Gaudí artifacts (damaged_helmet.glb) placed around site. Player collects with E. Counter updates. Design quotes shown.",
+          "check_type": "interaction",
+          "verification_hint": "Find artifact, press E, verify artifacts_collected increases. Verify quote text appears. Check all 5 positions exist."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [
+            "timeline_year",
+            "construction_percent",
+            "timeline_playing",
+            "workers_count",
+            "facade_view",
+            "gaudi_visible"
+          ],
+          "assets": [
+            "worker",
+            "crane_hook",
+            "model_piece",
+            "scaffold_block"
+          ],
+          "criteria": [
+            "sagrada_structure",
+            "construction_timeline",
+            "facade_comparison"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4
+          ],
+          "state_fields": [
+            "geometry_lab",
+            "interior_accessed",
+            "light_color"
+          ],
+          "assets": [
+            "worker",
+            "crane_hook",
+            "model_piece",
+            "scaffold_block"
+          ],
+          "criteria": [
+            "geometry_lab",
+            "interior_light_forest"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            5,
+            6
+          ],
+          "state_fields": [
+            "scaffolding_count",
+            "cranes_active"
+          ],
+          "assets": [
+            "worker",
+            "crane_hook",
+            "model_piece",
+            "scaffold_block"
+          ],
+          "criteria": [
+            "scaffolding_cranes"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            7,
+            8,
+            9
+          ],
+          "state_fields": [
+            "era_name",
+            "future_preview",
+            "artifacts_collected",
+            "camera_mode",
+            "visitor_position"
+          ],
+          "assets": [
+            "worker",
+            "crane_hook",
+            "model_piece",
+            "scaffold_block"
+          ],
+          "criteria": [
+            "future_preview",
+            "artifact_collection"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

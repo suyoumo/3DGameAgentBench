@@ -1,0 +1,64 @@
+{
+  "name": "Whack-a-Mole",
+  "description": "中等难度打地鼠：网格洞穴、地鼠随机弹出、限时点击命中、连击加分、难度递增（弹出更快/停留更短）、误点惩罚、特殊地鼠（金色高分/炸弹）。组合定时器管理、随机生成、命中检测、连击系统、难度曲线、限时计分。",
+  "version": "1.0",
+  "difficulty_tier": "medium",
+  "assets": {},
+  "system_constraints": "MANDATORY RULES:\n1. Build a complete, self-contained single-file HTML app using plain HTML/CSS/JS or Canvas (no external assets).\n2. Expose window.__arena_state on every state change / frame.\n3. The app must run immediately on load.\n4. Write a complete, working implementation that fully realizes ALL features below — prioritize correctness over line count.",
+  "prompts": [
+    {
+      "id": "whack_mole",
+      "text": "Build a Whack-a-Mole game as a single self-contained HTML file (HTML/CSS/JS or Canvas).\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>/* your styles */</style></head>\n<body>\n<!-- your UI -->\n<script>\n// YOUR CODE HERE — complete working implementation\n</script>\n</body></html>\n```\n\n## REQUIREMENTS\n\n### 1. GRID OF HOLES\n- A grid of holes (e.g. 3x3 = 9 holes)\n- Each hole can have a mole pop up or be empty\n\n### 2. MOLE SPAWNING\n- Moles pop up randomly in empty holes at intervals\n- A mole stays up for a short duration then hides (if not whacked)\n- Multiple moles can be up at once (as difficulty rises)\n\n### 3. WHACKING\n- Click a hole with a mole up → whack it: +score, mole hides\n- Clicking an empty hole → miss (optional small penalty or just no points)\n- Visual feedback on whack (mole reacts, score popup)\n\n### 4. COMBO\n- Consecutive successful whacks (without a miss) build a combo multiplier\n- Combo resets on a miss\n\n### 5. DIFFICULTY RAMP\n- Over time: moles pop faster and stay up for shorter durations\n- Optionally special moles: golden mole (bonus points), bomb mole (whacking it loses points/life)\n\n### 6. TIMER & GAME FLOW\n- A countdown timer (e.g. 30 or 60 seconds)\n- Score as many moles as possible before time runs out\n- Time up → game over, show final score; restart button\n\n### 7. STATE (expose on change/frame)\n```javascript\nwindow.__arena_state = {\n  score: number,\n  moles_whacked: number,\n  misses: number,\n  combo: number,\n  max_combo: number,\n  time_left: number,       // seconds remaining\n  moles_up: number,        // currently visible moles\n  spawn_interval: number,  // current ms between spawns (decreases with difficulty)\n  game_status: string,     // 'idle'|'playing'|'over'\n  fps: number\n};\n```\n\n### 8. QUALITY\n- Moles appear/disappear on a timer reliably\n- Clicking a visible mole always registers a whack\n- Difficulty visibly increases (faster spawns over time)\n- Timer counts down accurately; game ends at 0",
+      "difficulty": "medium",
+      "tags": [
+        "frontend",
+        "game",
+        "timing",
+        "reaction",
+        "combo",
+        "difficulty-ramp",
+        "timer"
+      ],
+      "expected_assets": [],
+      "criteria": [
+        {
+          "id": "holes_and_moles",
+          "description": "A grid of holes renders (e.g. 9). Moles pop up randomly. moles_up > 0 during play.",
+          "check_type": "visual",
+          "verification_hint": "Verify a grid of holes renders. Start game, verify moles_up > 0 (moles appear). Verify moles appear in different holes over time."
+        },
+        {
+          "id": "whack_scoring",
+          "description": "Clicking a hole with a mole whacks it: score increases, moles_whacked increments, mole hides.",
+          "check_type": "interaction",
+          "verification_hint": "Click a hole with a visible mole, verify score increases and moles_whacked increments and the mole disappears."
+        },
+        {
+          "id": "miss_tracking",
+          "description": "Clicking an empty hole counts as a miss. misses increments.",
+          "check_type": "interaction",
+          "verification_hint": "Click an empty hole, verify misses increments (and combo resets)."
+        },
+        {
+          "id": "combo_system",
+          "description": "Consecutive whacks build combo. combo increments on successive hits, resets on miss. max_combo tracks best.",
+          "check_type": "state_change",
+          "verification_hint": "Whack several moles in a row without missing, verify combo increases. Miss, verify combo resets to 0. Verify max_combo updates."
+        },
+        {
+          "id": "difficulty_ramp",
+          "description": "Difficulty increases over time: spawn_interval decreases (moles faster). Visible speedup during play.",
+          "check_type": "state_change",
+          "verification_hint": "Compare spawn_interval at start vs later in the game. Verify it decreases (mole spawning speeds up)."
+        },
+        {
+          "id": "timer_gameover",
+          "description": "A countdown timer runs. time_left decreases. At 0, game_status='over' and final score shown.",
+          "check_type": "state_change",
+          "verification_hint": "Verify time_left decreases over time. At time_left==0, verify game_status=='over'."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier_basis": "structural: asset-less 2D/DOM suite"
+}

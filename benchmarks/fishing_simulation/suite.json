@@ -1,0 +1,214 @@
+{
+  "name": "Fishing Simulation",
+  "description": "3D fishing game on a lake with boat buoyancy, cast/reel mechanics with tension management, species-specific fish AI, weather/time systems affecting all gameplay, and catch scoring. Tests water physics, force-feedback mechanics, AI behavior trees, environmental modifiers, and event logging.",
+  "version": "1.0",
+  "assets": {
+    "boat": {
+      "url": "/assets/_shared/box_animated.glb",
+      "description": "Animated box - repurposed as fishing boat (elongated, brown hull)"
+    },
+    "fish_shallow": {
+      "url": "/assets/_shared/fish.glb",
+      "description": "Fish model - shallow water species (small, fast, silver)"
+    },
+    "fish_deep": {
+      "url": "/assets/_shared/fish.glb",
+      "description": "Same fish model - deep water species (larger scale, dark blue)"
+    },
+    "fish_rare": {
+      "url": "/assets/_shared/fish.glb",
+      "description": "Same fish model - rare species (golden tint, medium size)"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL provided .glb assets.\n3. Use Arena.Game, Arena.CameraController, Arena.CollisionUtils.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "mountain_lake",
+      "text": "Build a 3D fishing simulation game on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// YOUR GAME CODE HERE\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD, minimap\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.minimap` — .addEntity(entity, color, size), .update(centerPos)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `Arena.CollisionUtils.checkDistance(a,b,r)`, `.resolveCollisions(entity, obstacles)`\n\n## GAME LOGIC TO IMPLEMENT\n\n### 1. WATER SURFACE AND BOAT\n- Water plane: 100×100m with animated vertex displacement (sum of 3 sine waves, different frequencies)\n- Wave parameters: amplitude 0.3m, frequencies 0.5/1.2/2.0 rad/m, speeds 1.0/0.7/0.4 m/s\n- Water material: semi-transparent blue, reflective (MeshPhysicalMaterial, transmission 0.3)\n- Boat: elongated box (4×1.5×0.8m), buoyancy keeps it at water surface + wave height at boat position\n- Boat steering: A/D rotates boat (2 rad/s); W/S moves forward/backward (max 3 m/s)\n- Boat drift: wind applies lateral force (0.5 m/s² when wind active)\n- Depth measurement: lake bed at -8m to -15m (varies by position); depth = surface_y - bed_y at bobber\n- Cast mechanic: Space holds power (0–100%), release casts line in boat facing direction\n- Line length: proportional to cast power (max 20m); bobber lands at calculated position\n- Camera: third-person behind boat, offset (0, 4, -6), looks at bobber when cast\n\n### 2. FISH AI AND BITE MECHANICS\n- 3 species with different behaviors:\n  - Shallow fish: depth 1–3m, speed 2 m/s, school of 5, bite quickly (2–4s near bobber)\n  - Deep fish: depth 5–8m, speed 1 m/s, solitary, bite slowly (5–8s), stronger fight\n  - Rare fish: depth 3–6m, speed 3 m/s, appears only during rain, bite window 1s\n- Fish swim patterns: random waypoints within depth range, smooth turning (lerp direction)\n- Attraction: fish within 8m of bobber slowly approach (0.5 m/s toward bobber)\n- Bite sequence: nibble (bobber dips 0.1m, 0.5s) → bite (bobber dips 0.4m, fish_biting = true)\n- Hook window: player must press Space within 1.5s of bite; miss = fish leaves for 10s\n- Hooked state: fish_hooked = true, fish begins fight behavior\n- Fish nearby count: number of fish within 8m of bobber (displayed as sonar pings)\n\n### 3. TENSION AND REEL MECHANICS\n- Tension meter: 0–100%; increases when reeling against fish pull, decreases when idle\n- Reel input: hold W to reel in; reel_speed = 2 m/s when reeling, 0 when not\n- Fish pull: hooked fish pulls away at species-specific force (shallow: 3, deep: 6, rare: 8 tension/s)\n- Tension increase rate: reel_speed * fish_pull_factor (reeling adds tension)\n- Tension decrease rate: 5/s when not reeling (line slack reduces tension)\n- Line break: tension_level >= 100 → line_broken = true, fish escapes, fish_escaped++\n- Drag mechanic: hold S to apply drag (tires fish, reduces fish_stamina by 3/s, adds 2 tension/s)\n- Fish stamina: starts at 100, depletes during drag and reel; at 0 fish is exhausted (no pull for 3s)\n- Catch success: fish_distance < 1.0m AND fish_stamina < 20 → catch_success = true\n- Fish distance: decreases when reeling (if tension < 80), increases when fish pulls\n\n### 4. WEATHER AND TIME OF DAY\n- Day/night cycle: 120s full cycle (60s day, 30s dusk/dawn, 30s night)\n- Time affects fish: shallow active during day, deep active at night, rare active during rain\n- Weather states: clear (60%), rain (25%), storm (15%); changes every 30–60s\n- Rain: particle effect, water_turbulence += 0.3, rare fish spawn rate ×3\n- Storm: heavy rain + wind (wind_speed 5–10 m/s), boat drift ×3, casting accuracy -30%\n- Wind: direction changes every 20s; affects boat drift and cast trajectory\n- Water turbulence: base 0.1, +0.2 in rain, +0.4 in storm; affects wave amplitude multiplier\n- Visual: sky color shifts with time (blue→orange→dark blue); ambient light intensity follows\n- Lighting: directional light rotates with time_of_day; intensity 0.2 (night) to 1.0 (noon)\n\n### 5. CATCH LOG AND SCORING\n- Catch log: array of {species, weight, time} for each successful catch\n- Weight: random per species range (shallow: 0.5–2kg, deep: 3–8kg, rare: 5–15kg)\n- Score formula: weight * rarity_multiplier (shallow: ×1, deep: ×3, rare: ×10)\n- Personal best: highest single catch weight stored; best_catch updated on record\n- Session timer: counts up from start; displayed as MM:SS\n- Fish escaped counter: increments on line break or missed hook window\n- Total weight: sum of all caught fish weights this session\n- HUD: tension bar (center), depth meter (left), catch count + score (right), weather icon (top)\n- Minimap: top-down showing boat (white), bobber (yellow dot), fish pings (blue dots), shore (green)\n\n### 6. WINDOW STATE\nExpose `window.__arena_state` every frame with this exact shape:\n```js\nwindow.__arena_state = {\n  boat_pos: {x, y, z},\n  boat_speed: number,\n  water_depth: number,\n  line_cast: boolean,\n  line_length: number,\n  wave_height: number,\n  fish_nearby: number,\n  fish_biting: boolean,\n  fish_hooked: boolean,\n  fish_stamina: number,\n  fish_species: string,\n  tension_level: number,\n  tension_max: number,\n  reel_speed: number,\n  fish_distance: number,\n  line_broken: boolean,\n  catch_success: boolean,\n  time_of_day: number,\n  weather_state: string,\n  wind_speed: number,\n  wind_direction: number,\n  water_turbulence: number,\n  catch_count: number,\n  total_weight: number,\n  best_catch: number,\n  score: number,\n  fish_escaped: number,\n  session_time: number\n}\n```",
+      "difficulty": "hard",
+      "tags": [
+        "fishing",
+        "buoyancy",
+        "water-physics",
+        "tension",
+        "fish-ai",
+        "weather",
+        "day-night",
+        "reel-mechanics",
+        "species",
+        "scoring"
+      ],
+      "expected_assets": [
+        "boat",
+        "fish_shallow",
+        "fish_deep",
+        "fish_rare"
+      ],
+      "criteria": [
+        {
+          "id": "boat_buoyancy_and_steering",
+          "description": "Boat floats on water surface, bobs with waves. boat_pos.y tracks wave_height at boat position. Steering (A/D) rotates boat. W/S moves boat (boat_speed > 0).",
+          "check_type": "input_response",
+          "verification_hint": "Verify boat_pos.y oscillates slightly (wave bobbing). Press W for 2s, verify boat_speed > 0 and boat_pos changes. Press A, verify boat rotation changes (facing direction shifts)."
+        },
+        {
+          "id": "cast_and_depth",
+          "description": "Casting extends line from boat. line_cast = true after cast. line_length > 0 proportional to power. water_depth is a positive number at bobber position.",
+          "check_type": "state_transition",
+          "verification_hint": "Press Space to cast, verify line_cast becomes true and line_length > 0. Verify water_depth > 0 (lake has depth). Release and recast with different power, verify line_length changes."
+        },
+        {
+          "id": "fish_bite_detection",
+          "description": "Fish approach bobber and bite after delay. fish_biting toggles true during bite window. fish_nearby > 0 when fish are close. Hooking on time sets fish_hooked = true.",
+          "check_type": "state_monitoring",
+          "verification_hint": "After casting, wait 5–10s. Verify fish_nearby > 0 (fish attracted). Eventually fish_biting should become true. Press Space during bite, verify fish_hooked = true."
+        },
+        {
+          "id": "tension_management",
+          "description": "Tension increases when reeling against hooked fish. tension_level tracks 0–100. Line breaks at 100 (line_broken = true). Tension decreases when not reeling.",
+          "check_type": "state_monitoring",
+          "verification_hint": "With fish hooked, hold W (reel). Verify tension_level increases over time. Release W, verify tension_level decreases. If tension reaches 100, verify line_broken = true."
+        },
+        {
+          "id": "fish_fight_behavior",
+          "description": "Hooked fish pulls and depletes stamina. fish_stamina decreases during drag/reel. fish_distance changes based on reel vs pull balance. Fish exhausted when stamina < 20.",
+          "check_type": "state_monitoring",
+          "verification_hint": "With fish hooked, hold S (drag). Verify fish_stamina decreases. Verify fish_distance changes (decreases when reeling with low tension, increases when fish pulls hard)."
+        },
+        {
+          "id": "weather_effects",
+          "description": "Weather changes between clear/rain/storm. water_turbulence changes with weather. Wind affects boat drift. weather_state is a string from the valid set.",
+          "check_type": "state_monitoring",
+          "verification_hint": "Monitor weather_state over 60s — should change at least once. Verify water_turbulence is higher during rain/storm than clear. Verify wind_speed > 0 during storm."
+        },
+        {
+          "id": "day_night_cycle",
+          "description": "Time progresses through day/night cycle. time_of_day advances (0–1 normalized or 0–120s). Visual lighting changes. Different fish active at different times.",
+          "check_type": "state_monitoring",
+          "verification_hint": "Monitor time_of_day over 10s — should increase. Verify it wraps around (cycle). Scene lighting should visibly change (darker at night values)."
+        },
+        {
+          "id": "scoring_and_catch_log",
+          "description": "Successful catches increment catch_count and add to score. total_weight accumulates. best_catch tracks maximum single weight. fish_escaped increments on line break.",
+          "check_type": "state_transition",
+          "verification_hint": "After a successful catch (catch_success = true), verify catch_count increments and score > 0. Verify total_weight > 0. If line breaks, verify fish_escaped increments."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_water_boat",
+          "title": "Water surface, boat, casting",
+          "sections": [
+            1
+          ],
+          "state_fields": [
+            "boat_pos",
+            "boat_speed",
+            "water_depth",
+            "line_cast",
+            "line_length",
+            "wave_height"
+          ],
+          "assets": [
+            "boat"
+          ],
+          "criteria": [
+            "boat_buoyancy_and_steering",
+            "cast_and_depth"
+          ]
+        },
+        {
+          "id": "m2_fish_ai",
+          "title": "Fish AI and bite mechanics",
+          "sections": [
+            2
+          ],
+          "state_fields": [
+            "fish_nearby",
+            "fish_biting",
+            "fish_hooked",
+            "fish_stamina",
+            "fish_species"
+          ],
+          "assets": [
+            "boat",
+            "fish_shallow",
+            "fish_deep",
+            "fish_rare"
+          ],
+          "criteria": [
+            "fish_bite_detection"
+          ]
+        },
+        {
+          "id": "m3_tension_reel",
+          "title": "Tension, reel, drag mechanics",
+          "sections": [
+            3
+          ],
+          "state_fields": [
+            "tension_level",
+            "tension_max",
+            "reel_speed",
+            "fish_distance",
+            "line_broken",
+            "catch_success"
+          ],
+          "assets": [
+            "boat",
+            "fish_shallow"
+          ],
+          "criteria": [
+            "tension_management",
+            "fish_fight_behavior"
+          ]
+        },
+        {
+          "id": "m4_weather_time",
+          "title": "Weather, wind, day/night",
+          "sections": [
+            4
+          ],
+          "state_fields": [
+            "time_of_day",
+            "weather_state",
+            "wind_speed",
+            "wind_direction",
+            "water_turbulence"
+          ],
+          "assets": [
+            "boat"
+          ],
+          "criteria": [
+            "weather_effects",
+            "day_night_cycle"
+          ]
+        },
+        {
+          "id": "m5_catch_log_score",
+          "title": "Catch log, scoring, session",
+          "sections": [
+            5
+          ],
+          "state_fields": [
+            "catch_count",
+            "total_weight",
+            "best_catch",
+            "score",
+            "fish_escaped",
+            "session_time"
+          ],
+          "assets": [
+            "boat",
+            "fish_shallow"
+          ],
+          "criteria": [
+            "scoring_and_catch_log"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: water physics + tension force-feedback + species AI reading environment + weather modifying physics parameters + event-driven scoring from catch mechanics"
+}

@@ -1,0 +1,281 @@
+import asyncio
+import json
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
+from fastapi.responses import FileResponse
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sse_starlette.sse import EventSourceResponse
+
+from app.database import get_db, async_session
+from app.models import EvalTask, ModelRun, JudgeResult
+from app.schemas import (
+    CreateEvalRequest,
+    EvalTaskResponse,
+    EvalTaskListItem,
+    ModelRunResult,
+    JudgeResultSchema,
+    CriterionSchema,
+    ApproveCriteriaRequest,
+    RunMetrics,
+)
+from app.services.orchestrator import run_evaluation, run_rejudge, get_event_queue, get_approval_event
+from app.services.executor import cancel_run, continue_harness
+from app.config import HARNESS_PRESETS, settings
+
+router = APIRouter(prefix="/api/eval", tags=["eval"])
+
+
+@router.post("", response_model=EvalTaskResponse)
+async def create_eval(req: CreateEvalRequest, bg: BackgroundTasks, db: AsyncSession = Depends(get_db)):
+    # Validate harness IDs
+    invalid = [p.harness_id for p in req.harness_pairs if p.harness_id not in HARNESS_PRESETS]
+    if invalid:
+        raise HTTPException(400, f"Unknown harness IDs: {invalid}. Available: {list(HARNESS_PRESETS.keys())}")
+    if req.judge_harness not in HARNESS_PRESETS:
+        raise HTTPException(400, f"Unknown judge harness: {req.judge_harness}")
+
+    task = EvalTask(
+        prompt=req.prompt, judge_model=req.judge_model, judge_harness=req.judge_harness,
+        cli_timeout=req.cli_timeout, judge_timeout=req.judge_timeout,
+    )
+    db.add(task)
+    await db.flush()
+
+    for pair in req.harness_pairs:
+        run = ModelRun(task_id=task.id, model=pair.harness_id, display_name=pair.display_name)
+        db.add(run)
+
+    await db.commit()
+    await db.refresh(task)
+
+    task_id = task.id
+    bg.add_task(_run_in_background, task_id)
+
+    return await _task_to_response(task, db)
+
+
+async def _run_in_background(task_id: str):
+    await run_evaluation(task_id, async_session)
+
+
+async def _rejudge_in_background(task_id: str):
+    await run_rejudge(task_id, async_session)
+
+
+@router.get("", response_model=list[EvalTaskListItem])
+async def list_evals(db: AsyncSession = Depends(get_db)):
+    tasks = (await db.execute(
+        select(EvalTask).order_by(EvalTask.created_at.desc()).limit(50)
+    )).scalars().all()
+
+    result = []
+    for t in tasks:
+        runs = (await db.execute(
+            select(ModelRun).where(ModelRun.task_id == t.id)
+        )).scalars().all()
+        completed = sum(1 for r in runs if r.status == "completed")
+        result.append(EvalTaskListItem(
+            id=t.id, prompt=t.prompt, display_title=t.display_title, status=t.status,
+            created_at=t.created_at, run_count=len(runs), completed_count=completed,
+        ))
+    return result
+
+
+@router.get("/{task_id}", response_model=EvalTaskResponse)
+async def get_eval(task_id: str, db: AsyncSession = Depends(get_db)):
+    task = await db.get(EvalTask, task_id)
+    if not task:
+        raise HTTPException(404, "Task not found")
+    return await _task_to_response(task, db)
+
+
+@router.post("/{task_id}/approve-criteria")
+async def approve_criteria(task_id: str, req: ApproveCriteriaRequest, db: AsyncSession = Depends(get_db)):
+    task = await db.get(EvalTask, task_id)
+    if not task:
+        raise HTTPException(404, "Task not found")
+    if task.status != "awaiting_approval":
+        raise HTTPException(400, f"Task not awaiting approval (status: {task.status})")
+
+    task.criteria_json = [c.model_dump() for c in req.criteria]
+    await db.commit()
+
+    # Signal the orchestrator to continue
+    event = get_approval_event(task_id)
+    event.set()
+
+    return {"status": "approved", "criteria_count": len(req.criteria)}
+
+
+@router.get("/{task_id}/stream")
+async def stream_eval(task_id: str):
+    queue = get_event_queue(task_id)
+
+    async def event_generator():
+        while True:
+            try:
+                event = await asyncio.wait_for(queue.get(), timeout=30.0)
+                yield {"data": json.dumps(event)}
+                if event.get("phase") in ("completed", "failed"):
+                    break
+            except asyncio.TimeoutError:
+                yield {"data": json.dumps({"phase": "heartbeat"})}
+
+    return EventSourceResponse(event_generator())
+
+
+@router.post("/{task_id}/rejudge")
+async def rejudge(task_id: str, bg: BackgroundTasks, db: AsyncSession = Depends(get_db)):
+    task = await db.get(EvalTask, task_id)
+    if not task:
+        raise HTTPException(404, "Task not found")
+    if not task.criteria_json:
+        raise HTTPException(400, "No criteria to judge against")
+
+    bg.add_task(_rejudge_in_background, task_id)
+    return {"status": "rejudging"}
+
+
+@router.post("/{task_id}/runs/{run_id}/cancel")
+async def cancel_single_run(task_id: str, run_id: str, db: AsyncSession = Depends(get_db)):
+    run = await db.get(ModelRun, run_id)
+    if not run or run.task_id != task_id:
+        raise HTTPException(404, "Run not found")
+    killed = cancel_run(run_id)
+    if killed:
+        run.status = "cancelled"
+        run.error = "Cancelled by user"
+        await db.commit()
+    return {"cancelled": killed}
+
+
+@router.post("/{task_id}/runs/{run_id}/continue")
+async def continue_run(task_id: str, run_id: str, bg: BackgroundTasks, db: AsyncSession = Depends(get_db)):
+    from pydantic import BaseModel
+
+    run = await db.get(ModelRun, run_id)
+    if not run or run.task_id != task_id:
+        raise HTTPException(404, "Run not found")
+
+    task = await db.get(EvalTask, task_id)
+    if not task:
+        raise HTTPException(404, "Task not found")
+
+    run.status = "running"
+    run.error = None
+    await db.commit()
+
+    bg.add_task(_continue_in_background, task_id, run_id, run.model, task.cli_timeout)
+    return {"status": "continuing"}
+
+
+async def _continue_in_background(task_id: str, run_id: str, model: str, timeout: int | None):
+    from app.services.orchestrator import _emit
+    sandbox_path = settings.sandbox_dir / task_id / run_id
+
+    async def on_output(line: str):
+        await _emit(task_id, {"phase": "model_output", "run_id": run_id, "line": line})
+
+    await _emit(task_id, {"phase": "model_running", "run_id": run_id, "harness": model})
+
+    # Determine feedback from current state
+    has_index = (sandbox_path / "index.html").exists()
+    if has_index:
+        feedback = "The previous output exists but may have issues. Please review and improve the game/scene."
+    else:
+        feedback = "No index.html was generated. Please create a complete working Three.js game as index.html."
+
+    try:
+        result = await continue_harness(
+            model, feedback, sandbox_path,
+            timeout=timeout, run_id=run_id, on_output=on_output,
+        )
+        async with async_session() as session:
+            run = await session.get(ModelRun, run_id)
+            run.generation_time_ms = (run.generation_time_ms or 0) + result["generation_time_ms"]
+            run.metrics_json = result.get("metrics")
+            if result["success"]:
+                run.generated_html_path = str(sandbox_path / "index.html")
+                run.status = "completed"
+                run.files_created = result.get("files_created")
+                run.error = None
+            else:
+                run.status = "failed"
+                run.error = result.get("error")
+            await session.commit()
+        await _emit(task_id, {"phase": "model_done", "run_id": run_id, "status": run.status})
+    except Exception as e:
+        async with async_session() as session:
+            run = await session.get(ModelRun, run_id)
+            run.status = "failed"
+            run.error = str(e)
+            await session.commit()
+        await _emit(task_id, {"phase": "model_done", "run_id": run_id, "status": "failed"})
+
+
+@router.get("/{task_id}/folder")
+async def get_task_folder(task_id: str, open: bool = False):
+    folder = (settings.sandbox_dir / task_id).resolve()
+    if open and folder.exists():
+        import subprocess
+        subprocess.Popen(["open", str(folder)])
+    return {"path": str(folder), "exists": folder.exists()}
+
+
+@router.get("/{task_id}/runs/{run_id}/folder")
+async def get_run_folder(task_id: str, run_id: str, open: bool = False):
+    folder = (settings.sandbox_dir / task_id / run_id).resolve()
+    if open and folder.exists():
+        import subprocess
+        subprocess.Popen(["open", str(folder)])
+    return {"path": str(folder), "exists": folder.exists()}
+
+
+async def _task_to_response(task: EvalTask, db: AsyncSession) -> EvalTaskResponse:
+    runs = (await db.execute(
+        select(ModelRun).where(ModelRun.task_id == task.id)
+    )).scalars().all()
+
+    run_results = []
+    for run in runs:
+        jrs = (await db.execute(
+            select(JudgeResult).where(JudgeResult.run_id == run.id)
+        )).scalars().all()
+
+        criteria_map = {}
+        if task.criteria_json:
+            criteria_map = {c["id"]: c for c in task.criteria_json}
+
+        judge_results = []
+        for jr in jrs:
+            desc = criteria_map.get(jr.criterion_id, {}).get("description", jr.criterion_id)
+            judge_results.append(JudgeResultSchema(
+                criterion_id=jr.criterion_id, criterion_description=desc,
+                passed=jr.passed, confidence=jr.confidence,
+                evidence_type=jr.evidence_type,
+                evidence_text=jr.evidence_text, judge_reasoning=jr.judge_reasoning,
+            ))
+
+        metrics = RunMetrics(**run.metrics_json) if run.metrics_json else None
+
+        run_results.append(ModelRunResult(
+            id=run.id, model=run.model, display_name=run.display_name,
+            status=run.status, score=run.score,
+            generation_time_ms=run.generation_time_ms, error=run.error,
+            files_created=run.files_created, metrics=metrics,
+            judge_results=judge_results,
+        ))
+
+    criteria = None
+    if task.criteria_json:
+        criteria = [CriterionSchema(**c) for c in task.criteria_json]
+
+    return EvalTaskResponse(
+        id=task.id, prompt=task.prompt, display_title=task.display_title,
+        judge_model=task.judge_model,
+        judge_harness=task.judge_harness or "qwencli+qwen3.7-plus",
+        status=task.status, criteria=criteria, created_at=task.created_at,
+        runs=run_results,
+    )

@@ -1,0 +1,203 @@
+{
+  "name": "GTA5 Los Santos",
+  "description": "GTA5-style open world: procedural city, on-foot + driving, carjacking, NPC AI, race system. Tests asset integration, entity management, mode switching, AI.",
+  "version": "2.0",
+  "assets": {
+    "ferrari": {
+      "url": "/assets/gta5_city/assets/ferrari.glb",
+      "description": "ferrari GLB model"
+    },
+    "soldier": {
+      "url": "/assets/gta5_city/assets/soldier.glb",
+      "description": "soldier GLB model"
+    },
+    "robot": {
+      "url": "/assets/gta5_city/assets/robot.glb",
+      "description": "robot GLB model"
+    },
+    "truck": {
+      "url": "/assets/gta5_city/assets/truck.glb",
+      "description": "truck GLB model"
+    },
+    "xbot": {
+      "url": "/assets/gta5_city/assets/xbot.glb",
+      "description": "xbot GLB model"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL provided .glb assets. DO NOT use raw GLTFLoader or primitive geometry as substitutes for characters/vehicles/creatures.\n3. Use Arena.Game, Arena.CharacterEntity, Arena.VehicleEntity, Arena.CameraController, Arena.CollisionUtils as provided.\n4. Expose window.__arena_state every frame with: { mode, player_position: {x,y,z}, entity_count, score, game_time, ... } (game-specific fields).\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All provided GLB assets MUST be loaded and visible in the scene. If a GLB fails to load, log the error and continue with a placeholder, but the load attempt MUST be in the code.\n7. The game must be immediately playable on load (no menu required to start).\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "gta5_los_santos",
+      "text": "Build a GTA5-style open world game on top of the pre-provided arena-engine.js base library. The engine handles: rendering, GLB loading, animation mixing, camera following, input management, collision, HUD, minimap, and procedural city generation. You write ONLY the game logic.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD, minimap, world builder\n- `game.init()` — async, sets up renderer/camera/lights\n- `game.start()` — starts game loop\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — InputManager: .forward, .backward, .left, .right, .sprint, .interact, .exit, .handbrake\n- `game.hud` — HUD: .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.minimap` — Minimap: .addEntity(entity, color, size), .update(centerPos)\n- `game.world` — WorldBuilder: .generateCity(gridSize, blockSize, roadWidth), .createMarker(x,z,color), .createTree(x,z), .buildings[]\n- `game.cameraController` — CameraController: .follow(entity), .setOffset(x,y,z)\n- `game.assets` — AssetLoader: .load(url), .loadAll({name: url, ...})\n- `Arena.CollisionUtils.checkDistance(a,b,r)`, `.resolveCollisions(entity, obstacles)`\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed), .faceDirection(dir)\n- `new Arena.VehicleEntity(loaded, opts)` — .drive(dt,throttle,steer,handbrake), .speedKmh\n\n## GAME LOGIC TO IMPLEMENT\n\n### 1. INITIALIZATION\n- Load all 5 GLB assets with game.assets.loadAll()\n- Generate city with game.world.generateCity(6, 30, 12)\n- Create player character (soldier) at (0,0,0)\n- Create player's ferrari at (5,0,0)\n- Spawn 6 NPC trucks on random roads, each with Robot driver\n- Spawn 3 parked ferraris on random street sides\n- Spawn 10 pedestrians (5 Robot + 5 XBot) on sidewalks\n- Place Lamar (Robot) at start marker 50m from player\n- Place 5 race checkpoint markers\n- Plant trees along sidewalks\n\n### 2. PLAYER ON-FOOT CONTROL\n- WASD movement, Shift sprint, animation switching (Idle/Walk/Run)\n- Face movement direction, collision with buildings\n\n### 3. VEHICLE DRIVING\n- Throttle/steer/handbrake from game.input\n- vehicle.drive(dt, throttle, steer, handbrake)\n- Camera offset: on-foot (0,3,7), driving (0,2.5,9)\n- Building collision reduces speed\n\n### 4. MODE SWITCHING\n- Press E near vehicle (<3m) to enter/exit\n- HUD prompts, camera offset changes\n- Update window.__arena_state.mode\n\n### 5. CARJACKING\n- NPC trucks have Robot drivers\n- Press E near NPC truck: driver Death animation, falls out, walks away\n- Player enters truck, wanted_level += 1, wanted stars in HUD\n\n### 6. NPC PEDESTRIAN AI\n- 10 pedestrians walk on sidewalks, change direction every 3-6s\n- Death animation + fall when player's car within 2m\n\n### 7. NPC TRAFFIC AI\n- 6 trucks drive at ~20 km/h, stop at intersections 2s\n\n### 8. RACE SYSTEM\n- Drive within 10m of Lamar's marker to start race\n- Lamar drives to 5 checkpoints (slightly slower than player)\n- HUD shows 1st/2nd, YOU WIN/LAMAR WINS\n- Update race_progress\n\n### 9. HUD + MINIMAP\n- Speed (km/h) when driving, ON FOOT when walking\n- Wanted stars top-right, context prompts center\n- Minimap: player white, NPC cars red, pedestrians gray, checkpoints green\n\n### 10. WINDOW STATE\nUpdate window.__arena_state every frame:\n```javascript\nwindow.__arena_state = {\n  mode: currentMode,\n  player_position: {x, y, z},\n  vehicle_speed: currentVehicle ? currentVehicle.speedKmh : 0,\n  loaded_assets: ['ferrari','soldier','robot','truck','xbot'],\n  nearby_vehicle: nearestVehicleName,\n  wanted_level: wantedLevel,\n  race_progress: checkpointsReached\n};\n```",
+      "difficulty": "expert",
+      "tags": [
+        "open-world",
+        "driving",
+        "on-foot",
+        "carjacking",
+        "npc-ai",
+        "race",
+        "hud",
+        "minimap",
+        "animation-state-machine",
+        "procedural-city",
+        "mode-switching",
+        "camera-system",
+        "asset-integration"
+      ],
+      "expected_assets": [
+        "ferrari",
+        "soldier",
+        "robot",
+        "truck",
+        "xbot"
+      ],
+      "criteria": [
+        {
+          "id": "engine_integration_and_asset_loading",
+          "description": "Game uses Arena.Game, game.init(), game.assets.loadAll() with all 5 asset URLs. Uses Arena.CharacterEntity/VehicleEntity. No BoxGeometry/SphereGeometry substitutes for characters/vehicles.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check window.__arena_scene exists, traverse for CharacterEntity/VehicleEntity instances. Check console for asset load errors."
+        },
+        {
+          "id": "city_generation_and_entity_spawning",
+          "description": "City generated via game.world.generateCity(6,30,12). Player (soldier) at origin. 6 NPC trucks, 3 parked ferraris, 10 pedestrians (5 robot + 5 xbot), Lamar character, 5 race checkpoints, trees planted.",
+          "check_type": "scene_graph",
+          "verification_hint": "Count scene children by type. Verify player position near (0,0,0). Count vehicle/pedestrian entities."
+        },
+        {
+          "id": "player_on_foot_movement_and_animation",
+          "description": "WASD moves player, Shift sprints. Animation switches Idle/Walk/Run. Player faces movement direction. Collision with buildings stops movement.",
+          "check_type": "interaction",
+          "verification_hint": "Hold KeyW 2s, check player_position changes. Check animation state. Check collision with buildings."
+        },
+        {
+          "id": "vehicle_enter_exit_mode_switching",
+          "description": "Press E near vehicle (<3m) to enter. Player hidden, camera follows vehicle. Press E/F to exit, player reappears beside vehicle. Mode updates in __arena_state.",
+          "check_type": "interaction",
+          "verification_hint": "Move near vehicle, press E, check mode changes to 'driving'. Press E again, check mode returns to 'on_foot'."
+        },
+        {
+          "id": "vehicle_driving_mechanics",
+          "description": "W/S throttle, A/D steer, Space handbrake. vehicle.drive() called. Speed displayed in HUD. Building collision reduces speed. Camera follows with driving offset.",
+          "check_type": "interaction",
+          "verification_hint": "Enter vehicle, hold W, check vehicle_speed > 0. Check camera offset changed. Check speed in HUD."
+        },
+        {
+          "id": "carjacking_mechanics",
+          "description": "NPC trucks have Robot drivers. Press E near NPC truck: driver plays Death animation, falls out, walks away. Player enters truck. wanted_level increments. Wanted stars displayed.",
+          "check_type": "interaction",
+          "verification_hint": "Approach NPC truck, press E, check wanted_level increases. Check driver entity state changes."
+        },
+        {
+          "id": "npc_pedestrian_and_traffic_ai",
+          "description": "10 pedestrians walk on sidewalks, change direction every 3-6s. Death animation when car within 2m. 6 NPC trucks drive at ~20km/h, stop at intersections 2s.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check pedestrian positions change over time. Check NPC truck positions change. Check intersection stopping behavior."
+        },
+        {
+          "id": "race_system_and_window_state",
+          "description": "Race triggers when driving within 10m of Lamar's marker. Lamar drives to 5 checkpoints. HUD shows 1st/2nd. YOU WIN/LAMAR WINS on completion. window.__arena_state has all required fields updated every frame.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check __arena_state fields exist and update. Check race_progress field. Check Lamar entity exists."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [
+            "player_position",
+            "loaded_assets"
+          ],
+          "assets": [
+            "ferrari",
+            "soldier",
+            "robot",
+            "truck",
+            "xbot"
+          ],
+          "criteria": [
+            "engine_integration_and_asset_loading",
+            "city_generation_and_entity_spawning"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4
+          ],
+          "state_fields": [
+            "mode",
+            "vehicle_speed",
+            "nearby_vehicle"
+          ],
+          "assets": [
+            "ferrari",
+            "soldier",
+            "robot",
+            "truck",
+            "xbot"
+          ],
+          "criteria": [
+            "vehicle_enter_exit_mode_switching",
+            "vehicle_driving_mechanics",
+            "race_system_and_window_state"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            5,
+            6
+          ],
+          "state_fields": [
+            "wanted_level"
+          ],
+          "assets": [
+            "ferrari",
+            "soldier",
+            "robot",
+            "truck",
+            "xbot"
+          ],
+          "criteria": [
+            "carjacking_mechanics",
+            "npc_pedestrian_and_traffic_ai"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            7,
+            8,
+            9
+          ],
+          "state_fields": [
+            "race_progress"
+          ],
+          "assets": [
+            "ferrari",
+            "soldier",
+            "robot",
+            "truck",
+            "xbot"
+          ],
+          "criteria": [
+            "player_on_foot_movement_and_animation"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

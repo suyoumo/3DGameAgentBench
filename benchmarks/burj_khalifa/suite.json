@@ -1,0 +1,203 @@
+{
+  "name": "Burj Khalifa: Vertical City",
+  "description": "哈利法塔电梯观光体验：高速电梯上升、不同楼层视角（124/148/163层）、天气变化、城市全景、建筑剖面、建造过程。测试超高层建模、电梯动画、大气透视、城市环境、剖面展示。",
+  "version": "1.0",
+  "assets": {
+    "visitor": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - tower visitor / construction worker"
+    },
+    "drone": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - repurposed as maintenance drone / window cleaner"
+    },
+    "crystal": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - architectural award / observation deck artifact"
+    },
+    "steel_beam": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - construction steel beam / elevator mechanism"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CharacterEntity, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All 4 GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "sky_high",
+      "text": "Build a Burj Khalifa vertical city experience on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## EXPERIENCE LOGIC TO IMPLEMENT\n\n### 1. BURJ KHALIFA ARCHITECTURE\n- Total height: 828m, 163 floors\n- Y-shaped plan: 3 wings radiating from central core\n  - Wing A: residential (floors 1-39)\n  - Wing B: corporate (floors 40-108)\n  - Wing C: hotel (floors 109-163)\n- Setbacks: 27 stepped reductions (spiral pattern)\n  - Each setback: 3-5m inward, creating terraces\n- Central core: hexagonal, houses elevators + services\n- Spire: 200m steel/steel (top 1/4 of building)\n- Cladding: glass + aluminum (reflective, blue-silver)\n- Podium: 3-story base (mall, lobby, parking)\n- Scale: base diameter ~100m, tapers to ~20m at top\n- Surrounding: Dubai skyline (30 buildings, 100-300m)\n  - Dubai Fountain: animated water jets at base\n  - Dubai Mall: large low building adjacent\n  - Artificial lake: reflective water plane\n\n### 2. ELEVATOR RIDE (E key at lobby)\n- High-speed elevator: 10 m/s (36 km/h)\n- Ride sequence:\n  1. Doors close (2s animation)\n  2. Acceleration: 0→10 m/s in 3s (G-force visual)\n  3. Ascent: floor counter rapidly increases\n  4. Deceleration: 10→0 m/s in 3s\n  5. Doors open at destination\n- 3 observation decks:\n  - Level 124 (452m): \"At the Top\" — outdoor terrace\n  - Level 148 (555m): \"At the Top SKY\" — premium lounge\n  - Level 163 (638m): \"The Summit\" — highest outdoor\n- Elevator interior: glass walls, floor indicator, ambient light\n- HUD: floor number (rapidly counting), altitude (m), speed (m/s)\n- Ear pop visual: slight screen blur at high speed\n- Emergency: press S for emergency stop (dramatic halt)\n\n### 3. OBSERVATION DECKS\n- Level 124 (452m):\n  - Outdoor terrace: glass railing, 360° view\n  - Telescopes: 4 coin-operated (click to zoom)\n  - Info screens: building facts, city landmarks\n  - Wind: noticeable (hair/clothing animation)\n  - Temperature: cooler (visual: breath mist in winter)\n- Level 148 (555m):\n  - Indoor lounge: luxury seating, refreshments\n  - Glass floor section: look straight down (vertigo effect)\n  - Multimedia: Dubai history timeline on walls\n  - Less wind, more stable\n- Level 163 (638m):\n  - Outdoor platform: exposed, maximum wind\n  - Above clouds: cloud layer at 500m (walk above clouds!)\n  - Sunset view: unobstructed horizon\n  - Extreme: screen shake from wind, cold visual\n- Each deck: unique atmosphere, crowd density, activities\n\n### 4. WEATHER & ATMOSPHERE\n- W key: weather cycle\n  - Clear: full visibility (50km), sharp city below\n  - Haze: Dubai dust (visibility 5km, orange tint)\n  - Cloudy: cloud layer at 300m (building pierces through!)\n  - Storm: lightning below (you're above the storm!), rain on glass\n  - Night: city lights (1000 points), stars above\n- Altitude effects:\n  - 0-200m: normal city view, traffic visible\n  - 200-400m: city becomes map-like, cars = dots\n  - 400-600m: above most buildings, clouds nearby\n  - 600-828m: above clouds, curvature hint, silence\n- Atmospheric perspective: distant objects fade to blue/white\n- Sun position: D key cycles time (dawn/noon/dusk/night)\n  - Dawn: pink/orange, long shadows, city waking\n  - Noon: harsh white, minimal shadows, heat shimmer\n  - Dusk: golden, dramatic, city lights turning on\n  - Night: city = galaxy of lights, stars above\n\n### 5. BUILDING CROSS-SECTION (X key)\n- Toggles cutaway view (half building transparent):\n- Reveals internal structure:\n  - Central core: elevator shafts (6 visible)\n  - Floor plates: every 10th floor visible\n  - Mechanical floors: every 30th (darker, equipment)\n  - Steel outriggers: connecting core to wings\n  - Foundation: 192 piles, 3.7m thick mat\n- Labels: \"Elevator Bank\", \"Mechanical Floor\", \"Outrigger\"\n- Elevator animation: visible cars moving in shafts\n- Structural system: buttressed core (Y-shape resists wind)\n- X key returns to solid view\n\n### 6. CONSTRUCTION TIMELINE (T key)\n- 2004-2010 construction (6 years):\n- Stages (auto-play 30s):\n  1. Foundation: excavation, pile driving (2004)\n  2. Podium: base structure rises (2005)\n  3. Core: central hexagon climbs (2006)\n  4. Wings: Y-shape emerges (2007)\n  5. Setbacks: spiral taper forms (2008)\n  6. Spire: steel crown added (2009)\n  7. Cladding: glass skin wraps (2010)\n- Cranes: 3 tower cranes climbing with building\n- Workers: 100 cesium_man.glb on active floors\n- Concrete pump: world record 606m vertical pump\n- HUD: year, floors completed, workers on site\n- T key pauses/resumes timeline\n\n### 7. WINDOW CLEANING (drone mode)\n- Maintenance drones (fox.glb × 4, scale 0.5x, metallic):\n  - Ride rails on building exterior\n  - Spray + squeegee animation (particles)\n  - Move floor by floor (slow, methodical)\n- Player drone mode (R key):\n  - Control a window cleaning platform\n  - WASD: move along building face\n  - Clean dirty windows (click): sparkle effect\n  - Score: windows cleaned / total dirty\n  - Wind: platform sways (challenge)\n  - Height: vertigo view (look down!)\n- 50 dirty windows scattered on floors 100-150\n- HUD: \"Windows Cleaned: X/50\", wind speed, altitude\n\n### 8. DUBAI FOUNTAIN SHOW (F key, ground level)\n- At base of Burj Khalifa:\n- Fountain: 275m long, 5 circles of nozzles\n- Show sequence (30s auto-play):\n  1. Gentle: low arcs (5m), blue lights\n  2. Building: higher jets (20m), music sync visual\n  3. Climax: 150m jets (world's tallest), all colors\n  4. Finale: all nozzles, rainbow, mist cloud\n- Water: particle system (5000 droplets)\n- Lights: colored spotlights from below\n- Music visual: pulsing rings, beat indicators\n- Crowd: 200 cesium_man.glb watching (cheering)\n- Best view: from Level 124 (look down at fountain)\n\n### 9. ARTIFACT COLLECTION (damaged_helmet.glb × 5)\n- Load damaged_helmet.glb as architectural awards:\n  1. Emporis Skyscraper Award (lobby display)\n  2. Golden compass (Level 124 telescope)\n  3. Architect's pen (Level 148 lounge)\n  4. Steel bolt from spire (Level 163 platform)\n  5. Foundation core sample (basement level)\n- Collect: walk within 2m + E key\n- Each unlocks: Burj Khalifa engineering fact\n- Visual: golden glow, rotating, spotlight\n- Collection: \"Tower Relics: X/5\"\n- All 5: \"Sky Master\" achievement + building lights up\n\n### 10. WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  current_floor: floorNumber,\n  altitude: altitudeM,\n  elevator_moving: isElevatorMoving,\n  elevator_speed: speedMs,\n  observation_deck: currentDeck || 'none',\n  weather: currentWeather,\n  time_of_day: timeOfDay,\n  cutaway_mode: isCutaway,\n  construction_year: timelineYear,\n  construction_active: isTimelinePlaying,\n  drone_mode: isDroneMode,\n  windows_cleaned: cleanedCount,\n  fountain_show: isFountainPlaying,\n  artifacts_collected: artifactCount,\n  camera_mode: cameraMode,\n  visitor_position: {x, y, z},\n  above_clouds: isAboveClouds,\n  wind_speed: windSpeedMs\n};\n```",
+      "difficulty": "expert",
+      "tags": [
+        "architecture",
+        "burj-khalifa",
+        "elevator",
+        "observation-deck",
+        "dubai",
+        "weather",
+        "cross-section",
+        "construction",
+        "fountain",
+        "drone",
+        "supertall"
+      ],
+      "expected_assets": [
+        "visitor",
+        "drone",
+        "crystal",
+        "steel_beam"
+      ],
+      "criteria": [
+        {
+          "id": "tower_architecture",
+          "description": "Burj Khalifa recognizable: very tall tapered tower, Y-shaped plan, setbacks, spire. 828m scale. Dubai skyline context.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check scene has very tall structure (828m scale). Verify tapered form (wider at base). Check Y-shape plan. Verify spire at top. Check surrounding buildings."
+        },
+        {
+          "id": "elevator_ride",
+          "description": "E key activates elevator. Rapid ascent (10 m/s). Floor counter increases. G-force visual. Arrives at observation deck.",
+          "check_type": "input_response",
+          "verification_hint": "Press E, verify elevator_moving=true. Watch current_floor increase rapidly. Verify altitude changes. Check arrival at deck (elevator_moving=false)."
+        },
+        {
+          "id": "observation_decks",
+          "description": "3 decks at 124/148/163 floors. Each has unique features: outdoor terrace, glass floor, above clouds. 360° city views.",
+          "check_type": "interaction",
+          "verification_hint": "Visit each deck, verify observation_deck changes. Check Level 163 is above clouds (above_clouds=true). Verify glass floor at 148. Check outdoor at 124."
+        },
+        {
+          "id": "weather_atmosphere",
+          "description": "W key cycles weather. Altitude effects: city becomes map-like, clouds nearby, above clouds. Atmospheric perspective.",
+          "check_type": "input_response",
+          "verification_hint": "Press W, verify weather changes. Check visibility changes. At high altitude, verify city appears small. Check cloud layer interaction."
+        },
+        {
+          "id": "cross_section",
+          "description": "X key shows cutaway: internal structure visible (core, elevators, floors, outriggers). Labels appear. Elevator cars visible.",
+          "check_type": "input_response",
+          "verification_hint": "Press X, verify cutaway_mode=true. Check building becomes semi-transparent. Verify internal structure visible. Check labels appear."
+        },
+        {
+          "id": "construction_timeline",
+          "description": "T key plays 2004-2010 construction. Building rises progressively. Cranes, workers visible. Year counter advances.",
+          "check_type": "state_change",
+          "verification_hint": "Press T, verify construction_active=true. Watch construction_year advance. Verify building geometry appears progressively. Check cranes/workers."
+        },
+        {
+          "id": "drone_window_cleaning",
+          "description": "R key activates drone mode. Player controls cleaning platform. Clean dirty windows (click). Wind sway. Score tracked.",
+          "check_type": "interaction",
+          "verification_hint": "Press R, verify drone_mode=true. Click dirty window, verify windows_cleaned increases. Check platform sway. Verify altitude is high (100+ floors)."
+        },
+        {
+          "id": "fountain_show",
+          "description": "F key (ground level) starts fountain show. Water jets animate (5m→150m). Colored lights. Crowd watches. Best from above.",
+          "check_type": "interaction",
+          "verification_hint": "Go to ground level, press F, verify fountain_show=true. Check water particles animate. Verify colored lights. Check crowd present."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [
+            "current_floor",
+            "altitude",
+            "elevator_moving",
+            "elevator_speed"
+          ],
+          "assets": [
+            "visitor",
+            "drone",
+            "crystal",
+            "steel_beam"
+          ],
+          "criteria": [
+            "tower_architecture",
+            "elevator_ride",
+            "observation_decks"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4
+          ],
+          "state_fields": [
+            "observation_deck",
+            "weather",
+            "time_of_day",
+            "visitor_position",
+            "above_clouds"
+          ],
+          "assets": [
+            "visitor",
+            "drone",
+            "crystal",
+            "steel_beam"
+          ],
+          "criteria": [
+            "weather_atmosphere"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            5,
+            6
+          ],
+          "state_fields": [
+            "construction_year",
+            "construction_active"
+          ],
+          "assets": [
+            "visitor",
+            "drone",
+            "crystal",
+            "steel_beam"
+          ],
+          "criteria": [
+            "cross_section",
+            "construction_timeline"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            7,
+            8,
+            9
+          ],
+          "state_fields": [
+            "cutaway_mode",
+            "drone_mode",
+            "windows_cleaned",
+            "fountain_show",
+            "artifacts_collected",
+            "camera_mode",
+            "wind_speed"
+          ],
+          "assets": [
+            "visitor",
+            "drone",
+            "crystal",
+            "steel_beam"
+          ],
+          "criteria": [
+            "drone_window_cleaning",
+            "fountain_show"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

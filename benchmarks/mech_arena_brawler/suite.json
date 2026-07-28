@@ -1,0 +1,129 @@
+{
+  "name": "Mech Arena Brawler",
+  "description": "3D mech combat in a circular arena. Player controls a mech with movement, projectile weapons, and must fight AI enemies. Tests incremental system integration: movement → weapons → AI → combat scoring. Cross-system dependencies ensure long-horizon difficulty.",
+  "version": "1.0",
+  "assets": {
+    "mech_player": {
+      "url": "/assets/_shared/assets/xbot.glb",
+      "description": "Robot character model - player-controlled mech"
+    },
+    "mech_enemy": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Humanoid model - enemy combatants (apply red tint to material)"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL provided .glb assets.\n3. Use Arena.Game, Arena.CharacterEntity, Arena.CameraController, Arena.CollisionUtils.\n4. Expose window.__arena_state every frame with ALL fields listed in the WINDOW STATE section.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All GLB assets MUST be loaded and visible in the scene.\n7. Immediately playable on load — no start screen or menu.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "mech_arena_combat",
+      "text": "Build a 3D mech arena combat game on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// YOUR GAME CODE HERE\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD, minimap\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact, .handbrake (Space)\n- `game.hud` — .addText(id, opts), .setText(id, text), .setVisible(id, bool), .showPrompt(text, duration)\n- `game.minimap` — .addEntity(entity, color, size), .update(centerPos)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `Arena.CollisionUtils.checkDistance(a,b,r)`, `.checkAABB(a,b)`, `.resolveCollisions(entity, obstacles)`\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed), .faceDirection(dir), has .mixer and .actions\n- `new Arena.Entity(loaded)` — base entity, has .position, .velocity, .update(dt), NO .mixer/.actions\n\n## GAME LOGIC TO IMPLEMENT\n\n### 1. ARENA GENERATION\n- Circular arena: radius 40 units, flat floor (dark metallic grid pattern)\n- Arena wall: cylinder geometry (radius 40, height 8, open top), semi-transparent blue energy field\n- Floor markings: concentric rings every 10 units (lighter color), radial lines every 45 degrees\n- 4 corner pillars (box geometry, 2x8x2, glowing orange tips) at cardinal directions\n- Ambient lighting: dim blue (0x1a1a3a), directional light from above (white, intensity 1.5)\n- Skybox: dark gradient (black to dark blue)\n- Arena is centered at origin (0, 0, 0)\n\n### 2. PLAYER MECH CONTROL\n- Load xbot.glb as player mech using CharacterEntity (scale 1.5)\n- Movement: WASD controls, move speed 6 m/s, sprint (Shift) 10 m/s\n- Rotation: mech faces movement direction (smooth lerp, 8 rad/s)\n- When stationary: play idle animation. When moving: play walk/run animation\n- Collision: mech cannot pass through arena wall (radius 38 boundary)\n- Camera: third-person follow, offset (0, 5, 10), look-at mech + (0, 2, 0)\n- Mech starts at arena center (0, 0, 0)\n\n### 3. WEAPON SYSTEM\n- Primary weapon: energy projectiles (glowing cyan spheres, radius 0.3)\n- Fire: left mouse click or Space key\n- Projectile speed: 25 m/s in mech's facing direction (horizontal only)\n- Projectile lifetime: 3 seconds, then despawn\n- Fire rate: max 3 shots per second (333ms cooldown between shots)\n- Ammo: 20 rounds per magazine, displayed on HUD\n- Reload: automatic when ammo hits 0, takes 2 seconds (mech cannot fire during reload)\n- Ammo regeneration: when not firing for 3 seconds, regen 1 ammo per second up to max\n- Muzzle flash: brief point light (cyan, intensity 3, range 3) at mech's front on fire\n- Projectile trail: short line geometry or particle trail behind each projectile\n\n### 4. ENEMY AI\n- Spawn 4 enemies at arena edge (radius 35, evenly spaced at 90-degree intervals)\n- Load cesium_man.glb for each enemy, apply red tint (material.color.set(0xff3333))\n- Scale enemies to 1.3x, use CharacterEntity for animation\n- Enemy stats: HP 50, move speed 3.5 m/s (patrol) / 5 m/s (chase), attack damage 12\n- AI State Machine:\n  - PATROL: walk in circle at radius 25-30 from center, change direction every 4 seconds\n  - CHASE: when player within 18 units, move directly toward player position\n  - ATTACK: when within 3.5 units of player, stop and lunge (attack animation), deal damage every 1.2s\n  - RETREAT: when HP < 15, move away from player for 3 seconds then resume\n- Enemies collide with arena wall (same boundary as player)\n- Enemies do not collide with each other\n- Play walk animation when moving, idle when attacking\n\n### 5. COMBAT AND HEALTH\n- Player health: 100 HP, displayed as bar on HUD\n- Player takes damage from enemy attacks (12 HP per hit, 1.2s between hits from same enemy)\n- Damage flash: screen edges flash red for 0.3s on hit\n- Enemy health: 50 HP each, health bar floating above enemy (billboard)\n- Projectile-enemy collision: use distance check (radius 1.5), projectile deals 20 damage\n- On enemy death: remove from scene, spawn particle burst (red/orange spheres expanding), increment kill counter\n- On player death (HP <= 0): game_over = true, display \"DEFEATED\" overlay, stop all updates\n- Win condition: all 4 enemies killed → game_won = true, display \"VICTORY\" overlay\n- After win/lose: input disabled, state frozen\n\n### 6. HUD AND MINIMAP\n- Top-left: Player health bar (green→yellow→red gradient based on %), text \"HP: XX/100\"\n- Top-right: Ammo counter \"AMMO: XX/20\", reload indicator when reloading\n- Bottom-center: Kill counter \"KILLS: X/4\"\n- Bottom-right: Minimap (150px), showing:\n  - Player: cyan dot at center\n  - Enemies: red dots at relative positions\n  - Arena boundary: white circle\n- Center screen: \"RELOADING...\" text during reload, damage numbers floating up on hit\n- Game over overlay: semi-transparent black with white text (\"DEFEATED\" or \"VICTORY\")\n\n### 7. WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  arena_loaded: true,\n  player_x: mechPositionX,\n  player_z: mechPositionZ,\n  player_facing: mechFacingAngle,\n  player_speed: currentSpeed,\n  player_health: healthPoints,\n  ammo_count: currentAmmo,\n  weapon_cooldown: cooldownRemaining,\n  is_reloading: reloadInProgress,\n  projectiles_active: activeProjectileCount,\n  shots_fired: totalShotsFired,\n  enemies_alive: aliveEnemyCount,\n  enemies_total: 4,\n  enemies_killed: killCount,\n  player_hits_taken: totalHitsReceived,\n  game_over: isGameOver,\n  game_won: isVictory\n};\n```",
+      "difficulty": "hard",
+      "tags": ["mech", "combat", "arena", "ai", "projectiles", "health-system", "3d", "third-person"],
+      "expected_assets": ["mech_player", "mech_enemy"],
+      "criteria": [
+        {
+          "id": "arena_and_mech_visible",
+          "description": "Arena geometry exists (circular floor with grid pattern, cylindrical wall boundary). Player mech (xbot.glb) is loaded, visible, and positioned at arena center. Scene renders with lighting.",
+          "check_type": "scene_graph",
+          "verification_hint": "Verify window.__arena_state.arena_loaded === true. Check scene contains floor mesh and wall geometry. Verify mech model is in scene graph. Take screenshot and confirm visible 3D scene with mech character."
+        },
+        {
+          "id": "mech_movement_responsive",
+          "description": "WASD input moves the mech. After 2 seconds of forward input, player position changes by more than 8 units. Speed exceeds 4 m/s during movement. Mech cannot pass arena boundary (stays within radius 38).",
+          "check_type": "input_response",
+          "verification_hint": "Record initial player_x/player_z. Hold W key for 2 seconds. Verify sqrt(dx^2+dz^2) > 8. Verify player_speed > 4 during movement. Move toward wall and verify position stays within radius 38 from origin."
+        },
+        {
+          "id": "camera_follows_mech",
+          "description": "Camera tracks the mech in third-person view. During movement, the mech remains within the central 50% of the viewport. Camera smoothly follows without jitter.",
+          "check_type": "visual",
+          "verification_hint": "Take screenshots before and after movement. Verify mech model is visible and roughly centered in frame. Verify camera position changes when mech moves (not static)."
+        },
+        {
+          "id": "weapon_fires_projectile",
+          "description": "Pressing Space or clicking fires a visible projectile (cyan sphere) from the mech in its facing direction. Projectile moves at approximately 25 m/s. projectiles_active increments on fire and decrements when projectile expires or hits.",
+          "check_type": "input_response",
+          "verification_hint": "Record projectiles_active (should be 0). Press Space. Within 0.5s verify projectiles_active >= 1. Verify shots_fired incremented. Wait 3.5s and verify projectiles_active returned to 0 (lifetime expired). Verify projectile visible in screenshot."
+        },
+        {
+          "id": "ammo_and_cooldown_system",
+          "description": "ammo_count starts at 20, decreases by 1 per shot. After 20 shots ammo_count = 0 and is_reloading = true for ~2 seconds. Cannot fire more than 3 times per second (cooldown enforced). After reload, ammo_count = 20 again.",
+          "check_type": "state_change",
+          "verification_hint": "Fire rapidly and verify ammo_count decreases. Verify cannot fire faster than 333ms between shots (weapon_cooldown > 0 between rapid presses). Fire 20 times, verify is_reloading becomes true. Wait 2.5s, verify is_reloading = false and ammo_count = 20."
+        },
+        {
+          "id": "enemies_spawn_and_patrol",
+          "description": "4 enemies spawn at arena edge (radius ~35). They are visible (red-tinted humanoid models). Without player input, enemies move (patrol behavior): their positions change over 5 seconds of observation. enemies_alive = 4 initially.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify enemies_alive = 4 and enemies_total = 4. Do NOT move player for 5 seconds. Take enemy position snapshots at t=0 and t=5 (via scene graph or state). Verify at least 3 of 4 enemies changed position by > 2 units."
+        },
+        {
+          "id": "enemies_chase_player",
+          "description": "When player moves within 18 units of an enemy, that enemy switches to chase behavior: it moves toward the player's position at speed > 3 m/s. Enemy facing direction aligns with movement toward player.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Move player toward an enemy until within 18 units. Over next 3 seconds, verify the distance between player and that enemy decreases (enemy approaching). Verify enemy speed > 3 m/s during chase (position delta / time)."
+        },
+        {
+          "id": "enemies_deal_damage",
+          "description": "When an enemy is within 3.5 units of the player, player_hits_taken increments approximately once per 1.2 seconds. player_health decreases by 10-15 per hit.",
+          "check_type": "interaction",
+          "verification_hint": "Stand still near an enemy (let it approach). Over 4 seconds, verify player_hits_taken increases by at least 2. Verify player_health decreased by 20-30 over that period. Verify damage is not instant (takes time between hits)."
+        },
+        {
+          "id": "projectiles_damage_enemies",
+          "description": "When a projectile comes within 1.5 units of an enemy, the enemy takes 20 damage. After enough hits (3 shots = 60 damage > 50 HP), enemy dies: enemies_alive decreases, enemies_killed increases, enemy removed from scene.",
+          "check_type": "interaction",
+          "verification_hint": "Fire projectiles at an enemy. Verify enemies_killed increments after approximately 3 hits. Verify enemies_alive decreases from 4. Verify dead enemy no longer in scene graph. Verify particle effect on death (new objects appear briefly)."
+        },
+        {
+          "id": "player_health_and_game_over",
+          "description": "player_health starts at 100. Decreases from enemy attacks. When player_health reaches 0, game_over = true. After game_over, player_speed = 0, no new projectiles can be fired (shots_fired stops incrementing).",
+          "check_type": "state_change",
+          "verification_hint": "Let enemies attack player until health drops. Verify player_health decreases in steps (not continuous). When health = 0, verify game_over = true. After game_over, try pressing Space and verify shots_fired does not increment."
+        },
+        {
+          "id": "win_condition",
+          "description": "When all 4 enemies are killed (enemies_killed = 4 = enemies_total), game_won = true. Victory state displayed. game_over also = true (game ends on win).",
+          "check_type": "state_change",
+          "verification_hint": "Kill all 4 enemies with projectiles. Verify enemies_killed = 4. Verify game_won = true. Verify game_over = true. Take screenshot and verify victory text visible."
+        }
+      ]
+    }
+  ],
+  "milestones": [
+    {
+      "id": "m1_foundation",
+      "title": "Foundation: arena, mech movement, camera",
+      "sections": [1, 2],
+      "state_fields": ["arena_loaded", "player_x", "player_z", "player_facing", "player_speed"],
+      "assets": ["mech_player"],
+      "criteria": ["arena_and_mech_visible", "mech_movement_responsive", "camera_follows_mech"]
+    },
+    {
+      "id": "m2_weapons",
+      "title": "Weapons: projectiles, ammo, cooldowns",
+      "sections": [3],
+      "state_fields": ["ammo_count", "weapon_cooldown", "is_reloading", "projectiles_active", "shots_fired"],
+      "assets": [],
+      "criteria": ["weapon_fires_projectile", "ammo_and_cooldown_system"]
+    },
+    {
+      "id": "m3_enemies",
+      "title": "Enemy AI: spawn, patrol, chase, attack",
+      "sections": [4],
+      "state_fields": ["enemies_alive", "enemies_total", "player_hits_taken"],
+      "assets": ["mech_enemy"],
+      "criteria": ["enemies_spawn_and_patrol", "enemies_chase_player", "enemies_deal_damage"]
+    },
+    {
+      "id": "m4_combat",
+      "title": "Combat integration: health, kills, win/lose",
+      "sections": [5, 6],
+      "state_fields": ["player_health", "enemies_killed", "game_over", "game_won"],
+      "assets": [],
+      "criteria": ["projectiles_damage_enemies", "player_health_and_game_over", "win_condition"]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite with 4 interacting systems (movement, weapons, AI, combat scoring). Cross-system dependencies create cascading failure modes. Long-horizon decomposition tests incremental integration ability."
+}

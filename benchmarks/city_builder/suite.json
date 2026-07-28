@@ -1,0 +1,201 @@
+{
+  "name": "City Builder",
+  "description": "City construction simulation: zone-based building, resource management (power/water/money), traffic simulation, citizen satisfaction, disaster events. Tests grid systems, resource economy, agent simulation, UI-heavy interaction.",
+  "version": "1.0",
+  "assets": {
+    "citizen": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - citizen agents walking streets"
+    },
+    "vehicle": {
+      "url": "/assets/racing_time_trial/assets/ferrari.glb",
+      "description": "Car model - traffic vehicles on roads"
+    },
+    "monument": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - city monument/landmark building"
+    },
+    "tree": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - park trees/decoration (scaled as tree shapes)"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CameraController, Arena.CollisionUtils.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All 4 GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "metropolis",
+      "text": "Build a city construction simulation game on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD, minimap\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.minimap` — .addEntity(entity, color, size), .update(centerPos)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n\n## GAME LOGIC TO IMPLEMENT\n\n### 1. GRID MAP\n- 30x30 tile grid, each tile = 4x4 meters\n- Tile types: empty (grass), road, residential, commercial, industrial, park, utility\n- Terrain: flat with slight Perlin noise elevation (0-2m)\n- Water: river along one edge (5 tiles wide, unbuildable)\n- Camera: isometric top-down (0, 40, 30), WASD pan, scroll zoom\n- Grid overlay: visible lines when in build mode\n- Tile highlight: hovered tile glows (green=buildable, red=blocked)\n\n### 2. BUILDING SYSTEM\n- Build menu: 1/2/3/4/5 keys select building type\n  - 1: Road (free, connects buildings)\n  - 2: Residential (cost 100, houses 10 citizens)\n  - 3: Commercial (cost 200, provides jobs + tax)\n  - 4: Industrial (cost 150, provides jobs + pollution)\n  - 5: Park (cost 50, increases satisfaction)\n- Special buildings (6/7/8):\n  - 6: Power plant (cost 500, powers 20 tiles radius)\n  - 7: Water tower (cost 300, waters 15 tiles radius)\n  - 8: Monument (damaged_helmet.glb, cost 1000, +20 satisfaction citywide)\n- Placement: click to build, right-click to demolish (50% refund)\n- Requirements: buildings need road access + power + water\n- Visual: buildings grow from ground (0.5s scale animation)\n- Building levels: upgrade over time if conditions met (1→2→3, taller)\n\n### 3. RESOURCE ECONOMY\n- Money: start 5000, income from taxes (commercial/industrial)\n  - Tax rate: 10% of commercial revenue + 5% industrial\n  - Expenses: building maintenance (1/tile/sec)\n- Power: power plant generates 100 units, buildings consume\n  - Residential: 2 units, Commercial: 5, Industrial: 8\n  - Unpowered buildings: don't function (gray, no income)\n- Water: water tower provides 80 units\n  - Residential: 3 units, Commercial: 4, Industrial: 6\n  - Unwatered: satisfaction penalty\n- Budget HUD: income/expenses per second, net balance\n- Bankruptcy: money < 0 for 30s → game over\n\n### 4. CITIZEN SIMULATION (cesium_man.glb × 20)\n- Load cesium_man.glb as citizens (scale 0.5x)\n- Spawn: 1 per residential building (max 20 visible)\n- Behavior: walk along roads between home→work→shop→home\n- Pathfinding: follow road tiles (A* on road graph)\n- Satisfaction: per-citizen (0-100%)\n  - +: near park, low pollution, has job, has shop\n  - -: near industrial, no power/water, no road, traffic\n- Unhappy citizens: leave city (population decreases)\n- Happy citizens: attract new residents (population grows)\n- Visual: citizens walk with animation, color-coded by happiness\n\n### 5. TRAFFIC SYSTEM (ferrari.glb × 10)\n- Load ferrari.glb as traffic vehicles (scale 0.3x)\n- Spawn: 1 per 3 commercial/industrial buildings\n- Drive along roads (follow road graph, stop at intersections)\n- Traffic density: more buildings = more cars\n- Congestion: >5 cars on same road segment = slow (visual: red tint)\n- Traffic affects: citizen satisfaction (-5% if congested near home)\n- Cars despawn at night (population sleeps)\n- Visual: cars move smoothly, turn at corners, headlights at night\n\n### 6. DAY/NIGHT & TIME\n- Game speed: 1x/2x/3x (P key cycles)\n- Day cycle: 60s per day\n- Day: citizens active, traffic flowing, income generated\n- Night: citizens home, traffic minimal, reduced income\n- Visual: lighting changes (warm day → blue night)\n- Monthly report: every 30s (income, population, satisfaction)\n\n### 7. SATISFACTION & GROWTH\n- City satisfaction: average of all citizens (0-100%)\n- Factors:\n  - Parks: +5% per park within 5 tiles\n  - Pollution: -3% per industrial within 4 tiles\n  - Power/Water: -10% if building lacks either\n  - Traffic: -2% per congested road nearby\n  - Monument: +20% citywide (one-time)\n- Growth: satisfaction > 70% → new citizens arrive (1/10s)\n- Decline: satisfaction < 30% → citizens leave (1/10s)\n- Population: determines tax income multiplier\n\n### 8. DISASTER EVENTS\n- Random events every 60-120s:\n  - Fire: random building catches fire (spreads if adjacent, 10s to destroy)\n  - Storm: reduces satisfaction -10% for 30s, damages 1 building\n  - Economic boom: +500 money instantly\n  - Population surge: +5 citizens instantly\n- Fire: click burning building to extinguish (costs 100)\n- Visual: fire particles, storm darkening, boom gold flash\n- HUD: event banner \"FIRE! Click to extinguish\" / \"STORM INCOMING\"\n\n### 9. PARKS & DECORATION (box_animated.glb)\n- Load box_animated.glb as trees (scale: 0.5x wide, 2x tall, green material)\n- Parks: 1-4 trees per park tile\n- Trees sway (animation from box_animated)\n- Park effect: +5% satisfaction to citizens within 5 tiles\n- Visual: green canopy, trunk (cylinder), slight animation\n- Decoration: purely aesthetic + satisfaction bonus\n\n### 10. HUD & MINIMAP\n- Top-left: Money + income/sec + population\n- Top-right: Satisfaction % + power/water status\n- Bottom-left: Build menu (current selection highlighted)\n- Bottom-right: Game speed + day counter\n- Minimap: colored tiles (green=res, blue=com, yellow=ind, dark=road)\n- Tile info: hover shows building type, level, powered/watered status\n- Alerts: \"Building unpowered!\", \"Citizens unhappy!\", \"Low funds!\"\n\n### 11. WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  money: currentMoney,\n  income_per_sec: incomeRate,\n  population: citizenCount,\n  satisfaction: avgSatisfaction,\n  power_usage: powerUsed,\n  power_capacity: powerTotal,\n  water_usage: waterUsed,\n  water_capacity: waterTotal,\n  buildings_count: totalBuildings,\n  roads_count: roadTiles,\n  traffic_count: activeVehicles,\n  day: currentDay,\n  game_speed: speedMultiplier,\n  player_camera: {x, y, z},\n  game_over: isGameOver,\n  disaster_active: activeDisaster || 'none',\n  monument_built: hasMonument\n};\n```",
+      "difficulty": "hard",
+      "tags": [
+        "city-builder",
+        "resource-management",
+        "grid-system",
+        "citizen-ai",
+        "traffic-simulation",
+        "economy",
+        "satisfaction",
+        "building-placement",
+        "day-night",
+        "disaster-events"
+      ],
+      "expected_assets": [
+        "citizen",
+        "vehicle",
+        "monument",
+        "tree"
+      ],
+      "criteria": [
+        {
+          "id": "asset_loading_and_grid",
+          "description": "All 4 GLB assets loaded. 30x30 grid map exists with visible tiles. Camera is isometric/top-down. Grid is interactive (hover highlights tiles).",
+          "check_type": "scene_graph",
+          "verification_hint": "Check window.__arena_state exists. Verify grid geometry exists (30x30 tiles). Check camera is top-down. Verify tile highlight on hover."
+        },
+        {
+          "id": "building_placement",
+          "description": "Player can place buildings by selecting type (1-8 keys) and clicking grid. Buildings appear with animation. Cost deducted from money. Right-click demolishes.",
+          "check_type": "interaction",
+          "verification_hint": "Press 2 (residential), click a tile, verify buildings_count increases and money decreases by 100. Verify building mesh appears at clicked location."
+        },
+        {
+          "id": "resource_economy",
+          "description": "Money system works: income from commercial/industrial, expenses from maintenance. Power and water systems: buildings need both to function. Unpowered buildings don't generate income.",
+          "check_type": "state_change",
+          "verification_hint": "Build commercial + power plant + water tower nearby. Verify income_per_sec > 0. Build building without power, verify it doesn't generate income (power_usage < power_capacity check)."
+        },
+        {
+          "id": "citizen_simulation",
+          "description": "Citizens (cesium_man.glb) spawn from residential buildings. They walk along roads. Population grows with satisfaction. Citizens are visible and animated.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Build residential + road + commercial. Wait, verify population > 0. Observe citizen positions change over time (walking). Verify citizens follow roads."
+        },
+        {
+          "id": "traffic_system",
+          "description": "Vehicles (ferrari.glb) spawn and drive along roads. Traffic increases with more buildings. Cars follow road paths and turn at intersections.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Build several commercial buildings with roads. Verify traffic_count > 0. Observe vehicle positions change (driving). Verify cars stay on road tiles."
+        },
+        {
+          "id": "satisfaction_system",
+          "description": "City satisfaction calculated from multiple factors. Parks increase it. Industrial decreases it. Satisfaction affects population growth/decline.",
+          "check_type": "state_change",
+          "verification_hint": "Build park near residential, verify satisfaction increases. Build industrial nearby, verify satisfaction decreases. Check satisfaction value in state."
+        },
+        {
+          "id": "day_night_cycle",
+          "description": "Day/night cycle runs (60s per day). Lighting changes. Game speed adjustable (P key). Day counter increments.",
+          "check_type": "state_change",
+          "verification_hint": "Wait 60s, verify day increments. Press P, verify game_speed changes. Check lighting/ambient changes between day and night."
+        },
+        {
+          "id": "disaster_events",
+          "description": "Random disasters occur (fire, storm, etc.). Visual effects present. Player can respond (click to extinguish fire). Events affect city state.",
+          "check_type": "state_change",
+          "verification_hint": "Wait for disaster event (60-120s), verify disaster_active != 'none'. Check for visual effects (particles, color changes). Verify event affects satisfaction or money."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [
+            "water_usage",
+            "water_capacity",
+            "buildings_count",
+            "player_camera",
+            "game_over",
+            "monument_built"
+          ],
+          "assets": [
+            "citizen",
+            "vehicle",
+            "monument",
+            "tree"
+          ],
+          "criteria": [
+            "asset_loading_and_grid",
+            "building_placement"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4,
+            5
+          ],
+          "state_fields": [
+            "money",
+            "income_per_sec",
+            "population",
+            "power_usage",
+            "power_capacity",
+            "roads_count",
+            "traffic_count"
+          ],
+          "assets": [
+            "citizen",
+            "vehicle",
+            "monument",
+            "tree"
+          ],
+          "criteria": [
+            "resource_economy",
+            "citizen_simulation",
+            "traffic_system"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            6,
+            7
+          ],
+          "state_fields": [
+            "satisfaction",
+            "day",
+            "game_speed",
+            "disaster_active"
+          ],
+          "assets": [
+            "citizen",
+            "vehicle",
+            "monument",
+            "tree"
+          ],
+          "criteria": [
+            "satisfaction_system",
+            "day_night_cycle"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            8,
+            9,
+            10
+          ],
+          "state_fields": [],
+          "assets": [
+            "citizen",
+            "vehicle",
+            "monument",
+            "tree"
+          ],
+          "criteria": [
+            "disaster_events"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

@@ -1,0 +1,202 @@
+{
+  "name": "Sydney Opera House: Sound & Shells",
+  "description": "悉尼歌剧院音乐可视化体验：建筑随音乐节奏脉动、内部音乐厅漫游、港湾环境、帆船交互、日夜灯光秀。测试参数化壳体建模、音频可视化、粒子节奏、环境交互。",
+  "version": "1.0",
+  "assets": {
+    "visitor": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - visitor / conductor"
+    },
+    "sailboat": {
+      "url": "/assets/racing_time_trial/assets/ferrari.glb",
+      "description": "Car model - repurposed as harbor ferry/boat (on water)"
+    },
+    "music_note": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - golden music award / concert artifact"
+    },
+    "shell_panel": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - roof shell tile / LED panel"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CharacterEntity, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All 4 GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "harbor_symphony",
+      "text": "Build a Sydney Opera House music visualization experience on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## EXPERIENCE LOGIC TO IMPLEMENT\n\n### 1. OPERA HOUSE ARCHITECTURE\n- Shell roof structure (3 groups of shells):\n  - Group A (Concert Hall): 4 large shells (30m high, ribbed)\n  - Group B (Opera Theater): 3 medium shells (25m high)\n  - Group C (Restaurant): 2 small shells (15m high)\n  - Shell geometry: spherical sections (radius 75m sphere, cut segments)\n  - Ribs: visible structural lines on each shell\n  - Tiles: white/cream chevron pattern (procedural texture)\n- Podium: 185m × 120m platform (dark granite)\n- Glass walls: between shells (transparent, mullion grid)\n- Forecourt: open plaza with monumental steps\n- Interior visible through glass: stage, seating rakes\n- Harbor Bridge: background (arch + deck, 500m away)\n- Bennelong Point: rocky headland base\n\n### 2. MUSIC VISUALIZATION MODE (M key)\n- Activates audio-reactive mode (simulated audio, no actual audio file):\n- Simulated frequency data: 32-band FFT (sine waves at varying freq/amp)\n- Shell response:\n  - Each shell segment scales/pulses with bass frequencies\n  - Shell color shifts: white→blue→purple→pink with intensity\n  - Rib lines glow (emissive) with mid frequencies\n  - Shell tips emit particles with high frequencies\n- Particle system:\n  - 2000 particles emanate from shells in rhythm\n  - Color: matches current shell color\n  - Pattern: spiral outward from shell tips\n  - Intensity: proportional to \"volume\"\n- Water reflection: ripples pulse with bass\n- 4 music modes (1-4 keys):\n  1. Classical: slow, gentle pulses, warm colors\n  2. Jazz: syncopated, random bursts, blue/gold\n  3. Electronic: fast, sharp pulses, neon colors\n  4. Opera: dramatic swells, red/gold, large particles\n- HUD: frequency bars (32 bands) at bottom, mode name\n\n### 3. HARBOR ENVIRONMENT\n- Sydney Harbour: large water plane (2km × 1km)\n- Water: animated waves (sine displacement), blue-green\n- Reflections: opera house + bridge reflected in water\n- Ferries (ferrari.glb × 3): move along harbor routes\n  - Scale: 3x, flat blue material (boat-like)\n  - Routes: circular paths at different distances\n  - Wake: white particle trail behind\n- Harbor Bridge: steel arch (procedural: parabolic curve + deck)\n  - 8 lanes, 49m above water\n  - Pylons: 4 towers (89m)\n  - Click bridge: \"BridgeClimb\" camera animation (walk along arch)\n- Circular Quay: ferry terminal (buildings, docks)\n- City skyline: background boxes (20 buildings, varied heights)\n\n### 4. INTERIOR CONCERT HALL (E key at entrance)\n- Enter Concert Hall interior:\n  - Vaulted ceiling: ribbed arches (matching exterior shells)\n  - Seating: 2679 seats (curved rows, 3 tiers)\n  - Stage: raised platform with orchestra pit\n  - Grand organ: 10,500 pipes (procedural: vertical cylinders)\n  - Acoustic panels: hanging rings (torus geometry)\n- Stage view: camera on stage looking at empty seats\n- Audience mode: seats fill with cesium_man.glb (scale 0.4x)\n  - 200 audience members appear\n  - Applause: random arm raise animation\n- Performance mode (P key inside):\n  - Spotlight on stage\n  - Conductor (cesium_man.glb) animates (arm waves)\n  - Music particles from orchestra pit\n  - Audience claps at end\n\n### 5. NIGHT LIGHT SHOW (N key)\n- Activates LED light show on shells:\n- Shell panels (shell_panel.glb × 50): LED tiles on shell surfaces\n- Light patterns (cycle every 10s):\n  1. Rainbow wave: color sweeps across shells left→right\n  2. Pulse: all shells breathe (brightness oscillation)\n  3. Cascade: top→bottom color waterfall\n  4. Flag: Australian flag colors (blue/white/red sections)\n  5. Fireworks: random burst points on shells\n- Synchronized with water: harbor reflects colors\n- Bridge: also lit (arch outline LEDs)\n- City: building windows flicker\n- N key returns to normal night (static warm lighting)\n\n### 6. SAILBOAT INTERACTION\n- 3 ferries/boats on harbor (ferrari.glb, modified)\n- Click boat: camera follows boat route (tour)\n- Boat tour: 30s ride around harbor\n  - Passes under bridge\n  - Views opera house from water\n  - Narration text: harbor facts\n- Sailboat race (R key): 5 small boats race across harbor\n  - Betting: choose boat 1-5\n  - Animation: boats race, crowd cheers\n  - Winner: fireworks from winning boat\n\n### 7. CONDUCTOR MODE (C key, interior)\n- Player becomes conductor:\n- Mouse movement controls tempo/dynamics:\n  - Mouse up: louder (shells pulse more)\n  - Mouse speed: faster tempo\n  - Mouse circle: crescendo\n- Orchestra responds: particles match conducting\n- Audience reacts: more applause for dramatic moments\n- Score: \"Performance Rating\" based on dynamics variation\n- Visual: baton (line from player hand), music stands\n\n### 8. ARTIFACT COLLECTION (damaged_helmet.glb × 4)\n- Load damaged_helmet.glb as music awards:\n  1. Golden Grammy (on stage)\n  2. Platinum Record (in foyer display)\n  3. Conductor's Baton (in rehearsal room)\n  4. Opera Mask (in costume room)\n- Collect: walk within 2m + E key\n- Each unlocks: music history fact about the Opera House\n- Visual: golden glow, spotlight, rotating\n- Collection: \"Music Awards: X/4\"\n- All 4: \"Maestro\" achievement + standing ovation visual\n\n### 9. WEATHER & TIME\n- W key: weather cycle (Clear → Cloudy → Rain → Storm)\n  - Clear: bright sun, sharp reflections\n  - Cloudy: overcast, soft light, gray sky\n  - Rain: particle rain (1000 drops), puddle reflections, dark\n  - Storm: lightning flashes, heavy rain, dramatic\n- Time: day/night toggle (D key)\n  - Day: white shells, blue harbor\n  - Night: lit shells (warm), city lights, stars\n- Rainbow: appears after rain (arc of colored transparent planes)\n\n### 10. WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  music_mode: currentMusicMode || 'off',\n  music_intensity: currentIntensity,\n  shell_color: currentShellColor,\n  particles_active: particleCount,\n  night_show: isLightShow,\n  show_pattern: currentPattern,\n  interior_accessed: isInside,\n  performance_active: isPerforming,\n  conductor_mode: isConducting,\n  weather: currentWeather,\n  time_of_day: 'day'|'night',\n  boats_active: activeBoats,\n  artifacts_collected: artifactCount,\n  camera_mode: cameraMode,\n  visitor_position: {x, y, z},\n  audience_count: audienceSize,\n  bridge_climb: isBridgeClimb\n};\n```",
+      "difficulty": "expert",
+      "tags": [
+        "architecture",
+        "sydney-opera",
+        "music-visualization",
+        "harbor",
+        "light-show",
+        "particles",
+        "audio-reactive",
+        "interior",
+        "boats",
+        "weather",
+        "australia"
+      ],
+      "expected_assets": [
+        "visitor",
+        "sailboat",
+        "music_note",
+        "shell_panel"
+      ],
+      "criteria": [
+        {
+          "id": "opera_house_shells",
+          "description": "Opera House recognizable: multiple shell/sail shapes on podium. White/cream material. Glass walls between shells. Harbor setting with bridge.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check scene has shell geometry (curved surfaces). Verify white material. Check podium platform. Verify water plane exists. Check bridge in background."
+        },
+        {
+          "id": "music_visualization",
+          "description": "M key activates music mode. Shells pulse/change color with simulated audio. Particles emanate from shells. 4 music modes (1-4) with different patterns.",
+          "check_type": "input_response",
+          "verification_hint": "Press M, verify music_mode != 'off'. Verify shell_color changes over time. Check particles_active > 0. Press 1-4, verify mode changes and pattern differs."
+        },
+        {
+          "id": "harbor_environment",
+          "description": "Harbor water with waves. Ferries (ferrari.glb) move on routes. Bridge visible. City skyline. Reflections in water.",
+          "check_type": "scene_graph",
+          "verification_hint": "Verify water plane with animation. Check boats_active > 0 and positions change. Verify bridge geometry. Check city buildings in background."
+        },
+        {
+          "id": "interior_concert_hall",
+          "description": "E key enters interior. Concert hall with seating, stage, organ. Audience mode fills seats. Performance mode shows conductor.",
+          "check_type": "interaction",
+          "verification_hint": "Walk to entrance, press E, verify interior_accessed=true. Check seating geometry. Press P for performance, verify performance_active=true and audience appears."
+        },
+        {
+          "id": "night_light_show",
+          "description": "N key activates LED show. Shell panels (shell_panel.glb) display patterns: rainbow, pulse, cascade, flag, fireworks. Water reflects colors.",
+          "check_type": "input_response",
+          "verification_hint": "Press N, verify night_show=true. Check show_pattern cycles. Verify shell colors change in patterns. Check water reflection colors match."
+        },
+        {
+          "id": "boat_interaction",
+          "description": "Click boat for harbor tour (camera follows). R key starts boat race. Boats move on water with wake trails.",
+          "check_type": "interaction",
+          "verification_hint": "Click a boat, verify camera follows. Press R, verify race starts (boats move faster). Check wake particles behind boats."
+        },
+        {
+          "id": "conductor_mode",
+          "description": "C key (interior) activates conductor mode. Mouse controls tempo/dynamics. Orchestra particles respond. Performance rating given.",
+          "check_type": "interaction",
+          "verification_hint": "Enter interior, press C, verify conductor_mode=true. Move mouse, verify particle intensity changes. Check performance rating appears."
+        },
+        {
+          "id": "weather_system",
+          "description": "W key cycles weather: clear/cloudy/rain/storm. Rain particles, lightning, rainbow after rain. Lighting changes per weather.",
+          "check_type": "input_response",
+          "verification_hint": "Press W, verify weather changes. Check rain particles in rain mode. Verify lightning flash in storm. Check rainbow appears after rain→clear."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [
+            "music_mode",
+            "music_intensity",
+            "shell_color",
+            "particles_active",
+            "performance_active",
+            "conductor_mode",
+            "camera_mode"
+          ],
+          "assets": [
+            "visitor",
+            "sailboat",
+            "music_note",
+            "shell_panel"
+          ],
+          "criteria": [
+            "opera_house_shells",
+            "conductor_mode"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4
+          ],
+          "state_fields": [
+            "interior_accessed",
+            "audience_count",
+            "bridge_climb"
+          ],
+          "assets": [
+            "visitor",
+            "sailboat",
+            "music_note",
+            "shell_panel"
+          ],
+          "criteria": [
+            "interior_concert_hall"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            5,
+            6
+          ],
+          "state_fields": [
+            "night_show",
+            "show_pattern",
+            "boats_active"
+          ],
+          "assets": [
+            "visitor",
+            "sailboat",
+            "music_note",
+            "shell_panel"
+          ],
+          "criteria": [
+            "harbor_environment",
+            "night_light_show",
+            "boat_interaction"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            7,
+            8,
+            9
+          ],
+          "state_fields": [
+            "weather",
+            "time_of_day",
+            "artifacts_collected",
+            "visitor_position"
+          ],
+          "assets": [
+            "visitor",
+            "sailboat",
+            "music_note",
+            "shell_panel"
+          ],
+          "criteria": [
+            "music_visualization",
+            "weather_system"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

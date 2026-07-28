@@ -1,0 +1,123 @@
+{
+  "name": "Open World RPG: Ember Vale",
+  "description": "长程开放世界 RPG：任务系统、NPC 对话树、背包与装备、回合制战斗、经验升级、探索发现。多系统协同的长程游戏。所有判定基于 __arena_state 的键盘可触发变化（state_diff 通道），不依赖鼠标。",
+  "version": "1.0",
+  "difficulty_tier": "expert",
+  "assets": {
+    "hero": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - player hero"
+    },
+    "npc": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated creature - NPC / quest giver (repurposed)"
+    },
+    "relic": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - quest item / equipment"
+    },
+    "chest": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - treasure chest / loot container"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Build with the three.js r185 bundled with this host (see THREE.JS STACK below); GLTFLoader and DRACOLoader come attached to `THREE` by arena-boot.js.\n2. Use Arena.AssetLoader (from /assets/_shared/arena-engine.js) to load the GLB assets; it auto-configures DRACOLoader.\n3. Expose window.__arena_state every frame with EXACTLY the fields in the STATE CONTRACT below.\n4. Every state field listed must change via KEYBOARD input (WASD/arrows/Space/E/Q/I/Tab) so automated verification can trigger it — do NOT gate any required state behind mouse-only interaction.\n5. Write a complete, working implementation that fully realizes ALL features below — prioritize correctness over line count.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "ember_vale",
+      "text": "Build an open-world RPG as a single self-contained HTML file using Three.js.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR CODE HERE\n</script>\n</body></html>\n```\n\n## FEATURES\n\n### 1. OPEN WORLD\n- A 150x150 terrain with 3 distinct areas: village (spawn), forest, ruins\n- Player hero (cesium_man.glb) moves with WASD, third-person camera\n- 5 NPCs (fox.glb) placed in the village and forest\n- 4 treasure chests (box_animated.glb) hidden in the world\n- 1 quest item (damaged_helmet.glb) placed in the ruins\n\n### 2. QUEST SYSTEM\n- 3 quests, each with: id, title, objective, status (not_started/active/completed)\n  - Q1 'Lost Relic': find the relic in the ruins and return it to the Elder NPC\n  - Q2 'Forest Survey': visit 3 forest waypoints\n  - Q3 'Chest Hunter': open 3 chests\n- Quests activate by talking to the quest-giver NPC (press E near them)\n- Quest progress tracked; completing a quest grants XP + gold\n\n### 3. NPC DIALOGUE\n- Press E near an NPC opens dialogue (DOM overlay with NPC name + text)\n- Dialogue advances with E/Space; closes with Q\n- Quest-giver NPCs offer/complete quests through dialogue\n\n### 4. INVENTORY & EQUIPMENT\n- Press I toggles the inventory panel (DOM overlay)\n- Inventory holds items found in chests (potions, gold, equipment)\n- Equipment: equipping a weapon raises attack stat\n- Using a potion restores HP\n\n### 5. TURN-BASED COMBAT\n- 3 enemies (fox.glb, hostile) roam the forest/ruins\n- Walking into an enemy triggers combat mode (turn-based)\n- Combat: press 1=attack, 2=skill, 3=potion, 4=flee\n- Player and enemy take turns; damage reduces HP\n- Winning grants XP + gold; losing respawns player at village with HP penalty\n\n### 6. LEVELING\n- XP thresholds: level up at 100, 250, 450 XP\n- Level up increases max HP and attack\n- Level and XP shown in HUD\n\n### STATE CONTRACT (window.__arena_state, update every frame)\n```javascript\nwindow.__arena_state = {\n  // movement (changes with WASD)\n  player_x: number, player_z: number,\n  // interaction (changes with E near NPC/chest/quest item)\n  dialogue_open: boolean,          // true while NPC dialogue overlay is shown\n  active_npc: string|null,         // id of NPC in dialogue\n  // quests (change as quests activate/progress/complete)\n  quests_active: number,           // count of status=='active'\n  quests_completed: number,        // count of status=='completed'\n  quest_ids_completed: string[],   // e.g. ['q1','q2']\n  // inventory (changes with I key and item pickup/use)\n  inventory_open: boolean,         // true while inventory panel shown\n  inventory_count: number,         // items held\n  potions: number,                 // potion count\n  gold: number,\n  // combat (changes in combat)\n  in_combat: boolean,\n  player_hp: number, player_max_hp: number,\n  enemy_hp: number|null,           // current enemy HP in combat\n  combat_wins: number,\n  // progression\n  xp: number, level: number, attack: number,\n  chests_opened: number,\n  has_relic: boolean,\n  game_over: boolean\n};\n```\n\n### QUALITY\n- All state fields must respond to keyboard input as specified\n- Quests must be completable end-to-end via keyboard\n- Combat must resolve (win or lose) — no soft-locks\n- No console errors on load",
+      "difficulty": "expert",
+      "tags": [
+        "rpg",
+        "open-world",
+        "quest",
+        "dialogue",
+        "inventory",
+        "turn-based-combat",
+        "leveling",
+        "long-horizon"
+      ],
+      "expected_assets": [
+        "hero",
+        "npc",
+        "relic",
+        "chest"
+      ],
+      "criteria": [
+        {
+          "id": "player_moves_wasd",
+          "description": "Pressing W changes player_x or player_z.",
+          "check_type": "state_change",
+          "verification_hint": "Hold KeyW for 2s; assert player_x or player_z changed from baseline."
+        },
+        {
+          "id": "dialogue_opens_with_e",
+          "description": "Pressing E near an NPC sets dialogue_open=true and active_npc to a non-null id.",
+          "check_type": "state_change",
+          "verification_hint": "Move player near an NPC (via WASD), press KeyE; assert dialogue_open==true and active_npc!=null."
+        },
+        {
+          "id": "dialogue_closes_with_q",
+          "description": "Pressing Q while dialogue_open=true sets dialogue_open=false.",
+          "check_type": "state_change",
+          "verification_hint": "Open dialogue (E near NPC), then press KeyQ; assert dialogue_open==false."
+        },
+        {
+          "id": "quest_activates",
+          "description": "Talking to a quest-giver NPC increases quests_active by 1.",
+          "check_type": "state_change",
+          "verification_hint": "Open dialogue with a quest-giver and advance it; assert quests_active increased."
+        },
+        {
+          "id": "quest_completes",
+          "description": "Completing a quest's objective and returning to the giver increases quests_completed and adds the quest id to quest_ids_completed.",
+          "check_type": "state_change",
+          "verification_hint": "Complete Q2 (visit 3 waypoints) or Q1 (fetch relic), return to giver; assert quests_completed increased and quest_ids_completed contains the id."
+        },
+        {
+          "id": "inventory_toggles_with_i",
+          "description": "Pressing I toggles inventory_open between true and false.",
+          "check_type": "state_change",
+          "verification_hint": "Press KeyI; assert inventory_open==true. Press KeyI again; assert inventory_open==false."
+        },
+        {
+          "id": "chest_opens_and_loots",
+          "description": "Pressing E near a chest increases chests_opened and inventory_count.",
+          "check_type": "state_change",
+          "verification_hint": "Move near a chest, press KeyE; assert chests_opened and inventory_count increased."
+        },
+        {
+          "id": "combat_triggers_and_resolves",
+          "description": "Contact with an enemy sets in_combat=true; pressing 1 repeatedly reduces enemy_hp until combat resolves (in_combat=false, combat_wins increases or player respawns).",
+          "check_type": "state_change",
+          "verification_hint": "Walk into an enemy; assert in_combat==true. Press Digit1 repeatedly; assert enemy_hp decreases and eventually in_combat==false with combat_wins+1 or respawn."
+        },
+        {
+          "id": "potion_heals",
+          "description": "Using a potion (3 in combat or via inventory) increases player_hp (capped at player_max_hp).",
+          "check_type": "state_change",
+          "verification_hint": "Take damage, then use a potion; assert player_hp increased and potions decreased."
+        },
+        {
+          "id": "leveling_up",
+          "description": "Gaining enough XP increases level and player_max_hp.",
+          "check_type": "state_change",
+          "verification_hint": "Win combat until xp crosses a threshold; assert level increased and player_max_hp increased."
+        },
+        {
+          "id": "relic_pickup",
+          "description": "Pressing E near the relic sets has_relic=true.",
+          "check_type": "state_change",
+          "verification_hint": "Move to the relic in the ruins, press KeyE; assert has_relic==true."
+        },
+        {
+          "id": "no_load_errors",
+          "description": "The page loads with no console errors and all 4 GLB assets return HTTP 200.",
+          "check_type": "console_error",
+          "verification_hint": "Assert console_errors has no error-level entries; assert asset_requests all have ok==true."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier_basis": "pre-existing, basis unrecorded"
+}

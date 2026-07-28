@@ -1,0 +1,199 @@
+{
+  "name": "Taj Mahal: Seasons of Light",
+  "description": "泰姬陵四季光影体验：春夏秋冬切换、日出日落延时、水面倒影、月光花园、内部墓室探索。测试对称建筑建模、光影系统、反射渲染、季节粒子、氛围叙事。",
+  "version": "1.0",
+  "assets": {
+    "visitor": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - visitor walking the gardens"
+    },
+    "peacock": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - repurposed as peacock in gardens"
+    },
+    "jewel": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - Mughal jewel artifact / pietra dura inlay"
+    },
+    "fountain_piece": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - fountain elements / garden features"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CharacterEntity, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All 4 GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "eternal_light",
+      "text": "Build a Taj Mahal seasonal light experience on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## EXPERIENCE LOGIC TO IMPLEMENT\n\n### 1. TAJ MAHAL ARCHITECTURE\n- Perfect symmetry along north-south axis\n- Main mausoleum:\n  - Central dome: 35m diameter, onion shape (sphere + cone tip)\n  - 4 minarets: 40m tall, slightly tilted outward (2° lean)\n  - Base platform: 55m square, white marble\n  - Iwan (arched portal): 33m high, pointed arch, calligraphy border\n  - 4 smaller domes (chattris) at corners\n- Material: white marble (slight translucency, warm tint at sunrise)\n- Pietra dura: colored stone inlay patterns on walls (procedural: small colored planes)\n- Reflecting pool: 300m long × 30m wide, mirror-like surface\n- Gardens: Charbagh (4-part), 300×300m, geometric hedges\n- Gateway: great red sandstone gate (south), 30m high\n- Mosque + Jawab: flanking buildings (red sandstone, domed)\n- River Yamuna: behind mausoleum (blue plane, flowing particles)\n\n### 2. FOUR SEASONS (S key cycles)\n- **Spring**: pink blossoms (particle rain), fresh green hedges, mild light\n  - Trees: pink sphere canopies, petals falling (200 particles)\n  - Sky: soft blue with pink horizon\n  - Fountain: full flow, clear water\n- **Summer**: intense heat, harsh white light, heat haze\n  - Trees: deep green, still air\n  - Sky: pale white-blue, sun directly overhead\n  - Heat shimmer: distortion effect near ground\n  - Fountain: reduced flow\n- **Autumn**: golden leaves, warm amber light, long shadows\n  - Trees: orange/gold canopies, leaves falling (300 particles)\n  - Sky: deep blue with orange horizon\n  - Shadows: very long (low sun angle)\n  - Fountain: moderate flow\n- **Winter**: misty, cool blue light, bare trees, fog\n  - Trees: bare (no canopy, just branches)\n  - Sky: gray-white, overcast\n  - Fog: heavy (visibility 50m)\n  - Fountain: minimal flow, slight ice effect\n  - Marble appears cooler (blue tint)\n\n### 3. SUN CYCLE (T key: time-lapse)\n- Activates 30-second sunrise→sunset animation:\n- Sunrise (0-8s): sun rises from east, marble turns PINK/GOLD\n  - Sky: dark→orange→pink→blue gradient\n  - Marble: warm pink glow (emissive tint)\n  - Shadows: long west-pointing\n- Noon (8-15s): sun overhead, brilliant WHITE marble\n  - Sky: bright blue\n  - Marble: pure white, sharp shadows\n  - Reflection: maximum brightness in pool\n- Sunset (15-25s): sun sets west, marble turns GOLDEN/ORANGE\n  - Sky: blue→orange→purple→dark\n  - Marble: golden warm glow\n  - Shadows: long east-pointing\n- Moonrise (25-30s): moon appears, marble turns SILVER/BLUE\n  - Sky: dark blue with stars\n  - Marble: cool silver-blue (moonlight)\n  - Pool: moon reflection path\n- T key stops time-lapse, returns to manual control\n\n### 4. REFLECTING POOL & WATER\n- Pool: 300m long, mirror-like reflective surface\n- Reflection: inverted Taj Mahal geometry below water plane (opacity 0.4)\n- Ripple effect: sine wave displacement on water surface\n- Fountain row: 20 fountains (fountain_piece.glb) along pool center\n  - Water jets: particle streams (white, upward, arc)\n  - Animated: jets pulse in sequence (wave pattern)\n- Season affects: water level, clarity, fountain intensity\n- Night: pool reflects moonlight (silver streak)\n- Click fountain: toggles individual fountain on/off\n\n### 5. MOONLIGHT GARDEN (N key)\n- Night mode: full moon illumination\n- Marble glows silver-blue (emissive 0.2, blue tint)\n- Garden: dark green, fireflies (100 yellow particles)\n- Pool: perfect moon reflection (bright circle)\n- Stars: 500 point particles in sky dome\n- Atmosphere: peaceful, ethereal, silent\n- Peacocks (fox.glb): roosting, silent (no animation)\n- Special: full moon directly behind dome (alignment)\n- N key returns to day\n\n### 6. INTERIOR EXPLORATION (E key at entrance)\n- Enter mausoleum interior:\n  - Octagonal chamber, 25m high\n  - Cenotaphs: 2 marble tombs (boxes with carved texture)\n  - Jali screens: perforated marble (grid of small holes, light beams)\n  - Light beams: 8 shafts from jali (volumetric: additive planes)\n  - Echo visual: sound ripple particles when walking\n  - Pietra dura close-up: colored flowers on marble (procedural)\n- Camera: first-person, slow movement (reverent pace)\n- Atmosphere: dim, cool, sacred (low ambient, spot lights)\n- Exit: walk back to entrance\n\n### 7. PEACOCKS (fox.glb × 6)\n- Load fox.glb as peacocks (scale 0.6x, iridescent blue-green material)\n- 6 peacocks in garden areas\n- Day: strutting animation (walk paths, display tail fan)\n  - Tail display: scale.z pulse + particle burst (colorful)\n  - Walk: along garden paths, pause, turn\n- Night: roosting (still, on garden walls)\n- Click peacock: displays tail (fan animation, 3s) + info text\n- Season: more active in spring (mating), less in winter\n- Sound visual: \"call\" ripple when displaying\n\n### 8. JEWEL COLLECTION (damaged_helmet.glb × 5)\n- Load damaged_helmet.glb as Mughal jewels:\n  1. Ruby inlay (on mausoleum wall, interior)\n  2. Emerald pendant (in garden fountain)\n  3. Diamond ornament (on minaret balcony)\n  4. Sapphire brooch (in mosque)\n  5. Pearl strand (at river ghats)\n- Collect: walk within 2m + E key\n- Each unlocks: pietra dura technique description\n- Visual: gemstone glow (colored point light), rotating\n- Collection: \"Mughal Jewels: X/5\"\n- All 5: \"Master Artisan\" achievement + marble shimmers\n\n### 9. CAMERA MODES\n- Orbit (default): circle around Taj at various heights\n- Walk (V key): first-person through gardens\n- Aerial (B key): top-down showing full complex symmetry\n- Cinematic (C key): auto-path (gateway→pool→mausoleum→interior)\n- Reflection (P key): camera below water looking up (inverted view)\n- Minaret (M key): view from top of minaret (panoramic)\n\n### 10. WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  season: currentSeason,\n  time_of_day: timeOfDay,\n  sun_angle: sunAngleDeg,\n  marble_tint: currentMarbleColor,\n  reflection_visible: isReflectionShown,\n  fountains_active: activeFountains,\n  night_mode: isNight,\n  interior_accessed: isInside,\n  peacocks_displaying: displayingPeacocks,\n  jewels_collected: jewelCount,\n  camera_mode: cameraMode,\n  visitor_position: {x, y, z},\n  time_lapse_active: isTimeLapse,\n  moon_visible: isMoonUp\n};\n```",
+      "difficulty": "expert",
+      "tags": [
+        "architecture",
+        "taj-mahal",
+        "seasons",
+        "lighting",
+        "reflection",
+        "sun-cycle",
+        "india",
+        "mughal",
+        "garden",
+        "interior",
+        "atmospheric"
+      ],
+      "expected_assets": [
+        "visitor",
+        "peacock",
+        "jewel",
+        "fountain_piece"
+      ],
+      "criteria": [
+        {
+          "id": "taj_architecture",
+          "description": "Taj Mahal recognizable: central dome, 4 minarets, arched portal, white marble, reflecting pool, gardens. Symmetrical layout. Correct proportions.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check scene has dome (sphere/cone), 4 tall cylinders (minarets), arch geometry. Verify white material. Check reflecting pool (plane). Verify symmetry."
+        },
+        {
+          "id": "season_switching",
+          "description": "S key cycles 4 seasons. Each has distinct visuals: spring blossoms, summer heat, autumn gold, winter fog. Trees, particles, lighting change.",
+          "check_type": "input_response",
+          "verification_hint": "Press S, verify season changes. Check particle color/type changes. Verify tree canopy color changes. Check fog/lighting differences."
+        },
+        {
+          "id": "sun_cycle_timelapse",
+          "description": "T key activates sunrise→sunset time-lapse. Marble color changes (pink→white→gold→silver). Sky gradient shifts. Shadows rotate.",
+          "check_type": "state_change",
+          "verification_hint": "Press T, verify time_lapse_active=true. Watch sun_angle change over 30s. Verify marble_tint changes. Check sky color transitions."
+        },
+        {
+          "id": "reflecting_pool",
+          "description": "Reflecting pool shows inverted Taj Mahal. Water has ripple effect. Fountains (fountain_piece.glb) animate. Reflection changes with lighting.",
+          "check_type": "visual",
+          "verification_hint": "Verify reflection_visible=true. Check for inverted geometry below water plane. Verify fountains_active > 0. Check water surface animation."
+        },
+        {
+          "id": "night_moonlight",
+          "description": "N key activates moonlight mode. Marble glows silver-blue. Stars appear. Moon reflection in pool. Fireflies in garden.",
+          "check_type": "input_response",
+          "verification_hint": "Press N, verify night_mode=true and moon_visible=true. Check marble emissive changes (blue tint). Verify star particles. Check pool moon reflection."
+        },
+        {
+          "id": "interior_exploration",
+          "description": "Player enters mausoleum interior. Octagonal chamber, cenotaphs, jali screens with light beams. Dim sacred atmosphere.",
+          "check_type": "interaction",
+          "verification_hint": "Walk to entrance, press E, verify interior_accessed=true. Check for interior geometry (octagonal walls, tombs). Verify light beam effects."
+        },
+        {
+          "id": "peacock_animation",
+          "description": "Peacocks (fox.glb) in gardens. Day: strutting, tail display. Click triggers fan animation. Night: roosting still.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify fox.glb instances in garden. Click peacock, verify animation (scale/rotation change). Check peacocks_displaying changes. Night: verify still."
+        },
+        {
+          "id": "jewel_collection",
+          "description": "5 jewels (damaged_helmet.glb) placed around complex. Player collects with E. Counter updates. Info text shown.",
+          "check_type": "interaction",
+          "verification_hint": "Find jewel, press E, verify jewels_collected increases. Verify info text appears. Check all 5 positions exist."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [
+            "season"
+          ],
+          "assets": [
+            "visitor",
+            "peacock",
+            "jewel",
+            "fountain_piece"
+          ],
+          "criteria": [
+            "taj_architecture",
+            "season_switching"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4
+          ],
+          "state_fields": [
+            "time_of_day",
+            "sun_angle",
+            "marble_tint",
+            "reflection_visible",
+            "fountains_active",
+            "time_lapse_active",
+            "moon_visible"
+          ],
+          "assets": [
+            "visitor",
+            "peacock",
+            "jewel",
+            "fountain_piece"
+          ],
+          "criteria": [
+            "sun_cycle_timelapse",
+            "reflecting_pool",
+            "night_moonlight"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            5,
+            6
+          ],
+          "state_fields": [
+            "night_mode",
+            "interior_accessed"
+          ],
+          "assets": [
+            "visitor",
+            "peacock",
+            "jewel",
+            "fountain_piece"
+          ],
+          "criteria": [
+            "interior_exploration"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            7,
+            8,
+            9
+          ],
+          "state_fields": [
+            "peacocks_displaying",
+            "jewels_collected",
+            "camera_mode",
+            "visitor_position"
+          ],
+          "assets": [
+            "visitor",
+            "peacock",
+            "jewel",
+            "fountain_piece"
+          ],
+          "criteria": [
+            "peacock_animation",
+            "jewel_collection"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

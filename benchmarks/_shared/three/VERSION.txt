@@ -1,0 +1,27 @@
+three.js r185 — npm package three@0.185.1, vendored 2026-07-27.
+
+Why vendored: benchmark runs must be hermetic and reproducible. The suites previously told
+models to load `three.js/r128/three.min.js` from cdnjs plus `three@0.128.0/examples/js/`
+loaders from jsdelivr. That pinned every generated app to a 2021 build, and made every run
+depend on two third-party CDNs being reachable — a network blip showed up in the results as
+a model failure. r161 also removed the UMD `three.min.js` build entirely, so the old
+snippet cannot be pointed at a current version without switching to ES modules.
+
+Served at `/assets/_shared/three/` by app/main.py. Referenced through the importmap in each
+suite's HTML skeleton:
+
+    "three"          -> /assets/_shared/three/build/three.module.min.js
+    "three/addons/"  -> /assets/_shared/three/jsm/
+
+Contents: `build/three.module.min.js` + `build/three.core.min.js` (the former imports the
+latter), the whole `examples/jsm/` tree as `jsm/` (loaders, controls, post-processing, and
+`jsm/libs/draco/gltf/` for Draco-compressed GLBs), and the upstream MIT LICENSE.
+
+Do not edit these files. To bump the version:
+  1. curl -sL https://registry.npmjs.org/three/-/three-<v>.tgz | tar xz
+  2. replace build/*.min.js and jsm/ from the tarball
+  3. update THREE_VERSION in benchmarks/_shared/arena-boot.js
+  4. update THREE_VERSION in scripts/retarget_three.py and re-run it to refresh the
+     version string quoted in every suite.json prompt
+  5. re-run scripts/verify_three_stack.py — it renders a real scene, loads a plain GLB and
+     a Draco GLB, and fails loudly if the engine's API surface no longer exists

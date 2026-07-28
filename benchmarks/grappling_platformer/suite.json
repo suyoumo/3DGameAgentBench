@@ -1,0 +1,214 @@
+{
+  "name": "Grappling Platformer",
+  "description": "3D platformer with grappling hook physics. Player swings between platforms using momentum-based grapple mechanics. Features collectible gems at swing apex positions, patrol enemies vulnerable to swing kills, and ghost replay of best runs. Tests physics integration, pendulum mechanics, cross-system momentum transfer, and AI pathfinding.",
+  "version": "1.0",
+  "assets": {
+    "player": {
+      "url": "/assets/_shared/cesium_man.glb",
+      "description": "Animated humanoid - player character with run/jump animations"
+    },
+    "enemy": {
+      "url": "/assets/_shared/cesium_man.glb",
+      "description": "Same humanoid model - repurposed as patrol enemy (red tint)"
+    },
+    "gem": {
+      "url": "/assets/_shared/box_animated.glb",
+      "description": "Animated box - repurposed as spinning collectible gem (golden glow)"
+    },
+    "platform": {
+      "url": "/assets/_shared/animated_cube.glb",
+      "description": "Simple cube - repurposed as platform block"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL provided .glb assets.\n3. Use Arena.Game, Arena.CameraController, Arena.CollisionUtils.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "skyline_course",
+      "text": "Build a 3D grappling-hook platformer game on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// YOUR GAME CODE HERE\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD, minimap\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.minimap` — .addEntity(entity, color, size), .update(centerPos)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `Arena.CollisionUtils.checkDistance(a,b,r)`, `.resolveCollisions(entity, obstacles)`\n\n## GAME LOGIC TO IMPLEMENT\n\n### 1. PLAYER MOVEMENT AND PLATFORMS\n- Third-person player character (cesium_man.glb) with WASD movement on XZ plane\n- Gravity: -20 m/s² on Y axis; terminal velocity -40 m/s\n- Jump: Space applies +12 m/s vertical impulse when grounded\n- Ground detection: raycast down 0.5m from feet; set is_grounded when hit\n- Wall slide: when pressing into wall while airborne, reduce fall speed to -3 m/s\n- Platform layout: 15 floating platforms at varying heights (3m–20m), sizes 4×4m to 8×8m\n- Platforms have visible geometry (box meshes with distinct color per height tier)\n- Player speed: 8 m/s walk, 12 m/s sprint (Shift)\n- Camera: third-person follow, offset (0, 5, -8), smooth lerp 0.1\n\n### 2. GRAPPLE HOOK MECHANICS\n- Aim: mouse position projects a ray from camera; show aim line (dashed, max 30m)\n- Fire: left-click fires grapple; raycast from player to find grapple-able surface\n- Grapple-able surfaces: platform undersides and dedicated grapple points (glowing spheres on edges)\n- On attach: create visible line (THREE.Line) from player to attach point\n- Swing physics: pendulum model — rope length = distance to anchor, gravity provides tangential acceleration\n- Swing formula: angular_accel = (-gravity / rope_length) * sin(angle_from_vertical)\n- Player position during swing: anchor + rope_length * (sin(angle), -cos(angle), 0) rotated to swing plane\n- Release: right-click or Space releases; player velocity = tangential velocity at release point\n- Momentum preservation: release velocity magnitude must equal swing_velocity at release moment\n- Max rope length: 25m; auto-detaches if stretched beyond 30m\n- Visual: rope line updates every frame; attach point shows impact particle burst\n\n### 3. COLLECTIBLE GEMS AND COMBO SYSTEM\n- 20 gems (box_animated.glb, golden emissive material) placed at grapple-reachable positions\n- Gem positions: at swing apex points (highest arc positions between platforms) — requires grapple to reach\n- Collection: proximity check radius 1.5m; on collect, gem plays scale-to-zero animation then removes\n- Combo system: collecting next gem within 2.0s of previous increments combo_count\n- Combo multiplier: score_per_gem = 100 * combo_count (resets to 1 if timer expires)\n- Combo timer: 2.0s countdown displayed; visual pulse on gem collect resets it\n- Total gems tracked; level requires all 20 for completion\n- Gems rotate continuously (Y axis, 2 rad/s) and bob vertically (sin wave, 0.3m amplitude)\n\n### 4. ENEMIES AND SWING-KILL MECHANIC\n- 6 patrol enemies (cesium_man.glb, red emissive tint) on larger platforms\n- Patrol: walk back and forth along platform edge, 3m/s, reverse at edges\n- Detection cone: 90° FOV, 12m range, only when player is in front of enemy facing direction\n- On detect: enemy chases player at 5m/s; loses interest after 4s without line-of-sight\n- Player death: contact with chasing enemy (distance < 1.5m) → player_alive = false, respawn at last platform\n- Swing kill: if player contacts enemy while swing_velocity > 15 m/s → enemy dies, kills_by_swing++\n- Swing kill visual: enemy plays ragdoll (simple physics drop), particle burst\n- Dead enemies removed from patrol after 3s; enemies_alive decrements\n- Enemies cannot be killed by normal contact — only by momentum (swing or sprint+jump at >12 m/s)\n\n### 5. HUD, TIMER, AND GHOST REPLAY\n- HUD elements: score (top-left), combo counter with timer bar (top-center), gems X/20 (top-right)\n- Timer: counts up from 0; displayed as MM:SS.ms in top-center below combo\n- Health: 3 lives displayed as hearts (bottom-left); lose one on enemy death; game over at 0\n- Level complete: all 20 gems collected → show completion time, store as best_time\n- Ghost replay: after first completion, replay shows transparent player following recorded positions\n- Ghost recording: store player_pos every 100ms during best run; replay at same rate\n- Ghost visual: same model at 40% opacity, blue tint, no collision\n- Minimap: top-down view showing platforms (gray), gems (yellow dots), enemies (red dots), player (white)\n\n### 6. WINDOW STATE\nExpose `window.__arena_state` every frame with this exact shape:\n```js\nwindow.__arena_state = {\n  player_pos: {x, y, z},\n  player_vel: {x, y, z},\n  is_grounded: boolean,\n  is_wall_sliding: boolean,\n  speed: number,\n  grapple_active: boolean,\n  grapple_target: {x, y, z} | null,\n  grapple_length: number,\n  swing_angle: number,\n  swing_velocity: number,\n  gems_total: number,\n  gems_collected: number,\n  combo_count: number,\n  combo_timer: number,\n  score: number,\n  enemies_alive: number,\n  enemies_killed: number,\n  player_alive: boolean,\n  detection_active: boolean,\n  kills_by_swing: number,\n  hud_score: number,\n  hud_combo: number,\n  hud_gems: string,\n  hud_timer: string,\n  level_complete: boolean,\n  ghost_active: boolean\n}\n```",
+      "difficulty": "hard",
+      "tags": [
+        "grappling",
+        "platformer",
+        "physics",
+        "pendulum",
+        "momentum",
+        "collectibles",
+        "combo",
+        "enemies",
+        "patrol",
+        "ghost-replay",
+        "swing-kill"
+      ],
+      "expected_assets": [
+        "player",
+        "enemy",
+        "gem",
+        "platform"
+      ],
+      "criteria": [
+        {
+          "id": "player_movement_and_gravity",
+          "description": "Player falls with gravity (-20 m/s²), jumps with Space (+12 m/s), lands on platforms. is_grounded toggles correctly. Speed > 0 when WASD pressed, speed = 0 when idle on ground.",
+          "check_type": "input_response",
+          "verification_hint": "Verify player_pos.y decreases when airborne (gravity). Press Space while grounded, verify player_vel.y jumps to ~12. Walk with W for 2s, verify speed > 5. Release keys, verify speed returns to 0 when grounded."
+        },
+        {
+          "id": "grapple_swing_physics",
+          "description": "Grapple attaches to surfaces on click, player swings in pendulum arc. swing_angle oscillates sinusoidally, swing_velocity non-zero during swing. Rope line visible between player and anchor.",
+          "check_type": "state_monitoring",
+          "verification_hint": "After grapple attach, monitor swing_angle over 2s — should oscillate (cross zero at least twice). swing_velocity should be non-zero and change sign. grapple_active = true, grapple_target != null, grapple_length > 0."
+        },
+        {
+          "id": "momentum_preservation",
+          "description": "Releasing grapple preserves tangential velocity. Player speed after release should be >= swing_velocity at release moment. Player follows ballistic trajectory after release.",
+          "check_type": "state_transition",
+          "verification_hint": "Record swing_velocity just before release. After release (grapple_active becomes false), check speed within 0.1s — should be >= 80% of recorded swing_velocity. player_vel should show ballistic arc (y decreasing due to gravity)."
+        },
+        {
+          "id": "collectible_scoring",
+          "description": "Gems collected on proximity (<1.5m). combo_count increments when collecting within 2s window. score increases by 100 * combo_count per gem. gems_collected increments.",
+          "check_type": "state_monitoring",
+          "verification_hint": "Move player near a gem, verify gems_collected increments and score increases. Collect two gems within 2s, verify combo_count >= 2. Wait 3s without collecting, verify combo_count resets to 0 or 1 on next collect."
+        },
+        {
+          "id": "enemy_patrol_and_detection",
+          "description": "Enemies patrol back and forth on platforms at 3 m/s. detection_active becomes true when player enters 90° cone within 12m. Chasing enemies move at 5 m/s toward player.",
+          "check_type": "state_monitoring",
+          "verification_hint": "Observe enemy positions changing over time (patrol). Approach enemy from front within 12m, verify detection_active = true. Retreat behind enemy, verify detection_active = false after ~4s."
+        },
+        {
+          "id": "swing_kill_mechanic",
+          "description": "Player kills enemy by contacting them while swing_velocity > 15 m/s. kills_by_swing increments. enemies_killed increments. enemies_alive decrements. Normal contact without speed does NOT kill.",
+          "check_type": "state_transition",
+          "verification_hint": "Swing toward enemy at high speed (swing_velocity > 15), verify kills_by_swing increments and enemies_alive decrements. Touch enemy while standing still (speed < 5), verify no kill occurs (player takes damage instead)."
+        },
+        {
+          "id": "level_completion",
+          "description": "Level completes when all 20 gems collected. level_complete becomes true. Completion time recorded. Player can continue playing after completion (free roam).",
+          "check_type": "state_transition",
+          "verification_hint": "This is hard to test fully (requires collecting all gems). Verify level_complete is boolean and starts false. Verify gems_total = 20. If gems_collected reaches 20 in any test scenario, level_complete should become true."
+        },
+        {
+          "id": "hud_and_ghost",
+          "description": "HUD displays score, combo, gems count, and timer. After level completion, ghost_active becomes true and a transparent replay character follows recorded path.",
+          "check_type": "scene_graph",
+          "verification_hint": "Verify hud_score is a number matching score. Verify hud_timer is a string in MM:SS format. Verify hud_gems shows collected/total format. ghost_active should be false initially (no completion yet)."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_movement",
+          "title": "Movement: player, gravity, platforms",
+          "sections": [
+            1
+          ],
+          "state_fields": [
+            "player_pos",
+            "player_vel",
+            "is_grounded",
+            "is_wall_sliding",
+            "speed"
+          ],
+          "assets": [
+            "player",
+            "platform"
+          ],
+          "criteria": [
+            "player_movement_and_gravity"
+          ]
+        },
+        {
+          "id": "m2_grapple",
+          "title": "Grapple: aim, swing, momentum",
+          "sections": [
+            2
+          ],
+          "state_fields": [
+            "grapple_active",
+            "grapple_target",
+            "grapple_length",
+            "swing_angle",
+            "swing_velocity"
+          ],
+          "assets": [
+            "player",
+            "platform"
+          ],
+          "criteria": [
+            "grapple_swing_physics",
+            "momentum_preservation"
+          ]
+        },
+        {
+          "id": "m3_collectibles",
+          "title": "Collectibles: gems, combo, scoring",
+          "sections": [
+            3
+          ],
+          "state_fields": [
+            "gems_total",
+            "gems_collected",
+            "combo_count",
+            "combo_timer",
+            "score"
+          ],
+          "assets": [
+            "player",
+            "gem"
+          ],
+          "criteria": [
+            "collectible_scoring"
+          ]
+        },
+        {
+          "id": "m4_enemies",
+          "title": "Enemies: patrol, detection, swing-kill",
+          "sections": [
+            4
+          ],
+          "state_fields": [
+            "enemies_alive",
+            "enemies_killed",
+            "player_alive",
+            "detection_active",
+            "kills_by_swing"
+          ],
+          "assets": [
+            "player",
+            "enemy"
+          ],
+          "criteria": [
+            "enemy_patrol_and_detection",
+            "swing_kill_mechanic"
+          ]
+        },
+        {
+          "id": "m5_hud_replay",
+          "title": "HUD, timer, ghost replay",
+          "sections": [
+            5
+          ],
+          "state_fields": [
+            "hud_score",
+            "hud_combo",
+            "hud_gems",
+            "hud_timer",
+            "level_complete",
+            "ghost_active"
+          ],
+          "assets": [
+            "player",
+            "enemy",
+            "gem"
+          ],
+          "criteria": [
+            "level_completion",
+            "hud_and_ghost"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: 5-system cross-dependency chain with pendulum physics, momentum transfer across systems, enemy AI reading physics state, and ghost replay requiring full state recording"
+}

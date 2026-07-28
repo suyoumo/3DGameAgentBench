@@ -1,0 +1,64 @@
+{
+  "name": "Tic-Tac-Toe vs AI",
+  "description": "入门级井字棋对人机：点击落子、AI 对手应答、胜负/平局判定、比分累计、重置。测试二维数组游戏逻辑、胜负检测算法、简单 AI（随机/启发式/minimax）、回合制状态机、DOM 交互。",
+  "version": "1.0",
+  "difficulty_tier": "easy",
+  "assets": {},
+  "system_constraints": "MANDATORY RULES:\n1. Build a complete, self-contained single-file HTML app using plain HTML/CSS/JS (DOM-based).\n2. Expose window.__arena_state on every state change.\n3. The app must run immediately on load.\n4. Write a complete, working implementation that fully realizes ALL features below — prioritize correctness over line count.",
+  "prompts": [
+    {
+      "id": "tictactoe",
+      "text": "Build a Tic-Tac-Toe game vs an AI opponent as a single self-contained HTML file using plain HTML/CSS/JS.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>/* your styles */</style></head>\n<body>\n<!-- your UI -->\n<script>\n// YOUR CODE HERE — complete working implementation\n</script>\n</body></html>\n```\n\n## REQUIREMENTS\n\n### 1. BOARD\n- A 3x3 grid of clickable cells\n- Human plays 'X', AI plays 'O'\n- Display X and O clearly in cells\n\n### 2. GAMEPLAY\n- Human clicks an empty cell to place X\n- AI responds by placing O in a chosen cell (after a brief delay)\n- AI must be at least competent: it should win when it can and block the human's winning move (heuristic or minimax)\n- Cells can only be played once; can't play on occupied cell or after game ends\n\n### 3. WIN DETECTION\n- Detect 3-in-a-row (rows, columns, diagonals) for either player\n- Detect draw (board full, no winner)\n- Highlight the winning line\n- Show result message (\"X wins\" / \"O wins\" / \"Draw\")\n\n### 4. SCORE & RESET\n- Track wins for X, wins for O, and draws across games\n- A \"New Game\" / reset button clears the board (keeps score)\n\n### 5. STATE (expose on every change)\n```javascript\nwindow.__arena_state = {\n  board: array,          // 9-element array: 'X'|'O'|null\n  current_turn: string,  // 'X'|'O'\n  winner: string,        // 'X'|'O'|'draw'|null\n  winning_line: array,   // indices of winning 3 cells, or []\n  moves_made: number,\n  score_x: number,\n  score_o: number,\n  score_draw: number,\n  game_over: boolean\n};\n```\n\n### 6. QUALITY\n- AI never plays an invalid cell\n- Win detection correct for all 8 lines\n- AI blocks obvious wins (not purely random)\n- Game state consistent (turn alternates correctly)",
+      "difficulty": "easy",
+      "tags": [
+        "frontend",
+        "game",
+        "ai",
+        "game-logic",
+        "minimax",
+        "dom",
+        "fundamentals"
+      ],
+      "expected_assets": [],
+      "criteria": [
+        {
+          "id": "board_renders_clickable",
+          "description": "A 3x3 grid renders with 9 clickable cells. board is a 9-element array starting all null.",
+          "check_type": "visual",
+          "verification_hint": "Verify 9 cells render. Verify board array has 9 nulls at start. Verify cells are clickable."
+        },
+        {
+          "id": "human_places_x",
+          "description": "Clicking an empty cell places X. board updates, current_turn switches to O.",
+          "check_type": "interaction",
+          "verification_hint": "Click an empty cell, verify board[index]=='X' and current_turn=='O' and moves_made increments."
+        },
+        {
+          "id": "ai_responds_o",
+          "description": "After human moves, AI places O in a valid empty cell. board updates with O.",
+          "check_type": "interaction",
+          "verification_hint": "After placing X, wait for AI, verify an O appears in a valid empty cell. Verify AI never plays an occupied cell."
+        },
+        {
+          "id": "ai_competent",
+          "description": "AI is at least heuristic: it takes a winning move when available and blocks the human's winning threat (not purely random).",
+          "check_type": "ai_behavior",
+          "verification_hint": "Set up a board where AI (O) can win in one move, verify AI takes it. Set up where human (X) threatens a win, verify AI blocks it."
+        },
+        {
+          "id": "win_detection",
+          "description": "3-in-a-row detected correctly (rows/cols/diagonals). winner set, winning_line shows the 3 indices, game_over=true.",
+          "check_type": "state_change",
+          "verification_hint": "Complete a 3-in-a-row, verify winner is set correctly and winning_line has the 3 indices and game_over==true."
+        },
+        {
+          "id": "draw_and_score",
+          "description": "Full board with no winner → winner='draw'. Score tracks X wins, O wins, draws. Reset clears board but keeps score.",
+          "check_type": "state_change",
+          "verification_hint": "Reach a draw, verify winner=='draw' and score_draw increments. Win a game, verify score_x or score_o increments. Reset, verify board clears but score persists."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier_basis": "structural: asset-less 2D/DOM suite"
+}

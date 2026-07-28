@@ -1,0 +1,199 @@
+{
+  "name": "Racing Time Trial",
+  "description": "Arcade racing time trial: drift mechanics, shortcut paths, ghost car replay, checkpoint system, speed boost pads, lap timing. Tests vehicle physics, spline paths, replay systems, particle effects.",
+  "version": "1.0",
+  "assets": {
+    "race_car": {
+      "url": "/assets/racing_time_trial/assets/ferrari.glb",
+      "description": "Ferrari sports car - player race car (high-detail with materials)"
+    },
+    "ghost_car": {
+      "url": "/assets/racing_time_trial/assets/ferrari.glb",
+      "description": "Same Ferrari - used as ghost replay car (transparent material)"
+    },
+    "driver": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - driver character visible in cockpit"
+    },
+    "boost_pad": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - repurposed as speed boost pad (glowing, animated)"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL provided .glb assets.\n3. Use Arena.Game, Arena.CameraController, Arena.CollisionUtils.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "neon_circuit",
+      "text": "Build an arcade racing time trial game on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD, minimap\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.minimap` — .addEntity(entity, color, size), .update(centerPos)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `Arena.CollisionUtils.checkDistance(a,b,r)`, `.resolveCollisions(entity, obstacles)`\n\n## GAME LOGIC TO IMPLEMENT\n\n### 1. TRACK GENERATION\n- Closed-loop race track defined by Catmull-Rom spline (12 control points)\n- Track width: 12m, with 2m rumble strips on edges (red/white)\n- Track surface: dark asphalt with center line (dashed yellow)\n- Elevation changes: 3 hills (5m amplitude) and 2 valleys\n- 8 checkpoints (invisible trigger zones, 14m wide gates)\n- Start/finish line: checkered pattern across track\n- Track boundaries: invisible walls (car bounces back at 50% speed)\n- Surrounding: flat green terrain, distant mountains (cone geometry), trees (cylinder+sphere)\n- 3 shortcut paths: narrow (6m) alternate routes cutting corners\n  - Shortcut A: cuts hairpin (saves 3s, risky)\n  - Shortcut B: tunnel through hill (saves 2s)\n  - Shortcut C: jump ramp over valley (saves 4s, requires speed >100)\n\n### 2. PLAYER CAR (ferrari.glb)\n- Load ferrari.glb as player car\n- Physics model:\n  - Acceleration: 0-100 in 3s, max speed 200 km/h\n  - Braking: deceleration 15 m/s²\n  - Steering: speed-dependent (tight at low speed, wide at high)\n  - Drift: hold Space + steer → rear slides, maintain speed through corners\n  - Grip: normal grip factor 0.9, drift grip 0.4\n- Controls: W throttle, S brake/reverse, A/D steer, Space handbrake/drift\n- Camera: chase cam (0, 3, 7), slight lag, FOV increases with speed\n- Car tilt: leans into turns (roll), noses down on acceleration\n- Engine sound simulation: RPM-based visual (exhaust particles)\n- Speed lines at >150 km/h (stretched particles at screen edges)\n\n### 3. DRIFT MECHANICS\n- Initiate: Space + steer while speed > 60 km/h\n- During drift: car rotates more than steering input, rear slides out\n- Drift angle: visual tire smoke particles (white, from rear wheels)\n- Drift boost: hold drift for >2s → release for speed boost (+20 km/h for 1s)\n- Drift scoring: points based on angle × speed × duration\n- Visual: tire marks on track (dark lines, fade after 5s)\n- HUD: drift combo counter (\"DRIFT x3!\" for chained drifts)\n- Overdrift: too much angle (>60°) → spin out (1.5s recovery)\n\n### 4. BOOST PADS (box_animated.glb)\n- Load box_animated.glb as boost pad models (scale flat: 3x0.1x2)\n- 6 boost pads on track (glowing blue, animated pulse)\n- Effect: +40 km/h instant, decays over 2s\n- Visual: blue flame trail from car, screen edge blue flash\n- Cooldown: pad deactivates for 5s after use (dim glow)\n- Placement: before long straights and after tight corners\n- HUD: \"BOOST!\" popup when activated\n\n### 5. GHOST CAR REPLAY\n- Record player position/rotation every 100ms during lap\n- After lap complete, spawn ghost car (same ferrari.glb, transparent blue material, opacity 0.4)\n- Ghost replays previous lap exactly (interpolated between recorded frames)\n- Ghost doesn't collide with player (passes through)\n- Ghost name tag: \"GHOST - 1:23.456\" (previous lap time)\n- Beat ghost: if player finishes ahead, \"NEW RECORD!\" celebration\n- Ghost resets each lap (shows best lap, not current)\n- Visual: ghost has slight glow/outline effect\n\n### 6. CHECKPOINT & LAP SYSTEM\n- 8 checkpoints must be passed in order\n- Missing a checkpoint: lap doesn't count (\"MISSED CHECKPOINT\" warning)\n- Lap timing: millisecond precision (M:SS.mmm format)\n- 3-lap race: total time = sum of 3 laps\n- Split times: show delta vs best lap at each checkpoint (+/- green/red)\n- Final results: position vs ghost, best lap, total time\n- Wrong way detection: \"WRONG WAY →\" if going backward for >3s\n- HUD: current lap X/3, position in lap (checkpoint X/8)\n\n### 7. SPEED & PHYSICS HUD\n- Speedometer: digital (km/h) bottom-right, large font\n- Tachometer: RPM bar (visual only, based on speed/gear)\n- Gear indicator: 1-6 (auto based on speed)\n- Lap time: top-center, current lap time running\n- Best lap: top-right, \"BEST: M:SS.mmm\"\n- Delta: +/- vs best lap (green = faster, red = slower)\n- Drift score: bottom-left, current drift combo\n- Minimap: top-left, shows track outline + car position + checkpoints\n\n### 8. VISUAL EFFECTS\n- Tire smoke: white particles from rear wheels during drift\n- Speed lines: stretched particles at screen edges >150 km/h\n- Boost flames: blue/orange particles from exhaust during boost\n- Checkpoint flash: green transparent plane sweep when passing\n- Lap complete: confetti particles at start/finish\n- Screen shake: on collision with walls, on landing from jumps\n- Motion blur: subtle (post-processing or particle trails)\n- Day setting: golden hour lighting (warm directional + purple ambient)\n\n### 9. COLLISION & BOUNDARIES\n- Track boundaries: car bounces back at 50% speed on wall hit\n- Wall hit: screen shake + spark particles + speed penalty\n- Off-track (on grass): speed reduced to 40% max, rumble vibration\n- Shortcut boundaries: narrower walls, same bounce\n- Jump ramp: launches car (physics: velocity.y = speed * 0.3)\n- Landing: if too steep angle → spin out (1s recovery)\n- Car-to-car: ghost passes through (no collision)\n\n### 10. WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  speed_kmh: currentSpeed,\n  lap: currentLap,\n  lap_time: currentLapTimeMs,\n  best_lap: bestLapMs || 0,\n  total_time: totalTimeMs,\n  checkpoint: currentCheckpoint,\n  checkpoints_total: 8,\n  drift_score: driftScore,\n  drift_combo: driftCombo,\n  boost_active: isBoosting,\n  ghost_ahead: isGhostAhead,\n  player_position: {x, y, z},\n  race_finished: isFinished,\n  wrong_way: isWrongWay,\n  gear: currentGear\n};\n```",
+      "difficulty": "hard",
+      "tags": [
+        "racing",
+        "time-trial",
+        "drift-mechanics",
+        "ghost-replay",
+        "vehicle-physics",
+        "spline-track",
+        "boost-pads",
+        "checkpoints",
+        "particle-effects",
+        "speed-hud"
+      ],
+      "expected_assets": [
+        "race_car",
+        "ghost_car",
+        "driver",
+        "boost_pad"
+      ],
+      "criteria": [
+        {
+          "id": "asset_loading_car_visible",
+          "description": "Ferrari GLB loaded and visible as player car. Boost pads (box_animated.glb) visible on track. Driver (cesium_man) visible. Track geometry exists.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check window.__arena_state exists. Verify speed_kmh is a number. Check scene for car mesh (GLTF). Verify track geometry exists (road mesh)."
+        },
+        {
+          "id": "car_acceleration_and_steering",
+          "description": "W accelerates (speed increases from 0). A/D steers (car turns). S brakes. Car follows track. Speed reaches >100 km/h on straights.",
+          "check_type": "input_response",
+          "verification_hint": "Send W for 3s, verify speed_kmh > 50. Send A, verify player_position.x or z changes (turning). Send S, verify speed decreases."
+        },
+        {
+          "id": "drift_mechanics",
+          "description": "Space + steer at speed initiates drift. Car slides (rotation exceeds steering). Drift score accumulates. Tire smoke particles appear.",
+          "check_type": "input_response",
+          "verification_hint": "Get to speed > 60, send Space+A, verify drift_score > 0 or drift_combo > 0. Verify car rotation changes more than normal steering."
+        },
+        {
+          "id": "checkpoint_lap_system",
+          "description": "8 checkpoints on track. Passing them in order increments checkpoint counter. Completing all 8 + crossing finish = lap complete. Lap time recorded.",
+          "check_type": "state_change",
+          "verification_hint": "Drive around track, verify checkpoint increments from 0 to 8. After crossing finish, verify lap increments to 2 and lap_time was recorded."
+        },
+        {
+          "id": "boost_pads",
+          "description": "Boost pads exist on track. Driving over them gives speed boost (+40 km/h). Visual effect on activation. boost_active flag changes.",
+          "check_type": "interaction",
+          "verification_hint": "Drive over a boost pad location, verify speed_kmh jumps up. Check boost_active becomes true briefly."
+        },
+        {
+          "id": "ghost_car_replay",
+          "description": "After completing a lap, a transparent ghost car appears and replays the previous lap. Ghost follows the recorded path. Ghost is visually distinct (transparent).",
+          "check_type": "state_change",
+          "verification_hint": "Complete lap 1, verify ghost car appears on lap 2. Check ghost_ahead flag changes. Verify a second car mesh exists in scene with transparent material."
+        },
+        {
+          "id": "track_environment",
+          "description": "Track is a closed loop with visible road surface, boundaries, and surroundings. Elevation changes exist. Track has proper width. Start/finish line visible.",
+          "check_type": "visual",
+          "verification_hint": "Verify track geometry is a closed loop (spline-based). Check for elevation changes (y varies along track). Verify boundaries prevent leaving track."
+        },
+        {
+          "id": "speed_hud_and_timing",
+          "description": "HUD shows speed (km/h), lap time, best lap, current lap number. Timing is millisecond precision. Delta display shows +/- vs best.",
+          "check_type": "state_change",
+          "verification_hint": "Verify speed_kmh updates continuously. Verify lap_time increases while driving. Check HUD elements exist in DOM."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [
+            "race_finished"
+          ],
+          "assets": [
+            "race_car",
+            "ghost_car",
+            "driver",
+            "boost_pad"
+          ],
+          "criteria": [
+            "asset_loading_car_visible",
+            "car_acceleration_and_steering",
+            "track_environment"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4
+          ],
+          "state_fields": [
+            "drift_score",
+            "drift_combo",
+            "boost_active"
+          ],
+          "assets": [
+            "race_car",
+            "ghost_car",
+            "driver",
+            "boost_pad"
+          ],
+          "criteria": [
+            "drift_mechanics",
+            "boost_pads"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            5,
+            6
+          ],
+          "state_fields": [
+            "lap",
+            "lap_time",
+            "best_lap",
+            "total_time",
+            "checkpoint",
+            "checkpoints_total",
+            "ghost_ahead",
+            "player_position",
+            "wrong_way"
+          ],
+          "assets": [
+            "race_car",
+            "ghost_car",
+            "driver",
+            "boost_pad"
+          ],
+          "criteria": [
+            "checkpoint_lap_system",
+            "ghost_car_replay"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            7,
+            8,
+            9
+          ],
+          "state_fields": [
+            "speed_kmh",
+            "gear"
+          ],
+          "assets": [
+            "race_car",
+            "ghost_car",
+            "driver",
+            "boost_pad"
+          ],
+          "criteria": [
+            "speed_hud_and_timing"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

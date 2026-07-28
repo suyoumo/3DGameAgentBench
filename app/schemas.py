@@ -1,0 +1,106 @@
+from datetime import datetime
+from pydantic import BaseModel, model_validator
+
+# Older channel names → the vocabulary the judge prompt routes on.
+CHECK_TYPE_ALIASES = {"state_diff": "state_change", "console_errors": "console_error",
+                      "input": "interaction", "keyboard": "interaction", "mouse": "interaction"}
+
+
+class HarnessPair(BaseModel):
+    harness_id: str
+    display_name: str
+
+
+class CreateEvalRequest(BaseModel):
+    prompt: str
+    harness_pairs: list[HarnessPair]
+    judge_model: str = "qwen3.7-plus"
+    judge_harness: str = "qwencli+qwen3.7-plus"
+    cli_timeout: int | None = None
+    judge_timeout: int | None = None
+
+
+class CriterionSchema(BaseModel):
+    """One evaluation criterion.
+
+    `check_type` names the evidence channel the judge must decide from. Five suites were authored
+    with the field called `evidence_channel` instead, which made GET /api/eval/tasks/{id} fail
+    validation for every task built from them, so both spellings are accepted here and normalised
+    to `check_type`. New criteria should use `check_type`.
+    """
+
+    id: str
+    description: str
+    check_type: str = ""
+    verification_hint: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_evidence_channel(cls, data):
+        if isinstance(data, dict) and not data.get("check_type"):
+            alt = data.get("evidence_channel")
+            if alt:
+                data = {**data, "check_type": CHECK_TYPE_ALIASES.get(alt, alt)}
+        return data
+
+
+class ApproveCriteriaRequest(BaseModel):
+    criteria: list[CriterionSchema]
+
+
+class JudgeResultSchema(BaseModel):
+    criterion_id: str
+    criterion_description: str = ""
+    passed: bool
+    confidence: float | None = None
+    evidence_type: str
+    evidence_text: str | None = None
+    judge_reasoning: str | None = None
+
+
+class RunMetrics(BaseModel):
+    tool_calls: int = 0
+    stdout_lines: int = 0
+    stderr_lines: int = 0
+
+
+class ModelRunResult(BaseModel):
+    id: str
+    model: str
+    display_name: str
+    status: str
+    score: float | None = None
+    generation_time_ms: int | None = None
+    error: str | None = None
+    files_created: list[str] | None = None
+    metrics: RunMetrics | None = None
+    judge_results: list[JudgeResultSchema] = []
+
+
+class EvalTaskResponse(BaseModel):
+    id: str
+    prompt: str
+    display_title: str | None = None
+    judge_model: str
+    judge_harness: str = "qwencli+qwen3.7-plus"
+    status: str
+    criteria: list[CriterionSchema] | None = None
+    created_at: datetime
+    runs: list[ModelRunResult] = []
+
+
+class EvalTaskListItem(BaseModel):
+    id: str
+    prompt: str
+    display_title: str | None = None
+    status: str
+    created_at: datetime
+    run_count: int
+    completed_count: int
+
+
+class HarnessInfo(BaseModel):
+    id: str
+    display_name: str
+    binary: str
+    available: bool = True

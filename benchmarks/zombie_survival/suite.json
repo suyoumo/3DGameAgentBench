@@ -1,0 +1,201 @@
+{
+  "name": "Zombie Survival",
+  "description": "Wave-based zombie survival: day/night cycle, multiple enemy types with distinct AI, resource management, barricade building, supply drops. Tests combat systems, pathfinding AI, wave spawning, resource economy.",
+  "version": "1.0",
+  "assets": {
+    "survivor": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - player survivor character"
+    },
+    "runner_zombie": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox creature - repurposed as fast runner zombie (low HP, high speed, swarm)"
+    },
+    "tank_zombie": {
+      "url": "/assets/_shared/assets/brain_stem.glb",
+      "description": "Complex animated creature - repurposed as tank zombie (high HP, slow, boss)"
+    },
+    "supply_drop": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Damaged helmet model - repurposed as supply crate (health/ammo/armor pickup)"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets. DO NOT use primitive geometry as substitutes for characters.\n3. Use Arena.Game, Arena.CharacterEntity, Arena.CameraController, Arena.CollisionUtils as provided.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All 4 GLB assets MUST be loaded and visible in the scene.\n7. The game must be immediately playable on load (no menu required to start).\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "last_stand",
+      "text": "Build a wave-based zombie survival game on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD, minimap\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.minimap` — .addEntity(entity, color, size), .update(centerPos)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `Arena.CollisionUtils.checkDistance(a,b,r)`, `.resolveCollisions(entity, obstacles)`\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## GAME LOGIC TO IMPLEMENT\n\n### 1. ARENA ENVIRONMENT\n- Flat ground plane (100x100m) with grid texture\n- Perimeter walls (4 sides, 3m high, dark concrete material)\n- 4 corner watchtowers (cylinder + platform, 6m high)\n- Central safe zone: 10x10m raised platform with railings\n- 8 destructible barricade points (wooden plank geometry, 2m wide, 1.5m high)\n- 4 ammo crates (static, green boxes) at map edges\n- Scattered debris: 20 random rubble pieces (dodecahedrons)\n- Fog: dark green tint, far=60m\n- Lighting: directional (sun) + ambient, changes with day/night\n\n### 2. PLAYER SURVIVOR (cesium_man.glb)\n- Load cesium_man.glb as player character\n- WASD movement, Shift sprint (1.5x speed)\n- Mouse aim: character faces mouse direction (raycast to ground plane)\n- Left click: shoot (hitscan, 50m range, 25 damage)\n- R key: reload (2s animation, magazine size 30)\n- E key: interact (pick up supplies, repair barricades)\n- Health: 100 HP, regen 1 HP/sec after 5s no damage\n- Armor: 0-100, absorbs 50% damage when >0\n- Movement animations: Idle/Walk/Run\n- Camera: third-person, offset (0, 4, 8), follows player\n\n### 3. DAY/NIGHT CYCLE\n- Full cycle: 120 seconds (60s day, 60s night)\n- Day: bright ambient (0.8), sun high, zombies spawn slowly\n- Night: dark ambient (0.2), moonlight blue tint, zombies spawn 2x faster\n- Transition: 10s dawn/dusk with orange sky\n- HUD clock: shows DAY/NIGHT + time remaining\n- Night vision: player emits faint point light (range 15m)\n- window.__arena_state.time_of_day = 'day'|'night'|'dawn'|'dusk'\n\n### 4. WAVE SYSTEM\n- Wave 1: 5 runner zombies\n- Each wave: +3 runners, +1 tank every 3 waves\n- Wave intermission: 15 seconds (HUD countdown)\n- During intermission: supply drop spawns at random location\n- Wave complete: all zombies dead → 5s delay → next wave\n- HUD: \"WAVE X\" banner at start, zombie counter \"Remaining: N\"\n- Score: runner kill = 100, tank kill = 500, wave clear bonus = wave * 200\n- After wave 10: endless mode (waves keep scaling)\n\n### 5. RUNNER ZOMBIE AI (fox.glb)\n- Load fox.glb, spawn as runner zombies\n- Stats: HP=50, speed=6 m/s, damage=10, attack range=1.5m\n- Behavior state machine:\n  - SPAWN: appear at random wall edge, 1s spawn animation\n  - CHASE: pathfind toward player (simple: move toward player pos)\n  - ATTACK: when within 1.5m, lunge attack every 1.5s\n  - STAGGER: when hit, 0.3s stun, flash red\n  - DEATH: play death animation, fade out, remove after 2s\n- Swarm behavior: runners spread out (min 2m apart from each other)\n- At night: runners gain +2 m/s speed\n- Use Run animation while chasing, Walk while spawning\n- Spawn with slight scale variation (0.9-1.1x) for visual diversity\n\n### 6. TANK ZOMBIE AI (brain_stem.glb)\n- Load brain_stem.glb, spawn as tank zombies (1 per 3 waves)\n- Stats: HP=500, speed=2 m/s, damage=40, attack range=2.5m\n- Behavior state machine:\n  - SPAWN: appear at wall edge, 2s dramatic spawn (ground shake)\n  - ADVANCE: slow walk toward player, ignores barricades (smashes through)\n  - CHARGE: when player within 10m, charge at 8 m/s for 2s\n  - SLAM: when within 2.5m, area attack (5m radius, 40 dmg)\n  - ENRAGE: below 30% HP, speed +50%, attack rate +50%\n  - DEATH: 3s death animation, explosion effect, drops 2 supply crates\n- Barricade interaction: destroys barricade in 1 hit (vs runners: 3 hits)\n- Use Walk animation normally, Run during charge\n- Screen shake when tank is within 5m\n\n### 7. BARRICADE SYSTEM\n- 8 barricade positions around the safe zone\n- Each barricade: 100 HP, blocks zombie pathing\n- Runners attack barricades if player is behind them (10 dmg/hit)\n- Tanks destroy barricades in 1 hit\n- Player repairs: hold E near damaged barricade (20 HP/sec, costs nothing)\n- Visual: barricade geometry changes with damage (full → cracked → broken)\n- Broken barricades: zombies path through freely\n- HUD: barricade integrity bars when player is near\n\n### 8. SUPPLY DROPS (damaged_helmet.glb)\n- Load damaged_helmet.glb as supply crate model\n- Spawns: 1 per wave intermission + 2 from tank kills\n- Types (random): health_pack (+30 HP), ammo_box (+30 rounds), armor_plate (+25 armor)\n- Visual: glowing emissive pulse, floating 0.5m above ground, rotating\n- Pickup: walk within 2m OR press E within 3m\n- HUD popup: \"+30 HP\" / \"+30 AMMO\" / \"+25 ARMOR\"\n- Despawn after 30 seconds (flash warning at 25s)\n- Minimap: green dot for supply drops\n\n### 9. COMBAT & SHOOTING\n- Hitscan shooting: raycast from camera through crosshair\n- Muzzle flash: brief point light + sprite at gun position\n- Hit markers: white X flash on hit, red X on kill\n- Damage numbers: floating text above zombie (25 dmg)\n- Reload: R key, 2s duration, can't shoot during reload\n- Ammo: start with 90 (3 magazines), max carry 180\n- Headshot: 1.5x damage if ray hits upper 30% of zombie bounding box\n- Screen shake on tank slam nearby\n\n### 10. HUD & MINIMAP\n- Top-left: Health bar (red) + Armor bar (blue) + numbers\n- Top-right: Wave counter + Zombies remaining\n- Bottom-left: Ammo \"MAG/CARRY\" + reload indicator\n- Bottom-right: Score + Kill count\n- Center: Crosshair (dot + 4 lines), hit markers\n- Wave banner: \"WAVE X\" slides in from top at wave start\n- Night indicator: moon icon + \"NIGHT\" text\n- Minimap: player=white, runners=red, tanks=dark red, supplies=green, barricades=brown\n\n### 11. GAME OVER & RESTART\n- Player HP reaches 0: death animation, screen fades red\n- Stats screen: waves survived, total kills, score, time survived\n- \"Press R to restart\" — resets all state, wave 1\n- High score persists in localStorage\n\n### 12. WINDOW STATE\nUpdate window.__arena_state every frame:\n```javascript\nwindow.__arena_state = {\n  wave: currentWave,\n  zombies_alive: aliveCount,\n  zombies_total: totalSpawnedThisWave,\n  player_hp: health,\n  player_armor: armor,\n  ammo_mag: currentMag,\n  ammo_carry: reserveAmmo,\n  score: totalScore,\n  kills: totalKills,\n  time_of_day: timeOfDay,\n  barricades_intact: intactCount,\n  supplies_on_map: supplyCount,\n  player_position: {x, y, z},\n  game_over: isGameOver,\n  wave_in_progress: isWaveActive\n};\n```",
+      "difficulty": "hard",
+      "tags": [
+        "zombie",
+        "survival",
+        "wave-system",
+        "combat",
+        "ai-state-machine",
+        "day-night",
+        "resource-management",
+        "barricade",
+        "supply-drops",
+        "shooting",
+        "swarm-ai"
+      ],
+      "expected_assets": [
+        "survivor",
+        "runner_zombie",
+        "tank_zombie",
+        "supply_drop"
+      ],
+      "criteria": [
+        {
+          "id": "asset_loading_all_four",
+          "description": "All 4 GLB assets loaded and visible: cesium_man (player), fox (runner zombies), brain_stem (tank zombie), damaged_helmet (supply crates). No primitive substitutes for characters.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check window.__arena_state exists. Verify zombies_alive > 0 after wave starts. Check scene for GLTF meshes. Verify player character is visible."
+        },
+        {
+          "id": "player_movement_and_shooting",
+          "description": "Player moves with WASD, sprints with Shift. Left click shoots (hitscan). R reloads. Character faces movement/aim direction. Animations play correctly.",
+          "check_type": "input_response",
+          "verification_hint": "Send W for 2s, verify player_position changes. Verify ammo_mag decreases on shoot. Verify reload works (ammo_mag resets to 30 after R + 2s)."
+        },
+        {
+          "id": "wave_spawning_system",
+          "description": "Waves spawn correctly: wave 1 has 5 runners. Zombies spawn at map edges. Wave counter increments. Intermission between waves with countdown.",
+          "check_type": "state_change",
+          "verification_hint": "Verify wave=1 at start. Verify zombies_total=5 for wave 1. Wait for all zombies to die, verify wave increments to 2. Check zombies_alive decreases as zombies are killed."
+        },
+        {
+          "id": "zombie_chase_ai",
+          "description": "Runner zombies (fox.glb) actively chase the player. They move toward player position. Multiple zombies spread out (not stacking). They attack when in range.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Record zombie positions over 3s: verify they move toward player_position. Verify zombies don't all occupy same position (spread > 2m). Verify player_hp decreases when zombies are in attack range."
+        },
+        {
+          "id": "tank_zombie_behavior",
+          "description": "Tank zombie (brain_stem.glb) spawns on wave 3+. It's slower than runners but has much more HP. It has a charge attack. It destroys barricades in 1 hit.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Wait for wave 3. Verify a larger/slower zombie exists. Verify it takes many hits to kill (HP=500 vs runner HP=50). Check if barricades_intact decreases when tank reaches one."
+        },
+        {
+          "id": "day_night_cycle",
+          "description": "Day/night cycle runs on ~120s period. Lighting changes visibly. time_of_day in state changes. Night increases zombie spawn rate or speed.",
+          "check_type": "state_change",
+          "verification_hint": "Read time_of_day at t=0 and t=70s. Verify it changes (day→night or vice versa). Check if ambient light or scene color changes between screenshots."
+        },
+        {
+          "id": "supply_drop_system",
+          "description": "Supply drops (damaged_helmet.glb) spawn during intermission. Player picks them up by walking near. Health/ammo/armor increases on pickup. Supplies despawn after 30s.",
+          "check_type": "interaction",
+          "verification_hint": "Wait for intermission, verify supplies_on_map > 0. Move player toward supply, verify it disappears and player_hp or ammo_carry increases."
+        },
+        {
+          "id": "combat_damage_and_death",
+          "description": "Shooting zombies deals damage. Zombies die after enough hits. Death animation plays. Score increases on kill. Kill counter increments.",
+          "check_type": "interaction",
+          "verification_hint": "Shoot a runner zombie (HP=50, dmg=25, so 2 hits). Verify zombies_alive decreases. Verify score increases by 100. Verify kills increments."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [],
+          "assets": [
+            "survivor",
+            "runner_zombie",
+            "tank_zombie",
+            "supply_drop"
+          ],
+          "criteria": [
+            "player_movement_and_shooting"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4,
+            5
+          ],
+          "state_fields": [
+            "wave",
+            "zombies_alive",
+            "zombies_total",
+            "time_of_day",
+            "wave_in_progress"
+          ],
+          "assets": [
+            "survivor",
+            "runner_zombie",
+            "tank_zombie",
+            "supply_drop"
+          ],
+          "criteria": [
+            "asset_loading_all_four",
+            "wave_spawning_system",
+            "zombie_chase_ai",
+            "tank_zombie_behavior"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            6,
+            7,
+            8
+          ],
+          "state_fields": [
+            "player_hp",
+            "player_armor",
+            "ammo_mag",
+            "kills",
+            "barricades_intact",
+            "player_position"
+          ],
+          "assets": [
+            "survivor",
+            "runner_zombie",
+            "tank_zombie",
+            "supply_drop"
+          ],
+          "criteria": [
+            "supply_drop_system",
+            "combat_damage_and_death"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            9,
+            10,
+            11
+          ],
+          "state_fields": [
+            "ammo_carry",
+            "score",
+            "supplies_on_map",
+            "game_over"
+          ],
+          "assets": [
+            "survivor",
+            "runner_zombie",
+            "tank_zombie",
+            "supply_drop"
+          ],
+          "criteria": [
+            "day_night_cycle"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

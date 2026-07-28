@@ -1,0 +1,70 @@
+{
+  "name": "2D Platformer",
+  "description": "中等难度 2D 平台跳跃：重力跳跃、平台碰撞（可站立）、收集金币、移动平台、陷阱、终点旗、相机跟随、生命。组合平台物理（重力/跳跃/落地判定）、AABB碰撞、相机滚动、收集品、关卡目标。",
+  "version": "1.0",
+  "difficulty_tier": "medium",
+  "assets": {},
+  "system_constraints": "MANDATORY RULES:\n1. Build a complete, self-contained single-file HTML app using Canvas 2D (no external assets).\n2. Expose window.__arena_state every frame.\n3. The app must run immediately on load and fill the viewport.\n4. Write a complete, working implementation that fully realizes ALL features below — prioritize correctness over line count.",
+  "prompts": [
+    {
+      "id": "platformer",
+      "text": "Build a 2D platformer game as a single self-contained HTML file using Canvas 2D.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<canvas id=\"c\"></canvas>\n<script>\n// YOUR CODE HERE — complete working implementation\n</script>\n</body></html>\n```\n\n## REQUIREMENTS\n\n### 1. PLAYER & PHYSICS\n- A player character (rectangle) with gravity (constant downward acceleration)\n- Left/Right (or A/D) to move horizontally\n- Space/Up/W to jump — only when grounded (on a platform), not in mid-air (no double jump unless specified)\n- Jump gives an upward velocity; gravity brings the player back down\n- Horizontal movement with some acceleration/friction (not instant teleport)\n\n### 2. PLATFORMS & COLLISION\n- Multiple solid platforms at various positions/heights\n- Player lands ON TOP of platforms (stands on them, doesn't fall through)\n- Proper AABB collision: player can't pass through platforms from the top\n- A ground floor at the bottom\n- At least one moving platform (oscillates horizontally or vertically)\n\n### 3. COLLECTIBLES & HAZARDS\n- Coins/gems scattered on platforms (collect by touching) → +score\n- At least one hazard (spikes/pit) that costs a life or resets the player\n- A goal/flag at the end of the level → reach it to win\n\n### 4. CAMERA\n- The level is wider than the screen; camera follows the player horizontally (scrolling)\n- Camera keeps the player roughly centered\n\n### 5. GAME FLOW\n- Lives (e.g. 3); hazard/death resets player to start (or checkpoint) and costs a life\n- Reaching the goal → \"YOU WIN\"\n- Lives 0 → \"GAME OVER\"\n\n### 6. STATE (expose every frame)\n```javascript\nwindow.__arena_state = {\n  player_x: number,\n  player_y: number,\n  player_vy: number,\n  grounded: boolean,       // is player standing on something\n  coins_collected: number,\n  coins_total: number,\n  lives: number,\n  camera_x: number,\n  game_status: string,     // 'playing'|'won'|'lost'\n  fps: number\n};\n```\n\n### 7. QUALITY\n- Player reliably lands on platforms (no falling through at normal speed)\n- Jump only works when grounded\n- Camera scrolls smoothly with the player\n- Coins collect on contact; goal triggers win",
+      "difficulty": "medium",
+      "tags": [
+        "2d",
+        "game",
+        "platformer",
+        "physics",
+        "collision",
+        "camera",
+        "level-design"
+      ],
+      "expected_assets": [],
+      "criteria": [
+        {
+          "id": "player_movement_gravity",
+          "description": "Player moves left/right and is affected by gravity (player_vy changes, falls when unsupported). Horizontal movement responds to input.",
+          "check_type": "physics",
+          "verification_hint": "Press ArrowRight, verify player_x increases. Verify player falls (player_vy increases) when not on a platform. Verify gravity pulls player down."
+        },
+        {
+          "id": "jump_only_when_grounded",
+          "description": "Jump (Space) works only when grounded=true. Jumping sets player_vy negative. Can't jump in mid-air.",
+          "check_type": "interaction",
+          "verification_hint": "When grounded, press Space, verify player_vy becomes negative (jump). In mid-air (grounded=false), press Space, verify no jump."
+        },
+        {
+          "id": "platform_landing",
+          "description": "Player lands on platforms and stands (grounded=true on a platform). Doesn't fall through platforms.",
+          "check_type": "physics",
+          "verification_hint": "Drop player onto a platform, verify grounded becomes true and player_y stays at platform surface (doesn't fall through)."
+        },
+        {
+          "id": "coin_collection",
+          "description": "Touching a coin collects it. coins_collected increments, coin disappears.",
+          "check_type": "interaction",
+          "verification_hint": "Move player into a coin, verify coins_collected increments and the coin is removed."
+        },
+        {
+          "id": "camera_scrolling",
+          "description": "Level wider than screen; camera follows player horizontally. camera_x changes as player moves right.",
+          "check_type": "state_change",
+          "verification_hint": "Move player right, verify camera_x increases (camera follows). Verify camera keeps player roughly in view."
+        },
+        {
+          "id": "moving_platform",
+          "description": "At least one platform moves (oscillates). Player can ride it.",
+          "check_type": "visual",
+          "verification_hint": "Verify at least one platform's position changes over time (oscillates). Verify player can stand on it and move with it."
+        },
+        {
+          "id": "goal_and_hazard",
+          "description": "Reaching the goal sets game_status='won'. A hazard costs a life or resets player. Lives tracked.",
+          "check_type": "state_change",
+          "verification_hint": "Reach the goal/flag, verify game_status=='won'. Touch a hazard, verify lives decreases or player resets."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier_basis": "structural: asset-less 2D/DOM suite"
+}

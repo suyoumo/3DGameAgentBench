@@ -1,0 +1,198 @@
+{
+  "name": "Underwater Explorer",
+  "description": "Deep-sea exploration: oxygen management, boids fish AI, predator-prey dynamics, ocean currents, treasure hunting, depth pressure zones. Tests physics simulation, AI flocking, resource management, environmental storytelling.",
+  "version": "2.0",
+  "assets": {
+    "fish": {
+      "url": "/assets/_shared/assets/fish.glb",
+      "description": "BarramundiFish - high-detail animated fish for schooling behavior"
+    },
+    "diver": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - player diver character"
+    },
+    "helmet": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Damaged sci-fi helmet - ancient diving helmet treasure (high-detail PBR)"
+    },
+    "predator": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox creature - repurposed as sea predator that hunts fish schools"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets. DO NOT use raw GLTFLoader or primitive geometry as substitutes.\n3. Use Arena.Game, Arena.CharacterEntity, Arena.CameraController, Arena.CollisionUtils as provided.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All 4 GLB assets MUST be loaded and visible in the scene.\n7. The game must be immediately playable on load (no menu required to start).\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "deep_sea_exploration",
+      "text": "Build an underwater exploration game on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD, minimap\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.minimap` — .addEntity(entity, color, size), .update(centerPos)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `Arena.CollisionUtils.checkDistance(a,b,r)`, `.resolveCollisions(entity, obstacles)`\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## GAME LOGIC TO IMPLEMENT\n\n### 1. OCEAN ENVIRONMENT\n- Procedural seabed terrain using Perlin noise (200x200 grid, height range -5 to -40)\n- Depth-based fog: light blue (#4488cc) at surface → dark blue (#0a1628) at 100m → black at 200m\n- Volumetric god rays from surface: 8 additive-blended transparent planes rotating slowly\n- Particle system: 3000 floating particles (plankton/sediment), slow upward drift\n- Bubble particle system: 500 bubbles rising from seabed vents (3 vent locations)\n- Kelp forest zone: 60 procedural kelp strands (cylinder segments with sine-wave sway)\n- Coral reef zone: 40 procedural coral structures (branching cylinders, 3 color variants: pink/orange/purple)\n- 3 rocky cave entrances (archway geometry, darker interior)\n- Seabed scattered rocks: 30 random dodecahedrons\n\n### 2. PLAYER DIVER (cesium_man.glb)\n- Load cesium_man.glb as the diver character\n- 6DOF swimming: W/S forward/back, A/D strafe, Space ascend, C descend\n- Shift = sprint (2x speed, 2x oxygen drain)\n- Swimming animation: use Walk animation for normal swim, Run for sprint\n- Buoyancy: when idle, player drifts upward at 0.3 m/s\n- Depth pressure: below 100m, movement speed reduced by 30%\n- Collision with terrain (can't go below seabed), rocks, cave walls\n- Player has a headlamp: SpotLight attached to camera, range 30m, visible in dark zones\n\n### 3. OXYGEN SYSTEM\n- Start: 100% oxygen\n- Depletion rates: 0.8%/sec (0-30m), 1.2%/sec (30-80m), 1.8%/sec (80m+)\n- Sprint doubles depletion rate\n- Air pockets: 3 glowing spheres in caves, restore 25% oxygen on contact (cooldown 30s)\n- Surface (y > -2): restores oxygen at 10%/sec\n- HUD: horizontal oxygen bar top-left (green >50%, yellow 20-50%, red <20%, flashing <10%)\n- Game over at 0%: screen fades to dark blue over 3s, show \"OXYGEN DEPLETED\" + stats (depth reached, treasures found, time survived)\n- Restart prompt: \"Press R to dive again\"\n\n### 4. FISH SCHOOLING AI — BOIDS (fish.glb × 24)\n- Load fish.glb, create 3 schools of 8 fish each\n- Full boids implementation:\n  - Separation: steer away from neighbors within 2m (weight 1.5)\n  - Alignment: match velocity of neighbors within 5m (weight 1.0)\n  - Cohesion: steer toward center of neighbors within 5m (weight 1.0)\n- School behaviors:\n  - School A (reef patrol): circular path around coral zone, radius 15m\n  - School B (migration): travels between 3 waypoints across the map\n  - School C (kelp dwellers): stays in kelp forest, small random movements\n- Predator avoidance: when predator within 8m, all fish in range scatter (flee weight 3.0, override cohesion)\n- Player avoidance: when player within 4m, fish flee (flee weight 2.0)\n- Attraction to light: below 80m depth, fish within 10m of player's headlamp are attracted (weight 1.5)\n- Terrain avoidance: fish steer away from seabed (min height 2m above terrain)\n- Each fish has animation offset (phase = index * 0.3) for natural desync\n- Fish swim speed: 2-4 m/s, turn rate limited to 3 rad/s\n\n### 5. PREDATOR (fox.glb × 2)\n- Load fox.glb, spawn 2 predators\n- Predator AI state machine:\n  - PATROL: swim along random waypoints at 3 m/s\n  - HUNT: when fish school within 15m, chase nearest fish at 6 m/s\n  - FEED: when within 1.5m of fish, \"eat\" (fish respawns at school center after 10s)\n  - FLEE: when player within 5m AND player is sprinting, flee at 7 m/s\n  - REST: after feeding 3 times, rest at seabed for 15s\n- Predator uses Run animation when hunting, Walk when patrolling\n- Predators avoid caves (too narrow)\n- Predator-fish interaction reduces fish_count temporarily\n- HUD warning: \"PREDATOR NEARBY\" flashes when predator within 12m of player\n\n### 6. OCEAN CURRENTS\n- 3 current zones (cylindrical, radius 20m):\n  - Current A: position (40, -15, 30), direction east (+x), strength 3 m/s\n  - Current B: position (-30, -25, -20), direction up (+y), strength 2.5 m/s (upwelling)\n  - Current C: position (0, -20, -50), circular vortex, tangential strength 4 m/s\n- Visualization: 200 particles per zone flowing in current direction (blue-tinted)\n- Player physics: velocity += current_direction * strength * dt (when player in zone)\n- Fish physics: boid velocity += current * 0.5 (fish partially ride currents)\n- HUD: arrow indicator bottom-right showing current push direction (only when player in zone)\n- window.__arena_state.current_zone = zone name or 'none'\n\n### 7. TREASURE HUNTING\n- 8 treasures placed across the map:\n  - 3 on open seabed: gold torus (emissive pulse), pearl sphere, anchor shape\n  - 3 inside caves: ancient amphora (cylinder+cone), jeweled crown (torus+spheres), sunken compass (flat cylinder)\n  - 1 in kelp forest: message bottle (capsule geometry)\n  - 1 SPECIAL: the damaged_helmet.glb (ancient diving helmet) hidden in deepest cave (-35m)\n- All treasures have emissive material pulse (sin wave, period 2s)\n- Collect: press E within 2.5m → pickup sound cue (HUD flash), treasure disappears, score += value\n- Treasure values: common=100, cave=200, helmet=500\n- HUD: \"Treasures: X/8\" bottom-left, popup shows treasure name on collect\n- Minimap: gold dots for undiscovered treasures\n- Finding the helmet unlocks deep-dive ability (no pressure penalty below 100m)\n\n### 8. DEPTH ZONES & ATMOSPHERE\n- Zone 1 \"Sunlit\" (0 to -30m): bright ambient, blue fog far=80m, fish abundant\n- Zone 2 \"Twilight\" (-30m to -80m): dim ambient (0.3), fog far=50m, bioluminescent particles appear\n- Zone 3 \"Midnight\" (-80m to -150m): very dark (ambient 0.1), fog far=25m, player headlamp essential\n- Zone 4 \"Abyss\" (-150m+): near-black, fog far=15m, pressure damage 2%/sec without helmet\n- Bioluminescent jellyfish: 20 small glowing spheres (emissive cyan) drifting in zones 2-4\n- Screen edge vignette increases with depth (CSS overlay opacity 0→0.6)\n- Ambient color shifts: surface #4488cc → deep #0a0a2a\n\n### 9. HUD & MINIMAP\n- Top-left: Oxygen bar (200px wide) + \"O2: XX%\"\n- Top-right: Depth \"-XXm\" + zone name\n- Bottom-left: \"Score: XXXX\" + \"Treasures: X/8\"\n- Bottom-right: Current direction arrow (only in current zones)\n- Center: Context prompts (\"Press E to collect [name]\", \"Air pocket! +25% O2\", \"PREDATOR NEARBY!\")\n- Minimap (top-right corner, 150px): player=white dot, fish=orange, predators=red, treasures=gold, caves=dark gray, currents=blue arrows\n\n### 10. WINDOW STATE\nUpdate window.__arena_state every frame:\n```javascript\nwindow.__arena_state = {\n  depth: Math.abs(player.position.y),\n  oxygen: oxygenPercent,\n  score: totalScore,\n  fish_count: activeFishCount,\n  predator_count: activePredatorCount,\n  treasures_found: treasuresCollected,\n  treasures_total: 8,\n  current_zone: currentZoneName || 'none',\n  player_position: {x: p.x, y: p.y, z: p.z},\n  depth_zone: zoneName,\n  game_over: isGameOver,\n  has_helmet: hasDivingHelmet,\n  predator_nearby: isPredatorNear\n};\n```",
+      "difficulty": "hard",
+      "tags": [
+        "underwater",
+        "exploration",
+        "boids-ai",
+        "predator-prey",
+        "oxygen-management",
+        "currents",
+        "treasure-hunt",
+        "depth-zones",
+        "particle-systems",
+        "procedural-terrain",
+        "bioluminescence",
+        "state-machine"
+      ],
+      "expected_assets": [
+        "fish",
+        "diver",
+        "helmet",
+        "predator"
+      ],
+      "criteria": [
+        {
+          "id": "asset_loading_all_four",
+          "description": "All 4 GLB assets (fish.glb, cesium_man.glb, damaged_helmet.glb, fox.glb) are loaded via Arena.AssetLoader or GLTFLoader with DRACOLoader configured. All are visible in scene. No primitive geometry substitutes for characters/creatures.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check window.__arena_state exists. Verify fish_count > 0, predator_count > 0. Check scene for GLTF meshes (not just BoxGeometry). Check console for load errors."
+        },
+        {
+          "id": "six_dof_swimming_movement",
+          "description": "Player diver moves in all 6 directions: W/S forward/back, A/D strafe, Space up, C down. Y-axis changes with vertical input. Sprint (Shift) increases speed. Movement is smooth and continuous.",
+          "check_type": "input_response",
+          "verification_hint": "Record player_position at t=0. Send W for 2s, verify x/z changed. Send Space for 2s, verify y increased (less negative). Send C, verify y decreased."
+        },
+        {
+          "id": "oxygen_depletion_and_recovery",
+          "description": "Oxygen starts at 100% and depletes over time (visible in __arena_state.oxygen). Rate varies by depth. Surface restores oxygen. HUD shows oxygen bar.",
+          "check_type": "state_change",
+          "verification_hint": "Read oxygen at t=0 and t=15s while submerged. Verify decrease. Move player to surface (y > -2), verify oxygen increases."
+        },
+        {
+          "id": "boids_fish_schooling",
+          "description": "24 fish (3 schools of 8) exhibit flocking: fish stay grouped, move coherently in same direction, maintain spacing. Fish scatter when player approaches within 4m.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Observe fish positions over 5s: verify they stay clustered (std dev of positions < 10m within school). Move player toward fish, verify positions diverge rapidly."
+        },
+        {
+          "id": "predator_hunt_behavior",
+          "description": "2 predators (fox.glb) patrol and hunt fish. When near fish school, predator chases. Fish scatter from predator. Predator state changes observable (patrol→hunt→feed).",
+          "check_type": "ai_behavior",
+          "verification_hint": "Observe predator position over time: verify it moves toward fish school when in range. Check predator_nearby flag changes. Verify fish_count temporarily decreases after predator feeds."
+        },
+        {
+          "id": "ocean_currents_physics",
+          "description": "At least 2 current zones affect player movement. Player drifts in current direction without input. HUD shows current indicator. current_zone in state updates correctly.",
+          "check_type": "physics",
+          "verification_hint": "Move player to current zone A (40,-15,30). Stop input. Verify player_position.x increases over 3s (eastward push). Check current_zone = 'A' or similar."
+        },
+        {
+          "id": "treasure_collection_system",
+          "description": "8 treasures exist. Player collects by pressing E within range. Score increases on collect. treasures_found counter increments. Special helmet treasure unlocks deep-dive.",
+          "check_type": "interaction",
+          "verification_hint": "Verify treasures_found starts at 0. Move player near a treasure, press E, verify treasures_found=1 and score increased. Check has_helmet after collecting helmet."
+        },
+        {
+          "id": "depth_zones_atmosphere",
+          "description": "Scene has visible depth-based lighting/fog changes. Descending shows progressively darker environment. Depth meter shows correct value. At least 3 distinct visual zones.",
+          "check_type": "visual",
+          "verification_hint": "Compare scene at y=-5 vs y=-60 vs y=-120. Verify fog density or ambient light decreases. Check depth_zone in state changes through 'Sunlit'→'Twilight'→'Midnight'."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [],
+          "assets": [
+            "fish",
+            "diver",
+            "helmet",
+            "predator"
+          ],
+          "criteria": [
+            "six_dof_swimming_movement"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4
+          ],
+          "state_fields": [
+            "oxygen",
+            "fish_count",
+            "game_over"
+          ],
+          "assets": [
+            "fish",
+            "diver",
+            "helmet",
+            "predator"
+          ],
+          "criteria": [
+            "asset_loading_all_four",
+            "oxygen_depletion_and_recovery",
+            "boids_fish_schooling"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            5,
+            6
+          ],
+          "state_fields": [
+            "predator_count",
+            "current_zone",
+            "player_position",
+            "predator_nearby"
+          ],
+          "assets": [
+            "fish",
+            "diver",
+            "helmet",
+            "predator"
+          ],
+          "criteria": [
+            "predator_hunt_behavior",
+            "ocean_currents_physics"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            7,
+            8,
+            9
+          ],
+          "state_fields": [
+            "depth",
+            "score",
+            "treasures_found",
+            "treasures_total",
+            "depth_zone",
+            "has_helmet"
+          ],
+          "assets": [
+            "fish",
+            "diver",
+            "helmet",
+            "predator"
+          ],
+          "criteria": [
+            "treasure_collection_system",
+            "depth_zones_atmosphere"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

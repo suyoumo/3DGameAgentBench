@@ -1,0 +1,201 @@
+{
+  "name": "Solar System Explorer",
+  "description": "太阳系科学可视化：行星轨道力学、真实比例/距离、卫星系统、小行星带、彗星轨迹、时间加速、太空探测。测试天体力学、轨道计算、比例缩放、科学数据、交互教育。",
+  "version": "1.0",
+  "assets": {
+    "astronaut": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - astronaut explorer"
+    },
+    "rover": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - repurposed as Mars rover / space probe"
+    },
+    "artifact": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - space artifact / astronaut helmet"
+    },
+    "satellite": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - satellite / space station module"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All 4 GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "orbital_mechanics",
+      "text": "Build a solar system explorer on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## SOLAR SYSTEM LOGIC TO IMPLEMENT\n\n### 1. SUN & PLANETS\n- Sun: central sphere (radius 5 units = 696,000 km)\n  - Emissive material (yellow-white, intensity 2)\n  - Corona: particle system (1000 particles, radial)\n  - Solar flares: animated arcs (bezier curves)\n  - Point light: illuminates all planets\n- 8 planets (correct relative sizes, scaled for visibility):\n  - Mercury: 0.38× Earth, gray, cratered\n  - Venus: 0.95× Earth, yellow-white, cloudy\n  - Earth: 1.0× Earth, blue-green, clouds, moon\n  - Mars: 0.53× Earth, red, polar caps\n  - Jupiter: 11.2× Earth, banded (orange/white), Great Red Spot\n  - Saturn: 9.4× Earth, rings (7 ring bands), 82 moons\n  - Uranus: 4.0× Earth, cyan, tilted 98°, faint rings\n  - Neptune: 3.9× Earth, deep blue, Great Dark Spot\n- Planet textures: procedural (noise-based, no image files)\n- Rotation: each planet spins (correct relative periods)\n- Axial tilt: correct angles (Earth 23.4°, Uranus 98°)\n\n### 2. ORBITAL MECHANICS\n- Kepler orbits: elliptical (correct eccentricities)\n  - Mercury: e=0.206, Venus: e=0.007, Earth: e=0.017\n  - Mars: e=0.093, Jupiter: e=0.049, Saturn: e=0.057\n- Orbital periods (relative): Mercury 88d, Earth 365d, Neptune 60190d\n- Orbital inclination: correct angles (Mercury 7°, others <3.4°)\n- Time control:\n  - 1x: real-time (Earth orbit = 365 seconds)\n  - 10x/100x/1000x: accelerated\n  - Pause: freeze all motion\n  - Reverse: time goes backward\n- Orbit trails: fading line behind each planet (last 360°)\n- HUD: current date (starting from J2000 epoch)\n\n### 3. SCALE MODES (S key cycles)\n- Mode 1: True Distance (planets tiny, vast distances)\n  - Sun-Earth: 150 units, Earth radius: 0.009 units\n  - Shows true emptiness of space\n- Mode 2: True Size (planets visible, distances compressed)\n  - Planet radii correct ratio, distances logarithmic\n  - Good for comparing planet sizes\n- Mode 3: Balanced (both scaled for visibility)\n  - Default: distances √-scaled, sizes ×10\n  - Best for general exploration\n- Mode 4: Educational (labels, comparisons, not to scale)\n  - All planets same size, evenly spaced\n  - Focus on facts and features\n- Transition: smooth morph between modes (2s)\n\n### 4. MOON SYSTEMS\n- Earth: Moon (1/4 Earth size, 30 units away, 27.3d period)\n- Mars: Phobos + Deimos (tiny, fast orbits)\n- Jupiter: Io, Europa, Ganymede, Callisto (Galilean moons)\n  - Io: volcanic (yellow-orange)\n  - Europa: icy (white, cracks)\n  - Ganymede: largest moon (gray-brown)\n  - Callisto: cratered (dark gray)\n- Saturn: Titan + 5 others (Titan: orange haze)\n- Moon orbits: correct relative periods and distances\n- Click moon: zoom to moon, show facts\n- Eclipse: when moon passes between sun and planet (shadow)\n\n### 5. ASTEROID BELT & KUIPER BELT\n- Asteroid belt: 2000 particles between Mars and Jupiter\n  - Random orbits (semi-major 2.2-3.2 AU equivalent)\n  - Varying sizes (0.1-0.5 units)\n  - Slow orbital motion\n  - Ceres: largest (dwarf planet, visible)\n- Kuiper belt: 1000 particles beyond Neptune\n  - Icy bodies, slower orbits\n  - Pluto: visible (dwarf planet, inclined orbit)\n- Click asteroid: shows name + composition\n- Perturbation: Jupiter's gravity affects nearby asteroids\n\n### 6. SPACE PROBES (fox.glb × 3)\n- Load fox.glb as space probes (scale 0.3x, metallic)\n- 3 historical probes:\n  1. Voyager 1: heading out of solar system (fast, straight)\n  2. Cassini: orbiting Saturn (elliptical, ring plane)\n  3. New Horizons: Pluto flyby trajectory\n- Probe trails: dotted line showing path\n- Click probe: mission facts + current distance from Sun\n- Animation: probe moves along trajectory over time\n- Antenna: dish shape, points toward Sun (communication)\n\n### 7. SATELLITES & STATION (box_animated.glb × 5)\n- Load box_animated.glb as satellites (scale 0.2x)\n- 5 satellites orbiting Earth:\n  1. ISS: 400km altitude, 90min period, visible\n  2. Hubble: 540km, telescope shape\n  3. GPS: 20200km, 12h period\n  4. GEO: 35786km, 24h period (stationary)\n  5. Molniya: highly elliptical, 12h period\n- Orbit visualization: ring at correct altitude\n- Click satellite: purpose + specs\n- ISS: solar panels (flat boxes), modules (cylinders)\n\n### 8. ASTRONAUT (cesium_man.glb)\n- Load cesium_man.glb as astronaut (scale 0.5x)\n- Floats near ISS (tethered)\n- Animations:\n  - EVA: slow floating, arm movements\n  - Tether: line to ISS (sways)\n  - Jetpack: small thruster particles\n- Click astronaut: spacewalk facts\n- Camera: can follow astronaut (spacewalk view)\n- Helmet visor: reflective (environment map)\n\n### 9. COMETS & EVENTS\n- Halley's Comet: elliptical orbit (e=0.967, 76yr period)\n  - Tail: particle system (always points away from Sun)\n  - Coma: glowing sphere around nucleus\n  - Speed varies (fast at perihelion, slow at aphelion)\n- Random events:\n  - Meteor shower: 50 particles streak across (visual)\n  - Solar flare: burst from Sun (affects nearby planets)\n  - Conjunction: planets align (highlight)\n- Event log: \"Halley's Comet at perihelion!\" etc.\n\n### 10. EDUCATIONAL OVERLAY\n- Planet info panel (click planet):\n  - Name, type, diameter, mass, distance from Sun\n  - Orbital period, rotation period, moons count\n  - Temperature, atmosphere composition\n  - Fun fact\n- Comparison mode: select 2 planets → side-by-side stats\n- Quiz mode: \"Which planet has the most moons?\" (10 questions)\n- Distance calculator: \"Earth to Mars: X km (Y light-minutes)\"\n- Timeline: solar system formation (4.6 billion years)\n\n### 11. WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  time_scale: timeScale,\n  current_date: simDate,\n  scale_mode: scaleMode,\n  focused_body: focusedBody || 'none',\n  planets_visible: planetCount,\n  moons_visible: moonCount,\n  asteroids_count: asteroidCount,\n  probes_active: probeCount,\n  satellites_active: satelliteCount,\n  camera_mode: cameraMode,\n  camera_target: {x, y, z},\n  selected_planet: selectedPlanet || 'none',\n  quiz_active: isQuizMode,\n  quiz_score: quizScore,\n  comet_visible: isCometShown,\n  event_active: currentEvent || 'none'\n};\n```",
+      "difficulty": "expert",
+      "tags": [
+        "science",
+        "solar-system",
+        "orbital-mechanics",
+        "astronomy",
+        "planets",
+        "moons",
+        "asteroids",
+        "space-probes",
+        "education",
+        "scale"
+      ],
+      "expected_assets": [
+        "astronaut",
+        "rover",
+        "artifact",
+        "satellite"
+      ],
+      "criteria": [
+        {
+          "id": "sun_and_planets",
+          "description": "Sun at center with 8 planets. Correct relative sizes. Planets have distinct colors/features. Sun emits light.",
+          "check_type": "scene_graph",
+          "verification_hint": "Verify central sun (emissive sphere). Count 8 planet spheres. Verify size ratios (Jupiter > Earth > Mercury). Check sun is light source."
+        },
+        {
+          "id": "orbital_motion",
+          "description": "Planets orbit the sun. Elliptical paths. Correct relative speeds (Mercury fastest). Time control works (accelerate/pause).",
+          "check_type": "state_change",
+          "verification_hint": "Observe planet positions over 5s: verify they move. Check Mercury moves faster than Neptune. Change time_scale, verify speed changes. Pause, verify motion stops."
+        },
+        {
+          "id": "scale_modes",
+          "description": "S key cycles 4 scale modes. True distance shows vast space. True size shows planet ratios. Smooth transition between modes.",
+          "check_type": "input_response",
+          "verification_hint": "Press S, verify scale_mode changes. In true distance, verify planets are tiny/far. In true size, verify Jupiter >> Earth. Check transition animation."
+        },
+        {
+          "id": "moon_systems",
+          "description": "Moons orbit planets. Earth has Moon. Jupiter has 4 Galilean moons. Saturn has Titan. Moons have correct relative periods.",
+          "check_type": "scene_graph",
+          "verification_hint": "Zoom to Earth, verify Moon orbiting. Zoom to Jupiter, verify 4 moons. Check moons_visible > 5. Verify moons orbit (positions change)."
+        },
+        {
+          "id": "asteroid_belt",
+          "description": "Asteroid belt between Mars and Jupiter (2000 particles). Kuiper belt beyond Neptune. Ceres and Pluto visible.",
+          "check_type": "scene_graph",
+          "verification_hint": "Verify asteroids_count >= 2000. Check particles between Mars and Jupiter orbits. Verify Kuiper belt beyond Neptune. Check Ceres/Pluto visible."
+        },
+        {
+          "id": "space_probes",
+          "description": "3 probes (fox.glb) on trajectories. Voyager heading out, Cassini at Saturn, New Horizons at Pluto. Trails visible.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify probes_active >= 3. Check probe positions change over time. Verify trails (line geometry). Click probe, verify mission info."
+        },
+        {
+          "id": "satellites",
+          "description": "5 satellites (box_animated.glb) orbiting Earth at different altitudes. ISS visible. Orbits at correct relative altitudes.",
+          "check_type": "scene_graph",
+          "verification_hint": "Zoom to Earth, verify satellites_active >= 5. Check satellites at different distances. Verify ISS has solar panels. Check orbital motion."
+        },
+        {
+          "id": "educational_info",
+          "description": "Click planet shows info panel (name, size, distance, facts). Comparison mode works. Quiz mode with questions.",
+          "check_type": "interaction",
+          "verification_hint": "Click Earth, verify info panel appears with data. Select 2 planets, verify comparison. Start quiz, verify questions appear. Check quiz_score updates."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [
+            "time_scale",
+            "current_date"
+          ],
+          "assets": [
+            "astronaut",
+            "rover",
+            "artifact",
+            "satellite"
+          ],
+          "criteria": [
+            "orbital_motion"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4,
+            5
+          ],
+          "state_fields": [
+            "scale_mode",
+            "planets_visible",
+            "moons_visible",
+            "asteroids_count",
+            "camera_mode",
+            "selected_planet",
+            "comet_visible"
+          ],
+          "assets": [
+            "astronaut",
+            "rover",
+            "artifact",
+            "satellite"
+          ],
+          "criteria": [
+            "sun_and_planets",
+            "scale_modes",
+            "moon_systems",
+            "asteroid_belt"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            6,
+            7
+          ],
+          "state_fields": [
+            "probes_active",
+            "satellites_active"
+          ],
+          "assets": [
+            "astronaut",
+            "rover",
+            "artifact",
+            "satellite"
+          ],
+          "criteria": [
+            "space_probes",
+            "satellites"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            8,
+            9,
+            10
+          ],
+          "state_fields": [
+            "focused_body",
+            "camera_target",
+            "quiz_active",
+            "quiz_score",
+            "event_active"
+          ],
+          "assets": [
+            "astronaut",
+            "rover",
+            "artifact",
+            "satellite"
+          ],
+          "criteria": [
+            "educational_info"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

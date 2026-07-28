@@ -1,0 +1,58 @@
+{
+  "name": "Color Mixing Lab",
+  "description": "入门级前端 UI 交互：RGB 滑块调色、实时预览、十六进制显示、随机色、复制功能。测试 DOM 操作、事件监听、状态同步、CSS 样式更新、用户交互反馈。纯前端非游戏题。",
+  "version": "1.0",
+  "difficulty_tier": "easy",
+  "assets": {},
+  "system_constraints": "MANDATORY RULES:\n1. Build a complete, self-contained single-file HTML app using plain HTML/CSS/JS (DOM-based UI, no canvas/game engine needed).\n2. Expose window.__arena_state whenever state changes.\n3. The app must run immediately on load.\n4. Write a complete, working implementation that fully realizes ALL features below — prioritize correctness over line count.",
+  "prompts": [
+    {
+      "id": "color_lab",
+      "text": "Build an RGB color mixing lab as a single self-contained HTML file using plain HTML/CSS/JS (DOM UI).\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>/* your styles */</style></head>\n<body>\n<!-- your UI -->\n<script>\n// YOUR CODE HERE — complete working implementation\n</script>\n</body></html>\n```\n\n## REQUIREMENTS\n\n### 1. CONTROLS\n- Three range sliders: Red, Green, Blue (each 0-255)\n- Each slider labeled with its channel name and current numeric value\n- Sliders update the value display in real time as dragged\n\n### 2. PREVIEW\n- A large color preview swatch that shows the current mixed color (background-color = rgb(r,g,b))\n- Updates instantly when any slider changes\n\n### 3. HEX DISPLAY\n- Show the current color as a hex string (e.g. #FF8800)\n- Updates with the sliders\n- A \"Copy\" button that copies the hex to clipboard (navigator.clipboard)\n\n### 4. RANDOM COLOR\n- A \"Random\" button that sets all three sliders to random 0-255 values and updates everything\n\n### 5. STATE (expose on every change)\n```javascript\nwindow.__arena_state = {\n  r: number,          // red 0-255\n  g: number,          // green 0-255\n  b: number,          // blue 0-255\n  hex: string,        // e.g. \"#FF8800\"\n  random_clicks: number  // times Random was clicked\n};\n```\n\n### 6. QUALITY\n- Clean, usable layout (sliders + preview clearly arranged)\n- Hex is always correct for the current r,g,b (uppercase, 6 digits)\n- All controls are functional (no dead buttons)\n- Preview color always matches the sliders",
+      "difficulty": "easy",
+      "tags": [
+        "frontend",
+        "ui",
+        "dom",
+        "events",
+        "css",
+        "interaction",
+        "fundamentals"
+      ],
+      "expected_assets": [],
+      "criteria": [
+        {
+          "id": "sliders_present_and_functional",
+          "description": "Three RGB sliders (0-255) render. Changing a slider updates window.__arena_state r/g/b accordingly.",
+          "check_type": "interaction",
+          "verification_hint": "Verify 3 range inputs exist. Set red slider to 100 (via input event), verify __arena_state.r == 100. Repeat for g and b."
+        },
+        {
+          "id": "preview_updates",
+          "description": "A color preview element shows the current rgb color. Its background-color matches rgb(r,g,b) and updates on slider change.",
+          "check_type": "interaction",
+          "verification_hint": "Set sliders to known values, verify the preview element's background-color equals rgb(r,g,b). Change a slider, verify preview updates."
+        },
+        {
+          "id": "hex_correct",
+          "description": "The displayed hex string correctly represents the current r,g,b (uppercase, 6 hex digits, leading #).",
+          "check_type": "state_change",
+          "verification_hint": "Set r=255,g=136,b=0, verify hex == '#FF8800'. Set r=0,g=0,b=0, verify hex == '#000000'. Verify __arena_state.hex matches."
+        },
+        {
+          "id": "random_button",
+          "description": "A Random button sets r,g,b to random 0-255 values and updates preview/hex/state. random_clicks increments.",
+          "check_type": "interaction",
+          "verification_hint": "Click Random button, verify random_clicks increments and r/g/b change to valid 0-255 values. Verify preview and hex update to match."
+        },
+        {
+          "id": "copy_button",
+          "description": "A Copy button exists that invokes clipboard copy of the hex. Button is present and clickable.",
+          "check_type": "interaction",
+          "verification_hint": "Verify a Copy button exists. Click it (clipboard may be mocked); verify no error thrown and button is functional."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier_basis": "structural: asset-less 2D/DOM suite"
+}

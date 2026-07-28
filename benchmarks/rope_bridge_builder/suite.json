@@ -1,0 +1,212 @@
+{
+  "name": "Rope Bridge Builder",
+  "description": "3D bridge construction game where player places rope segments across a gap, then a character walks across testing structural integrity. Features Verlet integration physics, stress simulation under weight, wind hazards, and efficiency scoring. Tests constraint solvers, force application to dynamic structures, topology modification, and stress-based failure.",
+  "version": "1.0",
+  "assets": {
+    "walker": {
+      "url": "/assets/_shared/cesium_man.glb",
+      "description": "Animated humanoid - character that walks across the bridge"
+    },
+    "anchor_rock": {
+      "url": "/assets/_shared/animated_cube.glb",
+      "description": "Cube geometry - repurposed as cliff anchor point (gray rock)"
+    },
+    "rope_node": {
+      "url": "/assets/_shared/animated_cube.glb",
+      "description": "Small cube - rope connection node (visible joint)"
+    },
+    "heavy_load": {
+      "url": "/assets/_shared/box_animated.glb",
+      "description": "Animated box - heavy object that crosses bridge as stress test"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL provided .glb assets.\n3. Use Arena.Game, Arena.CameraController, Arena.CollisionUtils.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "canyon_crossing",
+      "text": "Build a 3D rope bridge construction game on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// YOUR GAME CODE HERE\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD, minimap\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.minimap` — .addEntity(entity, color, size), .update(centerPos)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `Arena.CollisionUtils.checkDistance(a,b,r)`, `.resolveCollisions(entity, obstacles)`\n\n## GAME LOGIC TO IMPLEMENT\n\n### 1. TERRAIN AND ANCHOR PLACEMENT\n- Terrain: two cliff platforms (10×10×5m each) separated by a 15m gap\n- Cliff material: rocky brown with flat top surfaces at Y=5m\n- Gap: empty space between cliffs; falling = death (Y < 0)\n- Anchor points: 2 fixed anchors on each cliff edge (4 total), glowing markers\n- Player mode: BUILD mode (default) — click on cliff edge or existing node to add rope segment\n- Segment placement: click first node, then click second node within 4m → creates rope segment\n- Segments connect adjacent nodes; maximum segment length 4m (visual warning if stretching)\n- Node creation: clicking empty space on cliff edge creates new anchor; clicking mid-air creates floating node (supported only by segments)\n- Visual: rope segments as THREE.Line (brown); nodes as small spheres (0.15m radius)\n- Build limit: max 20 segments per level (efficiency scoring)\n- Camera: orbitable third-person, default position showing full gap from side angle\n- bridge_length: total horizontal span covered by connected segments\n\n### 2. ROPE PHYSICS (VERLET INTEGRATION)\n- Each node: position + old_position (Verlet state); anchored nodes are fixed (immovable)\n- Verlet step: new_pos = pos + (pos - old_pos) * damping + acceleration * dt²\n- Damping: 0.99 (air resistance); gravity acceleration: (0, -9.8, 0)\n- Constraint solving: each segment is a distance constraint (max_length = rest_length)\n- Constraint iteration: 5 iterations per frame (Gauss-Seidel relaxation)\n- Constraint formula: if distance > max_length, move nodes toward each other proportionally\n- Anchored nodes: position never changes (infinite mass)\n- Free nodes: affected by gravity + constraints + external forces (wind, walker weight)\n- rope_sag: maximum vertical displacement of any node below its rest position\n- rope_tension_max: maximum tension ratio across all segments (tension / break_threshold)\n- simulation_stable: true when max node velocity < 0.01 m/s for 30 consecutive frames\n- node_positions: array of {x, y, z} for all nodes (for state exposure)\n- constraint_errors: sum of all constraint violations (should approach 0 when stable)\n- Visual: rope segments update every frame; thickness varies with tension (thinner = more stressed)\n\n### 3. WALKER CHARACTER\n- Walker: cesium_man.glb character that walks across bridge from left cliff to right cliff\n- Walk trigger: press Space when bridge is built (simulation_stable = true)\n- Walker speed: 1.5 m/s constant horizontal movement along bridge path\n- Walker position: interpolated along bridge nodes (follows rope surface)\n- Weight application: walker adds downward force (mass 70kg × 9.8 = 686N) to nearest rope node\n- Force distribution: 70% to nearest node, 30% split between adjacent nodes\n- Walker animation: walk cycle while moving; stumble animation if bridge sags > 2m suddenly\n- Fall detection: if walker's support node drops below Y=2m → walker_fallen = true\n- walker_progress: 0.0 (left cliff) to 1.0 (right cliff); based on X position\n- walker_on_bridge: true while walker is between cliff edges\n- walker_speed: actual speed (may slow if bridge deforms significantly)\n- Walk completion: walker_progress >= 1.0 → walker reaches right cliff safely\n\n### 4. STRESS, WIND, AND HAZARDS\n- Stress visualization: each segment colored by tension ratio (green < 0.5, yellow 0.5–0.8, red > 0.8)\n- Segment break: when tension ratio > 1.0 for > 0.5s → segment breaks (removed from constraints)\n- segments_broken: count of broken segments this crossing attempt\n- Bridge collapse: when broken segments disconnect the bridge (no path from left to right anchor)\n- bridge_collapsed: true when topology check finds no connected path between cliff anchors\n- Wind gusts: periodic lateral force (every 8–15s, duration 2–4s)\n- Wind force: 50–150N applied to all free nodes in wind_direction (horizontal, random angle)\n- wind_active: true during gust; visual: particle streaks + rope swaying\n- wind_force: current wind magnitude (0 when inactive)\n- Heavy load: after walker crosses once, option to send heavy_load (box_animated.glb, 200kg)\n- Load behavior: same as walker but 3× weight; moves at 0.8 m/s\n- load_weight: current weight on bridge (0, 686, or 2000 N)\n- Stress history: track peak stress during crossing for scoring\n\n### 5. SCORING AND REPLAY\n- Efficiency score: max(0, 1000 - segments_placed * 50) — fewer segments = better\n- Safety score: max(0, 1000 - stress_max * 500) — lower peak stress = better\n- Time bonus: max(0, 500 - crossing_time * 10) — faster crossing = better\n- Total score: efficiency_score + safety_score + time_bonus (only if walker completes)\n- Level complete: walker reaches right cliff without falling → level_complete = true\n- Replay: after crossing, press R to replay the crossing in fast-forward (4× speed)\n- replay_available: true after any crossing attempt (success or failure)\n- Level progression: 3 levels with increasing gap width (15m, 20m, 25m) and wind frequency\n- HUD: segment count / max (top-left), stress meter (top-center), score (top-right)\n- Build phase indicator: 'BUILD MODE' or 'SIMULATION' text overlay\n- Minimap: side-view showing cliff profile, rope nodes, walker position\n\n### 6. WINDOW STATE\nExpose `window.__arena_state` every frame with this exact shape:\n```js\nwindow.__arena_state = {\n  anchor_count: number,\n  segment_count: number,\n  gap_width: number,\n  bridge_length: number,\n  segments_placed: number,\n  rope_tension_max: number,\n  rope_sag: number,\n  node_positions: [{x, y, z}],\n  constraint_errors: number,\n  simulation_stable: boolean,\n  walker_pos: {x, y, z},\n  walker_on_bridge: boolean,\n  walker_fallen: boolean,\n  walker_progress: number,\n  walker_speed: number,\n  wind_active: boolean,\n  wind_force: number,\n  stress_max: number,\n  segments_broken: number,\n  bridge_collapsed: boolean,\n  load_weight: number,\n  efficiency_score: number,\n  safety_score: number,\n  time_bonus: number,\n  total_score: number,\n  level_complete: boolean,\n  replay_available: boolean\n}\n```",
+      "difficulty": "hard",
+      "tags": [
+        "bridge-building",
+        "rope-physics",
+        "verlet",
+        "constraints",
+        "stress",
+        "wind",
+        "construction",
+        "structural",
+        "walker",
+        "scoring"
+      ],
+      "expected_assets": [
+        "walker",
+        "anchor_rock",
+        "rope_node",
+        "heavy_load"
+      ],
+      "criteria": [
+        {
+          "id": "anchor_placement",
+          "description": "Anchors placed on cliff edges. Segments connect nodes within range. anchor_count >= 4 (fixed cliff anchors). segment_count >= 1 after building. segments_placed tracks player additions.",
+          "check_type": "state_monitoring",
+          "verification_hint": "Verify anchor_count >= 4 at start (fixed cliff anchors). After build interaction, verify segment_count > 0 and segments_placed > 0. Verify gap_width = 15 (level 1)."
+        },
+        {
+          "id": "rope_physics_simulation",
+          "description": "Rope sags under gravity after build phase. rope_sag > 0 when simulation runs. constraint_errors approaches 0 when stable. simulation_stable becomes true after settling.",
+          "check_type": "state_monitoring",
+          "verification_hint": "After placing segments, verify rope_sag > 0 (gravity pulls rope down). Monitor constraint_errors — should decrease over time. Verify simulation_stable eventually becomes true (within 5s of no interaction)."
+        },
+        {
+          "id": "walker_crossing",
+          "description": "Walker walks across bridge when triggered. walker_on_bridge = true during crossing. walker_progress increases from 0 to 1. Walker follows rope surface (Y position tracks nodes).",
+          "check_type": "state_transition",
+          "verification_hint": "Trigger walk (Space when stable). Verify walker_on_bridge = true. Monitor walker_progress — should increase over time. Verify walker_pos.y tracks bridge height (not falling through)."
+        },
+        {
+          "id": "weight_deformation",
+          "description": "Bridge deforms more under walker weight than when empty. rope_sag increases when walker is on bridge vs before. node_positions shift downward near walker.",
+          "check_type": "state_comparison",
+          "verification_hint": "Record rope_sag before walker steps on bridge. While walker_on_bridge = true, verify rope_sag is larger than the recorded value. The difference should be proportional to walker weight."
+        },
+        {
+          "id": "segment_break_mechanic",
+          "description": "Segments break when tension exceeds threshold. segments_broken increments. If too many break, bridge_collapsed = true (topology disconnected).",
+          "check_type": "state_transition",
+          "verification_hint": "Build a weak bridge (few segments, long spans). Send walker or heavy load. Verify segments_broken > 0 if bridge is too weak. If bridge fully disconnects, verify bridge_collapsed = true."
+        },
+        {
+          "id": "wind_effect",
+          "description": "Wind applies lateral force to rope nodes. wind_active toggles periodically. node_positions shift horizontally during wind. Rope sways visibly.",
+          "check_type": "state_monitoring",
+          "verification_hint": "Monitor wind_active over 20s — should become true at least once. During wind, verify wind_force > 0. Compare node_positions X/Z before and during wind — should show lateral displacement."
+        },
+        {
+          "id": "stress_visualization",
+          "description": "Stress tracked per segment. stress_max reports highest tension ratio. Segments colored by stress level (green/yellow/red visual). stress_max increases under load.",
+          "check_type": "state_monitoring",
+          "verification_hint": "Verify stress_max is a number >= 0. Under no load, stress_max should be low (< 0.3). Under walker weight, stress_max should increase. Verify it correlates with rope_tension_max."
+        },
+        {
+          "id": "scoring_and_completion",
+          "description": "Score computed from efficiency + safety + time when walker completes. total_score > 0 on success. level_complete = true when walker reaches other side. replay_available after attempt.",
+          "check_type": "state_transition",
+          "verification_hint": "After walker completes crossing (walker_progress >= 1.0), verify level_complete = true and total_score > 0. Verify efficiency_score, safety_score, time_bonus are all numbers >= 0. Verify replay_available = true."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_terrain_anchors",
+          "title": "Terrain, anchors, segment placement",
+          "sections": [
+            1
+          ],
+          "state_fields": [
+            "anchor_count",
+            "segment_count",
+            "gap_width",
+            "bridge_length",
+            "segments_placed"
+          ],
+          "assets": [
+            "anchor_rock",
+            "rope_node"
+          ],
+          "criteria": [
+            "anchor_placement"
+          ]
+        },
+        {
+          "id": "m2_rope_physics",
+          "title": "Verlet rope simulation",
+          "sections": [
+            2
+          ],
+          "state_fields": [
+            "rope_tension_max",
+            "rope_sag",
+            "node_positions",
+            "constraint_errors",
+            "simulation_stable"
+          ],
+          "assets": [
+            "rope_node"
+          ],
+          "criteria": [
+            "rope_physics_simulation"
+          ]
+        },
+        {
+          "id": "m3_walker",
+          "title": "Walker crossing and weight",
+          "sections": [
+            3
+          ],
+          "state_fields": [
+            "walker_pos",
+            "walker_on_bridge",
+            "walker_fallen",
+            "walker_progress",
+            "walker_speed"
+          ],
+          "assets": [
+            "walker",
+            "rope_node"
+          ],
+          "criteria": [
+            "walker_crossing",
+            "weight_deformation"
+          ]
+        },
+        {
+          "id": "m4_stress_hazards",
+          "title": "Wind, stress, segment break",
+          "sections": [
+            4
+          ],
+          "state_fields": [
+            "wind_active",
+            "wind_force",
+            "stress_max",
+            "segments_broken",
+            "bridge_collapsed",
+            "load_weight"
+          ],
+          "assets": [
+            "rope_node",
+            "heavy_load"
+          ],
+          "criteria": [
+            "segment_break_mechanic",
+            "wind_effect",
+            "stress_visualization"
+          ]
+        },
+        {
+          "id": "m5_scoring_replay",
+          "title": "Scoring, completion, replay",
+          "sections": [
+            5
+          ],
+          "state_fields": [
+            "efficiency_score",
+            "safety_score",
+            "time_bonus",
+            "total_score",
+            "level_complete",
+            "replay_available"
+          ],
+          "assets": [
+            "walker",
+            "rope_node"
+          ],
+          "criteria": [
+            "scoring_and_completion"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: Verlet constraint solver with dynamic topology modification, external forces (walker/wind) modifying constraint system, stress-based failure changing graph connectivity, scoring reading stress history across all segments"
+}

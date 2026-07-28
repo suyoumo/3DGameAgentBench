@@ -1,0 +1,200 @@
+{
+  "name": "Audio Synthesizer & Visualizer",
+  "description": "音频合成器与可视化：Web Audio API合成、频谱分析、波形显示、键盘演奏、音序器、3D音频可视化。测试Web Audio API、频率分析、实时渲染、交互设计、音乐理论。",
+  "version": "1.0",
+  "assets": {
+    "performer": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - musician performer"
+    },
+    "dancer": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - dancer that moves to music"
+    },
+    "trophy": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - music award / golden record"
+    },
+    "speaker": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - speaker cone / visualizer element"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All 4 GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "synth_wave",
+      "text": "Build an audio synthesizer and 3D visualizer on top of the pre-provided arena-engine.js base library. Use Web Audio API for sound synthesis.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## AUDIO LOGIC TO IMPLEMENT\n\n### 1. SYNTHESIZER ENGINE (Web Audio API)\n- AudioContext with master gain → analyser → destination\n- Oscillator types: sine, square, sawtooth, triangle\n- ADSR envelope: Attack(0.01-1s), Decay(0.1-1s), Sustain(0-1), Release(0.1-2s)\n- Filter: lowpass (cutoff 20-20000Hz, Q 0.1-20)\n- LFO: modulates pitch/filter/amp (rate 0.1-20Hz)\n- Delay: feedback delay (time 0-1s, feedback 0-0.9)\n- Reverb: convolution reverb (generated impulse response)\n- Distortion: waveshaper (amount 0-100)\n- Signal chain: OSC → Filter → Envelope → Effects → Master\n- Polyphony: up to 8 voices simultaneously\n- Presets: 5 synth patches (Bass, Lead, Pad, Pluck, FX)\n\n### 2. KEYBOARD PERFORMANCE\n- Computer keyboard as piano:\n  - Row 1 (Q-P): C4-C5 (white keys)\n  - Row 2 (A-L): C#4-C#5 (black keys, interleaved)\n  - Z/X: octave down/up\n  - Space: sustain pedal\n- Visual keyboard: 3D piano keys at bottom of scene\n  - 2 octaves visible (24 keys)\n  - Pressed keys: glow + depress animation\n  - Key labels: note names (C4, D4, E4...)\n- Velocity: based on key press speed (soft/loud)\n- Pitch bend: mouse X while holding key (±2 semitones)\n- Mod wheel: mouse Y while holding key (vibrato depth)\n- HUD: current note, octave, velocity\n\n### 3. 3D AUDIO VISUALIZATION\n- Analyser node: FFT size 2048, 1024 frequency bins\n- Visualization modes (V key cycles):\n  1. Frequency Bars: 64 bars in circle (radial)\n     - Height = frequency amplitude\n     - Color: hue rotates with frequency\n     - 3D: bars extrude from center ring\n  2. Waveform: oscilloscope ribbon\n     - 3D ribbon following waveform shape\n     - Width = amplitude, color = time\n     - Flows like a river through space\n  3. Particle Burst: particles emit on beats\n     - Beat detection: energy threshold\n     - Particles: 100 per beat, radial explosion\n     - Color: matches dominant frequency\n  4. Terrain: frequency → heightmap\n     - 32×32 grid, heights from FFT\n     - Scrolls forward (time axis)\n     - Color: elevation-based (blue→green→red)\n  5. Galaxy: frequencies as orbiting bodies\n     - Low freq = large slow orbits\n     - High freq = small fast orbits\n     - Trails: particle trails behind each body\n- All visualizations: 60fps, smooth transitions between modes\n\n### 4. STEP SEQUENCER\n- 16-step sequencer (4 tracks):\n  - Track 1: Kick (sine 60Hz, fast decay)\n  - Track 2: Snare (noise burst, bandpass)\n  - Track 3: Hi-hat (noise, highpass, short)\n  - Track 4: Synth (plays selected note)\n- Grid: 16 columns × 4 rows (3D buttons)\n  - Active: glowing, raised\n  - Inactive: dim, flat\n  - Current step: highlighted column (moves with tempo)\n- Tempo: 60-180 BPM (slider)\n- Swing: 0-100% (offbeat delay)\n- Pattern: save/load 4 patterns (localStorage)\n- Play/Stop: Space bar (when not playing notes)\n- Visual: playhead moves across grid, triggers flash\n\n### 5. SPEAKER VISUALIZATION (box_animated.glb × 4)\n- Load box_animated.glb as speaker cones (scale 1.5x)\n- 4 speakers arranged in quadraphonic layout\n- Cone animation: displaces with bass amplitude\n  - Bass (20-200Hz): large cone movement\n  - Mid (200-2000Hz): medium movement\n  - High (2000-20000Hz): small rapid vibration\n- Visual: cone mesh deforms (vertex displacement)\n- Glow: emissive intensity = volume\n- Position: 4 corners of scene, facing center\n- Particle emission: sound waves (rings expanding outward)\n\n### 6. DANCER (fox.glb × 3)\n- Load fox.glb as dancers (scale 0.8x)\n- 3 dancers on \"stage\" area\n- Dance animation synced to music:\n  - Beat: bounce on each beat (scale pulse)\n  - Rhythm: body sway follows rhythm\n  - Energy: faster movement with louder volume\n  - Frequency: color shifts with dominant freq\n- Dance styles (change every 8 bars):\n  - Bounce: vertical hop on beats\n  - Sway: horizontal lean with rhythm\n  - Spin: rotation on strong beats\n  - Freeze: stop on silence, explode on drop\n- Click dancer: solo spotlight (others dim)\n- No music: dancers idle (slow breathing)\n\n### 7. PERFORMER (cesium_man.glb)\n- Load cesium_man.glb as musician (scale 1.0)\n- Positioned at keyboard\n- Animations:\n  - Idle: subtle sway, breathing\n  - Playing: hands move to keys (approximate)\n  - Intense: faster movement, head bob\n  - Bow: after performance (curtain call)\n- Spotlight: follows performer\n- Click performer: switches to performer camera view\n\n### 8. EFFECTS RACK\n- 5 effect units (3D boxes in rack):\n  1. Reverb: room size (small/hall/cathedral)\n  2. Delay: time + feedback + mix\n  3. Chorus: rate + depth + voices\n  4. Distortion: amount + tone\n  5. Compressor: threshold + ratio + attack\n- Interaction: click knob to adjust (drag up/down)\n- Bypass: click unit name to toggle\n- Signal flow: visual cables between units (glowing lines)\n- Preset: save/load effect chains\n\n### 9. RECORDING & PLAYBACK\n- Record: R key starts recording performance\n  - Captures: notes, timing, knob changes\n  - Visual: red recording indicator, timer\n- Stop: R key again\n- Playback: P key plays back recording\n  - Visual: ghost performer plays keys\n  - Loops: L key toggles loop mode\n- Export: E key saves as JSON (download)\n- Layer: record multiple takes (overdub)\n\n### 10. WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  audio_active: isAudioPlaying,\n  current_note: lastNotePlayed || 'none',\n  octave: currentOctave,\n  synth_preset: currentPreset,\n  viz_mode: currentVizMode,\n  sequencer_playing: isSeqPlaying,\n  sequencer_step: currentStep,\n  bpm: tempo,\n  volume: masterVolume,\n  dancers_active: activeDancers,\n  recording: isRecording,\n  record_time: recordingSeconds,\n  effects_active: activeEffects,\n  frequency_peak: dominantFreq,\n  beat_detected: isBeat,\n  camera_mode: cameraMode\n};\n```",
+      "difficulty": "expert",
+      "tags": [
+        "audio",
+        "synthesizer",
+        "web-audio",
+        "visualizer",
+        "sequencer",
+        "music",
+        "fft",
+        "performance",
+        "effects",
+        "3d-visualization"
+      ],
+      "expected_assets": [
+        "performer",
+        "dancer",
+        "trophy",
+        "speaker"
+      ],
+      "criteria": [
+        {
+          "id": "audio_synthesis",
+          "description": "Web Audio API synthesizer works. Keyboard (Q-P, A-L) plays notes. Multiple oscillator types. ADSR envelope audible. Polyphony works.",
+          "check_type": "interaction",
+          "verification_hint": "Press Q key, verify audio_active=true and current_note='C4'. Press multiple keys, verify polyphony. Change preset, verify sound character changes."
+        },
+        {
+          "id": "visual_keyboard",
+          "description": "3D piano keyboard visible at bottom. Keys depress when pressed. Note labels shown. Octave shift with Z/X.",
+          "check_type": "visual",
+          "verification_hint": "Verify keyboard geometry exists (24 key shapes). Press Q, verify key depresses (y-position changes). Press Z, verify octave decreases. Check note labels."
+        },
+        {
+          "id": "audio_visualization",
+          "description": "3D visualization reacts to audio. V key cycles 5 modes. Frequency bars/waveform/particles/terrain/galaxy. Synced to actual audio.",
+          "check_type": "input_response",
+          "verification_hint": "Play a note, verify visualization responds (bars move/particles emit). Press V, verify viz_mode changes. Check different modes look different."
+        },
+        {
+          "id": "step_sequencer",
+          "description": "16-step sequencer with 4 tracks. Grid visible. Play/stop works. Playhead moves. Tempo adjustable. Pattern triggers sounds.",
+          "check_type": "interaction",
+          "verification_hint": "Click grid cells to activate steps. Press Space (seq mode), verify sequencer_playing=true. Watch currentStep advance. Verify sounds play on active steps."
+        },
+        {
+          "id": "speaker_cones",
+          "description": "4 speakers (box_animated.glb) visible. Cones move with bass. Glow with volume. Sound wave particles emit.",
+          "check_type": "visual",
+          "verification_hint": "Play bass note, verify speaker cones displace. Check glow intensity changes with volume. Verify particle rings emit from speakers."
+        },
+        {
+          "id": "dancer_sync",
+          "description": "3 dancers (fox.glb) move to music. Bounce on beats. Sway with rhythm. Energy matches volume. Dance styles change.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Play music, verify dancers move (position/rotation changes). Check movement syncs with beat. Stop music, verify dancers idle. Verify dancers_active > 0."
+        },
+        {
+          "id": "effects_rack",
+          "description": "5 effect units visible. Knobs adjustable. Bypass toggle. Signal flow cables. Effects audibly change sound.",
+          "check_type": "interaction",
+          "verification_hint": "Verify 5 effect boxes exist. Click knob, verify parameter changes. Click unit name, verify bypass toggles. Check cables (lines) between units."
+        },
+        {
+          "id": "recording_playback",
+          "description": "R key records performance. P key plays back. Ghost performer visible during playback. Loop mode with L.",
+          "check_type": "interaction",
+          "verification_hint": "Press R, verify recording=true. Play notes. Press R again, verify recording=false. Press P, verify playback (notes replay). Press L, verify loop."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [
+            "current_note",
+            "octave",
+            "synth_preset"
+          ],
+          "assets": [
+            "performer",
+            "dancer",
+            "trophy",
+            "speaker"
+          ],
+          "criteria": [
+            "audio_synthesis",
+            "visual_keyboard"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4
+          ],
+          "state_fields": [
+            "audio_active",
+            "viz_mode",
+            "sequencer_playing",
+            "sequencer_step",
+            "bpm",
+            "effects_active",
+            "frequency_peak",
+            "beat_detected",
+            "camera_mode"
+          ],
+          "assets": [
+            "performer",
+            "dancer",
+            "trophy",
+            "speaker"
+          ],
+          "criteria": [
+            "audio_visualization",
+            "step_sequencer",
+            "effects_rack"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            5,
+            6
+          ],
+          "state_fields": [
+            "volume",
+            "dancers_active"
+          ],
+          "assets": [
+            "performer",
+            "dancer",
+            "trophy",
+            "speaker"
+          ],
+          "criteria": [
+            "speaker_cones",
+            "dancer_sync"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            7,
+            8,
+            9
+          ],
+          "state_fields": [
+            "recording",
+            "record_time"
+          ],
+          "assets": [
+            "performer",
+            "dancer",
+            "trophy",
+            "speaker"
+          ],
+          "criteria": [
+            "recording_playback"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

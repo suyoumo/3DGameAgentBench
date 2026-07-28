@@ -1,0 +1,105 @@
+{
+  "name": "Choreography Studio: Dance Maker",
+  "description": "舞蹈编排工作室：在时间轴上排列舞蹈动作，调整节拍同步，然后看角色表演你编排的舞蹈。骨骼动画、关键帧、节拍匹配、队形变换。测试动画系统、时间轴编辑、节奏同步、创意表达。",
+  "version": "1.0",
+  "assets": {
+    "dancer": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - dancer (multiple instances for group)"
+    },
+    "spotlight_mascot": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - stage mascot / dance judge"
+    },
+    "trophy": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - dance trophy / award"
+    },
+    "stage_block": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - stage platform / light rig"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. All 4 GLB assets MUST be loaded and visible.\n6. Immediately playable on load.\n7. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n8. Code length: as much as needed for full implementation.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "dance_maker",
+      "text": "Build a dance choreography studio on top of the pre-provided arena-engine.js base library. The player arranges dance moves on a timeline, syncs them to a beat, and watches dancers perform the choreography on stage.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## GAME DESIGN\n\n### GOAL\nCreate 3 dance routines (solo, duet, group) by placing moves on a beat timeline. Perform them on stage. Scored on beat sync, variety, formation, and flow.\n\n### THE STAGE\n- 3D stage: 10m × 8m platform (stage_block.glb, flat)\n- Backdrop: curtains, colored lights\n- Floor: reflective (mirror effect)\n- Lighting rig: 6 spotlights (colorable, positionable)\n- Camera: audience view (front), top-down (B), side (V), follow\n- Stage marks: positions for dancers (X marks)\n\n### DANCE MOVES LIBRARY (12 moves)\n- Each move: 1-2 beats duration, uses cesium_man.glb animations\n1. Step-touch (basic side step)\n2. Body roll (wave through torso)\n3. Spin (360° turn)\n4. Jump (leap with arms up)\n5. Pose (freeze, hand on hip)\n6. Wave (arm wave sequence)\n7. Kick (high kick)\n8. Slide (moonwalk-style glide)\n9. Drop (crouch low)\n10. Point (sharp arm extension)\n11. Clap (overhead clap)\n12. Freestyle (random combination)\n- Preview: click move in library → dancer demonstrates\n\n### TIMELINE EDITOR (the core interaction)\n- Horizontal timeline: 32 beats (8 bars of 4/4)\n- Beat grid: vertical lines per beat, stronger on bar lines\n- Music: synthesized beat (Web Audio, 120 BPM default)\n  - Kick on 1&3, snare on 2&4, hi-hat eighths\n  - Tempo adjustable: 80-160 BPM\n- Place moves: drag from library onto timeline (snaps to beat)\n  - Each move occupies 1-2 beats\n  - Overlap not allowed (one move per beat per dancer)\n- Multiple tracks: one per dancer (solo=1, duet=2, group=5)\n- Playback: Space → dancers perform timeline\n  - Playhead moves, dancers execute moves in sync\n  - Loop: L key toggles\n- Edit during playback: pause, adjust, resume\n\n### FORMATION EDITOR (group dances)\n- Top-down stage view (B key)\n- Drag dancers to positions (X marks)\n- Formation presets: line, V, diamond, circle, stagger\n- Formation changes: at specific beats, dancers move to new positions\n  - Path: straight line between positions (smooth transition)\n  - Timing: 1 beat to move\n- Visual: ghost trails show paths\n\n### BEAT SYNC SCORING\n- Each move has an \"accent\" (strong beat preference)\n  - Jump/spin on beat 1 = perfect sync (+bonus)\n  - Pose on beat 4 = good (resolution)\n  - Off-beat moves = penalty (looks wrong)\n- Sync meter: shows how well moves align with musical accents\n- Visual: hit markers on strong beats (flash when dancer hits accent)\n\n### PERFORMANCE & JUDGING\n- After choreography: \"PERFORM\" button\n- Stage lights activate, music plays, dancers perform\n- Audience silhouettes (cheer particles on good moments)\n- Judge (fox.glb × 3, front row): holds score cards\n- Scoring:\n  - Beat sync: alignment with music (40%)\n  - Variety: different moves used (20%)\n  - Formation: group shapes and transitions (20%)\n  - Flow: smooth transitions between moves (20%)\n- Score: 0-10 per judge, average\n- Standing ovation: score > 9 (audience stands, confetti)\n\n### SPOTLIGHT MASCOT (fox.glb)\n- Load fox.glb as stage mascot (scale 0.5x, sequined collar)\n- Hypes the crowd, dances along (badly, for comedy)\n- Reactions:\n  - Good sync: air guitar\n  - Great formation: mind blown\n  - Off-beat: facepaw\n  - Standing ovation: backflip\n- Click: choreography tip\n\n### SCORING & PROGRESSION\n- 3 routines: solo (learn basics), duet (sync two), group (formations)\n- Each: create → perform → score\n- Total: average of 3\n- Rating: Principal Dancer / Soloist / Corps / Understudy\n\n### WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  routine: currentRoutine,\n  routine_type: 'solo'|'duet'|'group',\n  bpm: tempo,\n  timeline_length: beatCount,\n  moves_placed: moveCount,\n  dancers_count: dancerCount,\n  playing: isPlaying,\n  playhead_beat: currentBeat,\n  formation: currentFormation,\n  beat_sync: syncPercent,\n  variety_score: varietyPercent,\n  performing: isPerforming,\n  judge_scores: judgeScores,\n  current_score: routineScore,\n  mascot_mood: mascotMood,\n  complete: isComplete,\n  rating: currentRating || 'pending'\n};\n```",
+      "difficulty": "hard",
+      "tags": [
+        "dance",
+        "choreography",
+        "animation",
+        "timeline",
+        "rhythm",
+        "formation",
+        "creativity",
+        "performance"
+      ],
+      "expected_assets": [
+        "dancer",
+        "spotlight_mascot",
+        "trophy",
+        "stage_block"
+      ],
+      "criteria": [
+        {
+          "id": "move_library_preview",
+          "description": "12 dance moves in library. Click to preview (dancer demonstrates). Each has distinct animation. Duration shown.",
+          "check_type": "interaction",
+          "verification_hint": "Verify 12 moves in library. Click a move, verify dancer demonstrates animation. Check distinct animations per move. Verify duration (1-2 beats) shown."
+        },
+        {
+          "id": "timeline_placement",
+          "description": "Drag moves onto timeline. Snaps to beat grid. One move per beat per dancer. Multiple tracks for multiple dancers. Playback works.",
+          "check_type": "interaction",
+          "verification_hint": "Drag move to timeline, verify it snaps to beat. Verify moves_placed increases. Check no overlap allowed. Press Space, verify playhead moves and dancer performs."
+        },
+        {
+          "id": "music_beat",
+          "description": "Synthesized beat plays (kick/snare/hi-hat). Tempo adjustable (80-160 BPM). Beat grid aligns with audio. Playhead syncs to music.",
+          "check_type": "audio",
+          "verification_hint": "Verify beat plays (kick on 1&3, snare on 2&4). Adjust tempo, verify BPM changes and music speeds. Check playhead aligns with beats."
+        },
+        {
+          "id": "dance_performance",
+          "description": "Dancers (cesium_man.glb) perform timeline moves in sync. Animations match placed moves. Multiple dancers for duet/group.",
+          "check_type": "visual",
+          "verification_hint": "Press Space, verify dancers perform placed moves. Check animations match library moves. For duet/group, verify multiple dancers. Check sync with music."
+        },
+        {
+          "id": "formation_editing",
+          "description": "Group dances: drag dancers to positions on stage. Formation presets (line/V/diamond). Formation changes at beats. Paths shown.",
+          "check_type": "interaction",
+          "verification_hint": "In group routine, press B for top-down. Drag dancers to positions. Select formation preset, verify arrangement. Set formation change, verify dancers move during playback."
+        },
+        {
+          "id": "beat_sync_scoring",
+          "description": "Moves scored on alignment with musical accents. Strong moves on strong beats = bonus. Off-beat = penalty. Sync meter shown.",
+          "check_type": "state_change",
+          "verification_hint": "Place jump on beat 1, verify sync bonus. Place off-beat, verify penalty. Check beat_sync percentage. Verify hit markers on accents."
+        },
+        {
+          "id": "judging_performance",
+          "description": "PERFORM triggers stage show. Judges (fox.glb × 3) score. Audience reacts. Score breakdown (sync/variety/formation/flow). Standing ovation at >9.",
+          "check_type": "interaction",
+          "verification_hint": "Click PERFORM, verify performing=true. Check stage lights and music. Verify judges show scores. Check score breakdown. Score >9, verify standing ovation."
+        },
+        {
+          "id": "routine_progression",
+          "description": "3 routines: solo, duet, group. Increasing complexity (more dancers, formations). Progression on completion.",
+          "check_type": "state_change",
+          "verification_hint": "Complete solo, verify routine advances to duet. Check duet has 2 dancers/tracks. Check group has 5 + formations. Verify progression."
+        },
+        {
+          "id": "mascot_reaction",
+          "description": "Mascot (fox.glb) reacts to choreography quality. Hypes crowd. Dances along. Click for tips.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify mascot visible. Good sync, verify positive reaction. Off-beat, verify facepaw. Click mascot, verify tip. Check mascot_mood."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

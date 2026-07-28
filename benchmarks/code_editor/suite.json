@@ -1,0 +1,199 @@
+{
+  "name": "Code Editor 3D",
+  "description": "3D代码编辑器：语法高亮、自动补全、多文件标签、终端模拟、Git可视化、调试器。测试文本渲染、语法解析、自动补全算法、文件系统模拟、IDE交互设计。",
+  "version": "1.0",
+  "assets": {
+    "developer": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - developer avatar"
+    },
+    "bug": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - code bug creature (debugging visual)"
+    },
+    "trophy": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - coding achievement trophy"
+    },
+    "terminal_block": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - terminal window / file block"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All 4 GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "ide_experience",
+      "text": "Build a 3D code editor / IDE experience on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## IDE LOGIC TO IMPLEMENT\n\n### 1. 3D IDE LAYOUT\n- IDE rendered as floating panels in 3D space:\n  - Editor panel: center (6m × 4m), code text rendered as 3D text\n  - File explorer: left (2m × 4m), tree structure\n  - Terminal: bottom (6m × 1.5m), output text\n  - Minimap: right (0.5m × 4m), code overview\n  - Status bar: bottom edge, thin strip\n- Panels: dark glass material, glowing borders\n- Depth: panels at different z-positions (parallax)\n- Camera: orbit around IDE, zoom to panels\n- Theme: dark (default) / light (T key toggle)\n- Font: monospace, rendered as textured quads\n\n### 2. CODE EDITOR\n- Text rendering: each character as textured quad (monospace font)\n  - Font atlas: generate from canvas (128 chars)\n  - Line height: 0.2 units, char width: 0.12 units\n  - Cursor: blinking vertical bar (0.5s interval)\n  - Selection: highlighted background (blue, 30% opacity)\n- Syntax highlighting (JavaScript):\n  - Keywords: purple (function, const, let, if, for, return)\n  - Strings: green (\"...\", '...', `...`)\n  - Numbers: orange (42, 3.14, 0xFF)\n  - Comments: gray (// ..., /* ... */)\n  - Functions: yellow (name before parentheses)\n  - Operators: white (+, -, *, /, =, ===)\n  - Variables: light blue\n- Line numbers: left gutter (gray, right-aligned)\n- Current line: highlighted background (subtle)\n- Bracket matching: highlight matching pair on cursor\n- Indent guides: vertical lines at indent levels\n- Word wrap: toggle (W key)\n- Multi-cursor: Ctrl+click adds cursor (edit multiple lines)\n\n### 3. FILE SYSTEM\n- Virtual file tree (5 files):\n  - src/\n    - index.js (main, 50 lines)\n    - utils.js (helpers, 30 lines)\n    - styles.css (CSS, 20 lines)\n  - index.html (entry, 15 lines)\n  - README.md (docs, 10 lines)\n- File explorer panel: tree with expand/collapse\n  - Folders: arrow icon, click to expand\n  - Files: icon by type (JS=yellow, CSS=blue, HTML=orange, MD=gray)\n  - Active file: highlighted\n- Tabs: open files shown as tabs above editor\n  - Click tab: switch file\n  - Close: × button on tab\n  - Modified: dot indicator (unsaved changes)\n- New file: N key (creates untitled.js)\n- Save: Ctrl+S (flash \"Saved\" indicator)\n\n### 4. AUTOCOMPLETE\n- Trigger: type 2+ characters → suggestion popup\n- Suggestions:\n  - Keywords: function, const, let, var, if, else, for, while\n  - Built-ins: console.log, document.querySelector, Math.random\n  - User-defined: variables/functions from current file\n  - Snippets: for loop, function declaration, arrow function\n- Popup: floating panel below cursor\n  - List of suggestions (max 8 visible)\n  - Arrow keys: navigate\n  - Enter/Tab: accept\n  - Esc: dismiss\n  - Type more: filter suggestions\n- Fuzzy matching: \"cl\" → \"console.log\", \"fn\" → \"function\"\n- Documentation: selected item shows signature + description\n- Visual: popup with icons (keyword=K, function=F, variable=V)\n\n### 5. TERMINAL\n- Terminal panel: bottom of IDE\n- Simulated shell:\n  - Prompt: \"user@ide:~$ \"\n  - Commands:\n    - ls: list files\n    - cat <file>: show file content\n    - node <file>: \"run\" file (show output)\n    - git status: show file changes\n    - git commit -m \"msg\": commit changes\n    - clear: clear terminal\n    - help: show available commands\n  - Output: white text, errors in red\n- Command history: Up/Down arrows\n- Auto-complete: Tab completes commands/filenames\n- Cursor: blinking block cursor\n- Scroll: mouse wheel scrolls history\n\n### 6. GIT VISUALIZATION\n- Git panel (G key toggles):\n  - Branch graph: 3D node-link diagram\n    - Commits: spheres (green=main, blue=feature)\n    - Branches: colored lines connecting commits\n    - HEAD: glowing indicator on current commit\n  - Status: modified/added/deleted files (colored)\n  - Diff: click file → shows added (green) / removed (red) lines\n- Operations:\n  - Stage: click file (+ icon)\n  - Commit: C key (with message input)\n  - Branch: B key (creates new branch node)\n  - Merge: M key (merges branches, animation)\n- Animation: commits appear with pop, branches grow\n\n### 7. DEBUGGER\n- Debug mode: F5 starts \"debugging\"\n- Breakpoints: click line number gutter (red dot)\n- Execution: code highlights line by line (0.5s per line)\n  - Current line: yellow highlight\n  - Call stack: shows function calls (panel)\n  - Variables: shows current values (panel)\n- Bug creatures (fox.glb × 3, scale 0.2x):\n  - Appear on lines with \"bugs\" (intentional errors)\n  - Crawl along code lines\n  - Click bug: \"squish\" animation + error fixed\n  - 3 bugs to find and fix\n- Step controls: F10 (step over), F11 (step into), Shift+F11 (step out)\n- Watch expressions: add variable to watch panel\n\n### 8. DEVELOPER AVATAR (cesium_man.glb)\n- Load cesium_man.glb as developer (scale 0.5x)\n- Sits at virtual desk (bottom of scene)\n- Animations:\n  - Typing: hands move (when user types)\n  - Thinking: hand on chin (when idle > 5s)\n  - Celebrate: arms up (when code runs successfully)\n  - Frustrated: head in hands (when error occurs)\n- Desk: monitor (showing code), keyboard, coffee mug\n- Click developer: shows stats (lines written, bugs fixed)\n\n### 9. ACHIEVEMENTS (damaged_helmet.glb × 5)\n- Load damaged_helmet.glb as trophies:\n  1. \"Hello World\" — run first program\n  2. \"Bug Hunter\" — fix all 3 bugs\n  3. \"Git Guru\" — make 5 commits\n  4. \"Speed Coder\" — type 100 characters in 10s\n  5. \"Night Owl\" — use IDE for 5 minutes\n- Trophy appears: golden glow, floating animation\n- Collection: \"Achievements: X/5\"\n- All 5: \"10x Developer\" + confetti\n\n### 10. WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  active_file: currentFile,\n  cursor_line: cursorLine,\n  cursor_col: cursorCol,\n  total_lines: totalLines,\n  autocomplete_visible: isAutocompleteShown,\n  terminal_open: isTerminalOpen,\n  git_panel_open: isGitOpen,\n  debug_mode: isDebugging,\n  bugs_found: bugsFixed,\n  bugs_total: 3,\n  commits: commitCount,\n  achievements: achievementCount,\n  theme: currentTheme,\n  developer_mood: devMood,\n  chars_typed: totalCharsTyped,\n  session_time: elapsedSeconds\n};\n```",
+      "difficulty": "expert",
+      "tags": [
+        "code-editor",
+        "ide",
+        "syntax-highlighting",
+        "autocomplete",
+        "terminal",
+        "git",
+        "debugger",
+        "text-rendering",
+        "developer-tools"
+      ],
+      "expected_assets": [
+        "developer",
+        "bug",
+        "trophy",
+        "terminal_block"
+      ],
+      "criteria": [
+        {
+          "id": "code_rendering",
+          "description": "Code text rendered in 3D with syntax highlighting. Keywords, strings, numbers, comments colored differently. Line numbers visible. Cursor blinks.",
+          "check_type": "visual",
+          "verification_hint": "Verify code text visible (character quads). Check different colors for keywords/strings/numbers. Verify line numbers in gutter. Check cursor blinking."
+        },
+        {
+          "id": "file_system",
+          "description": "File explorer shows tree (5 files). Click file opens in editor. Tabs show open files. Switch between files works.",
+          "check_type": "interaction",
+          "verification_hint": "Verify file tree visible. Click a file, verify active_file changes. Check tabs appear. Click different tab, verify editor content changes."
+        },
+        {
+          "id": "autocomplete",
+          "description": "Typing triggers suggestion popup. Arrow keys navigate. Enter accepts. Fuzzy matching works. Documentation shown.",
+          "check_type": "interaction",
+          "verification_hint": "Type 'fu', verify autocomplete_visible=true. Check suggestions include 'function'. Press Enter, verify text inserted. Press Esc, verify popup closes."
+        },
+        {
+          "id": "terminal",
+          "description": "Terminal panel with simulated shell. Commands work (ls, cat, node, git). Output displayed. Command history with Up/Down.",
+          "check_type": "interaction",
+          "verification_hint": "Open terminal, type 'ls', verify file list output. Type 'cat index.js', verify file content shown. Type 'git status', verify status output."
+        },
+        {
+          "id": "git_visualization",
+          "description": "Git panel shows branch graph (3D nodes). Commits as spheres. Branches as lines. Stage/commit/branch operations work.",
+          "check_type": "interaction",
+          "verification_hint": "Press G, verify git_panel_open=true. Check commit nodes visible. Make a commit (C key), verify new node appears. Create branch (B), verify branch line."
+        },
+        {
+          "id": "debugger",
+          "description": "F5 starts debugging. Breakpoints (red dots). Line-by-line execution. Bug creatures (fox.glb) on error lines. Click to fix.",
+          "check_type": "interaction",
+          "verification_hint": "Press F5, verify debug_mode=true. Check line highlighting moves. Verify bug creatures visible. Click bug, verify bugs_found increases."
+        },
+        {
+          "id": "developer_avatar",
+          "description": "Developer (cesium_man.glb) at desk. Animates when typing. Reacts to events (celebrate on success, frustrated on error).",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify developer visible at desk. Type code, verify typing animation. Trigger error, verify frustrated animation. Run code, verify celebrate."
+        },
+        {
+          "id": "achievements",
+          "description": "5 achievements trackable. Trophy (damaged_helmet.glb) appears on unlock. Counter updates. All 5 triggers celebration.",
+          "check_type": "interaction",
+          "verification_hint": "Run code (node command), verify 'Hello World' achievement. Fix bugs, verify 'Bug Hunter'. Check achievements counter increases."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [
+            "cursor_line",
+            "cursor_col",
+            "theme",
+            "chars_typed"
+          ],
+          "assets": [
+            "developer",
+            "bug",
+            "trophy",
+            "terminal_block"
+          ],
+          "criteria": [
+            "achievements"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4
+          ],
+          "state_fields": [
+            "active_file",
+            "total_lines",
+            "autocomplete_visible"
+          ],
+          "assets": [
+            "developer",
+            "bug",
+            "trophy",
+            "terminal_block"
+          ],
+          "criteria": [
+            "file_system",
+            "autocomplete"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            5,
+            6
+          ],
+          "state_fields": [
+            "terminal_open",
+            "git_panel_open",
+            "commits"
+          ],
+          "assets": [
+            "developer",
+            "bug",
+            "trophy",
+            "terminal_block"
+          ],
+          "criteria": [
+            "terminal",
+            "git_visualization"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            7,
+            8,
+            9
+          ],
+          "state_fields": [
+            "debug_mode",
+            "bugs_found",
+            "bugs_total",
+            "achievements",
+            "developer_mood",
+            "session_time"
+          ],
+          "assets": [
+            "developer",
+            "bug",
+            "trophy",
+            "terminal_block"
+          ],
+          "criteria": [
+            "code_rendering",
+            "debugger",
+            "developer_avatar"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

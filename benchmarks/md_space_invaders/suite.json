@@ -1,0 +1,70 @@
+{
+  "name": "Space Invaders",
+  "description": "中等难度太空入侵者：玩家飞船左右移动射击、外星人方阵下压、敌人还击、波次推进、护盾/生命、计分。组合玩家控制、子弹管理、敌人编队AI、双向碰撞检测、波次状态机、难度递增。",
+  "version": "1.0",
+  "difficulty_tier": "medium",
+  "assets": {},
+  "system_constraints": "MANDATORY RULES:\n1. Build a complete, self-contained single-file HTML app using Canvas 2D (no external assets).\n2. Expose window.__arena_state every frame.\n3. The app must run immediately on load and fill the viewport.\n4. Write a complete, working implementation that fully realizes ALL features below — prioritize correctness over line count.",
+  "prompts": [
+    {
+      "id": "space_invaders",
+      "text": "Build a Space Invaders game as a single self-contained HTML file using Canvas 2D.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<canvas id=\"c\"></canvas>\n<script>\n// YOUR CODE HERE — complete working implementation\n</script>\n</body></html>\n```\n\n## REQUIREMENTS\n\n### 1. PLAYER\n- A player ship at the bottom, moves left/right with Arrow keys or A/D\n- Shoots bullets upward with Space (with a small cooldown so you can't spam infinitely)\n- Player has 3 lives\n\n### 2. INVADERS (ENEMIES)\n- A grid of invaders (e.g. 5 columns x 3 rows = 15) near the top\n- Invaders move as a group: horizontally, and step down when hitting an edge\n- Invaders speed up as fewer remain\n- Invaders occasionally shoot bullets downward (random invader, random interval)\n\n### 3. BULLETS & COLLISION\n- Player bullets travel up; invader bullets travel down\n- Player bullet hitting an invader: invader destroyed, +score\n- Invader bullet hitting player: lose a life\n- Invaders reaching the bottom row (player's level) → game over\n- Bullets removed when off-screen or on hit\n\n### 4. WAVES\n- Clearing all invaders → next wave (invaders reset, start lower/faster)\n- Wave number tracked; difficulty increases per wave\n\n### 5. GAME FLOW\n- Lives reach 0 → game over (show score)\n- Score displayed; high score tracked\n- Restart on key press\n\n### 6. STATE (expose every frame)\n```javascript\nwindow.__arena_state = {\n  score: number,\n  lives: number,\n  wave: number,\n  invaders_alive: number,\n  invaders_total: number,\n  player_x: number,\n  player_bullets: number,    // active player bullets on screen\n  enemy_bullets: number,     // active enemy bullets on screen\n  game_status: string,       // 'playing'|'over'\n  fps: number\n};\n```\n\n### 7. QUALITY\n- Invader group movement is coherent (move together, step down at edges)\n- Collision detection reliable (bullets actually hit)\n- Invaders speed up as they're destroyed\n- Enemy fire is periodic, not overwhelming",
+      "difficulty": "medium",
+      "tags": [
+        "2d",
+        "game",
+        "shooting",
+        "enemy-ai",
+        "collision",
+        "waves",
+        "formation"
+      ],
+      "expected_assets": [],
+      "criteria": [
+        {
+          "id": "player_move_shoot",
+          "description": "Player ship moves left/right with keys. Space shoots bullets upward (with cooldown). player_x changes with input, player_bullets appears on shoot.",
+          "check_type": "interaction",
+          "verification_hint": "Press ArrowRight, verify player_x increases. Press Space, verify player_bullets >= 1. Verify shoot cooldown prevents infinite spam."
+        },
+        {
+          "id": "invader_formation_movement",
+          "description": "Invaders form a grid and move as a group horizontally, stepping down at edges. invaders_alive starts at invaders_total (e.g. 15).",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify invaders_alive == invaders_total at start. Observe invader positions: they move together horizontally and step down at edges."
+        },
+        {
+          "id": "shooting_invaders_score",
+          "description": "Player bullet hitting an invader destroys it and adds score. invaders_alive decreases, score increases.",
+          "check_type": "interaction",
+          "verification_hint": "Shoot an invader, verify invaders_alive decreases by 1 and score increases."
+        },
+        {
+          "id": "enemy_fire_and_lives",
+          "description": "Invaders shoot downward periodically. Enemy bullet hitting player loses a life. enemy_bullets appears, lives decreases on hit.",
+          "check_type": "interaction",
+          "verification_hint": "Observe enemy_bullets > 0 over time (invaders fire). Let an enemy bullet hit the player, verify lives decreases."
+        },
+        {
+          "id": "invaders_speed_up",
+          "description": "Invaders move faster as fewer remain. Movement speed increases as invaders_alive decreases.",
+          "check_type": "state_change",
+          "verification_hint": "Destroy several invaders, verify the remaining invaders move faster than at the start."
+        },
+        {
+          "id": "wave_progression",
+          "description": "Clearing all invaders advances to the next wave (invaders reset, wave increments, harder).",
+          "check_type": "state_change",
+          "verification_hint": "Destroy all invaders, verify wave increments and invaders_alive resets to invaders_total."
+        },
+        {
+          "id": "game_over",
+          "description": "Lives reaching 0 sets game_status='over'. Invaders reaching the bottom also ends the game.",
+          "check_type": "state_change",
+          "verification_hint": "Lose all lives, verify game_status=='over'. (Or let invaders reach the bottom.)"
+        }
+      ]
+    }
+  ],
+  "difficulty_tier_basis": "structural: asset-less 2D/DOM suite"
+}

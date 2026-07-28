@@ -1,0 +1,201 @@
+{
+  "name": "Mech Combat Arena",
+  "description": "Giant mech arena combat: multi-part damage system, weapon switching, dash mechanics, enemy AI with flanking, boss fights, pilot ejection. Tests complex animation state machines, hitbox systems, combat AI, particle effects.",
+  "version": "1.0",
+  "assets": {
+    "player_mech": {
+      "url": "/assets/mech_combat/assets/xbot.glb",
+      "description": "Robot character - player-controlled combat mech"
+    },
+    "enemy_mech": {
+      "url": "/assets/_shared/assets/brain_stem.glb",
+      "description": "Complex animated creature - enemy assault mech"
+    },
+    "pilot": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - pilot for ejection sequence"
+    },
+    "weapon_crate": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - weapon/power-up supply crate"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CharacterEntity, Arena.CameraController, Arena.CollisionUtils.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All 4 GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "arena_battle",
+      "text": "Build a giant mech arena combat game on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD, minimap\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.minimap` — .addEntity(entity, color, size), .update(centerPos)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `Arena.CollisionUtils.checkDistance(a,b,r)`, `.resolveCollisions(entity, obstacles)`\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## GAME LOGIC TO IMPLEMENT\n\n### 1. ARENA ENVIRONMENT\n- Circular arena (radius 60m) with metallic floor (grid pattern)\n- Energy barrier walls (transparent blue cylinders, 8m high, glow effect)\n- 6 cover pillars (3m diameter, 5m high, destructible)\n- Central elevation (10m radius platform, 1m high)\n- 4 weapon rack stations at cardinal points (glowing pedestals)\n- Hazard zones: 3 rotating laser beams (red, 0.5m above ground, 20m long)\n- Skybox: dark space with distant planet (gradient sphere)\n- Particle ambient: floating sparks/embers (500 particles)\n\n### 2. PLAYER MECH (xbot.glb)\n- Load xbot.glb as player mech (scale 2.5x for giant feel)\n- WASD movement (speed 8 m/s), Shift = dash (20 m/s burst, 1s, 3s cooldown)\n- Mouse aim: torso rotates toward mouse (raycast to ground)\n- Left click: fire primary weapon\n- Right click: fire secondary weapon\n- Q: melee attack (close range, high damage, 2s cooldown)\n- Space: jump (5m height, gravity 20 m/s²)\n- Health: 1000 HP total, distributed across parts:\n  - Torso: 400 HP (core, game over at 0)\n  - Left Arm: 200 HP (affects aim stability)\n  - Right Arm: 200 HP (affects fire rate)\n  - Legs: 200 HP (affects move speed)\n- Part destruction: arm at 0 → weapon disabled, legs at 0 → speed halved\n- Animations: Idle, Walk, Run, Jump, Melee\n- Camera: third-person (0, 6, 12), slight lag follow\n- Footstep screen shake when walking\n\n### 3. WEAPON SYSTEMS\n- Primary: Auto-Cannon (default)\n  - 30 damage/shot, 5 rounds/sec, 200m range\n  - Muzzle flash + tracer rounds (yellow line)\n  - Spread increases with sustained fire (0° → 5° over 2s)\n- Secondary: Missile Launcher\n  - 150 damage, 1 missile/3s, homing (turns toward target)\n  - Lock-on: hold right click 1s to lock nearest enemy\n  - Explosion radius 3m, particle burst\n- Melee: Energy Blade\n  - 300 damage, 4m range, 2s cooldown\n  - Slash arc visual (transparent plane sweep)\n  - Knocks back enemies 5m\n- Weapon switching: 1/2/3 keys or scroll wheel\n- HUD: weapon name + ammo/cooldown indicator\n\n### 4. ENEMY MECH AI (brain_stem.glb × waves)\n- Load brain_stem.glb as enemy mechs (scale 2.0x)\n- Wave system: wave 1 = 2 enemies, +1 per wave, boss every 5 waves\n- Enemy stats: HP=300, speed=5 m/s, damage=20/shot\n- AI state machine:\n  - APPROACH: move toward player until within 30m\n  - STRAFE: circle player at 25-35m, firing bursts\n  - FLANK: 50% chance to split (one goes left, one right)\n  - RETREAT: below 30% HP, back away while firing\n  - CHARGE: when player is dashing, try to intercept\n- Enemy firing: 3-round bursts, 1s between bursts, 60% accuracy\n- Enemies avoid hazard zones (path around lasers)\n- Enemies spread out (min 10m apart)\n- Death: explosion particles + debris, 2s fade\n\n### 5. BOSS MECH (brain_stem.glb, scale 4.0x)\n- Spawns every 5 waves (wave 5, 10, 15...)\n- Stats: HP=3000, speed=3 m/s, damage=50/shot\n- Attack patterns (rotates every 10s):\n  - BARRAGE: rapid fire 10 shots in 2s\n  - SLAM: jump + ground pound (10m radius, 80 dmg)\n  - SWEEP: rotating beam attack (360°, 3s duration)\n  - SUMMON: spawns 2 mini enemies\n- Enrage at 25% HP: speed +50%, attack rate +100%\n- Health bar at top of screen (boss name + HP)\n- Victory: big explosion, drops 3 weapon crates\n\n### 6. MULTI-PART DAMAGE SYSTEM\n- Hitbox zones on player mech (bounding boxes per part)\n- Enemy shots target random part (weighted: torso 40%, arms 30%, legs 30%)\n- Visual damage: part sparks/smokes when below 50% HP\n- Part destruction effects:\n  - Arm destroyed: weapon on that side disabled, sparks\n  - Legs destroyed: speed halved, limping animation\n  - Torso destroyed: GAME OVER, explosion\n- Repair: pick up green supply crate to restore 100 HP to most damaged part\n- HUD: mech diagram showing part HP (4 colored bars)\n\n### 7. DASH & MOBILITY\n- Dash: Shift key, burst in movement direction (or facing if stationary)\n- Dash: 20 m/s for 0.5s, invulnerable during dash\n- Cooldown: 3s (HUD indicator)\n- Visual: afterimage trail (3 ghost meshes fading)\n- Jump: Space, 5m height, can shoot while airborne\n- Ground pound: Space while airborne + down = slam (5m radius, 50 dmg)\n\n### 8. HAZARD SYSTEM\n- 3 rotating laser beams from center (different speeds: 1, 1.5, 2 rad/s)\n- Laser: 30 damage on contact, 0.5s invulnerability after hit\n- Visual: red glowing cylinder, 0.3m diameter, 20m long\n- Destructible pillars: 500 HP, block movement AND lasers\n- Pillar destruction: crumble animation, leaves rubble (no longer blocks)\n- Warning: laser approach indicator (red flash on screen edge)\n\n### 9. SUPPLY CRATES (damaged_helmet.glb)\n- Load damaged_helmet.glb as supply crates\n- Types: repair (+100 HP to damaged part), ammo (refill secondary), shield (200 temp HP for 10s)\n- Spawn: 1 every 30s at random weapon rack, + drops from bosses\n- Visual: floating, rotating, color-coded glow (green/blue/gold)\n- Pickup: walk within 2m\n- HUD popup: \"+100 REPAIR\" / \"MISSILES REFILLED\" / \"SHIELD ACTIVE\"\n\n### 10. PILOT EJECTION (cesium_man.glb)\n- Load cesium_man.glb as pilot\n- When torso HP reaches 0: ejection sequence\n  - Mech explodes (big particle burst)\n  - Pilot model launches upward (10m) with parachute\n  - Slow-motion camera (0.3x speed for 3s)\n  - Pilot lands, looks at destroyed mech\n- Game over screen: \"MECH DESTROYED\" + stats\n- \"Press R to redeploy\" — new mech, wave continues\n\n### 11. HUD & MINIMAP\n- Top-left: Part HP diagram (4 bars: torso/arms/legs)\n- Top-right: Wave + enemies remaining\n- Bottom-left: Weapon selector (3 slots, active highlighted)\n- Bottom-right: Dash cooldown + Shield timer\n- Center: Crosshair + lock-on indicator (diamond turns red when locked)\n- Boss bar: top center, appears during boss fights\n- Minimap: player=white, enemies=red, boss=dark red, crates=green, hazards=orange\n\n### 12. WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  wave: currentWave,\n  enemies_alive: aliveCount,\n  player_hp: { torso, left_arm, right_arm, legs },\n  player_hp_total: totalHP,\n  weapon_active: weaponName,\n  dash_cooldown: dashCdRemaining,\n  score: totalScore,\n  kills: totalKills,\n  boss_active: isBossFight,\n  boss_hp: bossHP || 0,\n  player_position: {x, y, z},\n  game_over: isGameOver,\n  shield_active: hasShield,\n  pilot_ejected: isEjected\n};\n```",
+      "difficulty": "expert",
+      "tags": [
+        "mech",
+        "combat",
+        "arena",
+        "multi-part-damage",
+        "weapon-system",
+        "boss-fight",
+        "dash-mechanics",
+        "hazard-system",
+        "ai-flanking",
+        "pilot-ejection",
+        "particle-effects"
+      ],
+      "expected_assets": [
+        "player_mech",
+        "enemy_mech",
+        "pilot",
+        "weapon_crate"
+      ],
+      "criteria": [
+        {
+          "id": "asset_loading_all_four",
+          "description": "All 4 GLB assets loaded: xbot.glb (player mech, scaled up), brain_stem.glb (enemy mechs), cesium_man.glb (pilot), damaged_helmet.glb (supply crates). All visible in scene.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check window.__arena_state exists. Verify player mech is visible (large robot). Check enemies_alive > 0 after wave starts."
+        },
+        {
+          "id": "mech_movement_and_dash",
+          "description": "Player mech moves with WASD at 8 m/s. Shift dash gives speed burst (20 m/s). Space jumps. Movement is smooth with appropriate animations.",
+          "check_type": "input_response",
+          "verification_hint": "Send W for 2s, verify player_position changes significantly. Send Shift+W, verify faster movement. Send Space, verify y increases then decreases (jump arc)."
+        },
+        {
+          "id": "weapon_combat_system",
+          "description": "Left click fires primary weapon (auto-cannon). Right click fires secondary (missiles). Q does melee. Weapons deal damage to enemies. Visual effects present (muzzle flash, tracers, explosions).",
+          "check_type": "interaction",
+          "verification_hint": "Fire at enemy, verify enemies_alive decreases after enough shots. Check score increases on kill. Verify different weapons work (1/2/3 switch)."
+        },
+        {
+          "id": "enemy_ai_behavior",
+          "description": "Enemy mechs (brain_stem.glb) actively engage player: approach, strafe, fire bursts. Multiple enemies spread out and flank. They avoid hazards.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Observe enemy positions over 5s: verify they move and maintain distance (~25-35m). Verify player takes damage (HP decreases). Verify enemies don't stack on same position."
+        },
+        {
+          "id": "multi_part_damage",
+          "description": "Player mech has separate HP for torso/arms/legs. Damage is distributed across parts. Part destruction has gameplay effects (speed/fire rate). HUD shows part HP.",
+          "check_type": "state_change",
+          "verification_hint": "Check player_hp object has torso/left_arm/right_arm/legs fields. Take damage, verify individual parts decrease. Verify total HP is sum of parts."
+        },
+        {
+          "id": "wave_and_boss_system",
+          "description": "Waves spawn increasing enemies. Every 5th wave spawns a boss (4x scale, 3000 HP). Boss has unique attack patterns. Boss health bar appears.",
+          "check_type": "state_change",
+          "verification_hint": "Verify wave increments. At wave 5, verify boss_active=true and boss_hp=3000. Verify boss is visually larger than normal enemies."
+        },
+        {
+          "id": "hazard_lasers",
+          "description": "Rotating laser beams exist in arena. They deal damage on contact. Player can dodge them. They rotate at different speeds.",
+          "check_type": "physics",
+          "verification_hint": "Stand still in laser path, verify player HP decreases. Dash through laser, verify no damage (invulnerable during dash). Check laser rotation over time."
+        },
+        {
+          "id": "supply_and_repair",
+          "description": "Supply crates (damaged_helmet.glb) spawn periodically. Player picks them up for repair/ammo/shield. Visual effects on pickup.",
+          "check_type": "interaction",
+          "verification_hint": "Wait for crate spawn, move player to it, verify HP increases or shield_active becomes true. Verify crate disappears after pickup."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [
+            "player_hp_total",
+            "weapon_active",
+            "game_over"
+          ],
+          "assets": [
+            "player_mech",
+            "enemy_mech",
+            "pilot",
+            "weapon_crate"
+          ],
+          "criteria": [
+            "asset_loading_all_four"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4,
+            5
+          ],
+          "state_fields": [
+            "wave",
+            "enemies_alive",
+            "player_hp",
+            "player_position"
+          ],
+          "assets": [
+            "player_mech",
+            "enemy_mech",
+            "pilot",
+            "weapon_crate"
+          ],
+          "criteria": [
+            "weapon_combat_system",
+            "enemy_ai_behavior",
+            "wave_and_boss_system",
+            "hazard_lasers"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            6,
+            7,
+            8
+          ],
+          "state_fields": [
+            "dash_cooldown"
+          ],
+          "assets": [
+            "player_mech",
+            "enemy_mech",
+            "pilot",
+            "weapon_crate"
+          ],
+          "criteria": [
+            "mech_movement_and_dash",
+            "multi_part_damage"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            9,
+            10,
+            11
+          ],
+          "state_fields": [
+            "score",
+            "kills",
+            "boss_active",
+            "boss_hp",
+            "shield_active",
+            "pilot_ejected"
+          ],
+          "assets": [
+            "player_mech",
+            "enemy_mech",
+            "pilot",
+            "weapon_crate"
+          ],
+          "criteria": [
+            "supply_and_repair"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

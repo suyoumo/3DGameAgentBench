@@ -1,0 +1,218 @@
+{
+  "name": "Billiards Pool",
+  "description": "3D pool/billiards with realistic elastic ball physics, cue stick aiming with spin, pocket detection, 8-ball rules engine, and AI opponent. Tests multi-body collision simulation, impulse application, state-dependent rule evaluation, and AI decision-making that reads physics outcomes.",
+  "version": "1.0",
+  "assets": {
+    "cue_ball": {
+      "url": "/assets/_shared/animated_cube.glb",
+      "description": "Simple geometry - repurposed as cue ball (white sphere, radius 0.03m scaled)"
+    },
+    "object_ball": {
+      "url": "/assets/_shared/animated_cube.glb",
+      "description": "Simple geometry - repurposed as numbered ball (colored sphere)"
+    },
+    "cue_stick": {
+      "url": "/assets/_shared/box_animated.glb",
+      "description": "Elongated box - cue stick (tapered, follows aim direction)"
+    },
+    "table": {
+      "url": "/assets/_shared/animated_cube.glb",
+      "description": "Flat box - pool table surface (green felt, with rails)"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL provided .glb assets.\n3. Use Arena.Game, Arena.CameraController, Arena.CollisionUtils.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "eight_ball_classic",
+      "text": "Build a 3D billiards/pool game (8-ball rules) on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// YOUR GAME CODE HERE\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD, minimap\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.minimap` — .addEntity(entity, color, size), .update(centerPos)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `Arena.CollisionUtils.checkDistance(a,b,r)`, `.resolveCollisions(entity, obstacles)`\n\n## GAME LOGIC TO IMPLEMENT\n\n### 1. BALL PHYSICS AND TABLE\n- Table: 2.54m × 1.27m playing surface, 6 pockets (radius 0.06m) at corners and mid-rails\n- 16 balls: cue ball (white) + 7 solids (1–7) + 7 stripes (9–15) + 8-ball (black)\n- Ball radius: 0.028m; mass: 0.17kg each\n- Physics: 2D on table plane (X,Z); Y fixed at table height\n- Elastic collision: ball-ball using conservation of momentum + kinetic energy (equal mass simplification)\n- Cushion bounce: reflect velocity component normal to rail, restitution 0.8\n- Friction: rolling deceleration 0.4 m/s²; balls stop when speed < 0.01 m/s\n- Spin effect: side spin curves ball path (Magnus force, 0.1 × spin × velocity perpendicular)\n- all_stopped: true when all ball speeds < 0.01 m/s (triggers next turn evaluation)\n- Initial rack: triangle formation at foot spot; cue ball at head string\n- Camera: overhead angled view (60° from vertical), can orbit with mouse drag\n\n### 2. CUE STICK AND AIMING\n- Aim: mouse position determines aim direction (line from cue ball through mouse ray-table intersection)\n- Aim line: visible dotted line from cue ball in aim direction, shows predicted path (first bounce)\n- Power meter: hold left-click to charge (0–100% over 2s); visual bar fills; release to shoot\n- Cue stick visual: positioned behind cue ball, pulls back during charge, strikes forward on release\n- Strike impulse: cue_ball velocity = aim_direction × power × 0.15 (max ~5 m/s)\n- Spin control: right-click drag sets spin offset (top/back = forward/back spin, left/right = side spin)\n- Spin visualization: small dot on cue ball shows spin contact point\n- shot_taken: increments each time cue strikes ball; resets turn evaluation\n- Cue ball in hand: after scratch (cue pocketed), player places cue ball anywhere behind head string\n\n### 3. POCKETS AND 8-BALL RULES\n- Pocket detection: ball center within 0.06m of pocket center → ball pocketed (removed from play)\n- pocketed_balls: array tracking which balls pocketed this shot (for rule evaluation)\n- Group assignment: first legally pocketed ball after break assigns groups (solids/stripes)\n- player_group: 'solids' | 'stripes' | null (null before assignment)\n- Legal shot: cue ball must hit own group first (after assignment); hitting wrong group first = foul\n- Foul conditions: scratch (cue pocketed), wrong ball first, no rail contact after hit, 8-ball early\n- foul_committed: true when any foul detected; opponent gets ball-in-hand\n- 8-ball rules: can only shoot 8-ball after clearing own group; pocketing 8-ball early = loss\n- Win: legally pocket 8-ball after clearing group → game_won = true\n- Lose: pocket 8-ball early OR scratch on 8-ball shot → game_lost = true\n- turn_active: true while current player's turn (false during ball motion)\n\n### 4. AI OPPONENT\n- AI plays as player 2; takes turn when current_player = 2\n- AI decision: evaluate all valid targets (own group balls with clear path to pocket)\n- AI aim: calculate angle to pocket via target ball; add random error based on difficulty\n- AI difficulty: easy (±15° error, ±30% power error), medium (±5°, ±15%), hard (±2°, ±5%)\n- AI power: estimate required speed based on distance to pocket (physics prediction)\n- AI thinking: 1–3s delay before shot (ai_thinking = true during delay)\n- AI shot execution: same cue mechanics as player (impulse applied to cue ball)\n- AI safety play: if no clear shot, aim to leave cue ball in safe position (behind other balls)\n- ai_shot_quality: 0–1 rating of how good the chosen shot is (for analysis)\n- current_player: alternates 1/2; switches on miss or foul\n\n### 5. SCORING AND DISPLAY\n- player1_score: count of own-group balls pocketed by player 1\n- player2_score: count of own-group balls pocketed by player 2\n- Turn indicator: highlight current player's side of HUD\n- Ball rack display: show remaining balls per group (small icons at top)\n- turn_number: increments each turn switch\n- game_state: 'playing' | 'game_over' | 'waiting'\n- Game over screen: show winner, final scores, option to rematch\n- rematch_available: true after game over; pressing R resets table\n- Foul indicator: flash 'FOUL' text for 2s when foul committed\n- Shot clock: optional 30s per turn (visual countdown, no penalty in v1)\n- Camera transitions: smooth zoom to cue ball during aiming, overhead during ball motion\n\n### 6. WINDOW STATE\nExpose `window.__arena_state` every frame with this exact shape:\n```js\nwindow.__arena_state = {\n  balls_on_table: number,\n  cue_ball_pos: {x, y, z},\n  all_stopped: boolean,\n  ball_positions: [{x, z, id}],\n  ball_velocities: [{x, z, id}],\n  aim_angle: number,\n  power_level: number,\n  cue_striking: boolean,\n  spin_x: number,\n  spin_y: number,\n  shot_taken: number,\n  pocketed_balls: [number],\n  player_group: string | null,\n  foul_committed: boolean,\n  game_won: boolean,\n  game_lost: boolean,\n  turn_active: boolean,\n  ai_thinking: boolean,\n  ai_aim_angle: number,\n  ai_power: number,\n  ai_difficulty: string,\n  current_player: number,\n  ai_shot_quality: number,\n  player1_score: number,\n  player2_score: number,\n  turn_number: number,\n  rack_display: string,\n  game_state: string,\n  rematch_available: boolean\n}\n```",
+      "difficulty": "hard",
+      "tags": [
+        "billiards",
+        "pool",
+        "physics",
+        "elastic-collision",
+        "cue-aiming",
+        "spin",
+        "pockets",
+        "eight-ball",
+        "rules",
+        "ai-opponent",
+        "turn-based"
+      ],
+      "expected_assets": [
+        "cue_ball",
+        "object_ball",
+        "cue_stick",
+        "table"
+      ],
+      "criteria": [
+        {
+          "id": "ball_collision_physics",
+          "description": "Balls collide elastically — momentum conserved, balls separate after contact. Friction decelerates balls. all_stopped becomes true when all balls stop moving.",
+          "check_type": "state_monitoring",
+          "verification_hint": "After a shot, verify ball_velocities are non-zero then decay to zero. Verify all_stopped transitions from false to true within 10s. Verify balls_on_table stays constant (no pocketing in basic collision test)."
+        },
+        {
+          "id": "cushion_bounce",
+          "description": "Balls bounce off table rails at correct reflection angles. Ball positions stay within table bounds. Restitution < 1 (speed decreases on bounce).",
+          "check_type": "state_monitoring",
+          "verification_hint": "Shoot ball toward a rail. Verify ball_pos stays within table dimensions. Verify ball velocity component normal to rail flips sign after bounce. Verify speed after bounce < speed before bounce."
+        },
+        {
+          "id": "cue_power_and_aim",
+          "description": "Cue applies impulse to cue ball proportional to power in aim direction. cue_ball_pos changes after strike. aim_angle reflects mouse direction.",
+          "check_type": "input_response",
+          "verification_hint": "Verify aim_angle changes when mouse moves. Charge and release shot, verify cue_striking becomes true briefly. Verify cue_ball_pos changes after strike (ball moves in aim direction)."
+        },
+        {
+          "id": "pocket_detection",
+          "description": "Balls within pocket radius are removed from table. pocketed_balls array updates. balls_on_table decrements. Pocketed ball no longer participates in collisions.",
+          "check_type": "state_transition",
+          "verification_hint": "Shoot cue ball toward a pocket. If pocketed, verify balls_on_table decrements and pocketed_balls contains the ball number. Verify pocketed ball no longer appears in ball_positions."
+        },
+        {
+          "id": "eight_ball_rules",
+          "description": "Groups assigned on first legal pocket after break. Fouls detected (wrong ball first, scratch). player_group set correctly. foul_committed toggles on rule violations.",
+          "check_type": "state_monitoring",
+          "verification_hint": "Verify player_group starts as null. After first ball pocketed (non-8), verify player_group becomes 'solids' or 'stripes'. Verify foul_committed is boolean. Verify turn_active toggles with ball motion."
+        },
+        {
+          "id": "ai_opponent_plays",
+          "description": "AI takes turns when current_player = 2. ai_thinking toggles during decision delay. AI executes shots (cue ball moves). current_player alternates.",
+          "check_type": "state_monitoring",
+          "verification_hint": "Wait for AI turn (current_player = 2). Verify ai_thinking = true for 1-3s. After thinking, verify cue ball moves (AI shot executed). Verify current_player switches back to 1 after AI turn ends."
+        },
+        {
+          "id": "win_condition",
+          "description": "Game ends when 8-ball pocketed legally (after group cleared) or illegally. game_won or game_lost set correctly. game_state = 'game_over'.",
+          "check_type": "state_transition",
+          "verification_hint": "Hard to trigger naturally. Verify game_won and game_lost are booleans starting false. Verify game_state starts as 'playing'. If either win/lose triggers, game_state should become 'game_over'."
+        },
+        {
+          "id": "score_and_turn_display",
+          "description": "Scores track pocketed balls per player. turn_number increments. HUD shows current state. rack_display shows remaining balls.",
+          "check_type": "state_monitoring",
+          "verification_hint": "Verify player1_score and player2_score are numbers >= 0. Verify turn_number >= 1. Verify game_state is a valid string. Verify rack_display is a non-empty string showing ball status."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_ball_physics",
+          "title": "Ball physics, table, collisions",
+          "sections": [
+            1
+          ],
+          "state_fields": [
+            "balls_on_table",
+            "cue_ball_pos",
+            "all_stopped",
+            "ball_positions",
+            "ball_velocities"
+          ],
+          "assets": [
+            "cue_ball",
+            "object_ball",
+            "table"
+          ],
+          "criteria": [
+            "ball_collision_physics",
+            "cushion_bounce"
+          ]
+        },
+        {
+          "id": "m2_cue_aiming",
+          "title": "Cue stick, aiming, spin",
+          "sections": [
+            2
+          ],
+          "state_fields": [
+            "aim_angle",
+            "power_level",
+            "cue_striking",
+            "spin_x",
+            "spin_y",
+            "shot_taken"
+          ],
+          "assets": [
+            "cue_ball",
+            "cue_stick"
+          ],
+          "criteria": [
+            "cue_power_and_aim"
+          ]
+        },
+        {
+          "id": "m3_pockets_rules",
+          "title": "Pockets, 8-ball rules, fouls",
+          "sections": [
+            3
+          ],
+          "state_fields": [
+            "pocketed_balls",
+            "player_group",
+            "foul_committed",
+            "game_won",
+            "game_lost",
+            "turn_active"
+          ],
+          "assets": [
+            "cue_ball",
+            "object_ball"
+          ],
+          "criteria": [
+            "pocket_detection",
+            "eight_ball_rules"
+          ]
+        },
+        {
+          "id": "m4_ai_opponent",
+          "title": "AI opponent decision and play",
+          "sections": [
+            4
+          ],
+          "state_fields": [
+            "ai_thinking",
+            "ai_aim_angle",
+            "ai_power",
+            "ai_difficulty",
+            "current_player",
+            "ai_shot_quality"
+          ],
+          "assets": [
+            "cue_ball",
+            "object_ball",
+            "cue_stick"
+          ],
+          "criteria": [
+            "ai_opponent_plays"
+          ]
+        },
+        {
+          "id": "m5_scoring_display",
+          "title": "Scoring, display, game state",
+          "sections": [
+            5
+          ],
+          "state_fields": [
+            "player1_score",
+            "player2_score",
+            "turn_number",
+            "rack_display",
+            "game_state",
+            "rematch_available"
+          ],
+          "assets": [
+            "cue_ball",
+            "object_ball"
+          ],
+          "criteria": [
+            "win_condition",
+            "score_and_turn_display"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: multi-body elastic collision with 16 objects, cue impulse entering physics loop, pocket removal modifying collision set, rules engine reading first-contact events, AI predicting physics outcomes"
+}

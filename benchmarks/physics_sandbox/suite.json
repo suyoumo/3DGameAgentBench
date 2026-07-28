@@ -1,0 +1,199 @@
+{
+  "name": "Physics Sandbox",
+  "description": "物理模拟沙盒：刚体碰撞、布料模拟、流体粒子、关节约束、重力操控。测试物理引擎实现、碰撞检测、约束求解、粒子系统、交互操控。",
+  "version": "1.0",
+  "assets": {
+    "ball": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - physics object (rigid body)"
+    },
+    "creature": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - ragdoll physics creature"
+    },
+    "core": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - gravity well / attractor object"
+    },
+    "avatar": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - player avatar in sandbox"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All 4 GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "physics_playground",
+      "text": "Build a physics simulation sandbox on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## PHYSICS LOGIC TO IMPLEMENT\n\n### 1. PHYSICS ENGINE (Custom)\n- Implement basic physics engine:\n  - Rigid bodies: position, velocity, acceleration, mass, restitution\n  - Integration: Verlet or Euler (dt-based)\n  - Gravity: configurable (default 9.8 m/s² down)\n  - Collision detection: sphere-sphere, sphere-plane, sphere-box\n  - Collision response: impulse-based, restitution coefficient\n  - Friction: surface friction (tangential impulse)\n  - Damping: linear + angular (air resistance)\n- Fixed timestep: 1/60s with accumulator\n- Substeps: 4 per frame for stability\n- Spatial hashing: grid-based broadphase (10m cells)\n- Sleep: bodies at rest stop simulating (wake on collision)\n\n### 2. RIGID BODY OBJECTS (box_animated.glb × 50)\n- Load box_animated.glb as physics cubes (scale 0.5x)\n- Spawn: 50 cubes at random positions above ground\n- Properties: mass=1, restitution=0.6, friction=0.4\n- Shapes: cubes, spheres (scale uniform), planks (scale 3x,0.3x,1x)\n- Stack: cubes pile up realistically (settling animation)\n- Colors: random from palette (red/blue/green/yellow/purple)\n- Interaction:\n  - Click + drag: pick up and throw (velocity from mouse movement)\n  - Right click: spawn new object at cursor\n  - Scroll: change spawn size (0.3x to 2x)\n- Object count: up to 200 active bodies\n- HUD: \"Objects: X/200\" + FPS counter\n\n### 3. CLOTH SIMULATION\n- Cloth panel: 20×20 grid of particles (400 points)\n- Verlet integration for cloth particles\n- Constraints:\n  - Structural: horizontal + vertical neighbors (rest length = spacing)\n  - Shear: diagonal neighbors\n  - Bend: skip-one neighbors (stiffness 0.3)\n- Pinning: top row fixed (attached to bar)\n- Interaction:\n  - Wind: constant force + turbulence (Perlin noise)\n  - Drag: mouse pulls cloth (grab nearest particle)\n  - Tear: Shift+click cuts constraints (cloth rips!)\n  - Gravity: affects all particles\n- Rendering: triangle mesh from particle grid\n  - Double-sided, cloth-like material (slight sheen)\n  - Color: gradient (top blue → bottom white)\n- Multiple cloths: 3 panels at different positions\n- Wind slider: 0-20 m/s (HUD control)\n\n### 4. FLUID PARTICLES (SPH-lite)\n- 500 fluid particles (small spheres, blue)\n- Simplified SPH (Smoothed Particle Hydrodynamics):\n  - Density estimation: kernel function (poly6)\n  - Pressure force: spiky kernel gradient\n  - Viscosity: viscosity kernel laplacian\n  - Gravity: constant downward\n- Container: glass box (transparent walls, 10×10×10m)\n- Interaction:\n  - Stir: mouse drag creates velocity field\n  - Pour: click to add 50 particles at cursor\n  - Drain: D key opens bottom (particles fall out)\n  - Gravity flip: G key reverses gravity (fluid falls up!)\n- Rendering: point sprites with size attenuation\n  - Color: velocity-based (blue=slow → white=fast)\n  - Metaball effect: particles blend visually\n- Performance: spatial hash for neighbor search\n\n### 5. JOINTS & CONSTRAINTS\n- Distance joint: two bodies connected by rod\n  - Visual: cylinder between bodies\n  - Stiffness: 0.8 (slight stretch)\n- Hinge joint: rotation around axis\n  - Visual: small sphere at pivot\n  - Limits: -90° to +90°\n- Spring joint: elastic connection\n  - Visual: coil spring (helix geometry)\n  - Oscillation visible\n- Rope: chain of 10 distance joints\n  - Hang from ceiling, swing with gravity\n  - Attach to body: rope follows\n- Demo structures:\n  - Pendulum: hinge + heavy ball\n  - Bridge: planks + distance joints (walkable!)\n  - Wrecking ball: rope + heavy sphere\n  - Catapult: hinge + spring + lever\n\n### 6. GRAVITY WELLS (damaged_helmet.glb × 3)\n- Load damaged_helmet.glb as gravity attractors\n- 3 wells placed in scene (floating, rotating)\n- Effect: attracts nearby bodies (inverse-square force)\n  - F = G * m1 * m2 / r² (capped at min distance)\n  - Range: 15m radius\n  - Visual: particle spiral toward well, glow\n- Interaction:\n  - Click well: toggle on/off\n  - Drag well: reposition\n  - Scroll near well: adjust strength (0.5x to 3x)\n- Orbital mechanics: objects can orbit wells!\n  - Launch object tangentially → stable orbit\n  - Too slow → falls in, too fast → escapes\n- HUD: well strength indicator, orbit count\n\n### 7. RAGDOLL (fox.glb × 2)\n- Load fox.glb as ragdoll creatures (scale 1.0)\n- Ragdoll physics: 8 body parts connected by joints\n  - Head, torso, upper arms ×2, lower arms ×2, legs ×2\n  - Joints: hinge (elbows, knees) + ball-socket (shoulders, hips)\n- Spawn: drop from height, flops realistically\n- Interaction:\n  - Drag limb: pull ragdoll around\n  - Throw: fling ragdoll (satisfying flop)\n  - Poke: push individual parts\n- Animation blend: when idle > 5s, plays Walk animation\n  - Transitions: ragdoll → animated (stands up)\n  - Hit: animated → ragdoll (goes limp)\n- 2 ragdolls: can interact with each other (collision)\n\n### 8. PLAYER AVATAR (cesium_man.glb)\n- Load cesium_man.glb as player (scale 1.0)\n- Walk around sandbox (WASD)\n- Interact with physics:\n  - Push objects (walk into them)\n  - Kick (Space near object: impulse)\n  - Grab (E + drag: carry object)\n  - Throw (release grab: velocity from movement)\n- Physics-affected: player has mass, affected by gravity wells\n- Jump: Space (5 m/s up), affected by gravity setting\n- Camera: third-person follow (0, 3, 6)\n\n### 9. ENVIRONMENT & TOOLS\n- Ground: large plane (100×100m), slight friction\n- Walls: 4 boundary walls (invisible, bounce objects back)\n- Ramps: 2 inclined planes (30° and 45°)\n- Pool: sunken area (fluid collects here)\n- Tools menu (T key):\n  - Spawn: cube/sphere/plank/ragdoll\n  - Force: explosion (radial impulse at click point)\n  - Wind: directional force (adjustable)\n  - Delete: remove clicked object\n  - Freeze: stop all physics (pause)\n- Slow motion: hold Shift (0.25x speed)\n- Gravity slider: 0 to 20 m/s² (H key cycles: 0/5/9.8/15/20)\n\n### 10. WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  object_count: activeBodies,\n  fps: currentFPS,\n  gravity: gravityValue,\n  cloth_particles: clothParticleCount,\n  fluid_particles: fluidParticleCount,\n  joints_active: activeJoints,\n  gravity_wells: activeWells,\n  ragdolls: ragdollCount,\n  player_position: {x, y, z},\n  slow_motion: isSlowMo,\n  tool_active: currentTool,\n  total_collisions: collisionCount,\n  physics_paused: isPaused,\n  wind_speed: windSpeed\n};\n```",
+      "difficulty": "expert",
+      "tags": [
+        "physics",
+        "simulation",
+        "rigid-body",
+        "cloth",
+        "fluid",
+        "joints",
+        "ragdoll",
+        "gravity",
+        "collision",
+        "particles",
+        "sandbox"
+      ],
+      "expected_assets": [
+        "ball",
+        "creature",
+        "core",
+        "avatar"
+      ],
+      "criteria": [
+        {
+          "id": "physics_objects",
+          "description": "50+ physics objects (box_animated.glb) fall and pile up realistically. Objects bounce, stack, settle. Collision response visible.",
+          "check_type": "scene_graph",
+          "verification_hint": "Verify object_count >= 50. Check objects have varying y-positions (piled up). Verify objects are not all at same position (collision working)."
+        },
+        {
+          "id": "gravity_and_collision",
+          "description": "Objects fall under gravity. Collisions produce bounce (restitution). Objects settle into stable piles. No objects fall through floor.",
+          "check_type": "physics",
+          "verification_hint": "Spawn object above ground, verify it falls (y decreases). Verify it bounces (y increases after hitting floor). Verify final y > 0 (not through floor)."
+        },
+        {
+          "id": "cloth_simulation",
+          "description": "Cloth panel visible (20×20 grid). Responds to wind (waves). Can be dragged. Tears with Shift+click. Hangs from top bar.",
+          "check_type": "visual",
+          "verification_hint": "Verify cloth geometry exists (grid mesh). Check cloth_particles > 0. Verify cloth moves with wind (vertex positions change). Drag cloth, verify it follows."
+        },
+        {
+          "id": "fluid_particles",
+          "description": "500 fluid particles in container. Behave like liquid (settle at bottom, splash). Stir interaction works. Gravity flip reverses fluid.",
+          "check_type": "physics",
+          "verification_hint": "Verify fluid_particles >= 500. Check particles settle at bottom of container. Stir with mouse, verify particles move. Press G, verify particles rise."
+        },
+        {
+          "id": "joints_constraints",
+          "description": "Joint structures visible: pendulum swings, bridge sags, wrecking ball swings. Constraints maintain connections.",
+          "check_type": "scene_graph",
+          "verification_hint": "Verify joints_active > 0. Check pendulum oscillates (position changes periodically). Verify bridge planks connected (distance maintained). Check wrecking ball swings."
+        },
+        {
+          "id": "gravity_wells",
+          "description": "3 gravity wells (damaged_helmet.glb) attract objects. Objects orbit or fall in. Wells can be toggled. Visual spiral effect.",
+          "check_type": "physics",
+          "verification_hint": "Verify gravity_wells > 0. Check nearby objects accelerate toward well. Verify objects can orbit (circular motion). Click well, verify it toggles off."
+        },
+        {
+          "id": "ragdoll_physics",
+          "description": "2 ragdolls (fox.glb) flop realistically when dropped. Limbs connected by joints. Can be dragged/thrown. Stands up after idle.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify ragdolls >= 2. Drop ragdoll, verify it flops (parts at different heights). Drag limb, verify connected parts follow. Wait 5s, verify it stands up."
+        },
+        {
+          "id": "player_interaction",
+          "description": "Player (cesium_man.glb) walks around. Can push, kick, grab, throw objects. Affected by gravity. Third-person camera.",
+          "check_type": "interaction",
+          "verification_hint": "Send W, verify player_position changes. Walk into object, verify object moves. Press Space near object, verify it gets impulse. Press E+drag, verify object follows."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [
+            "object_count",
+            "fps"
+          ],
+          "assets": [
+            "ball",
+            "creature",
+            "core",
+            "avatar"
+          ],
+          "criteria": [
+            "gravity_and_collision"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4
+          ],
+          "state_fields": [
+            "gravity",
+            "cloth_particles",
+            "fluid_particles",
+            "wind_speed"
+          ],
+          "assets": [
+            "ball",
+            "creature",
+            "core",
+            "avatar"
+          ],
+          "criteria": [
+            "cloth_simulation",
+            "fluid_particles"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            5,
+            6
+          ],
+          "state_fields": [
+            "joints_active",
+            "gravity_wells"
+          ],
+          "assets": [
+            "ball",
+            "creature",
+            "core",
+            "avatar"
+          ],
+          "criteria": [
+            "joints_constraints",
+            "gravity_wells"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            7,
+            8,
+            9
+          ],
+          "state_fields": [
+            "ragdolls",
+            "player_position",
+            "slow_motion",
+            "tool_active",
+            "total_collisions",
+            "physics_paused"
+          ],
+          "assets": [
+            "ball",
+            "creature",
+            "core",
+            "avatar"
+          ],
+          "criteria": [
+            "physics_objects",
+            "ragdoll_physics",
+            "player_interaction"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

@@ -1,0 +1,197 @@
+import asyncio
+import logging
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.database import get_db, async_session
+from app.config import HARNESS_PRESETS, settings
+from app.models import EvalTask, ModelRun
+from app.services.suite_runner import list_suites, get_suite, build_prompt_with_assets
+from app.services.orchestrator import run_evaluation, _emit
+
+log = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/suites", tags=["suites"])
+
+
+class SuiteRunConfig(BaseModel):
+    """Configuration for running a benchmark suite."""
+    suite_id: str
+    harness_pairs: list[dict]  # [{harness_id, display_name, concurrency}]
+    judge_model: str = "qwen3.7-plus"
+    judge_harness: str = "qwencli+qwen3.7-plus"
+    cli_timeout: int | None = None
+    judge_timeout: int | None = None
+    prompt_ids: list[str] | None = None  # Run only specific prompts, None = all
+    auto_approve: bool = True  # Skip criteria review for batch runs
+
+
+class SuiteRunResponse(BaseModel):
+    suite_id: str
+    task_ids: list[str]
+    total_prompts: int
+
+
+@router.get("")
+async def get_all_suites():
+    """List all available benchmark suites."""
+    return list_suites()
+
+
+@router.get("/{suite_id}")
+async def get_suite_detail(suite_id: str):
+    """Get full suite definition including prompts and assets."""
+    suite = get_suite(suite_id)
+    if not suite:
+        raise HTTPException(404, f"Suite '{suite_id}' not found")
+    return suite
+
+
+@router.post("/run", response_model=SuiteRunResponse)
+async def run_suite(req: SuiteRunConfig, bg: BackgroundTasks, db: AsyncSession = Depends(get_db)):
+    """Run a benchmark suite: creates one EvalTask per prompt, runs them with configured concurrency."""
+    suite = get_suite(req.suite_id)
+    if not suite:
+        raise HTTPException(404, f"Suite '{req.suite_id}' not found")
+
+    # Validate harness IDs
+    for pair in req.harness_pairs:
+        if pair.get("harness_id") not in HARNESS_PRESETS:
+            raise HTTPException(400, f"Unknown harness: {pair.get('harness_id')}")
+
+    # Filter prompts
+    prompts = suite.get("prompts", [])
+    if req.prompt_ids:
+        prompts = [p for p in prompts if p["id"] in req.prompt_ids]
+    if not prompts:
+        raise HTTPException(400, "No prompts to run")
+
+    # Create one EvalTask per prompt
+    task_ids = []
+    for prompt_entry in prompts:
+        full_prompt = build_prompt_with_assets(suite, prompt_entry)
+
+        task = EvalTask(
+            prompt=full_prompt,
+            judge_model=req.judge_model,
+            judge_harness=req.judge_harness,
+            cli_timeout=req.cli_timeout,
+            judge_timeout=req.judge_timeout,
+            suite_id=req.suite_id,
+            prompt_id=prompt_entry["id"],
+            display_title=f"[{suite['name']}] {prompt_entry['id']}",
+        )
+
+        db.add(task)
+        await db.flush()
+
+        for pair in req.harness_pairs:
+            run = ModelRun(
+                task_id=task.id,
+                model=pair["harness_id"],
+                display_name=pair.get("display_name", pair["harness_id"]),
+            )
+            db.add(run)
+
+        await db.commit()
+        task_ids.append(task.id)
+
+        # If auto_approve, we need to handle criteria generation + auto-approval
+        if req.auto_approve:
+            bg.add_task(_run_suite_task_auto, task.id)
+        else:
+            bg.add_task(_run_suite_task_manual, task.id)
+
+    return SuiteRunResponse(
+        suite_id=req.suite_id,
+        task_ids=task_ids,
+        total_prompts=len(prompts),
+    )
+
+
+async def _run_suite_task_auto(task_id: str):
+    """Run a suite task with auto-approval of criteria."""
+    import json as _json
+    from app.services.orchestrator import get_approval_event
+
+    try:
+        async with async_session() as db:
+            task = await db.get(EvalTask, task_id)
+            if not task:
+                return
+
+            # Try pre-stored criteria from suite.json first (no LLM needed)
+            criteria = None
+            if task.suite_id and task.prompt_id:
+                suite_path = Path(__file__).parent.parent.parent / "benchmarks" / task.suite_id / "suite.json"
+                if suite_path.exists():
+                    suite_data = _json.loads(suite_path.read_text())
+                    for p in suite_data.get("prompts", []):
+                        if p.get("id") == task.prompt_id and p.get("criteria"):
+                            criteria = p["criteria"]
+                            break
+
+            if criteria:
+                task.criteria_json = criteria
+                task.status = "awaiting_approval"
+                await db.commit()
+                event = get_approval_event(task_id)
+                event.set()
+            else:
+                # Fall back to LLM criteria generation
+                from app.services.criteria import generate_criteria
+                task.status = "generating_criteria"
+                await db.commit()
+                await _emit(task_id, {"phase": "generating_criteria"})
+                criteria = await generate_criteria(task.prompt, task.judge_model)
+                task.criteria_json = criteria
+                task.status = "awaiting_approval"
+                await db.commit()
+                event = get_approval_event(task_id)
+                event.set()
+
+        await run_evaluation(task_id, async_session)
+    except Exception as e:
+        log.exception(f"Suite task {task_id} failed: {e}")
+        async with async_session() as db:
+            task = await db.get(EvalTask, task_id)
+            if task:
+                task.status = "failed"
+                await db.commit()
+        await _emit(task_id, {"phase": "failed", "error": str(e)})
+
+
+async def _run_suite_task_manual(task_id: str):
+    """Run a suite task that waits for manual criteria approval."""
+    await run_evaluation(task_id, async_session)
+
+
+@router.get("/{suite_id}/results")
+async def get_suite_results(suite_id: str, db: AsyncSession = Depends(get_db)):
+    """Get aggregated results for all tasks in a suite run."""
+    # Find tasks that belong to this suite (by checking prompt content for suite markers)
+    # For now, return all completed tasks - in production we'd track suite_id on the task
+    tasks = (await db.execute(
+        select(EvalTask).where(EvalTask.status == "completed").order_by(EvalTask.created_at.desc()).limit(50)
+    )).scalars().all()
+
+    results = []
+    for task in tasks:
+        runs = (await db.execute(
+            select(ModelRun).where(ModelRun.task_id == task.id, ModelRun.status == "completed")
+        )).scalars().all()
+
+        for run in runs:
+            results.append({
+                "task_id": task.id,
+                "prompt_preview": task.prompt[:100],
+                "harness": run.display_name,
+                "score": run.score,
+                "time_s": round((run.generation_time_ms or 0) / 1000, 1),
+            })
+
+    return results

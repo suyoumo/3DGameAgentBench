@@ -1,0 +1,136 @@
+{
+  "name": "King of Fighters: Arena Clash 3D",
+  "description": "3D 1v1 fighting game with 8 characters, frame-data combat, combo system, super meter, guard/parry, team battle (3v3), training mode. Tests frame data, input buffers, combo detection.",
+  "version": "2.0",
+  "assets": {
+    "cesium_man": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid fighter 1"
+    },
+    "brain_stem": {
+      "url": "/assets/_shared/assets/brain_stem.glb",
+      "description": "Animated humanoid fighter 2 (complex animations)"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL provided .glb assets. DO NOT use raw GLTFLoader or primitive geometry as substitutes for characters/vehicles/creatures.\n3. Use Arena.Game, Arena.CharacterEntity, Arena.VehicleEntity, Arena.CameraController, Arena.CollisionUtils as provided.\n4. Expose window.__arena_state every frame with: { mode, player_position: {x,y,z}, entity_count, score, game_time, ... } (game-specific fields).\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All provided GLB assets MUST be loaded and visible in the scene. If a GLB fails to load, log the error and continue with a placeholder, but the load attempt MUST be in the code.\n7. The game must be immediately playable on load (no menu required to start).\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "kof_arena_clash",
+      "text": "Build a 3D 1v1 fighting game (King of Fighters / Street Fighter style) with 8 characters, deep frame-data combat system, combo system with cancel windows, super meter and super moves, guard/parry system, throw/throw tech, air combat, round system (best of 3), character select, stage select, training mode with frame display, combo counter, and team battle mode (3v3)..\n\n## ENGINE\nUse arena-engine.js. Load cesium_man.glb and brain_stem.glb as fighters.\n\n## FRAME DATA SYSTEM\nEach move has: startup frames, active frames, recovery frames, damage, hitstun, blockstun, hitbox (x,y,w,h per active frame), cancel windows.\n- Light attacks: 3-5 startup, 2-3 active, 5-8 recovery\n- Heavy attacks: 8-12 startup, 3-5 active, 12-18 recovery\n- Specials: 10-15 startup, 4-6 active, 15-25 recovery\n- Supers: 5 startup (flash), 8-12 active, 30-40 recovery\n\n## 8 CHARACTERS\nEach has: unique normals (standing/crouching/aerial), 4+ special moves (QCF/QCB/DP/charge inputs), 2 super moves, unique mechanic.\n\n## COMBO SYSTEM\n- Chain combos: light → light → heavy\n- Cancel windows: normal → special → super\n- Juggle: launch → air combo\n- Combo counter with damage scaling\n\n## GUARD SYSTEM\n- Hold back to block (80% damage reduction)\n- Chip damage on block (10%)\n- Guard break after 5 blocked hits\n- Parry: tap forward at moment of impact (frame-perfect)\n\n## SUPER METER\n- Gain on hit/block/whiff\n- 3 bars max\n- Super move costs 1 bar\n- EX move costs 0.5 bar (enhanced special)\n\n## TRAINING MODE\n- Frame data display (startup/active/recovery)\n- Hitbox/hurtbox visualization\n- Input display\n- Combo counter\n- Dummy settings (stand/crouch/jump/block)\n\n## WINDOW STATE\nwindow.__arena_state = { phase: 'select'|'fight'|'ko'|'result', p1_hp, p2_hp, p1_meter, p2_meter, p1_state, p2_state, combo_count, round, p1_wins, p2_wins, frame_number, game_mode }",
+      "difficulty": "expert",
+      "tags": [
+        "fighting",
+        "frame-data",
+        "combos",
+        "super-meter",
+        "guard",
+        "parry",
+        "throws",
+        "air-combat",
+        "rounds",
+        "training-mode",
+        "team-battle",
+        "asset-integration"
+      ],
+      "expected_assets": [
+        "cesium_man",
+        "brain_stem"
+      ],
+      "criteria": [
+        {
+          "id": "frame_data_system",
+          "description": "Each move has startup/active/recovery frames. Hitbox active only during active frames. Frame advantage determines punish windows.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check move data has startup/active/recovery. Check hitbox only active during active frames."
+        },
+        {
+          "id": "8_characters_unique_movesets",
+          "description": "8 characters with unique normals, 4+ specials (QCF/QCB/DP/charge), 2 supers, unique mechanic. Character select screen.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check 8 character data entries. Check each has unique moves. Check character select works."
+        },
+        {
+          "id": "combo_system_with_cancels",
+          "description": "Chain combos (light→light→heavy). Cancel windows (normal→special→super). Juggle (launch→air combo). Combo counter with damage scaling.",
+          "check_type": "interaction",
+          "verification_hint": "Execute combo sequence, check combo counter increments. Check damage scaling reduces damage."
+        },
+        {
+          "id": "guard_parry_system",
+          "description": "Hold back to block (80% reduction). Chip damage (10%). Guard break after 5 blocks. Parry: tap forward at impact (frame-perfect).",
+          "check_type": "interaction",
+          "verification_hint": "Hold back while opponent attacks, check damage reduced. Block 5 times, check guard break."
+        },
+        {
+          "id": "super_meter_and_supers",
+          "description": "Meter gains on hit/block/whiff. 3 bars max. Super costs 1 bar. EX costs 0.5 bar. Super move has flash + enhanced effect.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check meter increases on hit. Check super move requires 1 bar. Check EX requires 0.5 bar."
+        },
+        {
+          "id": "throw_and_throw_tech",
+          "description": "Throw: close range, unblockable. Throw tech: press throw within 8 frames of being thrown. Throw animation.",
+          "check_type": "interaction",
+          "verification_hint": "Attempt throw at close range. Check throw tech window. Check throw animation plays."
+        },
+        {
+          "id": "round_system_best_of_3",
+          "description": "Best of 3 rounds. Round timer (99s). KO on HP=0. Time over = higher HP wins. Round transition animations. Match result screen.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check round counter. Check round transitions. Check win condition."
+        },
+        {
+          "id": "training_mode",
+          "description": "Frame data display. Hitbox/hurtbox visualization. Input display. Combo counter. Dummy settings (stand/crouch/jump/block). Frame advance.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check training mode toggle. Check frame data display. Check hitbox visualization toggle."
+        }
+      ]
+    },
+    {
+      "id": "kof_team_battle",
+      "text": "Extend the fighting game with TEAM BATTLE mode (3v3): select 3 characters, fight opponent's 3 in sequence. Loser's next character enters with full HP. Winner keeps remaining HP. Between rounds: 10% HP recovery for winner. Assist calls: call off-screen character for one attack (costs 1 bar). Team combo: tag cancel into assist..",
+      "difficulty": "expert",
+      "tags": [
+        "team-battle",
+        "3v3",
+        "assist",
+        "tag-cancel",
+        "sequence",
+        "recovery"
+      ],
+      "expected_assets": [
+        "cesium_man",
+        "brain_stem"
+      ],
+      "criteria": [
+        {
+          "id": "team_select_3_characters",
+          "description": "Select 3 characters per team. Order matters (sequence). Team select screen with order selection.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check team select UI. Select 3 characters, check order stored."
+        },
+        {
+          "id": "sequential_battle",
+          "description": "Fight opponent's 3 in sequence. Loser's next enters with full HP. Winner keeps remaining HP. 10% recovery between rounds.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check character sequence. Check HP carries over. Check recovery applies."
+        },
+        {
+          "id": "assist_calls",
+          "description": "Call off-screen character for one attack. Costs 1 bar. Assist appears, attacks, exits. Cooldown.",
+          "check_type": "interaction",
+          "verification_hint": "Call assist, check assist character appears. Check bar cost. Check cooldown."
+        },
+        {
+          "id": "tag_cancel_combos",
+          "description": "Tag cancel: cancel normal into assist call. Extends combos. Tag cancel has recovery frames.",
+          "check_type": "interaction",
+          "verification_hint": "Execute tag cancel in combo. Check combo extends. Check recovery frames."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

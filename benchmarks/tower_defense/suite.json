@@ -1,0 +1,92 @@
+{
+  "name": "Tower Defense: Kingdom Guard",
+  "description": "Tower defense with 8 tower types (3 upgrade paths × 3 tiers), 15 enemy types with resistances, 30 waves, grid placement, A* pathfinding, economy, speed controls. Tests pathfinding, economy balancing, tower targeting AI.",
+  "version": "2.0",
+  "assets": {
+    "box_animated": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box as tower base"
+    },
+    "fish": {
+      "url": "/assets/_shared/assets/fish.glb",
+      "description": "BarramundiFish as enemy creature"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Include <script src=\"/assets/_shared/arena-2d-engine.js\"></script> — this is the PRE-PROVIDED 2D base engine. DO NOT rewrite its functionality.\n2. Use Arena2D.Game, Arena2D.Physics2D, Arena2D.Camera2D, Arena2D.AnimationPlayer, Arena2D.ParticleSystem, Arena2D.ProjectileSystem as provided.\n3. Expose window.__arena_state every frame with: { mode, player_position: {x,y}, score, lives, game_time, ... } (game-specific fields).\n4. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n5. The game must be immediately playable on load (no menu required to start).\n6. Use Canvas 2D rendering. All game entities must be drawn on the canvas.",
+  "prompts": [
+    {
+      "id": "td_kingdom_guard",
+      "text": "Build a complete tower defense game with 8 tower types (each with 3 upgrade paths of 3 tiers = 72 total upgrades), 15 enemy types with damage resistances, 30 waves with increasing difficulty, grid-based placement with A* pathfinding, full economy system (gold per kill, interest, wave bonus), speed controls (1x/2x/3x), wave preview, boss waves, tower range visualization, damage type system (physical/magic/true), and status effects on enemies (slow/stun/poison)..\n\n## ENGINE\nUse arena-2d-engine.js (Arena2D.Game, Arena2D.GridPathfinder, Arena2D.Camera2D, Arena2D.ParticleSystem, Arena2D.ProjectileSystem). Load box_animated.glb as tower base, fish.glb as enemy.\n\n## 8 TOWER TYPES\n1. Arrow: single target, fast, physical\n2. Cannon: splash, slow, physical\n3. Ice: slow effect, magic\n4. Lightning: chain, magic\n5. Poison: DoT, magic\n6. Sniper: long range, high damage, physical\n7. Support: buffs nearby towers\n8. Bomb: AoE, true damage\n\nEach has 3 upgrade paths × 3 tiers (e.g., Arrow → Damage/Speed/Range paths)\n\n## 15 ENEMY TYPES\nScout, Soldier, Tank, Runner, Armored, Healer, Shielded, Splitter, Invisible, Flying, Regenerator, Speed Demon, Magic Resist, Swarm, Boss\nEach has: HP, speed, armor, resistances, special abilities\n\n## 30 WAVES\n- Waves 1-5: basic enemies\n- Waves 6-10: mixed, introduce resistances\n- Waves 11-15: healers, splitters, invisible\n- Waves 16-20: flying, regenerators\n- Waves 21-25: elite mixes\n- Waves 26-29: massive swarms\n- Wave 30: final boss (HP 5000)\n\n## ECONOMY\n- Gold per kill (varies by enemy type)\n- Interest: 1% of current gold per wave (max 50)\n- Wave completion bonus: 50 + wave_number × 10\n- Tower selling: 70% refund\n\n## DAMAGE TYPES\n- Physical: reduced by armor\n- Magic: reduced by magic resist\n- True: ignores all resistances\n\n## STATUS EFFECTS\n- Slow: reduce speed 50% for 2s\n- Stun: stop for 1s\n- Poison: 5 dmg/s for 3s\n\n## WINDOW STATE\nwindow.__arena_state = { wave, lives, gold, towers_placed, enemies_alive, score, game_speed, selected_tower, path_length, boss_hp }",
+      "difficulty": "expert",
+      "tags": [
+        "tower-defense",
+        "pathfinding",
+        "economy",
+        "upgrades",
+        "enemies",
+        "waves",
+        "damage-types",
+        "status-effects",
+        "grid",
+        "boss",
+        "asset-integration"
+      ],
+      "expected_assets": [
+        "box_animated",
+        "fish"
+      ],
+      "criteria": [
+        {
+          "id": "8_tower_types_72_upgrades",
+          "description": "8 tower types with 3 upgrade paths × 3 tiers each. Each tower has unique attack pattern, damage type, range, fire rate. Upgrade paths diverge (damage/speed/range/special).",
+          "check_type": "scene_graph",
+          "verification_hint": "Check 8 tower data entries. Check 3 upgrade paths per tower. Check upgrade stats differ."
+        },
+        {
+          "id": "15_enemy_types_resistances",
+          "description": "15 enemy types with unique HP/speed/armor/resistances/abilities. Physical/magic/true damage interactions. Special abilities (heal, split, invisible, fly, regen).",
+          "check_type": "scene_graph",
+          "verification_hint": "Check 15 enemy data entries. Check resistance values. Check special abilities trigger."
+        },
+        {
+          "id": "a_star_pathfinding",
+          "description": "Grid-based pathfinding. Enemies follow shortest path. Path recalculated when towers placed/sold. Path visualization.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check path exists. Place tower, check path recalculates. Check enemies follow path."
+        },
+        {
+          "id": "30_waves_progression",
+          "description": "30 waves with increasing difficulty. Enemy composition changes per wave. Boss waves. Wave preview. Wave completion bonus.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check wave counter. Check enemy composition changes. Check boss wave."
+        },
+        {
+          "id": "economy_system",
+          "description": "Gold per kill (varies by type). Interest (1% per wave, max 50). Wave bonus (50 + wave×10). Tower selling (70% refund).",
+          "check_type": "scene_graph",
+          "verification_hint": "Check gold increases on kill. Check interest applies. Check sell refund."
+        },
+        {
+          "id": "damage_types_3",
+          "description": "Physical (reduced by armor), Magic (reduced by magic resist), True (ignores all). Damage type displayed on tower.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check damage type data. Check armor reduces physical. Check magic resist reduces magic. Check true ignores."
+        },
+        {
+          "id": "status_effects_3",
+          "description": "Slow (50% speed, 2s), Stun (stop, 1s), Poison (5 dmg/s, 3s). Status icons on enemies. Stacking rules.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check status effect data. Apply status, check effect applies. Check duration."
+        },
+        {
+          "id": "speed_controls_and_ui",
+          "description": "Speed controls (1x/2x/3x). Wave preview. Tower range visualization on select. Tower placement grid. Lives display.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check speed toggle. Check wave preview. Check range visualization."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

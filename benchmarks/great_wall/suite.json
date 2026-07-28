@@ -1,0 +1,202 @@
+{
+  "name": "Great Wall: Beacon Fire Walk",
+  "description": "长城烽火漫步体验：第一人称城墙行走、烽火台点火传信、敌情预警系统、四季地貌、关隘探索、守军日常。测试线性建筑建模、信号传递链、地形跟随、天气系统、历史叙事。",
+  "version": "1.0",
+  "assets": {
+    "soldier": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - Great Wall guard soldier"
+    },
+    "horse": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - repurposed as Mongol rider / horse"
+    },
+    "beacon_torch": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - beacon fire artifact / military seal"
+    },
+    "wall_block": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - wall construction block / signal flag"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CharacterEntity, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All 4 GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "beacon_signal",
+      "text": "Build a Great Wall of China beacon fire experience on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## EXPERIENCE LOGIC TO IMPLEMENT\n\n### 1. GREAT WALL ARCHITECTURE\n- Wall segment: 2km long, following mountain ridge (spline path)\n- Wall body: 7m high, 6m wide (top walkway 4m)\n- Crenellations: 1.5m merlons with arrow slits (every 0.5m)\n- Beacon towers: 8 towers at 250m intervals\n  - Square base: 12m × 12m, 10m high\n  - 3 levels: storage, garrison, signal platform\n  - Signal platform: fire pit (circular, 3m diameter) + flag pole\n- Watchtowers: 2 larger towers (20m high) at gates\n  - Gate: arched passage (4m wide, 5m high) with portcullis\n- Terrain: mountainous (Perlin noise, 200m elevation change)\n  - Wall follows ridge line (elevation varies 50-250m)\n  - Steep slopes on both sides (30-60°)\n  - Vegetation: trees on lower slopes, bare rock at top\n- Construction: visible layers (stone base, brick upper)\n\n### 2. WALKING THE WALL\n- First-person walk on wall top (WASD)\n- Path follows wall spline (constrained to walkway)\n- Elevation changes: walk up/down with terrain\n- Camera: first-person, slight bob when walking\n- Sprint: Shift (faster, stamina bar)\n- Look: mouse to look around (360° view)\n- Points of interest along walk:\n  - Arrow slits: look through to see outside\n  - Drainage spouts: water channels every 50m\n  - Inscription stones: carved text (historical dates)\n  - Guard posts: sheltered alcoves every 100m\n- Distance marker: \"You have walked Xm of 2000m\"\n- HUD: compass (N/S/E/W), elevation, distance\n\n### 3. BEACON FIRE SYSTEM (F key at tower)\n- 8 beacon towers, each with fire pit\n- Player lights beacon: press F at fire pit\n- Signal propagation:\n  1. Player lights tower N\n  2. After 3s, tower N+1 auto-lights (sees signal)\n  3. Chain continues: N+2, N+3... (3s delay each)\n  4. All 8 lit in 21s\n- Visual: fire particles (orange/red, rising), smoke column (gray)\n- Day: smoke signal (thick gray column, visible 5km)\n- Night: fire signal (bright orange glow, visible further)\n- Signal meaning: 1 fire = 100 enemies, 2 = 500, 3 = 1000+\n- HUD: \"BEACON CHAIN: X/8 LIT\" + propagation animation\n- Score: time to light all 8 (faster = better)\n\n### 4. ENEMY WARNING SYSTEM (E key at watchtower)\n- Activates enemy approach scenario:\n- Mongol riders (fox.glb × 10, scale 2x, brown):\n  - Appear on northern plain (500m from wall)\n  - Gallop toward wall (fast, dust trail)\n  - Split into groups, attempt different sections\n- Guard response:\n  - Soldiers (cesium_man.glb × 20) rush to positions\n  - Archers at crenellations (aim animation)\n  - Commander shouts orders (text bubbles)\n- Player role: light beacon to warn + direct archers\n  - Click wall section: archers focus fire there\n  - Press F: light beacon (triggers chain)\n- Outcome: riders retreat after 30s (wall holds)\n- Score: enemies repelled, beacon speed, archer accuracy\n\n### 5. SEASONS & WEATHER\n- S key: cycle seasons\n  - Spring: green slopes, flowers, mild\n  - Summer: lush green, hot, haze\n  - Autumn: golden/orange trees, clear, crisp\n  - Winter: snow on wall, bare trees, cold blue, wind\n- Weather (W key): Clear → Fog → Rain → Snow\n  - Fog: visibility 50m, eerie, beacon more important\n  - Rain: wet stone (specular), puddles, reduced visibility\n  - Snow: accumulation on wall, footprints, cold particles\n  - Wind: flag animation intensity, sound visual\n- Winter special: wall covered in snow, icicles on crenellations\n\n### 6. GUARD DAILY LIFE\n- Soldiers (cesium_man.glb × 20) on wall:\n  - Patrol: walk between towers (2 guards per section)\n  - Rest: sit in guard posts, eat (animation)\n  - Drill: practice archery (aim + release animation)\n  - Watch: stand at crenellations, scan horizon\n- Daily cycle (D key: speed up time):\n  - Dawn: wake up, morning drill\n  - Day: patrol, watch, maintenance\n  - Dusk: change guard, evening meal\n  - Night: torch lighting, reduced patrol, sleep\n- Interactive: talk to soldier (E) → historical fact\n- Morale: affected by weather, enemy alerts, supplies\n\n### 7. GATE FORTRESS EXPLORATION\n- 2 gate fortresses (larger towers):\n  - Exterior: massive gate, portcullis, murder holes\n  - Interior: guard room, armory, grain storage\n  - Upper: commander's quarters, signal flags\n- Armory: weapon racks (swords, bows, spears - procedural)\n- Grain storage: sacks (cylinders), supplies for siege\n- Commander's room: map table, scrolls, seal (damaged_helmet.glb)\n- Interactive: operate portcullis (E, raises/lowers gate)\n- Flag signals: 5 colored flags on pole (click to raise)\n\n### 8. CONSTRUCTION HISTORY (wall_block.glb)\n- Load wall_block.glb as construction elements:\n- Construction mode (B key): shows wall being built\n  - Workers (cesium_man.glb × 10) carrying blocks\n  - Scaffolding on incomplete section\n  - Blocks animate: rise from ground to wall position\n  - Progress: section builds over 30s\n- Historical layers:\n  - Rammed earth (Qin dynasty): brown, rough\n  - Stone + brick (Ming dynasty): gray, smooth\n  - Modern repair: lighter color, clean\n- Info panels: dynasty-specific construction facts\n- Interactive: place a block (E, adds to wall)\n\n### 9. ARTIFACT COLLECTION (damaged_helmet.glb × 5)\n- Load damaged_helmet.glb as military artifacts:\n  1. General's seal (commander's room)\n  2. Beacon fire token (signal tower)\n  3. Arrow with message (stuck in wall)\n  4. Guard's tally (gate checkpoint)\n  5. Emperor's decree (hidden in wall cavity)\n- Collect: walk within 2m + E key\n- Each unlocks: Great Wall military history fact\n- Visual: bronze glow, rotating, spotlight\n- Collection: \"Wall Relics: X/5\"\n- All 5: \"Guardian of the Wall\" achievement\n\n### 10. WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  walk_distance: metersWalked,\n  elevation: currentElevation,\n  beacon_lit: beaconsLit,\n  beacon_total: 8,\n  beacon_chain_active: isChainRunning,\n  enemy_alert: isEnemyApproaching,\n  enemies_visible: enemyCount,\n  season: currentSeason,\n  weather: currentWeather,\n  time_of_day: timeOfDay,\n  soldiers_active: activeSoldiers,\n  gate_open: isGateOpen,\n  construction_mode: isConstructionShown,\n  artifacts_collected: artifactCount,\n  player_position: {x, y, z},\n  compass_heading: headingDeg,\n  signal_flags: raisedFlags\n};\n```",
+      "difficulty": "expert",
+      "tags": [
+        "architecture",
+        "great-wall",
+        "beacon-fire",
+        "signal-chain",
+        "enemy-warning",
+        "terrain",
+        "seasons",
+        "military",
+        "china",
+        "walking",
+        "historical"
+      ],
+      "expected_assets": [
+        "soldier",
+        "horse",
+        "beacon_torch",
+        "wall_block"
+      ],
+      "criteria": [
+        {
+          "id": "wall_architecture",
+          "description": "Great Wall recognizable: long wall on mountain ridge, crenellations, beacon towers at intervals, gate fortresses. Follows terrain elevation.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check scene has long wall structure (extended geometry). Verify crenellations (repeated merlons). Verify beacon towers (8 elevated structures). Check terrain elevation changes."
+        },
+        {
+          "id": "wall_walking",
+          "description": "Player walks on wall top (WASD). Path follows wall. Elevation changes with terrain. Distance tracked. First-person view.",
+          "check_type": "input_response",
+          "verification_hint": "Send W, verify player_position changes along wall path. Verify elevation changes. Check walk_distance increases. Verify camera is first-person."
+        },
+        {
+          "id": "beacon_fire_chain",
+          "description": "F key lights beacon at tower. Signal propagates to next towers (3s delay each). All 8 light in sequence. Fire/smoke particles visible.",
+          "check_type": "interaction",
+          "verification_hint": "Go to tower, press F, verify beacon_lit increases. Wait, verify chain propagates (beacon_lit reaches 8). Check fire particles at lit towers."
+        },
+        {
+          "id": "enemy_warning",
+          "description": "E key at watchtower triggers enemy scenario. Riders (fox.glb) approach from north. Soldiers respond. Player directs defense.",
+          "check_type": "interaction",
+          "verification_hint": "Press E at watchtower, verify enemy_alert=true. Verify fox.glb instances appear and move toward wall. Check soldiers_active increases."
+        },
+        {
+          "id": "seasons_weather",
+          "description": "S key cycles seasons, W key cycles weather. Visual changes: snow in winter, fog reduces visibility, rain wets stone.",
+          "check_type": "input_response",
+          "verification_hint": "Press S, verify season changes (tree color, ground). Press W, verify weather changes (particles, visibility). Check winter has snow on wall."
+        },
+        {
+          "id": "guard_soldiers",
+          "description": "Soldiers (cesium_man.glb) patrol, drill, watch. Daily activities. Interactive: talk for historical facts.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify soldiers_active > 0. Check soldier positions change (patrol). Verify different animations (walk, stand, aim). Press E near soldier for info."
+        },
+        {
+          "id": "gate_fortress",
+          "description": "Gate fortresses explorable: interior rooms, armory, commander's quarters. Portcullis operable. Flag signals.",
+          "check_type": "interaction",
+          "verification_hint": "Enter gate fortress, verify interior geometry. Check armory (weapon racks). Press E at portcullis, verify gate_open changes. Check flags on pole."
+        },
+        {
+          "id": "artifact_collection",
+          "description": "5 military artifacts (damaged_helmet.glb) placed along wall. Player collects with E. Counter updates. Historical info shown.",
+          "check_type": "interaction",
+          "verification_hint": "Find artifact, press E, verify artifacts_collected increases. Verify info text appears. Check all 5 positions exist along wall."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [
+            "walk_distance",
+            "elevation",
+            "compass_heading"
+          ],
+          "assets": [
+            "soldier",
+            "horse",
+            "beacon_torch",
+            "wall_block"
+          ],
+          "criteria": [
+            "artifact_collection"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4
+          ],
+          "state_fields": [
+            "beacon_lit",
+            "beacon_total",
+            "beacon_chain_active",
+            "enemy_alert",
+            "enemies_visible",
+            "time_of_day",
+            "player_position",
+            "signal_flags"
+          ],
+          "assets": [
+            "soldier",
+            "horse",
+            "beacon_torch",
+            "wall_block"
+          ],
+          "criteria": [
+            "beacon_fire_chain",
+            "enemy_warning"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            5,
+            6
+          ],
+          "state_fields": [
+            "season",
+            "weather",
+            "soldiers_active"
+          ],
+          "assets": [
+            "soldier",
+            "horse",
+            "beacon_torch",
+            "wall_block"
+          ],
+          "criteria": [
+            "seasons_weather",
+            "guard_soldiers"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            7,
+            8,
+            9
+          ],
+          "state_fields": [
+            "gate_open",
+            "construction_mode",
+            "artifacts_collected"
+          ],
+          "assets": [
+            "soldier",
+            "horse",
+            "beacon_torch",
+            "wall_block"
+          ],
+          "criteria": [
+            "wall_architecture",
+            "wall_walking",
+            "gate_fortress"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

@@ -1,0 +1,199 @@
+{
+  "name": "Real-Time Data Dashboard",
+  "description": "实时数据可视化仪表盘：多图表联动、流式数据更新、拖拽布局、筛选过滤、动画过渡。测试Canvas/SVG渲染、数据绑定、响应式布局、性能优化、交互设计。",
+  "version": "1.0",
+  "assets": {
+    "avatar": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - user avatar for dashboard profile"
+    },
+    "mascot": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - dashboard mascot that reacts to data"
+    },
+    "badge": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - achievement badge for milestones"
+    },
+    "widget": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - draggable widget placeholder"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All 4 GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "live_dashboard",
+      "text": "Build a real-time data visualization dashboard on top of the pre-provided arena-engine.js base library. The dashboard is rendered as a 3D scene with floating panels.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## DASHBOARD LOGIC TO IMPLEMENT\n\n### 1. 3D DASHBOARD LAYOUT\n- Dashboard rendered in 3D space: floating panels at different depths\n- 6 chart panels arranged in 3×2 grid (each 4m × 3m)\n- Panels float at z=-5 to z=-15 (parallax depth)\n- Panel material: dark glass (transparent, slight blue tint)\n- Panel borders: glowing edges (emissive blue lines)\n- Background: dark gradient (navy → black) with subtle grid\n- Camera: orbit around dashboard (mouse drag), zoom (scroll)\n- Panels face camera (billboard effect)\n- Hover: panel scales up 1.05x, border brightens\n- Click: panel zooms to fill view (focus mode)\n\n### 2. CHART TYPES (6 panels)\n- Panel 1: Line Chart (real-time streaming)\n  - 3 data series (CPU, Memory, Network)\n  - Updates every 500ms with new data point\n  - Smooth animation: new points slide in from right\n  - Y-axis auto-scales, X-axis shows last 60s\n  - Grid lines, axis labels, legend\n  - Rendered as 3D tubes/ribbons (not flat)\n\n- Panel 2: Bar Chart (categorical)\n  - 8 categories (regions: NA, EU, APAC, LATAM, etc.)\n  - Values update every 2s (random walk)\n  - Bars grow/shrink with animation (0.5s ease)\n  - Color-coded by value (green=high, red=low)\n  - 3D bars with depth (extruded rectangles)\n  - Hover: bar highlights, tooltip shows exact value\n\n- Panel 3: Pie/Donut Chart\n  - 5 segments (market share)\n  - Rotates slowly (0.1 rad/s)\n  - Segments update every 3s\n  - Animation: segments resize smoothly\n  - Center: total value (large number)\n  - 3D: torus segments with thickness\n  - Hover: segment pops out (explodes)\n\n- Panel 4: Scatter Plot\n  - 200 data points (x=latency, y=throughput)\n  - Points colored by cluster (4 clusters)\n  - New points appear every 1s (fade in)\n  - Old points fade out after 30s\n  - 3D: spheres at varying z-depths\n  - Regression line updates in real-time\n  - Hover: point enlarges, shows details\n\n- Panel 5: Heatmap\n  - 12×8 grid (hours × days)\n  - Color: blue (low) → red (high)\n  - Updates every 5s (random cell changes)\n  - Animation: color transitions smoothly\n  - 3D: cells at varying heights (bar-like)\n  - Row/column labels\n  - Hover: cell raises, shows value\n\n- Panel 6: Gauge / KPI Cards\n  - 4 circular gauges (Uptime, Error Rate, Latency, Traffic)\n  - Needle animates to new value (spring physics)\n  - Color zones: green/yellow/red arcs\n  - Digital readout below each gauge\n  - 3D: torus arc + needle (cylinder)\n  - Pulse animation when value changes\n\n### 3. STREAMING DATA ENGINE\n- Simulated data source (no external API):\n  - CPU: sine wave + noise (0-100%)\n  - Memory: random walk (40-90%)\n  - Network: bursty (exponential distribution)\n  - Regions: correlated random walks\n  - Market share: Dirichlet-like distribution\n  - Scatter: 4 Gaussian clusters, drifting centers\n  - Heatmap: time-of-day pattern + noise\n  - KPIs: mean-reverting processes\n- Update rates: 200ms-5s depending on chart\n- Data buffer: last 120 points for line chart\n- Anomaly injection: every 30s, one metric spikes\n  - Visual: red flash on affected chart\n  - Alert: \"ANOMALY DETECTED\" banner\n\n### 4. INTERACTION & FILTERING\n- Time range selector: 1m / 5m / 15m / 1h (buttons)\n  - Changes X-axis window for line chart\n  - Aggregates data for bar/scatter\n- Metric filter: toggle series on/off (click legend)\n- Sort: click bar chart header to sort by value\n- Drill-down: click pie segment → shows sub-categories\n- Brush: drag on line chart to zoom time range\n- Reset: double-click any chart to reset view\n- Keyboard: 1-6 to focus panel, Esc to unfocus\n\n### 5. DRAG-AND-DROP LAYOUT (widget.glb)\n- Load widget.glb as draggable panel frames\n- Drag mode: press L to toggle layout editing\n  - Panels become draggable (mouse drag)\n  - Snap to grid (3×2 positions)\n  - Ghost outline shows drop position\n  - Swap: drag onto another panel to swap\n- Save layout: persists in localStorage\n- Reset layout: R key restores default\n- Visual: dragged panel lifts (z+2), shadow below\n- Drop animation: panel settles with bounce\n\n### 6. MASCOT REACTIONS (fox.glb)\n- Load fox.glb as dashboard mascot (bottom-right, scale 0.5x)\n- Reacts to data:\n  - Normal: idle animation, gentle sway\n  - Good metrics (CPU<50%): happy (jump animation)\n  - Bad metrics (CPU>90%): worried (cower animation)\n  - Anomaly: alert (ears up, looks at chart)\n  - Milestone: celebrates (spin + particles)\n- Click mascot: shows summary tooltip\n- Speech bubble: \"All systems nominal!\" / \"CPU critical!\"\n- Position: floating, bobs up and down\n\n### 7. ACHIEVEMENTS (damaged_helmet.glb)\n- Load damaged_helmet.glb as achievement badges:\n  1. \"First Anomaly\" — detect first anomaly\n  2. \"Speed Demon\" — data rate > 100 updates/s\n  3. \"Layout Master\" — rearrange all 6 panels\n  4. \"Data Explorer\" — use all filters\n  5. \"Marathon\" — dashboard runs 5 minutes\n- Badge appears: 3D badge floats up, golden glow\n- Collection: \"Achievements: X/5\" in corner\n- All 5: \"Dashboard Master\" + confetti particles\n\n### 8. AVATAR & PROFILE (cesium_man.glb)\n- Load cesium_man.glb as user avatar (top-left, scale 0.3x)\n- Rotating display (slow spin)\n- Click: profile panel slides in\n  - Name, role, team\n  - Dashboard stats: uptime, alerts handled\n  - Preferences: theme, refresh rate\n- Theme toggle: dark (default) / light mode\n  - Light: white panels, dark text\n  - Dark: glass panels, light text\n\n### 9. PERFORMANCE & ANIMATION\n- 60 FPS target with all charts updating\n- Efficient rendering: instanced geometry for scatter points\n- LOD: reduce detail when zoomed out\n- Transitions: all data changes animate (0.3-0.5s ease)\n- Loading: panels appear one by one (staggered, 0.2s apart)\n- Error state: if data stalls, chart shows \"NO DATA\" overlay\n- Memory: cap data buffers, garbage collect old points\n\n### 10. WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  charts_active: activeChartCount,\n  data_rate: updatesPerSecond,\n  time_range: currentTimeRange,\n  focused_panel: focusedPanel || 'none',\n  layout_mode: isLayoutEditing,\n  anomaly_active: isAnomalyShowing,\n  mascot_mood: mascotMood,\n  achievements: achievementCount,\n  theme: currentTheme,\n  cpu_value: currentCPU,\n  memory_value: currentMemory,\n  network_value: currentNetwork,\n  total_updates: totalDataUpdates,\n  camera_position: {x, y, z},\n  dashboard_uptime: uptimeSeconds\n};\n```",
+      "difficulty": "hard",
+      "tags": [
+        "data-visualization",
+        "dashboard",
+        "real-time",
+        "charts",
+        "streaming",
+        "interaction",
+        "drag-drop",
+        "animation",
+        "performance",
+        "3d-ui"
+      ],
+      "expected_assets": [
+        "avatar",
+        "mascot",
+        "badge",
+        "widget"
+      ],
+      "criteria": [
+        {
+          "id": "chart_panels_visible",
+          "description": "6 chart panels visible in 3D space. Each shows a different chart type (line, bar, pie, scatter, heatmap, gauge). Panels have glass material and glowing borders.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check scene has 6 panel-like structures. Verify different geometry types (lines, bars, circles, points, grid, arcs). Check panels are at different z-depths."
+        },
+        {
+          "id": "real_time_updates",
+          "description": "Charts update in real-time (visible data changes every 0.5-5s). Line chart streams new points. Bar chart values change. Data rate tracked in state.",
+          "check_type": "state_change",
+          "verification_hint": "Read cpu_value at t=0 and t=5s. Verify it changes. Check total_updates increases over time. Verify data_rate > 0."
+        },
+        {
+          "id": "chart_animations",
+          "description": "Data changes animate smoothly (not instant jumps). Bars grow/shrink. Line points slide in. Pie segments resize. Gauge needle moves with spring.",
+          "check_type": "visual",
+          "verification_hint": "Observe bar chart over 5s: verify heights change gradually (not teleport). Check line chart: new points appear at right edge. Verify gauge needle rotates smoothly."
+        },
+        {
+          "id": "interaction_filtering",
+          "description": "Time range buttons work (1m/5m/15m/1h). Legend toggles series. Click chart to focus. Keyboard 1-6 focuses panels. Esc unfocuses.",
+          "check_type": "interaction",
+          "verification_hint": "Click time range button, verify time_range changes. Press 1, verify focused_panel='1'. Press Esc, verify focused_panel='none'. Click legend item, verify series hides."
+        },
+        {
+          "id": "drag_drop_layout",
+          "description": "L key toggles layout mode. Panels become draggable. Snap to grid. Swap positions. Layout persists.",
+          "check_type": "interaction",
+          "verification_hint": "Press L, verify layout_mode=true. Drag a panel, verify it moves. Drop on another position, verify swap. Press L again, verify layout_mode=false."
+        },
+        {
+          "id": "mascot_reactions",
+          "description": "Mascot (fox.glb) visible and animated. Reacts to data: happy when good, worried when bad, alert on anomaly. Speech bubbles.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify fox.glb visible. Check mascot_mood changes with data. Trigger anomaly (wait 30s), verify mascot_mood='alert'. Check speech bubble text changes."
+        },
+        {
+          "id": "anomaly_detection",
+          "description": "Anomalies injected every ~30s. Visual: red flash on chart. Alert banner appears. Mascot reacts. anomaly_active flag set.",
+          "check_type": "state_change",
+          "verification_hint": "Wait 30s, verify anomaly_active=true at some point. Check for red flash visual. Verify alert banner text appears. Check mascot_mood='alert'."
+        },
+        {
+          "id": "achievements_system",
+          "description": "5 achievements trackable. Badge (damaged_helmet.glb) appears on unlock. Counter updates. All 5 triggers celebration.",
+          "check_type": "interaction",
+          "verification_hint": "Wait for first anomaly, verify achievements >= 1. Rearrange panels, verify achievements increases. Check badge visual on unlock."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [
+            "focused_panel",
+            "cpu_value",
+            "memory_value",
+            "network_value",
+            "total_updates",
+            "dashboard_uptime"
+          ],
+          "assets": [
+            "avatar",
+            "mascot",
+            "badge",
+            "widget"
+          ],
+          "criteria": [
+            "chart_panels_visible",
+            "real_time_updates"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4
+          ],
+          "state_fields": [
+            "time_range",
+            "anomaly_active"
+          ],
+          "assets": [
+            "avatar",
+            "mascot",
+            "badge",
+            "widget"
+          ],
+          "criteria": [
+            "chart_animations",
+            "interaction_filtering",
+            "anomaly_detection"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            5,
+            6
+          ],
+          "state_fields": [
+            "layout_mode",
+            "mascot_mood",
+            "camera_position"
+          ],
+          "assets": [
+            "avatar",
+            "mascot",
+            "badge",
+            "widget"
+          ],
+          "criteria": [
+            "drag_drop_layout",
+            "mascot_reactions"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            7,
+            8,
+            9
+          ],
+          "state_fields": [
+            "charts_active",
+            "data_rate",
+            "achievements",
+            "theme"
+          ],
+          "assets": [
+            "avatar",
+            "mascot",
+            "badge",
+            "widget"
+          ],
+          "criteria": [
+            "achievements_system"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

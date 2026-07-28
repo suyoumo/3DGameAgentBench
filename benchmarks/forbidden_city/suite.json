@@ -1,0 +1,199 @@
+{
+  "name": "Forbidden City: Hall of Supreme Harmony",
+  "description": "故宫太和殿导览体验：第一人称漫游、语音解说触发点、日夜切换、四季变化、朝仪重现。测试建筑比例还原、导览交互系统、光影变化、NPC动画、文化叙事。",
+  "version": "1.0",
+  "assets": {
+    "emperor": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - emperor/official figures for court ceremony"
+    },
+    "guard_lion": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated creature - repurposed as guardian lion that animates"
+    },
+    "imperial_seal": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - imperial artifact / throne room treasure"
+    },
+    "lantern": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - palace lanterns (red, glowing, swaying)"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CharacterEntity, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All 4 GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "imperial_tour",
+      "text": "Build a Forbidden City (故宫) Hall of Supreme Harmony guided tour experience on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## EXPERIENCE LOGIC TO IMPLEMENT\n\n### 1. HALL OF SUPREME HARMONY (太和殿) ARCHITECTURE\n- Main hall: 64m wide × 37m deep × 35m high (on 8m marble terrace)\n- Double-eave hip roof: golden yellow glazed tiles (procedural: layered trapezoids)\n- 72 golden pillars (cylinder, 1m diameter, 12m high) in 6×12 grid\n- Marble terrace: 3-tier white platform with carved balustrades (1462 posts)\n- Dragon staircase: central ramp with dragon relief (textured plane)\n- Throne room interior: golden throne (box + ornament), dragon screen behind\n- Bracket sets (斗拱): procedural interlocking blocks under eaves\n- Ridge beasts: 10 small figures on each roof ridge (cone shapes)\n- Courtyard: 200×150m paved area, golden water bridges (5 arches)\n- Side halls: Wenhua Hall (east), Wuying Hall (west) — simpler versions\n- Gate: Meridian Gate (午门) at south — U-shaped with 5 pavilions\n\n### 2. GUIDED TOUR SYSTEM\n- 8 tour stops with info triggers (glowing markers on ground):\n  1. Meridian Gate: \"The emperor announced new calendar here\"\n  2. Golden Water Bridges: \"5 bridges represent 5 virtues\"\n  3. Gate of Supreme Harmony: \"Largest gate in Forbidden City\"\n  4. Bronze Lions: \"Male holds ball (power), female holds cub (nurture)\"\n  5. Marble Terrace: \"3-tier platform = heaven/earth/human\"\n  6. Hall Exterior: \"Largest wooden hall in China, 72 pillars\"\n  7. Throne Room: \"Dragon throne, only emperor could sit here\"\n  8. Imperial Garden: \"Private garden for emperor's family\"\n- Trigger: walk within 3m of marker → info panel slides in (5s)\n- Audio visual: pulsing ring around marker, text typewriter effect\n- Tour progress: \"Stop X/8\" in HUD\n- Skip: press E to dismiss early\n- Complete all 8: \"Tour Complete\" + certificate visual\n\n### 3. DAY/NIGHT CYCLE\n- N key: toggle day/night\n- Day: bright sunlight, blue sky, sharp shadows, tourists visible\n- Night: palace lanterns glow (red point lights), moonlight blue\n  - 100 lanterns (box_animated.glb) along corridors, swaying gently\n  - Golden roof tiles reflect moonlight (specular highlight)\n  - Fireflies in garden (50 small particles)\n  - Guard patrol: 4 figures with lanterns walking perimeter\n- Transition: 3s fade between states\n- Night atmosphere: mysterious, quiet, warm lantern glow vs cool moonlight\n- HUD: sun/moon icon indicator\n\n### 4. COURT CEREMONY MODE (R key)\n- Activates historical court ceremony animation:\n- Emperor (cesium_man.glb, golden robe tint) on throne\n- 20 officials (cesium_man.glb, blue/red robes) in 2 rows on terrace\n- Ceremony sequence (30s auto-play):\n  1. Officials bow (rotate forward 45°, 2s)\n  2. \"万岁\" text banner appears\n  3. Officials kowtow (rotate to horizontal, 3s)\n  4. Emperor raises hand (arm animation)\n  5. Officials rise\n  6. Ceremony complete\n- Drum sound visual: expanding rings from drum tower\n- Camera: cinematic angle showing full terrace with officials\n- R key again: exits ceremony mode\n\n### 5. GUARDIAN LIONS (fox.glb × 4)\n- Load fox.glb as guardian lions (scale 1.5x, bronze material)\n- 2 pairs: at Meridian Gate and Hall entrance\n- Day: static bronze statues\n- Night: eyes glow (emissive red), slight head turn toward visitor\n- Click lion: roars (scale pulse + particle burst) + info text\n- Cultural info: \"Male lion holds embroidered ball = supremacy\"\n- Animation: subtle breathing (scale 1.0→1.02 sine wave)\n\n### 6. SEASONAL CHANGES (S key cycles)\n- Spring: cherry blossoms (pink particles falling), green trees\n- Summer: full green, bright sun, heat haze effect\n- Autumn: golden leaves (orange particles), warm light\n- Winter: snow on roofs (white overlay), bare trees, cold blue light\n- Ground changes: green→green→brown→white\n- Tree instances: 30 around courtyard (cylinder trunk + sphere canopy)\n- Season affects: lighting color, particle type, ground texture\n- HUD: season name + icon\n\n### 7. IMPERIAL ARTIFACTS (damaged_helmet.glb × 3)\n- Load damaged_helmet.glb as imperial treasures:\n  1. Imperial Seal (on throne, Era: always)\n  2. Bronze Ding (in courtyard, ancient ritual vessel)\n  3. Jade Scepter (in side hall display case)\n- Collect: walk within 2m + E key\n- Each unlocks: detailed historical description panel\n- Visual: golden glow, floating rotation, spotlight from above\n- Collection: \"Imperial Collection: X/3\"\n- All 3: \"Imperial Scholar\" achievement + golden dragon particle burst\n\n### 8. LANTERN SYSTEM (box_animated.glb × 100)\n- Load box_animated.glb as palace lanterns (scale: 0.5x, red material, emissive)\n- Placement: along corridors (50), around terrace (30), in garden (20)\n- Day: lanterns off (dim red, no glow)\n- Night: lanterns on (bright red glow, point light, gentle sway)\n- Sway animation: sin(time + offset) * 3° rotation\n- Click lantern: toggles individual lantern on/off\n- Festival mode (F key): all lanterns pulse in sequence (wave effect)\n- Visual: red silk texture, gold trim, tassel (line below)\n\n### 9. CAMERA & NAVIGATION\n- Walk mode (default): first-person, WASD + mouse look\n  - Collision with walls, pillars, balustrades\n  - Can enter hall interior, climb terrace stairs\n- Orbit mode (O key): orbit around hall center\n- Aerial (B key): top-down view of full complex\n- Cinematic (C key): auto-path through 8 tour stops (30s)\n- Scale reference: visitor 1.7m, pillars 12m, hall 35m\n- Minimap: top-right, shows complex layout + visitor position + tour stops\n\n### 10. WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  tour_stop: currentStop,\n  tour_complete: allStopsVisited,\n  time_of_day: 'day'|'night',\n  season: currentSeason,\n  ceremony_active: isCeremonyPlaying,\n  ceremony_progress: ceremonyStep,\n  artifacts_collected: artifactCount,\n  lanterns_lit: litLanternCount,\n  camera_mode: cameraMode,\n  visitor_position: {x, y, z},\n  guardian_lions_active: lionsAnimating,\n  festival_mode: isFestival,\n  info_panel_visible: isInfoShowing,\n  current_info: infoText || ''\n};\n```",
+      "difficulty": "expert",
+      "tags": [
+        "architecture",
+        "forbidden-city",
+        "guided-tour",
+        "day-night",
+        "court-ceremony",
+        "seasonal",
+        "cultural",
+        "beijing",
+        "imperial",
+        "lanterns",
+        "npc-animation"
+      ],
+      "expected_assets": [
+        "emperor",
+        "guard_lion",
+        "imperial_seal",
+        "lantern"
+      ],
+      "criteria": [
+        {
+          "id": "hall_architecture",
+          "description": "Hall of Supreme Harmony is recognizable: large hall on marble terrace, golden roof, pillars, courtyard. Correct proportions (64m wide, 35m high, 8m terrace).",
+          "check_type": "scene_graph",
+          "verification_hint": "Check scene has large hall structure (box geometry ~64×37×35). Verify terrace (elevated platform). Verify pillars (cylinders). Check golden roof color."
+        },
+        {
+          "id": "guided_tour_stops",
+          "description": "8 tour stops with info triggers. Walking near marker shows info panel. Tour progress tracked. All 8 can be visited.",
+          "check_type": "interaction",
+          "verification_hint": "Walk to first marker, verify info_panel_visible=true and current_info has text. Verify tour_stop increments. Check markers exist at 8 positions."
+        },
+        {
+          "id": "day_night_toggle",
+          "description": "N key toggles day/night. Night shows lanterns glowing, moonlight, different atmosphere. Day shows bright sunlight. Transition is smooth.",
+          "check_type": "input_response",
+          "verification_hint": "Press N, verify time_of_day changes. Verify lanterns_lit > 0 at night. Check lighting changes (ambient intensity/color). Verify visual difference in screenshots."
+        },
+        {
+          "id": "court_ceremony",
+          "description": "R key activates court ceremony. Emperor on throne, officials in rows bow/kowtow. Animation sequence plays. Camera shows ceremony.",
+          "check_type": "interaction",
+          "verification_hint": "Press R, verify ceremony_active=true. Verify ceremony_progress advances. Check for multiple cesium_man instances in formation. Verify animation (rotation changes)."
+        },
+        {
+          "id": "guardian_lions",
+          "description": "Guardian lions (fox.glb) at entrances. Bronze material. At night, eyes glow and head turns. Click triggers roar animation.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify fox.glb meshes at gate positions. Switch to night, verify emissive changes. Click lion, verify scale pulse or particle effect."
+        },
+        {
+          "id": "seasonal_changes",
+          "description": "S key cycles seasons. Each season has distinct visuals: spring blossoms, summer green, autumn gold, winter snow. Lighting and particles change.",
+          "check_type": "input_response",
+          "verification_hint": "Press S, verify season changes. Check particle color changes (pink→green→orange→white). Verify ground/roof color changes. Check lighting temperature shifts."
+        },
+        {
+          "id": "artifact_collection",
+          "description": "3 imperial artifacts (damaged_helmet.glb) placed in complex. Player collects with E. Collection counter updates. Historical text shown.",
+          "check_type": "interaction",
+          "verification_hint": "Find artifact, press E, verify artifacts_collected increases. Verify info text appears. Check all 3 artifact positions exist."
+        },
+        {
+          "id": "lantern_system",
+          "description": "100 lanterns (box_animated.glb) along corridors. Night: glowing red with sway. Day: dim. Festival mode (F): wave pulse effect.",
+          "check_type": "visual",
+          "verification_hint": "Switch to night, verify lanterns_lit > 50. Check lantern meshes have emissive material. Press F, verify festival_mode=true and lanterns pulse."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [
+            "tour_stop",
+            "tour_complete",
+            "info_panel_visible",
+            "current_info"
+          ],
+          "assets": [
+            "emperor",
+            "guard_lion",
+            "imperial_seal",
+            "lantern"
+          ],
+          "criteria": [
+            "hall_architecture",
+            "guided_tour_stops"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4
+          ],
+          "state_fields": [
+            "time_of_day",
+            "ceremony_active",
+            "ceremony_progress"
+          ],
+          "assets": [
+            "emperor",
+            "guard_lion",
+            "imperial_seal",
+            "lantern"
+          ],
+          "criteria": [
+            "day_night_toggle",
+            "court_ceremony"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            5,
+            6
+          ],
+          "state_fields": [
+            "season",
+            "guardian_lions_active"
+          ],
+          "assets": [
+            "emperor",
+            "guard_lion",
+            "imperial_seal",
+            "lantern"
+          ],
+          "criteria": [
+            "guardian_lions",
+            "seasonal_changes"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            7,
+            8,
+            9
+          ],
+          "state_fields": [
+            "artifacts_collected",
+            "lanterns_lit",
+            "camera_mode",
+            "visitor_position",
+            "festival_mode"
+          ],
+          "assets": [
+            "emperor",
+            "guard_lion",
+            "imperial_seal",
+            "lantern"
+          ],
+          "criteria": [
+            "artifact_collection",
+            "lantern_system"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

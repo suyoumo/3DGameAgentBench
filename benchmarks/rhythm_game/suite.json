@@ -1,0 +1,105 @@
+{
+  "name": "Rhythm Nexus: Beat Runner",
+  "description": "3D 节奏游戏：音符沿轨道飞向玩家，在节拍点精准击打。有判定窗口（Perfect/Great/Good/Miss）、连击系统、多轨道、长按音符、滑动音符。音乐由 Web Audio 实时合成。测试时间精度、音频同步、判定系统、连击机制、视觉反馈。",
+  "version": "1.0",
+  "assets": {
+    "dancer": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - dancer avatar that moves to the beat"
+    },
+    "mascot": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - rhythm mascot that dances and reacts"
+    },
+    "trophy": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - rhythm trophy / achievement"
+    },
+    "note_block": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - note block / beat pad"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. All 4 GLB assets MUST be loaded and visible.\n6. Immediately playable on load.\n7. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n8. Code length: as much as needed for full implementation.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "beat_runner",
+      "text": "Build a 3D rhythm game on top of the pre-provided arena-engine.js base library. Notes fly down 4 lanes toward the player; hit them on the beat with precise timing. Music is synthesized in real-time with Web Audio API.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## GAME DESIGN\n\n### GOAL\nPlay through 3 songs (difficulty: Easy/Normal/Hard) by hitting notes as they cross the hit line. Maximize score through accuracy and combos. Full combo (no misses) = \"FULL COMBO\" achievement.\n\n### GAMEPLAY\n- 4 lanes (D, F, J, K keys) — notes fly toward camera\n- Hit line: glowing bar at bottom of lanes\n- Notes spawn at far end, travel to hit line at song tempo\n- Player presses lane key when note crosses hit line\n- Judgment windows:\n  - PERFECT: ±40ms (gold flash, +300 × combo)\n  - GREAT: ±80ms (green flash, +200 × combo)\n  - GOOD: ±120ms (blue flash, +100 × combo)\n  - MISS: >120ms or no press (red X, combo reset)\n- Combo: consecutive non-miss hits (multiplier = 1 + combo/10, max 5x)\n- Health: start 100, miss -5, perfect +1, great +0.5\n  - Health 0 = fail (song stops, \"STAGE FAILED\")\n  - Health full + full combo = \"FULL COMBO\" crown\n\n### NOTE TYPES\n1. TAP NOTE: standard, press key when crossing line\n   - Visual: glowing cube (note_block.glb, scale 0.3x), color per lane\n2. HOLD NOTE: press and hold for duration\n   - Visual: elongated bar, tail extends back\n   - Release too early: partial points, combo keeps if >70% held\n   - Hold complete: bonus points\n3. SLIDE NOTE: swipe (press key then release quickly, or arrow)\n   - Visual: arrow-topped note, diagonal motion\n   - Direction matters (left/right slides)\n4. SIMULTANEOUS: multiple lanes at once (chords)\n   - Visual: connected notes, chord bracket\n\n### SONGS (Web Audio synthesized)\n1. \"Neon Dawn\" (Easy, 100 BPM, 60s)\n   - Simple 4/4, mostly quarter notes, few holds\n   - Synth: pluck bass + pad chords\n2. \"Circuit Rush\" (Normal, 130 BPM, 75s)\n   - Eighth note patterns, slides, chords\n   - Synth: arpeggios + driving bass\n3. \"Quantum Storm\" (Hard, 160 BPM, 90s)\n   - Sixteenth bursts, complex chords, long holds\n   - Synth: aggressive leads + double-time hats\n- Music sync: notes generated FROM the beat grid (audio-driven)\n- Each song: unique color theme (cyan / orange / purple)\n\n### VISUAL SPECTACLE\n- Beat pulse: entire scene pulses on beat (scale 1.0→1.02)\n- Lane flash: hit lane lights up (color burst)\n- Judgment text: \"PERFECT!\" flies up from hit point\n- Combo fire: at 50+ combo, fire particles trail notes\n- Background: reactive (geometry morphs with music energy)\n  - Bass: floor waves\n  - Snare: side pillars flash\n  - Hi-hat: sparkle particles\n- Camera: subtle shake on beat, zoom on drops\n- Full combo: rainbow mode (all colors cycle)\n\n### DANCER (cesium_man.glb)\n- Load cesium_man.glb as dancer (scale 1.0)\n- Dances on platform beside lanes\n- Animations synced to gameplay:\n  - Idle: groove to beat (bounce on quarter notes)\n  - On hit: sharp move (pop/lock style)\n  - On combo milestones (10/25/50/100): signature move\n  - On miss: stumble\n  - Full combo: victory dance\n- Dance intensity scales with combo\n\n### MASCOT (fox.glb)\n- Load fox.glb as rhythm mascot (scale 0.5x, neon collar)\n- Bounces on beat at corner\n- Reactions:\n  - Perfect streak: excited spins\n  - Combo 50+: dances along\n  - Miss: facepaw\n  - Full combo: backflip celebration\n- Click: \"Keep the beat!\" encouragement\n\n### SCORING & RESULTS\n- Score: judgment points × combo multiplier\n- Accuracy: weighted (perfect=100%, great=70%, good=40%)\n- Max combo: longest streak\n- Judgment counts: perfect/great/good/miss tallies\n- Grade: S (95%+) / A (90%+) / B (80%+) / C (70%+) / D / F\n- Results screen: breakdown, grade animation, trophy if S\n- High scores: saved per song (localStorage)\n\n### CALIBRATION & SETTINGS\n- Offset calibration: tap along to metronome, auto-compute latency offset\n- Speed: note travel speed (1x-3x)\n- Audio offset: manual fine-tune (±100ms)\n- Volume: music / SFX balance\n\n### WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  song: currentSong,\n  song_name: songName,\n  bpm: songBPM,\n  score: currentScore,\n  combo: currentCombo,\n  max_combo: maxCombo,\n  health: healthPercent,\n  perfect_count: perfectCount,\n  great_count: greatCount,\n  good_count: goodCount,\n  miss_count: missCount,\n  accuracy: accuracyPercent,\n  notes_hit: hitCount,\n  notes_total: totalNotes,\n  song_progress: progressPercent,\n  grade: currentGrade || 'pending',\n  full_combo: isFullCombo,\n  failed: isFailed,\n  dancer_energy: dancerEnergy,\n  mascot_mood: mascotMood\n};\n```",
+      "difficulty": "hard",
+      "tags": [
+        "rhythm",
+        "music",
+        "timing",
+        "audio-sync",
+        "combo",
+        "web-audio",
+        "precision",
+        "arcade"
+      ],
+      "expected_assets": [
+        "dancer",
+        "mascot",
+        "trophy",
+        "note_block"
+      ],
+      "criteria": [
+        {
+          "id": "note_spawning_movement",
+          "description": "Notes spawn and travel down 4 lanes toward hit line. Movement synced to BPM. Different note types (tap, hold, slide). Lane colors distinct.",
+          "check_type": "visual",
+          "verification_hint": "Start a song, verify notes appear and move toward hit line. Verify movement speed matches BPM. Check different note types appear. Verify 4 lanes with distinct colors."
+        },
+        {
+          "id": "hit_judgment",
+          "description": "Pressing lane key at hit line judges timing. PERFECT/GREAT/GOOD/MISS windows. Judgment text displayed. Counts tracked.",
+          "check_type": "interaction",
+          "verification_hint": "Press lane key when note crosses line, verify judgment (perfect/great/good). Press with no note or late, verify miss. Check judgment counts update. Verify judgment text appears."
+        },
+        {
+          "id": "combo_system",
+          "description": "Consecutive hits build combo. Miss resets combo. Multiplier increases with combo. Combo displayed prominently.",
+          "check_type": "state_change",
+          "verification_hint": "Hit notes consecutively, verify combo increases. Miss, verify combo resets to 0. Check multiplier effect on score. Verify combo display."
+        },
+        {
+          "id": "hold_notes",
+          "description": "Hold notes require press-and-hold. Early release gives partial credit. Full hold gives bonus. Visual tail shows duration.",
+          "check_type": "interaction",
+          "verification_hint": "Hit a hold note, hold key, verify sustained judgment. Release early, verify partial points. Hold full duration, verify bonus. Check tail visual."
+        },
+        {
+          "id": "health_system",
+          "description": "Health decreases on miss, increases on perfect. Health 0 = stage fail. Health bar displayed. Fail stops song.",
+          "check_type": "state_change",
+          "verification_hint": "Miss notes, verify health decreases. Hit perfects, verify health increases. Drop health to 0, verify failed=true and song stops."
+        },
+        {
+          "id": "audio_synthesis_sync",
+          "description": "Music synthesized with Web Audio. Notes generated from beat grid. Visuals pulse on beat. Music and gameplay synchronized.",
+          "check_type": "audio",
+          "verification_hint": "Verify audio plays (AudioContext active). Verify notes align with audible beats. Check scene pulses on beat. Verify BPM matches audio tempo."
+        },
+        {
+          "id": "dancer_reaction",
+          "description": "Dancer (cesium_man.glb) dances to beat, reacts to hits/misses, does signature moves at combo milestones.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify dancer bounces on beat. Hit combo milestone (10+), verify signature move. Miss, verify stumble. Check dancer_energy scales with combo."
+        },
+        {
+          "id": "results_scoring",
+          "description": "End of song shows results: score, accuracy, max combo, judgment counts, grade (S/A/B/C/D). Full combo detected. High scores saved.",
+          "check_type": "state_change",
+          "verification_hint": "Complete a song, verify results screen. Check grade assigned. Verify accuracy calculated. If no misses, verify full_combo=true. Check high score saved."
+        },
+        {
+          "id": "song_progression",
+          "description": "3 songs with increasing difficulty (100/130/160 BPM). Different note density and patterns. Unique color themes. Selectable.",
+          "check_type": "interaction",
+          "verification_hint": "Verify 3 songs selectable. Play each, verify BPM increases (100→130→160). Check note density increases. Verify distinct color themes."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

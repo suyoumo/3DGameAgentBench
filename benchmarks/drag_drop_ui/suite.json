@@ -1,0 +1,200 @@
+{
+  "name": "Drag & Drop UI Workshop",
+  "description": "复杂UI交互工坊：拖拽排序、看板系统、表单构建器、画布编辑器、组件库、响应式布局。测试DOM交互、拖拽算法、状态管理、组件系统、响应式设计、无障碍。",
+  "version": "1.0",
+  "assets": {
+    "designer": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - UI designer avatar"
+    },
+    "helper": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - UI helper mascot"
+    },
+    "badge": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - design achievement badge"
+    },
+    "component_block": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - UI component block"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All 4 GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "ui_workshop",
+      "text": "Build a drag-and-drop UI workshop on top of the pre-provided arena-engine.js base library. All UI is rendered as 3D panels in the scene.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## UI WORKSHOP LOGIC TO IMPLEMENT\n\n### 1. WORKSHOP LAYOUT (3D)\n- Workshop rendered as floating 3D panels:\n  - Component Library: left panel (2m × 5m), scrollable list\n  - Canvas: center (6m × 4m), drop zone\n  - Properties: right panel (2m × 5m), selected item props\n  - Toolbar: top strip (6m × 0.5m), tools\n  - Layers: bottom-left (2m × 2m), layer list\n- Panels: frosted glass (transparent, blur effect)\n- Depth: panels at z=-2 to z=-8 (parallax)\n- Camera: orbit, zoom to panels\n- Grid: canvas has 20px grid (snap-to-grid)\n- Rulers: top and left (pixel markings)\n\n### 2. COMPONENT LIBRARY\n- 12 draggable components (component_block.glb variants):\n  1. Button: rounded rect, text label, hover state\n  2. Input: text field with placeholder, cursor\n  3. Card: container with header, body, footer\n  4. Image: placeholder with resize handles\n  5. List: vertical list of items (reorderable)\n  6. Toggle: switch (on/off animation)\n  7. Slider: range input (draggable thumb)\n  8. Dropdown: select with options popup\n  9. Checkbox: check animation\n  10. Progress: bar with percentage\n  11. Avatar: circular image placeholder\n  12. Chart: mini bar chart (5 bars)\n- Each component: 3D box with icon + label\n- Drag from library → drop on canvas\n- Search: filter components by name\n- Categories: Form, Display, Layout, Data\n\n### 3. CANVAS & DRAG-DROP\n- Canvas: 800×600 virtual pixels (mapped to 3D plane)\n- Drop zone: highlighted when dragging over\n- Snap: to grid (20px), to other components (edges/centers)\n- Drag mechanics:\n  - Pick up: component lifts (z+1), shadow below\n  - Move: follows mouse (raycast to canvas plane)\n  - Drop: snaps to grid, settles animation\n  - Cancel: Esc returns to original position\n- Multi-select: Shift+click, drag group\n- Resize: corner handles (8 handles per component)\n  - Drag handle: resize component\n  - Min size: 40×20px\n  - Aspect ratio lock: Shift while resizing\n- Rotate: rotation handle (top center)\n  - Drag: rotate component (15° snap with Shift)\n- Z-order: bring forward/backward (toolbar buttons)\n- Delete: Delete key or drag to trash zone\n\n### 4. KANBAN BOARD MODE (K key)\n- Switch canvas to Kanban view:\n  - 4 columns: Backlog, In Progress, Review, Done\n  - Cards: draggable between columns\n  - Card: title, description, priority (color), assignee (avatar)\n- Drag card: lift, move, drop in column\n  - Column highlights on hover\n  - Drop indicator: line between cards\n  - Reorder within column\n- Card creation: click \"+\" in column\n  - Inline edit: title, description\n  - Priority: Low (green), Medium (yellow), High (red)\n- WIP limit: max 5 cards per column (visual warning)\n- Statistics: cards per column (bar at top)\n- Animation: cards slide between columns (0.3s)\n\n### 5. FORM BUILDER MODE (F key)\n- Switch canvas to form builder:\n  - Drag form fields from library\n  - Arrange vertically (auto-layout)\n  - Configure: label, placeholder, validation\n- Field types: text, email, number, select, checkbox, radio\n- Properties panel:\n  - Label: editable text\n  - Required: toggle\n  - Validation: regex pattern\n  - Help text: tooltip content\n- Preview mode: interact with built form\n  - Type in inputs, toggle checkboxes\n  - Submit: validates, shows errors (red border)\n  - Success: green checkmark animation\n- Export: generates HTML form code (shown in panel)\n\n### 6. PROPERTIES PANEL\n- Shows selected component properties:\n  - Position: X, Y (number inputs)\n  - Size: Width, Height (number inputs)\n  - Rotation: degrees (slider)\n  - Color: background (color picker)\n  - Text: content (text input)\n  - Font: size, weight, family\n  - Border: width, color, radius\n  - Shadow: x, y, blur, color\n  - Opacity: 0-100% (slider)\n- Changes apply in real-time (live preview)\n- Undo/Redo: Ctrl+Z / Ctrl+Shift+Z (50 steps)\n- Copy/Paste: Ctrl+C / Ctrl+V\n- Duplicate: Ctrl+D\n\n### 7. LAYERS PANEL\n- Lists all components on canvas (top to bottom = z-order)\n- Each layer:\n  - Visibility toggle (eye icon)\n  - Lock toggle (padlock icon)\n  - Name (editable, double-click)\n  - Thumbnail (mini preview)\n- Drag to reorder: changes z-order\n- Group: select multiple → Ctrl+G (group layer)\n- Ungroup: Ctrl+Shift+G\n- Search: filter layers by name\n- Select: click layer → selects component on canvas\n\n### 8. DESIGNER AVATAR (cesium_man.glb)\n- Load cesium_man.glb as designer (scale 0.6x)\n- Sits at virtual desk (bottom of scene)\n- Animations:\n  - Designing: hands move (when user drags)\n  - Thinking: hand on chin (idle > 5s)\n  - Happy: thumbs up (on successful drop)\n  - Confused: head scratch (on invalid action)\n- Desk: monitor (showing canvas), tablet, stylus\n- Click designer: design tips (random)\n- Mood: productive (many actions) / bored (idle)\n\n### 9. HELPER MASCOT (fox.glb)\n- Load fox.glb as UI helper (scale 0.4x, friendly)\n- Floats near canvas\n- Provides contextual tips:\n  - First drag: \"Drag components from the library!\"\n  - First drop: \"Great! Try resizing with corner handles.\"\n  - Kanban: \"Drag cards between columns to update status.\"\n  - Form: \"Add validation in the properties panel.\"\n- Reacts to actions:\n  - Good: happy bounce\n  - Error: shake head\n  - Idle: yawn, stretch\n- Click helper: shows shortcut list\n- Dismiss: X button (reappears after 30s)\n\n### 10. ACHIEVEMENTS (damaged_helmet.glb × 6)\n- Load damaged_helmet.glb as design badges:\n  1. \"First Component\" — place first component\n  2. \"Layout Master\" — arrange 10 components\n  3. \"Kanban Pro\" — move 5 cards to Done\n  4. \"Form Wizard\" — build form with 5 fields\n  5. \"Pixel Perfect\" — align 5 components to grid\n  6. \"Speed Designer\" — place 20 components in 60s\n- Badge: golden glow, appears with animation\n- Collection: \"Design Badges: X/6\"\n- All 6: \"Master Designer\" + canvas turns golden\n\n### 11. WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  mode: currentMode,\n  components_on_canvas: componentCount,\n  selected_component: selectedId || 'none',\n  dragging: isDragging,\n  kanban_cards: totalCards,\n  kanban_done: doneCards,\n  form_fields: formFieldCount,\n  layers_count: layerCount,\n  undo_steps: undoStackSize,\n  designer_mood: designerMood,\n  helper_tip: currentTip,\n  badges_earned: badgeCount,\n  grid_snap: isGridSnap,\n  zoom_level: zoomPercent,\n  session_actions: totalActions\n};\n```",
+      "difficulty": "hard",
+      "tags": [
+        "ui",
+        "drag-drop",
+        "kanban",
+        "form-builder",
+        "components",
+        "layout",
+        "properties",
+        "layers",
+        "interaction",
+        "design-tools"
+      ],
+      "expected_assets": [
+        "designer",
+        "helper",
+        "badge",
+        "component_block"
+      ],
+      "criteria": [
+        {
+          "id": "component_library",
+          "description": "12 components in library panel. Each has icon + label. Draggable. Searchable. Categorized.",
+          "check_type": "scene_graph",
+          "verification_hint": "Verify library panel with 12 items. Check each has distinct icon. Verify search filters items. Check categories (Form/Display/Layout/Data)."
+        },
+        {
+          "id": "drag_drop_canvas",
+          "description": "Drag component from library to canvas. Snaps to grid. Drop animation. Component appears on canvas. Multi-select works.",
+          "check_type": "interaction",
+          "verification_hint": "Drag component, verify dragging=true. Drop on canvas, verify components_on_canvas increases. Check snap to grid. Verify drop animation."
+        },
+        {
+          "id": "resize_rotate",
+          "description": "Corner handles resize component. Rotation handle rotates. Min size enforced. Aspect ratio lock with Shift.",
+          "check_type": "interaction",
+          "verification_hint": "Select component, verify handles visible. Drag corner, verify size changes. Drag rotation handle, verify rotation changes. Check min size limit."
+        },
+        {
+          "id": "kanban_board",
+          "description": "K key switches to Kanban. 4 columns. Cards draggable between columns. Reorder within column. WIP limit.",
+          "check_type": "interaction",
+          "verification_hint": "Press K, verify mode='kanban'. Check 4 columns visible. Drag card to another column, verify it moves. Check kanban_done updates."
+        },
+        {
+          "id": "form_builder",
+          "description": "F key switches to form builder. Drag fields. Configure properties. Preview mode validates. Export generates code.",
+          "check_type": "interaction",
+          "verification_hint": "Press F, verify mode='form'. Drag field, verify form_fields increases. Configure in properties. Preview, verify validation works."
+        },
+        {
+          "id": "properties_panel",
+          "description": "Properties panel shows selected component props. Changes apply in real-time. Undo/redo works. Copy/paste works.",
+          "check_type": "interaction",
+          "verification_hint": "Select component, verify properties panel shows values. Change color, verify component updates. Ctrl+Z, verify undo. Ctrl+C/V, verify duplicate."
+        },
+        {
+          "id": "layers_panel",
+          "description": "Layers panel lists all components. Visibility/lock toggles. Drag to reorder z-order. Group/ungroup.",
+          "check_type": "interaction",
+          "verification_hint": "Verify layers_count matches components. Toggle visibility, verify component hides. Drag layer, verify z-order changes. Ctrl+G, verify group."
+        },
+        {
+          "id": "helper_and_achievements",
+          "description": "Helper (fox.glb) provides tips. Reacts to actions. 6 achievements trackable. Badges appear on unlock.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify helper visible. Check helper_tip changes with context. Perform achievement action, verify badges_earned increases. Check badge visual."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [
+            "selected_component",
+            "zoom_level"
+          ],
+          "assets": [
+            "designer",
+            "helper",
+            "badge",
+            "component_block"
+          ],
+          "criteria": [
+            "component_library",
+            "properties_panel",
+            "layers_panel"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4,
+            5
+          ],
+          "state_fields": [
+            "mode",
+            "dragging",
+            "kanban_cards",
+            "kanban_done",
+            "form_fields",
+            "grid_snap"
+          ],
+          "assets": [
+            "designer",
+            "helper",
+            "badge",
+            "component_block"
+          ],
+          "criteria": [
+            "drag_drop_canvas",
+            "resize_rotate",
+            "kanban_board"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            6,
+            7
+          ],
+          "state_fields": [
+            "layers_count",
+            "undo_steps"
+          ],
+          "assets": [
+            "designer",
+            "helper",
+            "badge",
+            "component_block"
+          ],
+          "criteria": [
+            "form_builder"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            8,
+            9,
+            10
+          ],
+          "state_fields": [
+            "components_on_canvas",
+            "designer_mood",
+            "helper_tip",
+            "badges_earned",
+            "session_actions"
+          ],
+          "assets": [
+            "designer",
+            "helper",
+            "badge",
+            "component_block"
+          ],
+          "criteria": [
+            "helper_and_achievements"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

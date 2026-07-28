@@ -1,0 +1,91 @@
+{
+  "name": "Rhythm Action: Beat Blade",
+  "description": "节奏动作游戏：音符沿轨道下落、在判定线精确按键、连击与判定等级（Perfect/Great/Good/Miss）、生命值、歌曲进度。核心难点是精确时机判定（帧级时间窗口）和判定逻辑正确性。所有判定基于 __arena_state 的键盘可触发变化。",
+  "version": "1.0",
+  "difficulty_tier": "expert",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)",
+  "assets": {
+    "dancer": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - dancer character"
+    },
+    "note": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - rhythm note"
+    },
+    "star": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - score star / reward"
+    },
+    "accent": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated creature - decorative mascot"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Build with Three.js r128 via CDN (https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js) + GLTFLoader + DRACOLoader scripts. Do NOT use APIs added after r128.\n2. Use Arena.AssetLoader (from /assets/_shared/arena-engine.js) to load the GLB assets; it auto-configures DRACOLoader.\n3. Expose window.__arena_state every frame with EXACTLY the fields in the STATE CONTRACT below.\n4. Every state field must change via KEYBOARD input (D/F/J/K lane keys hit notes) so automated verification can trigger it.\n5. Implement REAL rhythm timing: notes fall toward a judgment line; pressing the lane key when a note is near the line yields Perfect/Great/Good/Miss based on timing error. Do NOT auto-pass notes.\n6. Write a complete, working implementation that fully realizes ALL features below — prioritize correctness over line count.",
+  "prompts": [
+    {
+      "id": "beat_blade",
+      "text": "Build a rhythm action game as a single self-contained HTML file using Three.js.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script src=\"https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js\"></script>\n<script src=\"/assets/_shared/arena-engine.js\"></script>\n<script src=\"https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js\"></script>\n<script src=\"https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/DRACOLoader.js\"></script>\n<script>\n// YOUR CODE HERE\n</script>\n</body></html>\n```\n\n## FEATURES\n\n### 1. NOTE HIGHWAY\n- 4 lanes (D, F, J, K keys)\n- Notes (box_animated.glb) fall from top toward a judgment line near the bottom\n- Notes spawn according to a beatmap (timed to a steady BPM, e.g. 120 BPM)\n- A note reaches the judgment line at its target time\n\n### 2. TIMING JUDGMENT (the hard part — must be precise)\n- When a note is near the judgment line, pressing its lane key judges it:\n  - Perfect: timing error <= 50ms\n  - Great: <= 100ms\n  - Good: <= 150ms\n  - Miss: > 150ms or note passes the line un-hit\n- Pressing a lane key with no note nearby = a miss (combo break)\n- Combo: consecutive non-miss hits increase combo\n- The judgment is based on the actual timing error, NOT auto-passed\n\n### 3. HEALTH & SCORE\n- Health: starts at 100; Miss decreases health, Perfect/Great restore a little\n- Health 0 → game over (failed)\n- Score: Perfect=300, Great=200, Good=100, multiplied by combo\n- Accuracy: percentage of perfect+great hits\n\n### 4. SONG PROGRESS\n- A song with a fixed number of notes (e.g. 60 notes)\n- Song progress bar\n- Completing the song (all notes judged) → song complete\n- Final grade based on accuracy (S/A/B/C/D)\n\n### STATE CONTRACT (window.__arena_state, update every frame)\n```javascript\nwindow.__arena_state = {\n  combo: number,\n  max_combo: number,\n  score: number,\n  health: number,\n  perfect_count: number,\n  great_count: number,\n  good_count: number,\n  miss_count: number,\n  notes_judged: number,\n  notes_total: number,\n  accuracy: number,              // 0-100\n  last_judgment: string|null,    // 'perfect'|'great'|'good'|'miss'\n  song_progress: number,         // 0-1\n  song_complete: boolean,\n  game_over: boolean,\n  grade: string|null,            // 'S'|'A'|'B'|'C'|'D'\n  fps: number\n};\n```\n\n### QUALITY\n- Notes must fall and reach the judgment line at their target time\n- Pressing a lane key near a note must judge it (Perfect/Great/Good based on timing)\n- A note passing un-hit must count as a miss\n- Combo must increase on hits and break on miss\n- No console errors on load",
+      "difficulty": "expert",
+      "tags": ["rhythm", "timing", "music", "combo", "precision", "judgment", "long-horizon"],
+      "expected_assets": ["dancer", "note", "star", "accent"],
+      "criteria": [
+        {
+          "id": "notes_fall",
+          "description": "Notes spawn and fall toward the judgment line over time (notes appear and move).",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Observe over time; assert notes spawn and the song_progress increases. Verify notes_judged increases as notes are hit/pass."
+        },
+        {
+          "id": "hit_judges_note",
+          "description": "Pressing a lane key (D/F/J/K) when a note is near the judgment line registers a judgment (last_judgment set, notes_judged increases, combo increases).",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Press a lane key when a note is at the line; assert last_judgment is set (perfect/great/good) and notes_judged and combo increased."
+        },
+        {
+          "id": "miss_on_no_note",
+          "description": "Pressing a lane key with no note nearby counts as a miss (miss_count increases, combo resets).",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Press a lane key with no note nearby; assert miss_count increased and combo reset to 0."
+        },
+        {
+          "id": "note_passes_miss",
+          "description": "A note that passes the judgment line un-hit counts as a miss (miss_count increases).",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Let a note pass the line without pressing; assert miss_count increased."
+        },
+        {
+          "id": "combo_increases",
+          "description": "Consecutive hits increase combo; max_combo tracks the highest.",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Hit several notes in a row; assert combo increases and max_combo updates."
+        },
+        {
+          "id": "health_system",
+          "description": "Health decreases on miss; health 0 sets game_over=true.",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Miss notes; assert health decreases. Reduce health to 0; assert game_over==true."
+        },
+        {
+          "id": "score_and_accuracy",
+          "description": "Score increases on hits; accuracy reflects perfect+great ratio.",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Hit notes; assert score increases. Verify accuracy is computed (0-100)."
+        },
+        {
+          "id": "song_complete_grade",
+          "description": "Judging all notes sets song_complete=true and assigns a grade (S/A/B/C/D).",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Play through all notes; assert song_complete==true and grade is set."
+        },
+        {
+          "id": "no_load_errors",
+          "description": "The page loads with no console errors and all 4 GLB assets return HTTP 200.",
+          "evidence_channel": "console_error",
+          "verification_hint": "Assert console_errors has no error-level entries; assert asset_requests all ok==true."
+        }
+      ]
+    }
+  ]
+}

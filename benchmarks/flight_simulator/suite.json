@@ -1,0 +1,206 @@
+{
+  "name": "Flight Simulator",
+  "description": "Arcade flight simulation: 6DOF aircraft control, terrain following, wind/turbulence, instrument panel, checkpoint racing, landing challenges. Tests flight physics, terrain generation, instrument UI, atmospheric effects.",
+  "version": "1.0",
+  "assets": {
+    "aircraft": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - repurposed as aircraft fuselage (stretched, with wings added procedurally)"
+    },
+    "pilot": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - pilot in cockpit"
+    },
+    "checkpoint_ring": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - checkpoint marker / objective beacon"
+    },
+    "bird": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - repurposed as flying bird/obstacle"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CameraController, Arena.CollisionUtils.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All 4 GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "sky_odyssey",
+      "text": "Build an arcade flight simulator game on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD, minimap\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.minimap` — .addEntity(entity, color, size), .update(centerPos)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n\n## GAME LOGIC TO IMPLEMENT\n\n### 1. TERRAIN\n- Procedural terrain: 500x500m heightmap (Perlin noise, 3 octaves)\n- Elevation: 0-80m (hills, valleys, one mountain peak at 120m)\n- Biomes by elevation:\n  - 0-10m: water (blue, reflective)\n  - 10-30m: grass (green)\n  - 30-60m: forest (dark green, tree instances)\n  - 60-80m: rock (gray)\n  - 80m+: snow (white)\n- Runway: flat strip (100m long, 10m wide) at spawn point\n- Trees: 200 instances (cone+cylinder) on forest tiles\n- Clouds: 30 billboard sprites at 150-250m altitude\n- Sky: gradient dome (light blue → white at horizon)\n\n### 2. AIRCRAFT (box_animated.glb + procedural wings)\n- Load box_animated.glb as fuselage (stretch 3x on Z, 0.5x on Y)\n- Add procedural wings: flat boxes (8m span, 1.5m chord) at mid-fuselage\n- Add tail: vertical stabilizer (1.5m) + horizontal stabilizer (3m span)\n- Add propeller: rotating cross at nose (animation: 10 rev/sec visual)\n- Flight physics:\n  - Thrust: W increase (0-100%), S decrease\n  - Pitch: Up/Down arrows (elevator, ±30°/sec)\n  - Roll: Left/Right arrows (aileron, ±45°/sec)\n  - Yaw: A/D (rudder, ±15°/sec)\n  - Lift: proportional to speed² × angle of attack\n  - Drag: proportional to speed² × 0.01\n  - Gravity: always 9.8 m/s² down\n  - Stall: below 20 m/s, lift drops dramatically (nose drops)\n- Speed range: 0-80 m/s (stall at 20, max at 80)\n- Start: on runway, speed 0, need to accelerate to 25+ to takeoff\n\n### 3. FLIGHT CONTROLS & CAMERA\n- Chase camera: behind and above aircraft (0, 3, 10), smooth follow\n- Cockpit camera: C key toggles (first person, instrument panel visible)\n- Camera FOV: increases with speed (60° at 0, 80° at max)\n- Aircraft banking: visual roll matches input\n- Contrails: white particle trails from wings at speed > 40\n- Engine sound visual: exhaust particles at high thrust\n- G-force indicator: screen edge red at high-G turns\n- Horizon line: artificial horizon in HUD (rolls with aircraft)\n\n### 4. WIND & TURBULENCE\n- Global wind: direction + speed (changes every 30s, 5-15 m/s)\n- Wind effect: pushes aircraft (velocity += wind * 0.1 * dt)\n- Turbulence zones: 5 cylindrical areas (radius 30m, random positions)\n  - Inside: random shake (±2° rotation noise), speed variation ±5 m/s\n  - Visual: darker cloud particles in zone\n- Headwind/tailwind: affects ground speed vs air speed\n- Crosswind: affects landing difficulty\n- HUD: wind direction arrow + speed indicator\n- window.__arena_state.wind_speed, wind_direction\n\n### 5. CHECKPOINT RACE (damaged_helmet.glb × 8)\n- Load damaged_helmet.glb as checkpoint beacons (floating, rotating)\n- 8 checkpoints in a circuit (200-400m apart, various altitudes)\n- Ring: torus geometry (5m radius) around beacon, must fly through\n- Checkpoint detection: aircraft within 6m of ring center\n- Timer: starts on first checkpoint, total time for all 8\n- Split times: show delta at each checkpoint\n- Visual: ring glows green when passed, gold for next target\n- Arrow indicator: points toward next checkpoint (3D arrow in HUD)\n- Score: time-based (faster = better) + style points (rolls through ring)\n\n### 6. BIRDS / OBSTACLES (fox.glb × 15)\n- Load fox.glb as birds (scale 0.3x, flying animation)\n- 15 birds in flocks (3 flocks of 5)\n- Flock behavior: boids (separation, alignment, cohesion)\n- Birds fly at 50-100m altitude, speed 10 m/s\n- Collision: bird strike at speed > 30 → damage (screen crack, -10% control)\n- Birds scatter when aircraft within 20m\n- Visual: birds flap (animation), cast shadows\n- Bird strike warning: \"BIRD!\" flash on near miss (<5m)\n\n### 7. LANDING CHALLENGE\n- Runway at spawn: 100m long, 10m wide, marked with lines\n- Landing requirements:\n  - Speed < 30 m/s on touchdown\n  - Descent rate < 5 m/s\n  - Within runway bounds (±5m center line)\n  - Gear down (G key toggles landing gear)\n- Landing scoring: smooth (100pts) / hard (50pts) / crash (0pts)\n- Go-around: throttle up before touchdown to abort\n- Crash: speed > 40 or descent > 10 on ground → explosion, restart\n- Visual: runway lights (green approach, white center, red end)\n- HUD: \"GEAR DOWN/UP\", \"TOO FAST\", \"TOO STEEP\" warnings\n\n### 8. INSTRUMENT PANEL (cockpit view)\n- Artificial horizon: pitch/roll indicator (blue sky / brown ground)\n- Altimeter: altitude in meters (needle + digital)\n- Airspeed: m/s (tape indicator)\n- Heading: compass (N/S/E/W + degrees)\n- Vertical speed: climb/descend rate (m/s)\n- Throttle: percentage bar\n- G-meter: current G-force\n- Stall warning: red \"STALL\" flash + stick shaker (screen shake)\n- Panel: dark background, green/white instruments, glowing\n\n### 9. ATMOSPHERE & EFFECTS\n- Fog: distance fog (white, starts at 200m, full at 500m)\n- Sun: directional light, lens flare effect (sprite)\n- Clouds: fly through clouds (white particles, reduced visibility)\n- Speed lines: at >60 m/s, subtle streaks at screen edges\n- Ground proximity: \"PULL UP\" warning below 20m AGL at speed > 30\n- Sunset mode: after 120s, sky transitions to orange/purple\n- Contrails: persistent white trails (fade after 5s)\n\n### 10. WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  altitude: altitudeM,\n  speed: airspeedMs,\n  ground_speed: groundSpeedMs,\n  throttle: throttlePercent,\n  heading: headingDeg,\n  pitch: pitchDeg,\n  roll: rollDeg,\n  vertical_speed: vsMs,\n  g_force: currentG,\n  gear_down: isGearDown,\n  checkpoint: currentCheckpoint,\n  checkpoints_total: 8,\n  race_time: raceTimeMs,\n  wind_speed: windSpeed,\n  wind_direction: windDirDeg,\n  in_turbulence: isInTurbulence,\n  stall_warning: isStalling,\n  player_position: {x, y, z},\n  crashed: isCrashed,\n  landed: isLanded,\n  birds_nearby: nearbyBirdCount\n};\n```",
+      "difficulty": "hard",
+      "tags": [
+        "flight",
+        "simulator",
+        "6dof",
+        "terrain",
+        "wind-physics",
+        "instruments",
+        "checkpoint-race",
+        "landing",
+        "stall-mechanics",
+        "atmosphere",
+        "turbulence"
+      ],
+      "expected_assets": [
+        "aircraft",
+        "pilot",
+        "checkpoint_ring",
+        "bird"
+      ],
+      "criteria": [
+        {
+          "id": "asset_loading_aircraft",
+          "description": "All 4 GLB assets loaded. Aircraft (box_animated.glb stretched + wings) is visible and controllable. Terrain exists with elevation. Checkpoint beacons visible.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check window.__arena_state exists. Verify altitude is a number. Check scene for aircraft mesh. Verify terrain geometry exists (non-flat)."
+        },
+        {
+          "id": "flight_physics_thrust",
+          "description": "W increases throttle, aircraft accelerates. Lift generated at speed > 20 m/s. Aircraft takes off from runway. Gravity pulls down when slow (stall).",
+          "check_type": "input_response",
+          "verification_hint": "Send W to increase throttle, verify speed increases. At speed > 25, pitch up, verify altitude increases. Reduce speed below 20, verify stall (altitude drops)."
+        },
+        {
+          "id": "pitch_roll_yaw_control",
+          "description": "Arrow keys control pitch and roll. A/D controls yaw. Aircraft rotates in 3D. Banking turns work. Controls are responsive.",
+          "check_type": "input_response",
+          "verification_hint": "Send Up arrow, verify pitch changes (nose up). Send Left arrow, verify roll changes. Send A, verify heading changes (yaw). Verify aircraft orientation updates."
+        },
+        {
+          "id": "terrain_and_altitude",
+          "description": "Procedural terrain with elevation changes. Altimeter shows correct height above ground. Terrain has different biomes/colors by elevation. Water at low areas.",
+          "check_type": "visual",
+          "verification_hint": "Fly over terrain, verify altitude changes with terrain below. Check for different colored areas (green/gray/white). Verify water exists at low elevation."
+        },
+        {
+          "id": "checkpoint_race",
+          "description": "8 checkpoints (damaged_helmet.glb) in circuit. Flying through them increments counter. Timer runs. Arrow points to next checkpoint.",
+          "check_type": "interaction",
+          "verification_hint": "Fly toward first checkpoint, pass through ring, verify checkpoint increments to 1. Verify race_time is running. Check for direction indicator."
+        },
+        {
+          "id": "wind_and_turbulence",
+          "description": "Wind affects aircraft (drift). Turbulence zones cause shake. Wind direction/speed shown in HUD. Wind changes periodically.",
+          "check_type": "physics",
+          "verification_hint": "Verify wind_speed > 0 in state. Fly in wind, verify slight drift (position changes without input). Enter turbulence zone, verify in_turbulence=true and screen shakes."
+        },
+        {
+          "id": "birds_obstacles",
+          "description": "Birds (fox.glb) fly in flocks. They scatter when aircraft approaches. Bird strike causes damage at high speed. birds_nearby counter works.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Fly toward birds, verify they scatter (positions diverge). Check birds_nearby > 0 when close. At high speed, verify collision effect (screen flash or damage)."
+        },
+        {
+          "id": "instrument_panel",
+          "description": "Cockpit view (C key) shows instrument panel. Altimeter, airspeed, heading, artificial horizon all functional and update in real-time.",
+          "check_type": "visual",
+          "verification_hint": "Press C, verify camera switches to cockpit. Check instrument panel geometry exists. Verify altitude/speed/heading values match state. Verify horizon tilts with roll."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [
+            "pitch"
+          ],
+          "assets": [
+            "aircraft",
+            "pilot",
+            "checkpoint_ring",
+            "bird"
+          ],
+          "criteria": [
+            "flight_physics_thrust",
+            "pitch_roll_yaw_control"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4
+          ],
+          "state_fields": [
+            "speed",
+            "roll",
+            "vertical_speed",
+            "g_force",
+            "wind_speed",
+            "wind_direction",
+            "in_turbulence",
+            "player_position"
+          ],
+          "assets": [
+            "aircraft",
+            "pilot",
+            "checkpoint_ring",
+            "bird"
+          ],
+          "criteria": [
+            "asset_loading_aircraft",
+            "wind_and_turbulence"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            5,
+            6
+          ],
+          "state_fields": [
+            "altitude",
+            "checkpoint",
+            "checkpoints_total",
+            "race_time",
+            "birds_nearby"
+          ],
+          "assets": [
+            "aircraft",
+            "pilot",
+            "checkpoint_ring",
+            "bird"
+          ],
+          "criteria": [
+            "checkpoint_race",
+            "birds_obstacles"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            7,
+            8,
+            9
+          ],
+          "state_fields": [
+            "ground_speed",
+            "throttle",
+            "heading",
+            "gear_down",
+            "stall_warning",
+            "crashed",
+            "landed"
+          ],
+          "assets": [
+            "aircraft",
+            "pilot",
+            "checkpoint_ring",
+            "bird"
+          ],
+          "criteria": [
+            "terrain_and_altitude",
+            "instrument_panel"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

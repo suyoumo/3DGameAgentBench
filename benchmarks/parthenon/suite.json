@@ -1,0 +1,199 @@
+{
+  "name": "Parthenon: Myth Reborn",
+  "description": "帕特农神庙神话重现体验：希腊诸神动画、祭祀仪式重现、建筑色彩还原（原为彩色）、泛雅典娜节游行、卫城探索、神话故事交互。测试古典建筑建模、NPC神话动画、色彩还原、仪式系统、叙事交互。",
+  "version": "1.0",
+  "assets": {
+    "deity": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - Greek gods/goddesses and worshippers"
+    },
+    "mythical_beast": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - repurposed as mythical creature (Pegasus/Cerberus)"
+    },
+    "offering": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - Athena's helmet / divine artifact"
+    },
+    "column_fragment": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - marble column fragment / offering table"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CharacterEntity, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All 4 GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "athena_glory",
+      "text": "Build a Parthenon mythological experience on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## EXPERIENCE LOGIC TO IMPLEMENT\n\n### 1. PARTHENON ARCHITECTURE\n- Doric temple: 69.5m × 30.9m, on stylobate (3 steps)\n- Peristyle: 8 × 17 columns (Doric, 10.4m high, 1.9m diameter)\n  - Fluting: 20 vertical grooves per column\n  - Entasis: slight bulge (optical correction)\n  - Inclination: columns lean inward 6cm (corner columns more)\n- Pediments: triangular gables (east: Athena's birth, west: contest)\n  - Sculptures: 50 figures (simplified: cylinders + spheres)\n- Metopes: 92 carved panels (alternating triglyphs)\n  - South: Centauromachy, North: Trojan War\n  - East: Gigantomachy, West: Amazonomachy\n- Frieze: 160m continuous Ionic frieze (Panathenaic procession)\n  - 360 figures: horsemen, musicians, water carriers, gods\n- Cella (naos): inner chamber, 29.8m × 19.2m\n  - Two-story Doric columns inside (U-shaped)\n  - Athena Parthenos: 12m chryselephantine statue (gold + ivory)\n- Opisthodomos: rear room (treasury)\n- Material: Pentelic marble (white with slight golden tint)\n- Acropolis: rocky hill (156m), Propylaea gate, Erechtheion nearby\n\n### 2. COLOR RESTORATION MODE (C key)\n- Toggle between: ruined white (current) vs original polychrome\n- Original colors (archaeological evidence):\n  - Columns: white marble (unchanged)\n  - Metopes: red background, blue details, gold accents\n  - Pediment sculptures: painted skin, colored clothing\n  - Frieze: blue background, red/gold figures\n  - Coffers: blue with gold stars (ceiling)\n  - Walls: red/ochre panels\n- Transition: 2s fade between states\n- Info: \"The Parthenon was NOT white — it was vividly painted!\"\n- Comparison: split-screen (left: white, right: colored)\n- Scholar mode: highlight which colors are evidence vs conjecture\n- C key toggles back to white (ruined) state\n\n### 3. PANTHENAEA FESTIVAL (F key)\n- Activates Panathenaic procession (every 4 years, honoring Athena):\n- Procession sequence (60s auto-play):\n  1. Kanephoroi: basket bearers lead (4 women, golden baskets)\n  2. Horsemen: 20 riders on horseback (cesium_man + horse shapes)\n  3. Chariots: 4 chariots (box + wheels, 2 horses each)\n  4. Musicians: lyre + flute players (8 figures)\n  5. Water carriers: hydria on heads (6 women)\n  6. Sacrificial animals: cows + sheep (box shapes, walking)\n  7. Elders: olive branch bearers (10 men)\n  8. Peplos bearers: sacred robe on cart (special float)\n- Route: from Dipylon Gate → Agora → Acropolis → Parthenon\n- Camera: follows procession, cinematic angles\n- Crowd: 200 spectators cheering along route\n- Music visual: rhythmic particles, beat indicators\n- F key stops festival\n\n### 4. GREEK GODS (cesium_man.glb × 12)\n- 12 Olympian gods appear on Acropolis (M key summons):\n  - Zeus: thunderbolt (glowing line), eagle companion\n  - Athena: helmet + spear + shield (owl on shoulder)\n  - Apollo: lyre, sun rays (golden particles)\n  - Artemis: bow, crescent moon, deer\n  - Poseidon: trident, water swirl\n  - Hera: peacock crown, scepter\n  - Ares: armor, sword, red aura\n  - Aphrodite: roses (pink particles), mirror\n  - Hephaestus: hammer, anvil, fire\n  - Demeter: wheat sheaf, green aura\n  - Hermes: winged sandals, caduceus\n  - Hestia: eternal flame (fire particles)\n- Each god: unique color aura, floating slightly above ground\n- Click god: myth story (5 sentences) + power demonstration\n  - Zeus: lightning strike (flash + particle)\n  - Poseidon: water wave (blue ring expanding)\n  - Athena: owl flies (fox.glb with wings)\n- Gods gather at east pediment (Athena's birth scene)\n- M key dismisses gods\n\n### 5. ATHENA PARTHENOS STATUE\n- Inside cella: 12m statue of Athena\n- Chryselephantine: gold plates + ivory skin\n  - Gold: helmet, armor, shield, sandals (emissive yellow)\n  - Ivory: face, arms, feet (cream white)\n- Details:\n  - Helmet: sphinx + griffins\n  - Shield: Amazonomachy relief (tiny figures)\n  - Spear: 6m, resting on shoulder\n  - Nike: 2m victory figure in right hand\n  - Serpent: Erichthonius at base\n- Interactive:\n  - Walk around statue (orbit camera)\n  - E key: examine details (zoom to specific part)\n  - Info: materials, cost (44 talents of gold), Phidias\n- Lighting: oil lamps create warm glow on gold\n- Original vs reconstruction: toggle (R key)\n\n### 6. SACRIFICE RITUAL (S key, at altar)\n- Activates ancient Greek sacrifice ceremony:\n- Altar: outside east entrance (stone platform, fire pit)\n- Sequence (30s):\n  1. Priest approaches with animal (sheep shape)\n  2. Purification: water sprinkling (particle spray)\n  3. Prayer: arms raised, text appears (Greek + translation)\n  4. Offering: barley thrown (particle burst)\n  5. Sacrifice: (implied, screen flash) → smoke rises\n  6. Feast: meat distributed (figures gather)\n- Smoke: thick white column (offering to gods)\n- Gods watch: appear on pediment, nod approval\n- Crowd: 50 worshippers in prayer (kneeling)\n- S key exits ritual\n- Info: \"Greeks believed smoke carried offerings to Olympus\"\n\n### 7. MYTHICAL CREATURES (fox.glb × 4)\n- Load fox.glb as mythical beasts:\n  1. Pegasus: winged horse (fox + wing planes, white)\n     - Flies around Acropolis (circular path, 50m altitude)\n     - Click: dives down, lands, spreads wings\n  2. Cerberus: 3-headed dog (fox × 3 merged, dark)\n     - Guards underworld entrance (cave on Acropolis slope)\n     - Growls when approached (scale pulse, red eyes)\n  3. Sphinx: riddle-keeper (fox + human head shape)\n     - At Propylaea gate, asks riddle\n     - Answer correctly: passes, gets artifact\n  4. Owl of Athena: small (fox × 0.3, gray)\n     - Perches on Athena's statue\n     - Flies to player when called (E key near statue)\n     - Delivers wisdom messages\n- Each creature: unique animation, interaction, myth text\n\n### 8. ACROPOLIS EXPLORATION\n- Full Acropolis hill:\n- Propylaea: monumental gateway (6 Doric + 3 Ionic columns)\n  - Walk through: transition from city to sacred\n  - Pinakotheke: painting gallery (left wing)\n- Erechtheion: irregular temple (north)\n  - Caryatid Porch: 6 maiden columns (cesium_man × 6, stone)\n  - Sacred olive tree (Athena's gift)\n  - Poseidon's trident mark (floor indentation)\n- Temple of Athena Nike: small, amphiprostyle\n  - 4 Ionic columns front + back\n  - Relief: Nike adjusting sandal\n- Acropolis walls: Cyclopean masonry (massive blocks)\n- Views: 360° of Athens (city below, mountains, sea)\n- Interactive: examine each structure (E) → history\n\n### 9. ARTIFACT COLLECTION (damaged_helmet.glb × 6)\n- Load damaged_helmet.glb as divine artifacts:\n  1. Athena's helmet (on statue, inside cella)\n  2. Zeus's thunderbolt shard (at altar, after ritual)\n  3. Poseidon's trident tip (at Erechtheion)\n  4. Apollo's lyre string (at odeon nearby)\n  5. Hermes's wing feather (at Propylaea)\n  6. Golden olive branch (at sacred tree)\n- Collect: walk within 2m + E key\n- Each unlocks: Greek myth story\n- Visual: divine glow (gold/white), floating, rotating\n- Collection: \"Divine Relics: X/6\"\n- All 6: \"Olympian Champion\" + gods bless (light beam from sky)\n\n### 10. WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  color_mode: 'white'|'polychrome',\n  festival_active: isFestivalPlaying,\n  festival_progress: processionStep,\n  gods_summoned: isGodsShown,\n  active_god: currentGodName || 'none',\n  ritual_active: isRitualPlaying,\n  creatures_active: activeCreatures,\n  location: currentLocation,\n  artifacts_collected: artifactCount,\n  camera_mode: cameraMode,\n  visitor_position: {x, y, z},\n  athena_examined: examinedParts,\n  riddle_solved: hasSolvedRiddle,\n  owl_called: isOwlPresent\n};\n```",
+      "difficulty": "expert",
+      "tags": [
+        "architecture",
+        "parthenon",
+        "greek-mythology",
+        "gods",
+        "festival",
+        "color-restoration",
+        "athens",
+        "acropolis",
+        "athena",
+        "ritual",
+        "classical"
+      ],
+      "expected_assets": [
+        "deity",
+        "mythical_beast",
+        "offering",
+        "column_fragment"
+      ],
+      "criteria": [
+        {
+          "id": "parthenon_architecture",
+          "description": "Parthenon recognizable: Doric columns (8×17), pediments, stylobate steps, cella. Correct proportions (69m × 31m). Acropolis setting.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check scene has column ring (peristyle). Verify pediment triangles. Check stylobate (3 steps). Verify cella interior. Check Acropolis hill context."
+        },
+        {
+          "id": "color_restoration",
+          "description": "C key toggles polychrome mode. Metopes, frieze, pediments show original colors (red, blue, gold). Transition between white and colored.",
+          "check_type": "input_response",
+          "verification_hint": "Press C, verify color_mode changes. Check material colors change (red/blue/gold appear). Verify transition animation. Check info text about original colors."
+        },
+        {
+          "id": "panathenaic_festival",
+          "description": "F key starts procession. Multiple groups: horsemen, musicians, water carriers, peplos. Route from gate to Parthenon. Crowd watches.",
+          "check_type": "interaction",
+          "verification_hint": "Press F, verify festival_active=true. Check procession figures move along route. Verify different groups (horses, musicians). Check crowd present."
+        },
+        {
+          "id": "greek_gods",
+          "description": "M key summons 12 Olympian gods. Each has unique aura/attributes. Click god shows myth + power demonstration. Gods gather at pediment.",
+          "check_type": "interaction",
+          "verification_hint": "Press M, verify gods_summoned=true. Check 12 cesium_man instances with different colors. Click a god, verify myth text + effect. Check aura particles."
+        },
+        {
+          "id": "athena_statue",
+          "description": "12m Athena statue inside cella. Gold + ivory materials. Detailed: helmet, spear, shield, Nike. Interactive examination.",
+          "check_type": "scene_graph",
+          "verification_hint": "Enter cella, verify statue geometry (12m tall). Check gold material (emissive). Verify details (helmet, spear, shield). Press E to examine parts."
+        },
+        {
+          "id": "sacrifice_ritual",
+          "description": "S key at altar starts ritual. Sequence: purification, prayer, offering, smoke. Gods watch. Crowd prays. Smoke column rises.",
+          "check_type": "interaction",
+          "verification_hint": "Go to altar, press S, verify ritual_active=true. Check sequence progresses. Verify smoke particles. Check gods appear. Verify crowd kneeling."
+        },
+        {
+          "id": "mythical_creatures",
+          "description": "4 creatures (fox.glb): Pegasus flies, Cerberus guards, Sphinx riddles, Owl delivers wisdom. Each has unique interaction.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify fox.glb instances in different locations. Check Pegasus flies (position changes in y). Click Sphinx for riddle. Call owl with E near statue."
+        },
+        {
+          "id": "artifact_collection",
+          "description": "6 divine artifacts (damaged_helmet.glb) around Acropolis. Player collects with E. Myth stories shown. Collection counter.",
+          "check_type": "interaction",
+          "verification_hint": "Find artifact, press E, verify artifacts_collected increases. Verify myth text appears. Check all 6 positions exist across Acropolis."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [
+            "color_mode",
+            "camera_mode"
+          ],
+          "assets": [
+            "deity",
+            "mythical_beast",
+            "offering",
+            "column_fragment"
+          ],
+          "criteria": [
+            "parthenon_architecture",
+            "color_restoration"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4
+          ],
+          "state_fields": [
+            "festival_active",
+            "festival_progress",
+            "gods_summoned",
+            "active_god",
+            "athena_examined"
+          ],
+          "assets": [
+            "deity",
+            "mythical_beast",
+            "offering",
+            "column_fragment"
+          ],
+          "criteria": [
+            "panathenaic_festival",
+            "greek_gods"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            5,
+            6
+          ],
+          "state_fields": [
+            "ritual_active"
+          ],
+          "assets": [
+            "deity",
+            "mythical_beast",
+            "offering",
+            "column_fragment"
+          ],
+          "criteria": [
+            "sacrifice_ritual"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            7,
+            8,
+            9
+          ],
+          "state_fields": [
+            "creatures_active",
+            "location",
+            "artifacts_collected",
+            "visitor_position",
+            "riddle_solved",
+            "owl_called"
+          ],
+          "assets": [
+            "deity",
+            "mythical_beast",
+            "offering",
+            "column_fragment"
+          ],
+          "criteria": [
+            "athena_statue",
+            "mythical_creatures",
+            "artifact_collection"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

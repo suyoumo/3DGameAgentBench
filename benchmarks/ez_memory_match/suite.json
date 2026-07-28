@@ -1,0 +1,64 @@
+{
+  "name": "Memory Match Game",
+  "description": "入门级记忆配对游戏：卡牌翻转、配对匹配、步数计数、配对锁定、胜利判定。测试 DOM 操作、状态管理（翻牌/配对/锁定）、匹配逻辑、计时计步、CSS 翻转动画。",
+  "version": "1.0",
+  "difficulty_tier": "easy",
+  "assets": {},
+  "system_constraints": "MANDATORY RULES:\n1. Build a complete, self-contained single-file HTML app using plain HTML/CSS/JS (DOM-based).\n2. Expose window.__arena_state on every state change.\n3. The app must run immediately on load.\n4. Write a complete, working implementation that fully realizes ALL features below — prioritize correctness over line count.",
+  "prompts": [
+    {
+      "id": "memory_match",
+      "text": "Build a memory card matching game as a single self-contained HTML file using plain HTML/CSS/JS.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>/* your styles */</style></head>\n<body>\n<!-- your UI -->\n<script>\n// YOUR CODE HERE — complete working implementation\n</script>\n</body></html>\n```\n\n## REQUIREMENTS\n\n### 1. CARD GRID\n- A grid of cards (e.g. 4x4 = 16 cards = 8 pairs)\n- Each card has a front (hidden) and back (a symbol/emoji/color)\n- Cards start face-down\n- 8 distinct symbols, each appearing exactly twice (shuffled)\n\n### 2. FLIP LOGIC\n- Click a face-down card to flip it face-up\n- Can have at most 2 cards face-up at once\n- If the 2 face-up cards match (same symbol): they stay face-up (matched/locked)\n- If they don't match: both flip back face-down after a short delay (~800ms)\n- Cannot click an already face-up or matched card\n\n### 3. GAME TRACKING\n- Moves counter: increments each time a pair of cards is flipped (2 cards = 1 move)\n- Matched pairs counter\n- Win when all 8 pairs are matched → show \"YOU WIN\" + moves\n\n### 4. STATE (expose on every change)\n```javascript\nwindow.__arena_state = {\n  total_pairs: number,      // 8\n  matched_pairs: number,    // pairs matched so far\n  moves: number,            // number of 2-card attempts\n  face_up_count: number,    // currently face-up (unmatched) cards: 0, 1, or 2\n  game_won: boolean,\n  cards: array             // array of {id, symbol, matched, faceUp} for inspection\n};\n```\n\n### 5. QUALITY\n- Exactly 2 of each symbol (16 cards total)\n- Matching logic correct (only same symbols match)\n- No way to flip a 3rd card while 2 are pending\n- Win detection correct (all matched)",
+      "difficulty": "easy",
+      "tags": [
+        "frontend",
+        "game",
+        "dom",
+        "state-management",
+        "matching-logic",
+        "css-animation",
+        "fundamentals"
+      ],
+      "expected_assets": [],
+      "criteria": [
+        {
+          "id": "card_grid_setup",
+          "description": "16 cards render (8 pairs). Each symbol appears exactly twice. Cards start face-down. total_pairs==8.",
+          "check_type": "visual",
+          "verification_hint": "Verify cards array has 16 entries. Verify each symbol appears exactly twice. Verify all start faceUp==false. Verify total_pairs==8."
+        },
+        {
+          "id": "flip_single_card",
+          "description": "Clicking a face-down card flips it face-up. face_up_count becomes 1.",
+          "check_type": "interaction",
+          "verification_hint": "Click a face-down card, verify its faceUp becomes true and face_up_count==1."
+        },
+        {
+          "id": "matching_pair_locks",
+          "description": "Flipping two cards with the same symbol matches them (matched=true, stay face-up). matched_pairs increments.",
+          "check_type": "interaction",
+          "verification_hint": "Find and flip two matching cards, verify both matched==true and matched_pairs increments by 1."
+        },
+        {
+          "id": "mismatch_flips_back",
+          "description": "Flipping two non-matching cards flips them back face-down after a delay. matched stays false.",
+          "check_type": "interaction",
+          "verification_hint": "Flip two non-matching cards, wait ~1s, verify both faceUp==false again and matched==false."
+        },
+        {
+          "id": "moves_counter",
+          "description": "moves increments each time a 2-card attempt is made (match or mismatch).",
+          "check_type": "state_change",
+          "verification_hint": "Make a 2-card attempt, verify moves increments by 1."
+        },
+        {
+          "id": "win_detection",
+          "description": "Matching all 8 pairs sets game_won=true.",
+          "check_type": "state_change",
+          "verification_hint": "Match all pairs (programmatically or by play), verify game_won==true when matched_pairs==8."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier_basis": "structural: asset-less 2D/DOM suite"
+}

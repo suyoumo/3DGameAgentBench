@@ -1,0 +1,211 @@
+{
+  "name": "Pinball Machine",
+  "description": "3D pinball table with realistic ball physics, flippers, pop bumpers, drop targets, ramps, multi-ball modes, and tilt system. Tests sphere physics, impulse forces, collision routing, multi-body simulation, and event-driven scoring across interconnected systems.",
+  "version": "1.0",
+  "assets": {
+    "ball": {
+      "url": "/assets/_shared/animated_cube.glb",
+      "description": "Simple geometry - repurposed as pinball (scaled to sphere, metallic material)"
+    },
+    "bumper": {
+      "url": "/assets/_shared/box_animated.glb",
+      "description": "Animated box - repurposed as pop bumper (cylindrical shape, flashing on hit)"
+    },
+    "target": {
+      "url": "/assets/_shared/animated_cube.glb",
+      "description": "Simple cube - repurposed as drop target (flat panel, falls when hit)"
+    },
+    "flipper_model": {
+      "url": "/assets/_shared/box_animated.glb",
+      "description": "Box geometry - repurposed as flipper arm (elongated, pivots at base)"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL provided .glb assets.\n3. Use Arena.Game, Arena.CameraController, Arena.CollisionUtils.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "neon_table",
+      "text": "Build a 3D pinball machine game on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// YOUR GAME CODE HERE\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD, minimap\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.minimap` — .addEntity(entity, color, size), .update(centerPos)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `Arena.CollisionUtils.checkDistance(a,b,r)`, `.resolveCollisions(entity, obstacles)`\n\n## GAME LOGIC TO IMPLEMENT\n\n### 1. BALL PHYSICS AND FLIPPERS\n- Ball: sphere radius 0.3m, mass 1.0, metallic material\n- Gravity: -9.8 m/s² on Y; table tilted 6° from horizontal (ball rolls toward drain)\n- Table boundaries: walls on left/right/top with elastic bounce (restitution 0.7)\n- Drain: bottom gap 2m wide between flippers; ball lost when Y < drain_level\n- Left flipper: A key or Left Arrow; right flipper: D key or Right Arrow\n- Flipper mechanics: pivot at base, rotates 60° in 0.08s when pressed, returns in 0.15s\n- Flipper impulse: on contact during upswing, apply impulse proportional to angular velocity (max 15 m/s)\n- Ball launcher: right Shift holds spring (power 0–100%), release launches ball up right lane\n- Friction: ball decelerates at 0.5 m/s² on table surface (rolling friction)\n- Camera: fixed top-down angled view (45° tilt, centered on table)\n\n### 2. BUMPERS AND TARGETS\n- 3 pop bumpers: cylindrical, radius 0.5m, positioned in upper triangle formation\n- Pop bumper hit: apply radial impulse 12 m/s away from bumper center; bumper flashes white for 0.2s\n- Bumper score: 100 points per hit; bumper_hits increments\n- 2 slingshots: triangular bumpers above flippers; apply angular impulse 8 m/s at reflection angle\n- Slingshot visual: rubber band animation stretches on hit\n- Drop targets: 3 targets in a row (bank); each is a flat panel that falls when hit by ball\n- Target hit: target rotates 90° (falls flat), targets_down increments, 500 points\n- Bank complete: when all 3 targets down, reset all after 2s, award 5000 bonus\n- Hit scoring: all hits add to hit_score; display running total\n\n### 3. RAMPS AND LANES\n- Left ramp: curved path from lower-left to upper-left; ball enters at speed > 5 m/s\n- Right ramp: curved path from lower-right to upper-right; same entry requirement\n- Ramp behavior: ball follows spline path at constant speed (10 m/s), exits at top\n- Ramp hit detection: ball within 0.5m of ramp entry trigger zone; ramp_hits increments\n- 3 lanes at top: vertical channels ball passes through; each pass lights that lane\n- Lane lit: visual indicator (glowing arrow); lanes_lit increments\n- Lane combo: when all 3 lanes lit simultaneously, award 10000 bonus, reset all lanes\n- Skill shot: after launch, right lane has 2s window; ball passing through = skill_shot_made, 5000 bonus\n- Orbit loop: circular track at top; ball completing full loop = orbit_count++, 3000 bonus\n\n### 4. MULTIBALL AND MODES\n- 3 lock lanes: left ramp, right ramp, orbit each lock one ball on completion\n- Lock visual: ball held in magnetic channel, visible but frozen\n- Multi-ball trigger: when balls_locked reaches 3, release all + current ball = 3 balls in play\n- Multi-ball: 3 independent ball physics objects; each has own collision detection\n- Multi-ball mode: 15s timed mode; all scores ×3 during mode; mode_active = true\n- Mode timer: countdown displayed; mode ends when timer reaches 0\n- Ball save: magnet at drain for first 3s after multi-ball starts; catches falling balls\n- Ball save visual: glowing arc at drain; ball_save_active = true during window\n- Balls drain individually; multi-ball ends when only 1 ball remains\n\n### 5. SCORING, TILT, AND GAME OVER\n- Total score: accumulates from all sources (bumpers + targets + ramps + lanes + bonuses)\n- Tilt system: player can nudge table with Q/E keys (shifts ball slightly)\n- Tilt warnings: each nudge within 1s of previous adds tilt_warning; 3 warnings = tilted\n- Tilted state: flippers disabled for 3s, ball falls freely; visual shake effect\n- Tilt decay: warnings decay 1 per 3s of no nudging\n- Ball drain: ball below drain_level = balls_drained++; new ball launches after 1s\n- Game over: when balls_drained reaches 3; show final score and high score\n- High score: stored in localStorage; displayed on game over screen\n- HUD: score (top-center, large), ball count (top-right as ball icons), tilt meter (bottom-center)\n\n### 6. WINDOW STATE\nExpose `window.__arena_state` every frame with this exact shape:\n```js\nwindow.__arena_state = {\n  ball_pos: {x, y, z},\n  ball_vel: {x, y, z},\n  ball_active: boolean,\n  flipper_left: boolean,\n  flipper_right: boolean,\n  balls_in_play: number,\n  bumper_hits: number,\n  targets_down: number,\n  targets_total: number,\n  slingshot_hits: number,\n  hit_score: number,\n  ramp_hits: number,\n  lanes_lit: number,\n  lanes_total: number,\n  skill_shot_made: boolean,\n  orbit_count: number,\n  balls_locked: number,\n  multiball_active: boolean,\n  mode_active: boolean,\n  mode_timer: number,\n  ball_save_active: boolean,\n  total_score: number,\n  tilt_warnings: number,\n  tilted: boolean,\n  balls_drained: number,\n  game_over: boolean,\n  high_score: number\n}\n```",
+      "difficulty": "hard",
+      "tags": [
+        "pinball",
+        "physics",
+        "flippers",
+        "bumpers",
+        "impulse",
+        "multi-ball",
+        "tilt",
+        "ramps",
+        "lanes",
+        "scoring"
+      ],
+      "expected_assets": [
+        "ball",
+        "bumper",
+        "target",
+        "flipper_model"
+      ],
+      "criteria": [
+        {
+          "id": "ball_physics_and_flippers",
+          "description": "Ball responds to gravity and rolls on tilted table. Flippers apply impulse on press — ball_vel changes direction and magnitude when flipper contacts ball. balls_in_play >= 1 during active play.",
+          "check_type": "input_response",
+          "verification_hint": "Launch ball, verify ball_pos changes over time (physics active). Press flipper key while ball is near flipper, verify ball_vel magnitude increases significantly (>5 m/s change). Verify ball_active = true."
+        },
+        {
+          "id": "bumper_impulse",
+          "description": "Pop bumpers apply radial force on ball contact. bumper_hits increments on each hit. Ball velocity direction reverses relative to bumper center after hit.",
+          "check_type": "state_transition",
+          "verification_hint": "Direct ball toward a bumper. On contact, verify bumper_hits increments. Verify ball_vel direction changes (dot product of pre/post velocity with bumper-center-to-ball vector should flip sign)."
+        },
+        {
+          "id": "target_banks",
+          "description": "Drop targets fall when hit by ball. targets_down increments per hit. When all targets in bank are down, bank resets after delay and awards bonus.",
+          "check_type": "state_monitoring",
+          "verification_hint": "Hit targets with ball, verify targets_down increments. Verify targets_total = 3 (or configured value). If all targets hit, verify they reset (targets_down returns to 0 after ~2s)."
+        },
+        {
+          "id": "ramp_routing",
+          "description": "Ball enters ramp at speed threshold, follows path, exits at different position. ramp_hits increments. Ball position changes non-linearly during ramp traversal.",
+          "check_type": "state_transition",
+          "verification_hint": "Launch ball with enough speed toward ramp entry. Verify ramp_hits increments. During ramp traversal, ball_pos should follow curved path (not straight line). Ball exits at top of table."
+        },
+        {
+          "id": "lane_combos",
+          "description": "Lanes light when ball passes through. lanes_lit increments per unique lane. When all lanes lit, bonus awarded and lanes reset.",
+          "check_type": "state_monitoring",
+          "verification_hint": "Pass ball through lanes, verify lanes_lit increments (up to lanes_total). If all lanes lit, verify bonus score added and lanes_lit resets to 0. Verify lanes_total = 3."
+        },
+        {
+          "id": "multiball_trigger",
+          "description": "Locking 3 balls starts multi-ball. balls_in_play becomes 3. multiball_active = true. Multiple balls have independent physics simultaneously.",
+          "check_type": "state_transition",
+          "verification_hint": "This requires locking 3 balls (hard to trigger in test). Verify balls_locked is tracked (starts at 0). Verify multiball_active is boolean. If multiball triggers, balls_in_play should = 3 and mode_active should = true."
+        },
+        {
+          "id": "tilt_system",
+          "description": "Nudge input (Q/E) increments tilt_warnings. 3 warnings = tilted state (flippers disabled). tilt_warnings decays over time without nudging.",
+          "check_type": "input_response",
+          "verification_hint": "Press nudge key 3 times rapidly, verify tilt_warnings reaches 3 and tilted = true. During tilted state, flipper inputs should have no effect. Wait 3s without nudging, verify tilt_warnings decreases."
+        },
+        {
+          "id": "scoring_and_game_over",
+          "description": "Score accumulates from all hit sources. Game ends after 3 ball drains. game_over = true, final total_score displayed. high_score updated if beaten.",
+          "check_type": "state_monitoring",
+          "verification_hint": "Verify total_score > 0 after any bumper/target hit. Verify balls_drained increments when ball falls below table. After 3 drains, verify game_over = true. Verify high_score >= total_score at game over."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_ball_physics",
+          "title": "Ball physics and flippers",
+          "sections": [
+            1
+          ],
+          "state_fields": [
+            "ball_pos",
+            "ball_vel",
+            "ball_active",
+            "flipper_left",
+            "flipper_right",
+            "balls_in_play"
+          ],
+          "assets": [
+            "ball",
+            "flipper_model"
+          ],
+          "criteria": [
+            "ball_physics_and_flippers"
+          ]
+        },
+        {
+          "id": "m2_bumpers_targets",
+          "title": "Bumpers, slingshots, drop targets",
+          "sections": [
+            2
+          ],
+          "state_fields": [
+            "bumper_hits",
+            "targets_down",
+            "targets_total",
+            "slingshot_hits",
+            "hit_score"
+          ],
+          "assets": [
+            "ball",
+            "bumper",
+            "target"
+          ],
+          "criteria": [
+            "bumper_impulse",
+            "target_banks"
+          ]
+        },
+        {
+          "id": "m3_ramps_lanes",
+          "title": "Ramps, lanes, orbits",
+          "sections": [
+            3
+          ],
+          "state_fields": [
+            "ramp_hits",
+            "lanes_lit",
+            "lanes_total",
+            "skill_shot_made",
+            "orbit_count"
+          ],
+          "assets": [
+            "ball"
+          ],
+          "criteria": [
+            "ramp_routing",
+            "lane_combos"
+          ]
+        },
+        {
+          "id": "m4_multiball_modes",
+          "title": "Multi-ball and timed modes",
+          "sections": [
+            4
+          ],
+          "state_fields": [
+            "balls_locked",
+            "multiball_active",
+            "mode_active",
+            "mode_timer",
+            "ball_save_active"
+          ],
+          "assets": [
+            "ball"
+          ],
+          "criteria": [
+            "multiball_trigger"
+          ]
+        },
+        {
+          "id": "m5_scoring_tilt",
+          "title": "Scoring, tilt, game over",
+          "sections": [
+            5
+          ],
+          "state_fields": [
+            "total_score",
+            "tilt_warnings",
+            "tilted",
+            "balls_drained",
+            "game_over",
+            "high_score"
+          ],
+          "assets": [
+            "ball"
+          ],
+          "criteria": [
+            "tilt_system",
+            "scoring_and_game_over"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: multi-body physics with impulse forces modifying core simulation, event-driven scoring across 5 systems, tilt modifying gravity vector, multi-ball creating parallel physics objects"
+}

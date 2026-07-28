@@ -1,0 +1,199 @@
+{
+  "name": "Generative Art Studio",
+  "description": "生成艺术工作室：分形渲染、Shader艺术、L-system植物、流场粒子、Voronoi图案、参数化设计。测试GLSL Shader、数学可视化、随机算法、参数控制、实时渲染。",
+  "version": "1.0",
+  "assets": {
+    "artist": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - artist avatar"
+    },
+    "muse": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - creative muse that inspires"
+    },
+    "crystal": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - art crystal / gallery piece"
+    },
+    "frame": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - art frame / canvas element"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All 4 GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "algorithmic_gallery",
+      "text": "Build a generative art studio on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## ART LOGIC TO IMPLEMENT\n\n### 1. GALLERY SPACE\n- Virtual gallery: 6 art stations in circular arrangement\n- Each station: pedestal + floating canvas (4m × 3m)\n- Canvas: ShaderMaterial with custom fragment shader\n- Lighting: spotlights on each piece (gallery style)\n- Floor: polished concrete (reflective)\n- Walls: white, minimal\n- Camera: orbit around gallery, zoom to each piece\n- Walk mode: first-person through gallery (WASD)\n- Ambient: soft electronic music visual (subtle particles)\n\n### 2. FRACTAL RENDERER (Station 1)\n- Mandelbrot set: z = z² + c, iterate until |z| > 2\n- Rendered on canvas via fragment shader\n- Parameters (adjustable):\n  - Center: pan with mouse drag\n  - Zoom: scroll (1x to 100000x)\n  - Iterations: 50-1000 (slider)\n  - Color palette: 5 presets (fire, ocean, rainbow, mono, neon)\n- Animation: slow zoom into interesting region (auto-pilot)\n- Julia set: toggle (J key), c parameter from mouse position\n- 3D effect: height = iteration count (displacement)\n- HUD: coordinates, zoom level, iteration count\n- Performance: progressive rendering (low-res → high-res)\n\n### 3. FLOW FIELD (Station 2)\n- Perlin noise flow field: 2D vector field\n- 5000 particles follow flow vectors\n- Parameters:\n  - Noise scale: 0.001-0.1 (frequency of curls)\n  - Speed: 0.5-5 (particle velocity)\n  - Curl: 0-3 (rotation intensity)\n  - Fade: 0.01-0.1 (trail persistence)\n- Color: velocity-based (slow=blue → fast=red)\n- Interaction:\n  - Mouse: creates disturbance (repel/attract)\n  - Click: burst of particles at cursor\n  - R: reset field (new noise seed)\n- Rendering: particle trails (fade over time)\n- 3D: particles at varying z-depths (parallax)\n\n### 4. L-SYSTEM PLANTS (Station 3)\n- Lindenmayer system for plant generation\n- Rules:\n  - F → F[+F]F[-F]F (branching)\n  - X → F+[[X]-X]-F[-FX]+X (growth)\n- Parameters:\n  - Angle: 15-45° (branch spread)\n  - Iterations: 2-6 (complexity)\n  - Length: 0.5-2 (segment length)\n  - Randomness: 0-0.5 (variation)\n- 3D rendering: cylinders for stems, spheres for leaves\n- Growth animation: builds over 5s (iterative reveal)\n- Multiple plants: 5 different species (different rules)\n- Wind: gentle sway (sine wave on branches)\n- Click: plant grows one more iteration\n- Season: color changes (green→orange→bare)\n\n### 5. VORONOI MOSAIC (Station 4)\n- Voronoi diagram: 50 seed points\n- Distance metric: Euclidean / Manhattan / Chebyshev (toggle)\n- Rendering: each cell colored by seed\n- Animation:\n  - Seeds drift slowly (random walk)\n  - Cells update in real-time (smooth morph)\n  - Color: HSL based on cell area\n- Interaction:\n  - Click: add new seed point\n  - Drag seed: move it (cells follow)\n  - Right-click: remove seed\n  - Scroll: change number of seeds (10-200)\n- 3D: cells extruded to varying heights (terrain-like)\n- Edge glow: cell boundaries highlighted\n- Pattern modes: crystal / organic / geometric\n\n### 6. SHADER ART (Station 5)\n- Raymarching fragment shader:\n  - SDF primitives: sphere, box, torus, plane\n  - Operations: union, intersection, subtraction\n  - Transformations: translate, rotate, scale, repeat\n- Scene: abstract sculpture (combined SDFs)\n- Parameters:\n  - Morph: blend between shapes (0-1)\n  - Repeat: grid repetition count\n  - Glow: emissive edge intensity\n  - Color: palette rotation\n- Animation: shapes morph continuously\n- Lighting: raymarched shadows + AO\n- Mouse: rotate view (orbit)\n- Presets: 5 abstract sculptures\n\n### 7. PARTICLE LIFE (Station 6)\n- Particle Life simulation: N particles, M types\n- Rules: attraction/repulsion matrix (M×M)\n  - Type A attracts B, B repels C, etc.\n- 2000 particles, 5 types (colors)\n- Emergent behavior: cells, organisms, chaos\n- Parameters:\n  - Attraction range: 20-100\n  - Force strength: -1 to 1 (per pair)\n  - Friction: 0.01-0.2\n  - Randomize: new interaction matrix\n- 3D: particles as small spheres, depth-sorted\n- Interaction:\n  - Click: add 100 particles of random type\n  - Drag: create force field (attract/repel)\n  - R: randomize rules (new emergent behavior)\n- Visual: trails, color by type, size by speed\n\n### 8. MUSE (fox.glb × 2)\n- Load fox.glb as creative muses (scale 0.6x, ethereal material)\n- 2 muses float around gallery\n- Behavior:\n  - Float: gentle bobbing, slow orbit\n  - Inspire: when near a station, that art speeds up\n  - Create: leaves particle trail (sparkles)\n  - React: color shifts with art mood\n- Click muse: \"inspiration burst\" — all art randomizes\n- Muse mood: changes with gallery activity\n  - Active (many interactions): excited (fast, bright)\n  - Idle: calm (slow, dim)\n- Speech: \"Try changing the angle!\" / \"Beautiful!\"\n\n### 9. ARTIST & FRAMES (cesium_man.glb, box_animated.glb)\n- Load cesium_man.glb as artist (scale 1.0)\n  - Walks between stations, examines art\n  - Click artist: camera follows (tour mode)\n  - Animation: pondering (hand on chin), pointing\n- Load box_animated.glb as frames (scale: 4x, 3x, 0.1x)\n  - 6 frames around each canvas\n  - Frame styles: gold, silver, wood, neon, minimal, ornate\n  - Click frame: cycles style\n  - Frame animation: subtle pulse (breathing)\n\n### 10. CRYSTAL COLLECTION (damaged_helmet.glb × 6)\n- Load damaged_helmet.glb as art crystals\n- 1 crystal per station (hidden, revealed by interaction)\n  - Station 1: zoom to 1000x → crystal appears\n  - Station 2: create 10000 particles → crystal\n  - Station 3: grow to iteration 6 → crystal\n  - Station 4: create 100 cells → crystal\n  - Station 5: view all 5 presets → crystal\n  - Station 6: observe for 60s → crystal\n- Collect: walk within 2m + E\n- Collection: \"Gallery Crystals: X/6\"\n- All 6: \"Master Curator\" + gallery transforms (golden light)\n\n### 11. WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  current_station: stationIndex,\n  fractal_zoom: zoomLevel,\n  fractal_iterations: iterations,\n  flow_particles: particleCount,\n  lsystem_depth: currentDepth,\n  voronoi_seeds: seedCount,\n  shader_preset: currentPreset,\n  particle_life_types: typeCount,\n  muse_mood: museMood,\n  crystals_collected: crystalCount,\n  camera_mode: cameraMode,\n  artist_position: {x, y, z},\n  gallery_time: elapsedSeconds,\n  interactions: totalInteractions\n};\n```",
+      "difficulty": "expert",
+      "tags": [
+        "generative-art",
+        "fractal",
+        "shader",
+        "l-system",
+        "voronoi",
+        "flow-field",
+        "particle-life",
+        "raymarching",
+        "mathematics",
+        "gallery"
+      ],
+      "expected_assets": [
+        "artist",
+        "muse",
+        "crystal",
+        "frame"
+      ],
+      "criteria": [
+        {
+          "id": "gallery_space",
+          "description": "Gallery with 6 art stations in circular arrangement. Each has pedestal + canvas. Spotlights. Walk mode works.",
+          "check_type": "scene_graph",
+          "verification_hint": "Verify 6 station structures exist. Check spotlight lighting. Verify canvas geometry at each station. Walk with WASD, verify movement."
+        },
+        {
+          "id": "fractal_renderer",
+          "description": "Mandelbrot/Julia fractal rendered on canvas. Zoomable (scroll). Pannable (drag). Iteration slider. Color palettes.",
+          "check_type": "interaction",
+          "verification_hint": "Go to station 1. Scroll, verify fractal_zoom changes. Drag, verify center moves. Check fractal pattern visible (self-similar). Press J for Julia."
+        },
+        {
+          "id": "flow_field",
+          "description": "5000 particles follow Perlin noise flow field. Trails visible. Mouse creates disturbance. Parameters adjustable.",
+          "check_type": "visual",
+          "verification_hint": "Go to station 2. Verify flow_particles >= 5000. Check particles move (positions change). Move mouse, verify disturbance. Check trails (fading paths)."
+        },
+        {
+          "id": "lsystem_plants",
+          "description": "L-system plants grow iteratively. Branching structure visible. Growth animation. Wind sway. Multiple species.",
+          "check_type": "visual",
+          "verification_hint": "Go to station 3. Verify plant geometry (cylinders/spheres). Click to grow, verify lsystem_depth increases. Check branching structure. Verify wind sway."
+        },
+        {
+          "id": "voronoi_mosaic",
+          "description": "Voronoi diagram with drifting seeds. Cells update in real-time. Click adds seeds. Drag moves seeds. 3D extrusion.",
+          "check_type": "interaction",
+          "verification_hint": "Go to station 4. Verify voronoi_seeds > 0. Check cells change over time (seeds drift). Click to add seed, verify count increases. Drag seed, verify cells follow."
+        },
+        {
+          "id": "shader_art",
+          "description": "Raymarched SDF sculpture. Morphing animation. Mouse orbit. 5 presets. Lighting and shadows.",
+          "check_type": "visual",
+          "verification_hint": "Go to station 5. Verify abstract 3D shape rendered. Check morphing (shape changes over time). Drag to orbit. Verify shader_preset changes with selection."
+        },
+        {
+          "id": "particle_life",
+          "description": "2000 particles with 5 types. Emergent behavior from interaction rules. Randomize creates new patterns. Trails visible.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Go to station 6. Verify particle_life_types >= 5. Check particles form clusters/structures. Press R to randomize, verify behavior changes. Check trails."
+        },
+        {
+          "id": "crystal_collection",
+          "description": "6 crystals (damaged_helmet.glb) hidden at stations. Revealed by specific interactions. Collect with E. Counter tracks.",
+          "check_type": "interaction",
+          "verification_hint": "Perform unlock action at a station, verify crystal appears. Walk to it, press E, verify crystals_collected increases. Check all 6 unlock conditions."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [
+            "fractal_zoom",
+            "fractal_iterations",
+            "shader_preset",
+            "camera_mode",
+            "gallery_time"
+          ],
+          "assets": [
+            "artist",
+            "muse",
+            "crystal",
+            "frame"
+          ],
+          "criteria": [
+            "gallery_space",
+            "fractal_renderer"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4,
+            5
+          ],
+          "state_fields": [
+            "flow_particles",
+            "lsystem_depth",
+            "voronoi_seeds"
+          ],
+          "assets": [
+            "artist",
+            "muse",
+            "crystal",
+            "frame"
+          ],
+          "criteria": [
+            "flow_field",
+            "lsystem_plants",
+            "voronoi_mosaic"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            6,
+            7
+          ],
+          "state_fields": [
+            "particle_life_types"
+          ],
+          "assets": [
+            "artist",
+            "muse",
+            "crystal",
+            "frame"
+          ],
+          "criteria": [
+            "particle_life"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            8,
+            9,
+            10
+          ],
+          "state_fields": [
+            "current_station",
+            "muse_mood",
+            "crystals_collected",
+            "artist_position",
+            "interactions"
+          ],
+          "assets": [
+            "artist",
+            "muse",
+            "crystal",
+            "frame"
+          ],
+          "criteria": [
+            "shader_art",
+            "crystal_collection"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Three.js Arena</title>
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+    <header>
+        <h1>Three.js Arena</h1>
+        <nav>
+            <button class="nav-btn active" data-view="create">New Eval</button>
+            <button class="nav-btn" data-view="tasks">Tasks</button>
+            <button class="nav-btn" data-view="leaderboard">Leaderboard</button>
+            <button class="nav-btn" data-view="benchmarks">Benchmarks</button>
+        </nav>
+    </header>
+
+    <main>
+        <!-- Create -->
+        <section id="create-section" class="view">
+            <h2>New Evaluation</h2>
+            <form id="eval-form">
+                <div class="form-group">
+                    <label for="prompt">Prompt (describe the 3D game/scene)</label>
+                    <textarea id="prompt" rows="4" placeholder="e.g. Create a first-person shooter with WASD controls, enemy AI, and scoring"></textarea>
+                </div>
+                <div class="form-group">
+                    <label>Model + Harness Combinations to Compare <span style="color:#888;font-size:0.75rem">(same model can be added multiple times)</span></label>
+                    <div id="harness-rows" class="harness-rows"></div>
+                    <button type="button" id="add-harness-row" style="margin-top:0.5rem;font-size:0.8rem">+ Add Model</button>
+                </div>
+                <div class="form-row">
+                    <div class="form-group half">
+                        <label for="judge-harness">Judge Agent</label>
+                        <select id="judge-harness">
+                            <option value="qwencli+qwen3.7-plus" selected>QwenCLI + Qwen3.7+ (multimodal)</option>
+                            <option value="qwencli+qwen3-max">QwenCLI + Qwen3-Max</option>
+                            <option value="kimi+kimi-k3">Kimi CLI + K3</option>
+                            <option value="codex+gpt-5.6-sol">Codex + GPT-5.6-Sol</option>
+                        </select>
+                    </div>
+                    <div class="form-group half">
+                        <label for="judge-model">Criteria Model</label>
+                        <select id="judge-model">
+                            <option value="qwen3.7-plus" selected>qwen3.7-plus</option>
+                            <option value="qwen3-max">qwen3-max</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="form-row">
+                    <div class="form-group half">
+                        <label for="cli-timeout">CLI Timeout (s)</label>
+                        <input type="number" id="cli-timeout" value="3600" min="60" max="7200">
+                    </div>
+                    <div class="form-group half">
+                        <label for="judge-timeout">Judge Timeout (s)</label>
+                        <input type="number" id="judge-timeout" value="3600" min="60" max="7200">
+                    </div>
+                </div>
+                <button type="submit" id="submit-btn" class="primary">Start Evaluation</button>
+            </form>
+        </section>
+
+        <!-- Criteria Approval -->
+        <section id="criteria-section" class="view hidden">
+            <h2>Review & Edit Criteria</h2>
+            <p class="section-desc">AI generated these criteria. Edit, add, or remove before execution starts.</p>
+            <div id="criteria-editor"></div>
+            <div class="criteria-actions">
+                <button id="add-criterion-btn">+ Add Criterion</button>
+                <button id="approve-btn" class="primary">Approve & Execute</button>
+            </div>
+        </section>
+
+        <!-- Tasks -->
+        <section id="tasks-section" class="view hidden">
+            <h2>Evaluation Tasks</h2>
+            <div id="task-list"></div>
+        </section>
+
+        <!-- Leaderboard -->
+        <section id="leaderboard-section" class="view hidden">
+            <h2>Leaderboard</h2>
+            <div id="leaderboard-table"></div>
+        </section>
+
+        <!-- Benchmarks -->
+        <section id="benchmarks-section" class="view hidden">
+            <h2>Benchmark Suites</h2>
+            <div class="form-row">
+                <div class="form-group half">
+                    <label for="suite-select">Select Suite</label>
+                    <select id="suite-select"><option value="">-- Choose a suite --</option></select>
+                </div>
+                <div class="form-group half">
+                    <label for="suite-auto-approve">Criteria Review</label>
+                    <select id="suite-auto-approve">
+                        <option value="true" selected>Auto-approve (fast)</option>
+                        <option value="false">Review each prompt</option>
+                    </select>
+                </div>
+            </div>
+            <div id="suite-info" class="suite-info hidden"></div>
+
+            <div id="suite-prompts" class="suite-prompts hidden">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem">
+                    <h4 style="margin:0">Select Prompts to Run</h4>
+                    <div style="display:flex;gap:0.5rem">
+                        <button type="button" id="suite-select-all" style="font-size:0.7rem;padding:0.2rem 0.5rem">All</button>
+                        <button type="button" id="suite-select-none" style="font-size:0.7rem;padding:0.2rem 0.5rem">None</button>
+                    </div>
+                </div>
+                <div id="suite-prompt-list"></div>
+                <div id="suite-prompt-summary" style="margin-top:0.5rem;font-size:0.8rem;color:#888"></div>
+            </div>
+
+            <div class="form-group" id="suite-models-section" style="display:none">
+                <label>Models to Compare <span style="color:#888;font-size:0.75rem">(same model can be added multiple times)</span></label>
+                <div id="suite-model-rows" class="harness-rows"></div>
+                <button type="button" id="suite-add-model" style="margin-top:0.5rem;font-size:0.8rem">+ Add Model</button>
+            </div>
+
+            <div id="suite-run-summary" style="margin:1rem 0;font-size:0.85rem;color:#aaa"></div>
+            <button id="run-suite-btn" class="primary" disabled>Run Benchmark</button>
+        </section>
+
+        <!-- Results -->
+        <section id="results-section" class="view hidden">
+            <div class="results-header">
+                <h2 id="results-title">Results</h2>
+                <div>
+                    <span id="results-status" class="status-badge"></span>
+                    <button id="back-btn">Back</button>
+                </div>
+            </div>
+            <!-- Progress bar -->
+            <div id="progress-bar" class="hidden">
+                <div class="progress-stages">
+                    <span class="stage" data-stage="generating_criteria">Criteria</span>
+                    <span class="stage" data-stage="awaiting_approval">Review</span>
+                    <span class="stage" data-stage="running">Execute</span>
+                    <span class="stage" data-stage="judging">Judge</span>
+                    <span class="stage" data-stage="completed">Done</span>
+                </div>
+                <div class="progress-track"><div class="progress-fill"></div></div>
+            </div>
+            <div id="criteria-display"></div>
+            <div id="runs-comparison"></div>
+        </section>
+    </main>
+
+    <script src="/app.js"></script>
+</body>
+</html>

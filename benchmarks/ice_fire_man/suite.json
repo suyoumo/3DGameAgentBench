@@ -1,0 +1,91 @@
+{
+  "name": "Ice & Fire Man: Elemental Puzzle 3D",
+  "description": "3D cooperative puzzle platformer with dual character control (Ice Boy + Fire Girl), element-based puzzles, 10 levels, hazards, boss fights. Tests dual-character state management, element interactions, level design.",
+  "version": "2.0",
+  "assets": {
+    "cesium_man": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid (Ice Boy)"
+    },
+    "brain_stem": {
+      "url": "/assets/_shared/assets/brain_stem.glb",
+      "description": "Animated humanoid (Fire Girl)"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL provided .glb assets. DO NOT use raw GLTFLoader or primitive geometry as substitutes for characters/vehicles/creatures.\n3. Use Arena.Game, Arena.CharacterEntity, Arena.VehicleEntity, Arena.CameraController, Arena.CollisionUtils as provided.\n4. Expose window.__arena_state every frame with: { mode, player_position: {x,y,z}, entity_count, score, game_time, ... } (game-specific fields).\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All provided GLB assets MUST be loaded and visible in the scene. If a GLB fails to load, log the error and continue with a placeholder, but the load attempt MUST be in the code.\n7. The game must be immediately playable on load (no menu required to start).\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "ice_fire_elemental_puzzle",
+      "text": "Build a 3D cooperative puzzle platformer with dual character control (Ice Boy + Fire Girl), element-based puzzle mechanics, 10 hand-designed levels, hazards (spikes/lava/water/moving platforms), checkpoints, timer, level select, character switch mechanic (single player controls both), boss fights, and parallax scrolling backgrounds..\n\n## ENGINE\nUse arena-engine.js. Load cesium_man.glb as Ice Boy, brain_stem.glb as Fire Girl.\n\n## CHARACTERS\n- Ice Boy: immune to water/ice, freezes water (creates ice platforms), vulnerable to lava/fire\n- Fire Girl: immune to fire/lava, burns ropes (releases platforms), vulnerable to water/ice\n- Both: WASD movement, jump, interact (E)\n\n## ELEMENT INTERACTIONS\n- Ice Boy freezes water → creates ice platform (lasts 10s)\n- Fire Girl burns ropes → releases platform (falls/swings)\n- Colored gates: blue (Ice Boy only), red (Fire Girl only), green (both)\n- Switches: blue (Ice Boy), red (Fire Girl), green (both), timed (3-5s)\n- Ice blocks: pushable, float on water, melt in lava\n\n## 10 LEVELS\n1. Tutorial: movement, jumping, switching\n2. Abilities: freeze water, burn ropes\n3. Colored gates: blue/red gates, switches for each other\n4. Timed puzzles: timed switches, moving platforms\n5. Vertical climb: wall jumping, alternating hazards\n6. Ice block puzzles: push blocks onto switches, into water\n7. Hazard gauntlet: spikes, sawblades, crushing blocks, lasers\n8. Simultaneous actions: both characters act at same time\n9. Boss: Ice/Fire Elemental (alternating ice/fire attacks)\n10. Final: all mechanics combined, dual boss\n\n## HAZARDS\n- Spikes: instant death (floor/walls/ceiling)\n- Sawblades: rotating, moving on paths\n- Crushing blocks: fall when player underneath\n- Lasers: toggle on/off on timer\n- Lava: kills Ice Boy, Fire Girl immune\n- Water: kills Fire Girl, Ice Boy immune\n\n## WINDOW STATE\nwindow.__arena_state = { level, active_character: 'ice'|'fire', ice_position: {x,y,z}, fire_position: {x,y,z}, ice_alive, fire_alive, switches_activated, gems_collected, time_elapsed, checkpoint_reached }",
+      "difficulty": "expert",
+      "tags": [
+        "puzzle-platformer",
+        "dual-character",
+        "elements",
+        "co-op",
+        "hazards",
+        "levels",
+        "boss",
+        "checkpoints",
+        "timer",
+        "asset-integration"
+      ],
+      "expected_assets": [
+        "cesium_man",
+        "brain_stem"
+      ],
+      "criteria": [
+        {
+          "id": "dual_character_control",
+          "description": "Two characters: Ice Boy (cesium_man) and Fire Girl (brain_stem). Switch active character with Tab/Q. Both visible. Active character responds to WASD/jump.",
+          "check_type": "interaction",
+          "verification_hint": "Switch character, check active_character changes. Move active character, check position changes. Check other character stays."
+        },
+        {
+          "id": "element_immunities",
+          "description": "Ice Boy immune to water/ice, vulnerable to fire/lava. Fire Girl immune to fire/lava, vulnerable to water/ice. Contact with wrong element = death.",
+          "check_type": "interaction",
+          "verification_hint": "Move Ice Boy into water, check no death. Move into lava, check death. Reverse for Fire Girl."
+        },
+        {
+          "id": "element_abilities",
+          "description": "Ice Boy freezes water → ice platform (10s). Fire Girl burns ropes → releases platform. Abilities on E key.",
+          "check_type": "interaction",
+          "verification_hint": "Use Ice Boy ability near water, check ice platform appears. Use Fire Girl ability near rope, check platform releases."
+        },
+        {
+          "id": "colored_gates_and_switches",
+          "description": "Blue gate (Ice Boy only), red gate (Fire Girl only), green gate (both). Blue/red/green switches. Timed switches (3-5s). Linked switches (both simultaneous).",
+          "check_type": "interaction",
+          "verification_hint": "Try Ice Boy through red gate, check blocked. Activate blue switch with Ice Boy, check linked door opens."
+        },
+        {
+          "id": "10_levels_progression",
+          "description": "10 levels with increasing complexity. Tutorial → abilities → gates → timed → vertical → ice blocks → hazards → simultaneous → boss → final. Checkpoints. Timer.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check level data. Check level select. Check checkpoints. Check timer."
+        },
+        {
+          "id": "hazards_6_types",
+          "description": "Spikes (instant death), sawblades (rotating/moving), crushing blocks (fall when underneath), lasers (toggle on/off), lava (kills Ice Boy), water (kills Fire Girl).",
+          "check_type": "scene_graph",
+          "verification_hint": "Check hazard entities exist. Check spike kills. Check sawblade moves. Check laser toggles."
+        },
+        {
+          "id": "boss_fights_2",
+          "description": "Level 9: Ice/Fire Elemental (alternating attacks, 3 phases). Level 10: dual boss (both elements). Phase transitions. Attack patterns.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check boss entities. Check phase transitions. Check attack patterns."
+        },
+        {
+          "id": "gems_and_scoring",
+          "description": "3 gems per level. Collectible. Timer. Level select shows best time and gems. Star rating.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check gem entities. Collect gem, check gems_collected increments. Check timer."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

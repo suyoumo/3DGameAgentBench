@@ -1,0 +1,423 @@
+"""Leaderboard aggregation.
+
+The ranking rule this module enforces (P0-2): **a mean over different suites is not a
+comparison.** The previous version averaged each harness's scores over whatever suites it
+happened to run and sorted the result. In the current database 5 of the 6 harness pairs
+share *zero* suites and the sixth shares 3, so that sort was ordering harnesses by which
+questions they drew, not by how good they are.
+
+So the payload now separates three different things:
+
+* ``harnesses``  — per-harness descriptive stats. Honest about what they are: a summary of
+  that harness's own run set, NOT a rank. Each row carries the suites it covers.
+* ``ranking``    — the only apples-to-apples number. Computed over the intersection of
+  suites that every harness in the group actually ran, and omitted entirely when no group
+  shares at least ``MIN_SHARED`` items.
+* ``pairwise``   — paired comparison for every harness pair over their shared suites,
+  with ``n_shared`` always visible so a 3-suite "win" can't be read as a verdict.
+
+``by_tier`` stratifies by ``difficulty_tier`` from suite.json, because an easy-suite mean
+and an expert-suite mean are not the same quantity either. Only 21 of 81 suites declare a
+tier today; the rest report as ``unrated`` rather than being silently folded in.
+"""
+
+from __future__ import annotations
+
+import itertools
+from collections import defaultdict
+
+from fastapi import APIRouter, Depends
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.database import get_db
+from app.models import EvalTask, JudgeResult, ModelRun
+from app.services.scoring import (
+    EVIDENCE_NOT_EVALUATED,
+    STATUS_COMPLETED,
+    STATUS_UNMEASURABLE,
+)
+from app.services.suite_runner import get_suite
+
+router = APIRouter(prefix="/api", tags=["leaderboard"])
+
+# Below this many shared suites a paired mean is noise. Reported, but never ranked.
+MIN_SHARED = 5
+# Guard on the subset search below; harnesses beyond this are trimmed to the most-run ones.
+MAX_GROUP_SEARCH = 12
+
+TIER_ORDER = ["easy", "medium", "hard", "expert", "unrated"]
+
+_tier_cache: dict[str, str] = {}
+
+
+def _tier_of(suite_id: str | None) -> str:
+    """difficulty_tier from suite.json, or 'unrated'. Cached — this is a hot path."""
+    if not suite_id:
+        return "unrated"
+    if suite_id not in _tier_cache:
+        suite = get_suite(suite_id) or {}
+        tier = str(suite.get("difficulty_tier") or "").strip().lower()
+        _tier_cache[suite_id] = tier if tier in TIER_ORDER else "unrated"
+    return _tier_cache[suite_id]
+
+
+def _item_key(task: EvalTask) -> str:
+    """The unit of comparison: one prompt of one suite.
+
+    Every task in this database holds exactly one run (one harness), so pairing has to
+    happen on the suite/prompt identity, not on task_id.
+    """
+    if task.suite_id:
+        return f"{task.suite_id}/{task.prompt_id}" if task.prompt_id else task.suite_id
+    return f"task:{task.id}"
+
+
+def _mean(values: list[float]) -> float:
+    return sum(values) / len(values) if values else 0.0
+
+
+def _best_group(items_by_harness: dict[str, set[str]], min_shared: int):
+    """Largest set of harnesses that all ran at least `min_shared` of the same items.
+
+    Prefers more harnesses first, then more shared items. Returns (harness_ids, shared)
+    or None when nothing qualifies.
+    """
+    hids = sorted(items_by_harness, key=lambda h: (-len(items_by_harness[h]), h))
+    hids = hids[:MAX_GROUP_SEARCH]
+    for size in range(len(hids), 1, -1):
+        best = None
+        for combo in itertools.combinations(hids, size):
+            shared = set.intersection(*(items_by_harness[h] for h in combo))
+            if len(shared) >= min_shared and (best is None or len(shared) > len(best[1])):
+                best = (list(combo), shared)
+        if best:
+            return best
+    return None
+
+
+@router.get("/leaderboard")
+async def get_leaderboard(db: AsyncSession = Depends(get_db)):
+    """Per-harness stats, a paired ranking when one is possible, and tier strata.
+
+    Runs with ``score IS NULL`` never enter any mean: a run the judge could not measure
+    (``status='unmeasurable'``) is a harness failure, not a 0.0 the model earned. Those
+    are surfaced as ``unmeasurable_count`` instead.
+    """
+    tasks = {t.id: t for t in (await db.execute(select(EvalTask))).scalars().all()}
+    runs = (await db.execute(select(ModelRun))).scalars().all()
+
+    # criteria pass counts, excluding rows the judge never actually returned a verdict for
+    judged: dict[str, tuple[int, int]] = {}
+    rows = (await db.execute(
+        select(JudgeResult.run_id, JudgeResult.passed, JudgeResult.evidence_type)
+    )).all()
+    for run_id, passed, evidence_type in rows:
+        if evidence_type == EVIDENCE_NOT_EVALUATED:
+            continue
+        p, n = judged.get(run_id, (0, 0))
+        judged[run_id] = (p + (1 if passed else 0), n + 1)
+
+    stats: dict[str, dict] = {}
+    # harness -> item_key -> [scores]   (a repeat of the same item is averaged, not double-counted)
+    matrix: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
+    tier_scores: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
+    items_seen: set[str] = set()
+
+    for run in runs:
+        task = tasks.get(run.task_id)
+        if not task:
+            continue
+        hid = run.model
+        s = stats.setdefault(hid, {
+            "harness_id": hid,
+            "display_name": run.display_name,
+            "scores": [],
+            "times_ms": [],
+            "criteria_passed": 0,
+            "criteria_judged": 0,
+            "unmeasurable_count": 0,
+            "unmeasurable_reasons": defaultdict(int),
+            "failed_count": 0,
+            "cancelled_count": 0,
+            "unjudged_count": 0,
+            "suite_ids": set(),
+        })
+
+        if run.status == STATUS_UNMEASURABLE or run.unmeasurable_reason:
+            s["unmeasurable_count"] += 1
+            s["unmeasurable_reasons"][run.unmeasurable_reason or "unknown"] += 1
+            continue
+        if run.status == STATUS_COMPLETED and run.score is None:
+            # Generated fine, judging hasn't happened (or is in flight). Not a failure of
+            # anything — just not a data point yet.
+            s["unjudged_count"] += 1
+            continue
+        if run.status == "cancelled":
+            # Abandoned mid-generation (process killed / orchestrator restart). Neither the model's
+            # failure nor a judging failure — counted so it stays visible, never folded into a mean.
+            s["cancelled_count"] += 1
+            continue
+        if run.status == "failed":
+            # A model failure (generation errored or timed out), so it belongs in the denominator
+            # as a count — but never in a mean, even on the 3 runs that DO carry a score. Those
+            # timed out mid-generation and the partial artefact happened to pass every criterion;
+            # counting a 2400s timeout as a 1.0 would reward not finishing. Keep this branch
+            # ahead of the score check.
+            s["failed_count"] += 1
+            continue
+        if run.status != STATUS_COMPLETED or run.score is None:
+            continue
+
+        key = _item_key(task)
+        items_seen.add(key)
+        matrix[hid][key].append(run.score)
+        tier_scores[hid][_tier_of(task.suite_id)].append(run.score)
+        s["scores"].append(run.score)
+        s["times_ms"].append(run.generation_time_ms or 0)
+        if task.suite_id:
+            s["suite_ids"].add(task.suite_id)
+        p, n = judged.get(run.id, (0, 0))
+        s["criteria_passed"] += p
+        s["criteria_judged"] += n
+
+    items_by_harness = {h: set(m) for h, m in matrix.items() if m}
+
+    harnesses = []
+    for hid, s in stats.items():
+        n = len(s["scores"])
+        harnesses.append({
+            "harness_id": hid,
+            "display_name": s["display_name"],
+            "avg_score": round(_mean(s["scores"]), 3) if n else None,
+            "task_count": n,
+            "suite_count": len(s["suite_ids"]),
+            "criteria_passed": s["criteria_passed"],
+            # denominator = criteria with a real verdict, not len(criteria_json)
+            "criteria_total": s["criteria_judged"],
+            "pass_rate": round(s["criteria_passed"] / s["criteria_judged"], 3) if s["criteria_judged"] else None,
+            "avg_time_s": round(_mean(s["times_ms"]) / 1000, 1) if n else None,
+            "unmeasurable_count": s["unmeasurable_count"],
+            "unmeasurable_reasons": dict(s["unmeasurable_reasons"]),
+            "failed_count": s["failed_count"],
+            "cancelled_count": s["cancelled_count"],
+            "unjudged_count": s["unjudged_count"],
+            "by_tier": {
+                tier: {"n": len(v), "mean": round(_mean(v), 3)}
+                for tier, v in sorted(tier_scores[hid].items(), key=lambda kv: TIER_ORDER.index(kv[0]))
+            },
+            "suites": sorted(s["suite_ids"]),
+        })
+    # Harnesses with no scored run at all sort last — they have no mean, not a mean of 0.
+    harnesses.sort(key=lambda x: (x["avg_score"] is not None, x["avg_score"] or 0), reverse=True)
+
+    # ── pairwise paired comparison over shared items only ──
+    pairwise = []
+    for a, b in itertools.combinations(sorted(items_by_harness), 2):
+        shared = sorted(items_by_harness[a] & items_by_harness[b])
+        name = {h["harness_id"]: h["display_name"] for h in harnesses}
+        wins = losses = ties = 0
+        ma, mb = [], []
+        for key in shared:
+            sa, sb = _mean(matrix[a][key]), _mean(matrix[b][key])
+            ma.append(sa)
+            mb.append(sb)
+            if sa > sb + 1e-9:
+                wins += 1
+            elif sb > sa + 1e-9:
+                losses += 1
+            else:
+                ties += 1
+        pairwise.append({
+            "a": a, "b": b,
+            "a_name": name.get(a, a), "b_name": name.get(b, b),
+            "n_shared": len(shared),
+            "mean_a": round(_mean(ma), 3) if ma else None,
+            "mean_b": round(_mean(mb), 3) if mb else None,
+            "delta": round(_mean(ma) - _mean(mb), 3) if ma else None,
+            "a_wins": wins, "b_wins": losses, "ties": ties,
+            "sufficient": len(shared) >= MIN_SHARED,
+            "shared_items": shared[:40],
+        })
+    pairwise.sort(key=lambda p: -p["n_shared"])
+
+    # ── the one ranking that is actually a comparison ──
+    ranking = None
+    group = _best_group(items_by_harness, MIN_SHARED)
+    if group:
+        gids, shared = group
+        name = {h["harness_id"]: h["display_name"] for h in harnesses}
+        ranking = {
+            "harness_ids": gids,
+            "shared_count": len(shared),
+            "shared_items": sorted(shared)[:40],
+            "rows": sorted(
+                [{
+                    "harness_id": h,
+                    "display_name": name.get(h, h),
+                    "mean": round(_mean([_mean(matrix[h][k]) for k in shared]), 3),
+                    "n": len(shared),
+                } for h in gids],
+                key=lambda r: -r["mean"],
+            ),
+        }
+
+    # ── warnings: say out loud when the numbers are not comparable ──
+    warnings: list[str] = []
+    if ranking is None and len(items_by_harness) > 1:
+        best_pair = pairwise[0] if pairwise else None
+        detail = f"best overlap is {best_pair['n_shared']} suite(s)" if best_pair else "no overlap at all"
+        warnings.append(
+            f"No two harnesses share {MIN_SHARED}+ suites ({detail}), so there is no valid "
+            f"ranking. The per-harness averages below describe different question sets and "
+            f"must not be read as a comparison."
+        )
+    elif ranking and len(ranking["harness_ids"]) < len(items_by_harness):
+        excluded = sorted(set(items_by_harness) - set(ranking["harness_ids"]))
+        warnings.append(
+            f"Ranked on {ranking['shared_count']} shared suites; "
+            f"{len(excluded)} harness(es) excluded for insufficient overlap: {', '.join(excluded)}."
+        )
+    zero_overlap = [f"{p['a_name']} vs {p['b_name']}" for p in pairwise if p["n_shared"] == 0]
+    if zero_overlap:
+        warnings.append(
+            f"{len(zero_overlap)} harness pair(s) share no suite at all: {'; '.join(zero_overlap[:6])}"
+            + (" …" if len(zero_overlap) > 6 else "")
+        )
+    unmeasurable_total = sum(h["unmeasurable_count"] for h in harnesses)
+    if unmeasurable_total:
+        warnings.append(
+            f"{unmeasurable_total} run(s) are unmeasurable (judge failure, not model failure) "
+            f"and are excluded from every mean. Re-judge them to get a score."
+        )
+    thin = [h["display_name"] for h in harnesses if 0 < h["task_count"] < MIN_SHARED]
+    if thin:
+        warnings.append(f"Fewer than {MIN_SHARED} scored runs: {', '.join(thin)} — treat as anecdote.")
+
+    # ── tier strata ──
+    by_tier: dict[str, list[dict]] = {}
+    for tier in TIER_ORDER:
+        rows_t = [{
+            "harness_id": hid,
+            "display_name": stats[hid]["display_name"],
+            "n": len(tier_scores[hid][tier]),
+            "mean": round(_mean(tier_scores[hid][tier]), 3),
+        } for hid in items_by_harness if tier_scores[hid].get(tier)]
+        if rows_t:
+            by_tier[tier] = sorted(rows_t, key=lambda r: -r["mean"])
+
+    return {
+        "harnesses": harnesses,
+        "ranking": ranking,
+        "pairwise": pairwise,
+        "by_tier": by_tier,
+        "tier_order": [t for t in TIER_ORDER if t in by_tier],
+        "warnings": warnings,
+        "totals": {
+            "items_evaluated": len(items_seen),
+            "harnesses": len(harnesses),
+            "min_shared_for_ranking": MIN_SHARED,
+            "unmeasurable_runs": unmeasurable_total,
+        },
+    }
+
+
+@router.get("/diagnostics")
+async def get_diagnostics(harness_id: str | None = None, db: AsyncSession = Depends(get_db)):
+    """Aggregate failure categories across judge results — reveals the TYPE of weakness.
+
+    Rows with ``evidence_type='not_evaluated'`` are skipped: the judge never returned a
+    verdict for those criteria, so counting them as failures would attribute our own
+    harness failures to the model. Runs that are wholly unmeasurable are skipped for the
+    same reason and reported separately.
+    """
+    q = select(JudgeResult, ModelRun).join(ModelRun, JudgeResult.run_id == ModelRun.id)
+    if harness_id:
+        q = q.where(ModelRun.model == harness_id)
+    pairs = (await db.execute(q)).all()
+
+    skipped_not_evaluated = 0
+    skipped_unmeasurable = 0
+    unmeasurable_runs: dict[str, int] = {}
+    kept: list[tuple[JudgeResult, ModelRun]] = []
+    for jr, run in pairs:
+        if run.status == STATUS_UNMEASURABLE:
+            skipped_unmeasurable += 1
+            unmeasurable_runs.setdefault(run.id, 0)
+            unmeasurable_runs[run.id] += 1
+            continue
+        if jr.evidence_type == EVIDENCE_NOT_EVALUATED:
+            skipped_not_evaluated += 1
+            continue
+        kept.append((jr, run))
+
+    category_counts: dict[str, int] = {}
+    task_map: dict[str, dict] = {}
+    for jr, run in kept:
+        if not jr.passed:
+            cat = jr.failure_category or "unknown"
+            category_counts[cat] = category_counts.get(cat, 0) + 1
+
+        tm = task_map.setdefault(run.task_id, {
+            "task_id": run.task_id,
+            "harness": run.display_name,
+            "failed_categories": {},
+            "passed": 0,
+            "failed": 0,
+        })
+        if jr.passed:
+            tm["passed"] += 1
+        else:
+            tm["failed"] += 1
+            cat = jr.failure_category or "unknown"
+            tm["failed_categories"][cat] = tm["failed_categories"].get(cat, 0) + 1
+
+    total_failures = sum(category_counts.values())
+    return {
+        "total_criteria_judged": len(kept),
+        "total_failures": total_failures,
+        "excluded_not_evaluated": skipped_not_evaluated,
+        "excluded_unmeasurable_rows": skipped_unmeasurable,
+        "unmeasurable_run_count": len(unmeasurable_runs),
+        "category_counts": dict(sorted(category_counts.items(), key=lambda x: -x[1])),
+        "category_pct": {k: round(v / total_failures * 100, 1)
+                         for k, v in category_counts.items()} if total_failures else {},
+        "per_task": list(task_map.values()),
+    }
+
+
+@router.get("/leaderboard/{harness_id}/history")
+async def get_harness_history(harness_id: str, db: AsyncSession = Depends(get_db)):
+    """Per-suite results for one harness, newest first.
+
+    Unmeasurable runs are included with ``score: null`` and their reason — hiding them
+    would make a harness that the judge kept failing on look like it simply ran fewer
+    suites.
+    """
+    rows = (await db.execute(
+        select(ModelRun, EvalTask)
+        .join(EvalTask, ModelRun.task_id == EvalTask.id)
+        .where(
+            ModelRun.model == harness_id,
+            # Include cancelled for the same reason as unmeasurable/failed below: hiding them
+            # would make a harness look like it ran fewer suites than it actually attempted.
+            ModelRun.status.in_([STATUS_COMPLETED, STATUS_UNMEASURABLE, "failed", "cancelled"]),
+        )
+        .order_by(EvalTask.created_at.desc())
+    )).all()
+
+    history = []
+    for run, task in rows:
+        history.append({
+            "task_id": task.id,
+            "suite_id": task.suite_id,
+            "prompt_id": task.prompt_id,
+            "tier": _tier_of(task.suite_id),
+            "prompt": (task.display_title or task.prompt)[:80],
+            "status": run.status,
+            "score": run.score,
+            "unmeasurable_reason": run.unmeasurable_reason,
+            "time_s": round((run.generation_time_ms or 0) / 1000, 1),
+            "created_at": task.created_at.isoformat(),
+        })
+    return history

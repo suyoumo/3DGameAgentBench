@@ -1,0 +1,201 @@
+{
+  "name": "Dungeon Crawler",
+  "description": "Procedural dungeon exploration: fog of war, trap systems, treasure rooms, monster AI with patrol/chase, torch lighting, door mechanics, minimap discovery. Tests procedural generation, visibility systems, pathfinding AI, atmosphere.",
+  "version": "1.0",
+  "assets": {
+    "dungeon_env": {
+      "url": "/assets/dungeon_crawler/assets/dungeon.glb",
+      "description": "Detailed dungeon environment model (7.9MB) - use as reference/inspiration for procedural dungeon geometry"
+    },
+    "hero": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - player hero character"
+    },
+    "monster": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated creature - dungeon monster (patrol/chase AI)"
+    },
+    "treasure": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - legendary treasure artifact"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CharacterEntity, Arena.CameraController, Arena.CollisionUtils.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All 4 GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "depths_of_darkness",
+      "text": "Build a dungeon crawler exploration game on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD, minimap\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.minimap` — .addEntity(entity, color, size), .update(centerPos)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `Arena.CollisionUtils.checkDistance(a,b,r)`, `.resolveCollisions(entity, obstacles)`\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## GAME LOGIC TO IMPLEMENT\n\n### 1. PROCEDURAL DUNGEON GENERATION\n- Grid-based dungeon: 20x20 cells, each cell = 4x4 meters\n- Algorithm: recursive backtracker (perfect maze) + 30% random wall removal (loops)\n- Cell types: corridor, room (3x3 to 5x5 open areas), treasure room, trap room, boss room\n- 5 rooms minimum, connected by corridors (2m wide)\n- Walls: 3m high, stone texture (procedural: gray with mortar lines)\n- Floor: dark stone tiles (grid pattern)\n- Ceiling: 3m high, dark (barely visible)\n- Doors between rooms (wooden, 2m wide, open on approach)\n- Stairs down at boss room (level exit)\n- Generate new layout each playthrough (seeded random)\n\n### 2. FOG OF WAR & LIGHTING\n- Player carries torch: PointLight (warm orange, range 8m, intensity 2)\n- Fog of war: cells beyond 10m from player are BLACK (not rendered)\n- Explored cells: dim ambient (0.1) — remembered but dark\n- Unexplored cells: completely hidden (black plane overlay)\n- Torch flicker: intensity varies ±20% with noise (sin + random)\n- Wall torches: fixed PointLights in rooms (range 5m, dimmer)\n- Minimap reveals only explored areas\n- Atmosphere: dark, oppressive, mysterious\n\n### 3. PLAYER HERO (cesium_man.glb)\n- Load cesium_man.glb as hero (scale 1.0)\n- WASD movement (4 m/s), Shift sprint (6 m/s, makes noise)\n- E: interact (open doors, pick up items, pull levers)\n- Space: attack (melee, 2m range, 30 damage, 0.5s cooldown)\n- Health: 100 HP, no regen (healing potions only)\n- Torch in hand: visual flame particle effect\n- Movement animations: Idle/Walk/Run\n- Camera: top-down isometric (0, 12, 8), follows player\n- Footstep noise radius: walk=3m, sprint=8m (attracts monsters)\n\n### 4. MONSTER AI (fox.glb × 6-10)\n- Load fox.glb as dungeon monsters (scale 1.2x, red-tinted material)\n- Spawn: 6 on level 1, +2 per level\n- Stats: HP=60, speed=3 m/s (patrol) / 5 m/s (chase), damage=15\n- AI state machine:\n  - PATROL: follow waypoint loop (4-6 waypoints per monster)\n  - ALERT: heard noise, move toward sound source, look around 3s\n  - CHASE: spotted player (within 6m AND line of sight), pursue\n  - ATTACK: within 1.5m, lunge every 1.2s\n  - SEARCH: lost player (no LOS for 5s), check last known position\n  - RETURN: after 10s search, go back to patrol route\n- Line of sight: raycast check (blocked by walls)\n- Noise detection: hear player sprint within 8m, walk within 3m\n- Monsters don't enter treasure rooms (warded)\n- Death: fade out + particle burst, drop 20% chance healing potion\n\n### 5. TRAP SYSTEM\n- 3 trap types per level:\n  - Spike trap: floor tiles that shoot up (2m high, 25 dmg), triggered by stepping\n  - Arrow trap: wall-mounted, fires across corridor (20 dmg), triggered by proximity\n  - Poison gas: fills room section (5 dmg/sec for 3s), triggered by door open\n- Visual tells: spike holes in floor, arrow slits in walls, green tint for gas\n- Traps are visible if player looks carefully (subtle geometry differences)\n- Traps can be triggered by monsters too\n- HUD: damage flash + \"TRAP!\" warning\n- 1/3 traps are visible, 2/3 are hidden (discovered by triggering)\n\n### 6. TREASURE & ITEMS\n- Treasure chests (procedural box geometry, gold trim): 3-5 per level\n  - Contents: healing potion (+30 HP), gold (score), key (opens locked door)\n- Legendary treasure: damaged_helmet.glb in hidden room (score +1000)\n- Healing potions: red glowing spheres on ground\n- Keys: gold glowing objects, needed for boss room door\n- Locked doors: require key, visual indicator (gold lock)\n- Score: gold=10, potion=50, treasure=200, legendary=1000, level clear=500\n\n### 7. DOOR MECHANICS\n- Doors: wooden panels between rooms\n- Auto-open: player within 1.5m → door slides open (1s animation)\n- Auto-close: 3s after player passes through\n- Locked doors: need key, \"LOCKED\" prompt if no key\n- Boss door: requires killing all monsters in adjacent rooms\n- Door blocks monster pathing when closed\n- Sound: door creak (visual: slight shake)\n\n### 8. LEVEL PROGRESSION\n- Level 1: 6 monsters, 3 traps, 3 chests, 1 key\n- Each level: +2 monsters, +1 trap, +1 chest, harder layout\n- Boss room: larger room with 2 elite monsters (HP=150, speed=4)\n- Stairs down: in boss room, appears after elites dead\n- Level transition: fade to black, generate new dungeon, heal 20%\n- HUD: \"LEVEL X\" indicator\n- Difficulty scaling: monster HP +10% per level, trap damage +5 per level\n\n### 9. HUD & MINIMAP\n- Top-left: Health bar (red) + \"HP: XX/100\"\n- Top-right: Level + Score + Gold count\n- Bottom-left: Inventory (potions × N, keys × N)\n- Bottom-right: Minimap (explored areas only)\n  - Player: white dot\n  - Monsters (in LOS): red dots\n  - Treasures (discovered): gold dots\n  - Doors: brown lines\n  - Unexplored: black\n- Center: Interaction prompts (\"Press E to open\", \"Press E to pick up\")\n- Damage flash: red screen edge on hit\n\n### 10. WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  level: currentLevel,\n  player_hp: health,\n  score: totalScore,\n  gold: goldCount,\n  potions: potionCount,\n  keys: keyCount,\n  monsters_alive: aliveMonsters,\n  monsters_total: totalMonsters,\n  traps_triggered: triggeredTraps,\n  treasures_found: foundTreasures,\n  rooms_explored: exploredRooms,\n  rooms_total: totalRooms,\n  player_position: {x, y, z},\n  game_over: isGameOver,\n  has_legendary: hasLegendaryTreasure,\n  boss_defeated: isBossDead\n};\n```",
+      "difficulty": "hard",
+      "tags": [
+        "dungeon",
+        "procedural-generation",
+        "fog-of-war",
+        "stealth",
+        "trap-system",
+        "treasure-hunt",
+        "monster-ai",
+        "line-of-sight",
+        "noise-detection",
+        "level-progression",
+        "minimap-discovery"
+      ],
+      "expected_assets": [
+        "dungeon_env",
+        "hero",
+        "monster",
+        "treasure"
+      ],
+      "criteria": [
+        {
+          "id": "asset_loading_and_dungeon",
+          "description": "All 4 GLB assets loaded. Procedural dungeon is generated with walls, corridors, and rooms. Dungeon layout is non-trivial (multiple rooms connected by corridors).",
+          "check_type": "scene_graph",
+          "verification_hint": "Check window.__arena_state exists. Verify rooms_total > 5. Check scene has wall geometry (many box meshes). Verify hero character is visible."
+        },
+        {
+          "id": "player_movement_and_collision",
+          "description": "Player moves with WASD through corridors. Collision with walls prevents walking through. Player can enter rooms. Sprint works with Shift.",
+          "check_type": "input_response",
+          "verification_hint": "Send W for 2s, verify player_position changes. Try to walk into wall, verify position doesn't change beyond wall boundary. Verify rooms_explored increases as player moves."
+        },
+        {
+          "id": "fog_of_war_lighting",
+          "description": "Scene is dark with torch lighting. Areas far from player are not visible. Explored areas remain dimly visible. Torch flickers.",
+          "check_type": "visual",
+          "verification_hint": "Compare screenshot at start vs after moving to new area. Verify dark areas exist. Check if light intensity varies (flicker). Verify rooms_explored < rooms_total initially."
+        },
+        {
+          "id": "monster_patrol_and_chase",
+          "description": "Monsters (fox.glb) patrol waypoints. When player is within detection range with line of sight, monsters chase. Monsters attack when close.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Observe monster positions over 5s: verify they move along patrol routes. Move player toward monster, verify it changes direction to chase. Verify player_hp decreases when monster is in attack range."
+        },
+        {
+          "id": "trap_system",
+          "description": "Traps exist in the dungeon. They trigger when player steps on/near them. Traps deal damage. Visual indicators present for some traps.",
+          "check_type": "interaction",
+          "verification_hint": "Move player through corridors, verify traps_triggered increases. Verify player_hp decreases when trap triggers. Check for visual trap geometry in scene."
+        },
+        {
+          "id": "treasure_collection",
+          "description": "Treasure chests exist. Player collects items by pressing E. Score increases. Inventory updates (potions, keys, gold).",
+          "check_type": "interaction",
+          "verification_hint": "Move player near a chest, press E, verify score increases and inventory changes. Verify treasures_found increments."
+        },
+        {
+          "id": "door_mechanics",
+          "description": "Doors exist between rooms. They open when player approaches. Locked doors require keys. Doors block monster movement when closed.",
+          "check_type": "interaction",
+          "verification_hint": "Approach a door, verify it opens (geometry moves). Try locked door without key, verify 'LOCKED' prompt. Verify monsters can't pass through closed doors."
+        },
+        {
+          "id": "minimap_discovery",
+          "description": "Minimap shows only explored areas. New areas appear on minimap as player discovers them. Monster/treasure markers appear when in line of sight.",
+          "check_type": "state_change",
+          "verification_hint": "Check rooms_explored starts low (< rooms_total). Move to new room, verify rooms_explored increases. Verify minimap updates (visual check via screenshot)."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [
+            "rooms_explored",
+            "rooms_total",
+            "game_over"
+          ],
+          "assets": [
+            "dungeon_env",
+            "hero",
+            "monster",
+            "treasure"
+          ],
+          "criteria": [
+            "asset_loading_and_dungeon",
+            "fog_of_war_lighting"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4
+          ],
+          "state_fields": [
+            "player_hp",
+            "potions",
+            "player_position",
+            "has_legendary"
+          ],
+          "assets": [
+            "dungeon_env",
+            "hero",
+            "monster",
+            "treasure"
+          ],
+          "criteria": [
+            "player_movement_and_collision",
+            "monster_patrol_and_chase"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            5,
+            6
+          ],
+          "state_fields": [
+            "score",
+            "gold",
+            "keys",
+            "traps_triggered"
+          ],
+          "assets": [
+            "dungeon_env",
+            "hero",
+            "monster",
+            "treasure"
+          ],
+          "criteria": [
+            "trap_system",
+            "treasure_collection"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            7,
+            8,
+            9
+          ],
+          "state_fields": [
+            "level",
+            "monsters_alive",
+            "monsters_total",
+            "treasures_found",
+            "boss_defeated"
+          ],
+          "assets": [
+            "dungeon_env",
+            "hero",
+            "monster",
+            "treasure"
+          ],
+          "criteria": [
+            "door_mechanics",
+            "minimap_discovery"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

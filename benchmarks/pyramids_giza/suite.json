@@ -1,0 +1,199 @@
+{
+  "name": "Pyramids of Giza: Tomb Explorer",
+  "description": "吉萨金字塔考古探索体验：外部→内部墓室探索、陷阱机关、宝藏发现、建造理论演示、狮身人面像、尼罗河环境。测试金字塔几何、内部空间、机关交互、考古叙事、沙漠环境。",
+  "version": "1.0",
+  "assets": {
+    "explorer": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - archaeologist explorer"
+    },
+    "guardian": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - repurposed as Anubis guardian / desert creature"
+    },
+    "treasure": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - pharaoh's death mask / golden artifact"
+    },
+    "stone_block": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - pyramid construction block / trap mechanism"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CharacterEntity, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All 4 GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "pharaohs_tomb",
+      "text": "Build a Pyramids of Giza tomb exploration experience on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## EXPERIENCE LOGIC TO IMPLEMENT\n\n### 1. GIZA PLATEAU ENVIRONMENT\n- 3 pyramids (correct relative sizes):\n  - Khufu (Great): 230m base, 146m high\n  - Khafre: 215m base, 136m high (appears taller on higher ground)\n  - Menkaure: 105m base, 65m high\n- Pyramid geometry: 4-sided, limestone blocks (procedural texture)\n  - Khufu: 2.3M blocks represented (grid pattern on surface)\n  - Casing stones: smooth white top sections (Khafre retains some)\n  - Entrance: north face, 17m above ground (descending passage)\n- Great Sphinx: 73m long, 20m high (lion body + human head)\n  - Position: east of Khafre, facing east\n  - Weathered: erosion texture, missing nose\n  - Paws: extended forward, temple between them\n- Desert: sand plane (1km × 1km), dune undulations\n- Nile: distant green strip (west), palm trees\n- Sky: clear blue, harsh sun, heat haze at horizon\n- Modern: tourist paths, information signs, camel area\n\n### 2. PYRAMID INTERIOR (Great Pyramid)\n- Enter through north face entrance (E key):\n- Descending passage: 1.2m wide, 1.5m high, 26° down, 105m long\n  - Claustrophobic: camera close, torch light only\n  - Steps worn in floor\n- Subterranean chamber: 14m × 7m, unfinished (rough walls)\n  - Pit in floor (bottomless darkness)\n  - Dead end: \"This passage leads nowhere\"\n- Ascending passage: 39m up at 26°\n  - Granite plugs (3 massive blocks, bypassed via tunnel)\n- Grand Gallery: 47m long, 8.6m high, corbelled walls\n  - Dramatic: towering narrow space, stepped ceiling\n  - 26 pairs of slots in walls (for blocking stones)\n  - Ramp on floor (wooden, for dragging)\n- King's Chamber: 10.5m × 5.2m × 5.8m\n  - Red Aswan granite walls (polished)\n  - Sarcophagus: granite box (empty, lid missing)\n  - 5 relieving chambers above (hidden, structural)\n  - Air shafts: 2 narrow channels to outside (stars aligned)\n- Queen's Chamber: smaller, niche in wall, sealed shafts\n- Interactive: torch lighting (T key), examine walls (E)\n\n### 3. TRAP MECHANISMS\n- 5 traps in passages:\n  1. Falling portcullis: granite slab drops (triggered by pressure plate)\n     - Warning: grinding sound visual (particles)\n     - Dodge: sprint through before it falls (2s window)\n  2. Pit trap: floor section collapses (3m deep)\n     - Visual: slightly different colored floor\n     - Recovery: climb out (E key, 2s)\n  3. Arrow slits: wall holes fire projectiles\n     - Pattern: 3 volleys, 1s between\n     - Safe zone: alcove in wall\n  4. Sand flood: ceiling opens, sand pours in\n     - Room fills slowly (30s to full)\n     - Escape: find exit before buried\n  5. Rolling boulder: stone sphere chases (Indiana Jones style)\n     - Triggered in descending passage\n     - Run! (sprint to outrun, 5s)\n- Trap indicators: subtle visual cues (scratches, discoloration)\n- HUD: \"DANGER!\" flash when trap triggers\n- Health: 3 hits before \"expedition failed\" (restart at entrance)\n\n### 4. TREASURE DISCOVERY (damaged_helmet.glb × 6)\n- Load damaged_helmet.glb as pharaoh artifacts:\n  1. Golden death mask (King's Chamber, on sarcophagus)\n  2. Canopic jars (Queen's Chamber niche)\n  3. Scarab amulet (Grand Gallery wall slot)\n  4. Papyrus scroll (Subterranean Chamber)\n  5. Ankh pendant (Sphinx temple)\n  6. Pharaoh's seal (hidden passage behind King's Chamber)\n- Collect: walk within 2m + E key\n- Each unlocks: Egyptian mythology fact\n- Visual: golden glow, floating, rotating, spotlight\n- Collection: \"Pharaoh's Treasures: X/6\"\n- All 6: \"Master Archaeologist\" + golden light burst\n- Secret: 6th treasure requires solving puzzle (align air shafts)\n\n### 5. CONSTRUCTION THEORY (B key)\n- Demonstrates 3 construction theories:\n- Theory 1: Straight ramp\n  - Shows: massive ramp from ground to pyramid top\n  - Animation: blocks (stone_block.glb) slide up ramp\n  - Problem: ramp would be 1.6km long (shows scale)\n- Theory 2: Spiral ramp\n  - Shows: ramp wrapping around pyramid exterior\n  - Animation: blocks spiral upward\n  - Advantage: shorter ramp, follows construction\n- Theory 3: Internal ramp (Jean-Pierre Houdin)\n  - Shows: ramp inside pyramid structure\n  - Animation: blocks move through internal tunnel\n  - Evidence: micro-gravimetry anomalies\n- Interactive: switch theories (1/2/3), watch animation\n- Workers: 100 cesium_man.glb pulling blocks (rope animation)\n- Timeline: pyramid builds layer by layer (200 layers, speed up)\n\n### 6. SPHINX EXPLORATION\n- Walk around Sphinx (73m long):\n- Scale: player tiny next to 20m high head\n- Face: weathered, traces of red paint\n- Paws: massive, temple between them\n- Dream Stele: between paws (Thutmose IV story)\n- Interactive:\n  - Climb paw (E): view from paw level\n  - Enter temple: small chamber, offering table\n  - Night: Sphinx illuminated (spotlights)\n- Guardian (fox.glb × 2): Anubis figures flanking Sphinx\n  - Jackal-headed (fox shape works)\n  - Glow eyes at night\n  - Click: Egyptian afterlife info\n\n### 7. DESERT ENVIRONMENT\n- Sand: procedural dunes (Perlin noise, 5m amplitude)\n- Wind: sand particles blowing (500 particles, horizontal)\n- Heat haze: distortion effect at ground level\n- Sun: harsh directional light, minimal shadows\n- Time of day (D key):\n  - Dawn: pink/orange, long shadows, cool\n  - Noon: white, harsh, short shadows\n  - Dusk: golden, dramatic, long shadows east\n  - Night: moonlit, blue, stars, pyramids silhouetted\n- Sandstorm (W key): visibility drops to 10m, orange sky\n  - Particles: 2000 sand grains, horizontal\n  - Sound visual: screen shake, brownout\n  - Lasts 15s, clears gradually\n- Camels: 3 cesium_man.glb on camel shapes (boxes) in distance\n\n### 8. ARCHAEOLOGICAL DIG SITE\n- Active excavation area (south of Menkaure):\n- Grid: 10×10m excavation squares (string markers)\n- Finds: pottery shards, bones, tools (small geometry)\n- Interactive: dig (E at marked spot) → random find\n  - 10 possible finds, each with description\n  - Rare: complete statue (damaged_helmet.glb variant)\n- Archaeologist NPC (cesium_man.glb):\n  - Brushing artifacts, taking notes\n  - Talk (E): explains excavation methods\n  - Daily: uncovers new find (progress over time)\n- Documentation: photo corners, measurement tools\n- HUD: \"Dig Site: X/10 finds discovered\"\n\n### 9. CAMERA & NAVIGATION\n- Walk mode (default): first-person, WASD + mouse\n- Orbit (O key): circle around pyramid complex\n- Aerial (B key): top-down showing all 3 pyramids + Sphinx\n- Interior (auto): tight first-person in passages\n- Cinematic (C key): auto-tour (exterior→entrance→interior→treasure)\n- Scale reference: explorer 1.7m vs pyramid 146m\n- Minimap: shows complex layout, explored areas, treasures\n\n### 10. WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  location: 'exterior'|'interior'|'sphinx'|'dig_site',\n  depth: metersBelowGround,\n  chamber: currentChamber,\n  traps_triggered: triggeredTraps,\n  health: playerHealth,\n  treasures_found: treasureCount,\n  construction_theory: activeTheory,\n  time_of_day: timeOfDay,\n  sandstorm_active: isSandstorm,\n  dig_finds: digFindsCount,\n  camera_mode: cameraMode,\n  explorer_position: {x, y, z},\n  torch_lit: isTorchOn,\n  secret_found: hasSecretTreasure\n};\n```",
+      "difficulty": "expert",
+      "tags": [
+        "architecture",
+        "pyramids",
+        "giza",
+        "tomb-exploration",
+        "traps",
+        "treasure",
+        "construction-theory",
+        "sphinx",
+        "desert",
+        "archaeology",
+        "egypt"
+      ],
+      "expected_assets": [
+        "explorer",
+        "guardian",
+        "treasure",
+        "stone_block"
+      ],
+      "criteria": [
+        {
+          "id": "pyramid_geometry",
+          "description": "3 pyramids at Giza with correct relative sizes. Great Pyramid largest. Block texture visible. Sphinx present. Desert environment.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check scene has 3 pyramid shapes (4-sided cones/boxes). Verify size ratios (Khufu > Khafre > Menkaure). Check Sphinx geometry. Verify sand plane."
+        },
+        {
+          "id": "interior_exploration",
+          "description": "Player enters Great Pyramid interior. Descending/ascending passages, Grand Gallery, King's Chamber. Claustrophobic, torch-lit.",
+          "check_type": "interaction",
+          "verification_hint": "Walk to entrance, press E, verify location='interior'. Check passage geometry (narrow, angled). Verify Grand Gallery (tall, corbelled). Check King's Chamber (granite, sarcophagus)."
+        },
+        {
+          "id": "trap_mechanisms",
+          "description": "5 traps in passages: portcullis, pit, arrows, sand, boulder. Triggered by player actions. Warning cues. Health system.",
+          "check_type": "interaction",
+          "verification_hint": "Trigger a trap, verify traps_triggered increases. Check health decreases. Verify visual warning before trap. Check trap animation (falling/sliding)."
+        },
+        {
+          "id": "treasure_discovery",
+          "description": "6 treasures (damaged_helmet.glb) in chambers. Player collects with E. Golden glow. Egyptian facts shown. Secret treasure requires puzzle.",
+          "check_type": "interaction",
+          "verification_hint": "Find treasure, press E, verify treasures_found increases. Verify info text appears. Check golden glow effect. Verify secret treasure has special condition."
+        },
+        {
+          "id": "construction_theory",
+          "description": "B key shows construction theories: straight ramp, spiral ramp, internal ramp. Animated blocks moving. Workers pulling. Theory comparison.",
+          "check_type": "interaction",
+          "verification_hint": "Press B, verify construction_theory changes. Check ramp geometry appears. Verify blocks (stone_block.glb) animate upward. Press 1/2/3 to switch theories."
+        },
+        {
+          "id": "sphinx_exploration",
+          "description": "Sphinx explorable: walk around, see scale, enter temple. Guardian figures (fox.glb). Dream Stele. Night illumination.",
+          "check_type": "interaction",
+          "verification_hint": "Walk to Sphinx, verify location='sphinx'. Check Sphinx geometry (lion body, human head). Verify fox.glb guardians. Check temple between paws."
+        },
+        {
+          "id": "desert_environment",
+          "description": "Desert with dunes, wind particles, heat haze. Day/night cycle. Sandstorm (W key) reduces visibility. Harsh lighting.",
+          "check_type": "input_response",
+          "verification_hint": "Verify sand particles blowing. Press D, verify time changes (lighting). Press W, verify sandstorm_active=true and visibility drops. Check dune geometry."
+        },
+        {
+          "id": "dig_site",
+          "description": "Archaeological dig area with grid. Interactive digging (E) reveals finds. Archaeologist NPC. 10 possible discoveries.",
+          "check_type": "interaction",
+          "verification_hint": "Walk to dig site, verify location='dig_site'. Press E at marked spot, verify dig_finds increases. Check grid markers. Verify NPC present."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [
+            "chamber",
+            "camera_mode",
+            "explorer_position"
+          ],
+          "assets": [
+            "explorer",
+            "guardian",
+            "treasure",
+            "stone_block"
+          ],
+          "criteria": [
+            "pyramid_geometry",
+            "desert_environment"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4
+          ],
+          "state_fields": [
+            "traps_triggered",
+            "health",
+            "treasures_found",
+            "secret_found"
+          ],
+          "assets": [
+            "explorer",
+            "guardian",
+            "treasure",
+            "stone_block"
+          ],
+          "criteria": [
+            "trap_mechanisms",
+            "treasure_discovery"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            5,
+            6
+          ],
+          "state_fields": [
+            "construction_theory"
+          ],
+          "assets": [
+            "explorer",
+            "guardian",
+            "treasure",
+            "stone_block"
+          ],
+          "criteria": [
+            "construction_theory",
+            "sphinx_exploration"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            7,
+            8,
+            9
+          ],
+          "state_fields": [
+            "location",
+            "depth",
+            "time_of_day",
+            "sandstorm_active",
+            "dig_finds",
+            "torch_lit"
+          ],
+          "assets": [
+            "explorer",
+            "guardian",
+            "treasure",
+            "stone_block"
+          ],
+          "criteria": [
+            "interior_exploration",
+            "dig_site"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

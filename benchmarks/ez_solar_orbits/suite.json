@@ -1,0 +1,57 @@
+{
+  "name": "Solar System Orbits",
+  "description": "入门级 3D 动画：太阳居中，多颗行星按不同半径/速度绕轨道运行，可旋转视角。测试 Three.js 场景搭建、循环动画、轨道数学、相机控制、基础光照。",
+  "version": "1.0",
+  "difficulty_tier": "easy",
+  "assets": {},
+  "system_constraints": "MANDATORY RULES:\n1. Build a complete, self-contained single-file HTML app using the bundled three.js r185 (see THREE.JS STACK below) (no external GLB assets needed — use sphere geometry).\n2. Expose window.__arena_state every frame.\n3. The app must run immediately on load and fill the viewport.\n4. Write a complete, working implementation that fully realizes ALL features below — prioritize correctness over line count.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "solar_orbits",
+      "text": "Build a 3D solar system orbit visualization as a single self-contained HTML file using Three.js.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport * as THREE from 'three';\n// Addons, if you need them: import { OrbitControls } from 'three/addons/controls/OrbitControls.js';\n// YOUR CODE HERE — complete working implementation\n</script>\n</body></html>\n```\n\n## REQUIREMENTS\n\n### 1. SCENE\n- A sun at the origin: large emissive yellow/orange sphere, acts as light source (PointLight)\n- Ambient light so planets are partially visible on dark side\n- Starfield background (many small points) \n- 6 planets orbiting the sun\n\n### 2. PLANETS & ORBITS\n- 6 planets, each a sphere with distinct color and size\n- Each planet orbits the sun in a circle at a distinct radius (e.g. 20, 35, 50, 70, 95, 125)\n- Each planet has a distinct orbital speed (inner planets faster than outer — Keplerian feel)\n- Optional: visible orbit ring lines (thin circles) for each planet\n- Planets must actually MOVE along their orbits over time (not static)\n\n### 3. CAMERA\n- Perspective camera positioned to see the whole system at an angle\n- Auto-rotate slowly around the scene OR mouse-drag to orbit (OrbitControls-style)\n- Camera must not clip through the sun\n\n### 4. ANIMATION\n- Use requestAnimationFrame\n- Planet angle increments each frame by its speed\n- Position: x = radius*cos(angle), z = radius*sin(angle)\n- Smooth continuous motion\n\n### 5. STATE (expose every frame)\n```javascript\nwindow.__arena_state = {\n  planet_count: number,       // number of planets (should be 6)\n  elapsed: number,            // seconds since start\n  fastest_planet_angle: number,  // current angle (radians) of the innermost/fastest planet\n  camera_distance: number,    // distance from camera to origin\n  fps: number\n};\n```\n\n### 6. QUALITY\n- Planets stay on their circular orbits (radius constant)\n- Inner planets visibly complete orbits faster than outer\n- Stable framerate",
+      "difficulty": "easy",
+      "tags": [
+        "3d",
+        "threejs",
+        "animation",
+        "orbital-math",
+        "camera",
+        "fundamentals"
+      ],
+      "expected_assets": [],
+      "criteria": [
+        {
+          "id": "scene_with_sun_and_planets",
+          "description": "Scene renders a sun at origin and 6 planets. Sun is emissive/lit. Planets are distinct spheres.",
+          "check_type": "visual",
+          "verification_hint": "Verify planet_count == 6. Verify a bright sun mesh exists at origin. Verify 6 planet meshes with different positions/colors."
+        },
+        {
+          "id": "planets_orbit_over_time",
+          "description": "Planets move along circular orbits over time. fastest_planet_angle changes continuously. Positions update each frame.",
+          "check_type": "state_change",
+          "verification_hint": "Read fastest_planet_angle at t=0 and t=2s, verify it changed. Verify planet mesh positions differ between two screenshots."
+        },
+        {
+          "id": "distinct_radii_and_speeds",
+          "description": "Each planet orbits at a distinct radius, and inner planets orbit faster than outer (Keplerian). Planets don't share the same orbit.",
+          "check_type": "physics",
+          "verification_hint": "Verify 6 distinct orbital radii. Verify inner planet angular speed > outer planet angular speed. Verify planets maintain constant radius (circular orbit)."
+        },
+        {
+          "id": "camera_and_lighting",
+          "description": "Perspective camera views the system. Sun provides light (PointLight). Ambient light present. Camera at a distance seeing the whole system.",
+          "check_type": "visual",
+          "verification_hint": "Verify camera_distance > 0 and reasonable (sees whole system). Verify a PointLight exists at sun. Verify ambient light. Verify planets lit (not pure black)."
+        },
+        {
+          "id": "state_exposed",
+          "description": "window.__arena_state exposed with planet_count, elapsed, fastest_planet_angle, camera_distance, fps. elapsed increases over time.",
+          "check_type": "state_change",
+          "verification_hint": "Verify all fields present. Verify elapsed increases between two reads. Verify fps > 20."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier_basis": "structural: asset-less 2D/DOM suite"
+}

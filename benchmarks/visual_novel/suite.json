@@ -1,0 +1,201 @@
+{
+  "name": "Interactive Visual Novel",
+  "description": "交互视觉小说：分支剧情、角色对话、选择系统、场景切换、情感表达、多结局。测试状态机、对话树、场景管理、角色动画、叙事设计、UI系统。",
+  "version": "1.0",
+  "assets": {
+    "protagonist": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - protagonist character"
+    },
+    "companion": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - companion creature / familiar"
+    },
+    "relic": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - story relic / key item"
+    },
+    "scene_prop": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - scene prop / interactive object"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CharacterEntity, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All 4 GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "echoes_of_tomorrow",
+      "text": "Build an interactive visual novel on top of the pre-provided arena-engine.js base library. The story is 'Echoes of Tomorrow' — a time-travel mystery.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## STORY LOGIC TO IMPLEMENT\n\n### 1. STORY ENGINE\n- Dialogue tree: JSON-based node graph\n  - Each node: speaker, text, emotion, background, choices\n  - Branching: choices lead to different nodes\n  - Variables: track decisions (trust, knowledge, time)\n  - Conditions: nodes unlock based on variables\n- Story structure: 5 chapters, 3 endings\n  - Chapter 1: The Discovery (find time device)\n  - Chapter 2: The Past (visit 1920s)\n  - Chapter 3: The Paradox (consequences)\n  - Chapter 4: The Choice (critical decision)\n  - Chapter 5: The Resolution (ending)\n- Endings:\n  - A: \"Restored Timeline\" (fix everything)\n  - B: \"New Timeline\" (create alternate history)\n  - C: \"Loop\" (trapped in time loop)\n- Total: 50+ dialogue nodes, 15 choice points\n- Typewriter effect: text appears character by character (30ms/char)\n- Skip: click to show full text instantly\n- Auto-advance: optional (5s per line)\n\n### 2. 3D SCENES (5 locations)\n- Scene 1: Modern Lab (Chapter 1)\n  - Desk with computer, whiteboard, coffee mug\n  - Time device: glowing sphere on pedestal (relic.glb)\n  - Window: city skyline (night)\n  - Lighting: fluorescent (cool white)\n- Scene 2: 1920s Study (Chapter 2)\n  - Wooden desk, leather chair, fireplace\n  - Books, globe, oil lamp\n  - Window: rainy street (vintage cars)\n  - Lighting: warm (fireplace + lamp)\n- Scene 3: Temporal Void (Chapter 3)\n  - Abstract: floating clock fragments\n  - Swirling vortex (particle spiral)\n  - Broken timelines: shattered glass planes\n  - Lighting: ethereal (purple/blue)\n- Scene 4: Crossroads (Chapter 4)\n  - Three doors (each leads to an ending)\n  - Mirror: shows protagonist's reflection\n  - Hourglass: sand flowing upward\n  - Lighting: dramatic (single spotlight)\n- Scene 5: Resolution (Chapter 5)\n  - Varies by ending:\n    - A: restored lab (bright, clean)\n    - B: alternate city (futuristic)\n    - C: same lab (but looping)\n- Transitions: fade to black (1s) between scenes\n\n### 3. CHARACTERS\n- Protagonist (cesium_man.glb, scale 1.0):\n  - Player character, visible in 3D scenes\n  - Animations: idle, talk (arm gestures), think (hand on chin)\n  - Position: left side of scene (facing right)\n  - Emotions: neutral, surprised, determined, sad\n- Companion (fox.glb, scale 0.6x):\n  - Time-traveling familiar (glowing fox)\n  - Appears in all scenes (follows protagonist)\n  - Animations: sit, alert, happy, worried\n  - Provides hints: \"Something feels wrong here...\"\n  - Position: near protagonist's feet\n- NPCs (cesium_man.glb instances, varied scale/color):\n  - Professor: old, glasses (Chapter 1)\n  - Woman in 1920s: elegant dress (Chapter 2)\n  - Shadow figure: dark, faceless (Chapter 3)\n  - Mirror self: protagonist clone (Chapter 4)\n- Character entrance: slide in from side (0.5s)\n- Character exit: fade out (0.5s)\n- Speaking: character bounces slightly, name tag glows\n\n### 4. CHOICE SYSTEM\n- Choice points: 2-4 options displayed as buttons\n- Button style: glass panel, hover glow, click ripple\n- Choice effects:\n  - Trust +1/-1 (affects NPC dialogue later)\n  - Knowledge +1 (unlocks new options)\n  - Time shift (changes scene details)\n- Consequences: choices affect later chapters\n  - Example: trust Professor → he helps in Ch3\n  - Example: distrust → he becomes antagonist\n- Choice history: reviewable (menu → decisions)\n- No wrong choices: all lead to valid story paths\n- Timer choices: some choices have 10s limit (pressure!)\n  - Visual: countdown ring around buttons\n  - Timeout: default choice selected\n\n### 5. EMOTION & EXPRESSION\n- Character emotions change with dialogue:\n  - Neutral: default pose\n  - Happy: slight bounce, warm lighting\n  - Angry: sharp gesture, red tint\n  - Sad: slump, blue tint, slow text\n  - Surprised: jump back, exclamation particle\n  - Thinking: hand on chin, \"...\" bubbles\n- Scene mood: lighting + color grade per emotion\n  - Tense: dark, high contrast, red accents\n  - Calm: warm, soft, golden\n  - Mysterious: purple fog, particles\n  - Dramatic: spotlight, shadows\n- Music visual: background particles match mood\n  - Calm: slow floating dots\n  - Tense: fast jagged particles\n  - Sad: falling rain particles\n\n### 6. INTERACTIVE OBJECTS (scene_prop.glb)\n- Load scene_prop.glb as interactive props (varied scale)\n- Clickable objects in each scene:\n  - Lab: computer (read emails), whiteboard (see formulas), coffee (drink)\n  - Study: book (read passage), globe (spin), letter (open)\n  - Void: clock fragment (examine), memory shard (touch)\n  - Crossroads: mirror (look), hourglass (flip), doors (choose)\n- Interaction: click → zoom in → description text → return\n- Item collection: some objects give items (relic.glb)\n  - Time Device: enables time travel\n  - Old Letter: reveals backstory\n  - Memory Shard: unlocks flashback\n- Inventory: bottom bar, shows collected items\n- Use item: drag item to target (e.g., device to portal)\n\n### 7. RELIC & PROGRESSION (damaged_helmet.glb)\n- Load damaged_helmet.glb as story relics:\n  1. Time Device (Chapter 1, on pedestal)\n  2. Professor's Watch (Chapter 2, gift)\n  3. Paradox Core (Chapter 3, from void)\n  4. Mirror Shard (Chapter 4, from reflection)\n  5. Final Key (Chapter 5, ending-specific)\n- Collect: click + E key\n- Each unlocks: story lore entry (codex)\n- Visual: golden glow, floating rotation\n- Codex: menu → collection (5 entries + descriptions)\n- All 5: \"Time Master\" achievement\n\n### 8. UI SYSTEM\n- Dialogue box: bottom 30% of screen\n  - Speaker name (top-left of box, colored)\n  - Text area (typewriter effect)\n  - Continue indicator (▼ blinking)\n- Choice buttons: center screen, stacked vertically\n- Menu (Esc key):\n  - Save (3 slots, localStorage)\n  - Load\n  - Settings (text speed, auto-advance, volume)\n  - Codex (collected relics + lore)\n  - Decision history\n  - Quit to title\n- Title screen: game logo, \"New Game\" / \"Continue\"\n- Chapter title: full-screen text (\"Chapter 2: The Past\")\n- Transition: fade, wipe, or dissolve between scenes\n\n### 9. SAVE SYSTEM\n- 3 save slots (localStorage)\n- Save data: current node, variables, inventory, chapter\n- Auto-save: at each chapter start\n- Load: resume from exact dialogue position\n- Save indicator: \"Saved\" flash (top-right)\n- New Game+: after ending, replay with knowledge bonuses\n\n### 10. WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  chapter: currentChapter,\n  scene: currentScene,\n  dialogue_node: currentNodeId,\n  speaker: currentSpeaker,\n  choices_available: choiceCount,\n  trust_level: trustVariable,\n  knowledge_level: knowledgeVariable,\n  items_collected: itemCount,\n  relics_found: relicCount,\n  ending: currentEnding || 'none',\n  text_speed: textSpeed,\n  auto_advance: isAutoAdvance,\n  menu_open: isMenuOpen,\n  protagonist_emotion: currentEmotion,\n  companion_mood: companionMood,\n  play_time: elapsedSeconds,\n  decisions_made: decisionCount\n};\n```",
+      "difficulty": "hard",
+      "tags": [
+        "visual-novel",
+        "narrative",
+        "branching",
+        "dialogue",
+        "choices",
+        "characters",
+        "story",
+        "time-travel",
+        "ui",
+        "save-system"
+      ],
+      "expected_assets": [
+        "protagonist",
+        "companion",
+        "relic",
+        "scene_prop"
+      ],
+      "criteria": [
+        {
+          "id": "dialogue_system",
+          "description": "Dialogue displays with typewriter effect. Speaker name shown. Text advances on click. Multiple dialogue nodes progress story.",
+          "check_type": "interaction",
+          "verification_hint": "Verify dialogue_node is set. Check text appears character by character. Click to advance, verify dialogue_node changes. Verify speaker name displayed."
+        },
+        {
+          "id": "choice_branching",
+          "description": "Choice points show 2-4 buttons. Selecting choice affects story path. Variables (trust/knowledge) update. Consequences visible later.",
+          "check_type": "interaction",
+          "verification_hint": "Reach a choice point, verify choices_available > 0. Click a choice, verify trust_level or knowledge_level changes. Verify story continues on different path."
+        },
+        {
+          "id": "scene_transitions",
+          "description": "5 distinct 3D scenes. Transitions between scenes (fade). Each scene has unique environment, lighting, props.",
+          "check_type": "visual",
+          "verification_hint": "Verify scene changes as story progresses. Check lighting differs between scenes. Verify transition animation (fade). Check scene-specific props exist."
+        },
+        {
+          "id": "character_animation",
+          "description": "Protagonist (cesium_man.glb) and companion (fox.glb) visible. Characters animate when speaking. Emotions change expressions.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify protagonist and companion visible. During dialogue, verify character animation (bounce/gesture). Check protagonist_emotion changes with story."
+        },
+        {
+          "id": "interactive_objects",
+          "description": "Clickable objects in scenes (scene_prop.glb). Click zooms in, shows description. Some give items. Inventory tracks items.",
+          "check_type": "interaction",
+          "verification_hint": "Click an object, verify zoom + description. Check items_collected increases for item objects. Verify inventory UI shows items."
+        },
+        {
+          "id": "relic_collection",
+          "description": "5 relics (damaged_helmet.glb) across chapters. Collect with click+E. Codex entries unlock. Counter tracks.",
+          "check_type": "interaction",
+          "verification_hint": "Find relic, click+E, verify relics_found increases. Check codex entry appears. Verify relic visual (golden glow, floating)."
+        },
+        {
+          "id": "save_load_system",
+          "description": "3 save slots. Save stores progress. Load resumes from exact position. Auto-save at chapter starts.",
+          "check_type": "interaction",
+          "verification_hint": "Open menu, save to slot 1. Progress further. Load slot 1, verify dialogue_node reverts. Verify auto-save indicator at chapter start."
+        },
+        {
+          "id": "multiple_endings",
+          "description": "3 possible endings based on choices. Ending determined by variables. Each ending has unique final scene.",
+          "check_type": "state_change",
+          "verification_hint": "Play through to Chapter 5. Verify ending is set ('A', 'B', or 'C'). Check final scene matches ending. Verify different choices lead to different endings."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [
+            "chapter",
+            "scene",
+            "dialogue_node",
+            "speaker",
+            "knowledge_level",
+            "ending",
+            "play_time",
+            "decisions_made"
+          ],
+          "assets": [
+            "protagonist",
+            "companion",
+            "relic",
+            "scene_prop"
+          ],
+          "criteria": [
+            "scene_transitions",
+            "multiple_endings"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4
+          ],
+          "state_fields": [
+            "choices_available",
+            "trust_level",
+            "protagonist_emotion"
+          ],
+          "assets": [
+            "protagonist",
+            "companion",
+            "relic",
+            "scene_prop"
+          ],
+          "criteria": [
+            "choice_branching",
+            "character_animation"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            5,
+            6
+          ],
+          "state_fields": [
+            "items_collected",
+            "companion_mood"
+          ],
+          "assets": [
+            "protagonist",
+            "companion",
+            "relic",
+            "scene_prop"
+          ],
+          "criteria": [
+            "interactive_objects"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            7,
+            8,
+            9
+          ],
+          "state_fields": [
+            "relics_found",
+            "text_speed",
+            "auto_advance",
+            "menu_open"
+          ],
+          "assets": [
+            "protagonist",
+            "companion",
+            "relic",
+            "scene_prop"
+          ],
+          "criteria": [
+            "dialogue_system",
+            "relic_collection",
+            "save_load_system"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}

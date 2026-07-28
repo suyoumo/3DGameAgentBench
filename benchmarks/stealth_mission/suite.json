@@ -1,0 +1,201 @@
+{
+  "name": "Stealth Mission",
+  "description": "Tactical stealth infiltration: vision cones, patrol AI with states, alarm system, cover mechanics, distraction tools, extraction objective. Tests stealth AI, visibility systems, pathfinding, game state machines.",
+  "version": "1.0",
+  "assets": {
+    "spy": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - player spy/agent character"
+    },
+    "guard_dog": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - guard patrol dog (fast, wide detection)"
+    },
+    "intel_item": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - classified intel objective item"
+    },
+    "guard": {
+      "url": "/assets/_shared/assets/brain_stem.glb",
+      "description": "Complex animated creature - heavy guard (slow, tough)"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CharacterEntity, Arena.CameraController, Arena.CollisionUtils.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All 4 GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "shadow_infiltration",
+      "text": "Build a tactical stealth infiltration game on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD, minimap\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.minimap` — .addEntity(entity, color, size), .update(centerPos)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `Arena.CollisionUtils.checkDistance(a,b,r)`, `.resolveCollisions(entity, obstacles)`\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## GAME LOGIC TO IMPLEMENT\n\n### 1. FACILITY ENVIRONMENT\n- Top-down facility: 80x60m compound\n- Outer perimeter: 4m fence with 2 gate entrances\n- Buildings: 4 rectangular structures (10x8m each, 3m walls)\n  - Building A: server room (objective location)\n  - Building B: guard station (2 guards start here)\n  - Building C: storage (cover crates inside)\n  - Building D: generator room (can disable lights)\n- Courtyard: central open area with fountain (cylinder)\n- Cover objects: 15 crates (1.5m cubes), 6 barrels (cylinders), 4 cars (boxes)\n- Walls block movement AND line of sight\n- Interior lighting: each building has ceiling light (can be disabled)\n- Exterior: 4 floodlights on poles (cone of light, 15m range)\n- Night setting: dark ambient (0.15), all detection relies on lights/cones\n\n### 2. PLAYER SPY (cesium_man.glb)\n- Load cesium_man.glb as spy\n- WASD movement: walk (2 m/s, silent), Shift = run (5 m/s, audible within 8m)\n- C key: crouch (1 m/s, nearly invisible, reduced detection range by 50%)\n- E: interact (open doors, grab intel, disable generator, use cover)\n- Q: throw distraction (coin, lands 10m ahead, makes noise for 3s)\n- F: takedown (behind guard within 1.5m, instant, silent)\n- Health: 3 hits before captured (not killed — stealth game)\n- Detection meter: per-guard, fills when in vision cone (0→100%)\n  - 0-30%: guard is suspicious (turns toward player)\n  - 30-70%: guard investigates (walks toward last seen position)\n  - 70-100%: ALARM triggered\n- Camera: top-down (0, 20, 10), slight angle\n- Movement animations: Idle/Walk/Run (crouch = slow walk)\n\n### 3. GUARD PATROL AI (brain_stem.glb × 4)\n- Load brain_stem.glb as heavy guards (scale 1.5x)\n- 4 guards with fixed patrol routes (6-8 waypoints each)\n- Vision cone: 60° angle, 12m range, rendered as transparent yellow wedge\n- Detection speed: fills in 2s if player stands in cone, 4s if crouching\n- AI states:\n  - PATROL: walk route at 2 m/s, cone faces movement direction\n  - SUSPICIOUS: heard noise or partial detection, pause + look around (3s)\n  - INVESTIGATE: walk toward noise/last-seen position, cone sweeps\n  - ALERT: spotted player, chase at 4 m/s, radio other guards\n  - SEARCH: lost player, check nearby cover objects (5s each)\n  - RETURN: after 15s search, walk back to patrol route\n- Guards can't see through walls/crates (raycast LOS check)\n- Guards react to distractions: move toward coin landing spot\n- Takedown: player behind guard + F → guard unconscious (30s)\n\n### 4. GUARD DOGS (fox.glb × 2)\n- Load fox.glb as guard dogs (scale 1.0)\n- 2 dogs with patrol routes (faster, wider area)\n- Detection: wider cone (90°), longer range (15m), faster fill (1.5s)\n- Dogs can SMELL player: detect within 5m regardless of LOS (unless crouching)\n- Dog states: PATROL (4 m/s), ALERT (6 m/s chase), BARK (alerts nearby guards)\n- Dogs can't be taken down (too fast) — must be avoided or distracted\n- Dogs investigate distractions faster than guards (2s vs 5s)\n- Visual: dog has red collar (small torus), name tag\n\n### 5. ALARM SYSTEM\n- Alarm triggers when any guard reaches 100% detection\n- Alarm effects:\n  - All guards switch to ALERT (chase player's last known position)\n  - Red flashing lights throughout facility\n  - Reinforcement: 2 extra guards spawn at gates after 10s\n  - Timer: 30s to reach extraction or mission fails\n  - Siren sound visual: pulsing red overlay\n- Alarm can be prevented: takedown/alert guard before 100%\n- Alarm reset: if all guards lose player for 20s, alarm de-escalates\n- HUD: alarm level indicator (GREEN/YELLOW/RED)\n- window.__arena_state.alarm_level = 'green'|'yellow'|'red'\n\n### 6. VISION CONE RENDERING\n- Each guard/dog has visible vision cone (transparent mesh)\n- Cone color: yellow (patrol), orange (suspicious), red (alert)\n- Cone updates direction with guard facing\n- Cone blocked by walls (raycast: cone clips at wall intersection)\n- Player in cone: cone flashes toward player (visual feedback)\n- Crouching: player detection range halved (cone effectively shorter for player)\n- Darkness: outside floodlight cones, guards can't see beyond 5m\n\n### 7. COVER & STEALTH MECHANICS\n- Cover objects: crates, barrels, cars block LOS\n- Player behind cover: not detected (raycast blocked)\n- Leaning: near cover edge, can peek (partial detection)\n- Crouching behind cover: nearly invisible (detection range 3m)\n- Shadow zones: areas outside floodlights = safe (detection range 4m)\n- Generator disable: interact with generator in Building D → all interior lights off for 30s\n  - Guards switch to flashlight mode (narrower cone, 8m range)\n  - Dogs unaffected (smell-based detection)\n- Distraction (Q): throws coin, creates noise marker\n  - Guards within 10m of noise: investigate\n  - Dogs within 15m: investigate faster\n  - 3 coins max, 5s cooldown between throws\n\n### 8. OBJECTIVE & EXTRACTION\n- Primary objective: steal intel from Building A (server room)\n  - Intel: damaged_helmet.glb on pedestal, glowing\n  - Grab: press E within 2m (2s interaction, makes noise)\n  - After grab: all guards become suspicious (heard noise)\n- Secondary: disable security cameras (4 cameras on walls)\n  - Shoot with distraction (coin hits camera → disabled)\n  - Cameras: fixed vision cone, trigger alarm if detect player\n- Extraction: reach gate (south wall) after grabbing intel\n  - Extraction zone: green glowing area at south gate\n  - Must have intel to extract\n  - If alarm active: 30s timer to reach extraction\n- Mission complete: reach extraction with intel → \"MISSION COMPLETE\" + stats\n- Mission fail: captured 3 times OR alarm timer expires\n\n### 9. HUD & MINIMAP\n- Top-left: Detection meter (per nearest guard, 0-100%)\n- Top-right: Alarm status (GREEN/YELLOW/RED) + timer if alarm\n- Bottom-left: Tools (coins × N, takedown ready indicator)\n- Bottom-right: Objective tracker (\"Steal intel\" → \"Reach extraction\")\n- Minimap: top-right corner\n  - Player: white dot\n  - Guards: red dots + cone direction lines\n  - Dogs: orange dots\n  - Vision cones: yellow/orange wedges\n  - Cover: gray squares\n  - Objective: gold star\n  - Extraction: green zone\n- Center: prompts (\"Press E to grab intel\", \"Press F to takedown\")\n- Stealth rating: shown at mission end (GHOST/SHADOW/LOUD based on detections)\n\n### 10. WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  alarm_level: alarmLevel,\n  detection_max: highestDetectionPercent,\n  guards_active: activeGuardCount,\n  dogs_active: activeDogCount,\n  coins_remaining: coinCount,\n  has_intel: hasIntel,\n  cameras_disabled: disabledCameras,\n  cameras_total: 4,\n  takedowns: takedownCount,\n  times_detected: detectionCount,\n  player_position: {x, y, z},\n  player_crouching: isCrouching,\n  mission_complete: isComplete,\n  mission_failed: isFailed,\n  extraction_reached: atExtraction,\n  generator_disabled: isGeneratorOff\n};\n```",
+      "difficulty": "expert",
+      "tags": [
+        "stealth",
+        "vision-cones",
+        "patrol-ai",
+        "alarm-system",
+        "cover-mechanics",
+        "distraction",
+        "takedown",
+        "line-of-sight",
+        "detection-meter",
+        "extraction",
+        "guard-dogs"
+      ],
+      "expected_assets": [
+        "spy",
+        "guard_dog",
+        "intel_item",
+        "guard"
+      ],
+      "criteria": [
+        {
+          "id": "asset_loading_all_four",
+          "description": "All 4 GLB assets loaded: cesium_man (spy), fox (guard dogs), brain_stem (guards), damaged_helmet (intel). All visible in scene. Facility environment with buildings and cover.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check window.__arena_state exists. Verify guards_active > 0, dogs_active > 0. Check scene for building geometry and cover objects."
+        },
+        {
+          "id": "stealth_movement",
+          "description": "Player moves with WASD. Shift runs (audible). C crouches (quieter, harder to detect). Movement speed changes appropriately. Crouch reduces detection.",
+          "check_type": "input_response",
+          "verification_hint": "Send W, verify player_position changes. Send Shift+W, verify faster movement. Send C, verify player_crouching=true and speed decreases."
+        },
+        {
+          "id": "guard_patrol_and_vision",
+          "description": "Guards patrol fixed routes. Vision cones are visible (transparent wedges). Guards change direction at waypoints. Cone color changes with state.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Observe guard positions over 5s: verify they move along routes. Check for cone mesh in scene (transparent geometry). Verify guards change direction periodically."
+        },
+        {
+          "id": "detection_system",
+          "description": "Standing in guard vision cone increases detection meter. Detection fills over time. At 100%, alarm triggers. Crouching slows detection. Walls block detection.",
+          "check_type": "state_change",
+          "verification_hint": "Stand in guard cone, verify detection_max increases over 2s. Move behind wall, verify detection stops increasing. Verify alarm_level changes to 'red' at 100%."
+        },
+        {
+          "id": "distraction_mechanics",
+          "description": "Q throws coin distraction. Guards investigate noise location. Dogs investigate faster. Limited coins (3). Cooldown between throws.",
+          "check_type": "interaction",
+          "verification_hint": "Press Q, verify coins_remaining decreases. Verify nearby guard moves toward distraction location. Verify guard state changes to INVESTIGATE."
+        },
+        {
+          "id": "takedown_system",
+          "description": "F behind guard within 1.5m performs takedown. Guard becomes unconscious. Takedown is silent (doesn't alert others). Takedown count tracked.",
+          "check_type": "interaction",
+          "verification_hint": "Sneak behind guard, press F, verify guards_active decreases or guard stops moving. Verify takedowns increments. Verify no alarm triggered."
+        },
+        {
+          "id": "objective_intel_grab",
+          "description": "Intel (damaged_helmet.glb) exists in Building A. Player grabs it with E. has_intel becomes true. Guards become suspicious after grab.",
+          "check_type": "interaction",
+          "verification_hint": "Navigate to Building A, press E near intel, verify has_intel=true. Verify detection_max increases (noise attracted attention)."
+        },
+        {
+          "id": "extraction_and_mission_end",
+          "description": "Extraction zone exists at south gate. Reaching it with intel completes mission. Mission stats shown. Stealth rating calculated.",
+          "check_type": "state_change",
+          "verification_hint": "After grabbing intel, move to extraction zone. Verify mission_complete=true. Verify extraction_reached=true."
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_foundation",
+          "title": "Foundation",
+          "sections": [
+            1,
+            2
+          ],
+          "state_fields": [
+            "generator_disabled"
+          ],
+          "assets": [
+            "spy",
+            "guard_dog",
+            "intel_item",
+            "guard"
+          ],
+          "criteria": [
+            "stealth_movement"
+          ]
+        },
+        {
+          "id": "m2_core",
+          "title": "Core mechanics",
+          "sections": [
+            3,
+            4
+          ],
+          "state_fields": [
+            "guards_active",
+            "dogs_active",
+            "player_crouching"
+          ],
+          "assets": [
+            "spy",
+            "guard_dog",
+            "intel_item",
+            "guard"
+          ],
+          "criteria": [
+            "guard_patrol_and_vision"
+          ]
+        },
+        {
+          "id": "m3_systems",
+          "title": "Systems",
+          "sections": [
+            5,
+            6
+          ],
+          "state_fields": [
+            "alarm_level",
+            "player_position"
+          ],
+          "assets": [
+            "spy",
+            "guard_dog",
+            "intel_item",
+            "guard"
+          ],
+          "criteria": [
+            "asset_loading_all_four",
+            "takedown_system"
+          ]
+        },
+        {
+          "id": "m4_presentation",
+          "title": "Presentation",
+          "sections": [
+            7,
+            8,
+            9
+          ],
+          "state_fields": [
+            "detection_max",
+            "coins_remaining",
+            "has_intel",
+            "cameras_disabled",
+            "cameras_total",
+            "takedowns",
+            "times_detected",
+            "mission_complete",
+            "mission_failed",
+            "extraction_reached"
+          ],
+          "assets": [
+            "spy",
+            "guard_dog",
+            "intel_item",
+            "guard"
+          ],
+          "criteria": [
+            "detection_system",
+            "distraction_mechanics",
+            "objective_intel_grab",
+            "extraction_and_mission_end"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)"
+}
