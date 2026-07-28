@@ -1,0 +1,468 @@
+{
+  "name": "Space Flight Sim",
+  "description": "6DOF spaceship flight with orbital gravity, ship systems (shields/weapons/engines), radar, and docking/trading at stations.",
+  "version": "1.0",
+  "assets": {
+    "player_ship": {
+      "url": "/assets/_shared/cesium_man.glb",
+      "description": "Player spaceship"
+    },
+    "station": {
+      "url": "/assets/_shared/box_animated.glb",
+      "description": "Trade station / docking platform"
+    },
+    "projectile": {
+      "url": "/assets/_shared/animated_cube.glb",
+      "description": "Laser bolt / missile"
+    },
+    "asteroid": {
+      "url": "/assets/_shared/animated_cube.glb",
+      "description": "Asteroid / orbital body"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you.\n2. Use Arena.AssetLoader to load ALL provided .glb assets.\n3. Use Arena.Game, Arena.CameraController, Arena.CollisionUtils.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below.\n6. All GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader handles Draco-compressed GLB automatically.\n\nTHREE.JS STACK — three.js r185, no internet access:\n- importmap: {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\", \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n- No CDN fetches. r185 API: BufferGeometry, SRGBColorSpace, CapsuleGeometry available.\n- Module-scoped: use addEventListener or window.foo = foo for globals.",
+  "prompts": [
+    {
+      "id": "space_flight_sim",
+      "text": "Build a 3D space flight simulator with 6DOF flight, orbital gravity, ship systems management, combat, and station docking/trading, on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// YOUR GAME CODE HERE\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD, minimap\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.minimap` — .addEntity(entity, color, size), .update(centerPos)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `Arena.CollisionUtils.checkDistance(a,b,r)`, `.resolveCollisions(entity, obstacles)`\n\n## GAME LOGIC TO IMPLEMENT\n\n### 1. 6DOF FLIGHT MODEL\n- Pilot a ship (cesium_man.glb as cockpit proxy) in open space with full 6 degrees of freedom.\n- Thrust: W/S forward/back thrust (accel 6 m/s^2), A/D strafe, R/F vertical thrust.\n- Rotation: pitch (up/down arrows), yaw (left/right arrows), roll (Q/E); angular velocity with damping.\n- Velocity persists (Newtonian); max speed 60 m/s; retro-thrust to brake.\n- Camera: chase cam behind ship; ship has sphere collider radius 1.5m.\n\n### 2. ORBITAL MECHANICS\n- A central planet (large sphere) exerts gravity: acceleration = G * M / r^2 toward center.\n- Gravity MODIFIES velocity each frame; near the planet the ship falls inward unless thrusting.\n- Orbit prediction line shows projected trajectory for the next 5s based on current state.\n- Entering atmosphere radius (< 20m from surface) applies drag and hull heating.\n- Track altitude (distance to planet surface) and orbital speed.\n\n### 3. SHIELD AND HULL SYSTEMS\n- Shields (max 100) absorb incoming damage before hull; shields regen 5/s after 3s without hits.\n- Hull (max 100) is permanent damage; at 0 the ship is destroyed and respawns at station.\n- Shield MODIFIES combat: while shields > 0, hull takes no damage; shield hit flashes blue.\n- Power distribution: shift power between shields/engines/weapons (number keys) boosting one system's efficiency at the cost of others.\n- Damage taken counter tracks cumulative hull damage.\n\n### 4. WEAPONS AND ENERGY\n- Laser (left-click): 8 damage, draws 5 energy/shot; missile (right-click): 30 damage, limited count.\n- Energy pool (max 100) regen 12/s; firing depletes energy; at 0 energy weapons offline.\n- Weapon power allocation (from system 3) scales laser damage and energy cost.\n- Projectiles (animated_cube.glb) travel 50 m/s, expire after 3s, collide with ships/asteroids/stations.\n- Gunsights lead target; hit applies damage to target shields then hull.\n\n### 5. RADAR AND ENEMY SHIPS\n- 3 enemy ships patrol; radar shows contacts within 200m with relative position.\n- Enemy AI: IDLE -> PURSUE -> ATTACK -> EVADE; they fire lasers when within 80m and aligned.\n- Enemies evade (boost away) when their hull drops below 30%.\n- Radar MODIFIES combat: locked contact (Tab) shows distance and lead indicator.\n- Destroying an enemy awards credits and increments enemies_killed.\n\n### 6. DOCKING AND TRADING\n- Stations (box_animated.glb) have a docking radius of 10m; approach slowly (< 5 m/s) to dock.\n- Docking MODIFIES flight: while docked, ship is held in place, refueled, and shields/hull repaired.\n- Trade menu while docked: buy/sell commodities; buying consumes credits, selling adds credits.\n- Cargo capacity limits how much can be carried; undock with Space.\n- Track credits and cargo; docking sets is_docked true.\n\n### 7. HUD AND AUTOPILOT\n- HUD: shield bar (blue), hull bar (red), energy bar (yellow), speed readout, altitude.\n- Radar minimap (bottom-right): player (white), enemies (red), stations (green), planet (gray).\n- Autopilot (G key): auto-thrust toward locked station/planet, braking on approach.\n- Target lock indicator and power-distribution readout.\n- All HUD percentages exposed as 0-100 numbers.\n\n### 8. WINDOW STATE\nExpose `window.__arena_state` every frame with this exact shape:\n```js\nwindow.__arena_state = {\n  player_pos: THREE.Vector3,\n  player_vel: THREE.Vector3,\n  speed: number,\n  angular_vel: number,\n  thrust_input: number,\n  altitude: number,\n  orbital_speed: number,\n  gravity_accel: number,\n  in_atmosphere: boolean,\n  orbit_valid: boolean,\n  shields: number,\n  max_shields: number,\n  hull: number,\n  max_hull: number,\n  shield_regen_active: boolean,\n  power_shields: number,\n  damage_taken: number,\n  energy: number,\n  max_energy: number,\n  shots_fired: number,\n  missiles: number,\n  projectiles_active: number,\n  enemies_alive: number,\n  enemies_killed: number,\n  nearest_enemy_dist: number,\n  radar_contacts: number,\n  player_damage_dealt: number,\n  is_docked: boolean,\n  credits: number,\n  cargo: number,\n  cargo_capacity: number,\n  hud_shield_pct: number,\n  hud_hull_pct: number,\n  hud_energy_pct: number,\n  autopilot_active: boolean,\n  lock_on_active: boolean,\n}\n```",
+      "difficulty": "hard",
+      "tags": [
+        "space",
+        "flight-sim",
+        "6dof",
+        "orbital-mechanics",
+        "shields",
+        "combat",
+        "docking",
+        "trading",
+        "radar",
+        "autopilot"
+      ],
+      "expected_assets": [
+        "player_ship",
+        "station",
+        "projectile",
+        "asteroid"
+      ],
+      "criteria": [
+        {
+          "id": "six_dof_flight",
+          "description": "Ship translates and rotates in 6DOF with Newtonian velocity persistence and thrust control.",
+          "check_type": "input_response",
+          "verification_hint": "Hold W 2s verify speed increases; verify angular_vel responds to rotation keys.",
+          "assertions": [
+            {
+              "id": "speed_increases",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "hold_key",
+                  "key": "KeyW",
+                  "ms": 2000
+                }
+              ],
+              "field": "speed",
+              "op": "increases",
+              "value": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "altitude_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "altitude",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "rotation_control",
+              "mode": "agent",
+              "description": "Use pitch/yaw/roll keys and confirm angular_vel changes and the ship reorients."
+            }
+          ]
+        },
+        {
+          "id": "orbital_mechanics",
+          "description": "Central planet gravity accelerates the ship inward, modifying velocity; atmosphere applies drag.",
+          "check_type": "physics",
+          "verification_hint": "Coast near planet and verify gravity_accel>0 and velocity changes without thrust.",
+          "assertions": [
+            {
+              "id": "gravity_accel_positive",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "gravity_accel",
+              "op": ">",
+              "value": 0,
+              "sampling": "final"
+            },
+            {
+              "id": "orbital_speed_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "orbital_speed",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "gravity_pull",
+              "mode": "agent",
+              "description": "Cut thrust near the planet and confirm the ship accelerates inward and the orbit line curves."
+            }
+          ]
+        },
+        {
+          "id": "shield_hull_systems",
+          "description": "Shields absorb damage before hull and regen after a delay; power allocation scales shield efficiency.",
+          "check_type": "state_change",
+          "verification_hint": "Verify shields and hull are numbers; take a hit and confirm shields drop first.",
+          "assertions": [
+            {
+              "id": "shields_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "shields",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "max_hull_positive",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "max_hull",
+              "op": ">",
+              "value": 0,
+              "sampling": "final"
+            },
+            {
+              "id": "shield_absorbs",
+              "mode": "agent",
+              "description": "Take enemy fire and confirm shields decrease before hull and regen after combat."
+            }
+          ]
+        },
+        {
+          "id": "weapons_energy",
+          "description": "Weapons draw from an energy pool; firing depletes energy and spawns projectiles that apply damage.",
+          "check_type": "interaction",
+          "verification_hint": "Fire laser, verify shots_fired increases and energy decreases.",
+          "assertions": [
+            {
+              "id": "shots_fired_increases",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                }
+              ],
+              "field": "shots_fired",
+              "op": "increases",
+              "value": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "energy_decreases",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                }
+              ],
+              "field": "energy",
+              "op": "decreases",
+              "value": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "weapon_hits",
+              "mode": "agent",
+              "description": "Fire at an enemy and confirm projectiles spawn and reduce the target's shields/hull."
+            }
+          ]
+        },
+        {
+          "id": "radar_enemy_ai",
+          "description": "Radar tracks contacts; enemy ships pursue, attack when aligned, and evade when damaged.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify radar_contacts and enemies_alive are numbers; engage and confirm state changes.",
+          "assertions": [
+            {
+              "id": "radar_contacts_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "radar_contacts",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "enemies_alive_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "enemies_alive",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "enemy_pursues",
+              "mode": "agent",
+              "description": "Fly near an enemy and confirm it pursues, fires when aligned, and evades when its hull is low."
+            }
+          ]
+        },
+        {
+          "id": "docking_trading",
+          "description": "Approaching a station slowly docks the ship, repairing it and enabling trading that changes credits/cargo.",
+          "check_type": "interaction",
+          "verification_hint": "Dock at a station and verify is_docked becomes true; trade changes credits.",
+          "assertions": [
+            {
+              "id": "is_docked_bool",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "is_docked",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "credits_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "credits",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "dock_and_trade",
+              "mode": "agent",
+              "description": "Approach a station slowly to dock, confirm repair/refuel, then buy or sell to change credits and cargo."
+            }
+          ]
+        },
+        {
+          "id": "combat_damage_tracking",
+          "description": "Player damage dealt and damage taken accumulate; destroying enemies increments kills.",
+          "check_type": "state_change",
+          "verification_hint": "Verify damage counters are numbers and enemies_killed is a number.",
+          "assertions": [
+            {
+              "id": "player_damage_dealt_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "player_damage_dealt",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "enemies_killed_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "enemies_killed",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "hud_autopilot",
+          "description": "HUD shows shield/hull/energy bars, radar minimap, and autopilot that flies toward a target.",
+          "check_type": "scene_graph",
+          "verification_hint": "Verify hud_shield_pct is a number; toggle autopilot.",
+          "assertions": [
+            {
+              "id": "hud_shield_pct_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "hud_shield_pct",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "autopilot_active_bool",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "KeyG"
+                }
+              ],
+              "field": "autopilot_active",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "hud_energy_pct_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "hud_energy_pct",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_flight",
+          "title": "6DOF flight model",
+          "sections": [
+            1
+          ],
+          "state_fields": [
+            "player_pos",
+            "player_vel",
+            "speed",
+            "angular_vel",
+            "thrust_input",
+            "altitude"
+          ],
+          "assets": [
+            "player_ship"
+          ],
+          "criteria": [
+            "six_dof_flight"
+          ]
+        },
+        {
+          "id": "m2_orbital",
+          "title": "Orbital gravity modifies velocity",
+          "sections": [
+            2
+          ],
+          "state_fields": [
+            "orbital_speed",
+            "gravity_accel",
+            "in_atmosphere",
+            "orbit_valid"
+          ],
+          "assets": [
+            "player_ship",
+            "asteroid"
+          ],
+          "criteria": [
+            "orbital_mechanics"
+          ]
+        },
+        {
+          "id": "m3_shields",
+          "title": "Shield and hull systems",
+          "sections": [
+            3
+          ],
+          "state_fields": [
+            "shields",
+            "max_shields",
+            "hull",
+            "max_hull",
+            "shield_regen_active",
+            "power_shields",
+            "damage_taken"
+          ],
+          "assets": [
+            "player_ship"
+          ],
+          "criteria": [
+            "shield_hull_systems"
+          ]
+        },
+        {
+          "id": "m4_weapons",
+          "title": "Weapons and energy",
+          "sections": [
+            4
+          ],
+          "state_fields": [
+            "energy",
+            "max_energy",
+            "shots_fired",
+            "missiles",
+            "projectiles_active"
+          ],
+          "assets": [
+            "player_ship",
+            "projectile"
+          ],
+          "criteria": [
+            "weapons_energy"
+          ]
+        },
+        {
+          "id": "m5_combat",
+          "title": "Radar and enemy AI",
+          "sections": [
+            5
+          ],
+          "state_fields": [
+            "enemies_alive",
+            "enemies_killed",
+            "nearest_enemy_dist",
+            "radar_contacts",
+            "player_damage_dealt"
+          ],
+          "assets": [
+            "player_ship",
+            "projectile"
+          ],
+          "criteria": [
+            "radar_enemy_ai",
+            "combat_damage_tracking"
+          ]
+        },
+        {
+          "id": "m6_docking",
+          "title": "Docking, trading, HUD, autopilot",
+          "sections": [
+            6,
+            7
+          ],
+          "state_fields": [
+            "is_docked",
+            "credits",
+            "cargo",
+            "cargo_capacity",
+            "hud_shield_pct",
+            "hud_hull_pct",
+            "hud_energy_pct",
+            "autopilot_active",
+            "lock_on_active"
+          ],
+          "assets": [
+            "player_ship",
+            "station"
+          ],
+          "criteria": [
+            "docking_trading",
+            "hud_autopilot"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: multi-system cross-dependency chain where later milestones modify earlier core-loop state"
+}

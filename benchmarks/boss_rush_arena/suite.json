@@ -1,0 +1,460 @@
+{
+  "name": "Boss Rush Arena",
+  "description": "Boss rush combat: a multi-phase boss with telegraphed attack patterns, targetable weak points, dodge mechanics, and dynamic arena hazards.",
+  "version": "1.0",
+  "assets": {
+    "player": {
+      "url": "/assets/_shared/cesium_man.glb",
+      "description": "Player challenger"
+    },
+    "boss": {
+      "url": "/assets/_shared/cesium_man.glb",
+      "description": "Multi-phase boss (large, dark tint)"
+    },
+    "projectile": {
+      "url": "/assets/_shared/animated_cube.glb",
+      "description": "Boss projectile / arena hazard"
+    },
+    "weak_point": {
+      "url": "/assets/_shared/animated_cube.glb",
+      "description": "Glowing weak-point orb"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you.\n2. Use Arena.AssetLoader to load ALL provided .glb assets.\n3. Use Arena.Game, Arena.CameraController, Arena.CollisionUtils.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below.\n6. All GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader handles Draco-compressed GLB automatically.\n\nTHREE.JS STACK — three.js r185, no internet access:\n- importmap: {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\", \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n- No CDN fetches. r185 API: BufferGeometry, SRGBColorSpace, CapsuleGeometry available.\n- Module-scoped: use addEventListener or window.foo = foo for globals.",
+  "prompts": [
+    {
+      "id": "boss_rush_arena",
+      "text": "Build a 3D boss rush arena game with a multi-phase boss, telegraphed attack patterns, targetable weak points, dodge mechanics, and arena hazards, on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// YOUR GAME CODE HERE\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD, minimap\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.minimap` — .addEntity(entity, color, size), .update(centerPos)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `Arena.CollisionUtils.checkDistance(a,b,r)`, `.resolveCollisions(entity, obstacles)`\n\n## GAME LOGIC TO IMPLEMENT\n\n### 1. PLAYER MOVEMENT AND DODGE\n- Player (cesium_man.glb) moves 8-directionally at 6 m/s in a circular arena (radius 25m).\n- Dodge roll (Space): 13 m/s burst, 0.4s invincibility frames, costs 25 stamina; stamina max 100, regen 20/s.\n- Camera: orbit follow; lock-on (Tab) keeps the boss centered.\n- Collision capsule radius 0.4m; arena walls block movement.\n- Track speed, stamina, is_dodging.\n\n### 2. BOSS PHASES\n- Boss (large cesium_man.glb) has 3 phases gated by HP thresholds (100% -> 66% -> 33%).\n- Each phase transition triggers a roar, brief invulnerability, and unlocks a new attack pattern.\n- Phase MODIFIES attacks: phase 1 = melee swipes, phase 2 adds projectile volleys, phase 3 adds arena hazards and enrage (faster attacks).\n- Boss HP bar at top of screen; track boss_phase and boss_hp.\n- Boss is immune except when a weak point is exposed.\n\n### 3. ATTACK PATTERNS AND TELEGRAPHS\n- Boss attacks follow scripted patterns with a telegraph (glowing ground indicator) before each strike.\n- Melee swipe: telegraphed arc in front of boss, 25 damage; projectile volley: radial burst of 8 projectiles (animated_cube.glb), 12 each.\n- Telegraphs give the player time to dodge; damage only applies during the active strike window.\n- Attack speed scales with boss phase (enrage in phase 3).\n- Track boss_attacks_launched and projectiles_active.\n\n### 4. WEAK POINTS\n- Boss exposes 1-3 glowing weak points (animated_cube.glb) periodically; only weak points take damage.\n- Hitting a weak point (left-click, ranged or melee in range) deals 15 damage to boss HP; body shots deal 0.\n- Weak points MODIFIES damage: destroying all exposed weak points staggers the boss (2s vulnerability window, double damage).\n- Weak points retract after a few seconds if not destroyed.\n- Track weak_points_active and player_damage_dealt.\n\n### 5. ARENA HAZARDS\n- In phase 2+, the arena spawns hazards: fire geysers and falling debris (animated_cube.glb) at telegraphed spots.\n- Hazards deal 20 damage on contact and persist for a few seconds; hazard count scales with phase.\n- Hazards MODIFIES movement: players must keep dodging while avoiding both boss attacks and environmental damage.\n- Hazard frequency rises during enrage.\n- Track hazards_active and damage_taken.\n\n### 6. PLAYER COMBAT AND HEALING\n- Player attacks: light (left-click) fast, heavy (right-click) slow but staggers weak points faster.\n- Healing flasks (Q): restore 40 HP, 3 charges per fight; using a flask takes 0.8s (vulnerable).\n- Player HP max 150; death ends the run; defeating the boss = victory.\n- Combat MODIFIES by stamina: attacks and dodges share stamina, forcing resource management.\n- Track player_health, healing_used, combo_count.\n\n### 7. HUD AND VICTORY\n- HUD: player health bar, stamina bar, boss HP bar with phase pips, weak-point indicator, flask charges.\n- Damage numbers on weak-point hits; phase-transition banner.\n- Victory screen on boss defeat with time and damage stats; defeat screen on player death.\n- Minimap not required; arena is single-screen.\n- All HUD percentages exposed as 0-100 numbers; track fight_time.\n\n### 8. WINDOW STATE\nExpose `window.__arena_state` every frame with this exact shape:\n```js\nwindow.__arena_state = {\n  player_pos: THREE.Vector3,\n  player_vel: THREE.Vector3,\n  speed: number,\n  stamina: number,\n  is_dodging: boolean,\n  dodge_iframes: boolean,\n  boss_phase: number,\n  boss_hp: number,\n  boss_max_hp: number,\n  boss_enraged: boolean,\n  phase_transitions: number,\n  boss_attacks_launched: number,\n  projectiles_active: number,\n  telegraph_active: boolean,\n  weak_points_active: number,\n  weak_points_destroyed: number,\n  player_damage_dealt: number,\n  boss_staggered: boolean,\n  hazards_active: number,\n  damage_taken: number,\n  player_health: number,\n  max_health: number,\n  healing_used: number,\n  combo_count: number,\n  is_dead: boolean,\n  hud_player_health_pct: number,\n  hud_boss_health_pct: number,\n  hud_stamina_pct: number,\n  fight_time: number,\n}\n```",
+      "difficulty": "hard",
+      "tags": [
+        "boss-rush",
+        "boss-fight",
+        "phases",
+        "attack-patterns",
+        "weak-points",
+        "dodge",
+        "telegraph",
+        "arena-hazards",
+        "stamina",
+        "combat"
+      ],
+      "expected_assets": [
+        "player",
+        "boss",
+        "projectile",
+        "weak_point"
+      ],
+      "criteria": [
+        {
+          "id": "player_movement_dodge",
+          "description": "Player moves fluidly and dodge-rolls with invincibility frames consuming stamina.",
+          "check_type": "input_response",
+          "verification_hint": "Hold W verify speed>3; press Space verify is_dodging true and stamina decreases.",
+          "assertions": [
+            {
+              "id": "speed_on_W",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "hold_key",
+                  "key": "KeyW",
+                  "ms": 2000
+                }
+              ],
+              "field": "speed",
+              "op": ">",
+              "value": 3,
+              "sampling": "max_during"
+            },
+            {
+              "id": "dodge_true",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Space"
+                }
+              ],
+              "field": "is_dodging",
+              "op": "is_true",
+              "value": null,
+              "sampling": "max_during"
+            },
+            {
+              "id": "dodge_iframes",
+              "mode": "agent",
+              "description": "Dodge through a boss attack and confirm the player takes no damage during invincibility frames."
+            }
+          ]
+        },
+        {
+          "id": "boss_phases",
+          "description": "Boss transitions through HP-gated phases, each unlocking new behavior and an enrage state.",
+          "check_type": "state_change",
+          "verification_hint": "Damage the boss past a threshold and verify boss_phase increases; verify boss_hp is a number.",
+          "assertions": [
+            {
+              "id": "boss_hp_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "boss_hp",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "boss_phase_positive",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "boss_phase",
+              "op": ">=",
+              "value": 1,
+              "sampling": "final"
+            },
+            {
+              "id": "phase_transition",
+              "mode": "agent",
+              "description": "Reduce boss HP past a threshold and confirm boss_phase increments with a transition and new attacks."
+            }
+          ]
+        },
+        {
+          "id": "attack_patterns",
+          "description": "Boss executes telegraphed attack patterns; telegraphs precede active strike windows that deal damage.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Observe a telegraph then a strike; verify boss_attacks_launched increases.",
+          "assertions": [
+            {
+              "id": "boss_attacks_launched_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "boss_attacks_launched",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "attacks_increase",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 5000
+                }
+              ],
+              "field": "boss_attacks_launched",
+              "op": "increases",
+              "value": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "telegraphed_strike",
+              "mode": "agent",
+              "description": "Watch the boss and confirm a ground telegraph appears before each damaging strike."
+            }
+          ]
+        },
+        {
+          "id": "weak_points",
+          "description": "Boss only takes damage through exposed weak points; destroying them staggers the boss for bonus damage.",
+          "check_type": "interaction",
+          "verification_hint": "Attack an exposed weak point and verify player_damage_dealt increases and weak_points_destroyed can rise.",
+          "assertions": [
+            {
+              "id": "weak_points_active_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "weak_points_active",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "damage_dealt_increases",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                }
+              ],
+              "field": "player_damage_dealt",
+              "op": "increases",
+              "value": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "stagger_on_break",
+              "mode": "agent",
+              "description": "Destroy all exposed weak points and confirm the boss becomes staggered and takes increased damage."
+            }
+          ]
+        },
+        {
+          "id": "arena_hazards",
+          "description": "Arena spawns telegraphed hazards in later phases that damage the player on contact.",
+          "check_type": "physics",
+          "verification_hint": "Reach phase 2+ and verify hazards_active can be >0; verify damage_taken is a number.",
+          "assertions": [
+            {
+              "id": "hazards_active_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "hazards_active",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "damage_taken_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "damage_taken",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "hazard_damage",
+              "mode": "agent",
+              "description": "Stand in a telegraphed hazard and confirm the player takes damage; avoid it to stay safe."
+            }
+          ]
+        },
+        {
+          "id": "player_combat_healing",
+          "description": "Player light/heavy attacks share stamina with dodges; healing flasks restore HP over limited charges.",
+          "check_type": "interaction",
+          "verification_hint": "Attack and verify combo_count can increase; use a flask and verify healing_used increases.",
+          "assertions": [
+            {
+              "id": "player_health_positive",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "player_health",
+              "op": ">",
+              "value": 0,
+              "sampling": "final"
+            },
+            {
+              "id": "healing_used_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "healing_used",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "heal_with_flask",
+              "mode": "agent",
+              "description": "Take damage then use a healing flask and confirm player_health rises and a charge is consumed."
+            }
+          ]
+        },
+        {
+          "id": "projectile_dodging",
+          "description": "Boss projectile volleys spawn active projectiles that the player must dodge.",
+          "check_type": "physics",
+          "verification_hint": "During phase 2+ verify projectiles_active is a number; dodge a volley.",
+          "assertions": [
+            {
+              "id": "projectiles_active_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "projectiles_active",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "stamina_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "stamina",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "hud_victory",
+          "description": "HUD shows player/boss health bars, stamina, phase pips, and victory/defeat states with fight time.",
+          "check_type": "scene_graph",
+          "verification_hint": "Verify hud_player_health_pct and hud_boss_health_pct are numbers.",
+          "assertions": [
+            {
+              "id": "hud_player_health_pct_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "hud_player_health_pct",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "hud_boss_health_pct_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "hud_boss_health_pct",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "fight_time_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "fight_time",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_movement",
+          "title": "Player movement and dodge",
+          "sections": [
+            1
+          ],
+          "state_fields": [
+            "player_pos",
+            "player_vel",
+            "speed",
+            "stamina",
+            "is_dodging",
+            "dodge_iframes"
+          ],
+          "assets": [
+            "player"
+          ],
+          "criteria": [
+            "player_movement_dodge"
+          ]
+        },
+        {
+          "id": "m2_phases",
+          "title": "Boss phases modify attacks",
+          "sections": [
+            2
+          ],
+          "state_fields": [
+            "boss_phase",
+            "boss_hp",
+            "boss_max_hp",
+            "boss_enraged",
+            "phase_transitions"
+          ],
+          "assets": [
+            "player",
+            "boss"
+          ],
+          "criteria": [
+            "boss_phases"
+          ]
+        },
+        {
+          "id": "m3_attacks",
+          "title": "Telegraphed attack patterns",
+          "sections": [
+            3
+          ],
+          "state_fields": [
+            "boss_attacks_launched",
+            "projectiles_active",
+            "telegraph_active"
+          ],
+          "assets": [
+            "player",
+            "boss",
+            "projectile"
+          ],
+          "criteria": [
+            "attack_patterns",
+            "projectile_dodging"
+          ]
+        },
+        {
+          "id": "m4_weakpoints",
+          "title": "Weak points modify damage",
+          "sections": [
+            4
+          ],
+          "state_fields": [
+            "weak_points_active",
+            "weak_points_destroyed",
+            "player_damage_dealt",
+            "boss_staggered"
+          ],
+          "assets": [
+            "player",
+            "boss",
+            "weak_point"
+          ],
+          "criteria": [
+            "weak_points"
+          ]
+        },
+        {
+          "id": "m5_hazards",
+          "title": "Arena hazards modify movement",
+          "sections": [
+            5
+          ],
+          "state_fields": [
+            "hazards_active",
+            "damage_taken"
+          ],
+          "assets": [
+            "player",
+            "boss",
+            "projectile"
+          ],
+          "criteria": [
+            "arena_hazards"
+          ]
+        },
+        {
+          "id": "m6_combat",
+          "title": "Player combat, healing, HUD",
+          "sections": [
+            6,
+            7
+          ],
+          "state_fields": [
+            "player_health",
+            "max_health",
+            "healing_used",
+            "combo_count",
+            "is_dead",
+            "hud_player_health_pct",
+            "hud_boss_health_pct",
+            "hud_stamina_pct",
+            "fight_time"
+          ],
+          "assets": [
+            "player",
+            "boss",
+            "weak_point"
+          ],
+          "criteria": [
+            "player_combat_healing",
+            "hud_victory"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: multi-system cross-dependency chain where later milestones modify earlier core-loop state"
+}

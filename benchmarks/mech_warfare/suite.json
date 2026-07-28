@@ -1,0 +1,480 @@
+{
+  "name": "Mech Warfare",
+  "description": "Pilot a battle mech with multiple weapons, heat management, zoned armor, enemy mechs, and destructible terrain in an arena duel.",
+  "version": "1.0",
+  "assets": {
+    "player_mech": {
+      "url": "/assets/_shared/cesium_man.glb",
+      "description": "Player-controlled battle mech"
+    },
+    "enemy_mech": {
+      "url": "/assets/_shared/cesium_man.glb",
+      "description": "Enemy mech (red tint)"
+    },
+    "projectile": {
+      "url": "/assets/_shared/animated_cube.glb",
+      "description": "Weapon projectile / ordnance"
+    },
+    "terrain_block": {
+      "url": "/assets/_shared/box_animated.glb",
+      "description": "Destructible terrain block"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you.\n2. Use Arena.AssetLoader to load ALL provided .glb assets.\n3. Use Arena.Game, Arena.CameraController, Arena.CollisionUtils.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below.\n6. All GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader handles Draco-compressed GLB automatically.\n\nTHREE.JS STACK — three.js r185, no internet access:\n- importmap: {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\", \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n- No CDN fetches. r185 API: BufferGeometry, SRGBColorSpace, CapsuleGeometry available.\n- Module-scoped: use addEventListener or window.foo = foo for globals.",
+  "prompts": [
+    {
+      "id": "mech_warfare",
+      "text": "Build a 3D mech combat game with weighted movement, weapon heat management, zoned armor, enemy mech AI, and destructible terrain, on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// YOUR GAME CODE HERE\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD, minimap\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.minimap` — .addEntity(entity, color, size), .update(centerPos)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `Arena.CollisionUtils.checkDistance(a,b,r)`, `.resolveCollisions(entity, obstacles)`\n\n## GAME LOGIC TO IMPLEMENT\n\n### 1. MECH MOVEMENT AND CAMERA\n- Pilot a heavy mech (cesium_man.glb) on a 70x70m arena; base move speed 4 m/s, accel limited by mass (slow ramp).\n- Strafe with A/D, reverse with S; turning rate is limited (mech rotates gradually, not instant).\n- Boost dash: Shift, bursts to 9 m/s for 0.6s, costs 30 boost energy; energy regen 15/s.\n- Camera: chase cam behind mech with mouse-orbit; collision capsule radius 0.8m height 3m.\n- Momentum: velocity lerps toward desired direction, giving heavy inertia.\n\n### 2. WEAPONS AND HEAT MANAGEMENT\n- Two weapons: autocannon (left-click, 12 damage, fast) and missile (right-click, 40 damage, slow reload).\n- Each shot adds heat (autocannon +8, missile +25); heat max 100, dissipates 20/s.\n- Heat MODIFIES firing: at heat >= 90 the mech enters overheat lockout and cannot fire until heat drops below 40.\n- Projectiles (animated_cube.glb) travel 30 m/s, collide with mechs and terrain, expire after 2.5s.\n- Weapon ammo: autocannon 200 rounds, missile 8; reload with R when ammo depletes.\n- Muzzle flash and recoil kick on fire.\n\n### 3. ARMOR ZONES\n- Mech armor split into 3 zones: front, side, rear, each with own HP (front 150, side 100, rear 80).\n- Incoming damage is applied to the zone facing the attacker (dot product of hit direction vs facing).\n- Armor MODIFIES movement: when any zone reaches 0, max speed is reduced 25% per destroyed zone.\n- Damage to a zone is reduced by that zone's remaining armor fraction (degrading mitigation).\n- Zone HP shown on HUD as a schematic; destroyed zones spark.\n\n### 4. ENEMY MECH AI\n- 2 enemy mechs spawn at arena edges; AI state machine PATROL -> ENGAGE -> FLANK -> RETREAT -> DEAD.\n- Enemies strafe to attack the player's weaker side/rear armor (reads player armor zones).\n- Enemy weapons fire projectiles at predicted player position every 1.8s (15 damage).\n- Enemies retreat to a repair pad when their own total armor drops below 30%.\n- Enemy detects player within 40m and maintains an engagement band of 15-25m.\n\n### 5. DESTRUCTIBLE TERRAIN\n- Arena scattered with destructible terrain blocks (box_animated.glb), each 50 HP.\n- Projectiles damage blocks; at 0 HP a block shatters and is removed, opening new paths.\n- Blocks are static colliders that block mech movement and projectiles (resolveCollisions).\n- Destroying terrain MODIFIES navigation: enemy pathing re-routes through cleared gaps.\n- Debris particles on destruction; track blocks_destroyed counter.\n\n### 6. HUD AND TARGETING\n- HUD: heat bar (orange), boost energy bar (cyan), ammo counters, armor zone schematic.\n- Target lock: Tab locks onto nearest enemy; locked target highlighted and leads reticle.\n- Minimap bottom-right: player (white), enemies (red), terrain blocks (gray), repair pads (green).\n- Warning prompts on overheat and low ammo.\n- All HUD percentages exposed as 0-100 numbers.\n\n### 7. WINDOW STATE\nExpose `window.__arena_state` every frame with this exact shape:\n```js\nwindow.__arena_state = {\n  player_pos: THREE.Vector3,\n  player_vel: THREE.Vector3,\n  speed: number,\n  boost_energy: number,\n  is_boosting: boolean,\n  turn_rate: number,\n  heat: number,\n  max_heat: number,\n  is_overheated: boolean,\n  autocannon_ammo: number,\n  missile_ammo: number,\n  shots_fired: number,\n  projectiles_active: number,\n  armor_front: number,\n  armor_side: number,\n  armor_rear: number,\n  armor_max_total: number,\n  speed_penalty_from_armor: number,\n  enemies_alive: number,\n  enemies_killed: number,\n  nearest_enemy_state: string,\n  nearest_enemy_dist: number,\n  player_damage_dealt: number,\n  damage_taken: number,\n  terrain_blocks_alive: number,\n  blocks_destroyed: number,\n  hud_heat_pct: number,\n  hud_boost_pct: number,\n  lock_on_active: boolean,\n  minimap_entities: number,\n}\n```",
+      "difficulty": "hard",
+      "tags": [
+        "mech",
+        "combat",
+        "heat-management",
+        "armor-zones",
+        "destructible-terrain",
+        "enemy-ai",
+        "projectiles",
+        "boost-dash",
+        "targeting",
+        "vehicles"
+      ],
+      "expected_assets": [
+        "player_mech",
+        "enemy_mech",
+        "projectile",
+        "terrain_block"
+      ],
+      "criteria": [
+        {
+          "id": "mech_movement",
+          "description": "Heavy mech moves with WASD with inertia-limited acceleration and a boost dash consuming boost energy.",
+          "check_type": "input_response",
+          "verification_hint": "Hold W 2s verify speed>2. Hold Shift verify boost_energy decreases.",
+          "assertions": [
+            {
+              "id": "speed_on_W",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "hold_key",
+                  "key": "KeyW",
+                  "ms": 2000
+                }
+              ],
+              "field": "speed",
+              "op": ">",
+              "value": 2,
+              "sampling": "max_during"
+            },
+            {
+              "id": "boost_decreases",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "hold_key",
+                  "key": "ShiftLeft",
+                  "ms": 1500
+                }
+              ],
+              "field": "boost_energy",
+              "op": "decreases",
+              "value": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "inertia_turning",
+              "mode": "agent",
+              "description": "Drive and confirm the mech accelerates gradually and turns with limited rate rather than instantly."
+            }
+          ]
+        },
+        {
+          "id": "weapons_and_heat",
+          "description": "Firing weapons adds heat; overheat locks out firing until cooled. Autocannon and missile have separate ammo.",
+          "check_type": "interaction",
+          "verification_hint": "Fire repeatedly, verify heat increases and shots_fired increments.",
+          "assertions": [
+            {
+              "id": "heat_increases",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                }
+              ],
+              "field": "heat",
+              "op": "increases",
+              "value": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "shots_fired_increases",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                }
+              ],
+              "field": "shots_fired",
+              "op": "increases",
+              "value": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "overheat_lockout",
+              "mode": "agent",
+              "description": "Fire until heat is very high and confirm is_overheated becomes true and firing is blocked until it cools."
+            }
+          ]
+        },
+        {
+          "id": "armor_zones",
+          "description": "Armor is split into front/side/rear zones; damage applies to the facing zone and destroyed zones reduce movement speed.",
+          "check_type": "state_change",
+          "verification_hint": "Verify armor zone fields are numbers and speed_penalty reflects damage.",
+          "assertions": [
+            {
+              "id": "armor_front_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "armor_front",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "armor_max_total_positive",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "armor_max_total",
+              "op": ">",
+              "value": 0,
+              "sampling": "final"
+            },
+            {
+              "id": "zone_damage",
+              "mode": "agent",
+              "description": "Take damage from a side and confirm the corresponding armor zone decreases and speed penalty updates."
+            }
+          ]
+        },
+        {
+          "id": "enemy_mech_ai",
+          "description": "Enemy mechs patrol, engage, flank toward weak armor, and retreat when damaged.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify enemies_alive>=1 and nearest_enemy_state exists; engage and confirm state changes.",
+          "assertions": [
+            {
+              "id": "enemies_alive_initial",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "enemies_alive",
+              "op": ">=",
+              "value": 1,
+              "sampling": "final"
+            },
+            {
+              "id": "nearest_enemy_state_exists",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "nearest_enemy_state",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "enemy_flanks",
+              "mode": "agent",
+              "description": "Engage an enemy and confirm it strafes to attack side/rear armor or retreats when low."
+            }
+          ]
+        },
+        {
+          "id": "destructible_terrain",
+          "description": "Terrain blocks block movement and projectiles and can be destroyed, opening new paths.",
+          "check_type": "physics",
+          "verification_hint": "Shoot a block and verify blocks_destroyed can increase; verify terrain_blocks_alive is a number.",
+          "assertions": [
+            {
+              "id": "terrain_blocks_alive_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "terrain_blocks_alive",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "blocks_destroyed_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "blocks_destroyed",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "destroy_block",
+              "mode": "agent",
+              "description": "Fire at a terrain block until it shatters and confirm blocks_destroyed increments and the path opens."
+            }
+          ]
+        },
+        {
+          "id": "projectile_combat",
+          "description": "Projectiles travel, collide with mechs/terrain, and apply damage; player damage dealt accumulates on hits.",
+          "check_type": "physics",
+          "verification_hint": "Fire at an enemy and verify player_damage_dealt increases.",
+          "assertions": [
+            {
+              "id": "projectiles_active_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "projectiles_active",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "damage_dealt_increases",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                }
+              ],
+              "field": "player_damage_dealt",
+              "op": "increases",
+              "value": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "projectile_hits",
+              "mode": "agent",
+              "description": "Fire at an enemy mech and confirm projectiles spawn, travel, and reduce enemy armor on impact."
+            }
+          ]
+        },
+        {
+          "id": "damage_tracking",
+          "description": "Damage taken and enemies killed are tracked; player armor depletes from enemy fire.",
+          "check_type": "state_change",
+          "verification_hint": "Verify damage_taken and player_damage_dealt are numbers.",
+          "assertions": [
+            {
+              "id": "damage_taken_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "damage_taken",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "enemies_killed_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "enemies_killed",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "hud_targeting",
+          "description": "HUD shows heat, boost, ammo, armor schematic, target lock, and minimap.",
+          "check_type": "scene_graph",
+          "verification_hint": "Verify hud_heat_pct and hud_boost_pct are numbers; toggle lock-on.",
+          "assertions": [
+            {
+              "id": "hud_heat_pct_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "hud_heat_pct",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "lock_on_active_bool",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Tab"
+                }
+              ],
+              "field": "lock_on_active",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "minimap_entities_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "minimap_entities",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_movement",
+          "title": "Mech movement, inertia, boost",
+          "sections": [
+            1
+          ],
+          "state_fields": [
+            "player_pos",
+            "player_vel",
+            "speed",
+            "boost_energy",
+            "is_boosting",
+            "turn_rate"
+          ],
+          "assets": [
+            "player_mech"
+          ],
+          "criteria": [
+            "mech_movement"
+          ]
+        },
+        {
+          "id": "m2_weapons",
+          "title": "Weapons and heat modify firing",
+          "sections": [
+            2
+          ],
+          "state_fields": [
+            "heat",
+            "max_heat",
+            "is_overheated",
+            "autocannon_ammo",
+            "missile_ammo",
+            "shots_fired",
+            "projectiles_active"
+          ],
+          "assets": [
+            "player_mech",
+            "projectile"
+          ],
+          "criteria": [
+            "weapons_and_heat"
+          ]
+        },
+        {
+          "id": "m3_armor",
+          "title": "Armor zones modify movement",
+          "sections": [
+            3
+          ],
+          "state_fields": [
+            "armor_front",
+            "armor_side",
+            "armor_rear",
+            "armor_max_total",
+            "speed_penalty_from_armor"
+          ],
+          "assets": [
+            "player_mech"
+          ],
+          "criteria": [
+            "armor_zones"
+          ]
+        },
+        {
+          "id": "m4_enemies",
+          "title": "Enemy mech AI",
+          "sections": [
+            4
+          ],
+          "state_fields": [
+            "enemies_alive",
+            "enemies_killed",
+            "nearest_enemy_state",
+            "nearest_enemy_dist",
+            "player_damage_dealt",
+            "damage_taken"
+          ],
+          "assets": [
+            "player_mech",
+            "enemy_mech",
+            "projectile"
+          ],
+          "criteria": [
+            "enemy_mech_ai",
+            "damage_tracking",
+            "projectile_combat"
+          ]
+        },
+        {
+          "id": "m5_terrain",
+          "title": "Destructible terrain",
+          "sections": [
+            5
+          ],
+          "state_fields": [
+            "terrain_blocks_alive",
+            "blocks_destroyed"
+          ],
+          "assets": [
+            "player_mech",
+            "terrain_block",
+            "projectile"
+          ],
+          "criteria": [
+            "destructible_terrain"
+          ]
+        },
+        {
+          "id": "m6_hud",
+          "title": "HUD and targeting",
+          "sections": [
+            6
+          ],
+          "state_fields": [
+            "hud_heat_pct",
+            "hud_boost_pct",
+            "lock_on_active",
+            "minimap_entities"
+          ],
+          "assets": [
+            "player_mech",
+            "enemy_mech"
+          ],
+          "criteria": [
+            "hud_targeting"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: multi-system cross-dependency chain where later milestones modify earlier core-loop state"
+}

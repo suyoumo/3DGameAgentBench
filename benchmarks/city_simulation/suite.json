@@ -1,0 +1,436 @@
+{
+  "name": "City Simulation",
+  "description": "City builder/sim: zone placement, citizen AI (work/home/shop), traffic flow, budget and tax, happiness, and random disasters.",
+  "version": "1.0",
+  "assets": {
+    "building": {
+      "url": "/assets/_shared/box_animated.glb",
+      "description": "Zoned building (residential/commercial/industrial)"
+    },
+    "citizen": {
+      "url": "/assets/_shared/cesium_man.glb",
+      "description": "Citizen agent"
+    },
+    "vehicle": {
+      "url": "/assets/_shared/animated_cube.glb",
+      "description": "Traffic vehicle"
+    },
+    "disaster": {
+      "url": "/assets/_shared/animated_cube.glb",
+      "description": "Disaster effect (fire/meteor)"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you.\n2. Use Arena.AssetLoader to load ALL provided .glb assets.\n3. Use Arena.Game, Arena.CameraController, Arena.CollisionUtils.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below.\n6. All GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader handles Draco-compressed GLB automatically.\n\nTHREE.JS STACK — three.js r185, no internet access:\n- importmap: {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\", \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n- No CDN fetches. r185 API: BufferGeometry, SRGBColorSpace, CapsuleGeometry available.\n- Module-scoped: use addEventListener or window.foo = foo for globals.",
+  "prompts": [
+    {
+      "id": "city_simulation",
+      "text": "Build a 3D city simulation with zone placement, citizen AI that lives/works/shops, traffic flow, a tax budget, happiness, and disasters, on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// YOUR GAME CODE HERE\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD, minimap\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.minimap` — .addEntity(entity, color, size), .update(centerPos)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `Arena.CollisionUtils.checkDistance(a,b,r)`, `.resolveCollisions(entity, obstacles)`\n\n## GAME LOGIC TO IMPLEMENT\n\n### 1. ZONE PLACEMENT AND GRID\n- City is a 16x16 grid; click a cell to zone it residential, commercial, or industrial (number keys 1/2/3 to select).\n- Zoned cells develop into buildings (box_animated.glb) over time if demand and road access exist.\n- Roads must be laid adjacent for a zone to function; unroaded zones stay empty.\n- Camera: angled top-down over the city; hover highlights the cell and selected zone type.\n- Track zones_residential, zones_commercial, zones_industrial, and total population.\n\n### 2. CITIZEN AI\n- Citizens (cesium_man.glb) spawn in residential zones; each has a home, a workplace, and a shop need.\n- Agents travel home -> work -> shop -> home on a daily cycle; jobs come from industrial/commercial zones.\n- Citizen count grows when housing + jobs + happiness are high; declines when unhappy or jobless.\n- Citizen AI MODIFIES by zones: more commercial zones create shop jobs; industrial creates work jobs.\n- Track population, employed, and citizens_active.\n\n### 3. TRAFFIC FLOW\n- Citizens and goods move along roads as vehicles (animated_cube.glb); congestion forms on busy segments.\n- Traffic density rises with population and trip count; high congestion slows agents and lowers happiness.\n- Traffic MODIFIES economy: heavy congestion reduces commercial income and increases commute time.\n- Road capacity limits throughput; track traffic_density (0-100) and average speed.\n- Vehicles despawn on arrival; track vehicles_active.\n\n### 4. BUDGET AND TAX\n- City has a treasury (money); income = tax revenue from population and commercial profit, collected each cycle.\n- Tax rate (slider, 0-20%) MODIFIES both income and happiness: high tax raises income but lowers happiness.\n- Expenses: road/building upkeep deducted each cycle; bankruptcy (money < 0 for too long) triggers a warning.\n- Track money, income, expenses, tax_rate.\n\n### 5. HAPPINESS\n- City happiness (0-100) aggregates tax burden, traffic congestion, jobs, and services.\n- Happiness MODIFIES growth: high happiness increases immigration and tax compliance; low happiness causes abandonment.\n- Services (parks, police) placed as special buildings raise local happiness.\n- Track happiness and a breakdown of contributing factors via happiness value.\n\n### 6. DISASTERS AND HUD\n- Random disasters (fire/meteor, animated_cube.glb) strike a cell, destroying buildings and dropping happiness.\n- Disasters MODIFIES the city: destroyed zones must be re-built; population drops; emergency cost deducted.\n- Disaster toggle button triggers one on demand for testing; track disasters_count.\n- HUD: money, population, happiness bar, tax rate, traffic bar, day counter.\n- Minimap-style city overview; all HUD percentages exposed as 0-100 numbers.\n\n### 7. WINDOW STATE\nExpose `window.__arena_state` every frame with this exact shape:\n```js\nwindow.__arena_state = {\n  zones_residential: number,\n  zones_commercial: number,\n  zones_industrial: number,\n  population: number,\n  selected_zone: string,\n  buildings_count: number,\n  citizens_active: number,\n  employed: number,\n  jobs_available: number,\n  traffic_density: number,\n  vehicles_active: number,\n  avg_traffic_speed: number,\n  money: number,\n  income: number,\n  expenses: number,\n  tax_rate: number,\n  happiness: number,\n  happiness_trend: number,\n  disasters_count: number,\n  buildings_destroyed: number,\n  day: number,\n  hud_money: number,\n  hud_happiness_pct: number,\n  hud_traffic_pct: number,\n}\n```",
+      "difficulty": "hard",
+      "tags": [
+        "city-builder",
+        "simulation",
+        "zoning",
+        "citizen-ai",
+        "traffic",
+        "economy",
+        "tax",
+        "happiness",
+        "disasters",
+        "management"
+      ],
+      "expected_assets": [
+        "building",
+        "citizen",
+        "vehicle",
+        "disaster"
+      ],
+      "criteria": [
+        {
+          "id": "zone_placement",
+          "description": "Cells are zoned residential/commercial/industrial and develop into buildings with road access.",
+          "check_type": "interaction",
+          "verification_hint": "Zone a cell and verify the corresponding zone counter increases and buildings develop.",
+          "assertions": [
+            {
+              "id": "zones_residential_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "zones_residential",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "selected_zone_exists",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "selected_zone",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "zone_develops",
+              "mode": "agent",
+              "description": "Place a road and zone a cell, then confirm a building develops and the zone counter increments."
+            }
+          ]
+        },
+        {
+          "id": "citizen_ai",
+          "description": "Citizens spawn in housing and travel home->work->shop; population grows with jobs and happiness.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify population and citizens_active are numbers; observe agents moving between zones.",
+          "assertions": [
+            {
+              "id": "population_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "population",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "citizens_active_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "citizens_active",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "citizens_commute",
+              "mode": "agent",
+              "description": "Watch citizens and confirm they travel between home, work, and shop zones over the day cycle."
+            }
+          ]
+        },
+        {
+          "id": "traffic_flow",
+          "description": "Traffic density rises with population and congestion slows agents, affecting happiness and income.",
+          "check_type": "state_change",
+          "verification_hint": "Verify traffic_density is a number; grow population and confirm density rises.",
+          "assertions": [
+            {
+              "id": "traffic_density_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "traffic_density",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "vehicles_active_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "vehicles_active",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "congestion_forms",
+              "mode": "agent",
+              "description": "Increase population and confirm traffic_density rises and vehicles slow on busy roads."
+            }
+          ]
+        },
+        {
+          "id": "budget_tax",
+          "description": "Treasury changes from tax income and upkeep; tax rate modifies both income and happiness.",
+          "check_type": "state_change",
+          "verification_hint": "Verify money and income are numbers; change tax rate and confirm income/happiness respond.",
+          "assertions": [
+            {
+              "id": "money_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "money",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "income_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "income",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "tax_tradeoff",
+              "mode": "agent",
+              "description": "Raise the tax rate and confirm income rises while happiness falls over subsequent cycles."
+            }
+          ]
+        },
+        {
+          "id": "happiness",
+          "description": "Happiness aggregates tax, traffic, jobs, and services and modifies population growth.",
+          "check_type": "state_change",
+          "verification_hint": "Verify happiness is a number 0-100 and trend is a number.",
+          "assertions": [
+            {
+              "id": "happiness_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "happiness",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "happiness_trend_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "happiness_trend",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "happiness_affects_growth",
+              "mode": "agent",
+              "description": "Improve happiness with services and confirm population growth accelerates versus a low-happiness city."
+            }
+          ]
+        },
+        {
+          "id": "disasters",
+          "description": "Random or triggered disasters destroy buildings, drop happiness, and cost money to recover.",
+          "check_type": "interaction",
+          "verification_hint": "Trigger a disaster and verify disasters_count increases and buildings_destroyed can rise.",
+          "assertions": [
+            {
+              "id": "disasters_count_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "disasters_count",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "buildings_destroyed_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "buildings_destroyed",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "disaster_strikes",
+              "mode": "agent",
+              "description": "Trigger a disaster on a built cell and confirm the building is destroyed, happiness drops, and money is deducted."
+            }
+          ]
+        },
+        {
+          "id": "day_progression",
+          "description": "The simulation advances by days; jobs and employment evolve with zoning.",
+          "check_type": "state_change",
+          "verification_hint": "Wait and verify day increases; verify employed and jobs_available are numbers.",
+          "assertions": [
+            {
+              "id": "day_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "day",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "employed_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "employed",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "day_advances",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 4000
+                }
+              ],
+              "field": "day",
+              "op": "increases",
+              "value": null,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "hud_display",
+          "description": "HUD shows money, population, happiness bar, tax rate, and traffic bar.",
+          "check_type": "scene_graph",
+          "verification_hint": "Verify hud_money and hud_happiness_pct are numbers.",
+          "assertions": [
+            {
+              "id": "hud_money_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "hud_money",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "hud_happiness_pct_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "hud_happiness_pct",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "hud_traffic_pct_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "hud_traffic_pct",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_zoning",
+          "title": "Zone placement and grid",
+          "sections": [
+            1
+          ],
+          "state_fields": [
+            "zones_residential",
+            "zones_commercial",
+            "zones_industrial",
+            "population",
+            "selected_zone",
+            "buildings_count"
+          ],
+          "assets": [
+            "building"
+          ],
+          "criteria": [
+            "zone_placement"
+          ]
+        },
+        {
+          "id": "m2_citizens",
+          "title": "Citizen AI modifies zones",
+          "sections": [
+            2
+          ],
+          "state_fields": [
+            "citizens_active",
+            "employed",
+            "jobs_available"
+          ],
+          "assets": [
+            "building",
+            "citizen"
+          ],
+          "criteria": [
+            "citizen_ai"
+          ]
+        },
+        {
+          "id": "m3_traffic",
+          "title": "Traffic flow modifies economy",
+          "sections": [
+            3
+          ],
+          "state_fields": [
+            "traffic_density",
+            "vehicles_active",
+            "avg_traffic_speed"
+          ],
+          "assets": [
+            "building",
+            "citizen",
+            "vehicle"
+          ],
+          "criteria": [
+            "traffic_flow"
+          ]
+        },
+        {
+          "id": "m4_budget",
+          "title": "Budget and tax",
+          "sections": [
+            4
+          ],
+          "state_fields": [
+            "money",
+            "income",
+            "expenses",
+            "tax_rate"
+          ],
+          "assets": [
+            "building"
+          ],
+          "criteria": []
+        },
+        {
+          "id": "m5_happiness",
+          "title": "Happiness modifies growth",
+          "sections": [
+            5
+          ],
+          "state_fields": [
+            "happiness",
+            "happiness_trend"
+          ],
+          "assets": [
+            "building",
+            "citizen"
+          ],
+          "criteria": [
+            "happiness",
+            "budget_tax"
+          ]
+        },
+        {
+          "id": "m6_disasters",
+          "title": "Disasters, day cycle, HUD",
+          "sections": [
+            6
+          ],
+          "state_fields": [
+            "disasters_count",
+            "buildings_destroyed",
+            "day",
+            "hud_money",
+            "hud_happiness_pct",
+            "hud_traffic_pct"
+          ],
+          "assets": [
+            "building",
+            "disaster"
+          ],
+          "criteria": [
+            "disasters",
+            "day_progression",
+            "hud_display"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: multi-system cross-dependency chain where later milestones modify earlier core-loop state"
+}

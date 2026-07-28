@@ -47,51 +47,267 @@
       "criteria": [
         {
           "id": "ball_physics_and_flippers",
-          "description": "Ball responds to gravity and rolls on tilted table. Flippers apply impulse on press — ball_vel changes direction and magnitude when flipper contacts ball. balls_in_play >= 1 during active play.",
+          "description": "Ball responds to gravity and rolls on tilted table. Flippers apply impulse on press — ball_vel changes direction and magnitude when flipper contacts ball. balls_in_play is at least one during active play.",
           "check_type": "input_response",
-          "verification_hint": "Launch ball, verify ball_pos changes over time (physics active). Press flipper key while ball is near flipper, verify ball_vel magnitude increases significantly (>5 m/s change). Verify ball_active = true."
+          "verification_hint": "Launch ball, verify ball_pos changes over time (physics active). Press flipper key while ball is near flipper, verify ball_vel magnitude increases significantly (>5 m/s change). Verify ball_active = true.",
+          "assertions": [
+            {
+              "id": "ball_pos_exists",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "ball_pos",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "ball_active_initial",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "ball_active",
+              "op": "is_true",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "ball_moves_on_launch",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "hold_key",
+                  "key": "ShiftLeft",
+                  "ms": 1500
+                }
+              ],
+              "field": "ball_pos",
+              "op": "delta_gt",
+              "value": 0.5,
+              "sampling": "delta"
+            }
+          ]
         },
         {
           "id": "bumper_impulse",
           "description": "Pop bumpers apply radial force on ball contact. bumper_hits increments on each hit. Ball velocity direction reverses relative to bumper center after hit.",
           "check_type": "state_transition",
-          "verification_hint": "Direct ball toward a bumper. On contact, verify bumper_hits increments. Verify ball_vel direction changes (dot product of pre/post velocity with bumper-center-to-ball vector should flip sign)."
+          "verification_hint": "Direct ball toward a bumper. On contact, verify bumper_hits increments. Verify ball_vel direction changes (dot product of pre/post velocity with bumper-center-to-ball vector should flip sign).",
+          "assertions": [
+            {
+              "id": "bumper_hits_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "bumper_hits",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "bumper_hits_increases",
+              "mode": "agent",
+              "setup": [
+                {
+                  "type": "agent_action",
+                  "goal": "launch ball and hit at least one bumper; verify bumper_hits increments"
+                }
+              ],
+              "field": "bumper_hits",
+              "op": "increases",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "target_banks",
           "description": "Drop targets fall when hit by ball. targets_down increments per hit. When all targets in bank are down, bank resets after delay and awards bonus.",
           "check_type": "state_monitoring",
-          "verification_hint": "Hit targets with ball, verify targets_down increments. Verify targets_total = 3 (or configured value). If all targets hit, verify they reset (targets_down returns to 0 after ~2s)."
+          "verification_hint": "Hit targets with ball, verify targets_down increments. Verify targets_total = 3 (or configured value). If all targets hit, verify they reset (targets_down returns to 0 after ~2s).",
+          "assertions": [
+            {
+              "id": "targets_total_3",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "targets_total",
+              "op": "==",
+              "value": 3,
+              "sampling": "final"
+            },
+            {
+              "id": "targets_down_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "targets_down",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "ramp_routing",
           "description": "Ball enters ramp at speed threshold, follows path, exits at different position. ramp_hits increments. Ball position changes non-linearly during ramp traversal.",
           "check_type": "state_transition",
-          "verification_hint": "Launch ball with enough speed toward ramp entry. Verify ramp_hits increments. During ramp traversal, ball_pos should follow curved path (not straight line). Ball exits at top of table."
+          "verification_hint": "Launch ball with enough speed toward ramp entry. Verify ramp_hits increments. During ramp traversal, ball_pos should follow curved path (not straight line). Ball exits at top of table.",
+          "assertions": [
+            {
+              "id": "ramp_hits_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "ramp_hits",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "ramp_hit_occurs",
+              "mode": "agent",
+              "setup": [
+                {
+                  "type": "agent_action",
+                  "goal": "launch ball with enough speed to enter a ramp; verify ramp_hits increments"
+                }
+              ],
+              "field": "ramp_hits",
+              "op": "increases",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "lane_combos",
           "description": "Lanes light when ball passes through. lanes_lit increments per unique lane. When all lanes lit, bonus awarded and lanes reset.",
           "check_type": "state_monitoring",
-          "verification_hint": "Pass ball through lanes, verify lanes_lit increments (up to lanes_total). If all lanes lit, verify bonus score added and lanes_lit resets to 0. Verify lanes_total = 3."
+          "verification_hint": "Pass ball through lanes, verify lanes_lit increments (up to lanes_total). If all lanes lit, verify bonus score added and lanes_lit resets to 0. Verify lanes_total = 3.",
+          "assertions": [
+            {
+              "id": "lanes_total_3",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "lanes_total",
+              "op": "==",
+              "value": 3,
+              "sampling": "final"
+            },
+            {
+              "id": "lanes_lit_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "lanes_lit",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "multiball_trigger",
           "description": "Locking 3 balls starts multi-ball. balls_in_play becomes 3. multiball_active = true. Multiple balls have independent physics simultaneously.",
           "check_type": "state_transition",
-          "verification_hint": "This requires locking 3 balls (hard to trigger in test). Verify balls_locked is tracked (starts at 0). Verify multiball_active is boolean. If multiball triggers, balls_in_play should = 3 and mode_active should = true."
+          "verification_hint": "This requires locking 3 balls (hard to trigger in test). Verify balls_locked is tracked (starts at 0). Verify multiball_active is boolean. If multiball triggers, balls_in_play should = 3 and mode_active should = true.",
+          "assertions": [
+            {
+              "id": "balls_locked_initial_0",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "balls_locked",
+              "op": "==",
+              "value": 0,
+              "sampling": "final"
+            },
+            {
+              "id": "multiball_initially_false",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "multiball_active",
+              "op": "is_false",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "tilt_system",
           "description": "Nudge input (Q/E) increments tilt_warnings. 3 warnings = tilted state (flippers disabled). tilt_warnings decays over time without nudging.",
           "check_type": "input_response",
-          "verification_hint": "Press nudge key 3 times rapidly, verify tilt_warnings reaches 3 and tilted = true. During tilted state, flipper inputs should have no effect. Wait 3s without nudging, verify tilt_warnings decreases."
+          "verification_hint": "Press nudge key 3 times rapidly, verify tilt_warnings reaches 3 and tilted = true. During tilted state, flipper inputs should have no effect. Wait 3s without nudging, verify tilt_warnings decreases.",
+          "assertions": [
+            {
+              "id": "tilt_warnings_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "tilt_warnings",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "tilted_initially_false",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "tilted",
+              "op": "is_false",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "tilt_increments_on_nudge",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "KeyQ"
+                },
+                {
+                  "type": "press_key",
+                  "key": "KeyQ"
+                },
+                {
+                  "type": "press_key",
+                  "key": "KeyQ"
+                }
+              ],
+              "field": "tilt_warnings",
+              "op": ">",
+              "value": 0,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "scoring_and_game_over",
           "description": "Score accumulates from all hit sources. Game ends after 3 ball drains. game_over = true, final total_score displayed. high_score updated if beaten.",
           "check_type": "state_monitoring",
-          "verification_hint": "Verify total_score > 0 after any bumper/target hit. Verify balls_drained increments when ball falls below table. After 3 drains, verify game_over = true. Verify high_score >= total_score at game over."
+          "verification_hint": "Verify total_score > 0 after any bumper/target hit. Verify balls_drained increments when ball falls below table. After 3 drains, verify game_over = true. Verify high_score >= total_score at game over.",
+          "assertions": [
+            {
+              "id": "total_score_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "total_score",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "game_over_initially_false",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "game_over",
+              "op": "is_false",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "balls_drained_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "balls_drained",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         }
       ],
       "milestones": [

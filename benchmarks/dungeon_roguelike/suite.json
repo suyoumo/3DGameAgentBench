@@ -1,0 +1,432 @@
+{
+  "name": "Dungeon Roguelike",
+  "description": "Turn-based dungeon crawler with procedural rooms, fog of war, turn-based combat, loot drops, permadeath, and floor progression.",
+  "version": "1.0",
+  "assets": {
+    "player": {
+      "url": "/assets/_shared/cesium_man.glb",
+      "description": "Player hero"
+    },
+    "enemy": {
+      "url": "/assets/_shared/cesium_man.glb",
+      "description": "Dungeon monster (green tint)"
+    },
+    "loot_chest": {
+      "url": "/assets/_shared/box_animated.glb",
+      "description": "Loot chest / item drop"
+    },
+    "dungeon_tile": {
+      "url": "/assets/_shared/animated_cube.glb",
+      "description": "Dungeon floor/wall tile"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you.\n2. Use Arena.AssetLoader to load ALL provided .glb assets.\n3. Use Arena.Game, Arena.CameraController, Arena.CollisionUtils.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below.\n6. All GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader handles Draco-compressed GLB automatically.\n\nTHREE.JS STACK — three.js r185, no internet access:\n- importmap: {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\", \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n- No CDN fetches. r185 API: BufferGeometry, SRGBColorSpace, CapsuleGeometry available.\n- Module-scoped: use addEventListener or window.foo = foo for globals.",
+  "prompts": [
+    {
+      "id": "dungeon_roguelike",
+      "text": "Build a 3D turn-based dungeon roguelike with procedural room generation, fog of war, turn-based combat, loot, permadeath, and floor progression, on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// YOUR GAME CODE HERE\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD, minimap\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.minimap` — .addEntity(entity, color, size), .update(centerPos)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `Arena.CollisionUtils.checkDistance(a,b,r)`, `.resolveCollisions(entity, obstacles)`\n\n## GAME LOGIC TO IMPLEMENT\n\n### 1. GRID MOVEMENT AND PROCEDURAL DUNGEON\n- Player (cesium_man.glb) moves on a tile grid; each move (WASD) steps one tile and consumes one turn.\n- Dungeon is procedurally generated: 6-10 rectangular rooms connected by corridors, walls block movement.\n- Movement is turn-based: every player step advances the world turn counter by 1.\n- Camera: angled top-down follow; player collides with wall tiles.\n- Stairs tile leads to the next floor; track current floor number.\n\n### 2. TURN-BASED COMBAT\n- Bump-to-attack: moving into an enemy tile triggers a melee attack instead of movement.\n- Player attack = player_attack stat; enemy HP reduced; enemy counterattacks on its turn if adjacent.\n- Combat MODIFIES the turn loop: attacking costs a turn just like moving, so enemies act after each attack.\n- Ranged attack (left-click on visible enemy in line) uses ammo and costs a turn.\n- Damage numbers float above targets; track damage_dealt and damage_taken.\n\n### 3. FOG OF WAR AND EXPLORATION\n- Tiles start unexplored (black); tiles within player sight radius (5 tiles, line-of-sight) become visible.\n- Explored tiles remain dimly remembered; only currently-visible tiles show entities.\n- Fog MODIFIES combat: ranged attacks and enemy detection only work on visible tiles.\n- Track explored_pct (0-100) of discovered tiles and rooms_discovered count.\n- Enemies in fog are hidden until revealed.\n\n### 4. ENEMY AI AND LOOT\n- Enemies (cesium_man.glb green) act on their turn: if player visible and within range, move toward and attack; else wander.\n- Enemy types: melee grunt (HP 20, atk 5), ranged caster (HP 12, atk 7 at range).\n- On death enemies drop loot (box_animated.glb): gold, potions, or weapons; walk over to pick up.\n- Enemy AI MODIFIES by floor: deeper floors spawn tougher enemies (scaled HP/atk).\n- Track enemies_alive, enemies_killed, gold.\n\n### 5. LEVELING AND INVENTORY\n- XP from kills; level up at threshold = level * 50; on level up max_health += 8, player_attack += 2.\n- Inventory: potions (heal 25, use with Q), weapons (increase player_attack), armor (increase max_health).\n- Equipping a weapon MODIFIES combat damage; using a potion consumes a turn.\n- Inventory cap 8 slots; track inventory_count, potions, player_level, xp.\n\n### 6. PERMADEATH AND FLOOR PROGRESSION\n- player_health <= 0 means permanent death: run ends, score shown, no respawn (permadeath).\n- Reaching stairs and pressing Interact descends: floor += 1, new dungeon generated, HP partially healed.\n- Each floor increases enemy difficulty and loot quality (reads floor number).\n- Track floor, score (gold + kills*10 + floor*50), is_dead.\n- HUD shows health bar, floor, gold, level, and a fog-of-war minimap of explored tiles.\n\n### 7. WINDOW STATE\nExpose `window.__arena_state` every frame with this exact shape:\n```js\nwindow.__arena_state = {\n  player_pos: THREE.Vector3,\n  player_health: number,\n  max_health: number,\n  player_attack: number,\n  turn_count: number,\n  is_player_turn: boolean,\n  floor: number,\n  rooms_generated: number,\n  explored_pct: number,\n  rooms_discovered: number,\n  tiles_visible: number,\n  enemies_alive: number,\n  enemies_killed: number,\n  nearest_enemy_state: string,\n  gold: number,\n  damage_dealt: number,\n  damage_taken: number,\n  player_level: number,\n  xp: number,\n  xp_threshold: number,\n  inventory_count: number,\n  potions: number,\n  equipped_weapon: string|null,\n  is_dead: boolean,\n  score: number,\n  hud_health_pct: number,\n}\n```",
+      "difficulty": "hard",
+      "tags": [
+        "roguelike",
+        "dungeon-crawler",
+        "turn-based",
+        "procedural-generation",
+        "fog-of-war",
+        "permadeath",
+        "loot",
+        "leveling",
+        "grid-movement",
+        "floor-progression"
+      ],
+      "expected_assets": [
+        "player",
+        "enemy",
+        "loot_chest",
+        "dungeon_tile"
+      ],
+      "criteria": [
+        {
+          "id": "grid_movement_generation",
+          "description": "Player steps tile-by-tile on a procedurally generated dungeon; each step advances the turn counter.",
+          "check_type": "input_response",
+          "verification_hint": "Press W and verify turn_count increases and player_pos changes; verify rooms_generated>0.",
+          "assertions": [
+            {
+              "id": "turn_count_increases",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "KeyW"
+                }
+              ],
+              "field": "turn_count",
+              "op": "increases",
+              "value": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "rooms_generated_positive",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "rooms_generated",
+              "op": ">",
+              "value": 0,
+              "sampling": "final"
+            },
+            {
+              "id": "procedural_rooms",
+              "mode": "agent",
+              "description": "Observe the dungeon and confirm multiple rooms connected by corridors are generated with walls blocking movement."
+            }
+          ]
+        },
+        {
+          "id": "turn_based_combat",
+          "description": "Bumping an enemy attacks it, costing a turn; enemies counterattack on their turn.",
+          "check_type": "interaction",
+          "verification_hint": "Attack an enemy and verify damage_dealt increases and a turn is consumed.",
+          "assertions": [
+            {
+              "id": "damage_dealt_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "damage_dealt",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "is_player_turn_bool",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "is_player_turn",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "bump_attack",
+              "mode": "agent",
+              "description": "Move into an enemy to attack, confirm its HP drops and it counterattacks on the following enemy turn."
+            }
+          ]
+        },
+        {
+          "id": "fog_of_war",
+          "description": "Tiles reveal within line-of-sight sight radius; explored percentage grows as the player explores.",
+          "check_type": "state_change",
+          "verification_hint": "Move around and verify explored_pct increases; verify tiles_visible is a number.",
+          "assertions": [
+            {
+              "id": "explored_pct_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "explored_pct",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "explored_increases",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "KeyW"
+                },
+                {
+                  "type": "press_key",
+                  "key": "KeyD"
+                }
+              ],
+              "field": "explored_pct",
+              "op": "increases",
+              "value": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "fog_reveals",
+              "mode": "agent",
+              "description": "Walk into a new area and confirm previously black tiles become visible while distant tiles stay hidden."
+            }
+          ]
+        },
+        {
+          "id": "enemy_ai_loot",
+          "description": "Enemies chase and attack when the player is visible and drop loot on death; deeper floors scale difficulty.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify enemies_alive>=1; kill one and confirm loot drops and enemies_killed increases.",
+          "assertions": [
+            {
+              "id": "enemies_alive_positive",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "enemies_alive",
+              "op": ">=",
+              "value": 1,
+              "sampling": "final"
+            },
+            {
+              "id": "nearest_enemy_state_exists",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "nearest_enemy_state",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "enemy_chases_drops",
+              "mode": "agent",
+              "description": "Reveal an enemy and confirm it moves toward the player, and on death drops a loot item."
+            }
+          ]
+        },
+        {
+          "id": "leveling_inventory",
+          "description": "Kills grant XP; leveling raises stats; potions and weapons in inventory modify combat.",
+          "check_type": "state_change",
+          "verification_hint": "Verify xp and player_level are numbers; verify xp_threshold>0.",
+          "assertions": [
+            {
+              "id": "xp_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "xp",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "player_level_positive",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "player_level",
+              "op": ">=",
+              "value": 1,
+              "sampling": "final"
+            },
+            {
+              "id": "level_up_and_loot",
+              "mode": "agent",
+              "description": "Gain enough XP to level up and confirm max_health/attack increase; use a potion to heal."
+            }
+          ]
+        },
+        {
+          "id": "permadeath_progression",
+          "description": "Death ends the run permanently; reaching stairs descends to a harder regenerated floor.",
+          "check_type": "state_change",
+          "verification_hint": "Verify floor>=1 and is_dead exists; verify score is a number.",
+          "assertions": [
+            {
+              "id": "floor_positive",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "floor",
+              "op": ">=",
+              "value": 1,
+              "sampling": "final"
+            },
+            {
+              "id": "is_dead_bool",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "is_dead",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "descend_floor",
+              "mode": "agent",
+              "description": "Reach the stairs and descend, confirming floor increments and a new dungeon generates with tougher enemies."
+            }
+          ]
+        },
+        {
+          "id": "gold_economy",
+          "description": "Gold accumulates from loot and contributes to score; track gold and score counters.",
+          "check_type": "state_change",
+          "verification_hint": "Verify gold and score are numbers.",
+          "assertions": [
+            {
+              "id": "gold_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "gold",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "score_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "score",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "hud_health_display",
+          "description": "HUD shows health bar, floor, gold, level, and a fog-of-war minimap of explored tiles.",
+          "check_type": "scene_graph",
+          "verification_hint": "Verify hud_health_pct is a number in range and player_health>0 at start.",
+          "assertions": [
+            {
+              "id": "hud_health_pct_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "hud_health_pct",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "player_health_positive",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "player_health",
+              "op": ">",
+              "value": 0,
+              "sampling": "final"
+            }
+          ]
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_dungeon",
+          "title": "Grid movement and procedural generation",
+          "sections": [
+            1
+          ],
+          "state_fields": [
+            "player_pos",
+            "player_health",
+            "max_health",
+            "player_attack",
+            "turn_count",
+            "is_player_turn",
+            "floor",
+            "rooms_generated"
+          ],
+          "assets": [
+            "player",
+            "dungeon_tile"
+          ],
+          "criteria": [
+            "grid_movement_generation"
+          ]
+        },
+        {
+          "id": "m2_combat",
+          "title": "Turn-based combat modifies turn loop",
+          "sections": [
+            2
+          ],
+          "state_fields": [
+            "damage_dealt",
+            "damage_taken"
+          ],
+          "assets": [
+            "player",
+            "enemy"
+          ],
+          "criteria": [
+            "turn_based_combat"
+          ]
+        },
+        {
+          "id": "m3_fog",
+          "title": "Fog of war modifies visibility",
+          "sections": [
+            3
+          ],
+          "state_fields": [
+            "explored_pct",
+            "rooms_discovered",
+            "tiles_visible"
+          ],
+          "assets": [
+            "player",
+            "dungeon_tile"
+          ],
+          "criteria": [
+            "fog_of_war"
+          ]
+        },
+        {
+          "id": "m4_enemies",
+          "title": "Enemy AI and loot drops",
+          "sections": [
+            4
+          ],
+          "state_fields": [
+            "enemies_alive",
+            "enemies_killed",
+            "nearest_enemy_state",
+            "gold"
+          ],
+          "assets": [
+            "player",
+            "enemy",
+            "loot_chest"
+          ],
+          "criteria": [
+            "enemy_ai_loot"
+          ]
+        },
+        {
+          "id": "m5_leveling",
+          "title": "Leveling and inventory",
+          "sections": [
+            5
+          ],
+          "state_fields": [
+            "player_level",
+            "xp",
+            "xp_threshold",
+            "inventory_count",
+            "potions",
+            "equipped_weapon"
+          ],
+          "assets": [
+            "player",
+            "loot_chest"
+          ],
+          "criteria": [
+            "leveling_inventory"
+          ]
+        },
+        {
+          "id": "m6_permadeath",
+          "title": "Permadeath, floor progression, HUD",
+          "sections": [
+            6
+          ],
+          "state_fields": [
+            "is_dead",
+            "score",
+            "hud_health_pct"
+          ],
+          "assets": [
+            "player",
+            "dungeon_tile"
+          ],
+          "criteria": [
+            "permadeath_progression",
+            "hud_health_display",
+            "gold_economy"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: multi-system cross-dependency chain where later milestones modify earlier core-loop state"
+}

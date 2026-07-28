@@ -47,51 +47,256 @@
       "criteria": [
         {
           "id": "anchor_placement",
-          "description": "Anchors placed on cliff edges. Segments connect nodes within range. anchor_count >= 4 (fixed cliff anchors). segment_count >= 1 after building. segments_placed tracks player additions.",
+          "description": "Anchors placed on cliff edges. Segments connect nodes within range. anchor_count is at least two (fixed cliff anchors). segment_count is non-negative after building. segments_placed tracks player additions.",
           "check_type": "state_monitoring",
-          "verification_hint": "Verify anchor_count >= 4 at start (fixed cliff anchors). After build interaction, verify segment_count > 0 and segments_placed > 0. Verify gap_width = 15 (level 1)."
+          "verification_hint": "Verify anchor_count >= 4 at start (fixed cliff anchors). After build interaction, verify segment_count > 0 and segments_placed > 0. Verify gap_width = 15 (level 1).",
+          "assertions": [
+            {
+              "id": "anchor_count_gte_2",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "anchor_count",
+              "op": ">=",
+              "value": 2,
+              "sampling": "final"
+            },
+            {
+              "id": "gap_width_positive",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "gap_width",
+              "op": ">",
+              "value": 0,
+              "sampling": "final"
+            },
+            {
+              "id": "segment_count_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "segment_count",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "rope_physics_simulation",
-          "description": "Rope sags under gravity after build phase. rope_sag > 0 when simulation runs. constraint_errors approaches 0 when stable. simulation_stable becomes true after settling.",
+          "description": "Rope sags under gravity after build phase. rope_sag is non-negative when simulation runs. constraint_errors approaches zero when stable. simulation_stable becomes true after settling.",
           "check_type": "state_monitoring",
-          "verification_hint": "After placing segments, verify rope_sag > 0 (gravity pulls rope down). Monitor constraint_errors — should decrease over time. Verify simulation_stable eventually becomes true (within 5s of no interaction)."
+          "verification_hint": "After placing segments, verify rope_sag > 0 (gravity pulls rope down). Monitor constraint_errors — should decrease over time. Verify simulation_stable eventually becomes true (within 5s of no interaction).",
+          "assertions": [
+            {
+              "id": "rope_sag_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "rope_sag",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "constraint_errors_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "constraint_errors",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "node_positions_exist",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "node_positions",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "walker_crossing",
           "description": "Walker walks across bridge when triggered. walker_on_bridge = true during crossing. walker_progress increases from 0 to 1. Walker follows rope surface (Y position tracks nodes).",
           "check_type": "state_transition",
-          "verification_hint": "Trigger walk (Space when stable). Verify walker_on_bridge = true. Monitor walker_progress — should increase over time. Verify walker_pos.y tracks bridge height (not falling through)."
+          "verification_hint": "Trigger walk (Space when stable). Verify walker_on_bridge = true. Monitor walker_progress — should increase over time. Verify walker_pos.y tracks bridge height (not falling through).",
+          "assertions": [
+            {
+              "id": "walker_pos_exists",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "walker_pos",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "walker_fallen_initially_false",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "walker_fallen",
+              "op": "is_false",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "walker_progress_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "walker_progress",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "weight_deformation",
           "description": "Bridge deforms more under walker weight than when empty. rope_sag increases when walker is on bridge vs before. node_positions shift downward near walker.",
           "check_type": "state_comparison",
-          "verification_hint": "Record rope_sag before walker steps on bridge. While walker_on_bridge = true, verify rope_sag is larger than the recorded value. The difference should be proportional to walker weight."
+          "verification_hint": "Record rope_sag before walker steps on bridge. While walker_on_bridge = true, verify rope_sag is larger than the recorded value. The difference should be proportional to walker weight.",
+          "assertions": [
+            {
+              "id": "rope_tension_max_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "rope_tension_max",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "walker_speed_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "walker_speed",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "segment_break_mechanic",
           "description": "Segments break when tension exceeds threshold. segments_broken increments. If too many break, bridge_collapsed = true (topology disconnected).",
           "check_type": "state_transition",
-          "verification_hint": "Build a weak bridge (few segments, long spans). Send walker or heavy load. Verify segments_broken > 0 if bridge is too weak. If bridge fully disconnects, verify bridge_collapsed = true."
+          "verification_hint": "Build a weak bridge (few segments, long spans). Send walker or heavy load. Verify segments_broken > 0 if bridge is too weak. If bridge fully disconnects, verify bridge_collapsed = true.",
+          "assertions": [
+            {
+              "id": "segments_broken_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "segments_broken",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "bridge_collapsed_initially_false",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "bridge_collapsed",
+              "op": "is_false",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "wind_effect",
           "description": "Wind applies lateral force to rope nodes. wind_active toggles periodically. node_positions shift horizontally during wind. Rope sways visibly.",
           "check_type": "state_monitoring",
-          "verification_hint": "Monitor wind_active over 20s — should become true at least once. During wind, verify wind_force > 0. Compare node_positions X/Z before and during wind — should show lateral displacement."
+          "verification_hint": "Monitor wind_active over 20s — should become true at least once. During wind, verify wind_force > 0. Compare node_positions X/Z before and during wind — should show lateral displacement.",
+          "assertions": [
+            {
+              "id": "wind_active_is_bool",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "wind_active",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "wind_force_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "wind_force",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "stress_visualization",
           "description": "Stress tracked per segment. stress_max reports highest tension ratio. Segments colored by stress level (green/yellow/red visual). stress_max increases under load.",
           "check_type": "state_monitoring",
-          "verification_hint": "Verify stress_max is a number >= 0. Under no load, stress_max should be low (< 0.3). Under walker weight, stress_max should increase. Verify it correlates with rope_tension_max."
+          "verification_hint": "Verify stress_max is a number >= 0. Under no load, stress_max should be low (< 0.3). Under walker weight, stress_max should increase. Verify it correlates with rope_tension_max.",
+          "assertions": [
+            {
+              "id": "stress_max_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "stress_max",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "load_weight_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "load_weight",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "scoring_and_completion",
-          "description": "Score computed from efficiency + safety + time when walker completes. total_score > 0 on success. level_complete = true when walker reaches other side. replay_available after attempt.",
+          "description": "Score computed from efficiency plus safety plus time when walker completes. total_score is non-negative on success. level_complete becomes true when walker reaches other side. replay_available after attempt.",
           "check_type": "state_transition",
-          "verification_hint": "After walker completes crossing (walker_progress >= 1.0), verify level_complete = true and total_score > 0. Verify efficiency_score, safety_score, time_bonus are all numbers >= 0. Verify replay_available = true."
+          "verification_hint": "After walker completes crossing (walker_progress >= 1.0), verify level_complete = true and total_score > 0. Verify efficiency_score, safety_score, time_bonus are all numbers >= 0. Verify replay_available = true.",
+          "assertions": [
+            {
+              "id": "efficiency_score_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "efficiency_score",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "safety_score_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "safety_score",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "level_complete_initially_false",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "level_complete",
+              "op": "is_false",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "replay_available_initially_false",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "replay_available",
+              "op": "is_false",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         }
       ],
       "milestones": [

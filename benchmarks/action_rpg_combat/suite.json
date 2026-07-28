@@ -1,0 +1,463 @@
+{
+  "name": "Action RPG Combat",
+  "description": "3D action RPG with real-time combat, enemy AI, character progression, equipment, and open area exploration. Think Dark Souls meets Witcher 3 combat in a single arena zone.",
+  "version": "1.0",
+  "assets": {
+    "player": {
+      "url": "/assets/_shared/cesium_man.glb",
+      "description": "Player character with sword"
+    },
+    "enemy_melee": {
+      "url": "/assets/_shared/cesium_man.glb",
+      "description": "Melee enemy (red tint)"
+    },
+    "enemy_ranged": {
+      "url": "/assets/_shared/cesium_man.glb",
+      "description": "Ranged enemy (blue tint)"
+    },
+    "weapon_sword": {
+      "url": "/assets/_shared/box_animated.glb",
+      "description": "Sword weapon model"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you.\n2. Use Arena.AssetLoader to load ALL provided .glb assets.\n3. Use Arena.Game, Arena.CameraController, Arena.CollisionUtils.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below.\n6. All GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader handles Draco-compressed GLB automatically.\n\nTHREE.JS STACK — three.js r185, no internet access:\n- importmap: {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\", \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n- No CDN fetches. r185 API: BufferGeometry, SRGBColorSpace, CapsuleGeometry available.\n- Module-scoped: use addEventListener or window.foo = foo for globals.",
+  "prompts": [
+    {
+      "id": "action_rpg_combat",
+      "text": "Build a 3D action RPG with real-time combat, enemy AI, character progression, equipment, and open area exploration. Think Dark Souls meets Witcher 3 combat in a single arena zone. on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// YOUR GAME CODE HERE\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD, minimap\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.minimap` — .addEntity(entity, color, size), .update(centerPos)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `Arena.CollisionUtils.checkDistance(a,b,r)`, `.resolveCollisions(entity, obstacles)`\n\n## GAME LOGIC TO IMPLEMENT\n\n### 1. CHARACTER MOVEMENT AND CAMERA\n- Third-person character (cesium_man.glb) with 8-directional movement at 5 m/s\n- Sprint: Shift key, 8 m/s, drains stamina at 20/s\n- Dodge roll: Space key, 12 m/s burst in movement direction, 0.4s invincibility frames, costs 25 stamina\n- Stamina: max 100, regenerates 15/s when not sprinting/dodging/attacking\n- Camera: orbit camera (mouse drag), zoom (scroll), auto-follow behind player\n- Ground plane: 50×50m with grid texture, walls at boundaries\n- Collision: player has capsule collider (radius 0.4m, height 1.8m)\n- Lock-on: Tab key toggles lock-on to nearest enemy; camera orbits target instead of free\n\n### 2. COMBAT SYSTEM\n- Light attack: left-click, 3-hit combo (200ms between hits), each deals 10 damage\n- Heavy attack: right-click, slow windup (0.5s), deals 30 damage, stagger on hit\n- Attack animations: weapon swing arc (visual trail effect)\n- Hit detection: sphere cast from weapon tip, radius 0.8m, during active frames only\n- Blocking: hold right-mouse, reduces damage by 80%, drains stamina 10/hit\n- Parry: block within 0.2s of enemy attack → stagger enemy, no stamina cost\n- Damage numbers: floating text above hit target, fades in 1s\n- Knockback: heavy attack pushes target 2m in hit direction\n- Combo window: 0.8s after last hit to continue combo; resets on miss or timeout\n\n### 3. ENEMY AI\n- 4 enemies spawn at arena edges (2 melee, 2 ranged)\n- Melee enemy: patrol (random waypoints), detect player within 15m, chase at 4 m/s\n- Melee attack: swing when within 2m, 15 damage, 1.5s cooldown\n- Ranged enemy: maintain 10-15m distance, shoot projectile every 2s (8 damage)\n- Projectile: visible sphere, 15 m/s, destroyed on hit or after 3s\n- State machine: IDLE → PATROL → CHASE → ATTACK → STAGGER → DEAD\n- Stagger: 1s stun after parry or heavy hit; cannot act\n- Death: ragdoll (physics drop), removed after 5s, drops XP orb\n- Aggro: nearest player within detect range; loses aggro after 8s without LOS\n\n### 4. CHARACTER PROGRESSION\n- XP: melee kill = 50 XP, ranged kill = 75 XP; orbs float to player on death\n- Level up: threshold = level × 100 XP; on level up: max_health += 10, base_damage += 3\n- Stats: strength (melee damage ×1.1 per point), agility (dodge cooldown -0.05s per point), vitality (max_health +5 per point)\n- Stat points: 1 per level; allocate via number keys 1/2/3\n- Current level displayed; XP bar fills toward next threshold\n- Damage formula: base_damage × (1 + strength × 0.1) × combo_multiplier\n\n### 5. EQUIPMENT SYSTEM\n- 3 weapon types: sword (balanced), axe (slow+heavy), dagger (fast+light)\n- Weapon pickup: walk over dropped weapon (glowing box_animated.glb) to equip\n- Weapon stats: damage multiplier (sword 1.0, axe 1.5, dagger 0.7), speed multiplier (sword 1.0, axe 0.7, dagger 1.4)\n- Visual: weapon model attached to player hand; changes on equip\n- Inventory: max 3 weapons; swap with Q/E keys\n- Weapon durability: 100 hits; at 0, damage halved until repaired (stand still 3s)\n\n### 6. HUD AND ARENA STATE\n- Health bar (top-left): red fill proportional to current/max\n- Stamina bar (below health): yellow fill\n- XP bar (top-center): blue fill toward next level\n- Level number (top-center, large text)\n- Combo counter (center, fades after 1s): shows current combo hit count\n- Damage numbers: world-space text floating up from hit point\n- Minimap (bottom-right): top-down, shows player (white), enemies (red dots), weapons (yellow)\n- Lock-on indicator: reticle on locked enemy\n\n### 7. WINDOW STATE\nExpose `window.__arena_state` every frame with this exact shape:\n```js\nwindow.__arena_state = {\n  player_pos: <type>,\n  player_vel: <type>,\n  speed: <type>,\n  stamina: <type>,\n  max_stamina: <type>,\n  is_dodging: <type>,\n  dodge_cooldown: <type>,\n  is_sprinting: <type>,\n  camera_mode: <type>,\n  combo_count: <type>,\n  combo_timer: <type>,\n  player_damage_dealt: <type>,\n  is_attacking: <type>,\n  attack_type: <type>,\n  is_blocking: <type>,\n  parry_window: <type>,\n  enemies_alive: <type>,\n  enemies_killed: <type>,\n  nearest_enemy_state: <type>,\n  nearest_enemy_dist: <type>,\n  projectiles_active: <type>,\n  player_health: <type>,\n  max_health: <type>,\n  xp: <type>,\n  level: <type>,\n  xp_threshold: <type>,\n  stat_points: <type>,\n  strength: <type>,\n  agility: <type>,\n  vitality: <type>,\n  base_damage: <type>,\n  equipped_weapon: <type>,\n  weapon_damage_mult: <type>,\n  weapon_speed_mult: <type>,\n  weapon_durability: <type>,\n  inventory_count: <type>,\n  hud_health_pct: <type>,\n  hud_stamina_pct: <type>,\n  hud_xp_pct: <type>,\n  lock_on_active: <type>,\n  lock_on_target: <type>,\n  minimap_entities: <type>,\n}\n```",
+      "difficulty": "hard",
+      "tags": [
+        "action-rpg",
+        "combat",
+        "melee",
+        "enemy-ai",
+        "progression",
+        "equipment",
+        "dodge-roll",
+        "stamina",
+        "combo",
+        "lock-on"
+      ],
+      "expected_assets": [
+        "player",
+        "enemy_melee",
+        "enemy_ranged",
+        "weapon_sword"
+      ],
+      "criteria": [
+        {
+          "id": "movement_and_stamina",
+          "description": "Character moves with WASD, sprints with Shift draining stamina, dodge-rolls with Space consuming stamina and granting brief invincibility. Stamina regenerates when idle.",
+          "check_type": "input_response",
+          "verification_hint": "Hold W 2s verify speed > 3. Hold Shift verify stamina decreases. Press Space verify position burst.",
+          "assertions": [
+            {
+              "id": "speed_on_W",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "hold_key",
+                  "key": "KeyW",
+                  "ms": 2000
+                }
+              ],
+              "field": "speed",
+              "op": ">",
+              "value": 3,
+              "sampling": "max_during"
+            },
+            {
+              "id": "stamina_drains_sprint",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "hold_key",
+                  "key": "KeyW",
+                  "ms": 1000
+                },
+                {
+                  "type": "hold_key",
+                  "key": "ShiftLeft",
+                  "ms": 2000
+                }
+              ],
+              "field": "stamina",
+              "op": "decreases",
+              "value": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "stamina_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "stamina",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "combat_damage_dealing",
+          "description": "Light attack (left-click) deals damage in 3-hit combo. Heavy attack (right-click) deals more damage with windup. Hit detection uses sphere cast during active frames.",
+          "check_type": "interaction",
+          "verification_hint": "Click near enemy, verify enemy health decreases. Check combo_count increments.",
+          "assertions": [
+            {
+              "id": "combo_count_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "combo_count",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "player_damage_dealt_increases",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                }
+              ],
+              "field": "player_damage_dealt",
+              "op": "increases",
+              "value": null,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "enemy_ai_behavior",
+          "description": "Enemies patrol, detect player within range, chase, and attack. State machine transitions: IDLE, PATROL, CHASE, ATTACK, STAGGER, DEAD.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Approach enemy, verify enemy_state changes to CHASE. Verify enemies_alive decreases on kill.",
+          "assertions": [
+            {
+              "id": "enemies_alive_initial",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "enemies_alive",
+              "op": ">=",
+              "value": 4,
+              "sampling": "final"
+            },
+            {
+              "id": "enemy_state_exists",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "nearest_enemy_state",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "dodge_and_i_frames",
+          "description": "Dodge roll provides invincibility frames. During dodge, incoming damage is zero. Dodge has cooldown tied to stamina.",
+          "check_type": "interaction",
+          "verification_hint": "Press Space during enemy attack, verify player_health unchanged.",
+          "assertions": [
+            {
+              "id": "is_dodging_bool",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Space"
+                }
+              ],
+              "field": "is_dodging",
+              "op": "is_true",
+              "value": null,
+              "sampling": "max_during"
+            },
+            {
+              "id": "dodge_cooldown_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "dodge_cooldown",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "xp_and_leveling",
+          "description": "Killing enemies grants XP. Level up at threshold increases max_health and base_damage. Stat points allocatable.",
+          "check_type": "state_change",
+          "verification_hint": "Verify xp is_number, level >= 1, xp_threshold > 0.",
+          "assertions": [
+            {
+              "id": "xp_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "xp",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "level_gte_1",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "level",
+              "op": ">=",
+              "value": 1,
+              "sampling": "final"
+            },
+            {
+              "id": "xp_threshold_positive",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "xp_threshold",
+              "op": ">",
+              "value": 0,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "equipment_swap",
+          "description": "Weapons can be picked up and swapped. Each weapon has damage and speed multipliers. Visual model changes on equip.",
+          "check_type": "interaction",
+          "verification_hint": "Press Q/E to swap weapons. Verify equipped_weapon changes.",
+          "assertions": [
+            {
+              "id": "equipped_weapon_exists",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "equipped_weapon",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "weapon_damage_mult_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "weapon_damage_mult",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "lock_on_system",
+          "description": "Tab toggles lock-on to nearest enemy. Camera orbits target. Lock-on indicator visible on HUD.",
+          "check_type": "interaction",
+          "verification_hint": "Press Tab, verify lock_on_target not null when enemy nearby.",
+          "assertions": [
+            {
+              "id": "lock_on_active_bool",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "lock_on_active",
+              "op": "is_false",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "lock_on_target_initially_null",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "lock_on_target",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "hud_elements",
+          "description": "HUD shows health bar, stamina bar, XP bar, level, combo counter, and minimap with entity positions.",
+          "check_type": "scene_graph",
+          "verification_hint": "Verify hud_health_pct and hud_stamina_pct are numbers 0-100.",
+          "assertions": [
+            {
+              "id": "hud_health_pct",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "hud_health_pct",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "hud_stamina_pct",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "hud_stamina_pct",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "player_health_positive",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "player_health",
+              "op": ">",
+              "value": 0,
+              "sampling": "final"
+            }
+          ]
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_movement",
+          "title": "Movement, camera, stamina",
+          "sections": [
+            1
+          ],
+          "state_fields": [
+            "player_pos",
+            "player_vel",
+            "speed",
+            "stamina",
+            "max_stamina",
+            "is_dodging",
+            "dodge_cooldown",
+            "is_sprinting",
+            "camera_mode"
+          ],
+          "assets": [
+            "player"
+          ],
+          "criteria": [
+            "movement_and_stamina"
+          ]
+        },
+        {
+          "id": "m2_combat",
+          "title": "Combat system, hit detection, combos",
+          "sections": [
+            2
+          ],
+          "state_fields": [
+            "combo_count",
+            "combo_timer",
+            "player_damage_dealt",
+            "is_attacking",
+            "attack_type",
+            "is_blocking",
+            "parry_window"
+          ],
+          "assets": [
+            "player",
+            "weapon_sword"
+          ],
+          "criteria": [
+            "combat_damage_dealing"
+          ]
+        },
+        {
+          "id": "m3_enemies",
+          "title": "Enemy AI, state machine, projectiles",
+          "sections": [
+            3
+          ],
+          "state_fields": [
+            "enemies_alive",
+            "enemies_killed",
+            "nearest_enemy_state",
+            "nearest_enemy_dist",
+            "projectiles_active",
+            "player_health",
+            "max_health"
+          ],
+          "assets": [
+            "player",
+            "enemy_melee",
+            "enemy_ranged"
+          ],
+          "criteria": [
+            "enemy_ai_behavior",
+            "dodge_and_i_frames"
+          ]
+        },
+        {
+          "id": "m4_progression",
+          "title": "XP, leveling, stats",
+          "sections": [
+            4
+          ],
+          "state_fields": [
+            "xp",
+            "level",
+            "xp_threshold",
+            "stat_points",
+            "strength",
+            "agility",
+            "vitality",
+            "base_damage"
+          ],
+          "assets": [
+            "player",
+            "enemy_melee"
+          ],
+          "criteria": [
+            "xp_and_leveling"
+          ]
+        },
+        {
+          "id": "m5_equipment",
+          "title": "Weapons, inventory, durability",
+          "sections": [
+            5
+          ],
+          "state_fields": [
+            "equipped_weapon",
+            "weapon_damage_mult",
+            "weapon_speed_mult",
+            "weapon_durability",
+            "inventory_count"
+          ],
+          "assets": [
+            "player",
+            "weapon_sword"
+          ],
+          "criteria": [
+            "equipment_swap"
+          ]
+        },
+        {
+          "id": "m6_hud",
+          "title": "HUD, minimap, lock-on indicator",
+          "sections": [
+            6
+          ],
+          "state_fields": [
+            "hud_health_pct",
+            "hud_stamina_pct",
+            "hud_xp_pct",
+            "lock_on_active",
+            "lock_on_target",
+            "minimap_entities"
+          ],
+          "assets": [
+            "player",
+            "enemy_melee"
+          ],
+          "criteria": [
+            "lock_on_system",
+            "hud_elements"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: multi-system cross-dependency chain with physics, AI, and progression interactions"
+}

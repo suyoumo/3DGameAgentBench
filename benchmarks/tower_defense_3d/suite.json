@@ -1,0 +1,427 @@
+{
+  "name": "Tower Defense 3D",
+  "description": "3D tower defense: place towers on a grid, enemies pathfind along a route, waves escalate, towers upgrade, and an economy funds construction.",
+  "version": "1.0",
+  "assets": {
+    "tower": {
+      "url": "/assets/_shared/animated_cube.glb",
+      "description": "Placeable defense tower"
+    },
+    "enemy": {
+      "url": "/assets/_shared/cesium_man.glb",
+      "description": "Attacking enemy unit"
+    },
+    "projectile": {
+      "url": "/assets/_shared/box_animated.glb",
+      "description": "Tower projectile"
+    },
+    "path_marker": {
+      "url": "/assets/_shared/animated_cube.glb",
+      "description": "Path / build grid marker"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you.\n2. Use Arena.AssetLoader to load ALL provided .glb assets.\n3. Use Arena.Game, Arena.CameraController, Arena.CollisionUtils.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below.\n6. All GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader handles Draco-compressed GLB automatically.\n\nTHREE.JS STACK — three.js r185, no internet access:\n- importmap: {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\", \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n- No CDN fetches. r185 API: BufferGeometry, SRGBColorSpace, CapsuleGeometry available.\n- Module-scoped: use addEventListener or window.foo = foo for globals.",
+  "prompts": [
+    {
+      "id": "tower_defense_3d",
+      "text": "Build a 3D tower defense game with grid tower placement, enemy pathfinding, a wave system, tower upgrades, and an economy, on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// YOUR GAME CODE HERE\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD, minimap\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.minimap` — .addEntity(entity, color, size), .update(centerPos)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `Arena.CollisionUtils.checkDistance(a,b,r)`, `.resolveCollisions(entity, obstacles)`\n\n## GAME LOGIC TO IMPLEMENT\n\n### 1. GRID AND TOWER PLACEMENT\n- Play field is a 12x12 build grid; a fixed path runs from a spawn gate to the player base.\n- Click a buildable (non-path) cell to place the selected tower; placement costs gold.\n- Towers (animated_cube.glb) occupy one cell, are static, and cannot be placed on the path or on another tower.\n- Camera: angled top-down over the grid; hover highlights the target cell and shows range preview.\n- Track towers_placed count and gold.\n\n### 2. TOWER TARGETING AND ATTACK\n- Each tower has range, damage, and fire rate; it auto-targets the enemy closest to the base within range.\n- Towers fire projectiles (box_animated.glb) that travel to the target and apply damage on hit.\n- Targeting MODIFIES by tower type: arrow (fast single), cannon (slow splash), frost (slows target).\n- Tower rotation tracks the current target; no target acquired if none in range.\n- Track damage_dealt total and projectiles_active.\n\n### 3. ENEMY PATHFINDING AND WAVES\n- Enemies (cesium_man.glb) spawn at the gate and follow the path toward the base using waypoint pathfinding.\n- Wave system: wave N spawns (4 + N*2) enemies with HP scaling by wave; waves start on a button or timer.\n- Enemies reaching the base reduce base_health and are removed; base_health 0 = game over.\n- Enemy pathing MODIFIES by towers: if a maze variant is enabled, enemies re-path around placed blocking towers.\n- Track wave_number, enemies_alive, enemies_killed, base_health.\n\n### 4. TOWER TYPES AND UPGRADES\n- 3 tower types with distinct stats and costs; select with number keys 1/2/3.\n- Clicking a placed tower opens an upgrade panel; upgrade (costs gold) raises damage and range by a tier multiplier.\n- Upgrades MODIFIES targeting: upgraded towers gain increased range and may unlock splash/slow effects.\n- Each tower tracks its upgrade level (max 3); sell refunds half total invested.\n- Track selected_tower_type and total upgrade levels via towers_placed stats.\n\n### 5. ECONOMY\n- Start with 200 gold; killing an enemy grants bounty (5 + wave); completing a wave grants a bonus.\n- Building and upgrading consume gold; insufficient gold blocks the action with a HUD prompt.\n- Economy MODIFIES difficulty: interest option gives +10% gold per wave if you bank above a threshold.\n- Track gold, total_earned, and lives (base_health).\n\n### 6. HUD AND WAVE CONTROL\n- HUD: gold counter, base_health (lives) bar, current wave, enemies remaining, score.\n- Wave control: Start Wave button launches the next wave early for a bonus; auto-start after delay.\n- Speed toggle (1x/2x) for fast-forward; game-over and victory banners.\n- Minimap not required; grid overview serves as map.\n- All HUD percentages exposed as 0-100 numbers; track score.\n\n### 7. WINDOW STATE\nExpose `window.__arena_state` every frame with this exact shape:\n```js\nwindow.__arena_state = {\n  towers_placed: number,\n  gold: number,\n  selected_tower_type: string,\n  build_mode_active: boolean,\n  hover_cell_valid: boolean,\n  damage_dealt: number,\n  projectiles_active: number,\n  towers_targeting: number,\n  wave_number: number,\n  enemies_alive: number,\n  enemies_killed: number,\n  base_health: number,\n  max_base_health: number,\n  wave_in_progress: boolean,\n  total_earned: number,\n  lives: number,\n  interest_active: boolean,\n  game_over: boolean,\n  score: number,\n  hud_gold: number,\n  hud_base_health_pct: number,\n  hud_wave: number,\n}\n```",
+      "difficulty": "hard",
+      "tags": [
+        "tower-defense",
+        "grid",
+        "pathfinding",
+        "waves",
+        "tower-upgrades",
+        "economy",
+        "projectiles",
+        "strategy",
+        "targeting",
+        "splash-damage"
+      ],
+      "expected_assets": [
+        "tower",
+        "enemy",
+        "projectile",
+        "path_marker"
+      ],
+      "criteria": [
+        {
+          "id": "grid_placement",
+          "description": "Towers are placed on buildable grid cells for gold; placement is blocked on the path or occupied cells.",
+          "check_type": "interaction",
+          "verification_hint": "Click a buildable cell and verify towers_placed increases and gold decreases.",
+          "assertions": [
+            {
+              "id": "towers_placed_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "towers_placed",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "build_mode_bool",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "build_mode_active",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "place_tower",
+              "mode": "agent",
+              "description": "Select a tower and click a valid cell, confirming the tower appears and gold is deducted; invalid cells are rejected."
+            }
+          ]
+        },
+        {
+          "id": "tower_targeting",
+          "description": "Towers auto-target the enemy closest to base within range and fire damaging projectiles.",
+          "check_type": "interaction",
+          "verification_hint": "Start a wave with a tower placed and verify damage_dealt increases.",
+          "assertions": [
+            {
+              "id": "damage_dealt_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "damage_dealt",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "damage_increases",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 4000
+                }
+              ],
+              "field": "damage_dealt",
+              "op": "increases",
+              "value": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "tower_fires",
+              "mode": "agent",
+              "description": "Place a tower in range of the path, start a wave, and confirm it rotates, fires projectiles, and damages enemies."
+            }
+          ]
+        },
+        {
+          "id": "enemy_pathfinding_waves",
+          "description": "Enemies spawn per wave and pathfind along the route to the base; reaching it reduces base_health.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Start a wave and verify enemies_alive>0; verify wave_number>=1.",
+          "assertions": [
+            {
+              "id": "wave_number_positive",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "wave_number",
+              "op": ">=",
+              "value": 1,
+              "sampling": "final"
+            },
+            {
+              "id": "enemies_alive_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "enemies_alive",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "enemies_follow_path",
+              "mode": "agent",
+              "description": "Start a wave and confirm enemies walk the path toward the base and reduce base_health if they arrive."
+            }
+          ]
+        },
+        {
+          "id": "tower_upgrades",
+          "description": "Placed towers can be upgraded to raise damage and range; upgrade level modifies targeting effectiveness.",
+          "check_type": "interaction",
+          "verification_hint": "Upgrade a tower and verify gold decreases and stats rise.",
+          "assertions": [
+            {
+              "id": "selected_tower_type_exists",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "selected_tower_type",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "gold_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "gold",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "upgrade_tower",
+              "mode": "agent",
+              "description": "Select a placed tower, purchase an upgrade, and confirm its damage/range increase and gold is spent."
+            }
+          ]
+        },
+        {
+          "id": "economy",
+          "description": "Gold is earned from kills and wave bonuses and spent on building/upgrades; insufficient gold blocks actions.",
+          "check_type": "state_change",
+          "verification_hint": "Verify total_earned increases after kills; verify gold is a number.",
+          "assertions": [
+            {
+              "id": "total_earned_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "total_earned",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "gold_nonneg",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "gold",
+              "op": ">=",
+              "value": 0,
+              "sampling": "final"
+            },
+            {
+              "id": "earn_and_spend",
+              "mode": "agent",
+              "description": "Kill enemies and complete a wave, confirm gold rises, then spend it and confirm it falls."
+            }
+          ]
+        },
+        {
+          "id": "base_health_gameover",
+          "description": "Enemies reaching the base reduce base_health; at zero the game ends.",
+          "check_type": "state_change",
+          "verification_hint": "Verify base_health>0 initially and game_over exists.",
+          "assertions": [
+            {
+              "id": "base_health_positive",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "base_health",
+              "op": ">",
+              "value": 0,
+              "sampling": "final"
+            },
+            {
+              "id": "game_over_bool",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "game_over",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "leak_damage",
+              "mode": "agent",
+              "description": "Let an enemy reach the base and confirm base_health/lives decrease; deplete it to trigger game over."
+            }
+          ]
+        },
+        {
+          "id": "wave_control",
+          "description": "Waves can be started early for a bonus and auto-start after a delay; speed toggle available.",
+          "check_type": "interaction",
+          "verification_hint": "Start a wave and verify wave_in_progress becomes true.",
+          "assertions": [
+            {
+              "id": "wave_in_progress_bool",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "wave_in_progress",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "enemies_killed_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "enemies_killed",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "hud_display",
+          "description": "HUD shows gold, base_health bar, wave number, enemies remaining, and score.",
+          "check_type": "scene_graph",
+          "verification_hint": "Verify hud_gold and hud_base_health_pct are numbers.",
+          "assertions": [
+            {
+              "id": "hud_gold_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "hud_gold",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "hud_base_health_pct_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "hud_base_health_pct",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "score_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "score",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_placement",
+          "title": "Grid and tower placement",
+          "sections": [
+            1
+          ],
+          "state_fields": [
+            "towers_placed",
+            "gold",
+            "selected_tower_type",
+            "build_mode_active",
+            "hover_cell_valid"
+          ],
+          "assets": [
+            "tower",
+            "path_marker"
+          ],
+          "criteria": [
+            "grid_placement"
+          ]
+        },
+        {
+          "id": "m2_targeting",
+          "title": "Tower targeting modifies combat",
+          "sections": [
+            2
+          ],
+          "state_fields": [
+            "damage_dealt",
+            "projectiles_active",
+            "towers_targeting"
+          ],
+          "assets": [
+            "tower",
+            "projectile"
+          ],
+          "criteria": [
+            "tower_targeting"
+          ]
+        },
+        {
+          "id": "m3_waves",
+          "title": "Enemy pathfinding and waves",
+          "sections": [
+            3
+          ],
+          "state_fields": [
+            "wave_number",
+            "enemies_alive",
+            "enemies_killed",
+            "base_health",
+            "max_base_health",
+            "wave_in_progress"
+          ],
+          "assets": [
+            "tower",
+            "enemy",
+            "projectile"
+          ],
+          "criteria": [
+            "enemy_pathfinding_waves",
+            "wave_control"
+          ]
+        },
+        {
+          "id": "m4_upgrades",
+          "title": "Tower types and upgrades",
+          "sections": [
+            4
+          ],
+          "state_fields": [
+            "interest_active"
+          ],
+          "assets": [
+            "tower"
+          ],
+          "criteria": [
+            "tower_upgrades"
+          ]
+        },
+        {
+          "id": "m5_economy",
+          "title": "Economy and base health",
+          "sections": [
+            5
+          ],
+          "state_fields": [
+            "total_earned",
+            "lives",
+            "game_over"
+          ],
+          "assets": [
+            "tower",
+            "enemy"
+          ],
+          "criteria": [
+            "economy",
+            "base_health_gameover"
+          ]
+        },
+        {
+          "id": "m6_hud",
+          "title": "HUD and wave control display",
+          "sections": [
+            6
+          ],
+          "state_fields": [
+            "score",
+            "hud_gold",
+            "hud_base_health_pct",
+            "hud_wave"
+          ],
+          "assets": [
+            "tower",
+            "enemy"
+          ],
+          "criteria": [
+            "hud_display"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: multi-system cross-dependency chain where later milestones modify earlier core-loop state"
+}

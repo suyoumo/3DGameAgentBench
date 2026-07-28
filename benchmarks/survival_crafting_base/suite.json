@@ -1,0 +1,482 @@
+{
+  "name": "Survival Crafting Base",
+  "description": "3D survival game: gather resources, craft tools, build a shelter, manage hunger and thirst, and survive nocturnal enemies across a day/night cycle.",
+  "version": "1.0",
+  "assets": {
+    "player": {
+      "url": "/assets/_shared/cesium_man.glb",
+      "description": "Player survivor character"
+    },
+    "resource_node": {
+      "url": "/assets/_shared/box_animated.glb",
+      "description": "Harvestable resource node (tree/rock)"
+    },
+    "crafted_tool": {
+      "url": "/assets/_shared/animated_cube.glb",
+      "description": "Crafted tool / weapon model"
+    },
+    "night_enemy": {
+      "url": "/assets/_shared/cesium_man.glb",
+      "description": "Nocturnal hostile creature (dark tint)"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you.\n2. Use Arena.AssetLoader to load ALL provided .glb assets.\n3. Use Arena.Game, Arena.CameraController, Arena.CollisionUtils.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below.\n6. All GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader handles Draco-compressed GLB automatically.\n\nTHREE.JS STACK — three.js r185, no internet access:\n- importmap: {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\", \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n- No CDN fetches. r185 API: BufferGeometry, SRGBColorSpace, CapsuleGeometry available.\n- Module-scoped: use addEventListener or window.foo = foo for globals.",
+  "prompts": [
+    {
+      "id": "survival_crafting_base",
+      "text": "Build a 3D survival crafting game with resource gathering, tool crafting, base building, hunger/thirst management, a day/night cycle, and nocturnal enemies, on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// YOUR GAME CODE HERE\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD, minimap\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.minimap` — .addEntity(entity, color, size), .update(centerPos)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `Arena.CollisionUtils.checkDistance(a,b,r)`, `.resolveCollisions(entity, obstacles)`\n\n## GAME LOGIC TO IMPLEMENT\n\n### 1. MOVEMENT AND RESOURCE GATHERING\n- Third-person survivor (cesium_man.glb) with 8-directional movement at 4.5 m/s on a 60x60m terrain.\n- Sprint: Shift, 7 m/s, drains stamina 18/s; stamina max 100, regen 12/s when idle.\n- Resource nodes (box_animated.glb) scattered: trees give wood, rocks give stone.\n- Harvest: hold Interact (E) facing a node within 2m; each harvest tick yields 1 unit over 0.6s.\n- Bare-hand harvest rate is 1 unit/tick; nodes have 10 HP and deplete, then respawn after 30s elsewhere.\n- Inventory caps: wood and stone each max 50. Picking up beyond cap is ignored.\n- Camera: orbit follow behind player; collision capsule radius 0.4m height 1.8m.\n\n### 2. CRAFTING AND TOOLS\n- Crafting menu (C key) lists recipes: axe (wood 5), pickaxe (wood 3 + stone 3), spear (wood 4 + stone 2).\n- Craft consumes resources and adds the tool to inventory; equipping a tool (number keys) shows animated_cube.glb in hand.\n- Tools MODIFY gathering: axe doubles wood harvest rate, pickaxe doubles stone harvest rate (read inventory/equipped_tool).\n- Spear equips a melee attack (left-click) dealing 15 damage to enemies; bare hands deal 3.\n- Crafting is only allowed when inventory has the required resources; otherwise show a HUD denial prompt.\n- Tool durability: 60 uses, then it breaks and is removed, reverting harvest rate to bare-hand.\n\n### 3. HUNGER AND THIRST\n- Hunger and thirst each start at 100 and decay over time (hunger 1.5/s, thirst 2.0/s); sprinting doubles decay.\n- These MODIFY movement: if hunger OR thirst is below 20, max movement speed is halved and stamina regen stops.\n- Berries (food) and water pools restore 25 hunger / 30 thirst on Interact; finite uses then deplete.\n- If hunger or thirst reaches 0, player_health drains 2/s until restored.\n- HUD shows hunger and thirst bars; low values flash a warning prompt.\n\n### 4. BUILDING AND SHELTER\n- Build mode (B key) places structures from inventory: wall (wood 3), campfire (wood 5).\n- Walls are static colliders that BLOCK both player and enemy movement (resolveCollisions).\n- Campfire emits a light radius of 8m; enemies refuse to enter the lit radius (steer around).\n- Placing consumes resources; cannot place if insufficient or overlapping another structure.\n- Structures have HP and can be damaged by night enemies; destroyed structures are removed.\n- Sheltered state: player within 8m of a campfire is considered sheltered (affects enemy targeting).\n\n### 5. DAY NIGHT CYCLE\n- Time advances continuously; full day/night cycle is 120s (day 80s, night 40s).\n- Sun light intensity lerps with time; night dims ambient light and enables campfire glow.\n- Time-of-day MODIFIES spawning: enemies only spawn during night, at terrain edges.\n- HUD clock shows current phase (DAY/NIGHT) and progress bar toward next phase.\n- At dawn all surviving enemies flee and despawn.\n\n### 6. NIGHT ENEMIES AND COMBAT\n- During night, up to 4 enemies (cesium_man.glb dark tint) spawn and hunt the player at 3.8 m/s.\n- Enemy AI: seek player, but avoid campfire light radius and collide with walls (reads building system).\n- Enemy melee attack within 1.8m deals 8 damage to player_health on a 1.2s cooldown.\n- Enemies attack structures blocking their path (5 damage/hit to structure HP).\n- Player attacks with equipped spear (left-click); enemy HP 30; on death drops 1 food.\n- Enemy state machine: SPAWN -> HUNT -> ATTACK -> FLEE (at dawn) -> DEAD.\n\n### 7. HEALTH AND DEATH\n- player_health max 100, regen 1/s only when hunger AND thirst are above 50 (reads survival system).\n- Damage sources: enemy attacks, starvation/dehydration, falling off terrain edge.\n- Death at health 0: respawn at origin, lose 25% of carried wood/stone, reset hunger/thirst to 60.\n- Track enemies_killed and structures_built lifetime counters.\n- HUD health bar (red) top-left; death shows a respawn prompt.\n\n### 8. HUD AND MINIMAP\n- HUD bars: health (red), hunger (orange), thirst (blue), stamina (yellow) top-left.\n- Resource counters (wood, stone) and equipped tool name top-right.\n- Day/night clock and phase progress bar top-center.\n- Minimap bottom-right: player (white), resource nodes (green), enemies (red), campfires (yellow).\n- All HUD percentages exposed as 0-100 numbers in window state.\n\n### 9. WINDOW STATE\nExpose `window.__arena_state` every frame with this exact shape:\n```js\nwindow.__arena_state = {\n  player_pos: THREE.Vector3,\n  player_vel: THREE.Vector3,\n  speed: number,\n  stamina: number,\n  is_sprinting: boolean,\n  is_harvesting: boolean,\n  wood: number,\n  stone: number,\n  nodes_harvested: number,\n  equipped_tool: string|null,\n  tools_crafted: number,\n  craft_menu_open: boolean,\n  harvest_rate_mult: number,\n  hunger: number,\n  thirst: number,\n  hunger_rate: number,\n  thirst_rate: number,\n  speed_penalty_active: boolean,\n  structures_built: number,\n  walls_count: number,\n  campfires_count: number,\n  build_mode_active: boolean,\n  is_sheltered: boolean,\n  time_of_day: number,\n  is_night: boolean,\n  day_count: number,\n  cycle_progress: number,\n  enemies_alive: number,\n  enemies_killed: number,\n  nearest_enemy_dist: number,\n  nearest_enemy_state: string,\n  player_damage_dealt: number,\n  player_health: number,\n  max_health: number,\n  is_dead: boolean,\n  health_regen_active: boolean,\n  hud_health_pct: number,\n  hud_hunger_pct: number,\n  hud_thirst_pct: number,\n  hud_stamina_pct: number,\n  minimap_entities: number,\n}\n```",
+      "difficulty": "hard",
+      "tags": [
+        "survival",
+        "crafting",
+        "base-building",
+        "resource-gathering",
+        "hunger",
+        "thirst",
+        "day-night-cycle",
+        "enemy-ai",
+        "tools",
+        "stamina"
+      ],
+      "expected_assets": [
+        "player",
+        "resource_node",
+        "crafted_tool",
+        "night_enemy"
+      ],
+      "criteria": [
+        {
+          "id": "movement_and_gathering",
+          "description": "Player moves with WASD, sprints draining stamina, and harvests resource nodes by holding Interact, accumulating wood and stone.",
+          "check_type": "input_response",
+          "verification_hint": "Hold W 2s verify speed>3. Hold E near node verify wood/stone increases.",
+          "assertions": [
+            {
+              "id": "speed_on_W",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "hold_key",
+                  "key": "KeyW",
+                  "ms": 2000
+                }
+              ],
+              "field": "speed",
+              "op": ">",
+              "value": 3,
+              "sampling": "max_during"
+            },
+            {
+              "id": "wood_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "wood",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "gather_resources",
+              "mode": "agent",
+              "description": "Move to a resource node, hold Interact, and confirm wood or stone increases and nodes_harvested increments."
+            }
+          ]
+        },
+        {
+          "id": "crafting_and_tools",
+          "description": "Crafting menu converts resources into tools; equipping a tool changes harvest rate multiplier and enables spear combat.",
+          "check_type": "interaction",
+          "verification_hint": "Open craft menu, craft a tool, verify tools_crafted increases and harvest_rate_mult changes.",
+          "assertions": [
+            {
+              "id": "tools_crafted_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "tools_crafted",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "harvest_rate_mult_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "harvest_rate_mult",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "craft_a_tool",
+              "mode": "agent",
+              "description": "Open the crafting menu, craft an affordable tool, and confirm resources are consumed and equipped_tool updates."
+            }
+          ]
+        },
+        {
+          "id": "hunger_thirst_survival",
+          "description": "Hunger and thirst decay over time and, when low, halve movement speed and stop stamina regen; consuming food/water restores them.",
+          "check_type": "state_change",
+          "verification_hint": "Wait and verify hunger/thirst decrease; verify speed_penalty_active toggles when low.",
+          "assertions": [
+            {
+              "id": "hunger_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "hunger",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "thirst_decreases",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 3000
+                }
+              ],
+              "field": "thirst",
+              "op": "decreases",
+              "value": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "consume_restores",
+              "mode": "agent",
+              "description": "Consume food or water and confirm the corresponding stat increases."
+            }
+          ]
+        },
+        {
+          "id": "building_shelter",
+          "description": "Build mode places walls (colliders) and campfires (light safe-zone) consuming resources; sheltered state set near campfire.",
+          "check_type": "interaction",
+          "verification_hint": "Enter build mode, place a structure, verify structures_built increases.",
+          "assertions": [
+            {
+              "id": "structures_built_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "structures_built",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "build_mode_bool",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "KeyB"
+                }
+              ],
+              "field": "build_mode_active",
+              "op": "is_true",
+              "value": null,
+              "sampling": "max_during"
+            },
+            {
+              "id": "place_structure",
+              "mode": "agent",
+              "description": "Enter build mode and place a wall or campfire, confirming resource cost is deducted and the structure appears."
+            }
+          ]
+        },
+        {
+          "id": "day_night_cycle",
+          "description": "Time advances through a day/night cycle; night flag toggles and drives enemy spawning.",
+          "check_type": "state_change",
+          "verification_hint": "Wait and verify time_of_day changes and cycle_progress advances.",
+          "assertions": [
+            {
+              "id": "time_of_day_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "time_of_day",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "cycle_progress_changes",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 3000
+                }
+              ],
+              "field": "cycle_progress",
+              "op": "delta_gt",
+              "value": 0,
+              "sampling": "delta"
+            },
+            {
+              "id": "night_transitions",
+              "mode": "agent",
+              "description": "Observe the clock over time and confirm the phase transitions between DAY and NIGHT."
+            }
+          ]
+        },
+        {
+          "id": "night_enemy_combat",
+          "description": "Nocturnal enemies spawn at night, hunt the player while avoiding campfire light and walls, and can be killed with a spear.",
+          "check_type": "ai_behavior",
+          "verification_hint": "At night verify enemies_alive>0; attack one and verify player_damage_dealt increases.",
+          "assertions": [
+            {
+              "id": "nearest_enemy_state_exists",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "nearest_enemy_state",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "damage_dealt_increases",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                }
+              ],
+              "field": "player_damage_dealt",
+              "op": "increases",
+              "value": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "enemy_hunts_player",
+              "mode": "agent",
+              "description": "During night, confirm an enemy moves toward the player and steers around campfire light or walls."
+            }
+          ]
+        },
+        {
+          "id": "health_and_death",
+          "description": "Player health regenerates only when well-fed and hydrated, takes damage from enemies/starvation, and death triggers respawn with resource loss.",
+          "check_type": "state_change",
+          "verification_hint": "Verify player_health>0 and regen flag reflects survival stats.",
+          "assertions": [
+            {
+              "id": "player_health_positive",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "player_health",
+              "op": ">",
+              "value": 0,
+              "sampling": "final"
+            },
+            {
+              "id": "max_health_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "max_health",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "death_respawn",
+              "mode": "agent",
+              "description": "Reduce health to zero and confirm is_dead becomes true then the player respawns with reduced resources."
+            }
+          ]
+        },
+        {
+          "id": "hud_minimap",
+          "description": "HUD shows health/hunger/thirst/stamina bars, resource counts, day-night clock, and a minimap of entities.",
+          "check_type": "scene_graph",
+          "verification_hint": "Verify hud_health_pct and hud_hunger_pct are numbers in range.",
+          "assertions": [
+            {
+              "id": "hud_health_pct_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "hud_health_pct",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "hud_hunger_pct_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "hud_hunger_pct",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "minimap_entities_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "minimap_entities",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_gathering",
+          "title": "Movement, stamina, resource gathering",
+          "sections": [
+            1
+          ],
+          "state_fields": [
+            "player_pos",
+            "player_vel",
+            "speed",
+            "stamina",
+            "is_sprinting",
+            "is_harvesting",
+            "wood",
+            "stone",
+            "nodes_harvested"
+          ],
+          "assets": [
+            "player",
+            "resource_node"
+          ],
+          "criteria": [
+            "movement_and_gathering"
+          ]
+        },
+        {
+          "id": "m2_crafting",
+          "title": "Crafting and tools modify gathering",
+          "sections": [
+            2
+          ],
+          "state_fields": [
+            "equipped_tool",
+            "tools_crafted",
+            "craft_menu_open",
+            "harvest_rate_mult"
+          ],
+          "assets": [
+            "player",
+            "resource_node",
+            "crafted_tool"
+          ],
+          "criteria": [
+            "crafting_and_tools"
+          ]
+        },
+        {
+          "id": "m3_survival",
+          "title": "Hunger and thirst modify movement",
+          "sections": [
+            3
+          ],
+          "state_fields": [
+            "hunger",
+            "thirst",
+            "hunger_rate",
+            "thirst_rate",
+            "speed_penalty_active"
+          ],
+          "assets": [
+            "player",
+            "resource_node"
+          ],
+          "criteria": [
+            "hunger_thirst_survival"
+          ]
+        },
+        {
+          "id": "m4_building",
+          "title": "Base building and shelter zones",
+          "sections": [
+            4
+          ],
+          "state_fields": [
+            "structures_built",
+            "walls_count",
+            "campfires_count",
+            "build_mode_active",
+            "is_sheltered"
+          ],
+          "assets": [
+            "player",
+            "resource_node",
+            "crafted_tool"
+          ],
+          "criteria": [
+            "building_shelter"
+          ]
+        },
+        {
+          "id": "m5_cycle",
+          "title": "Day/night cycle drives spawning",
+          "sections": [
+            5
+          ],
+          "state_fields": [
+            "time_of_day",
+            "is_night",
+            "day_count",
+            "cycle_progress"
+          ],
+          "assets": [
+            "player"
+          ],
+          "criteria": [
+            "day_night_cycle"
+          ]
+        },
+        {
+          "id": "m6_enemies",
+          "title": "Night enemies, combat, health, HUD",
+          "sections": [
+            6,
+            7,
+            8
+          ],
+          "state_fields": [
+            "enemies_alive",
+            "enemies_killed",
+            "nearest_enemy_dist",
+            "nearest_enemy_state",
+            "player_damage_dealt",
+            "player_health",
+            "max_health",
+            "is_dead",
+            "health_regen_active",
+            "hud_health_pct",
+            "hud_hunger_pct",
+            "hud_thirst_pct",
+            "hud_stamina_pct",
+            "minimap_entities"
+          ],
+          "assets": [
+            "player",
+            "night_enemy",
+            "crafted_tool"
+          ],
+          "criteria": [
+            "night_enemy_combat",
+            "health_and_death",
+            "hud_minimap"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: multi-system cross-dependency chain where later milestones modify earlier core-loop state"
+}

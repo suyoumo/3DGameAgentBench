@@ -1,0 +1,448 @@
+{
+  "name": "Stealth Infiltration",
+  "description": "Stealth game with guard patrol AI and vision cones, a noise system, disguises, escalating alarm states, and an objective to infiltrate and extract.",
+  "version": "1.0",
+  "assets": {
+    "player": {
+      "url": "/assets/_shared/cesium_man.glb",
+      "description": "Player infiltrator"
+    },
+    "guard": {
+      "url": "/assets/_shared/cesium_man.glb",
+      "description": "Patrolling guard (blue tint)"
+    },
+    "objective_item": {
+      "url": "/assets/_shared/animated_cube.glb",
+      "description": "Objective intel item"
+    },
+    "cover_object": {
+      "url": "/assets/_shared/box_animated.glb",
+      "description": "Cover / disguise locker"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you.\n2. Use Arena.AssetLoader to load ALL provided .glb assets.\n3. Use Arena.Game, Arena.CameraController, Arena.CollisionUtils.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below.\n6. All GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader handles Draco-compressed GLB automatically.\n\nTHREE.JS STACK — three.js r185, no internet access:\n- importmap: {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\", \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n- No CDN fetches. r185 API: BufferGeometry, SRGBColorSpace, CapsuleGeometry available.\n- Module-scoped: use addEventListener or window.foo = foo for globals.",
+  "prompts": [
+    {
+      "id": "stealth_infiltration",
+      "text": "Build a 3D stealth infiltration game with guard vision cones, a noise system, disguises, alarm states, and an extract objective, on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// YOUR GAME CODE HERE\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD, minimap\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.minimap` — .addEntity(entity, color, size), .update(centerPos)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `Arena.CollisionUtils.checkDistance(a,b,r)`, `.resolveCollisions(entity, obstacles)`\n\n## GAME LOGIC TO IMPLEMENT\n\n### 1. STEALTH MOVEMENT\n- Player (cesium_man.glb) moves at 4 m/s standing; hold Ctrl to crouch at 1.8 m/s.\n- Crouch MODIFIES detection: crouching halves visibility and greatly reduces emitted noise.\n- Sprint (Shift) at 7 m/s but greatly increases noise emission.\n- Camera: top-down angled follow; collision capsule radius 0.4m.\n- Light/shadow zones: standing in shadow reduces visibility; lit areas increase it.\n\n### 2. NOISE SYSTEM\n- Every movement emits noise proportional to speed (sprint loud, crouch near-silent).\n- Noise events (footsteps, broken glass, gunfire) create expanding radius pings.\n- Guards within a noise radius become suspicious and investigate the noise origin.\n- Noise MODIFIES guard AI: louder noise increases guard suspicion faster and from farther away.\n- Track current noise_level (0-100) emitted by the player each frame.\n\n### 3. GUARD PATROL AND VISION CONES\n- 4 guards patrol fixed waypoint loops at 2 m/s; each has a forward vision cone (30m range, 60deg).\n- Detection rate fills while player is inside a cone and in line of sight; scales with visibility and distance.\n- Suspicion meter per guard: fills from vision and noise; at full, guard enters ALERT and raises alarm.\n- Guards lose suspicion slowly when player is hidden; return to patrol after 6s of no contact.\n- Guard state machine: PATROL -> SUSPICIOUS -> INVESTIGATE -> ALERT -> SEARCH -> PATROL.\n\n### 4. DISGUISE SYSTEM\n- Disguise lockers (box_animated.glb) let the player don a guard disguise (Interact when adjacent).\n- Disguise MODIFIES detection: while disguised, guard vision-cone detection rate is reduced 75% at range, but close inspection (< 3m) still reveals the player.\n- Disguise is blown if the player sprints, attacks, or is closely inspected; then alarms trigger faster.\n- Track is_disguised and disguise_integrity (0-100).\n\n### 5. ALARM STATES\n- Facility alarm level: CALM -> SUSPICIOUS -> ALERT -> LOCKDOWN, driven by max guard suspicion.\n- Alarm MODIFIES guards: ALERT increases guard speed and vision range; LOCKDOWN spawns reinforcements and locks exits.\n- Alarm panels can be hacked (Interact, 3s) to reduce alarm level by one stage.\n- During LOCKDOWN, extraction point stays open only 20s.\n- Track alarm_level (0-3) and alarm_active boolean.\n\n### 6. OBJECTIVE AND EXTRACTION\n- Objective: retrieve the intel item (animated_cube.glb) from the facility interior and reach the extraction zone.\n- Picking up intel sets objective_complete; extraction zone then activates (green beacon).\n- Reaching extraction with intel triggers mission success; detection during extraction still fails the run.\n- Objective MODIFIES alarm: carrying intel raises guard alertness (faster suspicion gain).\n- Track has_intel and extraction_active.\n\n### 7. TAKEDOWNS AND DETECTION METER\n- Silent takedown (F) from behind within 1.5m incapacitates a guard without noise; only when undisguised or disguised.\n- Being fully detected (any guard suspicion maxed while in sight) raises the global detection meter.\n- Detection meter (0-100): at 100 the mission fails (spotted/captured).\n- Takedowns reduce immediate threat but a witnessed takedown spikes alarm.\n- Track guards_incapacitated and detection_meter.\n\n### 8. HUD AND MINIMAP\n- HUD: detection meter (red), current alarm level text, disguise indicator, objective status.\n- Minimap (top-right): player (white), guards (blue, with cone direction), objective (yellow), extraction (green).\n- Guard vision cones rendered as translucent yellow wedges in-world.\n- Suspicion icon above guards (! when suspicious, !! when alert).\n- All HUD percentages exposed as 0-100 numbers.\n\n### 9. WINDOW STATE\nExpose `window.__arena_state` every frame with this exact shape:\n```js\nwindow.__arena_state = {\n  player_pos: THREE.Vector3,\n  player_vel: THREE.Vector3,\n  speed: number,\n  is_crouching: boolean,\n  is_sprinting: boolean,\n  visibility: number,\n  noise_level: number,\n  noise_events_active: number,\n  guards_count: number,\n  nearest_guard_state: string,\n  nearest_guard_suspicion: number,\n  guards_in_view: number,\n  detection_rate: number,\n  is_disguised: boolean,\n  disguise_integrity: number,\n  alarm_level: number,\n  alarm_active: boolean,\n  reinforcements_spawned: number,\n  has_intel: boolean,\n  objective_complete: boolean,\n  extraction_active: boolean,\n  guards_incapacitated: number,\n  detection_meter: number,\n  mission_failed: boolean,\n  hud_detection_pct: number,\n  hud_alarm_text: string,\n  minimap_entities: number,\n}\n```",
+      "difficulty": "hard",
+      "tags": [
+        "stealth",
+        "infiltration",
+        "vision-cones",
+        "guard-ai",
+        "noise-system",
+        "disguise",
+        "alarm-states",
+        "takedowns",
+        "patrol",
+        "detection"
+      ],
+      "expected_assets": [
+        "player",
+        "guard",
+        "objective_item",
+        "cover_object"
+      ],
+      "criteria": [
+        {
+          "id": "stealth_movement",
+          "description": "Player moves, crouches to reduce visibility/noise, and sprints loudly; visibility reflects lighting.",
+          "check_type": "input_response",
+          "verification_hint": "Hold W verify speed>2; hold Ctrl verify is_crouching true and noise_level lower.",
+          "assertions": [
+            {
+              "id": "speed_on_W",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "hold_key",
+                  "key": "KeyW",
+                  "ms": 2000
+                }
+              ],
+              "field": "speed",
+              "op": ">",
+              "value": 2,
+              "sampling": "max_during"
+            },
+            {
+              "id": "crouch_true",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "hold_key",
+                  "key": "ControlLeft",
+                  "ms": 1000
+                }
+              ],
+              "field": "is_crouching",
+              "op": "is_true",
+              "value": null,
+              "sampling": "max_during"
+            },
+            {
+              "id": "crouch_reduces_noise",
+              "mode": "agent",
+              "description": "Compare noise_level while standing vs crouched and confirm crouching reduces it."
+            }
+          ]
+        },
+        {
+          "id": "noise_system",
+          "description": "Movement and actions emit noise that attracts guards; noise events create investigation pings.",
+          "check_type": "state_change",
+          "verification_hint": "Sprint and verify noise_level increases; verify noise fields are numbers.",
+          "assertions": [
+            {
+              "id": "noise_level_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "noise_level",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "noise_increases_sprint",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "hold_key",
+                  "key": "KeyW",
+                  "ms": 500
+                },
+                {
+                  "type": "hold_key",
+                  "key": "ShiftLeft",
+                  "ms": 1500
+                }
+              ],
+              "field": "noise_level",
+              "op": "increases",
+              "value": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "noise_attracts_guard",
+              "mode": "agent",
+              "description": "Make a loud noise near a guard and confirm it becomes suspicious and investigates the origin."
+            }
+          ]
+        },
+        {
+          "id": "guard_vision_ai",
+          "description": "Guards patrol waypoint loops with vision cones; detection fills when the player is seen and scales with visibility.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify guards_count>=1 and nearest_guard_state exists; step into a cone and confirm suspicion rises.",
+          "assertions": [
+            {
+              "id": "guards_count_positive",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "guards_count",
+              "op": ">=",
+              "value": 1,
+              "sampling": "final"
+            },
+            {
+              "id": "nearest_guard_state_exists",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "nearest_guard_state",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "vision_cone_detects",
+              "mode": "agent",
+              "description": "Walk into a guard's vision cone and confirm its suspicion rises and it transitions toward ALERT."
+            }
+          ]
+        },
+        {
+          "id": "disguise_system",
+          "description": "Disguise lockers grant a disguise that reduces detection rate at range but can be blown by close inspection or sprinting.",
+          "check_type": "interaction",
+          "verification_hint": "Use a locker and verify is_disguised becomes true and disguise_integrity is a number.",
+          "assertions": [
+            {
+              "id": "is_disguised_bool",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "is_disguised",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "disguise_integrity_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "disguise_integrity",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "disguise_reduces_detection",
+              "mode": "agent",
+              "description": "Don a disguise and confirm detection_rate near guards is lower than when undisguised."
+            }
+          ]
+        },
+        {
+          "id": "alarm_states",
+          "description": "Facility alarm escalates CALM->SUSPICIOUS->ALERT->LOCKDOWN from suspicion, modifying guard speed/vision and spawning reinforcements.",
+          "check_type": "state_change",
+          "verification_hint": "Trigger suspicion and verify alarm_level can increase; verify alarm fields.",
+          "assertions": [
+            {
+              "id": "alarm_level_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "alarm_level",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "alarm_active_bool",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "alarm_active",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "alarm_escalates",
+              "mode": "agent",
+              "description": "Get spotted and confirm alarm_level rises and guards become faster/more vigilant at higher alarm."
+            }
+          ]
+        },
+        {
+          "id": "objective_extraction",
+          "description": "Player retrieves intel and reaches extraction; carrying intel raises guard alertness.",
+          "check_type": "interaction",
+          "verification_hint": "Pick up intel and verify has_intel/objective_complete; reach extraction.",
+          "assertions": [
+            {
+              "id": "has_intel_bool",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "has_intel",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "objective_complete_bool",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "objective_complete",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "retrieve_and_extract",
+              "mode": "agent",
+              "description": "Collect the intel item and reach the extraction zone to confirm mission success flow."
+            }
+          ]
+        },
+        {
+          "id": "takedown_detection",
+          "description": "Silent takedowns incapacitate guards; the global detection meter fills when spotted and fails the mission at max.",
+          "check_type": "interaction",
+          "verification_hint": "Perform a takedown and verify guards_incapacitated; verify detection_meter is a number.",
+          "assertions": [
+            {
+              "id": "detection_meter_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "detection_meter",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "guards_incapacitated_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "guards_incapacitated",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "silent_takedown",
+              "mode": "agent",
+              "description": "Sneak behind a guard and perform a silent takedown, confirming it is incapacitated without raising the alarm."
+            }
+          ]
+        },
+        {
+          "id": "hud_minimap",
+          "description": "HUD shows detection meter, alarm level, disguise status, objective, and a minimap with guard cones.",
+          "check_type": "scene_graph",
+          "verification_hint": "Verify hud_detection_pct is a number and minimap_entities is a number.",
+          "assertions": [
+            {
+              "id": "hud_detection_pct_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "hud_detection_pct",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "minimap_entities_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "minimap_entities",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_movement",
+          "title": "Stealth movement and visibility",
+          "sections": [
+            1
+          ],
+          "state_fields": [
+            "player_pos",
+            "player_vel",
+            "speed",
+            "is_crouching",
+            "is_sprinting",
+            "visibility"
+          ],
+          "assets": [
+            "player"
+          ],
+          "criteria": []
+        },
+        {
+          "id": "m2_noise",
+          "title": "Noise system modifies guard suspicion",
+          "sections": [
+            2
+          ],
+          "state_fields": [
+            "noise_level",
+            "noise_events_active"
+          ],
+          "assets": [
+            "player",
+            "cover_object"
+          ],
+          "criteria": [
+            "noise_system",
+            "stealth_movement"
+          ]
+        },
+        {
+          "id": "m3_guards",
+          "title": "Guard patrol and vision cones",
+          "sections": [
+            3
+          ],
+          "state_fields": [
+            "guards_count",
+            "nearest_guard_state",
+            "nearest_guard_suspicion",
+            "guards_in_view",
+            "detection_rate"
+          ],
+          "assets": [
+            "player",
+            "guard"
+          ],
+          "criteria": [
+            "guard_vision_ai"
+          ]
+        },
+        {
+          "id": "m4_disguise",
+          "title": "Disguise modifies detection",
+          "sections": [
+            4
+          ],
+          "state_fields": [
+            "is_disguised",
+            "disguise_integrity"
+          ],
+          "assets": [
+            "player",
+            "guard",
+            "cover_object"
+          ],
+          "criteria": [
+            "disguise_system"
+          ]
+        },
+        {
+          "id": "m5_alarm",
+          "title": "Alarm states modify guards",
+          "sections": [
+            5
+          ],
+          "state_fields": [
+            "alarm_level",
+            "alarm_active",
+            "reinforcements_spawned"
+          ],
+          "assets": [
+            "player",
+            "guard"
+          ],
+          "criteria": [
+            "alarm_states"
+          ]
+        },
+        {
+          "id": "m6_objective",
+          "title": "Objective, takedowns, HUD",
+          "sections": [
+            6,
+            7,
+            8
+          ],
+          "state_fields": [
+            "has_intel",
+            "objective_complete",
+            "extraction_active",
+            "guards_incapacitated",
+            "detection_meter",
+            "mission_failed",
+            "hud_detection_pct",
+            "hud_alarm_text",
+            "minimap_entities"
+          ],
+          "assets": [
+            "player",
+            "guard",
+            "objective_item"
+          ],
+          "criteria": [
+            "objective_extraction",
+            "takedown_detection",
+            "hud_minimap"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: multi-system cross-dependency chain where later milestones modify earlier core-loop state"
+}

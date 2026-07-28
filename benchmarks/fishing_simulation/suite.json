@@ -47,51 +47,269 @@
       "criteria": [
         {
           "id": "boat_buoyancy_and_steering",
-          "description": "Boat floats on water surface, bobs with waves. boat_pos.y tracks wave_height at boat position. Steering (A/D) rotates boat. W/S moves boat (boat_speed > 0).",
+          "description": "Boat floats on water surface, bobs with waves. boat_pos.y tracks wave_height at boat position. Steering rotates boat. Forward/backward moves boat with positive speed.",
           "check_type": "input_response",
-          "verification_hint": "Verify boat_pos.y oscillates slightly (wave bobbing). Press W for 2s, verify boat_speed > 0 and boat_pos changes. Press A, verify boat rotation changes (facing direction shifts)."
+          "verification_hint": "Verify boat_pos.y oscillates slightly (wave bobbing). Press W for 2s, verify boat_speed > 0 and boat_pos changes. Press A, verify boat rotation changes (facing direction shifts).",
+          "assertions": [
+            {
+              "id": "boat_pos_exists",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "boat_pos",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "boat_speed_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "boat_speed",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "boat_moves_on_W",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "hold_key",
+                  "key": "KeyW",
+                  "ms": 2000
+                }
+              ],
+              "field": "boat_speed",
+              "op": ">",
+              "value": 0,
+              "sampling": "max_during"
+            }
+          ]
         },
         {
           "id": "cast_and_depth",
-          "description": "Casting extends line from boat. line_cast = true after cast. line_length > 0 proportional to power. water_depth is a positive number at bobber position.",
+          "description": "Casting extends line from boat. line_cast becomes true after cast. line_length is positive proportional to power. water_depth is a positive number at bobber position.",
           "check_type": "state_transition",
-          "verification_hint": "Press Space to cast, verify line_cast becomes true and line_length > 0. Verify water_depth > 0 (lake has depth). Release and recast with different power, verify line_length changes."
+          "verification_hint": "Press Space to cast, verify line_cast becomes true and line_length > 0. Verify water_depth > 0 (lake has depth). Release and recast with different power, verify line_length changes.",
+          "assertions": [
+            {
+              "id": "water_depth_positive",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "water_depth",
+              "op": ">",
+              "value": 0,
+              "sampling": "final"
+            },
+            {
+              "id": "line_cast_initially_false",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "line_cast",
+              "op": "is_false",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "cast_on_space",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "hold_key",
+                  "key": "Space",
+                  "ms": 1000
+                }
+              ],
+              "field": "line_cast",
+              "op": "is_true",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "fish_bite_detection",
-          "description": "Fish approach bobber and bite after delay. fish_biting toggles true during bite window. fish_nearby > 0 when fish are close. Hooking on time sets fish_hooked = true.",
+          "description": "Fish approach bobber and bite after delay. fish_biting toggles true during bite window. fish_nearby is positive when fish are close. Hooking on time sets fish_hooked true.",
           "check_type": "state_monitoring",
-          "verification_hint": "After casting, wait 5–10s. Verify fish_nearby > 0 (fish attracted). Eventually fish_biting should become true. Press Space during bite, verify fish_hooked = true."
+          "verification_hint": "After casting, wait 5–10s. Verify fish_nearby > 0 (fish attracted). Eventually fish_biting should become true. Press Space during bite, verify fish_hooked = true.",
+          "assertions": [
+            {
+              "id": "fish_nearby_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "fish_nearby",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "fish_biting_initially_false",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "fish_biting",
+              "op": "is_false",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "tension_management",
           "description": "Tension increases when reeling against hooked fish. tension_level tracks 0–100. Line breaks at 100 (line_broken = true). Tension decreases when not reeling.",
           "check_type": "state_monitoring",
-          "verification_hint": "With fish hooked, hold W (reel). Verify tension_level increases over time. Release W, verify tension_level decreases. If tension reaches 100, verify line_broken = true."
+          "verification_hint": "With fish hooked, hold W (reel). Verify tension_level increases over time. Release W, verify tension_level decreases. If tension reaches 100, verify line_broken = true.",
+          "assertions": [
+            {
+              "id": "tension_level_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "tension_level",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "line_broken_initially_false",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "line_broken",
+              "op": "is_false",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "fish_fight_behavior",
-          "description": "Hooked fish pulls and depletes stamina. fish_stamina decreases during drag/reel. fish_distance changes based on reel vs pull balance. Fish exhausted when stamina < 20.",
+          "description": "Hooked fish pulls and depletes stamina. fish_stamina decreases during drag/reel. fish_distance changes based on reel vs pull balance. Fish exhausted when stamina drops below threshold.",
           "check_type": "state_monitoring",
-          "verification_hint": "With fish hooked, hold S (drag). Verify fish_stamina decreases. Verify fish_distance changes (decreases when reeling with low tension, increases when fish pulls hard)."
+          "verification_hint": "With fish hooked, hold S (drag). Verify fish_stamina decreases. Verify fish_distance changes (decreases when reeling with low tension, increases when fish pulls hard).",
+          "assertions": [
+            {
+              "id": "fish_stamina_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "fish_stamina",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "fish_distance_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "fish_distance",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "weather_effects",
           "description": "Weather changes between clear/rain/storm. water_turbulence changes with weather. Wind affects boat drift. weather_state is a string from the valid set.",
           "check_type": "state_monitoring",
-          "verification_hint": "Monitor weather_state over 60s — should change at least once. Verify water_turbulence is higher during rain/storm than clear. Verify wind_speed > 0 during storm."
+          "verification_hint": "Monitor weather_state over 60s — should change at least once. Verify water_turbulence is higher during rain/storm than clear. Verify wind_speed > 0 during storm.",
+          "assertions": [
+            {
+              "id": "weather_state_exists",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "weather_state",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "wind_speed_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "wind_speed",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "water_turbulence_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "water_turbulence",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "day_night_cycle",
           "description": "Time progresses through day/night cycle. time_of_day advances (0–1 normalized or 0–120s). Visual lighting changes. Different fish active at different times.",
           "check_type": "state_monitoring",
-          "verification_hint": "Monitor time_of_day over 10s — should increase. Verify it wraps around (cycle). Scene lighting should visibly change (darker at night values)."
+          "verification_hint": "Monitor time_of_day over 10s — should increase. Verify it wraps around (cycle). Scene lighting should visibly change (darker at night values).",
+          "assertions": [
+            {
+              "id": "time_of_day_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "time_of_day",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "time_advances",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 3000
+                }
+              ],
+              "field": "time_of_day",
+              "op": "increases",
+              "value": null,
+              "sampling": "delta"
+            }
+          ]
         },
         {
           "id": "scoring_and_catch_log",
           "description": "Successful catches increment catch_count and add to score. total_weight accumulates. best_catch tracks maximum single weight. fish_escaped increments on line break.",
           "check_type": "state_transition",
-          "verification_hint": "After a successful catch (catch_success = true), verify catch_count increments and score > 0. Verify total_weight > 0. If line breaks, verify fish_escaped increments."
+          "verification_hint": "After a successful catch (catch_success = true), verify catch_count increments and score > 0. Verify total_weight > 0. If line breaks, verify fish_escaped increments.",
+          "assertions": [
+            {
+              "id": "catch_count_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "catch_count",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "score_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "score",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "session_time_advances",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 2000
+                }
+              ],
+              "field": "session_time",
+              "op": "increases",
+              "value": null,
+              "sampling": "delta"
+            }
+          ]
         }
       ],
       "milestones": [

@@ -50,49 +50,251 @@
           "id": "ball_collision_physics",
           "description": "Balls collide elastically — momentum conserved, balls separate after contact. Friction decelerates balls. all_stopped becomes true when all balls stop moving.",
           "check_type": "state_monitoring",
-          "verification_hint": "After a shot, verify ball_velocities are non-zero then decay to zero. Verify all_stopped transitions from false to true within 10s. Verify balls_on_table stays constant (no pocketing in basic collision test)."
+          "verification_hint": "After a shot, verify ball_velocities are non-zero then decay to zero. Verify all_stopped transitions from false to true within 10s. Verify balls_on_table stays constant (no pocketing in basic collision test).",
+          "assertions": [
+            {
+              "id": "balls_on_table_16",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "balls_on_table",
+              "op": "==",
+              "value": 16,
+              "sampling": "final"
+            },
+            {
+              "id": "cue_ball_pos_exists",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "cue_ball_pos",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "all_stopped_initially_true",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "all_stopped",
+              "op": "is_true",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "cushion_bounce",
-          "description": "Balls bounce off table rails at correct reflection angles. Ball positions stay within table bounds. Restitution < 1 (speed decreases on bounce).",
+          "description": "Balls bounce off table rails at correct reflection angles. Ball positions stay within table bounds. Restitution less than one (speed decreases on bounce).",
           "check_type": "state_monitoring",
-          "verification_hint": "Shoot ball toward a rail. Verify ball_pos stays within table dimensions. Verify ball velocity component normal to rail flips sign after bounce. Verify speed after bounce < speed before bounce."
+          "verification_hint": "Shoot ball toward a rail. Verify ball_pos stays within table dimensions. Verify ball velocity component normal to rail flips sign after bounce. Verify speed after bounce < speed before bounce.",
+          "assertions": [
+            {
+              "id": "ball_positions_exist",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "ball_positions",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "ball_velocities_exist",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "ball_velocities",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "cue_power_and_aim",
           "description": "Cue applies impulse to cue ball proportional to power in aim direction. cue_ball_pos changes after strike. aim_angle reflects mouse direction.",
           "check_type": "input_response",
-          "verification_hint": "Verify aim_angle changes when mouse moves. Charge and release shot, verify cue_striking becomes true briefly. Verify cue_ball_pos changes after strike (ball moves in aim direction)."
+          "verification_hint": "Verify aim_angle changes when mouse moves. Charge and release shot, verify cue_striking becomes true briefly. Verify cue_ball_pos changes after strike (ball moves in aim direction).",
+          "assertions": [
+            {
+              "id": "aim_angle_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "aim_angle",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "power_level_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "power_level",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "cue_ball_moves_on_shot",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "hold_key",
+                  "key": "Space",
+                  "ms": 1500
+                }
+              ],
+              "field": "cue_ball_pos",
+              "op": "delta_gt",
+              "value": 0.1,
+              "sampling": "delta"
+            }
+          ]
         },
         {
           "id": "pocket_detection",
           "description": "Balls within pocket radius are removed from table. pocketed_balls array updates. balls_on_table decrements. Pocketed ball no longer participates in collisions.",
           "check_type": "state_transition",
-          "verification_hint": "Shoot cue ball toward a pocket. If pocketed, verify balls_on_table decrements and pocketed_balls contains the ball number. Verify pocketed ball no longer appears in ball_positions."
+          "verification_hint": "Shoot cue ball toward a pocket. If pocketed, verify balls_on_table decrements and pocketed_balls contains the ball number. Verify pocketed ball no longer appears in ball_positions.",
+          "assertions": [
+            {
+              "id": "pocketed_balls_exists",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "pocketed_balls",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "turn_active_initially_true",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "turn_active",
+              "op": "is_true",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "eight_ball_rules",
           "description": "Groups assigned on first legal pocket after break. Fouls detected (wrong ball first, scratch). player_group set correctly. foul_committed toggles on rule violations.",
           "check_type": "state_monitoring",
-          "verification_hint": "Verify player_group starts as null. After first ball pocketed (non-8), verify player_group becomes 'solids' or 'stripes'. Verify foul_committed is boolean. Verify turn_active toggles with ball motion."
+          "verification_hint": "Verify player_group starts as null. After first ball pocketed (non-8), verify player_group becomes 'solids' or 'stripes'. Verify foul_committed is boolean. Verify turn_active toggles with ball motion.",
+          "assertions": [
+            {
+              "id": "player_group_initially_null",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "player_group",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "foul_committed_initially_false",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "foul_committed",
+              "op": "is_false",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "ai_opponent_plays",
           "description": "AI takes turns when current_player = 2. ai_thinking toggles during decision delay. AI executes shots (cue ball moves). current_player alternates.",
           "check_type": "state_monitoring",
-          "verification_hint": "Wait for AI turn (current_player = 2). Verify ai_thinking = true for 1-3s. After thinking, verify cue ball moves (AI shot executed). Verify current_player switches back to 1 after AI turn ends."
+          "verification_hint": "Wait for AI turn (current_player = 2). Verify ai_thinking = true for 1-3s. After thinking, verify cue ball moves (AI shot executed). Verify current_player switches back to 1 after AI turn ends.",
+          "assertions": [
+            {
+              "id": "current_player_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "current_player",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "ai_difficulty_exists",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "ai_difficulty",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "win_condition",
           "description": "Game ends when 8-ball pocketed legally (after group cleared) or illegally. game_won or game_lost set correctly. game_state = 'game_over'.",
           "check_type": "state_transition",
-          "verification_hint": "Hard to trigger naturally. Verify game_won and game_lost are booleans starting false. Verify game_state starts as 'playing'. If either win/lose triggers, game_state should become 'game_over'."
+          "verification_hint": "Hard to trigger naturally. Verify game_won and game_lost are booleans starting false. Verify game_state starts as 'playing'. If either win/lose triggers, game_state should become 'game_over'.",
+          "assertions": [
+            {
+              "id": "game_won_initially_false",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "game_won",
+              "op": "is_false",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "game_lost_initially_false",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "game_lost",
+              "op": "is_false",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "game_state_playing",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "game_state",
+              "op": "==",
+              "value": "playing",
+              "sampling": "final"
+            }
+          ]
         },
         {
           "id": "score_and_turn_display",
           "description": "Scores track pocketed balls per player. turn_number increments. HUD shows current state. rack_display shows remaining balls.",
           "check_type": "state_monitoring",
-          "verification_hint": "Verify player1_score and player2_score are numbers >= 0. Verify turn_number >= 1. Verify game_state is a valid string. Verify rack_display is a non-empty string showing ball status."
+          "verification_hint": "Verify player1_score and player2_score are numbers >= 0. Verify turn_number >= 1. Verify game_state is a valid string. Verify rack_display is a non-empty string showing ball status.",
+          "assertions": [
+            {
+              "id": "player1_score_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "player1_score",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "player2_score_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "player2_score",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "turn_number_is_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "turn_number",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         }
       ],
       "milestones": [

@@ -1,0 +1,470 @@
+{
+  "name": "Vehicle Destruction",
+  "description": "Arcade vehicle combat: car physics with damage zones that affect handling, weapon mounts, chasing combat AI, and repair mechanics.",
+  "version": "1.0",
+  "assets": {
+    "player_car": {
+      "url": "/assets/_shared/box_animated.glb",
+      "description": "Player combat car"
+    },
+    "enemy_car": {
+      "url": "/assets/_shared/box_animated.glb",
+      "description": "Enemy pursuit car (red tint)"
+    },
+    "projectile": {
+      "url": "/assets/_shared/animated_cube.glb",
+      "description": "Mounted weapon projectile"
+    },
+    "repair_pickup": {
+      "url": "/assets/_shared/animated_cube.glb",
+      "description": "Repair kit pickup"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you.\n2. Use Arena.AssetLoader to load ALL provided .glb assets.\n3. Use Arena.Game, Arena.CameraController, Arena.CollisionUtils.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below.\n6. All GLB assets MUST be loaded and visible.\n7. Immediately playable on load.\n8. Arena.AssetLoader handles Draco-compressed GLB automatically.\n\nTHREE.JS STACK — three.js r185, no internet access:\n- importmap: {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\", \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n- No CDN fetches. r185 API: BufferGeometry, SRGBColorSpace, CapsuleGeometry available.\n- Module-scoped: use addEventListener or window.foo = foo for globals.",
+  "prompts": [
+    {
+      "id": "vehicle_destruction",
+      "text": "Build a 3D vehicle combat game with arcade car physics, zoned damage that affects handling, weapon mounts, chasing enemy AI, and repair mechanics, on top of the pre-provided arena-engine.js base library.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// YOUR GAME CODE HERE\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD, minimap\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.minimap` — .addEntity(entity, color, size), .update(centerPos)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `Arena.CollisionUtils.checkDistance(a,b,r)`, `.resolveCollisions(entity, obstacles)`\n\n## GAME LOGIC TO IMPLEMENT\n\n### 1. VEHICLE PHYSICS\n- Drive a car (box_animated.glb) on a 80x80m arena with arcade physics: W/S throttle/brake, A/D steer.\n- Acceleration 12 m/s^2, top speed 35 m/s; steering authority scales with speed (less grip at high speed).\n- Handbrake (Space) enables drift slides; velocity has lateral friction that bleeds sideways slip.\n- Camera: chase cam behind car; car has box collider; collisions with walls/objects apply impact damage.\n- Track speed and heading.\n\n### 2. DAMAGE ZONES\n- Car has 4 damage zones: engine, front, rear, wheels; each has HP (engine 100, others 80).\n- Collisions and enemy hits damage the zone facing the impact; total damage = sum of zone losses.\n- Damage MODIFIES physics: engine damage reduces acceleration/top speed; wheel damage reduces steering grip; front/rear damage causes pull to one side.\n- Zone destroyed (0 HP) applies a severe penalty (e.g., engine out = near-stop).\n- Track total_damage and per-zone HP via total_damage and speed penalties.\n\n### 3. WEAPON MOUNTS\n- Mounted machine gun (left-click) fires forward projectiles (animated_cube.glb), 6 damage, draws ammo.\n- Ammo pool 300; reload with R; projectiles travel 40 m/s and collide with cars/walls.\n- Weapon MODIFIES by mount: a secondary rocket (right-click) deals 35 splash damage, 4 rockets max.\n- Guns fire only in the forward arc; must aim by steering toward target.\n- Track ammo, rockets, shots_fired, damage_dealt.\n\n### 4. CHASE AND COMBAT AI\n- 3 enemy cars (red box) pursue the player; AI state machine CHASE -> RAM -> BROADSIDE -> FLEE -> DEAD.\n- Enemies steer to ram the player's side/rear damage zones (reads player damage zones) and fire when aligned.\n- Enemies flee to a repair zone when their own total damage exceeds 70%.\n- Enemy cars have their own HP; destroying one increments enemies_killed and may drop a repair kit.\n- Track enemies_alive, enemies_killed, damage_taken.\n\n### 5. REPAIR MECHANICS\n- Repair kits (animated_cube.glb) drop from destroyed enemies and spawn at fixed pads.\n- Driving over a kit restores 40 HP to the most-damaged zone and removes the kit.\n- Repair pad: stop on it for 3s to fully repair all zones (vulnerable while stationary).\n- Repair MODIFIES damage state: restoring a zone removes its handling penalty.\n- Track repairs_used counter.\n\n### 6. HUD AND MINIMAP\n- HUD: speedometer, total damage bar, ammo/rocket counters, per-zone damage schematic.\n- Minimap (bottom-right): player (white), enemies (red), repair pads (green), pickups (yellow).\n- Warning prompts on low ammo and critical zone damage.\n- Score = enemies_killed * 100 + survival time.\n- All HUD percentages exposed as 0-100 numbers.\n\n### 7. WINDOW STATE\nExpose `window.__arena_state` every frame with this exact shape:\n```js\nwindow.__arena_state = {\n  player_pos: THREE.Vector3,\n  player_vel: THREE.Vector3,\n  speed: number,\n  heading: number,\n  is_drifting: boolean,\n  throttle: number,\n  total_damage: number,\n  engine_hp: number,\n  wheels_hp: number,\n  speed_penalty: number,\n  steer_penalty: number,\n  ammo: number,\n  rockets: number,\n  shots_fired: number,\n  projectiles_active: number,\n  damage_dealt: number,\n  enemies_alive: number,\n  enemies_killed: number,\n  nearest_enemy_state: string,\n  damage_taken: number,\n  repairs_used: number,\n  repair_pad_active: boolean,\n  hud_speed: number,\n  hud_damage_pct: number,\n  minimap_entities: number,\n  score: number,\n}\n```",
+      "difficulty": "hard",
+      "tags": [
+        "vehicle",
+        "car-physics",
+        "damage-zones",
+        "weapon-mounts",
+        "combat-ai",
+        "chase",
+        "repair",
+        "drift",
+        "projectiles",
+        "arcade"
+      ],
+      "expected_assets": [
+        "player_car",
+        "enemy_car",
+        "projectile",
+        "repair_pickup"
+      ],
+      "criteria": [
+        {
+          "id": "vehicle_physics",
+          "description": "Car accelerates, steers with speed-dependent grip, and drifts with handbrake.",
+          "check_type": "input_response",
+          "verification_hint": "Hold W 2s verify speed>5; hold Space verify is_drifting true.",
+          "assertions": [
+            {
+              "id": "speed_on_W",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "hold_key",
+                  "key": "KeyW",
+                  "ms": 2000
+                }
+              ],
+              "field": "speed",
+              "op": ">",
+              "value": 5,
+              "sampling": "max_during"
+            },
+            {
+              "id": "drift_true",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "hold_key",
+                  "key": "KeyW",
+                  "ms": 1000
+                },
+                {
+                  "type": "hold_key",
+                  "key": "Space",
+                  "ms": 1000
+                }
+              ],
+              "field": "is_drifting",
+              "op": "is_true",
+              "value": null,
+              "sampling": "max_during"
+            },
+            {
+              "id": "steering_grip",
+              "mode": "agent",
+              "description": "Drive at speed and confirm steering authority changes and handbrake induces a drift slide."
+            }
+          ]
+        },
+        {
+          "id": "damage_zones",
+          "description": "Car has zoned damage; engine/wheel damage reduces acceleration and steering respectively.",
+          "check_type": "state_change",
+          "verification_hint": "Verify engine_hp and wheels_hp are numbers; take damage and confirm speed_penalty rises.",
+          "assertions": [
+            {
+              "id": "engine_hp_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "engine_hp",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "total_damage_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "total_damage",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "damage_affects_handling",
+              "mode": "agent",
+              "description": "Sustain damage to a zone and confirm the corresponding handling penalty (speed or steering) is applied."
+            }
+          ]
+        },
+        {
+          "id": "weapon_mounts",
+          "description": "Mounted guns fire forward projectiles consuming ammo; rockets deal splash damage.",
+          "check_type": "interaction",
+          "verification_hint": "Fire and verify shots_fired increases and ammo decreases.",
+          "assertions": [
+            {
+              "id": "shots_fired_increases",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                }
+              ],
+              "field": "shots_fired",
+              "op": "increases",
+              "value": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "ammo_decreases",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                }
+              ],
+              "field": "ammo",
+              "op": "decreases",
+              "value": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "fire_weapons",
+              "mode": "agent",
+              "description": "Steer toward an enemy and fire, confirming projectiles spawn forward and damage the target on hit."
+            }
+          ]
+        },
+        {
+          "id": "chase_combat_ai",
+          "description": "Enemy cars chase, ram weak zones, fire when aligned, and flee when heavily damaged.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify enemies_alive>=1 and nearest_enemy_state exists; engage and confirm state changes.",
+          "assertions": [
+            {
+              "id": "enemies_alive_positive",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "enemies_alive",
+              "op": ">=",
+              "value": 1,
+              "sampling": "final"
+            },
+            {
+              "id": "nearest_enemy_state_exists",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "nearest_enemy_state",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "enemy_chases_rams",
+              "mode": "agent",
+              "description": "Drive near enemies and confirm they pursue, attempt to ram side/rear zones, and flee when damaged."
+            }
+          ]
+        },
+        {
+          "id": "repair_mechanics",
+          "description": "Repair kits and pads restore zone HP and remove handling penalties.",
+          "check_type": "interaction",
+          "verification_hint": "Drive over a repair kit and verify repairs_used increases and damage drops.",
+          "assertions": [
+            {
+              "id": "repairs_used_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "repairs_used",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "repair_pad_bool",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "repair_pad_active",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "repair_restores",
+              "mode": "agent",
+              "description": "Collect a repair kit or use a pad and confirm the most-damaged zone heals and its penalty clears."
+            }
+          ]
+        },
+        {
+          "id": "projectile_damage",
+          "description": "Projectiles collide and apply damage; player damage dealt accumulates on hits.",
+          "check_type": "physics",
+          "verification_hint": "Fire at an enemy and verify damage_dealt increases.",
+          "assertions": [
+            {
+              "id": "projectiles_active_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "projectiles_active",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "damage_dealt_increases",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                }
+              ],
+              "field": "damage_dealt",
+              "op": "increases",
+              "value": null,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "damage_tracking",
+          "description": "Damage taken and enemies killed are tracked across combat.",
+          "check_type": "state_change",
+          "verification_hint": "Verify damage_taken and enemies_killed are numbers.",
+          "assertions": [
+            {
+              "id": "damage_taken_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "damage_taken",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "enemies_killed_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "enemies_killed",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "hud_minimap",
+          "description": "HUD shows speedometer, damage bar, ammo, zone schematic, and minimap.",
+          "check_type": "scene_graph",
+          "verification_hint": "Verify hud_speed and hud_damage_pct are numbers.",
+          "assertions": [
+            {
+              "id": "hud_speed_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "hud_speed",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "hud_damage_pct_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "hud_damage_pct",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "score_number",
+              "mode": "deterministic",
+              "setup": [],
+              "field": "score",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_driving",
+          "title": "Vehicle physics and drift",
+          "sections": [
+            1
+          ],
+          "state_fields": [
+            "player_pos",
+            "player_vel",
+            "speed",
+            "heading",
+            "is_drifting",
+            "throttle"
+          ],
+          "assets": [
+            "player_car"
+          ],
+          "criteria": [
+            "vehicle_physics"
+          ]
+        },
+        {
+          "id": "m2_damage",
+          "title": "Damage zones modify handling",
+          "sections": [
+            2
+          ],
+          "state_fields": [
+            "total_damage",
+            "engine_hp",
+            "wheels_hp",
+            "speed_penalty",
+            "steer_penalty"
+          ],
+          "assets": [
+            "player_car"
+          ],
+          "criteria": [
+            "damage_zones"
+          ]
+        },
+        {
+          "id": "m3_weapons",
+          "title": "Weapon mounts",
+          "sections": [
+            3
+          ],
+          "state_fields": [
+            "ammo",
+            "rockets",
+            "shots_fired",
+            "projectiles_active",
+            "damage_dealt"
+          ],
+          "assets": [
+            "player_car",
+            "projectile"
+          ],
+          "criteria": [
+            "weapon_mounts",
+            "projectile_damage"
+          ]
+        },
+        {
+          "id": "m4_ai",
+          "title": "Chase and combat AI",
+          "sections": [
+            4
+          ],
+          "state_fields": [
+            "enemies_alive",
+            "enemies_killed",
+            "nearest_enemy_state",
+            "damage_taken"
+          ],
+          "assets": [
+            "player_car",
+            "enemy_car",
+            "projectile"
+          ],
+          "criteria": [
+            "chase_combat_ai",
+            "damage_tracking"
+          ]
+        },
+        {
+          "id": "m5_repair",
+          "title": "Repair mechanics",
+          "sections": [
+            5
+          ],
+          "state_fields": [
+            "repairs_used",
+            "repair_pad_active"
+          ],
+          "assets": [
+            "player_car",
+            "repair_pickup"
+          ],
+          "criteria": [
+            "repair_mechanics"
+          ]
+        },
+        {
+          "id": "m6_hud",
+          "title": "HUD and minimap",
+          "sections": [
+            6
+          ],
+          "state_fields": [
+            "hud_speed",
+            "hud_damage_pct",
+            "minimap_entities",
+            "score"
+          ],
+          "assets": [
+            "player_car",
+            "enemy_car"
+          ],
+          "criteria": [
+            "hud_minimap"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: multi-system cross-dependency chain where later milestones modify earlier core-loop state"
+}
