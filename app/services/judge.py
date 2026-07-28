@@ -871,6 +871,140 @@ def _build_evidence_brief(scene_info: dict) -> str:
     return _json.dumps(brief, ensure_ascii=False)
 
 
+async def _run_deterministic_fusion(
+    html_url: str, criteria: list[dict], scene_info: dict
+) -> dict[str, dict]:
+    """Run deterministic assertions + telemetry checks on a fresh page.
+
+    Returns {criterion_id: {deterministic_verdict, assertion_results, telemetry_mismatches}}.
+    Respects ARENA_DISABLE_FUSION=1 (returns empty dict = no fusion).
+    """
+    if os.environ.get("ARENA_DISABLE_FUSION") == "1":
+        return {}
+
+    # Lazy import to avoid circular deps and keep judge.py importable without playwright
+    try:
+        from probe_longhorizon.assert_engine import run_criterion_assertions
+        from probe_longhorizon.telemetry_check import run_all_checks
+    except ImportError:
+        log.warning("assert_engine/telemetry_check not importable; fusion disabled")
+        return {}
+
+    # Check if any criterion has deterministic assertions
+    has_det = any(
+        any(a.get("mode") == "deterministic" for a in (c.get("assertions") or []))
+        for c in criteria
+    )
+    if not has_det:
+        return {}
+
+    fusion_results: dict[str, dict] = {}
+    try:
+        from playwright.async_api import async_playwright
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(
+                headless=settings.playwright_headless, args=browser_launch_args()
+            )
+            page = await (await browser.new_context(
+                viewport={"width": settings.playwright_viewport_width,
+                          "height": settings.playwright_viewport_height}
+            )).new_page()
+            try:
+                resp = await page.goto(html_url, wait_until="domcontentloaded", timeout=30000)
+                if resp and not resp.ok:
+                    await browser.close()
+                    return {}
+                await page.wait_for_timeout(3000)
+
+                # Run deterministic assertions per criterion
+                for c in criteria:
+                    det_assertions = [a for a in (c.get("assertions") or [])
+                                      if a.get("mode") == "deterministic"]
+                    if not det_assertions:
+                        continue
+                    result = await run_criterion_assertions(page, c)
+                    fusion_results[c["id"]] = {
+                        "deterministic_verdict": result["verdict"],
+                        "assertion_results": result.get("sub_verdicts", []),
+                    }
+
+                # Run telemetry checks
+                state = scene_info.get("state") or scene_info.get("state_final") or {}
+                state_before = scene_info.get("state_before_input") or {}
+                state_after = scene_info.get("state_after_input") or {}
+                mismatches = run_all_checks(scene_info, state, state_before, state_after)
+                if mismatches:
+                    # telemetry_mismatch overrides deterministic PASS → FAIL
+                    mismatch_checks = [m for m in mismatches
+                                       if m.get("verdict") == "telemetry_mismatch"]
+                    if mismatch_checks:
+                        for cid in fusion_results:
+                            fusion_results[cid]["telemetry_mismatches"] = mismatch_checks
+                            fusion_results[cid]["deterministic_verdict"] = "FAIL"
+                            fusion_results[cid]["failure_category"] = "telemetry_mismatch"
+
+            finally:
+                await browser.close()
+    except Exception as e:
+        log.warning(f"Deterministic fusion failed (non-fatal): {type(e).__name__}: {e}")
+        return {}
+
+    return fusion_results
+
+
+def _fuse_verdicts(
+    llm_results: list[dict], fusion: dict[str, dict]
+) -> list[dict]:
+    """Merge LLM judge results with deterministic fusion data.
+
+    Rules:
+    - If fusion has a deterministic_verdict for a criterion:
+      - deterministic FAIL → final FAIL (overrides LLM PASS)
+      - deterministic PASS + LLM FAIL → disputed=True, final = PASS (deterministic wins)
+      - deterministic UNVERIFIED → final = LLM verdict (deterministic abstains)
+    - telemetry_mismatch → final FAIL regardless
+    - LLM opinion always preserved as judge_opinion field
+    """
+    if not fusion:
+        return llm_results
+
+    fused = []
+    for row in llm_results:
+        cid = row["criterion_id"]
+        f = fusion.get(cid)
+        if not f:
+            fused.append(row)
+            continue
+
+        det_v = f["deterministic_verdict"]
+        llm_passed = row["passed"]
+        new_row = dict(row)
+        new_row["judge_opinion"] = {"passed": llm_passed,
+                                     "confidence": row.get("confidence"),
+                                     "reasoning": row.get("reasoning", "")[:500]}
+        new_row["deterministic_verdict"] = det_v
+        new_row["assertion_results"] = f.get("assertion_results", [])
+
+        if f.get("telemetry_mismatches"):
+            new_row["passed"] = False
+            new_row["failure_category"] = "telemetry_mismatch"
+            new_row["disputed"] = llm_passed  # LLM said pass but telemetry caught cheat
+        elif det_v == "FAIL":
+            new_row["passed"] = False
+            new_row["disputed"] = llm_passed  # LLM disagreed
+            if not new_row.get("failure_category"):
+                new_row["failure_category"] = "deterministic_fail"
+        elif det_v == "PASS":
+            new_row["passed"] = True
+            new_row["disputed"] = not llm_passed  # LLM said fail but deterministic passed
+        else:  # UNVERIFIED
+            new_row["disputed"] = False
+            # LLM verdict stands
+
+        fused.append(new_row)
+    return fused
+
+
 async def judge_run(
     html_url: str,
     criteria: list[dict],
@@ -925,6 +1059,12 @@ async def judge_run(
                             f"keyboard_changed_state: {scene_info.get('keyboard_caused_change')}, "
                             f"mouse_changed_state: {scene_info.get('mouse_caused_change')}, "
                             f"liveness: {(scene_info.get('liveness') or {}).get('verdict')}")})
+
+    # ── Step 1.5: Deterministic fusion (fresh page, independent of LLM judge) ──
+    fusion_data = await _run_deterministic_fusion(html_url, criteria, scene_info)
+    if fusion_data:
+        await _emit({"step": 1, "action": "deterministic_fusion",
+                     "detail": f"{len(fusion_data)} criteria have deterministic verdicts"})
 
     # ── Step 2: Start browser server for dynamic testing ──
     browser_proc = None
@@ -1021,6 +1161,7 @@ async def judge_run(
         # A judge that finished its verdict and then hung is still usable.
         salvaged = _read_verdict_file(judge_dir / "verdict.json", criteria)
         if salvaged is not None:
+            salvaged = _fuse_verdicts(salvaged, fusion_data)
             await _emit({"step": 5, "action": "verdict_salvaged_after_timeout",
                          "detail": f"{sum(1 for r in salvaged if r['passed'])}/{len(salvaged)} passed"})
             return salvaged
@@ -1043,6 +1184,7 @@ async def judge_run(
 
     results = _read_verdict_file(judge_dir / "verdict.json", criteria)
     if results is not None:
+        results = _fuse_verdicts(results, fusion_data)
         await _emit({"step": 5, "action": "verdict_parsed",
                      "detail": f"{sum(1 for r in results if r['passed'])}/{len(results)} passed"})
         return results
@@ -1051,6 +1193,7 @@ async def judge_run(
     log.warning("verdict.json not found or unparseable, trying stdout")
     results = _extract_verdict_from_text(stdout_text, criteria)
     if results is not None:
+        results = _fuse_verdicts(results, fusion_data)
         await _emit({"step": 5, "action": "verdict_parsed_from_stdout",
                      "detail": f"{sum(1 for r in results if r['passed'])}/{len(results)} passed"})
         return results

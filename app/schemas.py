@@ -3,7 +3,9 @@ from pydantic import BaseModel, model_validator
 
 # Older channel names → the vocabulary the judge prompt routes on.
 CHECK_TYPE_ALIASES = {"state_diff": "state_change", "console_errors": "console_error",
-                      "input": "interaction", "keyboard": "interaction", "mouse": "interaction"}
+                      "input": "interaction", "keyboard": "interaction", "mouse": "interaction",
+                      "state_monitoring": "state_change", "state_transition": "state_change",
+                      "state_comparison": "state_change"}
 
 
 class HarnessPair(BaseModel):
