@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 from pathlib import Path
 
@@ -52,6 +53,27 @@ def _cleanup_task(task_id: str):
 async def _emit(task_id: str, event: dict):
     q = get_event_queue(task_id)
     await q.put(event)
+
+
+def _read_visual_floor(task_id: str, run_id: str, suffix: str = "") -> dict | None:
+    """Pull the visual-floor axis out of the evidence the judge collected.
+
+    Advisory display data only: merged into metrics_json for the UI, NEVER touches
+    run.score. Reads the successful attempt's judge dir, falling back to the first
+    attempt's (evidence collection may have succeeded there before the agent died).
+    """
+    candidates = [settings.sandbox_dir / task_id / f"judge_{run_id}{suffix}" / "scene_info.json"]
+    if suffix:
+        candidates.append(settings.sandbox_dir / task_id / f"judge_{run_id}" / "scene_info.json")
+    for path in candidates:
+        try:
+            if path.exists():
+                vf = json.loads(path.read_text()).get("visual_floor")
+                if isinstance(vf, dict) and vf.get("tier"):
+                    return vf
+        except Exception:
+            log.warning(f"Could not read visual_floor from {path}", exc_info=True)
+    return None
 
 
 async def run_evaluation(task_id: str, db_factory):
@@ -280,6 +302,10 @@ async def _run_judging(task_id: str, db_factory, criteria: list[dict]):
                         **step_info,
                     })
 
+                # Filled by judge_run with the judge model id + prompt hash of the
+                # attempt that produced the verdict; written onto every JudgeResult row.
+                judge_prov: dict = {}
+
                 async def _invoke_judge(judge_model_id: str):
                     return await judge_run(
                         html_url=html_url,
@@ -291,6 +317,7 @@ async def _run_judging(task_id: str, db_factory, criteria: list[dict]):
                         judge_harness_id=task.judge_harness or "qwencli+qwen3.7-plus",
                         on_step=on_judge_step,
                         timeout=task.judge_timeout,
+                        provenance=judge_prov,
                     )
 
                 async def _mark_unmeasurable(exc: JudgeUnmeasurable, attempts: int):
@@ -304,6 +331,11 @@ async def _run_judging(task_id: str, db_factory, criteria: list[dict]):
                     metrics = dict(run.metrics_json or {})
                     metrics["scoring"] = {"status": STATUS_UNMEASURABLE, "reason": exc.kind,
                                           "detail": exc.detail[:500], "judge_attempts": attempts}
+                    # The judge agent died, but evidence collection may have succeeded —
+                    # the visual floor is still valid display data.
+                    vf = _read_visual_floor(task_id, run_id, "_retry" if attempts > 1 else "")
+                    if vf:
+                        metrics["visual_floor"] = vf
                     run.metrics_json = metrics
                     await session.commit()
                     await _emit(task_id, {"phase": "judge_unmeasurable", "run_id": run_id,
@@ -348,6 +380,8 @@ async def _run_judging(task_id: str, db_factory, criteria: list[dict]):
                             evidence_path=r.get("evidence_path"),
                             evidence_text=r.get("evidence_text"),
                             judge_reasoning=r.get("judge_reasoning"),
+                            judge_model=judge_prov.get("judge_model"),
+                            judge_prompt_hash=judge_prov.get("judge_prompt_hash"),
                         ))
 
                     run.status = STATUS_COMPLETED
@@ -355,6 +389,9 @@ async def _run_judging(task_id: str, db_factory, criteria: list[dict]):
                     run.unmeasurable_reason = None
                     metrics = dict(run.metrics_json or {})
                     metrics["scoring"] = {**outcome.as_metrics(), "judge_attempts": attempts}
+                    vf = _read_visual_floor(task_id, run_id, suffix)
+                    if vf:
+                        metrics["visual_floor"] = vf
                     run.metrics_json = metrics
                     if outcome.duplicates_dropped or outcome.unknown_ids_dropped:
                         log.warning(f"Run {run_id}: dropped {outcome.duplicates_dropped} duplicate and "

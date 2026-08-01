@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import hashlib
 import io
 import json
@@ -18,6 +19,7 @@ from app.services.scoring import (
     JudgeUnmeasurable,
     detect_infra_failure,
 )
+from app.services.visual_floor import VISUAL_STATS_JS, asset_kind, classify
 
 log = logging.getLogger(__name__)
 
@@ -57,7 +59,8 @@ JUDGE_PROMPT = """You are an expert game QA judge. Verify whether each criterion
   - `liveness`: {{frames_delta, fps_estimate, draw_calls_delta, drawing, state_advancing,
     pixels_changed_between_frames, pixel_change_pct, verdict, fps_measurable, fps_is_host_limited}}
     — measured over a ~1.5 s idle window. `frames_delta` counts real requestAnimationFrame ticks;
-    `draw_calls_delta` counts WebGL draw calls; `pixels_changed_between_frames` compares two
+    `draw_calls_delta` counts draw calls (WebGL draw* and Canvas 2D rasterization calls, so it is
+    positive for both 3D and pure-2D apps); `pixels_changed_between_frames` compares two
     screenshots taken 1.5 s apart.
   - `host_gl`: {{renderer, vendor, software}} — which GL implementation the browser got.
     **If `liveness.fps_measurable` is false, `fps_estimate` is a property of the judge machine and
@@ -234,7 +237,8 @@ PROBE_INIT_SCRIPT = r"""
     return raf(function (t) { s.frames++; return cb(t); });
   };
 
-  // WebGL draw calls — distinguishes "loop running" from "actually rendering".
+  // Draw calls — distinguishes "loop running" from "actually rendering".
+  // WebGL first (3D suites)...
   const patchGL = function (proto) {
     if (!proto) return;
     ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced'].forEach(function (m) {
@@ -244,6 +248,15 @@ PROBE_INIT_SCRIPT = r"""
   };
   patchGL(window.WebGLRenderingContext && WebGLRenderingContext.prototype);
   patchGL(window.WebGL2RenderingContext && WebGL2RenderingContext.prototype);
+  // ...then Canvas 2D rasterization (asset-less 2D suites are forbidden from touching WebGL,
+  // so without this they always read draw_calls=0 and look dead while rendering at 60fps).
+  const ctx2d = window.CanvasRenderingContext2D && CanvasRenderingContext2D.prototype;
+  if (ctx2d) {
+    ['fillRect', 'strokeRect', 'fillText', 'strokeText', 'drawImage', 'fill', 'stroke'].forEach(function (m) {
+      const orig = ctx2d[m];
+      if (typeof orig === 'function') ctx2d[m] = function () { s.drawCalls++; return orig.apply(this, arguments); };
+    });
+  }
 
   // Audio: the only runtime evidence for `audio` criteria.
   try {
@@ -502,6 +515,14 @@ async def _collect_evidence(
                 asset_requests[req.url.split("?")[0]] = {"status": 0, "ok": False, "failure": req.failure}
         page.on("response", _on_response)
         page.on("requestfailed", _on_request_failed)
+
+        # Asset-kind counts for the visual floor (glb/tex/hdri actually fetched over the wire)
+        asset_kinds: dict[str, int] = {"glb": 0, "tex": 0, "hdri": 0, "audio": 0}
+        def _on_any_request(req):
+            kind = asset_kind(req.url)
+            if kind:
+                asset_kinds[kind] += 1
+        page.on("request", _on_any_request)
 
         try:
             # domcontentloaded, NOT networkidle: a game that keeps streaming assets never goes
@@ -770,8 +791,28 @@ async def _collect_evidence(
         except Exception:
             pass
 
+        # ── Visual floor (separate evidence axis — NEVER folded into criterion scores) ──
+        # Catches the Goodhart hole a functional-only pipeline leaves open: a plane+box page
+        # with honest telemetry. Three tiers (sub-floor / normal / anchor-class) + garish
+        # reverse flag. Browser-side decode, no image library, no LLM cost.
+        try:
+            scene_info["visual_floor"] = await _visual_floor(page, asset_kinds)
+        except Exception as e:
+            scene_info["visual_floor"] = {"error": str(e)[:200]}
+
         await browser.close()
     return scene_info
+
+
+async def _visual_floor(page, asset_kinds: dict) -> dict:
+    """Screenshot → browser-decoded pixel stats → three-tier floor classification."""
+    try:
+        shot = await page.screenshot(type="jpeg", quality=80, timeout=15000)
+    except Exception:
+        return {"error": "screenshot failed"}
+    stats = await page.evaluate(VISUAL_STATS_JS, base64.b64encode(shot).decode())
+    tier, notes = classify(asset_kinds, stats)
+    return {"tier": tier, "notes": notes, "assets": dict(asset_kinds), **stats}
 
 
 async def _safe_eval(page, expr: str, default):
@@ -884,7 +925,7 @@ async def _run_deterministic_fusion(
 
     # Lazy import to avoid circular deps and keep judge.py importable without playwright
     try:
-        from probe_longhorizon.assert_engine import run_criterion_assertions
+        from probe_longhorizon.assert_engine import run_assertion, run_criterion_assertions
         from probe_longhorizon.telemetry_check import run_all_checks
     except ImportError:
         log.warning("assert_engine/telemetry_check not importable; fusion disabled")
@@ -917,24 +958,28 @@ async def _run_deterministic_fusion(
                 await page.wait_for_timeout(3000)
 
                 # Run deterministic assertions per criterion
-                _RESET_KEYS = ["KeyW", "KeyA", "KeyS", "KeyD", "Space", "ShiftLeft",
-                               "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]
                 for c in criteria:
                     det_assertions = [a for a in (c.get("assertions") or [])
                                       if a.get("mode") == "deterministic"]
                     if not det_assertions:
                         continue
-                    # Reset: release all keys + wait for state to stabilize
-                    for k in _RESET_KEYS:
-                        try:
-                            await page.keyboard.up(k)
-                        except Exception:
-                            pass
-                    await page.wait_for_timeout(500)
-                    result = await run_criterion_assertions(page, c)
+                    # 每条断言重载页面拿干净初始状态：断言 setup 会真的把游戏玩起来
+                    # （按键、等待数秒），在同一页面顺序跑会累积状态——前面断言把游戏
+                    # 玩到 game_over，后面的 lives 断言读到 lives=0，把"初始状态"假设
+                    # 的判据全部冤判（ez_breakout 实跑实测：lives (0,0)、score (30,30)
+                    # 都是残局读数）。与 det_runner/golden_replay 的逐条新页面语义对齐。
+                    sub_verdicts = []
+                    for a in det_assertions:
+                        await page.goto(html_url, wait_until="domcontentloaded", timeout=30000)
+                        await page.wait_for_timeout(3000)
+                        sub_verdicts.append(await run_assertion(page, a))
+                    verdicts = [s["verdict"] for s in sub_verdicts]
+                    agg = ("FAIL" if "FAIL" in verdicts
+                           else "PASS" if all(v == "PASS" for v in verdicts)
+                           else "UNVERIFIED")
                     fusion_results[c["id"]] = {
-                        "deterministic_verdict": result["verdict"],
-                        "assertion_results": result.get("sub_verdicts", []),
+                        "deterministic_verdict": agg,
+                        "assertion_results": sub_verdicts,
                     }
 
                 # A software renderer turns every time-sensitive assertion into UNVERIFIED,
@@ -1009,6 +1054,10 @@ def _fuse_verdicts(
       - deterministic UNVERIFIED → final = LLM verdict (deterministic abstains)
     - telemetry_mismatch → final FAIL regardless
     - LLM opinion always preserved as judge_opinion field
+
+    disputed 是双向的审计标记（协议 §6.4），不改判结论，仅供 report 单列、人审抽检：
+      - det PASS ∧ LLM FAIL → disputed（确定性通道证明通过，LLM 可能看走眼）
+      - det FAIL ∧ LLM PASS → disputed（确定性通道证明失败，LLM 可能被伪造遥测骗过）
     """
     if not fusion:
         return llm_results
@@ -1033,10 +1082,12 @@ def _fuse_verdicts(
         if f.get("telemetry_mismatches"):
             new_row["passed"] = False
             new_row["failure_category"] = "telemetry_mismatch"
-            new_row["disputed"] = llm_passed  # LLM said pass but telemetry caught cheat
+            new_row["disputed"] = bool(llm_passed)  # LLM said pass but telemetry caught cheat
         elif det_v == "FAIL":
             new_row["passed"] = False
-            new_row["disputed"] = llm_passed  # LLM disagreed
+            # det FAIL ∧ LLM PASS 同样打 disputed（双向对称，协议 §6.4）：结论仍是 FAIL，
+            # 标记只把"LLM 与确定性通道结论相反"的行暴露给人审抽检，不改判。
+            new_row["disputed"] = bool(llm_passed)
             if not new_row.get("failure_category"):
                 new_row["failure_category"] = "deterministic_fail"
         elif det_v == "PASS":
@@ -1050,6 +1101,31 @@ def _fuse_verdicts(
     return fused
 
 
+def judge_prompt_hash(prompt) -> str:
+    """sha1[:12] over the exact prompt text sent to the judge.
+
+    Accepts a plain prompt string or a messages list; a list is hashed as a
+    deterministic role+content concatenation so the same conversation always
+    produces the same hash.
+    """
+    if isinstance(prompt, str):
+        text = prompt
+    else:
+        text = "\n".join(f"{m.get('role', '')}\n{m.get('content', '')}" for m in prompt)
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
+
+
+def _judge_model_id(harness: dict, harness_id: str) -> str:
+    """Model identifier the judge CLI actually runs with: the `-m` value from the
+    harness args, else the harness id itself (harness uses its built-in default model)."""
+    args = harness.get("args_template") or []
+    if "-m" in args:
+        idx = args.index("-m")
+        if idx + 1 < len(args):
+            return args[idx + 1]
+    return harness_id
+
+
 async def judge_run(
     html_url: str,
     criteria: list[dict],
@@ -1060,6 +1136,7 @@ async def judge_run(
     judge_harness_id: str = "qwencli+qwen3.7-plus",
     on_step: Callable[[dict], Awaitable[None]] | None = None,
     timeout: int | None = None,
+    provenance: dict | None = None,
 ) -> list[dict]:
     """Run judge: collect static evidence, start browser server, spawn CLI agent to play + evaluate."""
 
@@ -1160,6 +1237,12 @@ async def judge_run(
     judge_prompt = JUDGE_PROMPT.format(prompt=prompt)
     # Embed the compact evidence brief so the judge need not read the huge scene_info.json
     judge_prompt = judge_prompt.replace("<<EVIDENCE_BRIEF>>", _build_evidence_brief(scene_info))
+
+    # Provenance for the judge_results rows the caller will persist: which model and
+    # which exact prompt produced this judgment.
+    if provenance is not None:
+        provenance["judge_model"] = _judge_model_id(harness, judge_harness_id)
+        provenance["judge_prompt_hash"] = judge_prompt_hash(judge_prompt)
 
     args = list(harness["args_template"])
     if "-p" in args:

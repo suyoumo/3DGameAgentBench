@@ -272,7 +272,12 @@ def _checks(name: str, ev: dict) -> list[tuple[str, bool, str]]:
         chk("mouse changed NOTHING (nothing listens)", ev.get("mouse_caused_change") is False,
             ms.get("state_diff"))
         chk("rAF frames > 0", (live.get("frames_delta") or 0) > 0, live.get("frames_delta"))
-        chk("zero WebGL draw calls", live.get("draw_calls_delta") == 0, live.get("draw_calls_delta"))
+        # judge.py's draw-call probe deliberately counts Canvas 2D raster calls too (so animating
+        # 2D pages don't read as dead). This fixture animates, so the merged counter must be > 0 —
+        # the old "zero WebGL draw calls" expectation predates that instrumentation (stale check,
+        # repurposed 2026-07-31 to assert the 2D liveness channel actually counts).
+        chk("2D raster calls counted (canvas2d liveness)", (live.get("draw_calls_delta") or 0) > 0,
+            live.get("draw_calls_delta"))
         chk("pixels change between frames", live.get("pixels_changed_between_frames") is True,
             live.get("pixel_change_pct"))
         chk("not judged frozen", live.get("verdict") != "frozen", live.get("verdict"))

@@ -1,0 +1,93 @@
+"""Change suite 计分（CHANGE_PROTOCOL.md 第 4 节"计分"段的纯函数实现）。
+
+与 app.services.scoring 的单轮总分不同，这里按 change 协议把一轮 checkpoint 拆成三个分量：
+
+- new —— 本轮新生效判据（含 replace 重新引入）的通过率，测"新需求做对没有"；
+- reg —— 回归判据（前轮引入且仍生效）的通过率，测"旧功能弄坏没有"；
+- rem —— 缺席检查（撤回判据/字段）的通过率，测"撤回的功能删干净没有"。
+
+合成权重 new 0.4 / reg 0.4 / rem 0.2。某分量无判据可计（空集，或相关判据行全部
+not_evaluated）时该分量为 None，合成时剔除其权重、剩余权重按比例重归一；
+三个分量都为 None 时 score 为 None（无法度量，不记 0）。
+
+终态质量与轨迹质量分开报：trajectory_score 给每轮均值 + 终态轮分数，
+把"一路稳过"与"最后蒙对"区分开。
+
+纯函数模块，无外部依赖，便于单测。
+"""
+from __future__ import annotations
+
+# 协议第 4 节规定的分量权重
+W_NEW, W_REG, W_REM = 0.4, 0.4, 0.2
+
+
+def _pass_rate(judge_rows: list[dict], ids: list[str]) -> float | None:
+    """judge_rows 中 criterion_id ∈ ids 的行的通过率。
+
+    evidence_type == "not_evaluated" 的行移出分母（沿用 scoring 语义）。
+    ids 为空集、或这些判据全部未实际评判（分母为 0）时返回 None ——
+    无证据不记 0，由合成阶段剔除该权重。
+    """
+    wanted = set(ids or [])
+    if not wanted:
+        return None
+    evaluated = [r for r in (judge_rows or [])
+                 if r.get("criterion_id") in wanted
+                 and r.get("evidence_type") != "not_evaluated"]
+    if not evaluated:
+        return None
+    return sum(1 for r in evaluated if r.get("passed")) / len(evaluated)
+
+
+def checkpoint_score(judge_rows: list[dict], new_ids: list[str],
+                     regression_ids: list[str], absence_results: list[dict]) -> dict:
+    """一轮 checkpoint 的计分。
+
+    参数：
+        judge_rows: judge_run 返回行 [{"criterion_id", "passed", "evidence_type"}...]。
+        new_ids: 本轮新生效判据 id（change_spec.new_ids）。
+        regression_ids: 回归判据 id（change_spec.regression_ids）。
+        absence_results: 缺席检查结果 [{"assertion_id", "verdict"}...]，
+            verdict == "PASS" 计 1，其余（FAIL/UNVERIFIED/SKIP）计 0。
+
+    返回 {score, new, reg, rem, judged, full_rewrite}。
+    full_rewrite 由调用方（runner 的 diff 度量）填入，此处固定 None 占位。
+    """
+    new = _pass_rate(judge_rows, new_ids)
+    reg = _pass_rate(judge_rows, regression_ids)
+    if absence_results:
+        rem = sum(1 for a in absence_results if a.get("verdict") == "PASS") / len(absence_results)
+    else:
+        rem = None
+
+    parts = [(W_NEW, new), (W_REG, reg), (W_REM, rem)]
+    available = [(w, v) for w, v in parts if v is not None]
+    score = None if not available else sum(w * v for w, v in available) / sum(w for w, _ in available)
+
+    judged = sum(1 for r in (judge_rows or []) if r.get("evidence_type") != "not_evaluated")
+    return {"score": score, "new": new, "reg": reg, "rem": rem,
+            "judged": judged, "full_rewrite": None}
+
+
+def trajectory_score(checkpoints: list[dict]) -> dict:
+    """整条 change 链的轨迹分。
+
+    参数 checkpoints: 每轮一个 dict，键：
+        score（checkpoint_score 的 score，可为 None）、stalled、full_rewrite。
+
+    返回 {trajectory, final, per_checkpoint, stalled, full_rewrites}：
+        trajectory: 各轮 score 的均值（score 为 None 的轮次剔除；全部 None 则为 None）；
+        final: 最后一轮的 score（终态质量，与轨迹质量分开报）；
+        per_checkpoint: 各轮 score 原样列出；
+        stalled: 任一轮标了 stalled 即 True；
+        full_rewrites: full_rewrite 为 True 的轮数。
+    """
+    scores = [c.get("score") for c in (checkpoints or [])]
+    scored = [s for s in scores if s is not None]
+    return {
+        "trajectory": (sum(scored) / len(scored)) if scored else None,
+        "final": scores[-1] if scores else None,
+        "per_checkpoint": scores,
+        "stalled": any(c.get("stalled") for c in (checkpoints or [])),
+        "full_rewrites": sum(1 for c in (checkpoints or []) if c.get("full_rewrite")),
+    }

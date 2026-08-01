@@ -79,5 +79,11 @@ class JudgeResult(Base):
     evidence_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
     evidence_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     judge_reasoning: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Provenance: which judge produced this verdict. NULL for rows written before the
+    # judgever migration. judge_model is the model identifier the judge CLI ran with
+    # (the harness preset's -m value, else the harness id); judge_prompt_hash is
+    # sha1[:12] of the exact prompt text sent, so verdicts can be grouped by prompt version.
+    judge_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    judge_prompt_hash: Mapped[str | None] = mapped_column(String(40), nullable=True)
 
     run: Mapped["ModelRun"] = relationship(back_populates="judge_results")

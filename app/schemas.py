@@ -64,6 +64,9 @@ class RunMetrics(BaseModel):
     tool_calls: int = 0
     stdout_lines: int = 0
     stderr_lines: int = 0
+    # Advisory visual-floor axis (sub-floor / normal / anchor-class). Display only —
+    # never part of the score. None for runs judged before the axis existed.
+    visual_floor: dict | None = None
 
 
 class ModelRunResult(BaseModel):

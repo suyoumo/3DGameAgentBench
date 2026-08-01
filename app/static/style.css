@@ -203,3 +203,9 @@ button:disabled { background: #222; color: #555; cursor: not-allowed; }
 /* Pulse dot for running status */
 .pulse-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #4a9eff; animation: pulse 1.5s ease-in-out infinite; vertical-align: middle; margin-right: 2px; }
 @keyframes pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.4; transform: scale(0.8); } }
+
+/* Visual-floor badge — advisory axis, never scored */
+.vf-badge { font-size: 0.65rem; padding: 1px 6px; border-radius: 4px; white-space: nowrap; }
+.vf-anchor-class { background: #1c3d2a; color: #7ee2a8; }
+.vf-normal { background: #24262b; color: #9aa0a6; }
+.vf-sub-floor { background: #4a3a17; color: #f2c94c; }

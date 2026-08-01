@@ -107,6 +107,40 @@ async def serve_assets(file_path: str):
     )
 
 
+GAMES_MEDIA_TYPES = {
+    ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript",
+    ".css": "text/css", ".json": "application/json", ".md": "text/markdown",
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".svg": "image/svg+xml", ".webp": "image/webp", ".ico": "image/x-icon",
+    ".glb": "model/gltf-binary", ".gltf": "model/gltf+json",
+    ".hdr": "image/vnd.radiance", ".exr": "image/x-exr", ".ktx2": "image/ktx2",
+    ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".wav": "audio/wav",
+}
+
+
+@app.get("/games")
+@app.get("/games/{file_path:path}")
+async def serve_games(file_path: str = ""):
+    """Serve the playable games in games/.
+
+    They load three.js and the GLB pool through /assets/, which the route above already maps to
+    benchmarks/ — so the same files also run under games/serve.py with no changes.
+    """
+    base = (Path(__file__).parent.parent / "games").resolve()
+    target = _safe_path(base, file_path) if file_path else base
+    if target is None:
+        return HTMLResponse("Forbidden", status_code=403)
+    if target.is_dir():
+        target = target / "index.html"
+    if not target.exists() or not target.is_file():
+        return HTMLResponse("Not found", status_code=404)
+    return FileResponse(
+        str(target),
+        media_type=GAMES_MEDIA_TYPES.get(target.suffix.lower(), "application/octet-stream"),
+        headers={"Cache-Control": "public, max-age=300"},
+    )
+
+
 static_dir = Path(__file__).parent / "static"
 app.mount("/", StaticFiles(directory=str(static_dir), html=True), name="static")
 

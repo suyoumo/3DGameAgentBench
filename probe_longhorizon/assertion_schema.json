@@ -23,12 +23,17 @@
         "properties": {
           "type": {
             "type": "string",
-            "enum": ["hold_key", "press_key", "click", "wait", "agent_action"],
-            "description": "hold_key = keydown+wait+keyup; press_key = keydown+keyup; click = mouse click at coords; wait = idle wait; agent_action = LLM-driven strategy"
+            "enum": ["hold_key", "hold_keys", "press_key", "click", "wait", "agent_action"],
+            "description": "hold_key = keydown+wait+keyup; hold_keys = 同时按住多键（驾驶 W+A 等）; press_key = keydown+keyup; click = mouse click at coords; wait = idle wait; agent_action = LLM-driven strategy"
           },
           "key": {
             "type": "string",
-            "description": "KeyboardEvent.code value (e.g. KeyW, Space, KeyA). Required for hold_key/press_key."
+            "description": "KeyboardEvent.code value (e.g. KeyW, Space, KeyA), or a mouse button: MouseLeft/MouseRight/MouseMiddle (routed to page.mouse, optional x/y for pointer position). Required for hold_key/press_key."
+          },
+          "keys": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "KeyboardEvent.code list. Required for hold_keys (simultaneous hold)."
           },
           "ms": {
             "type": "integer",
@@ -51,8 +56,8 @@
     "op": {
       "type": "string",
       "enum": [">", ">=", "<", "<=", "==", "!=", "exists", "is_number", "is_true", "is_false",
-               "increases", "decreases", "delta_gt", "matches_regex"],
-      "description": "Comparison operator. 'exists' = field is present and not null/undefined. 'delta_gt' = |after - before| > value."
+               "increases", "decreases", "delta_gt", "delta_le", "matches_regex", "absent"],
+      "description": "Comparison operator. 'exists' = field is present and not null/undefined. 'absent' = field missing or null (PASS). 'delta_gt' = |after - before| > value. 'delta_le' = |after - before| <= value (no-motion check)."
     },
     "value": {
       "description": "Right-hand side of comparison. Type depends on op. Null for unary ops (exists, is_number, is_true, is_false, increases, decreases).",

@@ -32,8 +32,9 @@ from app.services.judge import (      # noqa: E402
     PROBE_READ_JS,
 )
 
-# A 3D scene that renders issues draw calls. `frames > 0` alone is not enough: a rAF loop that
-# ticks while the renderer never draws is exactly the black-viewport failure we keep hitting.
+# A scene that renders issues draw calls (WebGL draw* for 3D, Canvas 2D rasterization calls for
+# 2D suites). `frames > 0` alone is not enough: a rAF loop that ticks while the renderer never
+# draws is exactly the black-viewport failure we keep hitting.
 MIN_FRAMES = 1
 MIN_DRAW_CALLS = 1
 SETTLE_MS = 2500          # asset loading + first frames; the judge uses a ~1.5s idle window
@@ -86,7 +87,7 @@ async def smoke_check(url: str, *, settle_ms: int = SETTLE_MS,
             if (out["frames"] or 0) < MIN_FRAMES:
                 reasons.append(f"no rAF ticks (frames={out['frames']}) -- game loop never ran")
             if require_draw and (out["draw_calls"] or 0) < MIN_DRAW_CALLS:
-                reasons.append(f"no WebGL draw calls (draw_calls={out['draw_calls']}) "
+                reasons.append(f"no draw calls (draw_calls={out['draw_calls']}) "
                                f"-- renderer never drew a frame")
             if out["blocking_overlay"]:
                 bo = out["blocking_overlay"]

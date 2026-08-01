@@ -172,11 +172,16 @@ async def _run_suite_task_manual(task_id: str):
 
 @router.get("/{suite_id}/results")
 async def get_suite_results(suite_id: str, db: AsyncSession = Depends(get_db)):
-    """Get aggregated results for all tasks in a suite run."""
-    # Find tasks that belong to this suite (by checking prompt content for suite markers)
-    # For now, return all completed tasks - in production we'd track suite_id on the task
+    """Get aggregated results for all completed tasks in one suite.
+
+    suite_id is recorded on every task created by POST /run, so filtering is a plain
+    column match. An unknown suite_id returns an empty list, not a 404.
+    """
     tasks = (await db.execute(
-        select(EvalTask).where(EvalTask.status == "completed").order_by(EvalTask.created_at.desc()).limit(50)
+        select(EvalTask)
+        .where(EvalTask.suite_id == suite_id, EvalTask.status == "completed")
+        .order_by(EvalTask.created_at.desc())
+        .limit(50)
     )).scalars().all()
 
     results = []

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import itertools
 from collections import defaultdict
+from typing import Literal
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import select
@@ -48,6 +49,10 @@ MAX_GROUP_SEARCH = 12
 
 TIER_ORDER = ["easy", "medium", "hard", "expert", "unrated"]
 
+# Visual-floor tiers (app/services/visual_floor.py). Counted per harness for display,
+# never averaged into any score.
+VISUAL_FLOOR_TIERS = ("anchor-class", "normal", "sub-floor")
+
 _tier_cache: dict[str, str] = {}
 
 
@@ -60,6 +65,47 @@ def _tier_of(suite_id: str | None) -> str:
         tier = str(suite.get("difficulty_tier") or "").strip().lower()
         _tier_cache[suite_id] = tier if tier in TIER_ORDER else "unrated"
     return _tier_cache[suite_id]
+
+
+_taxonomy_cache: dict[str, dict | None] = {}
+
+
+def _taxonomy_of(suite_id: str | None) -> dict | None:
+    """taxonomy block from suite.json, or None for pre-taxonomy (legacy) suites.
+    Cached — same hot path as _tier_of."""
+    if not suite_id:
+        return None
+    if suite_id not in _taxonomy_cache:
+        suite = get_suite(suite_id) or {}
+        tax = suite.get("taxonomy")
+        _taxonomy_cache[suite_id] = tax if isinstance(tax, dict) else None
+    return _taxonomy_cache[suite_id]
+
+
+def _in_board(suite_id: str | None, board: str) -> bool:
+    """Board membership for a task's suite.
+
+    * ``change`` — suite.json carries a taxonomy block with a new-family role
+      (task / protocol_sample / exemplar / migrated-change-suite).
+    * ``legacy`` — a real suite with no taxonomy block, OR a legacy suite carrying a
+      triage role (``seed`` = retired seed library, ``retrofit`` = awaiting rebuild as
+      a change suite). Triage blocks are metadata stamps, not a change of generation.
+    * ``all``    — both of the above plus suite-less ad-hoc tasks (which belong to no
+      split board: they are not suites at all).
+
+    A taxonomy role of ``deprecated`` is excluded from every board, including ``all``.
+    """
+    tax = _taxonomy_of(suite_id)
+    role = tax.get("role") if tax is not None else None
+    if role == "deprecated":
+        return False
+    if board == "all":
+        return True
+    if suite_id is None:
+        return False
+    if role in ("seed", "retrofit"):
+        return board == "legacy"
+    return (board == "change") == (tax is not None)
 
 
 def _item_key(task: EvalTask) -> str:
@@ -97,12 +143,18 @@ def _best_group(items_by_harness: dict[str, set[str]], min_shared: int):
 
 
 @router.get("/leaderboard")
-async def get_leaderboard(db: AsyncSession = Depends(get_db)):
+async def get_leaderboard(board: Literal["all", "change", "legacy"] = "all", db: AsyncSession = Depends(get_db)):
     """Per-harness stats, a paired ranking when one is possible, and tier strata.
 
     Runs with ``score IS NULL`` never enter any mean: a run the judge could not measure
     (``status='unmeasurable'``) is a harness failure, not a 0.0 the model earned. Those
     are surfaced as ``unmeasurable_count`` instead.
+
+    ``board`` scopes every number in the payload to one suite generation:
+    ``change`` = suites whose suite.json has a taxonomy block, ``legacy`` = suites
+    without one, ``all`` (default) = both. Suites with taxonomy role ``deprecated``
+    are excluded from every board. Board membership is read from suite.json on disk,
+    so a task whose suite directory is gone counts as legacy.
     """
     tasks = {t.id: t for t in (await db.execute(select(EvalTask))).scalars().all()}
     runs = (await db.execute(select(ModelRun))).scalars().all()
@@ -128,6 +180,8 @@ async def get_leaderboard(db: AsyncSession = Depends(get_db)):
         task = tasks.get(run.task_id)
         if not task:
             continue
+        if not _in_board(task.suite_id, board):
+            continue
         hid = run.model
         s = stats.setdefault(hid, {
             "harness_id": hid,
@@ -142,7 +196,14 @@ async def get_leaderboard(db: AsyncSession = Depends(get_db)):
             "cancelled_count": 0,
             "unjudged_count": 0,
             "suite_ids": set(),
+            "visual_floor": defaultdict(int),
         })
+
+        # Visual-floor tier counts: an advisory axis over every run carrying the
+        # evidence, whatever its scoring status. Never enters any mean.
+        vf = (run.metrics_json or {}).get("visual_floor")
+        if isinstance(vf, dict) and vf.get("tier") in VISUAL_FLOOR_TIERS:
+            s["visual_floor"][vf["tier"]] += 1
 
         if run.status == STATUS_UNMEASURABLE or run.unmeasurable_reason:
             s["unmeasurable_count"] += 1
@@ -206,6 +267,7 @@ async def get_leaderboard(db: AsyncSession = Depends(get_db)):
                 tier: {"n": len(v), "mean": round(_mean(v), 3)}
                 for tier, v in sorted(tier_scores[hid].items(), key=lambda kv: TIER_ORDER.index(kv[0]))
             },
+            "visual_floor": {t: s["visual_floor"].get(t, 0) for t in VISUAL_FLOOR_TIERS},
             "suites": sorted(s["suite_ids"]),
         })
     # Harnesses with no scored run at all sort last — they have no mean, not a mean of 0.
@@ -307,6 +369,7 @@ async def get_leaderboard(db: AsyncSession = Depends(get_db)):
             by_tier[tier] = sorted(rows_t, key=lambda r: -r["mean"])
 
     return {
+        "board": board,
         "harnesses": harnesses,
         "ranking": ranking,
         "pairwise": pairwise,

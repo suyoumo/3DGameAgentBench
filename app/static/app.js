@@ -136,10 +136,15 @@ function renderHarnesses(rows) {
         set; not a ranking</span></h3>
         <table class="lb-table"><thead><tr>
             <th>Harness</th><th>Mean</th><th>Pass Rate</th><th>Scored</th><th>Suites</th>
-            <th>Unmeasurable</th><th>Gen Failed</th><th>Avg Time</th>
+            <th>Unmeasurable</th><th>Gen Failed</th><th>Avg Time</th><th>Visual Floor</th>
         </tr></thead><tbody>${rows.map(r => {
             const reasons = Object.entries(r.unmeasurable_reasons || {})
                 .map(([k, v]) => `${k}×${v}`).join(', ');
+            const vfc = r.visual_floor || {};
+            const vfTip = 'visual floor tiers (advisory axis, not scored): ⚓ anchor-class · ✓ normal · ⚠ sub-floor';
+            const vfCell = (vfc['anchor-class'] || vfc.normal || vfc['sub-floor'])
+                ? `<td title="${vfTip}">⚓${vfc['anchor-class'] || 0} · ✓${vfc.normal || 0} · ⚠${vfc['sub-floor'] || 0}</td>`
+                : '<td class="lb-sub">—</td>';
             return `<tr>
                 <td>${esc(r.display_name)}</td>
                 <td class="lb-score ${lbScoreClass(r.avg_score)}">${pct(r.avg_score)}</td>
@@ -149,6 +154,7 @@ function renderHarnesses(rows) {
                 <td title="${esc(reasons)}">${r.unmeasurable_count || 0}${reasons ? ' ⓘ' : ''}</td>
                 <td>${r.failed_count || 0}</td>
                 <td>${r.avg_time_s === null ? '—' : r.avg_time_s + 's'}</td>
+                ${vfCell}
             </tr>`;
         }).join('')}</tbody></table>`;
 }
@@ -330,7 +336,15 @@ function renderRuns(task) {
             preview = `<div class="run-status">${run.status}</div>`;
         }
 
-        const metrics = run.metrics ? `<div class="run-metrics"><span>Tools: ${run.metrics.tool_calls}</span><span>Time: ${run.generation_time_ms?(run.generation_time_ms/1000).toFixed(1)+'s':'-'}</span><span>Files: ${run.files_created?.length||0}</span></div>` : '';
+        const vf = run.metrics?.visual_floor;
+        const vfChip = vf && vf.tier ? (() => {
+            const garish = (vf.notes || []).some(n => n.startsWith('GARISH'));
+            const icon = vf.tier === 'anchor-class' ? '⚓' : vf.tier === 'sub-floor' ? '⚠' : '✓';
+            const tip = `visual floor: ${vf.tier} (advisory — not scored)\ncolors: ${vf.distinct_colors} · edge: ${vf.edge_density} · dark: ${vf.dark_frac} · ground luma: ${vf.ground_luma}`
+                + ((vf.notes || []).length ? `\n${vf.notes.join('\n')}` : '');
+            return `<span class="vf-badge vf-${vf.tier}" title="${esc(tip)}">${icon} ${vf.tier}${garish ? ' ·garish?' : ''}</span>`;
+        })() : '';
+        const metrics = run.metrics ? `<div class="run-metrics">${vfChip}<span>Tools: ${run.metrics.tool_calls}</span><span>Time: ${run.generation_time_ms?(run.generation_time_ms/1000).toFixed(1)+'s':'-'}</span><span>Files: ${run.files_created?.length||0}</span></div>` : '';
 
         // Action buttons
         let actions = '<div class="run-actions">';

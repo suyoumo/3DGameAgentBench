@@ -1,14 +1,22 @@
-"""task_admission.py — 题目质量准入评估器（TASK_STANDARD S1-S5 的可执行版）
+"""task_admission.py — 题目质量准入评估器（TASK_STANDARD v2 的可执行版）
 
-对 benchmarks/ 下所有带 milestones 标注的 suite 做准入评估，输出每题定档 + 违规明细。
+对 benchmarks/ 下两类 suite 做准入评估，输出每题定档 + 违规明细：
+  - milestone suite（legacy）：带 milestones 标注，走 S1(split_milestones)+R1-R8/S4 路径。
+  - change suite（CHANGE_PROTOCOL v2）：带 changes 字段，走 R12(change_spec)+R4/R6/R8/A1+R9/R10/R11
+    +R13/R14/R15/R16 路径。
+    milestone 切片体系特有的规则不适用（S1/R1/R2/R3/R5/R7/S4）；逐轮字段可见性由 change_spec
+    的 C5 覆盖（R2 的推广），此处不重复查。
 
-今天就能全自动测的：S1（结构）、S2（语义对齐）、S3/S4 的静态代理、S5 的产物存在性。
-测不了留给人/机时的：S3 的变异门（需 Phase2/3 工具）、S4 的设计意图审、S5 的实跑。
+今天就能全自动测的：S1/R12（结构）、S2（语义对齐）、S3 的静态代理（R8/R9/R10）、S5 的产物存在性、
+S6 的产物存在性（R11 golden 目录）。测不了留给人/机时的：S3/S7 的变异门、S4 的设计意图审、
+S5 的实跑、S6 的 golden replay（golden_replay.py）。
 
 定档规则：
-  C-需修        存在 ERROR（判定链会在这道题上冤枉模型或被骗）
-  B-需人审      无 ERROR 但有 WARN，或回归耦合信号为 0
-  A-待补断言    无 ERROR 无 WARN（进实验前仍需按 TASK_STANDARD 补 assertions）
+  C-需修         存在 ERROR（判定链会在这道题上冤枉模型或被骗）
+  B-需人审       无 ERROR 但有 WARN，或回归耦合信号为 0
+  A-待补断言     milestone 题：无 ERROR 无 WARN（进实验前仍需按 TASK_STANDARD 补 assertions）
+  A-待golden验证 change 题：无 ERROR 无 WARN（进实验前需 golden replay 100% PASS
+                + 交叉判别通过 + 变异门在 golden 上 M3 100% kill，见协议 5/7 节）
 
 用法：
   .venv/bin/python probe_longhorizon/task_admission.py            # 全量 + 写 AUDIT_TABLE.md
@@ -27,6 +35,22 @@ from pathlib import Path
 HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE))
 import milestones as ms_mod  # split_milestones / parse_sections / STATE_RE / RACING_MILESTONES
+
+try:  # change_spec 接口以 CHANGE_PROTOCOL 3 节为准；同事并行开发中，暂缺时 R12 降级为 I 级
+    from probe_longhorizon import change_spec
+except ImportError:
+    try:
+        import change_spec  # 同目录直跑（python probe_longhorizon/task_admission.py）
+    except ImportError:
+        change_spec = None
+
+try:  # taxonomy 元数据校验（TASK_TAXONOMY v1.1 §0-7，R15 执行端）；缺失时降级为 I 级
+    from probe_longhorizon import taxonomy_lint
+except ImportError:
+    try:
+        import taxonomy_lint
+    except ImportError:
+        taxonomy_lint = None
 
 BENCH = HERE.parent / "benchmarks"
 ARTIFACTS = HERE / "artifacts"
@@ -269,8 +293,17 @@ def llm_layer_c(entry: dict, spec: list[dict], crits: dict, model: str) -> tuple
     return issues, dropped
 
 
+def is_change_entry(entry: dict) -> bool:
+    """change suite 判定：优先走 change_spec.is_change_suite，缺失时退化为 "changes" in entry。"""
+    if change_spec is not None:
+        return change_spec.is_change_suite(entry)
+    return "changes" in entry
+
+
 def audit_suite(suite_id: str, suite: dict, llm: dict | None = None) -> dict:
     entry = suite["prompts"][0]
+    if is_change_entry(entry):
+        return audit_change_suite(suite_id, suite, llm=llm)
     spec = entry.get("milestones")
     issues: list[Issue] = []
     crits = {c["id"]: c for c in entry.get("criteria", [])}
@@ -388,7 +421,9 @@ def audit_suite(suite_id: str, suite: dict, llm: dict | None = None) -> dict:
         # Assertion schema validation (lightweight, no jsonschema dep)
         VALID_MODES = {"deterministic", "agent"}
         VALID_OPS = {">", ">=", "<", "<=", "==", "!=", "exists", "is_number", "is_true",
-                     "is_false", "increases", "decreases", "delta_gt", "matches_regex"}
+                     "is_false", "increases", "decreases", "delta_gt", "delta_le",
+                     "matches_regex",
+                     "absent"}  # absent: 协议 §6.1 新增（字段不存在→PASS），引擎已支持；delta_le: "没动"断言
         VALID_SAMPLING = {"final", "max_during", "delta", "sustained"}
         for ai, a in enumerate(c.get("assertions") or []):
             a_id = a.get("id", f"assertion[{ai}]")
@@ -482,13 +517,336 @@ def audit_suite(suite_id: str, suite: dict, llm: dict | None = None) -> dict:
                         "assets": m.get("assets", []), "criteria": m.get("criteria", [])}
                        for m in spec],
     }
-    return {"suite": suite_id, "tier": tier, "s1": s1_ok, "errors": n_e, "warns": n_w,
+    det_pct_legacy = round(100 * det_n / total_cl) if total_cl else 0
+    return {"suite": suite_id, "tier": tier, "kind": "milestone", "s1": s1_ok,
+            "errors": n_e, "warns": n_w,
             "criteria": len(crits), "milestones": len(spec),
-            "det_pct": round(100 * det_n / total_cl) if total_cl else 0,
+            "det_pct": det_pct_legacy, "det_pct_legacy": det_pct_legacy,
             "strat_pct": round(100 * strat_n / total_cl) if total_cl else 0,
             "sem_pct": round(100 * sem_n / total_cl) if total_cl else 0,
             "coupling": round(coupling, 2), "tested": tested,
             "llm_dropped": llm_dropped, "issues": issues, "ctx": ctx}
+
+
+# ══════════════════════ change suite 路径（CHANGE_PROTOCOL v2，R9-R12）══════════════════════
+# 保留的规则：R4（单源阈值）、R6（check_type 路由）、R8（断言 schema）、A1（字段锚点）。
+# 跳过的旧规则：S1(split_milestones)、R1、R2、R3 资产分区、R5、R7、S4 耦合——milestone 切片体系特有；
+# 逐轮字段可见性（R2 的推广）由 change_spec 的 C5 覆盖，此处不重复查。
+# change 路径新增：R13（精确值过拟合）、R14（方向敏感断言）、R15（taxonomy 元数据）、
+# R16（golden replay flake 段的 det 断言抖动，W 级）。
+# change 路径的 R8 枚举含协议 6 节新增的 absent 算子（milestone 路径枚举保持原样）。
+
+CHANGE_VALID_MODES = {"deterministic", "agent"}
+CHANGE_VALID_OPS = {">", ">=", "<", "<=", "==", "!=", "exists", "is_number", "is_true",
+                    "is_false", "increases", "decreases", "delta_gt", "delta_le",
+                    "matches_regex", "absent"}
+CHANGE_VALID_SAMPLING = {"final", "max_during", "delta", "sustained"}
+# R9: 纯存在性断言（无行为驱动，模型不改行为只暴露字段即可刷分）
+EXISTENTIAL_OPS = {"exists", "is_number", "is_true", "is_false"}
+# R10: 行为驱动 = det 断言带非空 setup 或行为采样
+BEHAVIOR_SAMPLING = {"delta", "max_during", "sustained"}
+
+
+def _r6_check(cid: str, c: dict, issues: list[Issue]) -> None:
+    """R6: check_type 归一化后必须在 judge 路由表内。"""
+    ct_raw = c.get("check_type") or c.get("evidence_channel")
+    ct = CHECK_TYPE_ALIASES.get(ct_raw, ct_raw)
+    if ct is None:
+        issues.append(Issue("E", "R6", f"{cid}: 无 check_type/evidence_channel，judge 只能按默认 scene_graph 路由", crit=cid))
+    elif ct not in ROUTED_CHECK_TYPES:
+        issues.append(Issue("E", "R6", f"{cid}: check_type={ct_raw!r} 不在 judge 证据路由表内（judge 会自由发挥证据通道）", crit=cid))
+
+
+def _r4_check(cid: str, c: dict, issues: list[Issue]) -> None:
+    """R4: single-source rule — if assertions exist, description must NOT contain thresholds."""
+    desc, hint = c.get("description", ""), c.get("verification_hint", "")
+    desc_cmp = set(CMP_NUM_RE.findall(desc))
+    has_assertions = bool(c.get("assertions"))
+    if has_assertions and desc_cmp:
+        issues.append(Issue("E", "R4", f"{cid}: description 含比较阈值 {sorted(desc_cmp)}，"
+                                       f"但已有 assertions → 阈值只许出现在 assertions（单源规则）", crit=cid))
+    elif not has_assertions:
+        stray = sorted(desc_cmp - set(NUM_RE.findall(hint)))
+        if stray:
+            issues.append(Issue("W", "R4", f"{cid}: description 含比较阈值 {stray}，hint 中无对应数字 → 双源阈值疑似矛盾", crit=cid))
+
+
+def _r8_check(cid: str, assertions: list, issues: list[Issue]) -> None:
+    """R8: 断言 schema 校验（change 路径枚举，含 absent 算子）。"""
+    for ai, a in enumerate(assertions or []):
+        a_id = a.get("id", f"assertion[{ai}]")
+        if not a.get("id"):
+            issues.append(Issue("E", "R8", f"{cid}: assertion #{ai} 缺 id"))
+        mode = a.get("mode")
+        if mode not in CHANGE_VALID_MODES:
+            issues.append(Issue("E", "R8", f"{cid}/{a_id}: mode={mode!r} 不合法（须 deterministic|agent）"))
+        if mode == "deterministic":
+            if not a.get("field"):
+                issues.append(Issue("E", "R8", f"{cid}/{a_id}: deterministic 缺 field"))
+            if a.get("op") not in CHANGE_VALID_OPS:
+                issues.append(Issue("E", "R8", f"{cid}/{a_id}: op={a.get('op')!r} 不合法"))
+        samp = a.get("sampling", "final")
+        if samp not in CHANGE_VALID_SAMPLING:
+            issues.append(Issue("E", "R8", f"{cid}/{a_id}: sampling={samp!r} 不合法"))
+
+
+def _r9_check(cid: str, c: dict, issues: list[Issue]) -> None:
+    """R9: det 断言 op ∈ EXISTENTIAL_OPS 且 setup 为空 → 纯存在性断言（change suite 中为 E）。"""
+    for ai, a in enumerate(c.get("assertions") or []):
+        if a.get("mode") != "deterministic":
+            continue
+        if a.get("op") in EXISTENTIAL_OPS and not a.get("setup"):
+            a_id = a.get("id", f"assertion[{ai}]")
+            issues.append(Issue("E", "R9", f"纯存在性断言无行为驱动，可刷分：{cid}/{a_id}", crit=cid))
+
+
+def _behavior_driven(c: dict) -> bool:
+    """R10 口径：有 ≥1 条 det 断言且（setup 非空 或 sampling ∈ {delta,max_during,sustained}）。"""
+    for a in c.get("assertions") or []:
+        if a.get("mode") == "deterministic" and (
+                a.get("setup") or a.get("sampling", "final") in BEHAVIOR_SAMPLING):
+            return True
+    return False
+
+
+def _r13_check(cid: str, c: dict, req_text: str, issues: list[Issue]) -> None:
+    """R13: 精确值断言（op == 且数值 target）的数值必须能在需求文本中找到，
+    否则疑似 golden 过拟合——断言测的是 oracle 的特定实现选择（如"球静止在 y=520"），
+    而不是需求（"球在菜单里不动"）。实跑证据：ez_breakout_change 首跑中模型合理实现
+    （球静止在 y=300）被 y==520 冤判 FAIL，disputed 审计面抓到。
+
+    需求文本 = 该判据引入/替换轮的 message + suite 前言 text + state_schema 描述。
+    setup 自带的坐标/时长参数（click x/y 等）是测试自身的一部分，豁免。
+    """
+    for a in c.get("assertions") or []:
+        if a.get("mode") != "deterministic" or a.get("op") != "==":
+            continue
+        v = a.get("value")
+        if not isinstance(v, (int, float)) or isinstance(v, bool):
+            continue
+        setup_nums = {float(s[k]) for s in (a.get("setup") or [])
+                      for k in ("x", "y") if isinstance(s.get(k), (int, float))}
+        if float(v) in setup_nums:
+            continue
+        # 5 与 5.0 两种写法都算出现
+        forms = {str(int(v))} if float(v) == int(v) else {str(v)}
+        forms |= {str(float(v))}
+        if any(re.search(rf"(?<![\d.]){re.escape(f)}(?![\d.])", req_text) for f in forms):
+            continue
+        issues.append(Issue("W", "R13",
+                            f"{cid}/{a.get('id', '?')}: 精确值断言 == {v} 在需求文本中找不到，"
+                            f"疑似 golden 过拟合（应把数值写进需求，或改用 delta_le 这类行为断言）",
+                            crit=cid))
+
+
+def _r14_check(cid: str, c: dict, issues: list[Issue]) -> None:
+    """R14: 方向敏感断言（移动键驱动的 increases/decreases 位置断言）→ W。
+
+    冤判实证（dungeon_crawler 首跑）：模型按 three.js 惯例 W 沿 -z 前进（完全合法），
+    断言却写死 player_z increases（+z 约定）→ FAIL。需求文本几乎从不钉坐标系符号，
+    方向无关的写法是 delta_gt 位移量（|Δpos| > 阈值）。守卫巡逻类"去程/回程"断言
+    方向本身就是语义，属例外——W 级交给作者确认。
+    """
+    MOVE_KEYS = {"w", "a", "s", "d", "KeyW", "KeyA", "KeyS", "KeyD",
+                 "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"}
+    for a in c.get("assertions") or []:
+        if a.get("mode") != "deterministic" or a.get("op") not in ("increases", "decreases"):
+            continue
+        field = a.get("field") or ""
+        if not any(field.endswith(sfx) for sfx in ("_x", "_y", "_z")):
+            continue
+        keys = {st.get("key") for st in (a.get("setup") or []) if st.get("key")}
+        keys |= {k for st in (a.get("setup") or []) for k in (st.get("keys") or [])}
+        if keys & MOVE_KEYS:
+            issues.append(Issue("W", "R14",
+                                f"{cid}/{a.get('id', '?')}: 方向敏感断言（{field} {a['op']}，由 {sorted(keys & MOVE_KEYS)} 驱动），"
+                                f"符号约定未钉死则属冤判风险，建议改 delta_gt 位移量断言", crit=cid))
+
+
+def _turn_of(cid: str, changes: list[dict]) -> str | None:
+    """判据首次引入的 turn id（报告锚点用；replace 不重新引入则仍归首引轮）。"""
+    for t in changes:
+        if cid in (t.get("criteria_introduced") or []):
+            return t.get("id")
+    return None
+
+
+def audit_change_suite(suite_id: str, suite: dict, llm: dict | None = None) -> dict:
+    """change suite 准入（CHANGE_PROTOCOL v2）：R12 结构 + R4/R6/R8/A1 + R9/R10/R11 + R13/R14/R15/R16。"""
+    entry = suite["prompts"][0]
+    issues: list[Issue] = []
+    crits = {c["id"]: c for c in entry.get("criteria", [])}
+    changes = entry.get("changes") or []
+    fields_all = sorted((entry.get("state_schema") or {}).keys())
+
+    # ── R12：change_spec 全量校验（C1-C11，Error 消息已含规则编号，逐条映射为 E）────────
+    r12_ok = True
+    if change_spec is None:
+        r12_ok = False
+        issues.append(Issue("I", "R12", "change_spec 不可用（probe_longhorizon/change_spec.py 缺失），"
+                                        "C1-C11 校验跳过"))
+    else:
+        try:
+            change_spec.load_changes(entry)
+        except change_spec.ChangeSpecError as e:
+            r12_ok = False
+            lines = [ln.strip() for ln in str(e).splitlines() if ln.strip()] or [repr(e)]
+            issues += [Issue("E", "R12", ln) for ln in lines]
+        except Exception as e:  # 校验层崩溃也算结构失败
+            r12_ok = False
+            issues.append(Issue("E", "R12", f"{type(e).__name__}: {e}"))
+
+    # 判据全集 + 各 turn criteria_replaced 的替换判据（R4/R6/R8/R9/R13 对两者都查）；
+    # 每项带"需求来源文本"（R13 用）：基础判据取首引轮 message，替换判据取替换轮 message，
+    # 一律拼上前言 text 与 state_schema 描述（都是模型可见的需求）。
+    turn_msg = {t.get("id"): t.get("message", "") for t in changes}
+    schema_text = json.dumps(entry.get("state_schema") or {}, ensure_ascii=False)
+    preamble = entry.get("text", "")
+
+    def _req_text(turn_id: str | None) -> str:
+        return f"{preamble}\n{schema_text}\n{turn_msg.get(turn_id or '', '')}"
+
+    crit_objects: list[tuple[str, dict, str]] = [
+        (cid, c, _req_text(_turn_of(cid, changes))) for cid, c in crits.items()]
+    for t in changes:
+        for key, c in (t.get("criteria_replaced") or {}).items():
+            if isinstance(c, dict):
+                crit_objects.append((c.get("id") or key, c, _req_text(t.get("id"))))
+
+    no_anchor: list[str] = []
+    for cid, c, req_text in crit_objects:
+        _r6_check(cid, c, issues)
+        _r4_check(cid, c, issues)
+        _r8_check(cid, c.get("assertions"), issues)
+        _r9_check(cid, c, issues)
+        _r13_check(cid, c, req_text, issues)
+        _r14_check(cid, c, issues)
+
+        # A1: state 路由判据无任何字段锚点（锚点词表取 state_schema 键集）
+        desc, hint = c.get("description", ""), c.get("verification_hint", "")
+        ct_raw = c.get("check_type") or c.get("evidence_channel")
+        ct = CHECK_TYPE_ALIASES.get(ct_raw, ct_raw)
+        if ct in STATE_ROUTED and cid not in no_anchor \
+                and not (word_hits(fields_all, hint) or word_hits(fields_all, desc)):
+            no_anchor.append(cid)
+    for cid in no_anchor:
+        issues.append(Issue("W", "A1", f"{cid}: 判据无任何状态字段锚点（纯语义判定，judge 方差高危）", crit=cid))
+
+    # ── R10：行为驱动确定性判据占比 < 50% → W（det_pct 报告口径同步改按此）─────────────
+    n_behav = sum(1 for c in crits.values() if _behavior_driven(c))
+    det_pct = round(100 * n_behav / len(crits)) if crits else 0
+    if crits and det_pct < 50:
+        issues.append(Issue("W", "R10", f"行为驱动确定性判据占比 {det_pct}% < 50%（{n_behav}/{len(crits)}）"
+                                        f"→ 多数判据只能靠静态读值或语义判定，judge 方差高危"))
+
+    # S3 legacy 画像：hint 子句分类（change 路径只用于 det_pct_legacy/strat/sem 报告，不发违规）
+    det_n = strat_n = sem_n = other_n = 0
+    for c in crits.values():
+        for clause in re.split(r"[.;]\s+", c.get("verification_hint", "")):
+            if not clause.strip():
+                continue
+            cf = word_hits(fields_all, clause)
+            if STRATEGY_RE.search(clause):
+                strat_n += 1
+            elif cf and QUANT_RE.search(clause):
+                det_n += 1
+            elif SEMANTIC_RE.search(clause):
+                sem_n += 1
+            else:
+                other_n += 1
+    total_cl = det_n + strat_n + sem_n + other_n
+
+    # ── R11：golden/ 目录 + cpK_index.html（K=1..len(changes)）齐全且非占位 ─────────────
+    # 存在性检查堵不住 42 字节的 placeholder 桩（批量生产实测踩坑：13 题占位 golden
+    # 过了 lint 直接进实验池）。oracle 的最低可识别特征：体量 >2KB 且引用 __arena_state。
+    golden = BENCH / suite_id / "golden"
+    if not golden.is_dir():
+        issues.append(Issue("E", "R11", f"golden/ 目录缺失（change suite 需 {len(changes)} 份 checkpoint oracle："
+                                        f"cp1_index.html…cp{len(changes)}_index.html）"))
+    else:
+        for k in range(1, len(changes) + 1):
+            f = golden / f"cp{k}_index.html"
+            if not f.exists():
+                issues.append(Issue("E", "R11", f"golden/cp{k}_index.html 缺失（第 {k} 轮 checkpoint 无 oracle）"))
+                continue
+            try:
+                body = f.read_text(errors="ignore")
+            except Exception:
+                body = ""
+            if len(body) < 2048 or "__arena_state" not in body:
+                issues.append(Issue("E", "R11", f"golden/cp{k}_index.html 疑似占位桩"
+                                                f"（{len(body)}B，{'无' if '__arena_state' not in body else '有'} "
+                                                f"__arena_state 引用）——oracle 必须是完整可运行实现"))
+
+    # ── R15：taxonomy 元数据（TASK_TAXONOMY v1.1 §0-7：归属以 suite.json 为单源）─────────
+    # exemplar 标杆不是题，免查；其余 change 题必须有合法 taxonomy 块。
+    if taxonomy_lint is None:
+        issues.append(Issue("I", "R15", "taxonomy_lint 不可用，taxonomy 校验跳过"))
+    else:
+        _tax = suite.get("taxonomy")
+        if not (isinstance(_tax, dict) and _tax.get("role") == "exemplar"):
+            for _msg in taxonomy_lint.validate_suite(suite_id, suite):
+                issues.append(Issue("E", "R15", _msg))
+
+    # ── R16：golden replay 报告的 flake 段——det 断言在 golden 上抖动 → 每条一 W ────────
+    # 抖动断言（多轮回放中 pass/fail 翻转）是冤判/漏判的抛硬币源：oracle 自身都稳定不了，
+    # 判模型时同一实现这轮 PASS 下轮 FAIL。flake 段由 golden_replay --flake N 写入；
+    # 无报告或无 flake 段 = 没测过，不发违规（可选增强，缺席不罚）。exemplar 免查（同 R15）。
+    _tax = suite.get("taxonomy")
+    if not (isinstance(_tax, dict) and _tax.get("role") == "exemplar"):
+        _flake = None
+        _report = ARTIFACTS / "golden_replay" / f"{suite_id}.json"
+        if _report.exists():
+            try:
+                _flake = json.loads(_report.read_text()).get("flake")
+            except Exception:
+                _flake = None  # 报告损坏不算违规（golden_replay 自己会重写它）
+        if isinstance(_flake, dict):
+            for _cp in _flake.get("checkpoints") or []:
+                for _a in _cp.get("assertions") or []:
+                    if _a.get("flaky"):
+                        _v = _a.get("verdicts") or []
+                        issues.append(Issue("W", "R16",
+                                            f"{_a.get('criterion_id') or '?'}/{_a.get('assertion_id')}: "
+                                            f"det 断言在 golden 上 {len(_v)} 轮 PASS {_a.get('passes')} 次，结论抖动"
+                                            f"（cp{_cp.get('checkpoint')}）——oracle 自身不稳，判分等同抛硬币",
+                                            crit=_a.get("criterion_id")))
+
+    # S5: 有没有实跑证据（产物目录名包含 suite id 或其首词）
+    key = suite_id.split("_")[0]
+    tested = any(p.name for base in (ARTIFACTS, SANDBOX) if base.exists()
+                 for p in base.iterdir() if suite_id in p.name or key in p.name)
+
+    # LLM 层（B/C）基于 milestone 结构，change suite 暂不支持
+    if llm:
+        issues.append(Issue("I", "L0", "LLM 语义层暂不支持 change suite（B/C 层基于 milestone 结构），已跳过"))
+
+    n_e = sum(1 for i in issues if i.sev == "E")
+    n_w = sum(1 for i in issues if i.sev == "W")
+    # change suite 的 A 档：0E 0W 只是门票，进实验前需 golden replay 100% PASS + 交叉判别通过
+    tier = "C-需修" if n_e else ("B-需人审" if n_w else "A-待golden验证")
+    ctx = {
+        "criteria": {cid: {"description": c.get("description", ""),
+                           "hint": c.get("verification_hint", ""),
+                           "check_type": c.get("check_type") or c.get("evidence_channel"),
+                           "milestone": _turn_of(cid, changes),
+                           "has_assertions": bool(c.get("assertions"))}
+                     for cid, c in crits.items()},
+        "milestones": [{"id": t.get("id", f"turn{i+1}"), "title": t.get("type", ""),
+                        "state_fields": t.get("state_fields_introduced", []),
+                        "assets": t.get("assets", []),
+                        "criteria": t.get("criteria_introduced", [])}
+                       for i, t in enumerate(changes)],
+    }
+    return {"suite": suite_id, "tier": tier, "kind": "change", "s1": r12_ok,
+            "errors": n_e, "warns": n_w,
+            "criteria": len(crits), "milestones": len(changes),
+            "det_pct": det_pct,
+            "det_pct_legacy": round(100 * det_n / total_cl) if total_cl else 0,
+            "strat_pct": round(100 * strat_n / total_cl) if total_cl else 0,
+            "sem_pct": round(100 * sem_n / total_cl) if total_cl else 0,
+            "coupling": 0.0, "tested": tested,
+            "llm_dropped": 0, "issues": issues, "ctx": ctx}
 
 
 def main() -> int:
@@ -511,14 +869,17 @@ def main() -> int:
             continue
         suite = json.loads(sj.read_text())
         entry = (suite.get("prompts") or [{}])[0]
-        if not isinstance(entry.get("milestones"), list):
+        if not isinstance(entry.get("milestones"), list) and not isinstance(entry.get("changes"), list):
             continue
+        _tax = suite.get("taxonomy") or {}
+        if isinstance(_tax, dict) and _tax.get("role") == "exemplar":
+            continue  # EXEMPLAR 标杆不是题，不参与准入扫描（benchmarks/README 二节）
         suite["id"] = d.name
         results.append(audit_suite(d.name, suite, llm=llm))
 
     for r in results:
-        flag = {"A-待补断言": "🟢", "B-需人审": "🟡", "C-需修": "🔴"}[r["tier"]]
-        print(f"{flag} {r['suite']:26s} {r['tier']:8s} E={r['errors']:<3d} W={r['warns']:<3d} "
+        flag = {"A-待补断言": "🟢", "A-待golden验证": "🟢", "B-需人审": "🟡", "C-需修": "🔴"}[r["tier"]]
+        print(f"{flag} {r['suite']:26s} {r['kind']:9s} {r['tier']:8s} E={r['errors']:<3d} W={r['warns']:<3d} "
               f"det/strat/sem={r['det_pct']}/{r['strat_pct']}/{r['sem_pct']}%  "
               f"耦合={r['coupling']:.2f}  实跑={'有' if r['tested'] else '无'}")
         if args.verbose or args.suite:
@@ -532,13 +893,17 @@ def main() -> int:
 
     # ── AUDIT_TABLE.md ──
     md = ["# 任务准入验收表（task_admission.py 自动生成）\n",
-          "定档：C-需修=有 ERROR；B-需人审=有 WARN 或耦合为 0；A-待补断言=干净但 assertions 未迁移。",
+          "定档：C-需修=有 ERROR；B-需人审=有 WARN 或耦合为 0；A-待补断言=milestone 题干净但 assertions 未迁移；"
+          "A-待golden验证=change 题干净，进实验前需 golden replay 100% PASS + 交叉判别通过 + 变异门 M3 100% kill。",
+          "类型：milestone=legacy 切片体系（S1=split_milestones）；change=CHANGE_PROTOCOL v2（S1 列=R12，即 change_spec C1-C11）。",
           "S3 画像为 hint 子句分类（det=字段+量化可断言 / strat=前置是策略操作 / sem=语义判定）。",
-          "S4 耦合=后续里程碑判据读取更早字段的比例（回归信号的静态代理，非充分条件）。\n",
-          "| suite | 定档 | S1 | E | W | 判据 | det/strat/sem % | S4耦合 | S5实跑 |",
-          "|---|---|---|---|---|---|---|---|---|"]
+          "change 题的 det% 为 R10 口径（行为驱动确定性判据占比），strat/sem% 仍为 legacy 子句口径。",
+          "S4 耦合=后续里程碑判据读取更早字段的比例（回归信号的静态代理，change 题不适用，记 0）。\n",
+          "| suite | 类型 | 定档 | S1/R12 | E | W | 判据 | det/strat/sem % | S4耦合 | S5实跑 |",
+          "|---|---|---|---|---|---|---|---|---|---|"]
     for r in sorted(results, key=lambda x: (x["tier"], -x["errors"])):
-        md.append(f"| {r['suite']} | {r['tier']} | {'✅' if r['s1'] else '❌'} | {r['errors']} | {r['warns']} "
+        md.append(f"| {r['suite']} | {r['kind']} | {r['tier']} | {'✅' if r['s1'] else '❌'} "
+                  f"| {r['errors']} | {r['warns']} "
                   f"| {r['criteria']} | {r['det_pct']}/{r['strat_pct']}/{r['sem_pct']} "
                   f"| {r['coupling']:.2f} | {'有' if r['tested'] else '—'} |")
     md.append("\n## 违规明细\n")
@@ -568,9 +933,9 @@ def main() -> int:
             d["id"] = hashlib.sha1(f"{r['suite']}|{d['rule']}|{d['msg']}".encode()).hexdigest()[:12]
             d["source"] = "llm" if d["rule"] in ("R2L", "R3L", "C-DEP", "C-HINT", "C-SUFF", "B0", "C0", "L0") else "rule"
             items.append(d)
-        payload["suites"].append({k: r[k] for k in ("suite", "tier", "s1", "errors", "warns",
-                                                    "criteria", "milestones", "det_pct", "strat_pct",
-                                                    "sem_pct", "coupling", "tested")}
+        payload["suites"].append({k: r[k] for k in ("suite", "tier", "kind", "s1", "errors", "warns",
+                                                    "criteria", "milestones", "det_pct", "det_pct_legacy",
+                                                    "strat_pct", "sem_pct", "coupling", "tested")}
                                  | {"issues": items, "ctx": r["ctx"]})
     fj = out.parent / "findings.json"
     fj.write_text(json.dumps(payload, ensure_ascii=False, indent=1))
