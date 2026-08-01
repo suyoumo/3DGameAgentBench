@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>engine smoke test</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; height: 100%; background: #05070b; overflow: hidden; }
+  canvas { display: block; }
+  #log {
+    position: fixed; left: 12px; top: 120px; z-index: 50; max-height: 60vh; overflow: hidden;
+    font: 11px/1.5 ui-monospace, Menlo, monospace; color: #9fe8c0; background: rgba(0,0,0,.5);
+    padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,.1);
+    pointer-events: none; white-space: pre;
+  }
+  #log .bad { color: #ff8080; }
+</style>
+<script type="importmap">
+{"imports": {
+  "three": "/assets/_shared/three/build/three.module.min.js",
+  "three/addons/": "/assets/_shared/three/jsm/"
+}}
+</script>
+</head>
+<body>
+<div id="log"></div>
+<script type="module">
+/**
+ * Exercises every export of every engine module against a real WebGL context.
+ *
+ * Not a unit test — a bring-up harness. The failures it exists to catch are the ones that only
+ * appear at runtime: a shader chunk that does not resolve, an InstancedBufferAttribute the compiler
+ * rejects, a private field read before its declaration, a WebAudio graph with a cycle. Each of
+ * those is a console error, which is an automatic check.py failure, so the gate is simply: does this
+ * page run clean while hammering all ten modules at once.
+ */
+import {
+  THREE, Engine, FIXED_DT, FpsMeter, Input, attachInput, Capsule,
+  AssetKit, canvasTexture, gradientTexture,
+  SkySystem, createGround, createTerrain, scatter, setFog,
+  WorldCollider, CharacterController, Vehicle, VEHICLE_PRESETS, raycastEntities,
+  NavGrid, PathFollower, Steering, FSM, hasLineOfSight, pickCover, makeRandom,
+  injectStyles, HUD, Minimap, LoadingScreen, Screen, fmt,
+  FXKit, AudioKit,
+} from '../index.js';
+
+const logEl = document.getElementById('log');
+const lines = [];
+const say = (msg, bad = false) => {
+  lines.push(bad ? `<span class="bad">x ${msg}</span>` : `· ${msg}`);
+  logEl.innerHTML = lines.slice(-30).join('\n');
+};
+const stages = [];
+const step = async (name, fn) => {
+  const t = performance.now();
+  try {
+    await fn();
+    stages.push(`${name}:ok`);
+    say(`${name}  ${Math.round(performance.now() - t)}ms`);
+  } catch (e) {
+    stages.push(`${name}:FAIL`);
+    say(`${name} — ${e && e.message || e}`, true);
+    window.__arena_state.errors.push(`${name}: ${e && e.stack || e}`);
+    throw e;
+  }
+};
+
+const rng = makeRandom('smoke');
+let engine, sky, terrain, collider, character, vehicle, nav, follower, fsm, hud, minimap, fx, audio, meter;
+const bots = [];
+let frames = 0, shots = 0, time = 0;
+
+window.__arena_state = {
+  ready: false, frames: 0, fps: 0, quality: '', stages: [], errors: [],
+  player: {x: 0, y: 0, z: 0}, grounded: false, carKmh: 0, gear: 1,
+  particles: 0, shots: 0, audioReady: false, t: 0,
+};
+
+// Anything thrown asynchronously has to reach __arena_state, or a broken frame loop reports a pass.
+window.addEventListener('error', (e) => window.__arena_state.errors.push(String(e.message)));
+window.addEventListener('unhandledrejection', (e) => window.__arena_state.errors.push(String(e.reason)));
+
+const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
+
+await step('engine', async () => {
+  engine = new Engine({fov: 72, near: 0.1, far: 900, shadows: 'high', bloom: true, vignette: true});
+  engine.camera.position.set(0, 6, 22);
+  meter = new FpsMeter();
+  if (Math.abs(FIXED_DT - 1 / 60) > 1e-9) throw new Error('FIXED_DT wrong');
+});
+
+await step('input', async () => {
+  const input = new Input({canvas: engine.renderer.domElement});
+  attachInput(engine, input);
+  input.bindAll({fire: ['Mouse0', 'Space'], reload: ['KeyR'], sprint: ['ShiftLeft'], use: ['KeyF']});
+  input.moveVector();
+});
+
+await step('assets', async () => {
+  const kit = new AssetKit({renderer: engine.renderer});
+  window.__smoke_kit = kit;
+  const grad = gradientTexture([[0, '#0b1220'], [1, '#7dd3fc']], 64);
+  const checker = canvasTexture(64, 64, (ctx, w, h) => {
+    ctx.fillStyle = '#6d7078'; ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#82868f';
+    for (let y = 0; y < h; y += 16) for (let x = 0; x < w; x += 16) {
+      if (((x + y) / 16) % 2 === 0) ctx.fillRect(x, y, 16, 16);
+    }
+  }, {repeat: [24, 24]});
+  if (!grad.isTexture || !checker.isTexture) throw new Error('texture helpers returned non-textures');
+  window.__smoke_checker = checker;
+});
+
+await step('world', async () => {
+  // `?hour=` so the whole day/night ramp can be eyeballed without editing this file. Golden hour is
+  // the default because it is the least forgiving: the sun is dim, the shadows are long, and any
+  // bias or exposure mistake shows up immediately.
+  const hour = Number(new URLSearchParams(location.search).get('hour') ?? 17.4);
+  sky = new SkySystem(engine, {hour, turbidity: 7, clouds: true, stars: true, scale: 8000});
+  sky.setHour(hour);
+  sky.update(0.016, 0);
+  // Fog far has to sit near camera.far or the fog *is* the picture: at near:40/far:480 in a 260 m
+  // world every object past the first building is pure haze, which hides exactly the render bugs
+  // this page exists to reveal.
+  setFog(engine.scene, {color: 0xa8bed6, near: 260, far: 880});
+  createGround(engine.scene, {
+    size: 500, uvScale: 0.4,
+    material: new THREE.MeshStandardMaterial({map: window.__smoke_checker, roughness: 0.95}),
+  });
+  terrain = createTerrain(engine.scene, {size: 260, segments: 96, uvScale: 0.2, y: -0.6});
+  if (!Number.isFinite(terrain.sampleHeight(3, 4))) throw new Error('terrain sampler returned NaN');
+  terrain.sampleNormal(3, 4);
+
+  scatter({
+    scene: engine.scene, count: 90,
+    geometry: new THREE.ConeGeometry(0.7, 3.2, 6),
+    material: new THREE.MeshStandardMaterial({color: 0x2f5134, roughness: 0.9}),
+    bounds: new THREE.Box3(V(-120, 0, -120), V(120, 0, 120)),
+    yFn: (x, z) => terrain.sampleHeight(x, z),
+    rejectFn: (x, z) => Math.hypot(x, z) < 24,
+    scaleRange: [0.7, 1.6], random: rng,
+  });
+});
+
+await step('collider', async () => {
+  collider = new WorldCollider();
+  // 220 boxy props: the stand-in for a procedural city block, and the path the AABB list serves.
+  const props = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(1, 1, 1),
+    new THREE.MeshStandardMaterial({color: 0x6a7382, roughness: 0.75, metalness: 0.08}),
+    220,
+  );
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion();
+  for (let i = 0; i < 220; i++) {
+    const w = 3 + rng() * 7, h = 3 + rng() * 16, d = 3 + rng() * 7;
+    let x = (rng() - 0.5) * 230, z = (rng() - 0.5) * 230;
+    if (Math.hypot(x, z) < 26) { x += Math.sign(x || 1) * 28; z += Math.sign(z || 1) * 28; }
+    m.compose(V(x, h / 2, z), q, V(w, h, d));
+    props.setMatrixAt(i, m);
+    collider.addBox(new THREE.Box3(V(x - w / 2, 0, z - d / 2), V(x + w / 2, h, z + d / 2)),
+                    {kind: 'building'});
+  }
+  props.instanceMatrix.needsUpdate = true;
+  props.castShadow = props.receiveShadow = true;
+  engine.scene.add(props);
+
+  // Octree path: real triangles, including the flat plate the character stands on.
+  const detail = new THREE.Group();
+  const plate = new THREE.Mesh(new THREE.BoxGeometry(120, 0.5, 120),
+                               new THREE.MeshStandardMaterial({color: 0x424b57, roughness: 0.9}));
+  plate.position.y = -0.25;
+  plate.receiveShadow = true;
+  detail.add(plate);
+  const ramp = new THREE.Mesh(new THREE.BoxGeometry(12, 0.4, 7),
+                              new THREE.MeshStandardMaterial({color: 0x8a7f6a}));
+  ramp.position.set(9, 1.3, -6);
+  ramp.rotation.z = -0.2;
+  ramp.castShadow = ramp.receiveShadow = true;
+  detail.add(ramp);
+  engine.scene.add(detail);
+  collider.addScene(detail);
+
+  const handle = collider.addBox(new THREE.Box3(V(-2, 0, -2), V(2, 2, 2)), {kind: 'crate'});
+  collider.updateBox(handle, new THREE.Box3(V(-3, 0, -3), V(3, 2, 3)));
+  collider.removeBox(handle);
+
+  if (!collider.raycast(V(0, 30, 0), V(0, -1, 0), 60)) throw new Error('downward raycast hit nothing');
+  if (collider.groundHeight(0, 0, 30, 60) === null) throw new Error('groundHeight found no ground');
+});
+
+await step('character', async () => {
+  character = new CharacterController({collider, position: V(0, 1.5, 14)});
+  const wish = V();
+  for (let i = 0; i < 120; i++) {
+    wish.set(Math.sin(i * 0.05), 0, -1);
+    character.update(FIXED_DT, wish,
+                     {sprint: true, jump: i === 30, crouch: i > 70 && i < 90});
+  }
+  if (!Number.isFinite(character.position.y)) throw new Error('character position went NaN');
+  if (character.position.y < -4) throw new Error(`character fell to y=${character.position.y.toFixed(2)}`);
+  character.addImpulse(V(0, 1, 0));
+  character.teleport(V(0, 1.2, 12));
+});
+
+await step('vehicle', async () => {
+  const body = new THREE.Group();
+  const shell = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.62, 4.3),
+                               new THREE.MeshStandardMaterial({color: 0xc0392b, metalness: 0.55, roughness: 0.3}));
+  shell.position.y = 0.78;
+  shell.castShadow = true;
+  body.add(shell);
+  const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.5, 2.0),
+                               new THREE.MeshStandardMaterial({color: 0x11151a, metalness: 0.2, roughness: 0.1}));
+  cabin.position.set(0, 1.28, -0.1);
+  body.add(cabin);
+  // Named so #findWheels picks them up — the same path the GLB cars take.
+  for (const [nx, nz] of [[-0.86, 1.42], [0.86, 1.42], [-0.86, -1.42], [0.86, -1.42]]) {
+    const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.26, 18),
+                                 new THREE.MeshStandardMaterial({color: 0x14161a, roughness: 0.9}));
+    wheel.name = `wheel_${nx > 0 ? 'r' : 'l'}${nz > 0 ? 'f' : 'r'}`;
+    wheel.rotation.z = Math.PI / 2;
+    wheel.position.set(nx, 0.36, nz);
+    wheel.castShadow = true;
+    body.add(wheel);
+  }
+  engine.scene.add(body);
+
+  vehicle = new Vehicle({object: body, collider, params: {...VEHICLE_PRESETS.sports}});
+  if (vehicle.wheels.length !== 4) throw new Error(`#findWheels found ${vehicle.wheels.length}, want 4`);
+  vehicle.resetTo(V(-18, 0.4, 16), 1.2);
+  for (let i = 0; i < 300; i++) {
+    vehicle.update(FIXED_DT, {throttle: 1, brake: 0, steer: Math.sin(i * 0.03) * 0.7,
+                              handbrake: i > 240 && i < 270});
+  }
+  if (!Number.isFinite(vehicle.speedKmh)) throw new Error('vehicle speed went NaN');
+  if (vehicle.speedKmh < 25) throw new Error(`5 s of full throttle only reached ${vehicle.speedKmh.toFixed(1)} km/h`);
+  vehicle.collideWith(new THREE.Box3(
+    V(vehicle.position.x - 1.4, 0, vehicle.position.z - 1.4),
+    V(vehicle.position.x + 1.4, 3, vehicle.position.z + 1.4)));
+  vehicle.applyDamage(12);
+  vehicle.repair();
+  // Every preset must at least integrate without going non-finite.
+  for (const name of Object.keys(VEHICLE_PRESETS)) {
+    const probe = new Vehicle({object: new THREE.Group(), params: {...VEHICLE_PRESETS[name]}});
+    for (let i = 0; i < 120; i++) probe.update(FIXED_DT, {throttle: 1, steer: 0.4, brake: 0});
+    if (!Number.isFinite(probe.speedKmh)) throw new Error(`preset ${name} produced NaN`);
+  }
+});
+
+// The nav bake needs a capsule per sample; one reused instance keeps the bake allocation-free.
+const _probe = new Capsule(V(), V(), 0.45);
+function makeProbe(x, z) {
+  _probe.start.set(x, 0.5, z);
+  _probe.end.set(x, 1.6, z);
+  _probe.radius = 0.45;
+  return _probe;
+}
+
+await step('ai', async () => {
+  nav = new NavGrid({
+    bounds: new THREE.Box3(V(-120, 0, -120), V(120, 0, 120)),
+    cell: 2.5,
+    blockedFn: (x, z) => !!collider.capsuleIntersect(makeProbe(x, z)),
+    heightFn: () => 0,
+    rng,
+  });
+  const path = nav.path(V(0, 0, 40), V(30, 0, -40));
+  if (path.length < 2) throw new Error('no path across a mostly open map');
+  follower = new PathFollower({speed: 5, arriveRadius: 1.4, lookAhead: 2.5}).setPath(path);
+  const p = V(0, 0, 40), v = V(), desired = V();
+  for (let i = 0; i < 400 && !follower.done; i++) {
+    follower.update(FIXED_DT, p, desired);
+    v.lerp(desired, 0.25);
+    p.addScaledVector(v, FIXED_DT);
+  }
+  if (nav.randomPoint() === null) throw new Error('randomPoint found no walkable cell');
+  nav.randomPoint(V(0, 0, 0), 30);
+  nav.nearestWalkable(V(0, 0, 0));
+  nav.setBlocked(0, 0, true);
+  nav.setBlocked(0, 0, false);
+
+  // Steering primitives, each with real arguments and an out vector.
+  const out = V();
+  const crowd = [];
+  for (let i = 0; i < 16; i++) crowd.push({position: V((rng() - .5) * 30, 0, (rng() - .5) * 30), radius: 0.5});
+  const wanderState = {angle: 0, jitter: 2.2, rng};
+  for (const a of crowd) {
+    Steering.seek(a.position, V(30, 0, -40), 6, out);
+    Steering.flee(a.position, V(0, 0, 0), 6, out);
+    Steering.arrive(a.position, V(10, 0, 10), 6, 4, out);
+    Steering.wander(wanderState, FIXED_DT, 6, out);
+    Steering.separate(a.position, crowd, 2.4, out);
+    Steering.avoidObstacles(a.position, V(0, 0, -1), crowd, 4, out);
+    if (!Number.isFinite(out.x)) throw new Error('steering produced NaN');
+  }
+
+  fsm = new FSM({
+    idle: {enter() {}, update(dt, ctx, m) { if (ctx.n > 10) m.set('hunt'); }},
+    hunt: {enter() {}, update(dt, ctx, m) { if (ctx.n > 30) m.set('idle'); }, exit() {}},
+  }, 'idle');
+  for (let i = 0; i < 60; i++) fsm.update(FIXED_DT, {n: i});
+  if (!fsm.state) throw new Error('FSM lost its state');
+
+  hasLineOfSight(collider, V(0, 1.6, 30), V(0, 1.6, -30));
+  const coverPts = [];
+  for (let i = 0; i < 60; i++) coverPts.push({position: V((rng() - .5) * 90, 0, (rng() - .5) * 90)});
+  const claimed = new Set();
+  for (let i = 0; i < 10; i++) {
+    const c = pickCover(coverPts, V(0, 0, 12), V(0, 1.6, -30), collider, claimed, {maxRange: 60});
+    if (c) claimed.add(c);
+  }
+});
+
+await step('ui', async () => {
+  injectStyles('#7dd3fc');
+  hud = new HUD({});
+  hud.panel('stat', {anchor: 'tl', x: 16, y: 16, html: ''});
+  hud.text('title', {anchor: 'tl', x: 16, y: 20, size: 12, mono: true, dim: true});
+  hud.set('title', 'ENGINE SMOKE — all modules live');
+  hud.text('nums', {anchor: 'tl', x: 16, y: 44, size: 20, mono: true});
+  hud.bar('health', {anchor: 'bl', x: 16, y: 16, width: 220, color: '#7ee787', label: 'HEALTH'});
+  hud.bar('ammo', {anchor: 'bl', x: 16, y: 56, width: 220, segments: 30, color: '#f0c674', label: 'AMMO'});
+  hud.crosshair({color: '#ffffff', thickness: 2, length: 9, gap: 5, dot: true});
+  hud.vignette(0.22);
+  hud.marker('objective', {html: 'OBJECTIVE', color: '#ffd166', maxDistance: 400});
+  hud.killfeed('<b>SMOKE</b> → <b>TARGET</b>');
+  hud.toast('engine online');
+  hud.banner('SMOKE TEST', {ttl: 2600, color: '#7dd3fc'});
+  hud.show('title', true);
+  if (!hud.get('nums')) throw new Error('HUD.get lost an element');
+
+  minimap = new Minimap({size: 168, worldSize: 400, viewSize: 160, mode: 'radar'});
+  minimap.drawBackdrop((ctx, {size, toPx}) => {
+    ctx.fillStyle = '#0d141c';
+    ctx.fillRect(0, 0, size, size);
+    ctx.strokeStyle = 'rgba(125,211,252,.28)';
+    ctx.lineWidth = 2;
+    for (let i = -180; i <= 180; i += 30) {
+      const a = toPx(i, -180), b = toPx(i, 180), c = toPx(-180, i), d = toPx(180, i);
+      ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(c[0], c[1]); ctx.lineTo(d[0], d[1]); ctx.stroke();
+    }
+  });
+  minimap.track(vehicle, {color: '#ff6b6b', shape: 'arrow', size: 7, label: 'CAR', edge: true});
+  minimap.setZoom(150);
+  minimap.drawOverlay((ctx, {size}) => {
+    ctx.strokeStyle = 'rgba(255,255,255,.14)';
+    ctx.beginPath(); ctx.arc(size / 2, size / 2, size * 0.31, 0, Math.PI * 2); ctx.stroke();
+  });
+
+  const loading = new LoadingScreen({title: 'SMOKE', subtitle: 'engine bring-up', tips: ['tip one']});
+  loading.setProgress(0.4, 'geometry');
+  loading.setProgress(1, 'ready');
+  await loading.done();
+
+  const screen = new Screen({title: 'PAUSED', html: '<div class="row"><span>Move</span><kbd>WASD</kbd></div>'});
+  screen.setButtons([{label: 'Resume', key: 'Escape', primary: true, onClick: () => {}}]);
+  screen.open();
+  if (!screen.isOpen) throw new Error('Screen.open did not take');
+  screen.close();
+  screen.dispose();
+
+  const s = [fmt.int(1234.6), fmt.kmh(-3), fmt.time(3671), fmt.lap(83.456), fmt.lap(null),
+             fmt.compact(1234567), fmt.delta(-1.25)].join(' ');
+  if (s.includes('undefined') || s.includes('NaN')) throw new Error(`fmt produced "${s}"`);
+});
+
+await step('fx', async () => {
+  fx = new FXKit(engine, {maxParticles: 2400, decals: 240, lights: 6});
+  fx.weather('rain', 0.45);
+  // Every entry point once, before the loop starts hammering them.
+  const p = V(0, 1.2, 8), n = V(0, 1, 0);
+  fx.muzzleFlash(p, V(0, 0, -1), {scale: 1.2});
+  fx.tracer(p, V(0, 1.2, -60), {speed: 260});
+  let i = 0;
+  for (const mat of ['concrete', 'metal', 'dirt', 'grass', 'sand', 'wood', 'glass', 'water', 'flesh']) {
+    fx.impact(V(-8 + (i++) * 2, 0.6, 6), n, {material: mat, scale: 1.1});
+  }
+  fx.decal(V(1, 0.02, 6), n, {size: 0.22, kind: 'bullet'});
+  fx.decal(V(2, 0.02, 6), n, {size: 0.5, kind: 'scorch'});
+  fx.blood(p, V(0, 0, 1));
+  fx.sparks(p, {count: 16});
+  fx.smoke(p, {scale: 1.5, ttl: 2.5});
+  fx.explosion(V(12, 1, -12), {radius: 5, shake: 0.5});
+  fx.groundStreak(V(3, 0.02, 4), 0.6, {width: 0.26, length: 0.9, opacity: 0.55});
+  fx.dust(p, {count: 12});
+  fx.damageNumber(V(0, 2.2, 6), 47, {crit: true});
+  fx.flashLight(p, {intensity: 4, ttl: 0.06});
+  fx.update(FIXED_DT);
+});
+
+await step('audio', async () => {
+  audio = new AudioKit({volume: 0.3});
+  await audio.unlock();
+  window.__arena_state.audioReady = audio.ready;
+  audio.setListener(engine.camera.position, engine.camera.getWorldDirection(V()));
+  audio.spatial(V(10, 0, 10));
+  for (const k of ['pistol', 'smg', 'rifle', 'sniper', 'shotgun']) {
+    audio.gunshot(k, {gain: 0.22, pan: rng() * 2 - 1, dist: rng() * 80});
+  }
+  audio.dryFire(); audio.magClick(); audio.boltCycle();
+  for (const m of ['concrete', 'metal', 'dirt', 'glass', 'flesh', 'wood']) audio.impact(m, {gain: 0.18});
+  for (const s of ['concrete', 'dirt', 'grass', 'metal', 'water', 'wood']) audio.footstep(s, {gain: 0.14});
+  audio.explosion({gain: 0.18});
+  audio.hitmarker(); audio.headshot(); audio.pickup();
+  for (const u of ['click', 'hover', 'confirm', 'deny', 'countdown']) audio.ui(u, {gain: 0.1});
+  audio.alarm({gain: 0.1});
+  // Loops: started, driven, and stopped, so a leaked node shows up as a stuck tone.
+  const eng = audio.engine({cylinders: 8});
+  eng.setRPM(3400); eng.setLoad(0.7); eng.setGain(0.1);
+  const skid = audio.tyreSkid(); skid.setIntensity(0.55);
+  const wind = audio.wind(); wind.setIntensity(0.35);
+  const siren = audio.siren({kind: 'wail'});
+  const music = audio.musicBed('tension');
+  music.setMood('chase');
+  window.__smoke_loops = {eng, skid, wind, siren, music};
+  setTimeout(() => { skid.stop(); siren.stop(); music.setMood('calm'); }, 2400);
+});
+
+await step('bots', async () => {
+  // 24 bots firing at 20 Hz is the load the FX pooling exists to survive.
+  const geo = new THREE.CapsuleGeometry(0.35, 1.1, 4, 10);
+  for (let i = 0; i < 24; i++) {
+    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+      color: new THREE.Color().setHSL(rng(), 0.55, 0.5), roughness: 0.7,
+    }));
+    mesh.castShadow = true;
+    mesh.position.set((rng() - 0.5) * 80, 1.05, (rng() - 0.5) * 80);
+    engine.scene.add(mesh);
+    bots.push({
+      mesh, position: mesh.position, velocity: V(), radius: 0.4, height: 1.8,
+      alive: true, team: i % 2, cooldown: rng() * 0.05, phase: rng() * 6.28,
+      wander: {angle: rng() * 6.28, jitter: 1.4, rng},
+    });
+  }
+});
+
+// ---- the loop -----------------------------------------------------------------------------------
+
+const _dir = V(), _tmp = V(), _wish = V(), _desired = V();
+
+engine.onUpdate((dt) => {
+  time += dt;
+  frames++;
+  const input = engine.input;
+
+  // Real input drives the character, so check.py's keypresses move something measurable.
+  const mv = input.moveVector();
+  const yaw = -input.mouse.x * 0.004;
+  _wish.set(mv.x, 0, -mv.y).applyAxisAngle(THREE.Object3D.DEFAULT_UP, yaw);
+  character.update(dt, _wish, {
+    sprint: input.action('sprint'), jump: input.action('fire'), crouch: input.down('KeyC'),
+  });
+
+  vehicle.update(dt, {
+    throttle: 0.6 + 0.4 * Math.sin(time * 0.4), brake: 0,
+    steer: Math.sin(time * 0.5) * 0.6, handbrake: false,
+  });
+  if (Math.abs(vehicle.slip) > 0.25 && frames % 4 === 0) {
+    fx.groundStreak(_tmp.set(vehicle.position.x, 0.03, vehicle.position.z), vehicle.object.rotation.y,
+                    {width: 0.24, length: 0.7, opacity: 0.4});
+  }
+
+  // Bots: steer, then shoot each other through the real FX and audio paths.
+  for (const b of bots) {
+    Steering.wander(b.wander, dt, 3.2, _desired);
+    b.velocity.lerp(_desired, 0.06);
+    b.position.addScaledVector(b.velocity, dt);
+    if (Math.hypot(b.position.x, b.position.z) > 90) b.velocity.multiplyScalar(-1);
+    b.position.y = 1.05;
+    b.cooldown -= dt;
+    if (b.cooldown > 0) continue;
+    b.cooldown = 0.05 + rng() * 0.05;              // 20 Hz per bot, as specified
+    const target = bots[(rng() * bots.length) | 0];
+    if (target === b) continue;
+    shots++;
+    _dir.copy(target.position).sub(b.position).normalize();
+    fx.muzzleFlash(b.position, _dir, {scale: 0.7});
+    fx.tracer(b.position, target.position, {speed: 300});
+    if (frames % 3 === 0) fx.flashLight(b.position, {intensity: 2.2, ttl: 0.05});
+    const hit = raycastEntities(b.position, _dir, bots, 120, (e) => e !== b && e.alive);
+    if (hit) {
+      fx.blood(hit.point, _dir);
+      if (frames % 6 === 0) {
+        fx.damageNumber(hit.point, hit.hitPart === 'head' ? 100 : 24, {crit: hit.hitPart === 'head'});
+      }
+    } else {
+      fx.impact(_tmp.copy(b.position).addScaledVector(_dir, 40), _dir, {material: 'concrete'});
+    }
+    audio.gunshot('rifle', {position: b.position, maxDistance: 170});
+  }
+
+  // Orbit so the frame is never static even with no input at all.
+  engine.camera.position.set(Math.cos(time * 0.12) * 30, 11 + Math.sin(time * 0.3) * 2.5,
+                             Math.sin(time * 0.12) * 30);
+  engine.camera.lookAt(character.position.x, character.position.y + 1.2, character.position.z);
+  engine.followShadow(character.position);
+  sky.update(dt, 0);
+  if (frames % 120 === 0) engine.addShake(0.3);
+});
+
+engine.onLateUpdate(() => {
+  minimap.update(character.position, time * 0.2);
+  hud.set('nums', `${fmt.int(engine.fps)} fps · ${fmt.kmh(vehicle.speedKmh)} km/h · ${fmt.compact(shots)} shots`);
+  hud.setBar('health', 0.35 + 0.65 * Math.abs(Math.sin(time * 0.4)));
+  hud.setBar('ammo', Math.abs(Math.cos(time * 0.9)));
+  hud.setSpread(6 + Math.abs(Math.sin(time * 2)) * 14);
+  hud.updateMarker('objective', _tmp.set(0, 4, -40), engine.camera);
+  if (frames % 120 === 30) hud.hitmarker({headshot: frames % 240 === 30});
+  if (frames % 180 === 60) hud.damageFrom(time, 12);
+  audio.setListener(engine.camera.position, engine.camera.getWorldDirection(_dir));
+  meter.tick();
+
+  const st = window.__arena_state;
+  st.frames = frames;
+  st.fps = Math.round(engine.fps);
+  st.quality = engine.quality.level;
+  st.t = +time.toFixed(2);
+  st.player.x = +character.position.x.toFixed(2);
+  st.player.y = +character.position.y.toFixed(2);
+  st.player.z = +character.position.z.toFixed(2);
+  st.grounded = character.grounded;
+  st.carKmh = Math.round(vehicle.speedKmh);
+  st.gear = vehicle.gear;
+  st.particles = fx.hot.count + fx.soft.count;
+  st.shots = shots;
+});
+
+window.__arena_state.stages = stages;
+window.__arena_state.ready = true;
+// Handles for games/tools/probe_light.py, which answers "is this frame dark by design or by bug?"
+Object.assign(window, {__smoke_engine: engine, __smoke_sky: sky, __smoke_fx: fx});
+say(`— ${stages.length} stages ok, running —`);
+engine.start();
+</script>
+</body>
+</html>
