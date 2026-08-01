@@ -44,6 +44,15 @@ import {
 
 const BOT_COUNT = 15;
 const SEED = 20260729;
+// Checkpoint gating for the change-protocol oracle packages (see MIGRATION_PLAYBOOK.md §2.1).
+// cp1 core BR loop · cp2 +zone · cp3 +meds(hold) · cp4 meds→instant + faster zone, progress field
+// retired · cp5 meds removed entirely, armour compensation (start 50, cap 150).
+const CHECKPOINT = Number(globalThis.__nfCheckpoint ?? 5);
+const HAS_ZONE = CHECKPOINT >= 2;
+const HAS_MEDS = CHECKPOINT === 3 || CHECKPOINT === 4;
+const MED_INSTANT = CHECKPOINT >= 4;
+const ZONE_FAST = CHECKPOINT >= 4;
+const ARMOUR_COMP = CHECKPOINT >= 5;
 /**
  * The clock, in hours and in hours-per-real-second (`SkySystem.update`'s unit).
  *
@@ -116,9 +125,9 @@ class Player {
   height = 1.8;
   health = 100;
   maxHealth = 100;
-  armour = 0;
-  maxArmour = 100;
-  meds = 2;
+  armour = ARMOUR_COMP ? 50 : 0;
+  maxArmour = ARMOUR_COMP ? 150 : 100;
+  meds = HAS_MEDS ? 2 : 0;
 
   // Per-frame state other code reads. Declared rather than lazily assigned: `eyeHeight - landDip`
   // runs on the first frame, and `undefined` there poisons the camera position with NaN for the rest
@@ -397,7 +406,9 @@ class LootSystem {
     this.#glyphs.name = 'loot_glyphs';
     scene.add(this.#glyphs);
 
-    const kinds = ['weapon', 'weapon', 'weapon', 'ammo', 'ammo', 'armour', 'med', 'med'];
+    const kinds = HAS_MEDS
+      ? ['weapon', 'weapon', 'weapon', 'ammo', 'ammo', 'armour', 'med', 'med']
+      : ['weapon', 'weapon', 'weapon', 'ammo', 'ammo', 'armour', 'armour', 'ammo'];
     for (let i = 0; i < count; i++) {
       const p = nav.randomPoint(null, Infinity, new THREE.Vector3());
       if (!p) continue;
@@ -856,14 +867,25 @@ function updatePlayer(game, dt) {
   player.updateViewModel(dt, collider);
 
   // ---- healing ----
-  if (input.action('heal') && player.meds > 0 && player.health < player.maxHealth) {
-    player.healing += dt;
-    if (player.healing >= 2) {
+  if (HAS_MEDS && input.action('heal') && player.meds > 0 && player.health < player.maxHealth) {
+    if (MED_INSTANT) {
+      // c4 modify: medkits apply instantly on the F press edge instead of a 2 s channel.
+      if (input.actionPressed('heal')) {
+        player.meds--;
+        player.health = Math.min(player.maxHealth, player.health + 32);
+        audio.pickup({gain: 0.5});
+        hud.toast('medkit used');
+      }
       player.healing = 0;
-      player.meds--;
-      player.health = Math.min(player.maxHealth, player.health + 32);
-      audio.pickup({gain: 0.5});
-      hud.toast('medkit used');
+    } else {
+      player.healing += dt;
+      if (player.healing >= 2) {
+        player.healing = 0;
+        player.meds--;
+        player.health = Math.min(player.maxHealth, player.health + 32);
+        audio.pickup({gain: 0.5});
+        hud.toast('medkit used');
+      }
     }
   } else {
     player.healing = 0;

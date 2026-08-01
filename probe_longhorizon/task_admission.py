@@ -812,6 +812,29 @@ def audit_change_suite(suite_id: str, suite: dict, llm: dict | None = None) -> d
                                             f"（cp{_cp.get('checkpoint')}）——oracle 自身不稳，判分等同抛硬币",
                                             crit=_a.get("criterion_id")))
 
+    # ── R17：remove 轮双份缺席证据（W）──────────────────────────────────────
+    # C7（E 级，change_spec）只要求 absence_assertions 或 state_fields_retired 二选一；
+    # 作者指南（TASK_AUTHORING_GUIDE 二-6）要求两者兼备——"字段删了"和"功能没了"是
+    # 两件事：只有 absent 字段断言抓不到留了行为的死代码，只有行为断言抓不到假字段。
+    # 缺任何一半发 W（升 B-需人审，由人审 checklist remove_has_dual_absence 出结论）。
+    # exemplar 免查（同 R15/R16）。
+    if not (isinstance(_tax, dict) and _tax.get("role") == "exemplar"):
+        for _t in changes:
+            if _t.get("type") != "remove":
+                continue
+            _retired = _t.get("state_fields_retired") or []
+            _absences = _t.get("absence_assertions") or []
+            if _retired and not _absences:
+                issues.append(Issue("W", "R17",
+                                    f"remove 轮 {_t.get('id')} 撤了字段 {sorted(_retired)} 但无行为级 "
+                                    f"absence_assertions——留死代码/残余交互的实现抓不到（缺席证据要双份）",
+                                    ms=_t.get("id")))
+            elif _absences and not _retired:
+                issues.append(Issue("W", "R17",
+                                    f"remove 轮 {_t.get('id')} 只有行为级缺席断言、无 state_fields_retired"
+                                    f"——挂假字段的实现抓不到（缺席证据要双份）",
+                                    ms=_t.get("id")))
+
     # S5: 有没有实跑证据（产物目录名包含 suite id 或其首词）
     key = suite_id.split("_")[0]
     tested = any(p.name for base in (ARTIFACTS, SANDBOX) if base.exists()

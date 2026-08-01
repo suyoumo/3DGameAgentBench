@@ -318,45 +318,17 @@ def human_review_gate(suite_id: str, current_sha1: str) -> tuple[dict[str, Any],
     ), review_targets
 
 
-def auto_review_targets_from_suite(suite: dict[str, Any]) -> list[dict[str, Any]]:
-    entry = (suite.get("prompts") or [{}])[0]
-    changes = entry.get("changes") or []
-    targets: list[dict[str, Any]] = []
-    counted = bool(((suite.get("taxonomy") or {}).get("counted_in_116")))
-    for turn in changes:
-        if turn.get("type") != "remove":
-            continue
-        retired = turn.get("state_fields_retired") or []
-        absences = turn.get("absence_assertions") or []
-        if counted and retired and not absences:
-            targets.append({
-                "kind": "remove_turn_absence",
-                "severity": "warning",
-                "message": f"{turn.get('id')}: remove turn has retired fields but no behavior-level absence_assertions",
-                "source": "change_spec:C7+policy",
-                "artifact_ref": "suite.json",
-            })
-        if counted and absences and not retired:
-            targets.append({
-                "kind": "remove_turn_absence",
-                "severity": "warning",
-                "message": f"{turn.get('id')}: remove turn has behavior-level absence_assertions but no retired state fields",
-                "source": "change_spec:C7+policy",
-                "artifact_ref": "suite.json",
-            })
-    return targets
-
-
 def build_verdict(suite_id: str) -> dict[str, Any]:
     suite = _load_suite(suite_id)
     current_sha1 = suite_sha1(suite_id)
 
+    # remove 轮双证据检查不在这里重复做：task_admission R17 已作为 lint 规则覆盖，
+    # 其 W 级 finding 会经 lint_targets 进入 review_targets。
     lint, lint_targets = lint_gate(suite_id, suite, current_sha1)
     golden, golden_targets, replay_report = golden_replay_gate(suite_id, current_sha1)
     flake, flake_targets = flake_gate(suite_id, current_sha1, replay_report)
     mutation, mutation_targets = mutation_gate(suite_id, current_sha1)
     human, human_targets = human_review_gate(suite_id, current_sha1)
-    policy_targets = auto_review_targets_from_suite(suite)
 
     gates = {
         "lint": lint,
@@ -373,7 +345,6 @@ def build_verdict(suite_id: str) -> dict[str, Any]:
         *flake_targets,
         *mutation_targets,
         *human_targets,
-        *policy_targets,
     ]
 
     summary = {

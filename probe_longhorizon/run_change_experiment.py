@@ -140,6 +140,45 @@ def _golden_replay_fresh(suite_id):
     return rep.get("overall") == "PASS" and rep.get("suite_sha1") == cur
 
 
+def _admission_preflight(suite_id):
+    """mutation/flake 的 per-suite 结构化产物新鲜度快照 → {gate: pass|fail|stale|missing}。
+
+    golden replay 已是硬门（_golden_replay_fresh）；这两道默认只警告——研究性实验
+    仍放行，但 A-合格入榜需要全部 pass+fresh（suite_admission.py 的 canonical verdict
+    是唯一入榜判据）。--strict-admission 把警告升级为硬拦。
+    """
+    import hashlib
+    raw = (ROOT / "benchmarks" / suite_id / "suite.json").read_text()
+    cur = hashlib.sha1(raw.encode()).hexdigest()[:12]
+
+    def _load(p):
+        try:
+            return json.loads(p.read_text()) if p.exists() else None
+        except Exception:
+            return None
+
+    def _status(rep, ok_overalls):
+        if rep is None:
+            return "missing"
+        if rep.get("suite_sha1") != cur:
+            return "stale"
+        return "pass" if rep.get("overall") in ok_overalls else "fail"
+
+    art = Path(__file__).parent / "artifacts"
+    out = {
+        "mutation": _status(_load(art / "admission" / suite_id / "mutation_gate.json"), ("PASS",)),
+        "flake": _status(_load(art / "flake_check" / f"{suite_id}.json"), ("STABLE",)),
+    }
+    if out["flake"] == "missing":
+        # flake 报告的另一个合法住所：golden_replay --flake N 嵌进 replay 报告的 flake 段
+        # （新鲜度跟随父报告的 suite_sha1）。
+        rep = _load(art / "golden_replay" / f"{suite_id}.json")
+        if rep and rep.get("suite_sha1") == cur and isinstance(rep.get("flake"), dict):
+            fl = rep["flake"]
+            out["flake"] = "pass" if fl.get("overall") == "STABLE" and not fl.get("flaky_count") else "fail"
+    return out
+
+
 def visible_assets(changes, k):
     """Cumulative asset keys visible through turn k (changes' `assets` are cumulative)."""
     out = set()
@@ -259,6 +298,22 @@ async def main(suite_id, harness, gen_timeout, judge_timeout, judge_harness, ret
                   f"PASS 后再跑实验（--force 可强行跳过，report 标 golden_validated=false，禁止入榜）")
             sys.exit(1)
 
+    # Admission 快照：mutation/flake 缺失或过期默认只 WARNING（研究性实验放行），
+    # --strict-admission 升级为硬拦。A-合格入榜以 suite_admission.py 的 verdict 为准。
+    admission_preflight = _admission_preflight(suite_id)
+    _not_ok = {k: v for k, v in admission_preflight.items() if v != "pass"}
+    if _not_ok:
+        _msg = ", ".join(f"{k}={v}" for k, v in sorted(_not_ok.items()))
+        if getattr(main, '_strict_admission', False):
+            print(f"FATAL: --strict-admission 下 admission 门未齐：{_msg}\n"
+                  f"  补跑：\n"
+                  f"  .venv/bin/python probe_longhorizon/mutation_gate.py --suite {suite_id}\n"
+                  f"  .venv/bin/python probe_longhorizon/golden_replay.py --suite {suite_id} --flake 5\n"
+                  f"然后 suite_admission.py --suite {suite_id} 查 canonical verdict")
+            sys.exit(1)
+        print(f"WARNING: admission 门未齐（{_msg}）——实验放行，但该题不能入榜"
+              f"（A-合格需 mutation/flake 全部 pass+fresh，见 suite_admission.py verdict）")
+
     import app.services.executor as executor_mod
 
     env = {**os.environ,
@@ -281,6 +336,7 @@ async def main(suite_id, harness, gen_timeout, judge_timeout, judge_harness, ret
     report = {"harness": harness, "judge_harness": judge_harness, "suite": suite_id,
               "task_id": TASK_ID, "run_id": RUN_ID,
               "golden_validated": golden_validated,
+              "admission_preflight": admission_preflight,
               "changes": [{key: t.get(key) for key in
                            ("id", "type", "criteria_introduced", "criteria_retired",
                             "state_fields_introduced", "state_fields_retired")}
@@ -488,7 +544,10 @@ if __name__ == "__main__":
     ap.add_argument("--retries", type=int, default=2)
     ap.add_argument("--force", action="store_true",
                     help="Skip lint gate (run even with ERROR-level violations)")
+    ap.add_argument("--strict-admission", action="store_true",
+                    help="mutation/flake 产物缺失或过期时硬拦（默认只 WARNING 放行研究性实验）")
     a = ap.parse_args()
     main._force = a.force
+    main._strict_admission = a.strict_admission
     asyncio.run(main(a.suite, a.harness, a.gen_timeout, a.judge_timeout,
                      a.judge_harness, a.retries, not a.no_smoke))
