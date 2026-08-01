@@ -1,0 +1,107 @@
+{
+  "name": "Circuit Lab: Logic Gates",
+  "description": "数字电路搭建挑战：用逻辑门（与/或/非/异或）和触发器搭建电路，解决逻辑谜题。信号实时传播，可视化高低电平。从简单门到组合逻辑到时序电路。测试图编辑、信号传播、布尔逻辑、谜题设计。",
+  "version": "1.0",
+  "assets": {
+    "engineer": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - circuit engineer avatar"
+    },
+    "spark_bot": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - spark bot that carries signals"
+    },
+    "chip": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - special IC chip / achievement"
+    },
+    "gate_block": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - logic gate body / breadboard"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. All 4 GLB assets MUST be loaded and visible.\n6. Immediately playable on load.\n7. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n8. Code length: as much as needed for full implementation.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "logic_puzzles",
+      "text": "Build a digital circuit logic puzzle game on top of the pre-provided arena-engine.js base library. The player places logic gates and wires on a breadboard to solve logic puzzles — signals propagate in real-time.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## GAME DESIGN\n\n### GOAL\nSolve 8 logic puzzles by placing gates and wires. Each puzzle gives inputs and desired output truth table. Build a circuit that produces the correct output for ALL input combinations. Signals propagate live as you build.\n\n### THE BREADBOARD\n- Grid-based board (16×12 tiles), 3D rendered (slight depth)\n- Input pins: left edge (toggle switches, click to flip 0/1)\n- Output pins: right edge (LEDs, light up when 1)\n- Placement area: middle (place gates, draw wires)\n- Wires: click output pin → drag → click input pin (bezier curve)\n  - Wire color: HIGH = glowing green, LOW = dim gray\n  - Signal animation: pulse travels along wire (spark_bot.glb rides it!)\n- Delete: right-click gate or wire\n\n### LOGIC GATES (gate_block.glb variants)\n- AND: output 1 only if both inputs 1 (D-shape symbol)\n- OR: output 1 if any input 1 (curved symbol)\n- NOT: inverts input (triangle + bubble)\n- NAND: NOT-AND\n- NOR: NOT-OR\n- XOR: output 1 if inputs differ (exclusive)\n- XNOR: output 1 if inputs same\n- Each gate: 3D body with symbol on top, input/output pins\n- Drag from palette to board, rotate (R), connect wires\n\n### SIGNAL PROPAGATION (real-time)\n- When input changes: signal ripples through circuit\n  - Propagation delay: 0.2s per gate (visual: pulse travels)\n  - Gates evaluate when inputs settle\n  - Output LEDs update\n- Feedback loops: oscillation! (NOT → NOT = clock)\n  - Visual: rapid blinking, \"OSCILLATION\" warning\n- Glitches: brief wrong output during propagation (advanced)\n- Spark bot (fox.glb, scale 0.15x): rides the signal pulse\n  - Travels along wire when signal changes\n  - Glows green (HIGH) or dim (LOW)\n  - Multiple bots for multiple signals\n\n### THE 8 PUZZLES\n1. \"NOT Gate\": invert input A → output (1 gate)\n2. \"AND Gate\": A AND B → output (1 gate)\n3. \"OR then NOT\": (A OR B) then invert — NOR equivalent (2 gates)\n4. \"XOR from basics\": build XOR using AND/OR/NOT (4 gates)\n5. \"Half Adder\": A+B → Sum and Carry outputs (multi-output!)\n6. \"Multiplexer\": select line chooses A or B (3 inputs, 1 output)\n7. \"SR Latch\": build memory from NOR gates (feedback!)\n   - Set/Reset inputs, Q output holds state\n8. \"2-bit Comparator\": is A > B? (2-bit inputs, complex)\n\n### TRUTH TABLE VERIFIER\n- Each puzzle shows truth table (all input combos → expected output)\n- \"TEST\" button: runs all combinations\n  - Cycles through inputs automatically\n  - Checks output vs expected\n  - Green check / red X per row\n- All rows pass = puzzle solved\n- Partial: shows which combinations fail (debug!)\n\n### ENGINEER (cesium_man.glb)\n- Load cesium_man.glb as engineer (scale 0.8x, lab coat)\n- At workbench, solders connections\n- Animations: placing gates, connecting wires, testing\n- Reactions:\n  - Puzzle solved: fist pump, \"EUREKA!\"\n  - Oscillation: jumps back (sparks!)\n  - Stuck: scratches head\n- Click: hint for current puzzle\n\n### SCORING\n- Gates used: fewer = better (optimal solution known)\n- Time: speed bonus\n- No hints: bonus\n- Stars per puzzle (1-3), \"Master Engineer\" for all 8\n\n### WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  puzzle: currentPuzzle,\n  puzzle_name: puzzleName,\n  gates_placed: gateCount,\n  wires_placed: wireCount,\n  inputs: inputValues,\n  outputs: outputValues,\n  expected_outputs: expectedValues,\n  all_correct: isAllCorrect,\n  oscillating: isOscillating,\n  testing: isTesting,\n  test_progress: testRow,\n  hints_used: hintCount,\n  spark_bots: activeBots,\n  engineer_mood: engineerMood,\n  complete: isComplete,\n  stars: starsEarned\n};\n```",
+      "difficulty": "hard",
+      "tags": [
+        "circuit",
+        "logic-gates",
+        "puzzle",
+        "boolean",
+        "signal-propagation",
+        "digital",
+        "graph-editor",
+        "education"
+      ],
+      "expected_assets": [
+        "engineer",
+        "spark_bot",
+        "chip",
+        "gate_block"
+      ],
+      "criteria": [
+        {
+          "id": "gate_placement",
+          "description": "Gates draggable from palette to board. Rotate with R. Input/output pins visible. Multiple gate types available. Deletable.",
+          "check_type": "interaction",
+          "verification_hint": "Drag AND gate to board, verify gates_placed increases. Press R, verify rotation. Check pins visible. Right-click, verify delete. Verify different gate types."
+        },
+        {
+          "id": "wire_connection",
+          "description": "Click output pin, drag to input pin creates wire. Wire shows signal state (green=HIGH, gray=LOW). Bezier curve. Deletable.",
+          "check_type": "interaction",
+          "verification_hint": "Click output pin, drag to input, verify wire created and wires_placed increases. Toggle input, verify wire color changes. Right-click wire, verify delete."
+        },
+        {
+          "id": "signal_propagation",
+          "description": "Input changes propagate through gates with delay. Gates evaluate correctly (AND/OR/NOT logic). Output LEDs update. Pulse animation along wires.",
+          "check_type": "physics",
+          "verification_hint": "Toggle input, verify signal propagates (pulse animation). Check gate output matches logic (AND: both 1 = output 1). Verify output LED lights. Check propagation delay visible."
+        },
+        {
+          "id": "truth_table_test",
+          "description": "TEST button cycles all input combinations. Checks output vs expected. Green/red per row. All pass = solved.",
+          "check_type": "interaction",
+          "verification_hint": "Build circuit, press TEST. Verify inputs cycle through combinations. Check green/red indicators per row. All correct, verify puzzle solved."
+        },
+        {
+          "id": "spark_bots",
+          "description": "Spark bots (fox.glb) ride signal pulses along wires. Glow with signal state. Multiple bots for multiple signals.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Toggle input, verify spark bot travels along wire. Check bot glows green on HIGH. Verify multiple bots for parallel signals. Check spark_bots count."
+        },
+        {
+          "id": "oscillation_detection",
+          "description": "Feedback loops (NOT→NOT) cause oscillation. Detected and warned. Rapid blinking visual. oscillating flag set.",
+          "check_type": "physics",
+          "verification_hint": "Create NOT→NOT loop, verify oscillating=true and warning. Check rapid blinking. Break loop, verify oscillation stops."
+        },
+        {
+          "id": "puzzle_progression",
+          "description": "8 puzzles from simple (NOT) to complex (comparator). Each has truth table. Progression on solving. Increasing gate count.",
+          "check_type": "state_change",
+          "verification_hint": "Solve puzzle 1, verify puzzle advances. Check puzzle 4 requires 4 gates. Check puzzle 7 has feedback. Verify progression and increasing difficulty."
+        },
+        {
+          "id": "engineer_feedback",
+          "description": "Engineer (cesium_man.glb) reacts: eureka on solve, jump on oscillation, hint on click. Animations match actions.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Solve puzzle, verify engineer_mood positive and eureka. Cause oscillation, verify jump reaction. Click engineer, verify hint. Check animations."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)",
+  "taxonomy": {
+    "category": null,
+    "change_profile": null,
+    "input_mode": null,
+    "difficulty_target": null,
+    "role": "deprecated",
+    "counted_in_116": false
+  }
+}

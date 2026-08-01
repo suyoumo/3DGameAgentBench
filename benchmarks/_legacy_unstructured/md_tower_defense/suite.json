@@ -1,0 +1,78 @@
+{
+  "name": "Tower Defense: Path Guard",
+  "description": "中等难度塔防：固定路径敌波、可放置多种塔、塔自动索敌攻击、金币经济（击杀奖励/建塔消耗）、生命值（漏怪扣血）、波次推进、升级。组合路径跟随AI、目标选取、弹道/攻击冷却、经济系统、塔升级、波次状态机。",
+  "version": "1.0",
+  "difficulty_tier": "medium",
+  "assets": {},
+  "system_constraints": "MANDATORY RULES:\n1. Build a complete, self-contained single-file HTML app using Canvas 2D (no external assets).\n2. Expose window.__arena_state every frame.\n3. The app must run immediately on load and fill the viewport.\n4. Write a complete, working implementation that fully realizes ALL features below — prioritize correctness over line count.",
+  "prompts": [
+    {
+      "id": "path_guard",
+      "text": "Build a tower defense game as a single self-contained HTML file using Canvas 2D.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<canvas id=\"c\"></canvas>\n<script>\n// YOUR CODE HERE — complete working implementation\n</script>\n</body></html>\n```\n\n## REQUIREMENTS\n\n### 1. MAP & PATH\n- A grid-based map with a fixed winding path from a spawn point to a base/exit\n- The path is clearly visible (distinct color)\n- Towers can only be placed on buildable tiles (NOT on the path)\n\n### 2. ENEMIES\n- Enemies spawn at the path start and follow the path toward the base\n- Each enemy has HP and a movement speed\n- Enemies that reach the base reduce the player's lives\n- Enemies die when HP reaches 0 (killed by towers)\n\n### 3. TOWERS\n- At least 2 tower types (e.g. basic single-target, and a splash/slow tower)\n- Click a buildable tile to place the selected tower (costs gold)\n- Towers auto-target enemies within range and attack on a cooldown\n- Towers deal damage; show a projectile or beam (visual)\n- Optional: upgrade a placed tower (increases damage/range) for gold\n\n### 4. ECONOMY\n- Start with some gold (e.g. 100)\n- Killing an enemy grants gold\n- Placing/upgrading towers costs gold\n- Can't place a tower you can't afford\n\n### 5. WAVES & LIVES\n- Enemies come in waves (wave N has more/stronger enemies)\n- Player has lives (e.g. 20); each leaked enemy costs 1+ life\n- Lives reach 0 → game over\n- Wave counter; a \"Start Wave\" button or auto-start\n\n### 6. STATE (expose every frame)\n```javascript\nwindow.__arena_state = {\n  gold: number,\n  lives: number,\n  wave: number,\n  enemies_alive: number,\n  enemies_leaked: number,\n  towers_placed: number,\n  kills: number,\n  wave_in_progress: boolean,\n  game_status: string,    // 'building'|'wave'|'over'|'won'\n  fps: number\n};\n```\n\n### 7. QUALITY\n- Enemies follow the path correctly (don't cut corners through walls)\n- Towers only target enemies in range\n- Economy is balanced (can afford towers from kill rewards)\n- Towers actually damage enemies (HP decreases)",
+      "difficulty": "medium",
+      "tags": [
+        "2d",
+        "game",
+        "tower-defense",
+        "pathfinding",
+        "economy",
+        "targeting",
+        "waves"
+      ],
+      "expected_assets": [],
+      "criteria": [
+        {
+          "id": "map_path_render",
+          "description": "A grid map renders with a visible path from spawn to base. Buildable tiles distinct from path tiles.",
+          "check_type": "visual",
+          "verification_hint": "Verify a path is rendered (distinct color). Verify there are buildable tiles separate from the path. Verify spawn and base locations exist."
+        },
+        {
+          "id": "enemy_path_following",
+          "description": "Enemies spawn and follow the path toward the base (don't cut through walls). enemies_alive > 0 during a wave.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Start a wave, verify enemies_alive > 0. Observe enemies move along the path (positions follow path waypoints). Verify they reach the base area."
+        },
+        {
+          "id": "tower_placement",
+          "description": "Clicking a buildable tile places a tower (costs gold). towers_placed increments, gold decreases. Can't place on path or unaffordable.",
+          "check_type": "interaction",
+          "verification_hint": "Select a tower type, click a buildable tile, verify towers_placed increments and gold decreases by the cost. Verify can't place on the path."
+        },
+        {
+          "id": "tower_attacks_enemies",
+          "description": "Towers auto-target enemies in range and deal damage on cooldown. Enemy HP decreases when attacked.",
+          "check_type": "interaction",
+          "verification_hint": "Place a tower near the path, start a wave, verify enemies take damage (HP decreases) when in range. Verify tower fires (projectile/beam visual)."
+        },
+        {
+          "id": "economy_kill_reward",
+          "description": "Killing an enemy grants gold. gold increases on kill. Economy lets player afford towers from rewards.",
+          "check_type": "state_change",
+          "verification_hint": "Kill an enemy via towers, verify gold increases and kills increments."
+        },
+        {
+          "id": "lives_leak",
+          "description": "Enemies reaching the base reduce lives. enemies_leaked increments, lives decreases.",
+          "check_type": "state_change",
+          "verification_hint": "Let an enemy reach the base (no towers), verify lives decreases and enemies_leaked increments."
+        },
+        {
+          "id": "wave_progression_gameover",
+          "description": "Waves progress (wave increments, more/stronger enemies). Lives reaching 0 → game_status='over'.",
+          "check_type": "state_change",
+          "verification_hint": "Clear a wave, verify wave increments. Lose all lives, verify game_status=='over'."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier_basis": "structural: asset-less 2D/DOM suite",
+  "taxonomy": {
+    "category": null,
+    "change_profile": null,
+    "input_mode": null,
+    "difficulty_target": null,
+    "role": "deprecated",
+    "counted_in_116": false
+  }
+}

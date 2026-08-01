@@ -1,0 +1,119 @@
+{
+  "name": "Robot Arm: Precision Challenge",
+  "description": "6轴机械臂操控挑战：通过关节控制或目标点（逆运动学）完成抓取、堆叠、避障、装配任务。有物理约束（关节限位、碰撞、负载）。测试运动学、空间推理、精细控制、任务规划。",
+  "version": "1.0",
+  "assets": {
+    "operator": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - robot operator / engineer"
+    },
+    "target_object": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - repurposed as fragile artifact to handle carefully"
+    },
+    "gripper_part": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - special payload / precision target"
+    },
+    "block_object": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - cargo blocks to stack"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. All 4 GLB assets MUST be loaded and visible.\n6. Immediately playable on load.\n7. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n8. Code length: as much as needed for full implementation.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "kinematics_mastery",
+      "text": "Build a 6-axis robot arm precision challenge on top of the pre-provided arena-engine.js base library. The player operates an industrial robot arm to complete 5 manipulation tasks.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## GAME DESIGN\n\n### GOAL\nComplete 5 robot manipulation tasks with precision. Two control modes: joint-by-joint (manual) or target-point (IK auto-solve). Tasks get progressively harder.\n\n### THE ROBOT ARM (6 axes)\n- Base (rotation, ±180°)\n- Shoulder (±120°)\n- Elbow (±150°)\n- Wrist pitch (±120°)\n- Wrist yaw (±180°)\n- Wrist roll (±360°)\n- Gripper (open/close, 0-10cm)\n- Link lengths: base 20cm, upper arm 60cm, forearm 50cm, wrist 15cm\n- Visual: industrial robot (orange/gray), joint motors visible, cable chain\n- Physics: arm has weight, fast movement causes sway (payload swings)\n\n### CONTROL MODES (Tab to switch)\n1. JOINT MODE (manual):\n   - Keys 1-6 select joint, ←/→ or A/D rotate selected joint\n   - Q/E: open/close gripper\n   - Slow, precise, full control\n   - Joint angles shown in HUD (degrees)\n   - Joint limits enforced (can't exceed, red flash at limit)\n2. IK MODE (target point):\n   - Click a point in 3D space → arm auto-moves end-effector there\n   - Inverse kinematics solver (CCD or Jacobian)\n   - Arm avoids self-collision (or fails trying)\n   - Click + drag: move target continuously (arm follows)\n   - Space: toggle gripper at current position\n3. TEACH MODE (T key):\n   - Record waypoints (move arm, press R to record)\n   - Playback: arm repeats sequence (P key)\n   - For repetitive tasks\n\n### THE 5 TASKS\n\n**Task 1: Pick & Place (tutorial)**\n- Pick up a block (block_object.glb) from table A\n- Place it on table B (30cm away)\n- Success: block stable on table B\n- Teaches: approach, grip, lift, move, release\n- Par time: 30s\n\n**Task 2: Tower Stack**\n- Stack 4 blocks into a tower (on target pad)\n- Blocks must be centered (±2cm tolerance)\n- Off-center: tower leans, >5cm offset = collapse\n- Collapse: blocks tumble (physics), restart task\n- Par time: 90s\n\n**Task 3: Obstacle Course**\n- Move a block from A to B through a gap between 2 walls\n- Gap is only 15cm wider than block\n- Touching walls = fail (collision sensor, red flash)\n- Must plan path (can't go straight through)\n- Par time: 60s\n\n**Task 4: Fragile Artifact (target_object.glb)**\n- The fox.glb is a \"fragile ancient artifact\" (scale 0.3x)\n- Pick it up WITHOUT dropping (grip force matters!)\n  - Too loose: slips and falls (shatter = fail)\n  - Too tight: crushes it (crack = fail)\n  - Just right: hold Q/E to adjust grip force (meter shows)\n- Move it to museum pedestal (slow, steady — fast movement = swing = drop)\n- Par time: 45s\n\n**Task 5: Precision Insertion (gripper_part.glb)**\n- Insert a peg (damaged_helmet.glb, scaled as peg) into a hole\n- Hole is only 2mm wider than peg\n- Must align perfectly (visual: magnifier view, Z key zoom)\n- Insertion: push down slowly (force feedback — too fast = jam)\n- Jam: peg stuck, must wiggle out (small rotations)\n- Success: peg seats with click, green light\n- Par time: 60s\n\n### PHYSICS & FEEDBACK\n- Payload swing: fast arm movement makes held object swing (pendulum)\n  - Swing too much: object flies out of gripper\n  - Damping: move slowly to minimize\n- Collision detection:\n  - Arm vs environment (walls, tables)\n  - Arm vs itself (self-collision)\n  - Payload vs environment\n  - Collision = red flash + damage counter\n- Force feedback (visual):\n  - Gripping: force meter (green zone = correct)\n  - Insertion: resistance meter (push against resistance)\n- Sway indicator: shows payload stability\n\n### OPERATOR (cesium_man.glb)\n- Load cesium_man.glb as operator (scale 1.0)\n- Stands at control console next to robot\n- Animations:\n  - Operating: hands on controls, follows action\n  - Success: thumbs up\n  - Collision: winces, shakes head\n  - Idle: checks clipboard\n- Console: screens showing joint angles, camera feeds\n- Click operator: control tips\n\n### SCORING\n- Time: vs par time\n- Collisions: each collision -10%\n- Precision: placement accuracy\n- Smoothness: jerk measurement (acceleration changes)\n- Grade per task: Gold/Silver/Bronze\n- Total: \"Robotics Master\" certification\n\n### WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  task: currentTask,\n  task_name: taskName,\n  control_mode: 'joint'|'ik'|'teach',\n  selected_joint: jointIndex,\n  joint_angles: [j1,j2,j3,j4,j5,j6],\n  gripper_open: gripperCm,\n  gripper_force: forcePercent,\n  holding_object: isHolding,\n  payload_swing: swingDegrees,\n  collisions: collisionCount,\n  target_position: {x,y,z},\n  waypoints_recorded: waypointCount,\n  task_progress: progressPercent,\n  time_elapsed: taskSeconds,\n  par_time: parSeconds,\n  operator_mood: operatorMood,\n  complete: isComplete,\n  grade: currentGrade || 'pending'\n};\n```",
+      "difficulty": "expert",
+      "tags": [
+        "robotics",
+        "kinematics",
+        "inverse-kinematics",
+        "precision",
+        "manipulation",
+        "physics",
+        "spatial-reasoning",
+        "control"
+      ],
+      "expected_assets": [
+        "operator",
+        "target_object",
+        "gripper_part",
+        "block_object"
+      ],
+      "criteria": [
+        {
+          "id": "joint_control",
+          "description": "Joint mode: keys 1-6 select joint, arrows rotate. Joint angles update in HUD. Limits enforced with red flash. Gripper opens/closes with Q/E.",
+          "check_type": "interaction",
+          "verification_hint": "Press 1, verify selected_joint=1. Press arrow, verify joint_angles[0] changes. Exceed limit, verify red flash. Press Q/E, verify gripper_open changes."
+        },
+        {
+          "id": "ik_control",
+          "description": "IK mode: click a point, arm auto-moves end-effector there. Inverse kinematics solves joint angles. Arm reaches target (within tolerance).",
+          "check_type": "interaction",
+          "verification_hint": "Switch to IK mode (Tab). Click a reachable point, verify arm moves and target_position set. Verify end-effector reaches near click point. Check joint_angles solved."
+        },
+        {
+          "id": "pick_and_place",
+          "description": "Task 1: pick up block, move, place. Gripper grasps object (holding_object=true). Object moves with arm. Release places it.",
+          "check_type": "interaction",
+          "verification_hint": "Move gripper to block, close gripper, verify holding_object=true. Move arm, verify block follows. Open gripper over table, verify block placed. Task advances."
+        },
+        {
+          "id": "payload_physics",
+          "description": "Fast movement causes payload swing (pendulum). Swing meter shows stability. Too much swing drops object. Slow movement minimizes swing.",
+          "check_type": "physics",
+          "verification_hint": "Hold object, move arm fast, verify payload_swing increases. Move slowly, verify swing stays low. Swing too much, verify object drops."
+        },
+        {
+          "id": "collision_detection",
+          "description": "Arm colliding with walls/self causes red flash and increments collision counter. Collisions affect score. Obstacle course requires collision-free path.",
+          "check_type": "interaction",
+          "verification_hint": "Drive arm into wall, verify collisionCount increases and red flash. In task 3, verify walls block path. Complete without collision, verify counter stays 0."
+        },
+        {
+          "id": "fragile_grip_force",
+          "description": "Task 4: grip force must be in correct range. Too loose = slip, too tight = crush. Force meter shows green zone. Adjust with Q/E hold.",
+          "check_type": "interaction",
+          "verification_hint": "In task 4, adjust gripper_force. Too low, verify artifact slips. Too high, verify crush. In green zone, verify secure hold. Move slowly to pedestal."
+        },
+        {
+          "id": "precision_insertion",
+          "description": "Task 5: align peg with hole (2mm tolerance). Magnifier view (Z key). Slow insertion with force feedback. Jam if too fast.",
+          "check_type": "interaction",
+          "verification_hint": "In task 5, press Z for magnifier. Align peg with hole. Push down slowly, verify insertion. Too fast, verify jam. Success, verify green light."
+        },
+        {
+          "id": "teach_playback",
+          "description": "Teach mode: record waypoints (R key), playback sequence (P key). Arm repeats recorded path. Waypoint count tracked.",
+          "check_type": "interaction",
+          "verification_hint": "Enter teach mode (T). Move arm, press R, verify waypoints_recorded increases. Record 3+ waypoints. Press P, verify arm replays path."
+        },
+        {
+          "id": "operator_feedback",
+          "description": "Operator (cesium_man.glb) reacts: thumbs up on success, wince on collision. Console shows joint angles. Clickable for tips.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify operator visible. Complete a task, verify operator_mood positive. Cause collision, verify negative reaction. Click operator, verify tip."
+        },
+        {
+          "id": "task_progression_scoring",
+          "description": "5 tasks progress in difficulty. Time vs par tracked. Collisions penalize. Grade per task (Gold/Silver/Bronze). Completion requires all 5.",
+          "check_type": "state_change",
+          "verification_hint": "Complete task 1, verify task advances to 2. Check time_elapsed vs par_time. Verify grade assigned. Complete all 5, verify complete=true."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)",
+  "taxonomy": {
+    "category": null,
+    "change_profile": null,
+    "input_mode": null,
+    "difficulty_target": null,
+    "role": "seed",
+    "counted_in_116": false
+  }
+}

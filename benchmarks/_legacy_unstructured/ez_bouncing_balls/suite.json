@@ -1,0 +1,72 @@
+{
+  "name": "Bouncing Balls Physics Toy",
+  "description": "入门级 2D 物理玩具：多个球在重力下下落、撞墙反弹、互相碰撞，点击添加新球。测试 canvas 渲染、基础物理（重力/速度/弹性碰撞）、动画循环、鼠标交互。单一核心机制，完整可运行。",
+  "version": "1.0",
+  "difficulty_tier": "easy",
+  "assets": {},
+  "system_constraints": "MANDATORY RULES:\n1. Build a complete, self-contained single-file HTML app (no external assets needed — use canvas 2D primitives).\n2. You MAY use the bundled three.js r185 (see THREE.JS STACK below) or plain Canvas 2D — your choice.\n3. Expose window.__arena_state every frame with the fields specified in the prompt.\n4. The app must run immediately on load and fill the viewport.\n5. Write a complete, working implementation that fully realizes ALL features below — prioritize correctness over line count.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "bouncing_balls",
+      "text": "Build a 2D bouncing balls physics toy as a single self-contained HTML file.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<canvas id=\"c\"></canvas>\n<script>\n// YOUR CODE HERE — complete working implementation\n</script>\n</body></html>\n```\n\n## REQUIREMENTS\n\n### 1. RENDERING\n- Full-viewport canvas (resize with window)\n- Render balls as filled circles with distinct colors\n- Smooth animation via requestAnimationFrame\n- Background: dark solid color\n\n### 2. PHYSICS\n- Gravity: constant downward acceleration (e.g. 0.4 px/frame²)\n- Velocity: each ball has vx, vy; position updates by velocity each frame\n- Wall collision: balls bounce off all 4 edges with restitution ~0.8 (lose 20% speed on bounce)\n- Floor friction: slight horizontal damping when on floor\n- Balls must NOT pass through walls or get stuck outside\n\n### 3. BALL-BALL COLLISION (basic)\n- When two balls overlap, they separate and exchange momentum (elastic-ish collision)\n- Simple circle-circle collision detection (distance < r1+r2)\n- They should push apart, not stick together\n\n### 4. INTERACTION\n- Click anywhere: spawn a new ball at cursor position with random velocity and color\n- Random radius per ball (10-30px)\n- Start with 5 balls on load\n\n### 5. STATE (expose every frame)\n```javascript\nwindow.__arena_state = {\n  ball_count: number,        // current number of balls\n  total_energy: number,      // sum of (0.5*v^2) across balls — proxy for motion\n  max_speed: number,         // fastest ball's speed\n  clicks: number,            // number of clicks registered\n  fps: number                // approximate frames per second\n};\n```\n\n### 6. QUALITY\n- No balls escaping the canvas\n- Stable simulation (no NaN, no explosions)\n- Runs at reasonable framerate with 20+ balls",
+      "difficulty": "easy",
+      "tags": [
+        "2d",
+        "physics",
+        "canvas",
+        "animation",
+        "collision",
+        "interaction",
+        "fundamentals"
+      ],
+      "expected_assets": [],
+      "criteria": [
+        {
+          "id": "balls_render_and_move",
+          "description": "Balls render as circles and move over time (animation loop running). At least 5 balls visible on load.",
+          "check_type": "visual",
+          "verification_hint": "Verify ball_count >= 5 on load. Verify total_energy > 0 (balls moving). Take two screenshots 1s apart, verify ball positions differ."
+        },
+        {
+          "id": "gravity_pulls_down",
+          "description": "Gravity accelerates balls downward. A ball with no support falls toward the bottom of the canvas.",
+          "check_type": "physics",
+          "verification_hint": "Observe a ball's y-position over time increases (falls) until it hits the floor. Verify balls settle near the bottom, not floating at top."
+        },
+        {
+          "id": "wall_bounce",
+          "description": "Balls bounce off all 4 walls with restitution (don't pass through, don't stick outside). Speed reduces slightly on bounce.",
+          "check_type": "physics",
+          "verification_hint": "Verify no ball position exceeds canvas bounds. Verify balls reverse direction at walls. Verify balls stay within [0, width] x [0, height]."
+        },
+        {
+          "id": "click_spawns_ball",
+          "description": "Clicking the canvas spawns a new ball at the cursor. ball_count and clicks increment.",
+          "check_type": "interaction",
+          "verification_hint": "Record ball_count and clicks. Click canvas, verify both increment by 1. Verify new ball appears near click position."
+        },
+        {
+          "id": "ball_collision",
+          "description": "Balls collide with each other (push apart, exchange momentum) rather than overlapping permanently or passing through.",
+          "check_type": "physics",
+          "verification_hint": "Observe two balls approaching: verify they separate after contact (distance stays >= r1+r2 roughly). Verify they don't merge into one overlapping blob."
+        },
+        {
+          "id": "state_exposed_stable",
+          "description": "window.__arena_state is exposed with ball_count, total_energy, max_speed, clicks, fps. Simulation is stable (no NaN, fps reasonable).",
+          "check_type": "state_change",
+          "verification_hint": "Verify __arena_state has all fields. Verify fps > 20. Verify no NaN in values. Verify total_energy is a finite number."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier_basis": "structural: asset-less 2D/DOM suite",
+  "taxonomy": {
+    "category": null,
+    "change_profile": null,
+    "input_mode": null,
+    "difficulty_target": null,
+    "role": "deprecated",
+    "counted_in_116": false
+  }
+}

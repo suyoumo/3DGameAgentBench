@@ -413,5 +413,13 @@
     }
   ],
   "difficulty_tier": "hard",
-  "difficulty_tier_basis": "structural: Verlet constraint solver with dynamic topology modification, external forces (walker/wind) modifying constraint system, stress-based failure changing graph connectivity, scoring reading stress history across all segments"
+  "difficulty_tier_basis": "structural: Verlet constraint solver with dynamic topology modification, external forces (walker/wind) modifying constraint system, stress-based failure changing graph connectivity, scoring reading stress history across all segments",
+  "taxonomy": {
+    "category": null,
+    "change_profile": null,
+    "input_mode": null,
+    "difficulty_target": null,
+    "role": "seed",
+    "counted_in_116": false
+  }
 }

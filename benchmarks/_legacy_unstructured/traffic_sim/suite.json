@@ -1,0 +1,107 @@
+{
+  "name": "Traffic City: Intersection Architect",
+  "description": "交通规划谜题：设计十字路口信号灯配时、立交桥路线、单行道系统，让车流不堵不撞。实时多车模拟，拥堵可视化，事故检测。测试多Agent路径规划、信号控制、优化思维、实时模拟。",
+  "version": "1.0",
+  "assets": {
+    "planner": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - traffic engineer avatar"
+    },
+    "car": {
+      "url": "/assets/racing_time_trial/assets/ferrari.glb",
+      "description": "Car model - traffic vehicle"
+    },
+    "badge": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - city planning award"
+    },
+    "signal_block": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - traffic signal / road segment"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. All 4 GLB assets MUST be loaded and visible.\n6. Immediately playable on load.\n7. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n8. Code length: as much as needed for full implementation.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "intersection_challenge",
+      "text": "Build a traffic engineering puzzle game on top of the pre-provided arena-engine.js base library. The player designs traffic signal timings and road layouts to keep traffic flowing without jams or accidents.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## GAME DESIGN\n\n### GOAL\nManage traffic across 4 scenarios of increasing complexity. Keep average wait time below threshold and zero accidents for 120 seconds to pass each scenario.\n\n### THE CITY GRID\n- Top-down view of road network\n- Scenario 1: Single 4-way intersection (4 roads)\n- Scenario 2: 2×2 grid of intersections (4 signals to coordinate)\n- Scenario 3: T-junctions + roundabout option\n- Scenario 4: Highway on-ramp merge + 3 intersections\n- Roads: 2 lanes each direction, lane markings\n- Cars: ferrari.glb (scale 0.3x, varied colors) — spawn from edges\n- Spawn rate: increases over time (rush hour builds)\n\n### TRAFFIC SIGNALS (signal_block.glb)\n- Each intersection has traffic lights (4 directions)\n- Player controls:\n  - Phase timing: how long green lasts (5-60s slider per direction)\n  - Phase order: which directions go together (N-S then E-W, or all-then-left)\n  - Yellow duration: 2-5s\n  - All-red clearance: 1-3s\n- Signal heads: 3D poles with red/yellow/green lights\n  - Active: glowing, inactive: dim\n- Click signal: opens timing editor panel\n- Coordination: offset between adjacent signals (green wave!)\n\n### CAR AI (multi-agent)\n- Each car has: origin, destination, route (shortest path)\n- Behavior:\n  - Follow lane (right-hand driving)\n  - Stop at red light (queue behind other cars)\n  - Go on green (accelerate, maintain gap)\n  - Turn: signal (blink), yield to oncoming for left turn\n  - Avoid collision: brake if car ahead stops\n  - Road rage: honk (visual) if waiting > 15s\n- Speed: 30-50 km/h (scaled), acceleration/deceleration\n- Lane changing: to avoid blocked lane (accident)\n- Despawn: exit at destination edge\n\n### METRICS & FEEDBACK\n- Average wait time: mean seconds cars spend stopped\n- Throughput: cars passed per minute\n- Queue length: max cars waiting at any signal\n- Accidents: collisions (0 tolerance!)\n- Congestion heatmap: roads colored by density (green→red)\n- Real-time graph: wait time over time (line chart)\n- Target: wait < 20s average, 0 accidents, 120s sustained\n\n### ACCIDENT MECHANICS\n- Collision: two cars occupy same space (rear-end, side-impact)\n- Causes:\n  - Signal timing too short (cars run yellow→red conflict)\n  - No all-red clearance (cross-traffic collision)\n  - Grid lock (cars stuck in intersection)\n- On accident: cars stop, block lane, traffic builds\n  - Must fix signal to clear (tow truck after 10s)\n- Accident = instant fail for that scenario\n\n### TRAFFIC ENGINEER (cesium_man.glb)\n- Load cesium_man.glb as engineer (scale 0.8x, hi-vis vest)\n- At control center (corner of map)\n- Animations:\n  - Monitoring: watching screens\n  - Adjusting: at signal panel\n  - Panic: when accident happens (runs, waves arms)\n  - Celebrate: when target met (thumbs up)\n- Click: current stats summary + suggestion\n\n### SCORING\n- Efficiency: throughput / theoretical max\n- Smoothness: variance in wait times (low = good)\n- Safety: 0 accidents (mandatory)\n- Speed: time to achieve target\n- Stars per scenario (1-3), \"Traffic Master\" for all 4\n\n### WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  scenario: currentScenario,\n  scenario_name: scenarioName,\n  cars_active: activeCars,\n  cars_passed: passedCars,\n  avg_wait: averageWaitSeconds,\n  max_queue: maxQueueLength,\n  throughput: carsPerMinute,\n  accidents: accidentCount,\n  signal_phases: phaseConfig,\n  congestion_level: congestionPercent,\n  time_running: elapsedSeconds,\n  target_met: isTargetMet,\n  target_timer: sustainedSeconds,\n  engineer_mood: engineerMood,\n  complete: isComplete,\n  stars: starsEarned\n};\n```",
+      "difficulty": "hard",
+      "tags": [
+        "traffic",
+        "simulation",
+        "optimization",
+        "multi-agent",
+        "signal-control",
+        "puzzle",
+        "real-time",
+        "planning"
+      ],
+      "expected_assets": [
+        "planner",
+        "car",
+        "badge",
+        "signal_block"
+      ],
+      "criteria": [
+        {
+          "id": "car_spawning_movement",
+          "description": "Cars (ferrari.glb) spawn from edges, follow lanes, stop at red, go on green. Multiple cars simultaneously. Lane following correct.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify cars spawn and move along roads. Check they stop at red signals. Verify they go on green. Check multiple cars active. Verify lane discipline."
+        },
+        {
+          "id": "signal_control",
+          "description": "Traffic signals cycle red/yellow/green. Player adjusts timing (sliders). Phase order configurable. Signal heads show correct state.",
+          "check_type": "interaction",
+          "verification_hint": "Verify signals cycle. Click signal, verify timing editor. Adjust timing, verify cycle changes. Check signal heads show correct colors. Verify all-red clearance."
+        },
+        {
+          "id": "congestion_detection",
+          "description": "Congestion builds when signals poorly timed. Queue length grows. Heatmap shows density. Average wait calculated.",
+          "check_type": "state_change",
+          "verification_hint": "Set bad timing, verify queues build and avg_wait increases. Check congestion heatmap colors. Verify max_queue tracked. Check real-time graph."
+        },
+        {
+          "id": "accident_detection",
+          "description": "Collisions detected when cars overlap. Accident blocks lane. Causes identified (timing conflict). Zero tolerance for accidents.",
+          "check_type": "physics",
+          "verification_hint": "Create timing conflict (no all-red), verify accident occurs. Check accidentCount increases. Verify cars stop at accident. Check lane blocked."
+        },
+        {
+          "id": "target_tracking",
+          "description": "Target: wait < 20s, 0 accidents, sustained 120s. Timer counts sustained period. Resets on failure. target_met when achieved.",
+          "check_type": "state_change",
+          "verification_hint": "Achieve good flow, verify target_timer increases. Cause accident, verify timer resets. Sustain 120s, verify target_met=true. Check sustained counter."
+        },
+        {
+          "id": "scenario_progression",
+          "description": "4 scenarios: single intersection → grid → T-junctions → highway merge. Increasing complexity. More signals to coordinate.",
+          "check_type": "state_change",
+          "verification_hint": "Complete scenario 1, verify advances. Check scenario 2 has 4 signals. Check scenario 4 has highway merge. Verify increasing difficulty."
+        },
+        {
+          "id": "coordination_green_wave",
+          "description": "Adjacent signals can be offset for 'green wave'. Cars pass multiple greens without stopping. Coordination reduces wait.",
+          "check_type": "interaction",
+          "verification_hint": "In scenario 2+, set signal offsets. Verify cars pass multiple greens. Compare wait with/without coordination. Check green wave effect."
+        },
+        {
+          "id": "engineer_feedback",
+          "description": "Engineer (cesium_man.glb) monitors, panics on accident, celebrates on target. Click gives stats + suggestion.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify engineer visible. Cause accident, verify panic animation. Meet target, verify celebration. Click engineer, verify stats and suggestion."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)",
+  "taxonomy": {
+    "category": null,
+    "change_profile": null,
+    "input_mode": null,
+    "difficulty_target": null,
+    "role": "seed",
+    "counted_in_116": false
+  }
+}

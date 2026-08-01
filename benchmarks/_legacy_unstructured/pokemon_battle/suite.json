@@ -1,0 +1,143 @@
+{
+  "name": "Pokemon Battle Simulator 3D",
+  "description": "3D Pokemon-style turn-based battle with team management, type effectiveness (18 types), status effects, abilities, items, AI opponent, animations. Tests state machines, data-driven design, AI.",
+  "version": "2.0",
+  "assets": {
+    "fish": {
+      "url": "/assets/_shared/assets/fish.glb",
+      "description": "BarramundiFish as a Pokemon creature"
+    },
+    "box_animated": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box as item/battle prop"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL provided .glb assets. DO NOT use raw GLTFLoader or primitive geometry as substitutes for characters/vehicles/creatures.\n3. Use Arena.Game, Arena.CharacterEntity, Arena.VehicleEntity, Arena.CameraController, Arena.CollisionUtils as provided.\n4. Expose window.__arena_state every frame with: { mode, player_position: {x,y,z}, entity_count, score, game_time, ... } (game-specific fields).\n5. Write a complete, working implementation that fully realizes ALL features described below — prioritize correctness and completeness over line count.\n6. All provided GLB assets MUST be loaded and visible in the scene. If a GLB fails to load, log the error and continue with a placeholder, but the load attempt MUST be in the code.\n7. The game must be immediately playable on load (no menu required to start).\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "pokemon_basic_battle",
+      "text": "Build a 3D Pokemon-style turn-based battle simulator with full team management (6 Pokemon, 4 moves each), 18-type effectiveness chart, status effects (burn/poison/paralyze/sleep/freeze/confuse), stat stages (-6 to +6), abilities (20+), items (15+), AI opponent with difficulty levels, battle animations, and team builder screen..\n\n## ENGINE\nUse arena-engine.js. Load fish.glb as a Pokemon creature, box_animated.glb as battle prop.\n\n## BATTLE SYSTEM\n- Turn-based: speed determines order\n- Type effectiveness: 18 types, dual-type calculation\n- Status effects: burn (1/16 HP/turn, phys atk halved), poison (1/8 HP/turn), paralyze (25% can't move, speed halved), sleep (1-3 turns), freeze (20% thaw), confuse (50% self-hit)\n- Stat stages: -6 to +6, multiplier table\n- Abilities: Intimidate, Static, Levitate, Water Absorb, Flame Body, Speed Boost, etc.\n- Items: Potion, Super Potion, Antidote, X Attack, Revive, etc.\n\n## AI OPPONENT\n- Easy: random moves\n- Normal: scoring-based (damage + type effectiveness + KO potential)\n- Hard: scoring + prediction + switching\n\n## TEAM BUILDER\n- 6 slots, select Pokemon from list\n- 4 move slots per Pokemon\n- Type coverage warnings\n- Save/load teams (localStorage)\n\n## 3D BATTLE SCENE\n- Two Pokemon facing each other on 3D platform\n- Camera orbits battle\n- Attack animations (lunge, projectile, effect)\n- HP bars above Pokemon\n- Battle log panel\n\n## WINDOW STATE\nwindow.__arena_state = { phase: 'select'|'animate'|'result', player_team: [...], enemy_team: [...], current_turn, turn_count, status_effects: [...], battle_log: [...] }",
+      "difficulty": "expert",
+      "tags": [
+        "turn-based",
+        "rpg",
+        "type-chart",
+        "status-effects",
+        "abilities",
+        "items",
+        "ai",
+        "team-builder",
+        "animations",
+        "3d-battle",
+        "asset-integration"
+      ],
+      "expected_assets": [
+        "fish",
+        "box_animated"
+      ],
+      "criteria": [
+        {
+          "id": "type_effectiveness_18_types",
+          "description": "18-type chart implemented. Dual-type calculation (multiply both modifiers). Super effective (2x), not very effective (0.5x), immune (0x).",
+          "check_type": "scene_graph",
+          "verification_hint": "Check type chart data exists. Test type matchups. Check damage multipliers applied."
+        },
+        {
+          "id": "status_effects_6_types",
+          "description": "Burn, poison, paralyze, sleep, freeze, confuse implemented. Each has correct mechanics (damage/turn, speed halve, can't move, self-hit).",
+          "check_type": "scene_graph",
+          "verification_hint": "Check status effect data. Apply status, check effects trigger each turn."
+        },
+        {
+          "id": "stat_stages_system",
+          "description": "Stat stages -6 to +6. Multiplier table [2/8...8/2]. Stat changes from moves/abilities. Stages reset on switch.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check stat stage data. Apply stat change, check multiplier applied. Switch Pokemon, check stages reset."
+        },
+        {
+          "id": "abilities_20_plus",
+          "description": "20+ abilities: Intimidate, Static, Levitate, Water Absorb, Flame Body, Speed Boost, Rough Skin, Drizzle, Drought, etc. Each has trigger condition and effect.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check ability data exists. Test ability triggers (e.g., Intimidate on switch-in)."
+        },
+        {
+          "id": "items_15_plus",
+          "description": "15+ items: Potion, Super Potion, Hyper Potion, Antidote, Burn Heal, Paralyze Heal, Awakening, Full Heal, X Attack, X Defense, X Speed, Revive, Max Revive, Escape Rope, etc.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check item data exists. Use item in battle, check effect applies."
+        },
+        {
+          "id": "ai_opponent_3_difficulties",
+          "description": "Easy: random moves. Normal: scoring (damage + type + KO). Hard: scoring + prediction + switching. AI selects moves based on game state.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check AI move selection logic. Test different difficulties. Check AI switches when disadvantaged."
+        },
+        {
+          "id": "team_builder_and_save",
+          "description": "6-slot team builder. 4 moves per Pokemon. Type coverage warnings. Save/load to localStorage. 3 save slots.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check team builder UI. Build team, save, reload, check team persists."
+        },
+        {
+          "id": "3d_battle_scene_and_animations",
+          "description": "Two Pokemon on 3D platform. Camera orbits. Attack animations (lunge, projectile, effect). HP bars above Pokemon. Battle log panel.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check 3D scene has two Pokemon entities. Check HP bars update. Check battle log updates."
+        }
+      ]
+    },
+    {
+      "id": "pokemon_double_battle",
+      "text": "Extend the Pokemon battle simulator with DOUBLE BATTLE mode: 2v2 battles, spread moves (hit both opponents), combo abilities (ally synergy), positioning strategy, and double-battle AI..\n\n## ADDITIONAL MECHANICS\n- 2v2: each side has 2 active Pokemon\n- Spread moves: hit both opponents (reduced damage)\n- Combo abilities: ally synergy (e.g., Water + Fire = Steam)\n- Positioning: left/right position affects spread move targeting\n- Double-battle AI: targets weakest, protects ally, combo awareness\n\n## WINDOW STATE ADDITIONS\nwindow.__arena_state.player_active = [pokemon1, pokemon2]\nwindow.__arena_state.enemy_active = [pokemon1, pokemon2]\nwindow.__arena_state.battle_mode = 'single' | 'double'",
+      "difficulty": "expert",
+      "tags": [
+        "double-battle",
+        "spread-moves",
+        "combo",
+        "positioning",
+        "ai",
+        "2v2"
+      ],
+      "expected_assets": [
+        "fish",
+        "box_animated"
+      ],
+      "criteria": [
+        {
+          "id": "double_battle_2v2",
+          "description": "2v2 battle mode: each side has 2 active Pokemon. Both act each turn. Speed order across all 4 Pokemon.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check 4 Pokemon entities in scene. Check turn order includes all 4."
+        },
+        {
+          "id": "spread_moves",
+          "description": "Spread moves hit both opponents with reduced damage (0.75x). Single-target moves hit one.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check spread move data. Use spread move, check both opponents take damage."
+        },
+        {
+          "id": "combo_abilities",
+          "description": "Ally synergy combos: Water + Fire = Steam, Electric + Water = Charged, etc. Combo triggers when both allies use matching types same turn.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check combo data. Trigger combo, check bonus effect applies."
+        },
+        {
+          "id": "double_battle_ai",
+          "description": "AI targets weakest opponent. Protects ally. Combo awareness. Switches to counter type disadvantage.",
+          "check_type": "scene_graph",
+          "verification_hint": "Check AI targeting logic. Check AI protects low-HP ally."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)",
+  "taxonomy": {
+    "category": null,
+    "change_profile": null,
+    "input_mode": null,
+    "difficulty_target": null,
+    "role": "seed",
+    "counted_in_116": false
+  }
+}

@@ -1,0 +1,107 @@
+{
+  "name": "Terraform: Landscape Sculptor",
+  "description": "地形雕刻沙盒：用侵蚀、沉积、水流、植被工具塑造地形。目标地形挑战（雕刻出峡谷、堆出火山、引水成湖）。水力侵蚀实时模拟，地形高度图操作。测试高度图算法、侵蚀模拟、水流物理、雕刻交互。",
+  "version": "1.0",
+  "assets": {
+    "sculptor": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - landscape sculptor avatar"
+    },
+    "survey_drone": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - survey drone that maps terrain"
+    },
+    "fossil": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - geological fossil / discovery"
+    },
+    "terrain_block": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - terrain chunk / rock formation"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. All 4 GLB assets MUST be loaded and visible.\n6. Immediately playable on load.\n7. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n8. Code length: as much as needed for full implementation.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "sculpt_the_earth",
+      "text": "Build a terrain sculpting sandbox on top of the pre-provided arena-engine.js base library. The player sculpts landscapes using geological tools — raise, lower, erode, flow water — to match target terrain challenges.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## GAME DESIGN\n\n### GOAL\nSculpt terrain to match 4 target challenges. Each challenge shows a ghost overlay of the target shape. Match it within tolerance to pass. Tools simulate real geological processes.\n\n### TERRAIN (heightmap mesh)\n- 128×128 heightmap grid (each cell = 2m)\n- Rendered as textured mesh (elevation-based coloring):\n  - Deep water: dark blue (< 0)\n  - Shallow water: light blue (0-2)\n  - Sand: tan (2-5)\n  - Grass: green (5-30)\n  - Rock: gray (30-60)\n  - Snow: white (> 60)\n- Real-time mesh update (vertices move as you sculpt)\n- Normal recalculation for lighting\n- Camera: orbit, pan, zoom; top-down (B) for precision\n\n### SCULPTING TOOLS\n1. RAISE (left click + drag): push terrain up\n   - Brush size: scroll to adjust (5-40 cells)\n   - Strength: hold longer = more\n   - Smooth falloff (gaussian brush)\n2. LOWER (right click + drag): push terrain down\n3. SMOOTH (S key + drag): average heights (remove noise)\n4. NOISE (N key + drag): add Perlin noise (roughen)\n5. FLATTEN (F key + drag): set to fixed height (plateau)\n6. WATER (W key + click): add water source\n   - Water flows downhill! (particle-based flow)\n   - Carves channels (erosion over time)\n   - Pools in depressions (lakes form)\n7. ERODE (E key + area): simulate erosion\n   - Hydraulic: water carries sediment downhill\n   - Thermal: steep slopes collapse (talus)\n   - Wind: smooths peaks, deposits in valleys\n   - Runs for 5s simulation (watch terrain change!)\n8. PLANT (P key + drag): add vegetation\n   - Grass on gentle slopes, trees on moderate, none on steep\n   - Roots stabilize soil (reduces erosion)\n\n### WATER SIMULATION\n- Water particles: flow downhill (gradient following)\n- Accumulation: pools in low areas (lake level rises)\n- Erosion: flowing water lowers terrain (carves valleys!)\n- Deposition: slow water drops sediment (deltas form)\n- Evaporation: lakes shrink over time (slow)\n- Visual: animated water surface (waves, transparency)\n- Rivers: visible flow paths (blue streaks)\n\n### THE 4 CHALLENGES\n1. \"The Valley\": carve a river valley through a ridge\n   - Start: flat plain with ridge\n   - Target: V-shaped valley with river\n   - Teaches: lower + water + erosion\n2. \"The Volcano\": build a stratovolcano with crater\n   - Start: flat plain\n   - Target: cone with crater, lava channels\n   - Teaches: raise + smooth + shape\n3. \"The Archipelago\": create islands in a sea\n   - Start: flat at water level\n   - Target: 5 islands with varied elevation\n   - Teaches: raise + flatten + water level\n4. \"The Canyon\": erode a deep canyon from a plateau\n   - Start: high plateau\n   - Target: deep winding canyon with river\n   - Teaches: erosion + water + patience (erosion is slow!)\n\n### GHOST OVERLAY (target visualization)\n- Target terrain shown as translucent wireframe overlay\n- Match percentage: how close current terrain is to target\n  - Green: within tolerance, Yellow: close, Red: far\n- Difference heatmap: shows where to add/remove (red=too high, blue=too low)\n- Match > 85% = challenge passed\n\n### SURVEY DRONE (fox.glb)\n- Load fox.glb as survey drone (scale 0.3x, camera gimbal)\n- Flies over terrain, scans (laser grid visual)\n- Generates: contour map overlay (C key)\n- Reports: elevation stats, slope analysis\n- Reactions:\n  - Good match: circles area, beeps approval\n  - Far off: hovers over problem area, points down\n- Click: terrain statistics (min/max/avg elevation)\n\n### SCULPTOR (cesium_man.glb)\n- Load cesium_man.glb as sculptor (scale 1.0, artist smock)\n- Stands at easel (terrain sketch)\n- Animations: sculpting gestures, stepping back to look, pointing\n- Click: geological fact about current terrain feature\n\n### SCORING\n- Match accuracy: % similarity to target\n- Tool efficiency: fewer operations = better\n- Naturalness: erosion makes it look natural (bonus)\n- Time: speed bonus\n- Stars per challenge (1-3), \"Master Geomorphologist\" for all 4\n\n### WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  challenge: currentChallenge,\n  challenge_name: challengeName,\n  match_percent: matchPercent,\n  tool_active: currentTool,\n  brush_size: brushSize,\n  water_sources: waterCount,\n  water_particles: activeWaterParticles,\n  erosion_running: isEroding,\n  vegetation_coverage: vegPercent,\n  elevation_range: {min, max},\n  drone_scanning: isScanning,\n  sculptor_mood: sculptorMood,\n  complete: isComplete,\n  stars: starsEarned\n};\n```",
+      "difficulty": "hard",
+      "tags": [
+        "terrain",
+        "sculpting",
+        "erosion",
+        "water-simulation",
+        "heightmap",
+        "geology",
+        "god-game",
+        "procedural"
+      ],
+      "expected_assets": [
+        "sculptor",
+        "survey_drone",
+        "fossil",
+        "terrain_block"
+      ],
+      "criteria": [
+        {
+          "id": "terrain_rendering",
+          "description": "128×128 heightmap rendered as colored mesh. Elevation-based coloring (water/sand/grass/rock/snow). Real-time vertex updates. Lighting with normals.",
+          "check_type": "visual",
+          "verification_hint": "Verify terrain mesh visible with elevation colors. Check water (blue) at low, snow (white) at high. Verify mesh updates when sculpting. Check lighting responds to slopes."
+        },
+        {
+          "id": "raise_lower_tools",
+          "description": "Left-click raises terrain, right-click lowers. Brush size adjustable (scroll). Gaussian falloff. Smooth deformation.",
+          "check_type": "interaction",
+          "verification_hint": "Left-click drag, verify terrain rises. Right-click drag, verify lowers. Scroll, verify brush_size changes. Check smooth falloff (not sharp edges)."
+        },
+        {
+          "id": "water_flow",
+          "description": "Water added flows downhill. Pools in depressions (lakes). Carves channels. Animated surface. River paths visible.",
+          "check_type": "physics",
+          "verification_hint": "Add water (W+click) on slope, verify it flows downhill. Create depression, verify lake forms. Check water particles move. Verify channel carving over time."
+        },
+        {
+          "id": "erosion_simulation",
+          "description": "E key runs erosion (hydraulic/thermal/wind). Terrain changes over 5s simulation. Steep slopes collapse. Valleys deepen.",
+          "check_type": "physics",
+          "verification_hint": "Press E, verify erosion_running=true. Watch terrain change (steep slopes smooth, valleys deepen). Check sediment transport. Verify natural-looking result."
+        },
+        {
+          "id": "ghost_overlay_matching",
+          "description": "Target terrain shown as translucent overlay. Match percentage calculated. Difference heatmap shows where to work. >85% = pass.",
+          "check_type": "visual",
+          "verification_hint": "Verify ghost overlay visible. Check match_percent updates as you sculpt. Toggle difference heatmap, verify red/blue areas. Reach 85%, verify pass."
+        },
+        {
+          "id": "vegetation",
+          "description": "P key plants vegetation. Grass on gentle slopes, trees on moderate, none on steep. Roots stabilize (reduce erosion). Coverage tracked.",
+          "check_type": "interaction",
+          "verification_hint": "Press P+drag, verify vegetation appears. Check slope-dependent placement. Verify vegetation_coverage increases. Check erosion reduction with plants."
+        },
+        {
+          "id": "challenge_progression",
+          "description": "4 challenges: valley, volcano, archipelago, canyon. Each teaches different tools. Progression on matching target.",
+          "check_type": "state_change",
+          "verification_hint": "Complete challenge 1, verify challenge advances. Check each has distinct target shape. Verify tools taught differ. Check progression."
+        },
+        {
+          "id": "survey_drone",
+          "description": "Survey drone (fox.glb) scans terrain. Contour map overlay (C key). Reports elevation stats. Reacts to match quality.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify drone flies over terrain. Press C, verify contour overlay. Click drone, verify stats. Check drone points at problem areas when match low."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)",
+  "taxonomy": {
+    "category": null,
+    "change_profile": null,
+    "input_mode": null,
+    "difficulty_target": null,
+    "role": "seed",
+    "counted_in_116": false
+  }
+}

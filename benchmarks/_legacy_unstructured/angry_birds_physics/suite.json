@@ -1,0 +1,111 @@
+{
+  "name": "Angry Birds: Siege Physics",
+  "description": "物理弹射解谜：弹弓发射、抛物线弹道、可破坏结构（积木受冲击倒塌）、猪目标、多关卡。核心难点是真实物理（重力弹道+碰撞冲量+结构稳定性），模型常在此翻车。所有判定基于 __arena_state 的键盘可触发变化（state_diff 通道）。",
+  "version": "1.0",
+  "difficulty_tier": "expert",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)",
+  "assets": {
+    "bird": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated creature - the projectile bird (repurposed)"
+    },
+    "pig": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - the pig target (repurposed)"
+    },
+    "block": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - destructible structure block"
+    },
+    "treasure": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - level goal / star reward"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Build with Three.js r128 via CDN (https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js) + GLTFLoader + DRACOLoader scripts. Do NOT use APIs added after r128.\n2. Use Arena.AssetLoader (from /assets/_shared/arena-engine.js) to load the GLB assets; it auto-configures DRACOLoader.\n3. Expose window.__arena_state every frame with EXACTLY the fields in the STATE CONTRACT below.\n4. Every state field must change via KEYBOARD input (arrows/Space/Enter/R) so automated verification can trigger it — do NOT gate required state behind mouse-only interaction. Aiming uses arrow keys (angle), Space charges power, Enter fires.\n5. Implement REAL physics: projectile gravity, collision impulse, and structural toppling. Do NOT fake it with canned animations.\n6. Write a complete, working implementation that fully realizes ALL features below — prioritize correctness over line count.",
+  "prompts": [
+    {
+      "id": "siege_physics",
+      "text": "Build an Angry Birds-style physics puzzle game as a single self-contained HTML file using Three.js.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script src=\"https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js\"></script>\n<script src=\"/assets/_shared/arena-engine.js\"></script>\n<script src=\"https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js\"></script>\n<script src=\"https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/DRACOLoader.js\"></script>\n<script>\n// YOUR CODE HERE\n</script>\n</body></html>\n```\n\n## FEATURES\n\n### 1. PHYSICS ENGINE (the hard part — must be real)\n- Implement a 2D rigid-body physics simulation (side view, x-y plane):\n  - Gravity: constant downward acceleration (e.g. 9.8 scaled)\n  - Bodies: rectangles (blocks) and circles (birds/pigs) with position, velocity, angle, angular velocity, mass\n  - Integration: semi-implicit Euler each fixed timestep\n  - Collision detection: AABB broadphase + circle-rect / rect-rect narrowphase\n  - Collision response: impulse-based with restitution (bounce) and friction\n  - Structural toppling: stacked blocks fall when their support is removed or hit hard enough (center-of-mass beyond support base → topple)\n- This must be a genuine simulation, NOT scripted animation.\n\n### 2. SLINGSHOT & PROJECTILE\n- A slingshot at the left launches the bird (fox.glb)\n- Aim: Up/Down arrows adjust launch angle (0-90°)\n- Charge: hold Space to charge power (0-100%), release to set\n- Fire: Enter launches the bird at the set angle + power\n- The bird follows a real parabolic trajectory under gravity\n- Trajectory preview: dotted arc showing predicted path while aiming\n\n### 3. DESTRUCTIBLE STRUCTURES\n- Structures made of stacked blocks (box_animated.glb): towers, walls, arches\n- Blocks have HP; a hard impact (high impulse) damages/destroys them\n- Destroyed blocks removed; blocks above fall (topple) due to gravity\n- 3 levels with different structures:\n  - Level 1: simple tower (3 blocks)\n  - Level 2: two towers + arch\n  - Level 3: fortified structure (multiple layers)\n\n### 4. PIG TARGETS\n- Pigs (cesium_man.glb) placed on/behind structures\n- A pig is killed when hit by the bird or a falling block (sufficient impulse)\n- Level cleared when all pigs killed\n- Limited birds per level (e.g. 3); running out before clearing = level failed\n\n### 5. SCORING & STARS\n- Score: pigs killed + blocks destroyed + unused birds bonus\n- Stars: 1-3 per level based on score thresholds\n- Total stars across 3 levels\n\n### STATE CONTRACT (window.__arena_state, update every frame)\n```javascript\nwindow.__arena_state = {\n  level: number,                    // current level (1-3)\n  launch_angle: number,             // current aim angle (degrees)\n  charge_power: number,             // current charge (0-100)\n  bird_in_flight: boolean,          // is a bird flying\n  bird_x: number, bird_y: number,   // bird position\n  birds_remaining: number,          // birds left this level\n  pigs_alive: number,               // pigs remaining\n  pigs_total: number,               // pigs at level start\n  blocks_remaining: number,         // blocks remaining\n  pigs_killed_total: number,        // total pigs killed\n  blocks_destroyed_total: number,\n  level_cleared: boolean,\n  level_failed: boolean,\n  stars: number,                    // stars earned current level\n  total_stars: number,\n  game_won: boolean,                // all 3 levels cleared\n  fps: number\n};\n```\n\n### QUALITY\n- Physics must be real: bird follows a parabola, blocks topple when unsupported\n- Aiming with arrows + charge with Space + fire with Enter must all work via keyboard\n- Pigs die on sufficient impact; levels clear when all pigs dead\n- No console errors on load",
+      "difficulty": "expert",
+      "tags": ["physics", "projectile", "destructible", "puzzle", "rigid-body", "collision", "structural", "long-horizon"],
+      "expected_assets": ["bird", "pig", "block", "treasure"],
+      "criteria": [
+        {
+          "id": "aim_angle_arrows",
+          "description": "Up/Down arrows change launch_angle.",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Press ArrowUp; assert launch_angle increased. Press ArrowDown; assert it decreased."
+        },
+        {
+          "id": "charge_power_space",
+          "description": "Holding Space increases charge_power; releasing stops it.",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Hold Space; assert charge_power increases over time. Release; assert it stops increasing."
+        },
+        {
+          "id": "fire_launches_bird",
+          "description": "Pressing Enter launches the bird (bird_in_flight=true, bird position changes over time following a parabola).",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Charge then press Enter; assert bird_in_flight==true and bird_x/bird_y change over time. Verify bird_y rises then falls (parabola)."
+        },
+        {
+          "id": "projectile_gravity",
+          "description": "The bird follows a real parabolic trajectory (bird_y rises then falls under gravity; bird_x advances steadily).",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Sample bird_y over the flight: assert it increases then decreases (arc). Verify bird_x increases monotonically."
+        },
+        {
+          "id": "blocks_destructible",
+          "description": "A bird impact reduces blocks_remaining (blocks destroyed on sufficient impulse).",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Fire bird into a structure; assert blocks_remaining decreased and blocks_destroyed_total increased."
+        },
+        {
+          "id": "structural_toppling",
+          "description": "Removing/destroying a support block causes blocks above to fall (their y decreases over time).",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Destroy a base block; assert blocks above change position (fall) over subsequent frames."
+        },
+        {
+          "id": "pig_killed_on_impact",
+          "description": "A pig hit by bird or falling block is killed (pigs_alive decreases, pigs_killed_total increases).",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Hit a pig with the bird; assert pigs_alive decreased and pigs_killed_total increased."
+        },
+        {
+          "id": "level_clear",
+          "description": "Killing all pigs sets level_cleared=true; level advances.",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Kill all pigs; assert level_cleared==true and level increments."
+        },
+        {
+          "id": "limited_birds_fail",
+          "description": "Running out of birds before clearing pigs sets level_failed=true.",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Use all birds without clearing pigs; assert level_failed==true when birds_remaining==0 and pigs_alive>0."
+        },
+        {
+          "id": "stars_and_win",
+          "description": "Clearing a level awards stars; clearing all 3 levels sets game_won=true and total_stars.",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Clear levels; assert stars/total_stars increase. Clear all 3; assert game_won==true."
+        },
+        {
+          "id": "no_load_errors",
+          "description": "The page loads with no console errors and all 4 GLB assets return HTTP 200.",
+          "evidence_channel": "console_error",
+          "verification_hint": "Assert console_errors has no error-level entries; assert asset_requests all ok==true."
+        }
+      ]
+    }
+  ],
+  "taxonomy": {
+    "category": null,
+    "change_profile": null,
+    "input_mode": null,
+    "difficulty_target": null,
+    "role": "seed",
+    "counted_in_116": false
+  }
+}

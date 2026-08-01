@@ -1,0 +1,113 @@
+{
+  "name": "Disaster Response: Rescue Ops",
+  "description": "灾难救援指挥：地震/火灾/洪水场景中，调度救援队、规划疏散路线、管理资源（医疗/消防/工程）。实时多Agent模拟，建筑倒塌物理，时间压力下的优先级决策。测试多Agent调度、路径规划、资源管理、危机决策。",
+  "version": "1.0",
+  "assets": {
+    "rescuer": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - rescue worker / civilian"
+    },
+    "rescue_dog": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - rescue dog that finds survivors"
+    },
+    "medal": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - rescue medal / commendation"
+    },
+    "rubble_block": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - rubble / building debris"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. All 4 GLB assets MUST be loaded and visible.\n6. Immediately playable on load.\n7. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n8. Code length: as much as needed for full implementation.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "rescue_command",
+      "text": "Build a disaster response command game on top of the pre-provided arena-engine.js base library. The player commands rescue operations across 3 disaster scenarios, dispatching teams and managing resources under time pressure.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## GAME DESIGN\n\n### GOAL\nManage 3 disaster scenarios. In each: rescue survivors, contain hazards, evacuate civilians. Score = lives saved. Lose if too many casualties or time expires.\n\n### THE CITY (3D top-down)\n- 12-block city: buildings (10-40m), roads, park, hospital, river\n- Buildings: colored boxes, some with people inside (dots at windows)\n- Roads: grid, some blocked by rubble (reroute!)\n- Hospital: safe zone (green cross)\n- Command post: player HQ (bottom corner)\n\n### DISASTER SCENARIOS\n1. EARTHQUAKE (structural collapse):\n   - 5 buildings damaged (cracked, leaning)\n   - 3 collapsed (rubble piles, survivors trapped underneath)\n   - Aftershocks every 45s (more damage, teams knocked down)\n   - Gas leaks (fire risk at 2 locations)\n   - Priority: extract trapped survivors before aftershocks\n\n2. FIRE (spreading blaze):\n   - Fire starts in 1 building, spreads to adjacent (wind-driven)\n   - Spread rate: 1 building per 20s (faster with wind)\n   - Smoke: civilians in smoke lose health\n   - Fire trucks: spray water (contain, extinguish)\n   - Priority: evacuate before fire spreads, contain blaze\n\n3. FLOOD (rising water):\n   - River overflows, water level rises (1m per 30s)\n   - Low areas flood first (buildings < 5m)\n   - Civilians trapped on rooftops (need boats/helicopter)\n   - Roads become impassable (water > 0.5m)\n   - Priority: rooftop rescues before water rises\n\n### RESOURCES (dispatchable units)\n- RESCUE TEAMS (rescuer.glb × 4, orange uniforms):\n  - Extract trapped survivors (10s per person)\n  - Carry to hospital\n  - Speed: 5 m/s, can climb rubble\n- FIRE TRUCKS (red boxes × 2):\n  - Spray water (extinguish 1 building in 15s)\n  - Must be on adjacent road\n  - Water supply: limited (refill at hydrant)\n- MEDIC UNITS (white boxes × 2):\n  - Heal injured civilians on site\n  - Stabilize for transport\n- ENGINEERING (yellow boxes × 2):\n  - Clear rubble from roads (20s)\n  - Shore up damaged buildings (prevent collapse)\n  - Shut off gas (prevent fire)\n- RESCUE DOGS (fox.glb × 2):\n  - Detect trapped survivors (bark at location!)\n  - Faster search than teams\n  - Cannot extract, only locate\n- HELICOPTER (1):\n  - Rooftop extraction (flood scenario)\n  - 1 person per trip, 15s round trip\n\n### CIVILIANS (multi-agent)\n- 60 civilians (tiny cesium_man.glb, varied colors)\n- States: safe (indoors), evacuating (walking to hospital), trapped (rubble/rooftop), injured (need medic), panicked (random movement)\n- Behavior:\n  - Evacuate when alarm sounds (follow roads)\n  - Panic if hazard approaches (run randomly — harder to save!)\n  - Injured: crawl slowly, need medic\n  - Trapped: wait for rescue (timer — die if too late!)\n- Health: decreases from hazards (fire/smoke/water/collapse)\n- Death: if health 0 or trapped too long (casualty counter)\n\n### COMMAND INTERFACE\n- Click unit: select (highlight ring)\n- Click location: dispatch selected unit (path shown)\n- Shift+click: queue multiple orders\n- Priority system: units auto-prioritize nearest/urgent\n- Unit status panel: busy/idle/en-route (with ETA)\n- Alert feed: \"TRAPPED SURVIVOR at Block 7\" \"FIRE SPREADING to Block 3\"\n- Minimap: overview with all units/civilians/hazards\n\n### TIME PRESSURE\n- Scenario timer: 5 minutes each\n- Survivor timers: trapped civilians have 60-120s before death\n- Aftershock/fire/flood progression: escalating threat\n- Score multiplier: faster rescue = more points\n\n### RESCUE DOG MECHANIC\n- Dogs patrol rubble automatically\n- On finding survivor: runs to spot, barks (visual: \"!\" + bark rings)\n- Marks location: glowing beacon appears\n- Player: dispatch rescue team to marked spot\n- Dogs 3x faster at finding than manual search\n\n### SCORING\n- Lives saved: rescued civilians (primary)\n- Casualties: deaths (heavy penalty)\n- Speed: average rescue time\n- Efficiency: units used vs available\n- Grade: Medal of Valor / Commendation / Duty Done / Review Required\n\n### WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  scenario: currentScenario,\n  scenario_name: scenarioName,\n  civilians_total: totalCivilians,\n  rescued: rescuedCount,\n  casualties: casualtyCount,\n  trapped: trappedCount,\n  injured: injuredCount,\n  units_deployed: deployedUnits,\n  units_idle: idleUnits,\n  active_hazards: hazardCount,\n  fire_buildings: burningCount,\n  water_level: floodLevel,\n  aftershock_timer: aftershockSeconds,\n  time_remaining: secondsLeft,\n  dog_alerts: dogAlertCount,\n  complete: isComplete,\n  grade: currentGrade || 'pending'\n};\n```",
+      "difficulty": "expert",
+      "tags": [
+        "disaster",
+        "rescue",
+        "multi-agent",
+        "resource-management",
+        "triage",
+        "time-pressure",
+        "command",
+        "simulation"
+      ],
+      "expected_assets": [
+        "rescuer",
+        "rescue_dog",
+        "medal",
+        "rubble_block"
+      ],
+      "criteria": [
+        {
+          "id": "city_and_civilians",
+          "description": "City with buildings, roads, hospital. 60 civilians visible. Civilians have states (safe/evacuating/trapped/injured). Movement visible.",
+          "check_type": "scene_graph",
+          "verification_hint": "Verify city layout (buildings, roads). Check civilians_total=60. Verify civilians move (evacuating). Check trapped/injured states visible. Verify hospital marked."
+        },
+        {
+          "id": "unit_dispatch",
+          "description": "Click unit to select, click location to dispatch. Path shown. Units move to target. Multiple unit types with different abilities.",
+          "check_type": "interaction",
+          "verification_hint": "Click rescue team, verify selected. Click location, verify dispatch (path shown, unit moves). Check different unit types. Verify units_deployed updates."
+        },
+        {
+          "id": "rescue_mechanic",
+          "description": "Rescue teams extract trapped survivors (10s). Carry to hospital. rescued count increases. Trapped have timers (die if too late).",
+          "check_type": "interaction",
+          "verification_hint": "Dispatch team to trapped survivor, verify extraction (10s). Verify rescued increases. Check trapped timer. If too late, verify casualty."
+        },
+        {
+          "id": "hazard_progression",
+          "description": "Scenario-specific hazards escalate: aftershocks (earthquake), fire spread, rising flood. Hazards damage buildings/civilians over time.",
+          "check_type": "state_change",
+          "verification_hint": "In fire scenario, verify fire spreads (burningCount increases). In flood, verify water_level rises. In earthquake, verify aftershocks (timer + damage). Check hazard effects."
+        },
+        {
+          "id": "fire_containment",
+          "description": "Fire trucks spray water to extinguish. Fire spreads to adjacent buildings. Wind affects spread. Water supply limited.",
+          "check_type": "interaction",
+          "verification_hint": "In fire scenario, dispatch fire truck to burning building. Verify extinguishing (15s). Check fire doesn't spread to sprayed building. Verify water refill mechanic."
+        },
+        {
+          "id": "rescue_dogs",
+          "description": "Rescue dogs (fox.glb) locate trapped survivors. Bark at location (alert). Mark with beacon. Faster than manual search.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Watch dogs patrol rubble. On find, verify bark alert and beacon. Check dog_alerts increases. Dispatch team to marked spot. Verify dogs faster than manual."
+        },
+        {
+          "id": "civilian_behavior",
+          "description": "Civilians evacuate on alarm, panic near hazards, injured crawl, trapped wait. Different behaviors per state. Health system.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Sound alarm, verify civilians evacuate. Bring hazard near, verify panic. Check injured crawl. Check trapped wait with timer. Verify health decreases from hazards."
+        },
+        {
+          "id": "scenario_progression",
+          "description": "3 scenarios: earthquake, fire, flood. Each has distinct hazards and required units. Progression on completion.",
+          "check_type": "state_change",
+          "verification_hint": "Complete earthquake, verify scenario advances. Check fire scenario has spreading fire. Check flood has rising water + helicopter. Verify distinct mechanics."
+        },
+        {
+          "id": "scoring_grading",
+          "description": "Score based on lives saved, casualties, speed. Grade assigned. Timer creates pressure. Casualties heavily penalized.",
+          "check_type": "state_change",
+          "verification_hint": "Rescue civilians, verify score. Cause casualties, verify heavy penalty. Complete scenario, verify grade assigned. Check time_remaining pressure."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)",
+  "taxonomy": {
+    "category": null,
+    "change_profile": null,
+    "input_mode": null,
+    "difficulty_target": null,
+    "role": "seed",
+    "counted_in_116": false
+  }
+}

@@ -1,0 +1,99 @@
+{
+  "name": "Battle Royale: Last Stand",
+  "description": "大逃杀： shrinking 安全区、AI bot 敌人、射击战斗、拾取装备、最后一人存活。核心难点是多系统协同（缩圈伤害+bot AI+战斗+存活判定）和 bot 行为合理性。所有判定基于 __arena_state 的键盘可触发变化。",
+  "version": "1.0",
+  "difficulty_tier": "expert",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)",
+  "assets": {
+    "player": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - player character"
+    },
+    "bot": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated creature - enemy bot (repurposed)"
+    },
+    "loot": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - loot drop (weapon/armor/health)"
+    },
+    "crate": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - loot crate / cover"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Build with Three.js r128 via CDN (https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js) + GLTFLoader + DRACOLoader scripts. Do NOT use APIs added after r128.\n2. Use Arena.AssetLoader (from /assets/_shared/arena-engine.js) to load the GLB assets; it auto-configures DRACOLoader.\n3. Expose window.__arena_state every frame with EXACTLY the fields in the STATE CONTRACT below.\n4. Every state field must change via KEYBOARD input (WASD move, Space shoot, E loot, R reload) so automated verification can trigger it — do NOT gate required state behind mouse-only interaction. Aiming is auto-aim at nearest enemy for keyboard play.\n5. Implement REAL game systems: shrinking zone with damage, bot AI that moves and shoots, combat with HP, loot pickup. Do NOT fake with canned scripts.\n6. Write a complete, working implementation that fully realizes ALL features below — prioritize correctness over line count.",
+  "prompts": [
+    {
+      "id": "last_stand",
+      "text": "Build a battle royale game as a single self-contained HTML file using Three.js.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script src=\"https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js\"></script>\n<script src=\"/assets/_shared/arena-engine.js\"></script>\n<script src=\"https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js\"></script>\n<script src=\"https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/DRACOLoader.js\"></script>\n<script>\n// YOUR CODE HERE\n</script>\n</body></html>\n```\n\n## FEATURES\n\n### 1. ARENA & PLAYERS\n- A 100x100 arena with cover (crates, box_animated.glb)\n- The player (cesium_man.glb) + 9 AI bots (fox.glb) = 10 combatants\n- Top-down camera following the player\n\n### 2. MOVEMENT & COMBAT (keyboard)\n- WASD moves the player\n- Space: shoot at the nearest enemy (auto-aim for keyboard play)\n- R: reload\n- E: pick up loot when near it\n- Player has HP (100), ammo, and armor\n\n### 3. SHRINKING SAFE ZONE\n- A circular safe zone that shrinks over time (radius decreases in phases)\n- Outside the zone: take damage over time\n- Zone center may shift between phases\n- A visual ring shows the safe zone boundary\n\n### 4. BOT AI\n- Bots move around the arena, stay in the safe zone\n- Bots shoot at the player (and each other) when in range\n- Bots take damage and die\n- Bots avoid the zone edge (move toward center when outside)\n\n### 5. LOOT\n- Loot drops (damaged_helmet.glb) scattered: health packs, ammo, armor\n- Press E near loot to pick it up (restores health/ammo/armor)\n\n### 6. WIN/LOSE\n- Last one standing wins\n- Player dies (HP 0) → game_status='lost', placement = remaining+1\n- All bots dead → game_status='won' (placement 1)\n- Placement tracked (e.g. #3 of 10)\n\n### STATE CONTRACT (window.__arena_state, update every frame)\n```javascript\nwindow.__arena_state = {\n  player_hp: number,\n  player_armor: number,\n  ammo: number,\n  bots_alive: number,             // bots remaining\n  players_alive: number,          // total combatants alive (player + bots)\n  zone_radius: number,            // current safe zone radius\n  zone_phase: number,             // shrink phase\n  in_safe_zone: boolean,          // is player in safe zone\n  kills: number,                  // player's kills\n  shots_fired: number,\n  loot_collected: number,\n  outside_zone_damage_ticks: number,  // damage ticks taken outside zone\n  game_status: string,            // 'playing'|'won'|'lost'\n  placement: number|null,         // final placement (1 = winner)\n  fps: number\n};\n```\n\n### QUALITY\n- Zone must shrink over time; outside-zone damage must apply\n- Bots must move and shoot (bots_alive decreases over time)\n- Combat must work (shooting reduces enemy HP)\n- Loot pickup must work\n- No console errors on load",
+      "difficulty": "expert",
+      "tags": ["battle-royale", "ai", "shrinking-zone", "combat", "loot", "multi-agent", "long-horizon"],
+      "expected_assets": ["player", "bot", "loot", "crate"],
+      "criteria": [
+        {
+          "id": "player_movement",
+          "description": "WASD moves the player (position changes).",
+          "evidence_channel": "state_diff",
+          "verification_hint": "This criterion needs player position; verify via in_safe_zone changes when moving, or add player position to state. Press WASD; assert player moves."
+        },
+        {
+          "id": "shoot_reduces_enemy",
+          "description": "Pressing Space fires (shots_fired increases) and reduces enemy HP (bots_alive eventually decreases).",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Press Space near a bot; assert shots_fired increased. Over time, assert bots_alive decreases."
+        },
+        {
+          "id": "zone_shrinks",
+          "description": "The safe zone radius decreases over time (zone_radius decreases, zone_phase increases).",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Sample zone_radius over time; assert it decreases. Verify zone_phase increases."
+        },
+        {
+          "id": "outside_zone_damage",
+          "description": "Being outside the safe zone causes damage (outside_zone_damage_ticks increases, player_hp decreases).",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Move player outside the zone; assert outside_zone_damage_ticks increases and player_hp decreases."
+        },
+        {
+          "id": "bots_ai_active",
+          "description": "Bots move and fight (bots_alive decreases over time even without player action; bots stay in zone).",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Observe over time; assert bots_alive decreases (bots fight each other). Verify players_alive decreases."
+        },
+        {
+          "id": "loot_pickup",
+          "description": "Pressing E near loot picks it up (loot_collected increases, health/ammo/armor restored).",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Move near loot, press E; assert loot_collected increased and a stat (hp/ammo/armor) increased."
+        },
+        {
+          "id": "reload",
+          "description": "Pressing R reloads ammo.",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Fire to reduce ammo, press R; assert ammo restored."
+        },
+        {
+          "id": "win_lose_placement",
+          "description": "Player death sets game_status='lost' with placement; all bots dead sets game_status='won' (placement 1).",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Kill all bots; assert game_status=='won' and placement==1. (Or die; assert game_status=='lost' and placement set.)"
+        },
+        {
+          "id": "no_load_errors",
+          "description": "The page loads with no console errors and all 4 GLB assets return HTTP 200.",
+          "evidence_channel": "console_error",
+          "verification_hint": "Assert console_errors has no error-level entries; assert asset_requests all ok==true."
+        }
+      ]
+    }
+  ],
+  "taxonomy": {
+    "category": null,
+    "change_profile": null,
+    "input_mode": null,
+    "difficulty_target": null,
+    "role": "seed",
+    "counted_in_116": false
+  }
+}

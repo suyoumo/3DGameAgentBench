@@ -1,0 +1,119 @@
+{
+  "name": "Roguelike: Depths of Ash",
+  "description": "长程 Roguelike：程序化生成地牢、回合制移动、永久死亡、道具与装备、角色成长、多楼层推进。所有判定基于 __arena_state 的键盘可触发变化（state_diff 通道），不依赖鼠标。",
+  "version": "1.0",
+  "difficulty_tier": "expert",
+  "assets": {
+    "hero": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - player character"
+    },
+    "monster": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated creature - dungeon monster"
+    },
+    "item": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - dungeon item / artifact"
+    },
+    "tile": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - dungeon tile / chest"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Build with the three.js r185 bundled with this host (see THREE.JS STACK below); GLTFLoader and DRACOLoader come attached to `THREE` by arena-boot.js.\n2. Use Arena.AssetLoader (from /assets/_shared/arena-engine.js) to load the GLB assets; it auto-configures DRACOLoader.\n3. Expose window.__arena_state every frame with EXACTLY the fields in the STATE CONTRACT below.\n4. Every state field must change via KEYBOARD input (WASD/arrows/Space/E/Q/G/1-3) so automated verification can trigger it — do NOT gate any required state behind mouse-only interaction.\n5. Write a complete, working implementation that fully realizes ALL features below — prioritize correctness over line count.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "depths_of_ash",
+      "text": "Build a turn-based roguelike dungeon crawler as a single self-contained HTML file using Three.js.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR CODE HERE\n</script>\n</body></html>\n```\n\n## FEATURES\n\n### 1. PROCEDURAL DUNGEON\n- Generate a grid dungeon (e.g. 30x30) with rooms and corridors (randomized each run)\n- Walls block movement; floors are walkable\n- Stairs down to the next floor (deeper = harder)\n\n### 2. TURN-BASED MOVEMENT\n- Player (cesium_man.glb) moves one tile per keypress (WASD/arrows)\n- Each player move = 1 turn; monsters act after the player\n- Bump-to-attack: moving into a monster attacks it\n\n### 3. MONSTERS\n- Monsters (fox.glb) placed per floor (more/deeper floors)\n- Monster AI: move toward player when in range, attack adjacently\n- Monster HP; killed monsters removed, grant XP\n\n### 4. ITEMS & INVENTORY\n- Items scattered: potions (heal), weapons (+attack), armor (+defense)\n- Walk over an item to pick it up (auto-collect)\n- Press 1 to use a potion; weapons/armor auto-equip (upgrade stats)\n- Press G to pick up an item on your tile (if manual pickup)\n\n### 5. CHARACTER PROGRESSION\n- XP from kills; level up increases HP/attack\n- Permadeath: HP <= 0 → game over, run ends, must restart (new dungeon)\n\n### 6. FLOORS\n- Reaching stairs and pressing E descends to the next floor (floor_number increases)\n- Deeper floors: more monsters, better items\n\n### STATE CONTRACT (window.__arena_state, update every frame)\n```javascript\nwindow.__arena_state = {\n  player_x: number, player_y: number,   // grid position (changes with WASD)\n  turn_count: number,                    // increments each player move\n  floor_number: number,                  // current dungeon floor\n  player_hp: number, player_max_hp: number,\n  player_attack: number, player_defense: number,\n  xp: number, level: number,\n  monsters_alive: number,                // monsters on current floor\n  monsters_killed: number,\n  potions: number,                       // potions held\n  items_collected: number,\n  in_combat_recent: boolean,             // true if combat happened in last few turns\n  game_status: string,                   // 'playing'|'dead'\n  fps: number\n};\n```\n\n### QUALITY\n- All state fields must respond to keyboard input as specified\n- Dungeon must be traversable (stairs reachable)\n- Turn order must be correct (monsters act after player)\n- Permadeath must work (HP 0 → game_status='dead')\n- No console errors on load",
+      "difficulty": "expert",
+      "tags": [
+        "roguelike",
+        "procedural-generation",
+        "turn-based",
+        "permadeath",
+        "dungeon",
+        "items",
+        "progression",
+        "long-horizon"
+      ],
+      "expected_assets": [
+        "hero",
+        "monster",
+        "item",
+        "tile"
+      ],
+      "criteria": [
+        {
+          "id": "turn_movement",
+          "description": "Pressing W moves the player one tile (player_x/player_y changes) and increments turn_count.",
+          "check_type": "state_change",
+          "verification_hint": "Press KeyW (or an arrow); assert player_x or player_y changed by 1 and turn_count incremented."
+        },
+        {
+          "id": "walls_block",
+          "description": "Moving into a wall does NOT change player position.",
+          "check_type": "state_change",
+          "verification_hint": "Move toward a wall repeatedly; assert position does not change when blocked."
+        },
+        {
+          "id": "bump_attack_kills",
+          "description": "Moving into a monster attacks it; repeated bumps reduce monsters_alive and increase monsters_killed.",
+          "check_type": "state_change",
+          "verification_hint": "Move into a monster repeatedly; assert monsters_alive decreased and monsters_killed increased."
+        },
+        {
+          "id": "monster_acts_after_player",
+          "description": "Monsters move/attack after the player's turn (player takes damage when adjacent to a hostile monster over turns).",
+          "check_type": "state_change",
+          "verification_hint": "Stand adjacent to a monster and wait turns; assert player_hp decreased (monster attacked)."
+        },
+        {
+          "id": "item_pickup",
+          "description": "Moving onto an item (or pressing G) increases items_collected; potions increase the potions count.",
+          "check_type": "state_change",
+          "verification_hint": "Move onto an item tile; assert items_collected increased (and potions increased if it was a potion)."
+        },
+        {
+          "id": "potion_heals",
+          "description": "Pressing 1 with potions>0 heals player_hp and decreases potions.",
+          "check_type": "state_change",
+          "verification_hint": "Take damage, then press Digit1 with potions>0; assert player_hp increased and potions decreased."
+        },
+        {
+          "id": "leveling",
+          "description": "Killing enough monsters grants XP and levels up (level and player_max_hp increase).",
+          "check_type": "state_change",
+          "verification_hint": "Kill monsters until xp crosses threshold; assert level and player_max_hp increased."
+        },
+        {
+          "id": "floor_descent",
+          "description": "Reaching stairs and pressing E increases floor_number.",
+          "check_type": "state_change",
+          "verification_hint": "Reach the stairs tile, press KeyE; assert floor_number increased."
+        },
+        {
+          "id": "permadeath",
+          "description": "When player_hp reaches 0, game_status becomes 'dead'.",
+          "check_type": "state_change",
+          "verification_hint": "Reduce player_hp to 0 (via monster damage or test hook); assert game_status=='dead'."
+        },
+        {
+          "id": "no_load_errors",
+          "description": "The page loads with no console errors and all 4 GLB assets return HTTP 200.",
+          "check_type": "console_error",
+          "verification_hint": "Assert console_errors has no error-level entries; assert asset_requests all ok==true."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier_basis": "pre-existing, basis unrecorded",
+  "taxonomy": {
+    "category": null,
+    "change_profile": null,
+    "input_mode": null,
+    "difficulty_target": null,
+    "role": "seed",
+    "counted_in_116": false
+  }
+}

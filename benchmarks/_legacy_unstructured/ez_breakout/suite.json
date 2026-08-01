@@ -1,0 +1,72 @@
+{
+  "name": "Breakout Classic",
+  "description": "入门级经典打砖块：挡板接球、球反弹击碎砖块、计分、生命系统、胜负判定。测试碰撞检测（球-挡板-砖块）、游戏状态机、分数/生命管理、键盘控制、胜负逻辑。",
+  "version": "1.0",
+  "difficulty_tier": "easy",
+  "assets": {},
+  "system_constraints": "MANDATORY RULES:\n1. Build a complete, self-contained single-file HTML app using Canvas 2D (no external assets).\n2. Expose window.__arena_state every frame.\n3. The app must run immediately on load and fill the viewport.\n4. Write a complete, working implementation that fully realizes ALL features below — prioritize correctness over line count.",
+  "prompts": [
+    {
+      "id": "breakout",
+      "text": "Build a classic Breakout/brick-breaker game as a single self-contained HTML file using Canvas 2D.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<canvas id=\"c\"></canvas>\n<script>\n// YOUR CODE HERE — complete working implementation\n</script>\n</body></html>\n```\n\n## REQUIREMENTS\n\n### 1. GAME ELEMENTS\n- A paddle at the bottom, controlled by Left/Right arrow keys (or A/D) and mouse movement\n- A ball that moves and bounces\n- A grid of bricks at the top (at least 5 columns x 3 rows = 15 bricks)\n- Bricks have colors; hitting a brick removes it and adds score\n\n### 2. BALL PHYSICS\n- Ball moves with vx, vy; bounces off top/left/right walls\n- Ball bounces off the paddle: angle depends on where it hits the paddle (hit near edge = sharper angle)\n- Ball bounces off bricks: removes brick, reverses appropriate velocity component\n- If ball falls below the paddle (bottom of screen): lose a life\n\n### 3. GAME RULES\n- Lives: start with 3. Lose one when ball falls off bottom.\n- Score: +10 per brick (or scaled by row)\n- Win: all bricks destroyed → \"YOU WIN\"\n- Lose: lives reach 0 → \"GAME OVER\"\n- Ball resets to paddle on life loss; game restarts on key press after win/lose\n\n### 4. HUD\n- Show score and remaining lives on the canvas\n- Show win/lose message clearly\n\n### 5. STATE (expose every frame)\n```javascript\nwindow.__arena_state = {\n  score: number,\n  lives: number,\n  bricks_remaining: number,\n  bricks_total: number,\n  ball_speed: number,        // current ball speed magnitude\n  paddle_x: number,          // paddle center x\n  game_status: string,       // 'playing' | 'won' | 'lost'\n  fps: number\n};\n```\n\n### 6. QUALITY\n- Ball never gets stuck inside a brick or paddle\n- Paddle responds smoothly to input\n- Ball speed stays bounded (doesn't accelerate to infinity)\n- Game is winnable (ball can reach all bricks)",
+      "difficulty": "easy",
+      "tags": [
+        "2d",
+        "game",
+        "collision",
+        "score",
+        "state-machine",
+        "canvas",
+        "fundamentals"
+      ],
+      "expected_assets": [],
+      "criteria": [
+        {
+          "id": "game_elements_present",
+          "description": "Paddle, ball, and a grid of >=15 bricks render. bricks_total >= 15. Game starts in 'playing' status.",
+          "check_type": "visual",
+          "verification_hint": "Verify bricks_total >= 15. Verify game_status == 'playing' at start. Verify paddle and ball visible."
+        },
+        {
+          "id": "paddle_control",
+          "description": "Paddle moves with arrow keys/A-D and/or mouse. paddle_x changes with input. Paddle stays within canvas bounds.",
+          "check_type": "interaction",
+          "verification_hint": "Press ArrowRight, verify paddle_x increases. Press ArrowLeft, verify it decreases. Verify paddle stays within [0, width]."
+        },
+        {
+          "id": "ball_movement_and_bounce",
+          "description": "Ball moves continuously and bounces off walls and paddle. ball_speed stays bounded. Ball reverses direction at top/side walls.",
+          "check_type": "physics",
+          "verification_hint": "Verify ball position changes over time. Verify ball_speed is finite and bounded. Verify ball bounces (velocity sign changes) at walls."
+        },
+        {
+          "id": "brick_breaking_scoring",
+          "description": "Ball hitting a brick removes it and increases score. bricks_remaining decreases, score increases.",
+          "check_type": "interaction",
+          "verification_hint": "When ball hits a brick, verify bricks_remaining decreases by 1 and score increases. Verify brick disappears visually."
+        },
+        {
+          "id": "lives_and_gameover",
+          "description": "Ball falling below paddle loses a life. Lives reach 0 → game_status='lost'. 3 lives at start.",
+          "check_type": "state_change",
+          "verification_hint": "Verify lives starts at 3. Let ball fall off bottom, verify lives decreases. At lives=0, verify game_status=='lost'."
+        },
+        {
+          "id": "win_condition",
+          "description": "Destroying all bricks sets game_status='won'. bricks_remaining reaches 0 triggers win.",
+          "check_type": "state_change",
+          "verification_hint": "When bricks_remaining reaches 0, verify game_status=='won'. (May need to programmatically clear bricks to test.)"
+        }
+      ]
+    }
+  ],
+  "difficulty_tier_basis": "structural: asset-less 2D/DOM suite",
+  "taxonomy": {
+    "category": null,
+    "change_profile": null,
+    "input_mode": null,
+    "difficulty_target": null,
+    "role": "deprecated",
+    "counted_in_116": false
+  }
+}

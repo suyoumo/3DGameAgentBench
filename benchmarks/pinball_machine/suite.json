@@ -423,5 +423,13 @@
     }
   ],
   "difficulty_tier": "hard",
-  "difficulty_tier_basis": "structural: multi-body physics with impulse forces modifying core simulation, event-driven scoring across 5 systems, tilt modifying gravity vector, multi-ball creating parallel physics objects"
+  "difficulty_tier_basis": "structural: multi-body physics with impulse forces modifying core simulation, event-driven scoring across 5 systems, tilt modifying gravity vector, multi-ball creating parallel physics objects",
+  "taxonomy": {
+    "category": null,
+    "change_profile": null,
+    "input_mode": null,
+    "difficulty_target": null,
+    "role": "seed",
+    "counted_in_116": false
+  }
 }

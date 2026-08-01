@@ -1,0 +1,78 @@
+{
+  "name": "Flappy Bird Clone",
+  "description": "中等难度 Flappy Bird：点击/空格拍翅对抗重力、穿越程序化生成的管道间隙、碰撞即死、计分、加速。组合重力物理、AABB碰撞检测、程序化障碍生成、滚动相机、难度递增。比入门题多机制协同。",
+  "version": "1.0",
+  "difficulty_tier": "medium",
+  "assets": {},
+  "system_constraints": "MANDATORY RULES:\n1. Build a complete, self-contained single-file HTML app using Canvas 2D (no external assets).\n2. Expose window.__arena_state every frame.\n3. The app must run immediately on load and fill the viewport.\n4. Write a complete, working implementation that fully realizes ALL features below — prioritize correctness over line count.",
+  "prompts": [
+    {
+      "id": "flappy_bird",
+      "text": "Build a Flappy Bird clone as a single self-contained HTML file using Canvas 2D.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<canvas id=\"c\"></canvas>\n<script>\n// YOUR CODE HERE — complete working implementation\n</script>\n</body></html>\n```\n\n## REQUIREMENTS\n\n### 1. BIRD PHYSICS\n- A bird (circle or simple shape) affected by gravity (constant downward acceleration)\n- Click / Space / ArrowUp: apply an upward impulse (flap) — sets vy to a negative value\n- Bird velocity integrates each frame; position follows velocity\n- Bird rotates based on velocity (nose up when rising, nose-dive when falling) — visual only is fine\n\n### 2. PIPES (OBSTACLES)\n- Pipes scroll from right to left at constant speed\n- Each pipe pair: a top pipe and bottom pipe with a vertical GAP the bird must fly through\n- Gap position is randomized per pipe pair\n- Pipes spawn at regular intervals (distance-based)\n- Old pipes removed when off-screen left\n\n### 3. COLLISION & DEATH\n- Bird colliding with any pipe → game over\n- Bird hitting the ground (bottom) or flying off the top → game over\n- Use AABB or circle-rect collision\n\n### 4. SCORING\n- +1 score each time the bird passes a pipe pair (bird x > pipe x)\n- Score displayed prominently\n- Difficulty ramp: pipe gap shrinks slightly and/or scroll speed increases as score grows\n\n### 5. GAME FLOW\n- Start screen: \"Click to start\" (bird waits, no physics until start)\n- Playing: physics + pipes active\n- Game over: show final score + \"Click to restart\"\n- Restart resets everything\n\n### 6. STATE (expose every frame)\n```javascript\nwindow.__arena_state = {\n  bird_y: number,\n  bird_vy: number,\n  score: number,\n  pipes_on_screen: number,\n  gap_size: number,        // current vertical gap (should shrink with difficulty)\n  scroll_speed: number,    // current pipe scroll speed\n  game_status: string,     // 'ready'|'playing'|'dead'\n  flap_count: number,\n  fps: number\n};\n```\n\n### 7. QUALITY\n- Bird doesn't tunnel through pipes at high speed (collision reliable)\n- Pipes always have a passable gap (gap >= bird size + margin)\n- Smooth scrolling and flapping feel\n- Score increments exactly once per pipe pair",
+      "difficulty": "medium",
+      "tags": [
+        "2d",
+        "game",
+        "physics",
+        "collision",
+        "procedural",
+        "scrolling",
+        "difficulty-ramp"
+      ],
+      "expected_assets": [],
+      "criteria": [
+        {
+          "id": "bird_gravity_flap",
+          "description": "Bird falls under gravity (bird_vy increases when not flapping). Flapping (click/space) applies upward impulse (bird_vy becomes negative).",
+          "check_type": "physics",
+          "verification_hint": "In playing state, verify bird_vy increases over time (gravity). Trigger flap, verify bird_vy becomes negative. Verify bird_y changes accordingly."
+        },
+        {
+          "id": "pipes_spawn_scroll",
+          "description": "Pipe pairs spawn from the right and scroll left. pipes_on_screen > 0 during play. Pipes have a vertical gap.",
+          "check_type": "visual",
+          "verification_hint": "Start game, verify pipes_on_screen > 0. Verify pipes move left over time. Verify each pipe pair has a gap (gap_size > 0)."
+        },
+        {
+          "id": "collision_death",
+          "description": "Bird hitting a pipe or ground sets game_status='dead'. Collision detection works (no tunneling).",
+          "check_type": "interaction",
+          "verification_hint": "Deliberately fly bird into a pipe or the ground, verify game_status becomes 'dead'."
+        },
+        {
+          "id": "scoring_on_pass",
+          "description": "Score increments by 1 when bird passes a pipe pair. Score increments exactly once per pipe.",
+          "check_type": "state_change",
+          "verification_hint": "Fly through a pipe gap, verify score increments by 1. Verify it doesn't increment multiple times for the same pipe."
+        },
+        {
+          "id": "difficulty_ramp",
+          "description": "Difficulty increases with score: gap_size shrinks and/or scroll_speed increases as score grows.",
+          "check_type": "state_change",
+          "verification_hint": "Compare gap_size and scroll_speed at score 0 vs higher score. Verify gap shrinks or speed increases."
+        },
+        {
+          "id": "game_flow_states",
+          "description": "Game has ready → playing → dead flow. Starts in 'ready', click starts 'playing', collision → 'dead', click restarts.",
+          "check_type": "state_change",
+          "verification_hint": "Verify starts in 'ready'. Click, verify 'playing'. Die, verify 'dead'. Click again, verify resets to 'playing' with score 0."
+        },
+        {
+          "id": "passable_gaps",
+          "description": "Pipe gaps are always passable (gap_size >= bird diameter + margin). Bird can physically fit through every gap.",
+          "check_type": "visual",
+          "verification_hint": "Verify gap_size is always larger than the bird's collision size. Verify a skilled path exists through each pipe."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier_basis": "structural: asset-less 2D/DOM suite",
+  "taxonomy": {
+    "category": null,
+    "change_profile": null,
+    "input_mode": null,
+    "difficulty_target": null,
+    "role": "deprecated",
+    "counted_in_116": false
+  }
+}

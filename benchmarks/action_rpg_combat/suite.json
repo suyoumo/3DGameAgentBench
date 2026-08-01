@@ -459,5 +459,13 @@
     }
   ],
   "difficulty_tier": "hard",
-  "difficulty_tier_basis": "structural: multi-system cross-dependency chain with physics, AI, and progression interactions"
+  "difficulty_tier_basis": "structural: multi-system cross-dependency chain with physics, AI, and progression interactions",
+  "taxonomy": {
+    "category": null,
+    "change_profile": null,
+    "input_mode": null,
+    "difficulty_target": null,
+    "role": "seed",
+    "counted_in_116": false
+  }
 }

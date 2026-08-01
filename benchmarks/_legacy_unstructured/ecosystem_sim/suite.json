@@ -1,0 +1,113 @@
+{
+  "name": "Ecosystem: Balance of Life",
+  "description": "生态系统 god-game：引入物种、观察食物链、维持种群平衡。过度捕食导致崩溃，物种灭绝不可逆。有明确目标（建立稳定生态、恢复濒危物种、控制入侵物种）。测试 agent-based 模拟、平衡系统、因果推理、长期规划。",
+  "version": "1.0",
+  "assets": {
+    "ranger": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - park ranger / ecologist avatar"
+    },
+    "herbivore": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - herbivore/prey species (rabbit/deer)"
+    },
+    "artifact": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - research artifact / species trophy"
+    },
+    "plant_block": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - vegetation block / terrain feature"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. All 4 GLB assets MUST be loaded and visible.\n6. Immediately playable on load.\n7. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n8. Code length: as much as needed for full implementation.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "balance_of_life",
+      "text": "Build an ecosystem simulation god-game on top of the pre-provided arena-engine.js base library. The player is a park ecologist who must build and maintain stable ecosystems across 4 biomes.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## GAME DESIGN\n\n### GOAL\nBuild stable ecosystems in 4 biomes. Each biome starts degraded. Introduce species, manage populations, achieve balance. A stable ecosystem runs for 120 seconds with all species alive and populations in target ranges.\n\n### THE 4 BIOMES (levels)\n1. **Grassland** (tutorial): grass → rabbits → foxes\n   - Start: only grass, overgrown\n   - Goal: introduce rabbits (eat grass), then foxes (eat rabbits)\n   - Balance: grass 40-70%, rabbits 20-50, foxes 5-15\n2. **Forest**: plants → deer → wolves + birds\n   - Start: logged forest, few plants\n   - Goal: replant, introduce deer, wolves, birds (seed dispersers)\n   - Birds boost plant regrowth (symbiosis!)\n3. **Wetland**: algae → fish → herons + otters\n   - Start: polluted water (algae bloom)\n   - Goal: clean water (introduce mussels — filter!), fish, herons\n   - Otters eat fish but also eat invasive crayfish\n4. **Island**: endemic species rescue\n   - Start: invasive rats eating bird eggs\n   - Goal: remove rats (introduce rat predator), save birds, restore plants\n   - Most fragile — extinctions here are easy\n\n### SPECIES & TROPHIC LEVELS\n- PRODUCERS (plants): grass, trees, algae, aquatic plants\n  - Grow over time (spread to adjacent tiles)\n  - Eaten by herbivores\n  - Need: space, (wetland: clean water)\n- HERBIVORES: rabbits, deer, fish, birds (some)\n  - Eat plants, reproduce if fed, starve if not\n  - Eaten by carnivores\n- CARNIVORES: foxes, wolves, herons, otters\n  - Eat herbivores, reproduce if fed, starve if not\n  - Top of chain (no predators)\n- SPECIAL: mussels (filter water), rats (invasive, eat eggs)\n\n### POPULATION DYNAMICS (the simulation)\n- Each animal is an agent (fox.glb for herbivores, color-tinted per species)\n- Agents: wander, seek food, eat, reproduce (if energy high), die (starvation/old age/eaten)\n- Predation: carnivore near herbivore → chase → catch (probabilistic)\n- Reproduction: 2 fed adults nearby → offspring spawns (population +1)\n- Starvation: no food for X seconds → death (population -1)\n- Carrying capacity: limited by food availability (natural balance)\n- Visual: population graphs (line chart per species, live)\n\n### PLAYER POWERS (ecologist toolkit)\n1. INTRODUCE (click species icon, click terrain) — add 5 individuals\n   - Cost: research points (earned by observing)\n2. REMOVE (R key + click area) — humanely remove species from area\n   - For invasive species control\n3. PLANT (P key + click) — plant vegetation\n4. FEED (F key + click) — emergency feeding (temporary food)\n   - Prevents starvation but creates dependency\n5. OBSERVE (hold right-click on animal) — track individual\n   - Shows: hunger, energy, age, what it ate\n   - Earns research points\n6. FENCE (B key + drag) — build barrier (separates populations)\n7. TIME (1/2/3 keys) — simulation speed 1x/2x/4x\n\n### EXTINCTION & COLLAPSE\n- Species at 0 = EXTINCT (permanent in that biome!)\n  - Skull icon, memorial, \"Species lost forever\"\n  - Cascading effects: predator loses food, prey overpopulates\n- Overpopulation: herbivores eat all plants → starvation crash\n- Trophic cascade: remove wolves → deer explode → plants gone → deer crash\n- Collapse detection: \"ECOSYSTEM COLLAPSING\" warning (red vignette)\n- Recovery: possible if you act fast (reintroduce, replant)\n\n### RESEARCH POINTS\n- Earned by: observing animals (+1), discovering behaviors (+5), stability time (+1/10s)\n- Spent on: introductions (10-30 per species), tools\n- Forces engagement with simulation (can't just spam introductions)\n\n### RANGER (cesium_man.glb)\n- Load cesium_man.glb as ranger (scale 1.0, green uniform tint)\n- Walks around biome (WASD when in walk mode)\n- Animations:\n  - Observing: binoculars pose (when player observes)\n  - Concerned: points at problem area (when imbalance)\n  - Happy: thumbs up (when stable)\n  - Sad: head down (when extinction)\n- Click: ecosystem status report\n- Follows player camera focus\n\n### SCORING\n- Stability duration: time in balance\n- Biodiversity: species count maintained\n- No extinctions: bonus\n- Efficiency: minimal interventions\n- Stars per biome (1-3), \"Master Ecologist\" for all 4\n\n### WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  biome: currentBiome,\n  biome_name: biomeName,\n  species_alive: aliveSpeciesCount,\n  populations: {producers, herbivores, carnivores},\n  total_animals: animalCount,\n  stability_timer: stableSeconds,\n  stability_target: 120,\n  extinctions: extinctionCount,\n  research_points: researchPoints,\n  invasive_present: hasInvasive,\n  water_quality: waterQualityPercent,\n  plant_coverage: plantPercent,\n  time_speed: simSpeed,\n  ranger_mood: rangerMood,\n  collapsing: isCollapsing,\n  complete: isComplete,\n  stars: starsEarned\n};\n```",
+      "difficulty": "hard",
+      "tags": [
+        "ecosystem",
+        "simulation",
+        "agent-based",
+        "balance",
+        "food-chain",
+        "god-game",
+        "population-dynamics",
+        "causal"
+      ],
+      "expected_assets": [
+        "ranger",
+        "herbivore",
+        "artifact",
+        "plant_block"
+      ],
+      "criteria": [
+        {
+          "id": "species_introduction",
+          "description": "Player can introduce species (click icon, click terrain). Animals spawn (fox.glb color-tinted). Costs research points. Populations tracked.",
+          "check_type": "interaction",
+          "verification_hint": "Select a species, click terrain, verify animals spawn and total_animals increases. Verify research_points decreases. Check populations object updates."
+        },
+        {
+          "id": "predator_prey_dynamics",
+          "description": "Carnivores hunt herbivores (chase, catch). Herbivores eat plants. Populations fluctuate naturally. Reproduction when fed, death when starving.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Introduce herbivores + carnivores. Observe chase behavior. Verify populations change over time (herbivores decrease when hunted). Check reproduction (offspring appear)."
+        },
+        {
+          "id": "plant_growth",
+          "description": "Plants grow and spread over time. Herbivores eating reduces plant coverage. Plants regrow if not overgrazed. plant_coverage tracked.",
+          "check_type": "state_change",
+          "verification_hint": "Verify plant_coverage increases over time (growth). Add many herbivores, verify coverage drops. Remove herbivores, verify recovery."
+        },
+        {
+          "id": "balance_detection",
+          "description": "Ecosystem 'in balance' when populations in target ranges. stability_timer counts up when balanced. Resets when imbalanced. Target 120s.",
+          "check_type": "state_change",
+          "verification_hint": "Achieve balanced populations, verify stability_timer increases. Cause imbalance, verify timer resets. Check target is 120."
+        },
+        {
+          "id": "extinction_permanence",
+          "description": "Species at 0 goes extinct (permanent). Extinction shown with memorial. Cascading effects occur. extinctionCount tracked.",
+          "check_type": "state_change",
+          "verification_hint": "Starve a species to 0, verify extinctionCount increases and memorial shown. Verify species cannot be reintroduced (or is very costly). Check cascade effects."
+        },
+        {
+          "id": "trophic_cascade",
+          "description": "Removing top predator causes herbivore explosion then plant crash then herbivore crash. The simulation shows real trophic cascades.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Introduce full chain, then remove carnivores. Verify herbivores spike. Verify plants crash. Verify herbivores then crash. The classic cascade."
+        },
+        {
+          "id": "observe_and_research",
+          "description": "Right-click hold on animal observes it (hunger, energy, age). Earns research points. Points spent on introductions.",
+          "check_type": "interaction",
+          "verification_hint": "Hold right-click on animal, verify info panel (hunger/energy). Verify research_points increases. Spend points on introduction, verify decrease."
+        },
+        {
+          "id": "biome_progression",
+          "description": "4 biomes with distinct challenges (grassland, forest, wetland, island). Each has unique species and mechanics (water quality, invasives). Progression on completion.",
+          "check_type": "state_change",
+          "verification_hint": "Complete grassland, verify biome advances to forest. Check wetland has water_quality mechanic. Check island has invasive species. Verify distinct challenges."
+        },
+        {
+          "id": "ranger_feedback",
+          "description": "Ranger (cesium_man.glb) reacts to ecosystem state: concerned at imbalance, happy at stability, sad at extinction. Clickable for status report.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Cause imbalance, verify ranger_mood concerned. Achieve stability, verify happy. Cause extinction, verify sad. Click ranger, verify status report."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)",
+  "taxonomy": {
+    "category": null,
+    "change_profile": null,
+    "input_mode": null,
+    "difficulty_target": null,
+    "role": "seed",
+    "counted_in_116": false
+  }
+}

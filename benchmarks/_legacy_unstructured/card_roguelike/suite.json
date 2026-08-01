@@ -1,0 +1,125 @@
+{
+  "name": "Card Roguelike: Spire of Echoes",
+  "description": "长程卡牌肉鸽（Slay the Spire 风格）：卡组构建、回合制卡牌战斗、能量/抽牌、遗物、地图节点推进、Boss。多系统协同。所有判定基于 __arena_state 的键盘可触发变化（state_diff 通道），不依赖鼠标。",
+  "version": "1.0",
+  "difficulty_tier": "expert",
+  "assets": {
+    "hero": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - player character"
+    },
+    "enemy": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated creature - enemy / boss"
+    },
+    "relic": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - relic / reward"
+    },
+    "card": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - card / map node"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Build with the three.js r185 bundled with this host (see THREE.JS STACK below); GLTFLoader and DRACOLoader come attached to `THREE` by arena-boot.js.\n2. Use Arena.AssetLoader (from /assets/_shared/arena-engine.js) to load the GLB assets; it auto-configures DRACOLoader.\n3. Expose window.__arena_state every frame with EXACTLY the fields in the STATE CONTRACT below.\n4. Every state field must change via KEYBOARD input (WASD/arrows/Space/E/Q/1-9/Tab/Enter) so automated verification can trigger it — do NOT gate any required state behind mouse-only interaction.\n5. Write a complete, working implementation that fully realizes ALL features below — prioritize correctness over line count.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "spire_of_echoes",
+      "text": "Build a deck-building card roguelike (Slay the Spire style) as a single self-contained HTML file using Three.js (for the scene) + DOM (for cards/UI).\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR CODE HERE\n</script>\n</body></html>\n```\n\n## FEATURES\n\n### 1. MAP PROGRESSION\n- A node map with floors; each floor has nodes (combat / elite / rest / reward / boss)\n- Player advances floor by floor (press Enter to enter the next node)\n- The final floor is a Boss\n\n### 2. DECK & CARDS\n- Player has a deck of cards (Strike: deal damage, Defend: gain block, etc.)\n- Each combat: draw a hand of 5 cards\n- Cards cost energy to play\n\n### 3. TURN-BASED CARD COMBAT\n- Player and enemy (fox.glb) have HP and block\n- Energy: 3 per turn; playing a card costs energy\n- Play a card with number keys (1-5 for hand slots) — e.g. 1 plays the first card\n- Strike deals damage to the enemy; Defend grants block\n- End turn with Space (or E); enemy then acts (attacks or defends)\n- Block absorbs incoming damage; resets each turn\n\n### 4. REWARDS & RELICS\n- Winning a combat grants a card reward (add to deck) and gold\n- Relics (damaged_helmet.glb) grant passive bonuses (e.g. +1 energy, start with block)\n- Rest nodes heal the player\n\n### 5. WIN/LOSE\n- Player HP <= 0 → game over (run ends)\n- Defeat the Boss → victory\n\n### STATE CONTRACT (window.__arena_state, update every frame)\n```javascript\nwindow.__arena_state = {\n  floor_number: number,                 // current map floor (changes with Enter)\n  node_type: string,                    // 'combat'|'elite'|'rest'|'reward'|'boss'\n  in_combat: boolean,\n  player_hp: number, player_max_hp: number,\n  player_block: number,                 // current block\n  enemy_hp: number|null,                // enemy HP in combat\n  enemy_intent: string|null,            // 'attack'|'defend'|null\n  energy: number, max_energy: number,   // energy this turn\n  hand_size: number,                    // cards in hand\n  deck_size: number,                    // total cards in deck\n  cards_played_this_turn: number,\n  turn_number: number,\n  combats_won: number,\n  relics: number,                       // relics held\n  gold: number,\n  game_status: string,                  // 'map'|'combat'|'won'|'dead'\n  fps: number\n};\n```\n\n### QUALITY\n- All state fields must respond to keyboard input as specified\n- Combat must resolve (enemy HP reaches 0 or player dies)\n- Energy must gate card play (can't play without energy)\n- Turn order must be correct (enemy acts after player ends turn)\n- No console errors on load",
+      "difficulty": "expert",
+      "tags": [
+        "card-game",
+        "roguelike",
+        "deck-building",
+        "turn-based",
+        "relics",
+        "map-progression",
+        "boss",
+        "long-horizon"
+      ],
+      "expected_assets": [
+        "hero",
+        "enemy",
+        "relic",
+        "card"
+      ],
+      "criteria": [
+        {
+          "id": "map_advances",
+          "description": "Pressing Enter advances to the next node (floor_number increases, node_type updates).",
+          "check_type": "state_change",
+          "verification_hint": "On the map, press Enter; assert floor_number increased and game_status/node_type updated."
+        },
+        {
+          "id": "combat_starts",
+          "description": "Entering a combat node sets in_combat=true and enemy_hp to a number; a hand is drawn (hand_size > 0).",
+          "check_type": "state_change",
+          "verification_hint": "Enter a combat node; assert in_combat==true, enemy_hp is a number, hand_size > 0."
+        },
+        {
+          "id": "play_card_costs_energy",
+          "description": "Playing a card (number key) decreases energy and applies its effect (Strike reduces enemy_hp; Defend increases player_block).",
+          "check_type": "state_change",
+          "verification_hint": "Play a Strike card (e.g. Digit1); assert energy decreased and enemy_hp decreased (or player_block increased for Defend)."
+        },
+        {
+          "id": "energy_gates_play",
+          "description": "When energy is 0, playing a card has no effect (cards_played_this_turn does not increase / energy stays 0).",
+          "check_type": "state_change",
+          "verification_hint": "Exhaust energy, then try to play a card; assert no energy-consuming effect occurs."
+        },
+        {
+          "id": "end_turn_enemy_acts",
+          "description": "Ending the turn (Space/E) makes the enemy act: enemy attacks reduce player_hp (mitigated by block); energy refills next turn.",
+          "check_type": "state_change",
+          "verification_hint": "End turn with Space; assert enemy acted (player_hp decreased if enemy_intent was attack), turn_number increased, energy refilled to max_energy."
+        },
+        {
+          "id": "block_mitigates",
+          "description": "player_block absorbs incoming damage (player_hp does not drop while block covers the damage).",
+          "check_type": "state_change",
+          "verification_hint": "Gain block (Defend), then take an enemy attack smaller than block; assert player_hp unchanged and player_block decreased."
+        },
+        {
+          "id": "combat_win_reward",
+          "description": "Reducing enemy_hp to 0 wins the combat (in_combat=false, combats_won increases) and grants a card (deck_size increases).",
+          "check_type": "state_change",
+          "verification_hint": "Play attacks until enemy_hp==0; assert in_combat==false, combats_won increased, deck_size increased (card reward)."
+        },
+        {
+          "id": "relic_acquisition",
+          "description": "Acquiring a relic increases relics count.",
+          "check_type": "state_change",
+          "verification_hint": "Obtain a relic (reward node or elite); assert relics increased."
+        },
+        {
+          "id": "player_death",
+          "description": "When player_hp reaches 0, game_status becomes 'dead'.",
+          "check_type": "state_change",
+          "verification_hint": "Reduce player_hp to 0; assert game_status=='dead'."
+        },
+        {
+          "id": "boss_victory",
+          "description": "Defeating the boss sets game_status='won'.",
+          "check_type": "state_change",
+          "verification_hint": "Reach and defeat the boss node; assert game_status=='won'."
+        },
+        {
+          "id": "no_load_errors",
+          "description": "The page loads with no console errors and all 4 GLB assets return HTTP 200.",
+          "check_type": "console_error",
+          "verification_hint": "Assert console_errors has no error-level entries; assert asset_requests all ok==true."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier_basis": "pre-existing, basis unrecorded",
+  "taxonomy": {
+    "category": null,
+    "change_profile": null,
+    "input_mode": null,
+    "difficulty_target": null,
+    "role": "seed",
+    "counted_in_116": false
+  }
+}

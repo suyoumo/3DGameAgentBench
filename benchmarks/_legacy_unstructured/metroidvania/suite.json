@@ -1,0 +1,99 @@
+{
+  "name": "Metroidvania: Echoes of the Deep",
+  "description": "银河恶魔城： interconnected 地图、能力门控探索（二段跳/冲刺解锁新区域）、Boss 战、收集品。核心难点是能力门控的状态机（获得能力→解锁区域）和地图连通性。所有判定基于 __arena_state 的键盘可触发变化。",
+  "version": "1.0",
+  "difficulty_tier": "expert",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)",
+  "assets": {
+    "hero": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - player hero"
+    },
+    "boss": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated creature - boss enemy (repurposed)"
+    },
+    "upgrade": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - ability upgrade item"
+    },
+    "platform": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - platform / gate"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Build with Three.js r128 via CDN (https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js) + GLTFLoader + DRACOLoader scripts. Do NOT use APIs added after r128.\n2. Use Arena.AssetLoader (from /assets/_shared/arena-engine.js) to load the GLB assets; it auto-configures DRACOLoader.\n3. Expose window.__arena_state every frame with EXACTLY the fields in the STATE CONTRACT below.\n4. Every state field must change via KEYBOARD input (WASD/arrows move, Space jump, Space-in-air double jump if unlocked, Shift dash if unlocked, E interact) so automated verification can trigger it.\n5. Implement REAL ability gating: abilities are acquired from items and unlock previously-inaccessible areas. Do NOT give all abilities from the start.\n6. Write a complete, working implementation that fully realizes ALL features below — prioritize correctness over line count.",
+  "prompts": [
+    {
+      "id": "echoes_of_the_deep",
+      "text": "Build a Metroidvania game as a single self-contained HTML file using Three.js.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script src=\"https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js\"></script>\n<script src=\"/assets/_shared/arena-engine.js\"></script>\n<script src=\"https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js\"></script>\n<script src=\"https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/DRACOLoader.js\"></script>\n<script>\n// YOUR CODE HERE\n</script>\n</body></html>\n```\n\n## FEATURES\n\n### 1. INTERCONNECTED MAP\n- A 2D side-view map (x-y plane) with multiple connected rooms/areas\n- Platforms (box_animated.glb) at various heights\n- The map has areas that are initially INACCESSIBLE (require an ability to reach)\n- A minimap showing explored rooms\n\n### 2. PLAYER MOVEMENT\n- Player (cesium_man.glb): A/D or Left/Right move, Space jump\n- Gravity + platform collision\n- Camera follows the player\n\n### 3. ABILITY GATING (the core mechanic)\n- 3 abilities acquired from upgrade items (damaged_helmet.glb) placed in the map:\n  - Double Jump: allows a second jump in mid-air (unlocks high platforms)\n  - Dash: Shift to dash horizontally (unlocks wide gaps)\n  - Ground Pound: down+jump to break fragile floors (unlocks lower areas)\n- Abilities are NOT available at start; acquired by reaching the upgrade item and pressing E\n- Areas gated behind each ability: e.g. a high platform only reachable with double jump, a wide gap only crossable with dash\n- abilities list tracks acquired abilities\n\n### 4. BOSS FIGHT\n- A boss (fox.glb) in a locked arena (unlocked after collecting abilities)\n- Boss has HP; player attacks (Space near boss) to damage it\n- Boss attacks the player (player has HP)\n- Defeating the boss → game_won\n\n### 5. COLLECTIBLES & PROGRESSION\n- Health pickups, ability upgrades\n- Rooms explored counter\n- Boss defeated → victory\n\n### STATE CONTRACT (window.__arena_state, update every frame)\n```javascript\nwindow.__arena_state = {\n  player_x: number, player_y: number,\n  player_hp: number,\n  abilities: string[],            // acquired abilities, e.g. ['double_jump','dash']\n  has_double_jump: boolean,\n  has_dash: boolean,\n  has_ground_pound: boolean,\n  rooms_explored: number,\n  collectibles_found: number,\n  boss_active: boolean,\n  boss_hp: number|null,\n  boss_defeated: boolean,\n  upgrades_collected: number,\n  game_won: boolean,\n  fps: number\n};\n```\n\n### QUALITY\n- Abilities must gate areas (can't reach certain areas without the ability)\n- Acquiring an ability must unlock new movement (double jump/dash actually work)\n- Boss fight must work (damage boss, boss dies)\n- No console errors on load",
+      "difficulty": "expert",
+      "tags": ["metroidvania", "ability-gating", "platformer", "exploration", "boss", "state-machine", "long-horizon"],
+      "expected_assets": ["hero", "boss", "upgrade", "platform"],
+      "criteria": [
+        {
+          "id": "player_movement_jump",
+          "description": "A/D moves the player; Space jumps (player_y increases then falls under gravity).",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Press A/D; assert player_x changes. Press Space; assert player_y rises then falls."
+        },
+        {
+          "id": "ability_not_at_start",
+          "description": "At start, abilities is empty and has_double_jump/has_dash are false.",
+          "evidence_channel": "state_diff",
+          "verification_hint": "At game start; assert abilities is empty and has_double_jump==false, has_dash==false."
+        },
+        {
+          "id": "acquire_double_jump",
+          "description": "Reaching the double-jump upgrade and pressing E sets has_double_jump=true and adds 'double_jump' to abilities.",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Reach the double-jump upgrade item, press E; assert has_double_jump==true and 'double_jump' in abilities."
+        },
+        {
+          "id": "double_jump_works",
+          "description": "After acquiring double jump, pressing Space twice in the air gives a second jump (player_y rises again mid-air).",
+          "evidence_channel": "state_diff",
+          "verification_hint": "After acquiring double jump, jump then press Space again mid-air; assert player_y rises a second time."
+        },
+        {
+          "id": "acquire_dash",
+          "description": "Reaching the dash upgrade and pressing E sets has_dash=true.",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Reach the dash upgrade, press E; assert has_dash==true."
+        },
+        {
+          "id": "dash_works",
+          "description": "After acquiring dash, pressing Shift dashes horizontally (player_x changes rapidly).",
+          "evidence_channel": "state_diff",
+          "verification_hint": "After acquiring dash, press Shift; assert player_x changes rapidly (dash)."
+        },
+        {
+          "id": "boss_fight",
+          "description": "The boss activates; attacking it (Space near boss) reduces boss_hp; defeating it sets boss_defeated=true and game_won=true.",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Reach the boss; assert boss_active==true and boss_hp is a number. Attack the boss; assert boss_hp decreases. Defeat it; assert boss_defeated==true and game_won==true."
+        },
+        {
+          "id": "rooms_explored",
+          "description": "Exploring new rooms increases rooms_explored.",
+          "evidence_channel": "state_diff",
+          "verification_hint": "Move to new rooms; assert rooms_explored increases."
+        },
+        {
+          "id": "no_load_errors",
+          "description": "The page loads with no console errors and all 4 GLB assets return HTTP 200.",
+          "evidence_channel": "console_error",
+          "verification_hint": "Assert console_errors has no error-level entries; assert asset_requests all ok==true."
+        }
+      ]
+    }
+  ],
+  "taxonomy": {
+    "category": null,
+    "change_profile": null,
+    "input_mode": null,
+    "difficulty_target": null,
+    "role": "seed",
+    "counted_in_116": false
+  }
+}

@@ -416,5 +416,13 @@
     }
   ],
   "difficulty_tier": "hard",
-  "difficulty_tier_basis": "structural: multi-body elastic collision with 16 objects, cue impulse entering physics loop, pocket removal modifying collision set, rules engine reading first-contact events, AI predicting physics outcomes"
+  "difficulty_tier_basis": "structural: multi-body elastic collision with 16 objects, cue impulse entering physics loop, pocket removal modifying collision set, rules engine reading first-contact events, AI predicting physics outcomes",
+  "taxonomy": {
+    "category": null,
+    "change_profile": null,
+    "input_mode": null,
+    "difficulty_target": null,
+    "role": "seed",
+    "counted_in_116": false
+  }
 }

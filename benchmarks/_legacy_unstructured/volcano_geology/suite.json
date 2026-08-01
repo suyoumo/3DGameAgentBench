@@ -1,0 +1,119 @@
+{
+  "name": "Volcano: Forces of Earth",
+  "description": "火山与地质时间沙盒：观察板块运动、岩浆房压力积累、喷发模拟。玩家可以钻探监测、疏导岩浆、改变地形。有地质时间尺度（百万年压缩）、地层剖面、灾害管理。测试分层渲染、流体模拟、时间压缩、科学可视化。",
+  "version": "1.0",
+  "assets": {
+    "geologist": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - volcanologist avatar"
+    },
+    "mole_drone": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - repurposed as drilling drone that digs"
+    },
+    "crystal_sample": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - mineral crystal / geological sample"
+    },
+    "rock_block": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - rock strata block / terrain segment"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. All 4 GLB assets MUST be loaded and visible.\n6. Immediately playable on load.\n7. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n8. Code length: as much as needed for full implementation.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "forces_of_earth",
+      "text": "Build a volcano & geology sandbox on top of the pre-provided arena-engine.js base library. The player is a volcanologist studying an active volcano, with the ability to fast-forward geological time and intervene in eruptions.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## GAME DESIGN\n\n### GOAL\nStudy an active volcano through 3 scenarios, using monitoring tools and geological time control. Each scenario has a research objective AND a hazard objective (protect the research station / village).\n\n### THE VOLCANO (3D cross-section)\n- Stratovolcano: 3000m tall cone (terrain mesh, ~2km wide base)\n- CROSS-SECTION VIEW (X key): cut-away showing interior:\n  - Magma chamber: glowing blob at depth (5km, simplified to visible scale)\n  - Conduit: pipe from chamber to summit\n  - Side vents: 2 secondary conduits\n  - Rock strata: layered colors (basalt dark, ash gray, sediment tan)\n  - Layers tell history (visible eruption deposits)\n- Surface: crater at summit, fumaroles (steam), lava fields (old flows)\n- Surroundings: village on one flank (20 buildings), research station on other\n\n### MAGMA SYSTEM SIMULATION\n- Magma chamber pressure: builds over time (0-100%)\n  - Pressure rises: magma inflow from below (constant rate)\n  - Release: eruption (pressure drops)\n- Eruption triggers at 100% (or player can trigger early with drill)\n- Eruption types (based on pressure rate & gas):\n  - Effusive: lava flows (slow, oozing, follows terrain downhill)\n  - Explosive: ash plume + pyroclastic flow (fast, deadly, downhill)\n  - Phreatic: steam explosion (if water meets magma)\n- Lava flow physics: flows downhill (terrain gradient), cools over time (red→black), solidifies\n- Pyroclastic flow: fast-moving cloud (60 m/s), destroys everything in path\n- Ash plume: rises, spreads with wind, falls as ash (gray blanket)\n\n### GEOLOGICAL TIME (the unique mechanic)\n- Time dial: 1 sec real = 1 year / 100 years / 1000 years / 10000 years\n- Fast-forward: watch the volcano evolve\n  - Eruptions happen (multiple), deposits build layers\n  - Lava fields grow, crater changes shape\n  - Village/station NOT affected in time-lapse (ghost mode)\n- Pause time: return to real-time for intervention\n- Time-lapse visual: rapid day/night flicker, seasons blur\n- Stratigraphy builds: each eruption adds a visible layer to cross-section\n\n### PLAYER TOOLS (volcanologist kit)\n1. SEISMOMETER (place with S key): monitors tremors\n   - Tremor frequency predicts eruption (foreshocks increase)\n   - Visual: needle wiggles, graph scrolls\n2. GAS SENSOR (G key): measures SO2/CO2 at fumaroles\n   - Gas spike = magma rising\n3. DRILL (D key + location): bore into volcano\n   - Reveals temperature at depth (cross-section probe)\n   - Deep drill into conduit: RELEASE PRESSURE (controlled eruption!)\n   - Risk: drilling during high pressure = blowout\n4. LAVA DIVERSION (L key + drag): build barrier to redirect lava\n   - Barrier: earthen dam (must build BEFORE lava arrives)\n   - Lava hits barrier: flows around (redirected)\n5. EVACUATE (E key): trigger village evacuation\n   - Villagers (tiny cesium_man.glb × 30) flee to shelters\n   - Takes 30s real-time — must do BEFORE pyroclastic flow\n6. WATER BOMB (W key + aircraft): drop water on lava front\n   - Cools lava (solidifies faster), creates steam\n\n### THE 3 SCENARIOS\n1. \"The Awakening\" (tutorial): pressure building, predict eruption\n   - Objective: place sensors, predict eruption within ±10% pressure\n   - Hazard: none (empty village)\n   - Teaches: monitoring, reading signs\n2. \"Lava Diversion\": effusive eruption threatens village\n   - Objective: build diversions, save 80% of buildings\n   - Hazard: lava flows toward village\n   - Teaches: intervention, terrain reading\n3. \"The Big One\": explosive eruption, pyroclastic flow\n   - Objective: predict + evacuate everyone before flow arrives\n   - Hazard: pyroclastic flow (60 m/s) — timing critical\n   - Teaches: urgency, prediction, evacuation\n\n### DRILLING DRONE (fox.glb)\n- Load fox.glb as drilling drone (scale 0.5x, drill nose)\n- Flies to drill location, bores (spinning animation, sparks)\n- Reactions:\n  - Deep drill: excited (found magma!)\n  - Blowout: flies away fast (danger!)\n  - Idle: hovers, scans\n- Click: subsurface temperature report\n\n### GEOLOGIST (cesium_man.glb)\n- Load cesium_man.glb as volcanologist (scale 1.0, field gear)\n- At research station, walks to instruments\n- Animations: checking readings, pointing at volcano, running (during crisis)\n- Click: current pressure + prediction\n\n### SCORING\n- Prediction accuracy: how close to actual eruption\n- Lives saved: evacuation success\n- Buildings saved: diversion success\n- Samples: crystals collected (crystal_sample.glb, from eruptions)\n- Grade: Chief Volcanologist / Field Researcher / Tourist\n\n### WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  scenario: currentScenario,\n  scenario_name: scenarioName,\n  pressure: chamberPressure,\n  eruption_type: eruptionType || 'none',\n  erupting: isErupting,\n  lava_flows: activeFlows,\n  pyroclastic: isPyroclastic,\n  ash_plume: plumeHeight,\n  time_scale: yearsPerSecond,\n  geologic_time: elapsedYears,\n  strata_layers: layerCount,\n  sensors_placed: sensorCount,\n  villagers_evacuated: evacuatedCount,\n  buildings_saved: savedBuildings,\n  drill_depth: drillDepth,\n  drone_status: droneStatus,\n  complete: isComplete,\n  grade: currentGrade || 'pending'\n};\n```",
+      "difficulty": "expert",
+      "tags": [
+        "geology",
+        "volcano",
+        "simulation",
+        "time-lapse",
+        "disaster",
+        "science",
+        "fluid",
+        "prediction"
+      ],
+      "expected_assets": [
+        "geologist",
+        "mole_drone",
+        "crystal_sample",
+        "rock_block"
+      ],
+      "criteria": [
+        {
+          "id": "cross_section_view",
+          "description": "X key shows volcano cross-section: magma chamber, conduit, rock strata layers. Interior visible. Layers represent eruption history.",
+          "check_type": "visual",
+          "verification_hint": "Press X, verify cross-section appears. Check magma chamber (glowing) visible. Verify conduit pipe. Check layered strata colors. Verify layers increase after eruptions."
+        },
+        {
+          "id": "pressure_eruption_cycle",
+          "description": "Magma pressure builds over time. Eruption triggers at 100%. Pressure drops after eruption. Cycle repeats. Pressure displayed.",
+          "check_type": "state_change",
+          "verification_hint": "Watch pressure rise toward 100. At 100, verify eruption (erupting=true). Verify pressure drops. Check cycle repeats. Verify pressure display."
+        },
+        {
+          "id": "geological_time",
+          "description": "Time dial changes speed (1-10000 years/sec). Fast-forward shows volcano evolving, layers building. Pause returns to real-time.",
+          "check_type": "interaction",
+          "verification_hint": "Increase time_scale, verify geologic_time advances fast. Watch eruptions happen in time-lapse. Verify strata_layers increases. Pause, verify real-time."
+        },
+        {
+          "id": "lava_flow_physics",
+          "description": "Lava flows downhill following terrain. Cools over time (red→black). Solidifies. Follows gradient. Can be diverted.",
+          "check_type": "physics",
+          "verification_hint": "Trigger effusive eruption, verify lava flows downhill. Watch it cool (color change). Verify it follows terrain (not straight). Build diversion, verify redirect."
+        },
+        {
+          "id": "monitoring_tools",
+          "description": "Seismometer shows tremors (foreshocks before eruption). Gas sensor shows spikes. Drill reveals temperature. Tools predict eruptions.",
+          "check_type": "interaction",
+          "verification_hint": "Place seismometer (S), verify tremor graph. Before eruption, verify foreshocks increase. Place gas sensor, verify readings. Drill, verify temperature at depth."
+        },
+        {
+          "id": "eruption_types",
+          "description": "Different eruption types: effusive (lava), explosive (ash + pyroclastic), phreatic (steam). Each has distinct visuals and hazards.",
+          "check_type": "visual",
+          "verification_hint": "Trigger different eruptions, verify eruption_type changes. Check effusive = lava flows. Check explosive = ash plume + pyroclastic. Verify distinct visuals."
+        },
+        {
+          "id": "evacuation_system",
+          "description": "E key triggers evacuation. Villagers flee to shelters (30s). Must complete before pyroclastic flow. villagers_evacuated tracked.",
+          "check_type": "interaction",
+          "verification_hint": "Press E, verify villagers move toward shelters. Verify villagers_evacuated increases over 30s. In scenario 3, verify timing matters (flow arrives)."
+        },
+        {
+          "id": "lava_diversion",
+          "description": "L key builds barrier. Barrier redirects lava flow. Must build before lava arrives. Buildings saved counted.",
+          "check_type": "interaction",
+          "verification_hint": "Build barrier (L+drag) in lava path. Verify lava flows around it. Check buildings_saved reflects success. Verify barrier must be pre-built."
+        },
+        {
+          "id": "drilling_drone",
+          "description": "Drilling drone (fox.glb) bores into volcano. Reveals temperature. Deep drill releases pressure (controlled eruption). Blowout risk at high pressure.",
+          "check_type": "interaction",
+          "verification_hint": "Command drill (D), verify drone bores (spinning). Verify drill_depth increases. Deep drill, verify pressure release. At high pressure, verify blowout risk."
+        },
+        {
+          "id": "scenario_progression",
+          "description": "3 scenarios: prediction (tutorial), lava diversion, explosive evacuation. Each has distinct objectives. Progression on completion.",
+          "check_type": "state_change",
+          "verification_hint": "Complete scenario 1, verify scenario advances. Check scenario 2 focuses on diversion. Check scenario 3 on evacuation. Verify distinct objectives and completion."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)",
+  "taxonomy": {
+    "category": null,
+    "change_profile": null,
+    "input_mode": null,
+    "difficulty_target": null,
+    "role": "seed",
+    "counted_in_116": false
+  }
+}

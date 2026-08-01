@@ -1,0 +1,113 @@
+{
+  "name": "Surgery Simulator: Cardiac Bypass",
+  "description": "心脏搭桥手术模拟：切开、止血、缝合、搭桥、缝合。每一步都有失败条件（出血过多、缝合不齐、时间超限）。测试精细交互、状态机、物理反馈、多步骤流程、容错设计。",
+  "version": "1.0",
+  "assets": {
+    "surgeon": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - surgeon hands / assistant"
+    },
+    "monitor_beep": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - repurposed as heartbeat monitor creature (reacts to patient state)"
+    },
+    "tool": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - surgical tool tray / achievement"
+    },
+    "organ_block": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - tissue block / organ segment"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. All 4 GLB assets MUST be loaded and visible.\n6. Immediately playable on load.\n7. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n8. Code length: as much as needed for full implementation (no minimum).\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "bypass_operation",
+      "text": "Build a cardiac bypass surgery simulator on top of the pre-provided arena-engine.js base library. This is a SKILL GAME — the player must successfully complete a surgery with precise interactions.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## GAME DESIGN\n\n### GOAL\nComplete a 6-step cardiac bypass surgery without killing the patient. Each step requires precise mouse interaction. Mistakes cause bleeding (health drops). Patient dies at 0 HP → game over.\n\n### FAIL CONDITIONS\n- Patient HP reaches 0 (bleeding out)\n- Timer expires (each step has time limit)\n- Critical error (cutting wrong area, wrong tool)\n\n### THE 6 SURGICAL STEPS\n\n**Step 1: Incision (切开)**\n- A dotted line appears on the chest (sternum)\n- Player must trace the line with mouse (hold left click, follow path)\n- Precision matters: deviation > 5mm from line = bleeding (+damage)\n- Speed matters: too slow = tissue damage, too fast = jagged cut\n- Visual: scalpel follows cursor, skin parts along cut line\n- Success: clean cut (green glow), Failure: jagged/red (bleeding particles)\n- Time limit: 15 seconds\n- Tool: Scalpel (auto-selected)\n\n**Step 2: Retraction (撑开)**\n- Two retractor hooks appear at cut edges\n- Player drags each hook outward (drag left hook left, right hook right)\n- Must reach target width (8cm) without tearing (too fast = tear)\n- Visual: tissue stretches, ribs visible underneath\n- Both hooks must be placed (2 drag operations)\n- Time limit: 10 seconds\n- Tool: Retractor (press 2 to select)\n\n**Step 3: Identify & Clamp (定位止血)**\n- 4 blood vessels visible (red tubes, pulsing)\n- 2 are target arteries (labeled A, B) — must clamp these\n- 2 are veins (labeled V) — clamping these = penalty (-20 HP)\n- Player clicks correct vessels to place clamps\n- Must identify by color/position (arteries pulse faster, brighter red)\n- Wrong clamp: bleeding burst, -20 HP, must undo (right-click)\n- Time limit: 20 seconds\n- Tool: Clamp (press 3)\n\n**Step 4: Harvest Graft (取桥血管)**\n- A leg vein appears (side panel, saphenous vein)\n- Player traces along vein to harvest (similar to incision but curved)\n- Must follow the vein path precisely (curved, not straight)\n- Vein has branches — must avoid cutting branches (wrong path = damage)\n- Harvested vein appears in tray (glowing green)\n- Time limit: 20 seconds\n- Tool: Scissors (press 4)\n\n**Step 5: Anastomosis (吻合/缝合)**\n- The graft vein must be sewn to the coronary artery\n- 8 suture points appear (small dots around connection)\n- Player must click points IN ORDER (1→2→3→...→8)\n- Each click: needle animation, thread appears\n- Wrong order: thread tangles (-10 HP, must redo that stitch)\n- Must be steady: cursor shake > threshold during click = miss (-5 HP)\n- Visual: thread connects points, tissue joins\n- Time limit: 30 seconds\n- Tool: Needle (press 5)\n\n**Step 6: Close (缝合关闭)**\n- Reverse of step 1: sew the incision closed\n- 12 suture points along the cut line\n- Click in order, alternating sides (left-right-left-right)\n- Speed bonus: faster = better score\n- Visual: skin closes, stitches appear\n- Time limit: 25 seconds\n- Tool: Needle (press 5)\n\n### PATIENT MONITORING\n- Heart rate: BPM display (60-100 normal)\n  - Mistakes: HR spikes (120+)\n  - Critical: HR > 150 = warning, > 180 = cardiac arrest (instant fail)\n- Blood pressure: systolic/diastolic\n  - Bleeding: BP drops\n  - Stable: BP normal\n- O2 saturation: 95-100% normal\n  - Drops if surgery takes too long\n- Monitor creature (fox.glb): reacts to vitals\n  - Normal: calm breathing\n  - Stress: fast breathing, ears back\n  - Critical: flatline animation\n- ECG waveform: animated line (green, scrolling)\n  - Normal: regular PQRST\n  - Stress: tachycardia (fast)\n  - Arrest: flatline\n\n### SCORING\n- Precision: average deviation from ideal path (mm)\n- Speed: total time vs par time\n- Mistakes: number of errors\n- Grade: S/A/B/C/D/F based on composite score\n- Stars: 1-3 per step\n- Final: \"SURGERY COMPLETE — Grade: A\" or \"PATIENT LOST\"\n\n### TOOLS & UI\n- Tool tray (bottom): 5 tools with icons\n  1. Scalpel (cutting)\n  2. Retractor (pulling)\n  3. Clamp (gripping)\n  4. Scissors (harvesting)\n  5. Needle (suturing)\n- Select: number keys 1-5 or click tray\n- Current tool: highlighted, cursor changes\n- Wrong tool for step: \"WRONG TOOL\" warning (no action)\n- Undo: right-click (limited: 3 undos per step)\n\n### CAMERA & VIEW\n- Top-down surgical view (looking down at chest)\n- Zoom: scroll (2x-10x magnification)\n- Pan: middle mouse drag\n- Focus: auto-centers on active surgical site\n- Depth: slight 3D (tissue layers visible at angles)\n\n### DIFFICULTY\n- Easy: generous time, large tolerance, slow bleeding\n- Normal: standard time, moderate tolerance\n- Hard: tight time, small tolerance, fast bleeding, hand tremor\n- Difficulty select at start (3 buttons)\n\n### WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  step: currentStep,\n  step_name: stepName,\n  patient_hp: patientHP,\n  heart_rate: bpm,\n  blood_pressure: bpSystolic,\n  o2_sat: o2Percent,\n  time_remaining: stepTimeLeft,\n  tool_selected: currentTool,\n  precision_score: precisionPercent,\n  mistakes: mistakeCount,\n  sutures_placed: sutureCount,\n  sutures_total: sutureTotal,\n  grade: currentGrade || 'pending',\n  game_over: isGameOver,\n  surgery_complete: isComplete,\n  difficulty: difficultyLevel,\n  ecg_status: 'normal'|'tachycardia'|'flatline'\n};\n```",
+      "difficulty": "expert",
+      "tags": [
+        "surgery",
+        "simulation",
+        "precision",
+        "multi-step",
+        "medical",
+        "skill-game",
+        "timing",
+        "state-machine"
+      ],
+      "expected_assets": [
+        "surgeon",
+        "monitor_beep",
+        "tool",
+        "organ_block"
+      ],
+      "criteria": [
+        {
+          "id": "incision_tracing",
+          "description": "Step 1: Player traces a cut line with mouse. Deviation from path causes bleeding. Skin parts visually. Precision tracked.",
+          "check_type": "interaction",
+          "verification_hint": "Verify step=1 at start. Hold mouse and trace line. Verify precision_score updates. Deviate intentionally, verify patient_hp decreases. Complete trace, verify step advances to 2."
+        },
+        {
+          "id": "tool_selection",
+          "description": "5 tools selectable (keys 1-5). Wrong tool for current step gives warning. Cursor/tool visual changes per selection.",
+          "check_type": "interaction",
+          "verification_hint": "Press 1-5, verify tool_selected changes. In step 1, press 3 (clamp), verify 'WRONG TOOL' warning. Press 1 (scalpel), verify it works."
+        },
+        {
+          "id": "patient_vitals",
+          "description": "Heart rate, BP, O2 displayed and react to mistakes. HR spikes on error. ECG waveform animates. Monitor creature (fox.glb) reacts.",
+          "check_type": "state_change",
+          "verification_hint": "Verify heart_rate ~70 at start. Make a mistake, verify heart_rate increases. Check ecg_status changes. Verify fox.glb animation changes with vitals."
+        },
+        {
+          "id": "clamp_identification",
+          "description": "Step 3: 4 vessels shown, 2 arteries (correct) and 2 veins (wrong). Clicking wrong vessel causes penalty. Must identify by visual cues.",
+          "check_type": "interaction",
+          "verification_hint": "Reach step 3. Click a vein (wrong), verify patient_hp decreases by 20. Click artery (correct), verify clamp placed. Verify both arteries clamped to advance."
+        },
+        {
+          "id": "suture_sequence",
+          "description": "Step 5/6: Suture points must be clicked in order. Wrong order causes penalty. Needle animation on each stitch. Thread connects points.",
+          "check_type": "interaction",
+          "verification_hint": "Reach step 5. Click points in order, verify sutures_placed increases. Click wrong order, verify penalty. Verify thread visual connects points."
+        },
+        {
+          "id": "time_pressure",
+          "description": "Each step has time limit. Timer visible and counts down. Expiry causes failure. Time pressure creates urgency.",
+          "check_type": "state_change",
+          "verification_hint": "Verify time_remaining decreases each step. Wait too long, verify step fails or penalty. Check timer resets per step."
+        },
+        {
+          "id": "scoring_and_grade",
+          "description": "Final grade (S/A/B/C/D/F) based on precision, speed, mistakes. Stars per step. Surgery complete or patient lost message.",
+          "check_type": "state_change",
+          "verification_hint": "Complete all 6 steps, verify surgery_complete=true. Check grade is set (not 'pending'). Verify precision_score reflects performance."
+        },
+        {
+          "id": "game_over_conditions",
+          "description": "Patient dies at 0 HP. Cardiac arrest at HR>180. Game over screen with stats. Restart option.",
+          "check_type": "interaction",
+          "verification_hint": "Make many mistakes to drop HP to 0. Verify game_over=true. Check 'PATIENT LOST' message. Verify restart option works."
+        },
+        {
+          "id": "difficulty_levels",
+          "description": "3 difficulty levels selectable at start. Hard has tighter time, smaller tolerance, hand tremor. Easy is forgiving.",
+          "check_type": "interaction",
+          "verification_hint": "Select Hard difficulty. Verify time limits are shorter. Verify tolerance is smaller (more bleeding on deviation). Check hand tremor effect."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)",
+  "taxonomy": {
+    "category": null,
+    "change_profile": null,
+    "input_mode": null,
+    "difficulty_target": null,
+    "role": "seed",
+    "counted_in_116": false
+  }
+}

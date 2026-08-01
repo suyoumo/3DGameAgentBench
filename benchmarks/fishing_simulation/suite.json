@@ -428,5 +428,13 @@
     }
   ],
   "difficulty_tier": "hard",
-  "difficulty_tier_basis": "structural: water physics + tension force-feedback + species AI reading environment + weather modifying physics parameters + event-driven scoring from catch mechanics"
+  "difficulty_tier_basis": "structural: water physics + tension force-feedback + species AI reading environment + weather modifying physics parameters + event-driven scoring from catch mechanics",
+  "taxonomy": {
+    "category": null,
+    "change_profile": null,
+    "input_mode": null,
+    "difficulty_target": null,
+    "role": "seed",
+    "counted_in_116": false
+  }
 }

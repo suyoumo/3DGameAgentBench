@@ -1,0 +1,113 @@
+{
+  "name": "Observatory: Deep Sky Hunter",
+  "description": "天文观测挑战：操控望远镜在星空中寻找深空天体（星云、星系、星团）。需要坐标定位、赤道仪跟踪、曝光累积、光污染对抗。发现目标后拍照记录。测试球面坐标、时间推进、搜索策略、耐心与精度。",
+  "version": "1.0",
+  "assets": {
+    "astronomer": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - astronomer avatar"
+    },
+    "space_cat": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - observatory cat companion"
+    },
+    "discovery": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - discovery plaque / celestial trophy"
+    },
+    "telescope_part": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - telescope tube / mount component"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. All 4 GLB assets MUST be loaded and visible.\n6. Immediately playable on load.\n7. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n8. Code length: as much as needed for full implementation.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "deep_sky_hunt",
+      "text": "Build a deep sky observation game on top of the pre-provided arena-engine.js base library. The player operates a telescope to find and photograph deep sky objects (nebulae, galaxies, star clusters) across the night sky.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## GAME DESIGN\n\n### GOAL\nFind and photograph 8 deep sky objects across 3 nights. Each night has different targets, sky conditions, and challenges. Build a discovery catalog.\n\n### THE SKY (3D celestial sphere)\n- Star field: 3000 stars on sphere (varying brightness/color)\n  - Bright stars: large, colored (blue=hot, red=cool, white=medium)\n  - Constellation lines: connect bright stars (toggle C key)\n  - Milky Way: dense band of faint stars (particle strip)\n- Deep sky objects (hidden until found!):\n  - Nebulae: colored fuzzy patches (Orion, Ring, Crab)\n  - Galaxies: spiral/elliptical shapes (Andromeda, Whirlpool)\n  - Clusters: dense star groups (Pleiades, Hercules)\n  - Each: small until zoomed, subtle glow\n- Sky rotation: stars move with time (Earth rotation)\n  - 1 real second = 1 minute sky time (adjustable)\n  - Objects rise in east, set in west\n- Horizon: ground plane with trees/buildings (light pollution glow)\n\n### TELESCOPE CONTROLS\n- View: first-person through eyepiece (circular viewport)\n- Aim: mouse moves telescope (RA/Dec or Alt/Az)\n  - WASD: fine adjustment\n  - Mouse drag: coarse slew\n- Zoom: scroll (1x wide field → 200x high power)\n  - Low zoom: wide star field, easy to navigate\n  - High zoom: narrow field, see detail, hard to find things\n- Focus: F key + scroll (sharp vs blurry)\n  - Out of focus: stars are big blurry circles\n  - In focus: sharp points\n- Tracking: T key toggles sidereal tracking\n  - On: stars stay fixed (compensates Earth rotation)\n  - Off: stars drift (must manually follow)\n- Exposure: E key starts long exposure (5s)\n  - Accumulates light: faint objects appear!\n  - Must be tracking + focused + steady\n  - Movement during exposure = streaked image (fail)\n\n### THE 8 TARGETS (discovery list)\nNight 1 (easy, bright targets):\n1. Orion Nebula (M42): bright, easy to find (in Orion constellation)\n2. Pleiades (M45): bright cluster (in Taurus)\n3. Andromeda Galaxy (M31): large but faint (need exposure)\n\nNight 2 (medium, fainter):\n4. Ring Nebula (M57): small, in Lyra (need high zoom)\n5. Hercules Cluster (M13): in Hercules (need star-hopping)\n6. Whirlpool Galaxy (M51): faint spiral (need long exposure)\n\nNight 3 (hard, challenging):\n7. Crab Nebula (M1): very faint remnant (in Taurus)\n8. Sombrero Galaxy (M104): edge-on, very faint\n\n### STAR-HOPPING (navigation skill)\n- Objects aren't labeled! Must find by position relative to stars\n- Star chart: M key shows map with target circles (no names)\n- Technique: find bright star → hop to nearby fainter → find target\n- Hint system: H key shows arrow (costs points)\n- Skill: learning the sky, remembering positions\n\n### PHOTOGRAPHY (the capture mechanic)\n- When target is centered + focused + tracking:\n  - Press E: 5-second exposure begins\n  - Progress ring fills (must stay steady!)\n  - Object gradually appears (accumulates light)\n  - Success: \"CAPTURED!\" + photo added to catalog\n  - Fail: moved during exposure → streaked, retry\n- Photo quality: based on focus + centering + exposure\n  - Perfect: sharp, centered, full detail (3 stars)\n  - Good: slightly off (2 stars)\n  - Poor: blurry or off-center (1 star)\n\n### OBSERVATORY CAT (fox.glb)\n- Load fox.glb as observatory cat (scale 0.4x, black cat)\n- Sits on telescope mount, watches sky\n- Reactions:\n  - Discovery: ears perk, meows (visual)\n  - Long wait: yawns, sleeps\n  - Cloud passes: looks up, annoyed\n  - Rare find: excited, paws at eyepiece\n- Click: \"The cat points toward [constellation]\" (subtle hint)\n- Random: cat walks across field of view (blocking!)\n\n### ASTRONOMER (cesium_man.glb)\n- Load cesium_man.glb as astronomer (scale 1.0, warm jacket)\n- At telescope, operates controls\n- Animations: looking through eyepiece, adjusting knobs, writing notes\n- Click: current target info + finding tips\n- Coffee mug: steams (cold night!)\n\n### SCORING\n- Discoveries: 8/8 targets found\n- Photo quality: average stars per photo\n- Efficiency: time taken, hints used\n- Catalog: completed catalog with all photos\n- Rating: Master Astronomer / Stargazer / Cloud Watcher\n\n### WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  night: currentNight,\n  targets_found: foundCount,\n  targets_total: 8,\n  current_target: targetName || 'searching',\n  zoom_level: zoomX,\n  focused: isFocused,\n  tracking: isTracking,\n  exposing: isExposing,\n  exposure_progress: exposurePercent,\n  sky_time: skyTimeHours,\n  constellation_shown: isConstellationShown,\n  star_chart_open: isChartOpen,\n  hints_used: hintCount,\n  photo_quality: lastPhotoStars,\n  cat_mood: catMood,\n  complete: isComplete,\n  rating: currentRating || 'pending'\n};\n```",
+      "difficulty": "hard",
+      "tags": [
+        "astronomy",
+        "telescope",
+        "observation",
+        "search",
+        "photography",
+        "celestial",
+        "patience",
+        "navigation"
+      ],
+      "expected_assets": [
+        "astronomer",
+        "space_cat",
+        "discovery",
+        "telescope_part"
+      ],
+      "criteria": [
+        {
+          "id": "star_field_rendering",
+          "description": "3000+ stars on celestial sphere. Varying brightness/color. Constellation lines toggle. Milky Way band. Sky rotates with time.",
+          "check_type": "visual",
+          "verification_hint": "Verify star field visible (many points). Check color variation. Press C, verify constellation lines. Verify sky rotates over time. Check Milky Way band."
+        },
+        {
+          "id": "telescope_aiming",
+          "description": "Mouse/keyboard aims telescope. Circular viewport. Zoom (scroll) changes field of view. Fine/coarse control. Stars move when aiming.",
+          "check_type": "interaction",
+          "verification_hint": "Move mouse, verify view shifts. Scroll, verify zoom_level changes (field narrows/widens). WASD for fine adjustment. Check circular viewport mask."
+        },
+        {
+          "id": "focus_mechanic",
+          "description": "F key + scroll adjusts focus. Out of focus = blurry circles. In focus = sharp points. Focus affects photo quality.",
+          "check_type": "interaction",
+          "verification_hint": "Press F, adjust scroll. Verify stars go from blurry to sharp. Check focused flag. Verify photo quality depends on focus."
+        },
+        {
+          "id": "tracking_system",
+          "description": "T key toggles sidereal tracking. On: stars stay fixed. Off: stars drift (Earth rotation). Must track for exposure.",
+          "check_type": "physics",
+          "verification_hint": "Turn tracking off, verify stars drift. Turn on, verify stars fixed. Try exposure without tracking, verify fail (streaks). Check tracking flag."
+        },
+        {
+          "id": "exposure_capture",
+          "description": "E key starts 5s exposure. Faint objects appear gradually. Must stay steady (no movement). Success adds to catalog. Quality scored.",
+          "check_type": "interaction",
+          "verification_hint": "Center target, focus, track, press E. Verify exposing=true and progress fills. Stay still, verify success. Move during exposure, verify fail. Check photo_quality."
+        },
+        {
+          "id": "target_discovery",
+          "description": "8 targets hidden in sky. Must find by star-hopping (no labels). Star chart (M key) shows approximate positions. Discovery tracked.",
+          "check_type": "interaction",
+          "verification_hint": "Open star chart (M), verify target circles shown. Navigate to target area. Find object (fuzzy patch). Capture it, verify targets_found increases."
+        },
+        {
+          "id": "night_progression",
+          "description": "3 nights with increasing difficulty. Night 1: bright targets. Night 2: fainter. Night 3: very faint. Sky conditions vary.",
+          "check_type": "state_change",
+          "verification_hint": "Complete night 1 targets, verify night advances. Check night 2 targets are fainter. Check night 3 is hardest. Verify progression."
+        },
+        {
+          "id": "cat_companion",
+          "description": "Observatory cat (fox.glb) reacts to discoveries, sleeps during waits, occasionally blocks view. Click gives subtle hint.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify cat visible. Make discovery, verify cat reacts. Wait, verify cat sleeps. Click cat, verify hint toward constellation. Check cat_mood."
+        },
+        {
+          "id": "sky_rotation_time",
+          "description": "Sky rotates with time (Earth rotation). Objects rise/set. Time speed adjustable. Affects target visibility.",
+          "check_type": "physics",
+          "verification_hint": "Watch stars move over time. Verify objects rise in east, set in west. Adjust time speed, verify rotation changes. Check some targets only visible at certain times."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)",
+  "taxonomy": {
+    "category": null,
+    "change_profile": null,
+    "input_mode": null,
+    "difficulty_target": null,
+    "role": "seed",
+    "counted_in_116": false
+  }
+}

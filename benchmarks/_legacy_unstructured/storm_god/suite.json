@@ -1,0 +1,113 @@
+{
+  "name": "Storm God: Weather Control",
+  "description": "天气控制沙盒：玩家扮演风暴之神，通过加热、加湿、引导气流来创造或消散风暴。有明确目标（为干旱地区降雨、保护城市免受飓风、制造完美雷暴）。测试流体可视化、因果系统、 god-game 交互、平衡机制。",
+  "version": "1.0",
+  "assets": {
+    "god_avatar": {
+      "url": "/assets/_shared/assets/cesium_man.glb",
+      "description": "Animated humanoid - storm god avatar (floating, glowing)"
+    },
+    "storm_spirit": {
+      "url": "/assets/underwater_explorer/assets/fox.glb",
+      "description": "Animated fox - storm spirit familiar that embodies current weather"
+    },
+    "relic": {
+      "url": "/assets/underwater_explorer/assets/damaged_helmet.glb",
+      "description": "Helmet model - weather relic / divine artifact"
+    },
+    "cloud_block": {
+      "url": "/assets/_shared/assets/box_animated.glb",
+      "description": "Animated box - cloud mass / terrain block"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap (see THREE.JS STACK below) — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you, so window.THREE and window.Arena both exist on the line after the import. This is the PRE-PROVIDED base engine; DO NOT rewrite its functionality.\n2. Use Arena.AssetLoader to load ALL 4 provided .glb assets.\n3. Use Arena.Game, Arena.CameraController.\n4. Expose window.__arena_state every frame.\n5. All 4 GLB assets MUST be loaded and visible.\n6. Immediately playable on load.\n7. Arena.AssetLoader automatically handles both plain and Draco-compressed GLB models (DRACOLoader is pre-configured in the engine) — just use game.assets.load()/loadAll(), no manual loader setup needed.\n8. Code length: as much as needed for full implementation.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`, e.g.\n  `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`. The whole\n  examples/jsm tree is available (loaders, controls, postprocessing, objects, math, ...).\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail. `examples/js/` UMD\n  loaders no longer exist upstream; there is no non-module three.min.js to <script src> either.\n- r185 API notes: no `THREE.Geometry` (use `BufferGeometry`); lighting is physically\n  correct with no legacy mode, so light intensities differ from r128; `renderer.outputColorSpace` /\n  `THREE.SRGBColorSpace` replace `outputEncoding` / `sRGBEncoding`; `CapsuleGeometry`,\n  `BatchedMesh` and TSL are available.\n- `<script type=\"module\">` is module-scoped and deferred: your functions are NOT globals, so inline\n  `onclick=\"foo()\"` will not find them — use `addEventListener`, or assign `window.foo = foo`.\n  Set `window.__arena_state` explicitly (a bare `__arena_state = {}` will not be visible).",
+  "prompts": [
+    {
+      "id": "divine_meteorology",
+      "text": "Build a weather control god-game on top of the pre-provided arena-engine.js base library. The player is a storm god who must complete 5 divine weather missions by manipulating atmospheric systems.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `new Arena.CharacterEntity(loaded)` — .playAnimation(name), .moveForward(dt,speed)\n\n## GAME DESIGN\n\n### GOAL\nComplete 5 divine missions by manipulating weather systems. Each mission has a specific objective and constraints. The world is a 3D terrain (island, 200×200 units) with simulated atmosphere.\n\n### MISSIONS\n1. \"End the Drought\" — bring rain to a dying farmland (accumulate 100 rain units over crops)\n2. \"Spare the City\" — divert a hurricane away from a coastal city (steer its path)\n3. \"Perfect Thunderstorm\" — create a storm with exactly 50 lightning strikes (not too few, not too many — overcharging causes wildfires)\n4. \"Harvest the Wind\" — maintain steady 30-50 km/h wind over wind farm for 60 seconds (too weak = no power, too strong = turbine damage)\n5. \"The Great Deluge\" — flood a valley to create a lake WITHOUT drowning the village (move villagers first, then flood)\n\n### FAIL CONDITIONS\n- Mission objective failed (drought continues, city hit, wildfire spreads, turbines destroyed, village drowned)\n- Divine energy depleted (each power costs energy — must manage)\n- Collateral damage too high (civilian casualties = mission fail)\n\n### DIVINE POWERS (the interaction toolkit)\n1. HEAT (left click + drag) — warm an area\n   - Effect: air rises, low pressure forms, clouds develop\n   - Visual: orange glow on terrain, heat shimmer, rising particles\n   - Cost: 10 energy/sec\n2. COOL (right click + drag) — cool an area\n   - Effect: air sinks, high pressure, clouds dissipate\n   - Visual: blue glow, frost particles\n   - Cost: 10 energy/sec\n3. MOISTEN (M key + click) — add water vapor\n   - Effect: humidity rises, clouds thicken, rain potential\n   - Visual: mist particles, clouds whiten\n   - Cost: 15 energy/sec\n4. WIND (W key + drag direction) — push air\n   - Effect: steers clouds/storms, creates wind\n   - Visual: streak particles in drag direction, clouds move\n   - Cost: 20 energy/sec\n5. LIGHTNING (L key + click) — strike lightning at point\n   - Effect: instant, dramatic, can ignite fires\n   - Visual: bolt from sky, flash, thunder shake\n   - Cost: 30 energy per strike\n6. CALM (C key + area) — suppress weather in radius\n   - Effect: dissipates clouds, stops rain, weakens storms\n   - Visual: golden dome, particles fade\n   - Cost: 25 energy/sec\n\n### ATMOSPHERE SIMULATION\n- Temperature field: grid-based, diffuses over time\n- Humidity field: evaporates from ocean, condenses to clouds\n- Pressure: derived from temperature (hot = low, cold = high)\n- Wind: flows from high to low pressure (visualized as particles)\n- Clouds: 3D puffs (cloud_block.glb × 40) that form where humidity > threshold\n  - Grow with humidity, darken with water content\n  - Rain when saturated (particle rain, puddles form)\n- Storms: when conditions align (warm + moist + unstable):\n  - Rotation develops (visible spiral)\n  - Lightning chance increases with storm intensity\n  - Hurricane: organized rotation over warm ocean\n- Fire: lightning on dry land ignites fire (spreads with wind, dies with rain)\n\n### TERRAIN & CIVILIZATION\n- Island: ocean surrounds, mountains center, farmland east, city west coast, wind farm north, valley south with village\n- Crops: green fields that brown in drought, green in rain\n- City: buildings with lights, streets\n- Wind farm: 10 turbines that spin with wind (speed ∝ wind)\n- Village: small houses, villagers (tiny cesium_man.glb × 20) that walk around\n- Villagers: flee from danger (fire, flood) — can be guided with wind\n\n### STORM SPIRIT (fox.glb)\n- Load fox.glb as storm spirit (scale 0.6x, translucent, glowing)\n- Embodies current weather mood:\n  - Calm: gentle float, soft glow\n  - Stormy: rapid circling, electric crackle\n  - Rainy: blue tint, dripping particles\n  - Fiery: orange tint, ember trail\n- Advisor: gives hints (\"The farmland is parched — heat the ocean to draw moisture\")\n- Click: explains current atmospheric state\n- Reacts to player actions (excited during lightning, scared during wildfires)\n\n### ENERGY SYSTEM\n- Divine energy: 100 max, regenerates 2/sec\n- Powers cost energy (see above)\n- Overuse: depleted = powers disabled for 10s (\"The heavens rest\")\n- Bonus energy: completing sub-objectives (+20)\n- HUD: energy bar (golden), flashes when low\n\n### SCORING\n- Objective: primary goal completion\n- Precision: how well constraints were met (e.g., exactly 50 lightning)\n- Collateral: damage avoided\n- Speed: time taken\n- Stars per mission (1-3), total unlocks \"Supreme Deity\" title\n\n### WINDOW STATE\n```javascript\nwindow.__arena_state = {\n  mission: currentMission,\n  mission_name: missionName,\n  objective_progress: progressPercent,\n  energy: currentEnergy,\n  power_active: activePower || 'none',\n  temperature_avg: avgTemp,\n  humidity_avg: avgHumidity,\n  wind_speed: windSpeed,\n  cloud_count: cloudCount,\n  raining: isRaining,\n  storm_intensity: stormIntensity,\n  lightning_strikes: strikeCount,\n  fires_active: fireCount,\n  villagers_safe: safeVillagers,\n  turbines_intact: turbineCount,\n  spirit_mood: spiritMood,\n  complete: isComplete,\n  failed: isFailed,\n  stars: starsEarned\n};\n```",
+      "difficulty": "expert",
+      "tags": [
+        "god-game",
+        "weather",
+        "simulation",
+        "fluid",
+        "causal-system",
+        "resource-management",
+        "missions",
+        "atmosphere"
+      ],
+      "expected_assets": [
+        "god_avatar",
+        "storm_spirit",
+        "relic",
+        "cloud_block"
+      ],
+      "criteria": [
+        {
+          "id": "power_usage",
+          "description": "Divine powers work: HEAT warms area (orange glow), COOL cools (blue glow), MOISTEN adds clouds, WIND pushes, LIGHTNING strikes, CALM suppresses. Each costs energy.",
+          "check_type": "interaction",
+          "verification_hint": "Left-click drag, verify temperature rises and orange glow. Right-click drag, verify cooling. M+click, verify clouds form. L+click, verify lightning bolt. Check energy decreases."
+        },
+        {
+          "id": "atmosphere_response",
+          "description": "Heating causes air to rise and clouds to form. Moisture leads to rain. Wind steers clouds. The system responds causally to player input.",
+          "check_type": "physics",
+          "verification_hint": "Heat ocean + moisten, verify clouds form. Wait, verify rain falls (rain particles). Use wind, verify clouds move in direction. Check causal chain."
+        },
+        {
+          "id": "mission_objectives",
+          "description": "5 missions with distinct objectives. Progress tracked. Mission 1: rain on crops. Mission 2: divert hurricane. Each has clear success/failure.",
+          "check_type": "state_change",
+          "verification_hint": "Verify mission=1 at start. Make it rain over farmland, verify objective_progress increases. Complete objective, verify mission advances. Check distinct objectives."
+        },
+        {
+          "id": "storm_formation",
+          "description": "Storms form when conditions align (warm + moist + unstable). Visible rotation. Lightning increases with intensity. Hurricane can form over warm ocean.",
+          "check_type": "visual",
+          "verification_hint": "Create warm+moist conditions, verify storm_intensity rises. Check spiral rotation visual. Verify lightning_strikes increases. Check hurricane formation over ocean."
+        },
+        {
+          "id": "fire_system",
+          "description": "Lightning on dry land ignites fire. Fire spreads with wind. Rain extinguishes fire. Fire is a fail condition if it spreads too much.",
+          "check_type": "interaction",
+          "verification_hint": "Strike lightning on dry land, verify fires_active increases. Watch fire spread. Make it rain, verify fire extinguishes. Check fire visuals (flames, smoke)."
+        },
+        {
+          "id": "energy_management",
+          "description": "Powers cost energy. Energy regenerates. Depletion disables powers temporarily. Low energy warning. Forces strategic use.",
+          "check_type": "state_change",
+          "verification_hint": "Use powers continuously, verify energy drops. Deplete to 0, verify powers disabled and 'heavens rest' message. Wait, verify energy regenerates."
+        },
+        {
+          "id": "storm_spirit_advisor",
+          "description": "Storm spirit (fox.glb) reflects weather mood. Gives hints. Reacts to player actions. Clickable for atmospheric explanation.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify fox.glb visible. Create storm, verify spirit_mood changes (stormy). Click spirit, verify explanation. Check spirit animation matches weather."
+        },
+        {
+          "id": "civilian_simulation",
+          "description": "Villagers walk around, flee from danger (fire/flood). Can be guided. Civilian casualties cause mission failure.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify villagers visible (tiny figures). Threaten village with fire/flood, verify they flee. Check villagers_safe decreases if caught. Verify guidance with wind."
+        },
+        {
+          "id": "scoring_and_stars",
+          "description": "Missions scored on objective, precision, collateral, speed. Stars earned (1-3). Total stars unlock title. Completion requires all 5 missions.",
+          "check_type": "state_change",
+          "verification_hint": "Complete a mission, verify stars earned. Check scoring factors. Complete all 5, verify complete=true. Check stars accumulate."
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: asset-bearing 3D suite, not empirically anchored (needs >=2 harnesses per suite)",
+  "taxonomy": {
+    "category": null,
+    "change_profile": null,
+    "input_mode": null,
+    "difficulty_target": null,
+    "role": "seed",
+    "counted_in_116": false
+  }
+}
