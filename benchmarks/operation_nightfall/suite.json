@@ -1,0 +1,71 @@
+{
+  "name": "Operation Nightfall — Change Protocol",
+  "description": "Migrated long-horizon 3D shooter-survival benchmark derived from the hand-built Operation Nightfall game. Scaffold only; suite details pending migration.",
+  "version": "0.1.0",
+  "assets": {},
+  "system_constraints": "TODO: finalize migrated benchmark constraints. Must be self-contained under benchmarks/operation_nightfall, expose window.__arena_state as a fresh plain object every frame, avoid CDN dependencies, and remain runnable under the repo's vendored three.js stack.",
+  "prompts": [
+    {
+      "id": "operation_nightfall",
+      "text": "TODO: final migrated Operation Nightfall prompt. Preserve shared ballistic logic between player and bots, shrinking-zone pressure, loot/ammo/armour state, and the day-to-night survival arc.",
+      "state_schema": {},
+      "difficulty": "hard",
+      "tags": [
+        "shooter",
+        "threejs",
+        "3d",
+        "change-protocol",
+        "battle-royale",
+        "zone-pressure",
+        "survival"
+      ],
+      "expected_assets": [],
+      "criteria": [],
+      "changes": [
+        {
+          "id": "c1_build",
+          "type": "build",
+          "message": "TODO: build turn for movement, aim/fire, health, kills, and baseline bot pressure.",
+          "state_fields_introduced": [],
+          "criteria_introduced": [],
+          "assets": []
+        },
+        {
+          "id": "c2_add_loot_and_economy",
+          "type": "add",
+          "message": "TODO: add loot, ammo, armour, or reload economy without breaking the core combat loop.",
+          "state_fields_introduced": [],
+          "criteria_introduced": []
+        },
+        {
+          "id": "c3_add_zone_pressure",
+          "type": "add",
+          "message": "TODO: add shrinking-zone state and survival pressure so old combat logic must coexist with a moving danger boundary.",
+          "state_fields_introduced": [],
+          "criteria_introduced": []
+        },
+        {
+          "id": "c4_modify_survival_rule",
+          "type": "modify",
+          "message": "TODO: force a real modification of an existing combat, bot, or survival rule rather than additive code only.",
+          "criteria_replaced": {}
+        },
+        {
+          "id": "c5_add_endgame_resolution",
+          "type": "add",
+          "message": "TODO: add endgame resolution, placement, or match-end logic while preserving prior systems.",
+          "state_fields_introduced": [],
+          "criteria_introduced": []
+        }
+      ]
+    }
+  ],
+  "taxonomy": {
+    "category": "G1",
+    "change_profile": null,
+    "input_mode": null,
+    "difficulty_target": null,
+    "role": "exemplar",
+    "counted_in_116": false
+  }
+}

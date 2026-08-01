@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Apex Circuit</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="A three-lap arcade race: seven rivals, five red lights, one racing line.">
+<style>
+  :root {
+    --ax-blue: #7fd0ff;
+    --ax-gold: #ffd166;
+    --ax-ink: #eef1f5;
+    --ax-dim: #98a2b3;
+  }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden; background: #05070b;
+    user-select: none; -webkit-user-select: none;
+  }
+  canvas { display: block; }
+
+  .ax-race { min-width: 128px; text-align: left; }
+  .ax-pos { display: flex; align-items: baseline; gap: 3px; }
+  .ax-pos b {
+    font: 800 40px/1 ui-monospace, "SF Mono", Menlo, monospace;
+    color: var(--ax-gold); font-variant-numeric: tabular-nums;
+    text-shadow: 0 0 18px rgba(255, 209, 102, 0.35);
+  }
+  .ax-pos span { font: 700 15px/1 ui-sans-serif, system-ui; color: var(--ax-gold); }
+  .ax-pos em {
+    margin-left: 6px; font: 600 14px/1 ui-monospace, Menlo, monospace; font-style: normal;
+    color: var(--ax-dim);
+  }
+  .ax-lap {
+    margin-top: 5px;
+    font: 700 12px/1 ui-monospace, Menlo, monospace; letter-spacing: 0.14em;
+    color: var(--ax-dim);
+  }
+  .ax-lap b { color: var(--ax-ink); font-size: 14px; }
+
+  .ax-times { min-width: 168px; }
+  .ax-time-row {
+    display: flex; justify-content: space-between; align-items: baseline; gap: 14px;
+  }
+  .ax-time-row span {
+    font: 700 9.5px/1.8 ui-sans-serif, system-ui; letter-spacing: 0.16em; color: var(--ax-dim);
+  }
+  .ax-time-row b {
+    font: 650 16px/1.5 ui-monospace, "SF Mono", Menlo, monospace;
+    color: var(--ax-ink); font-variant-numeric: tabular-nums;
+  }
+  .ax-time-row.best b { color: var(--ax-blue); }
+
+  .ax-speedo { min-width: 168px; text-align: right; }
+  .ax-speed-row { display: flex; align-items: baseline; justify-content: flex-end; gap: 7px; }
+  .ax-speed-row b {
+    font: 800 34px/1 ui-monospace, "SF Mono", Menlo, monospace;
+    color: var(--ax-ink); font-variant-numeric: tabular-nums;
+  }
+  .ax-speed-row span {
+    font-size: 10px; font-weight: 700; letter-spacing: 0.14em; color: var(--ax-dim);
+    text-transform: uppercase;
+  }
+  .ax-speed-row em {
+    display: grid; place-items: center; min-width: 22px; height: 22px;
+    font: 800 13px/1 ui-monospace, Menlo, monospace; font-style: normal;
+    color: #0a1218; background: var(--ax-blue); border-radius: 5px;
+  }
+  .ax-rpm {
+    margin-top: 6px; height: 4px; border-radius: 2px; overflow: hidden;
+    background: rgba(255, 255, 255, 0.12);
+  }
+  .ax-rpm > i { display: block; height: 100%; width: 0%; background: var(--ax-blue); }
+
+  .ax-drift { text-align: center; transition: opacity 200ms; pointer-events: none; }
+  .ax-drift-score {
+    font: 800 30px/1 ui-monospace, Menlo, monospace;
+    color: var(--ax-gold); font-variant-numeric: tabular-nums;
+    text-shadow: 0 0 16px rgba(255, 209, 102, 0.4);
+  }
+  .ax-drift-label {
+    margin-top: 3px;
+    font: 700 10px/1 ui-sans-serif, system-ui; letter-spacing: 0.22em; color: var(--ax-dim);
+  }
+  .ax-drift.hot .ax-drift-score { animation: ax-pulse 0.5s ease-in-out infinite; }
+  @keyframes ax-pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.07); } }
+
+  .ax-count { text-align: center; }
+  .ax-press {
+    font: 700 20px/1 ui-sans-serif, system-ui; letter-spacing: 0.1em; color: var(--ax-ink);
+    text-shadow: 0 2px 12px rgba(0,0,0,0.8); animation: ax-breathe 1.6s ease-in-out infinite;
+  }
+  .ax-press b { color: var(--ax-blue); }
+  @keyframes ax-breathe { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
+  .ax-lights {
+    font-size: 40px; letter-spacing: 14px; color: #ff2015;
+    text-shadow: 0 0 24px rgba(255, 32, 21, 0.6);
+  }
+  .ax-go {
+    font: 800 76px/1 ui-sans-serif, system-ui; color: #5fd38a; letter-spacing: 0.04em;
+    text-shadow: 0 0 34px rgba(95, 211, 138, 0.6);
+  }
+</style>
+<script type="importmap">
+{"imports": {
+  "three": "/assets/_shared/three/build/three.module.min.js",
+  "three/addons/": "/assets/_shared/three/jsm/"
+}}
+</script>
+</head>
+<body>
+<script type="module" src="./cp4_pkg/main.js"></script>
+</body>
+</html>
+
+<!-- oracle checkpoint package -->
+<!-- __arena_state -->

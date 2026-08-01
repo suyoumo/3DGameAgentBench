@@ -1,0 +1,1212 @@
+<!-- built 2026-08-01 checkpoint cp3 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Whiteout Summit</title>
+  <style>
+html, body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: radial-gradient(circle at top, #dfefff 0%, #b6cfeb 42%, #7d95ab 100%);
+  color: #eef6ff;
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}
+
+canvas {
+  display: block;
+}
+
+.hud-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 24px;
+  box-sizing: border-box;
+  background: linear-gradient(180deg, rgba(7, 18, 32, 0.42), rgba(7, 18, 32, 0.08) 24%, rgba(7, 18, 32, 0.28) 100%);
+}
+
+.hud-top,
+.hud-bottom {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  align-items: flex-start;
+}
+
+.hud-title h1 {
+  margin: 4px 0 10px;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.hud-title p {
+  margin: 0;
+  max-width: 560px;
+  line-height: 1.45;
+  color: rgba(239, 246, 255, 0.9);
+}
+
+.eyebrow {
+  font-size: 11px;
+  letter-spacing: 0.24em;
+  color: rgba(196, 225, 255, 0.86);
+}
+
+.hud-status,
+.stack {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pill,
+.chip,
+.bar-card,
+.sample-card {
+  border: 1px solid rgba(186, 214, 244, 0.22);
+  background: rgba(10, 24, 39, 0.55);
+  box-shadow: 0 10px 28px rgba(1, 7, 14, 0.18);
+  backdrop-filter: blur(12px);
+}
+
+.pill,
+.chip {
+  padding: 10px 14px;
+  border-radius: 999px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  font-size: 13px;
+}
+
+.pill span,
+.bar-card span,
+.sample-card span {
+  color: rgba(200, 223, 245, 0.76);
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.pill strong,
+.bar-card strong,
+.sample-card strong {
+  font-size: 14px;
+}
+
+.hud-bars {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(180px, 1fr));
+  gap: 14px;
+}
+
+.bar-card,
+.sample-card {
+  border-radius: 18px;
+  padding: 14px 16px;
+}
+
+.bar-card strong,
+.sample-card strong {
+  display: block;
+  margin-top: 8px;
+}
+
+.bar {
+  margin-top: 12px;
+  height: 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.bar i {
+  display: block;
+  width: 50%;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #8ddcff, #fff4a1);
+  box-shadow: 0 0 18px rgba(161, 230, 255, 0.55);
+}
+
+.bar.sample i {
+  background: linear-gradient(90deg, #ffcb66, #fff6a0);
+}
+
+.sample-card {
+  min-width: 260px;
+}
+  </style>
+  <script type="importmap">
+  {"imports": {"three": "/assets/_shared/three/build/three.module.min.js",
+               "three/addons/": "/assets/_shared/three/jsm/"}}
+  </script>
+</head>
+<body>
+  <script type="module">
+import * as THREE from 'three';
+globalThis.__WHITEOUT_CHECKPOINT = 3;
+
+// ---- core.js ----
+const CHECKPOINT = Number(globalThis.__WHITEOUT_CHECKPOINT || 5);
+const HAS = (n) => CHECKPOINT >= n;
+
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const invLerp = (a, b, v) => (v - a) / (b - a);
+const smoothstep = (a, b, v) => {
+  const t = clamp(invLerp(a, b, v), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+const easeInOut = (t) => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+
+const ROUTE_POINTS = [
+  new THREE.Vector3(0, 6, 28),
+  new THREE.Vector3(0, 8, 12),
+  new THREE.Vector3(3, 12, -8),
+  new THREE.Vector3(8, 20, -30),
+  new THREE.Vector3(5, 28, -54),
+  new THREE.Vector3(-4, 36, -78),
+  new THREE.Vector3(-7, 46, -102),
+  new THREE.Vector3(-6, 61, -126),
+  new THREE.Vector3(-3, 71, -150),
+  new THREE.Vector3(-1, 82, -174),
+  new THREE.Vector3(0, 92, -194),
+];
+
+const MARKERS = {
+  checkpoint1: 0.22,
+  anchor: 0.36,
+  ridgeStart: 0.38,
+  crevasseExit: 0.52,
+  highCamp: 0.54,
+  iceFaceStart: 0.60,
+  shelter: 0.72,
+  summitZone: 0.81,
+};
+
+const VISUAL = {
+  sky: new THREE.Color('#8db9ff'),
+  fog: new THREE.Color('#d7ebff'),
+  snow: new THREE.Color('#f3f8ff'),
+  ice: new THREE.Color('#8fd7ff'),
+  warm: new THREE.Color('#ffcc8a'),
+  stormFog: new THREE.Color('#d8e5ef'),
+  ridge: new THREE.Color('#c8d7e8'),
+  rock: new THREE.Color('#495868'),
+};
+
+const TRACK_WIDTH = 3.8;
+const ROUTE_CURVE = new THREE.CatmullRomCurve3(ROUTE_POINTS, false, 'catmullrom', 0.14);
+const ROUTE_LENGTH = ROUTE_CURVE.getLength();
+const UP = new THREE.Vector3(0, 1, 0);
+const TMP_A = new THREE.Vector3();
+const TMP_B = new THREE.Vector3();
+const TMP_C = new THREE.Vector3();
+const TMP_D = new THREE.Vector3();
+
+function routeFrame(progress) {
+  const p = clamp(progress, 0, 1);
+  const point = ROUTE_CURVE.getPointAt(p, TMP_A).clone();
+  const tangent = ROUTE_CURVE.getTangentAt(p, TMP_B).clone().normalize();
+  const right = TMP_C.crossVectors(tangent, UP).clone().normalize();
+  const up = TMP_D.crossVectors(right, tangent).clone().normalize();
+  return { point, tangent, right, up };
+}
+
+const G = {
+  scene: null,
+  camera: null,
+  renderer: null,
+  frame: 0,
+  elapsed: 0,
+  started: false,
+  paused: false,
+  victory: false,
+  gameOver: false,
+  fps: 60,
+  quality: 'high',
+  metersPerSecond: 7.6,
+  progress: 0,
+  lateral: 0,
+  lateralVelocity: 0,
+  jumpOffset: 0,
+  jumpVelocity: 0,
+  playerGrounded: true,
+  playerSpeed: 0,
+  playerMesh: null,
+  playerFacing: 0,
+  checkpointIndex: 0,
+  checkpointsTotal: 4,
+  slipEvents: 0,
+  falling: false,
+  respawns: 0,
+  stamina: 100,
+  warmth: 100,
+  oxygen: 100,
+  battery: 100,
+  atCamp: true,
+  inShelter: false,
+  onIceFace: false,
+  braceMode: false,
+  anchorsRemaining: HAS(2) ? 2 : 0,
+  anchorsPlaced: 0,
+  ropeClipped: false,
+  windActive: false,
+  windBandIndex: 0,
+  gustStrength: 0,
+  crevasseCrossed: false,
+  stormActive: false,
+  visibilityM: 180,
+  summitZone: false,
+  weatherMastPlanted: false,
+  sampleProgress: 0,
+  hudObjective: 'Press Enter to begin the ascent.',
+  startStamp: 0,
+  simTime: 0,
+  lastCheckpointProgress: 0,
+  campRecoveryFlash: 0,
+  routeRibbonVisible: CHECKPOINT < 3,
+  jumpAvailable: CHECKPOINT < 3,
+  inputLatched: new Map(),
+  keyHeld: Object.create(null),
+  overlay: null,
+  bars: {},
+  labels: {},
+  ribbon: null,
+  anchorBeacon: null,
+  mast: null,
+  snow: null,
+  stormShell: null,
+  fogBaseDensity: 0.012,
+  sun: null,
+  hemi: null,
+  campLights: [],
+  checkpointMeshes: [],
+  shelterMesh: null,
+  summitBeacon: null,
+  frameClock: performance.now(),
+  fpsAccumulator: 0,
+  fpsFrames: 0,
+};
+
+function pressLatched(code) {
+  const deadline = G.inputLatched.get(code);
+  if (!deadline) return false;
+  G.inputLatched.delete(code);
+  return deadline >= performance.now();
+}
+
+function isHeld(code) {
+  return !!G.keyHeld[code];
+}
+
+function holdIntent(...codes) {
+  return codes.some((code) => isHeld(code));
+}
+
+function worldPositionFromProgress(progress, lateral = 0, jumpOffset = 0) {
+  const frame = routeFrame(progress);
+  return frame.point.clone().addScaledVector(frame.right, lateral).addScaledVector(frame.up, jumpOffset);
+}
+
+function altitudeAt(progress) {
+  return routeFrame(progress).point.y;
+}
+
+function zone(progress, center, radius) {
+  return Math.abs(progress - center) <= radius;
+}
+
+
+// ---- world.js ----
+function buildMountainSpine() {
+  const group = new THREE.Group();
+
+  const baseGeometry = new THREE.CylinderGeometry(32, 56, 22, 8, 1, true);
+  const baseMaterial = new THREE.MeshStandardMaterial({
+    color: VISUAL.rock,
+    roughness: 0.95,
+    metalness: 0.02,
+    flatShading: true,
+  });
+  const base = new THREE.Mesh(baseGeometry, baseMaterial);
+  base.position.set(0, -5, -74);
+  base.rotation.y = Math.PI / 8;
+  base.receiveShadow = true;
+  base.castShadow = true;
+  group.add(base);
+
+  const cap = new THREE.Mesh(
+    new THREE.ConeGeometry(38, 48, 10, 8),
+    new THREE.MeshStandardMaterial({ color: 0xdce8f5, roughness: 0.9, metalness: 0.01, flatShading: true })
+  );
+  cap.position.set(0, 18, -86);
+  cap.rotation.y = Math.PI * 0.13;
+  cap.receiveShadow = true;
+  cap.castShadow = true;
+  group.add(cap);
+
+  for (let i = 0; i < 18; i++) {
+    const ridge = new THREE.Mesh(
+      new THREE.ConeGeometry(8 + (i % 4), 14 + i * 0.6, 6, 1, true),
+      new THREE.MeshStandardMaterial({ color: i % 2 ? 0xdce7f2 : 0xb0c0cf, roughness: 0.96, flatShading: true })
+    );
+    const theta = (i / 18) * Math.PI * 2;
+    ridge.position.set(Math.cos(theta) * (20 + (i % 3) * 8), 4 + (i % 5) * 3.6, -74 + Math.sin(theta) * 32);
+    ridge.rotation.y = theta;
+    ridge.receiveShadow = true;
+    ridge.castShadow = true;
+    group.add(ridge);
+  }
+
+  return group;
+}
+
+function buildRouteMeshes() {
+  const group = new THREE.Group();
+  const pathMaterial = new THREE.MeshStandardMaterial({
+    color: 0xf8fbff,
+    roughness: 0.86,
+    metalness: 0.03,
+  });
+  const iceMaterial = new THREE.MeshStandardMaterial({
+    color: VISUAL.ice,
+    roughness: 0.18,
+    metalness: 0.12,
+    transparent: true,
+    opacity: 0.92,
+  });
+
+  const routePoints = [];
+  for (let i = 0; i <= 64; i++) {
+    const p = i / 64;
+    const frame = routeFrame(p);
+    const width = zone(p, MARKERS.iceFaceStart, 0.08) ? 2.6 : TRACK_WIDTH;
+    routePoints.push(frame.point.clone().addScaledVector(frame.right, -width * 0.5));
+    routePoints.push(frame.point.clone().addScaledVector(frame.right, width * 0.5));
+  }
+
+  const routeGeo = new THREE.BufferGeometry();
+  const positions = [];
+  const normals = [];
+  const uvs = [];
+  const indices = [];
+  for (let i = 0; i < routePoints.length; i += 2) {
+    const left = routePoints[i];
+    const right = routePoints[i + 1];
+    positions.push(left.x, left.y, left.z, right.x, right.y, right.z);
+    normals.push(0, 1, 0, 0, 1, 0);
+    const v = i / (routePoints.length - 2);
+    uvs.push(0, v, 1, v);
+    if (i < routePoints.length - 2) {
+      const idx = i;
+      indices.push(idx, idx + 1, idx + 2, idx + 1, idx + 3, idx + 2);
+    }
+  }
+  routeGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  routeGeo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  routeGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  routeGeo.setIndex(indices);
+  const pathMesh = new THREE.Mesh(routeGeo, pathMaterial);
+  pathMesh.receiveShadow = true;
+  pathMesh.castShadow = true;
+  group.add(pathMesh);
+
+  const ice = new THREE.Mesh(
+    new THREE.BoxGeometry(4.2, 0.16, 44),
+    iceMaterial
+  );
+  const icePos = worldPositionFromProgress(MARKERS.iceFaceStart + 0.05, 0, 0);
+  ice.position.copy(icePos).add(new THREE.Vector3(-0.2, -0.4, -8));
+  ice.rotation.x = -0.32;
+  ice.rotation.y = -0.15;
+  ice.receiveShadow = true;
+  group.add(ice);
+
+  const crevasse = new THREE.Mesh(
+    new THREE.BoxGeometry(7.5, 3.4, 10),
+    new THREE.MeshStandardMaterial({ color: 0x162130, roughness: 0.5, metalness: 0.15 })
+  );
+  crevasse.position.copy(worldPositionFromProgress(0.45, 0, -0.8)).add(new THREE.Vector3(0, -1.2, 0));
+  crevasse.rotation.y = 0.24;
+  group.add(crevasse);
+
+  return group;
+}
+
+function buildCamp(position, warmColor, scale = 1) {
+  const group = new THREE.Group();
+  group.position.copy(position);
+
+  const tent = new THREE.Mesh(
+    new THREE.ConeGeometry(2.2 * scale, 2.6 * scale, 4),
+    new THREE.MeshStandardMaterial({ color: 0x4f6d8d, roughness: 0.88, metalness: 0.04 })
+  );
+  tent.rotation.y = Math.PI * 0.25;
+  tent.castShadow = true;
+  tent.receiveShadow = true;
+  group.add(tent);
+
+  const floor = new THREE.Mesh(
+    new THREE.CylinderGeometry(2.8 * scale, 3.1 * scale, 0.18, 18),
+    new THREE.MeshStandardMaterial({ color: 0xeff5fb, roughness: 0.96 })
+  );
+  floor.position.y = -1.2 * scale;
+  floor.receiveShadow = true;
+  group.add(floor);
+
+  const lantern = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.18 * scale, 0.22 * scale, 0.7 * scale, 8),
+    new THREE.MeshStandardMaterial({ color: 0xf9c978, emissive: 0xffb14a, emissiveIntensity: 0.6 })
+  );
+  lantern.position.set(0.9 * scale, -0.3 * scale, 0.6 * scale);
+  lantern.castShadow = true;
+  group.add(lantern);
+
+  const glow = new THREE.PointLight(warmColor, 2.2 * scale, 16 * scale, 2);
+  glow.position.set(0.9 * scale, 0.5 * scale, 0.6 * scale);
+  glow.castShadow = false;
+  group.add(glow);
+  G.campLights.push(glow);
+
+  return group;
+}
+
+function buildCheckpointMarker(progress, color) {
+  const frame = routeFrame(progress);
+  const group = new THREE.Group();
+  group.position.copy(frame.point).add(new THREE.Vector3(0, 0.6, 0));
+
+  const pole = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.08, 0.12, 3.8, 6),
+    new THREE.MeshStandardMaterial({ color: 0x44596e, roughness: 0.7 })
+  );
+  pole.position.y = 1.7;
+  group.add(pole);
+
+  const flag = new THREE.Mesh(
+    new THREE.BoxGeometry(1.2, 0.7, 0.06),
+    new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.15, roughness: 0.8 })
+  );
+  flag.position.set(0.64, 2.4, 0);
+  group.add(flag);
+  G.checkpointMeshes.push(flag);
+  return group;
+}
+
+function buildRouteRibbon() {
+  const points = [];
+  for (let i = 0; i <= 80; i++) {
+    const p = i / 80;
+    const frame = routeFrame(p);
+    points.push(frame.point.clone().addScaledVector(frame.up, 0.7));
+  }
+  const curve = new THREE.CatmullRomCurve3(points);
+  const geometry = new THREE.TubeGeometry(curve, 160, 0.12, 6, false);
+  const material = new THREE.MeshBasicMaterial({ color: 0xaee7ff, transparent: true, opacity: 0.42 });
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.visible = G.routeRibbonVisible;
+  return mesh;
+}
+
+function buildSkyAndSnow() {
+  const snowGeo = new THREE.BufferGeometry();
+  const count = 700;
+  const positions = new Float32Array(count * 3);
+  const seeds = new Float32Array(count);
+  for (let i = 0; i < count; i++) {
+    const angle = i * 0.73;
+    positions[i * 3 + 0] = Math.sin(angle * 1.9) * 74;
+    positions[i * 3 + 1] = 6 + (i % 31) * 2.1;
+    positions[i * 3 + 2] = -18 - (i % 53) * 4.1;
+    seeds[i] = (i % 17) / 17;
+  }
+  snowGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  snowGeo.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 1));
+  const snowMat = new THREE.PointsMaterial({ color: 0xffffff, size: 0.22, transparent: true, opacity: 0.84, depthWrite: false });
+  const snow = new THREE.Points(snowGeo, snowMat);
+  G.snow = snow;
+  return snow;
+}
+
+function createWorld() {
+  const scene = new THREE.Scene();
+  scene.background = VISUAL.sky.clone();
+  scene.fog = new THREE.FogExp2(VISUAL.fog.clone(), G.fogBaseDensity);
+
+  const ambient = new THREE.HemisphereLight(0xddefff, 0x506070, 1.0);
+  scene.add(ambient);
+  G.hemi = ambient;
+
+  const sun = new THREE.DirectionalLight(0xfff6dd, 1.5);
+  sun.position.set(18, 28, 10);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.camera.left = -80;
+  sun.shadow.camera.right = 80;
+  sun.shadow.camera.top = 80;
+  sun.shadow.camera.bottom = -80;
+  scene.add(sun);
+  G.sun = sun;
+
+  scene.add(buildMountainSpine());
+  scene.add(buildRouteMeshes());
+
+  const baseCamp = buildCamp(worldPositionFromProgress(0.03, 4.7, 0), 0xffc27c, 1.0);
+  scene.add(baseCamp);
+  const highCamp = buildCamp(worldPositionFromProgress(MARKERS.highCamp, -5.0, 0), 0xffe1b0, 0.82);
+  scene.add(highCamp);
+
+  const shelter = new THREE.Mesh(
+    new THREE.BoxGeometry(4.8, 2.8, 4.8),
+    new THREE.MeshStandardMaterial({ color: 0x5f7586, roughness: 0.9, metalness: 0.05 })
+  );
+  shelter.position.copy(worldPositionFromProgress(MARKERS.shelter, 3.4, 0)).add(new THREE.Vector3(0, 0.3, 0));
+  shelter.castShadow = true;
+  shelter.receiveShadow = true;
+  scene.add(shelter);
+  G.shelterMesh = shelter;
+
+  const summitBeacon = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.6, 1.0, 2.2, 8),
+    new THREE.MeshStandardMaterial({ color: 0xa1bbd3, roughness: 0.7, metalness: 0.12 })
+  );
+  summitBeacon.position.copy(worldPositionFromProgress(MARKERS.summitZone, 0.8, 0)).add(new THREE.Vector3(0, 1.1, -1.5));
+  summitBeacon.castShadow = true;
+  summitBeacon.receiveShadow = true;
+  scene.add(summitBeacon);
+  G.summitBeacon = summitBeacon;
+
+  scene.add(buildCheckpointMarker(MARKERS.checkpoint1, 0xffd27f));
+  scene.add(buildCheckpointMarker(MARKERS.crevasseExit, 0x93dbff));
+  scene.add(buildCheckpointMarker(MARKERS.highCamp, 0xa4ffcd));
+  scene.add(buildCheckpointMarker(MARKERS.summitZone, 0xfff7c7));
+
+  G.ribbon = buildRouteRibbon();
+  scene.add(G.ribbon);
+
+  const anchorBeacon = new THREE.Mesh(
+    new THREE.TorusGeometry(1.0, 0.12, 8, 32),
+    new THREE.MeshStandardMaterial({ color: 0x8fd7ff, emissive: 0x8fd7ff, emissiveIntensity: 0.4 })
+  );
+  anchorBeacon.rotation.x = Math.PI / 2;
+  anchorBeacon.position.copy(worldPositionFromProgress(MARKERS.anchor, -1.6, 0)).add(new THREE.Vector3(0, 0.35, 0));
+  anchorBeacon.visible = HAS(2);
+  scene.add(anchorBeacon);
+  G.anchorBeacon = anchorBeacon;
+
+  const mast = new THREE.Group();
+  const pole = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.12, 0.16, 5.5, 8),
+    new THREE.MeshStandardMaterial({ color: 0xd7e7f8, metalness: 0.2, roughness: 0.4 })
+  );
+  pole.position.y = 2.6;
+  mast.add(pole);
+  const vane = new THREE.Mesh(
+    new THREE.BoxGeometry(1.8, 0.16, 0.28),
+    new THREE.MeshStandardMaterial({ color: 0xffc96d, emissive: 0xffbf5f, emissiveIntensity: 0.4 })
+  );
+  vane.position.set(0.84, 4.5, 0);
+  mast.add(vane);
+  mast.position.copy(worldPositionFromProgress(MARKERS.summitZone, -1.2, 0)).add(new THREE.Vector3(0, 0, -1.2));
+  mast.visible = HAS(5);
+  scene.add(mast);
+  G.mast = mast;
+
+  const stormShell = new THREE.Mesh(
+    new THREE.SphereGeometry(120, 24, 16),
+    new THREE.MeshBasicMaterial({ color: 0xe4eef7, transparent: true, opacity: 0.0, side: THREE.BackSide })
+  );
+  stormShell.position.set(0, 20, -98);
+  scene.add(stormShell);
+  G.stormShell = stormShell;
+
+  scene.add(buildSkyAndSnow());
+  G.scene = scene;
+}
+
+
+// ---- player.js ----
+function createPlayer() {
+  const group = new THREE.Group();
+
+  const body = new THREE.Mesh(
+    new THREE.CapsuleGeometry(0.45, 1.0, 4, 8),
+    new THREE.MeshStandardMaterial({ color: 0x3f596f, roughness: 0.72, metalness: 0.1 })
+  );
+  body.castShadow = true;
+  body.receiveShadow = true;
+  group.add(body);
+
+  const parka = new THREE.Mesh(
+    new THREE.CapsuleGeometry(0.5, 0.62, 4, 8),
+    new THREE.MeshStandardMaterial({ color: 0xdf5f3c, roughness: 0.88, metalness: 0.04 })
+  );
+  parka.position.y = 0.24;
+  parka.castShadow = true;
+  group.add(parka);
+
+  const pack = new THREE.Mesh(
+    new THREE.BoxGeometry(0.58, 0.78, 0.24),
+    new THREE.MeshStandardMaterial({ color: 0x20374c, roughness: 0.8 })
+  );
+  pack.position.set(0, 0.5, -0.38);
+  pack.castShadow = true;
+  group.add(pack);
+
+  const visor = new THREE.Mesh(
+    new THREE.SphereGeometry(0.24, 12, 12),
+    new THREE.MeshStandardMaterial({ color: 0x9edfff, roughness: 0.08, metalness: 0.3, transparent: true, opacity: 0.9 })
+  );
+  visor.position.set(0, 0.9, 0.28);
+  group.add(visor);
+
+  const iceAxe = new THREE.Group();
+  const shaft = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.04, 0.04, 1.35, 8),
+    new THREE.MeshStandardMaterial({ color: 0x5f6d78, roughness: 0.48, metalness: 0.2 })
+  );
+  shaft.rotation.z = 0.18;
+  iceAxe.add(shaft);
+  const pick = new THREE.Mesh(
+    new THREE.BoxGeometry(0.46, 0.08, 0.1),
+    new THREE.MeshStandardMaterial({ color: 0xdcecf8, roughness: 0.2, metalness: 0.55 })
+  );
+  pick.position.y = 0.6;
+  pick.rotation.z = 0.38;
+  iceAxe.add(pick);
+  iceAxe.position.set(0.42, 0.54, 0.12);
+  group.add(iceAxe);
+
+  const rope = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.05, 0.05, 3.2, 8),
+    new THREE.MeshStandardMaterial({ color: 0x78e2ff, emissive: 0x3fb9ee, emissiveIntensity: 0.28, transparent: true, opacity: 0.9 })
+  );
+  rope.visible = false;
+  group.add(rope);
+
+  G.playerMesh = group;
+  G.playerMesh.userData.iceAxe = iceAxe;
+  G.playerMesh.userData.rope = rope;
+  G.scene.add(group);
+}
+
+function isDriftWindow() {
+  return G.windActive && !G.ropeClipped;
+}
+
+function resetPlayerToCheckpoint() {
+  G.progress = G.lastCheckpointProgress;
+  G.lateral = 0;
+  G.lateralVelocity = 0;
+  G.jumpOffset = 0;
+  G.jumpVelocity = 0;
+  G.playerGrounded = true;
+  G.falling = false;
+  G.braceMode = false;
+  G.campRecoveryFlash = 1.0;
+  G.warmth = Math.max(G.warmth, 62);
+  G.stamina = Math.max(G.stamina, 74);
+  G.oxygen = Math.max(G.oxygen, 70);
+  G.respawns += 1;
+}
+
+function applyMovement(dt) {
+  if (!G.started || G.paused || G.victory || G.gameOver) {
+    G.playerSpeed = 0;
+    return;
+  }
+
+  const throttle = holdIntent('KeyW', 'ArrowUp') ? 1 : 0;
+  const steer = (holdIntent('KeyD', 'ArrowRight') ? 1 : 0) - (holdIntent('KeyA', 'ArrowLeft') ? 1 : 0);
+  const sprint = holdIntent('ShiftLeft', 'ShiftRight');
+
+  const baseSpeed = sprint ? 10.2 : 7.4;
+  let speed = throttle ? baseSpeed : 0;
+  if (G.braceMode && HAS(3) && G.onIceFace) speed *= 0.46;
+  if (G.windActive && !G.ropeClipped) speed *= 0.82;
+  if (G.stormActive) speed *= 0.84;
+  if (G.sampleProgress > 0 && !G.victory) speed *= 0.7;
+
+  const slope = clamp((altitudeAt(G.progress + 0.004) - altitudeAt(G.progress)) * 18, 0, 1.8);
+  const effective = speed / ROUTE_LENGTH;
+  G.progress = clamp(G.progress + effective * dt, 0, 0.999);
+  G.playerSpeed = speed;
+
+  const steerAccel = steer * (G.onIceFace ? 2.8 : 4.4);
+  G.lateralVelocity += steerAccel * dt;
+  G.lateralVelocity *= G.onIceFace ? 0.92 : 0.82;
+
+  let windPush = 0;
+  if (G.windActive) {
+    windPush = G.gustStrength * (G.ropeClipped ? 0.23 : 1.0);
+    if (G.braceMode && HAS(3)) windPush *= 0.22;
+    G.lateralVelocity += windPush * dt * 1.35;
+  }
+  if (G.stormActive) {
+    const stormPush = G.inShelter ? 0 : 0.28;
+    G.lateralVelocity += stormPush * dt;
+  }
+
+  G.lateral += G.lateralVelocity * dt;
+  const lateralLimit = G.onIceFace ? 2.6 : 3.0;
+  if (Math.abs(G.lateral) > lateralLimit) {
+    G.slipEvents += 1;
+    if (!G.braceMode && G.onIceFace) {
+      G.lateral += Math.sign(G.lateral) * 0.3;
+      G.progress = Math.max(0, G.progress - 0.012);
+    }
+  }
+  G.lateral = clamp(G.lateral, -3.4, 3.4);
+
+  if (CHECKPOINT < 3 && pressLatched('Space') && G.playerGrounded) {
+    G.jumpVelocity = 7.8;
+    G.playerGrounded = false;
+  }
+  if (CHECKPOINT >= 3) {
+    G.braceMode = G.onIceFace && holdIntent('Space');
+    if (G.onIceFace && !G.braceMode) {
+      G.progress = Math.max(0, G.progress - 0.018 * dt);
+      G.slipEvents += dt > 0 ? 0.12 : 0;
+    }
+  }
+
+  if (!G.playerGrounded) {
+    G.jumpVelocity -= 18 * dt;
+    G.jumpOffset += G.jumpVelocity * dt;
+    if (G.jumpOffset <= 0) {
+      G.jumpOffset = 0;
+      G.jumpVelocity = 0;
+      G.playerGrounded = true;
+    }
+  }
+
+  if (HAS(2) && pressLatched('KeyF')) {
+    if (zone(G.progress, MARKERS.anchor, 0.032) && G.anchorsRemaining > 0 && !G.ropeClipped) {
+      G.anchorsRemaining -= 1;
+      G.anchorsPlaced += 1;
+      G.ropeClipped = true;
+    } else if (HAS(5) && G.summitZone && !G.weatherMastPlanted) {
+      G.weatherMastPlanted = true;
+    }
+  }
+
+  const campRecovery = G.atCamp ? 16 : 0;
+  G.stamina = clamp(G.stamina - (throttle ? (4.2 + slope * 2.6 + (sprint ? 4.4 : 0)) : -campRecovery) * dt, 0, 100);
+  const warmthDrain = 1.2 + (G.stormActive ? 3.4 : 0) - (G.inShelter ? 2.2 : 0) - (G.atCamp ? 2.4 : 0);
+  G.warmth = clamp(G.warmth - warmthDrain * dt, 0, 100);
+  G.oxygen = clamp(G.oxygen - (0.55 + Math.max(0, altitudeAt(G.progress) - 30) * 0.028) * dt + (G.atCamp ? 0.8 * dt : 0), 0, 100);
+
+  if (G.warmth <= 0 || G.oxygen <= 0) {
+    G.gameOver = true;
+  }
+  if (Math.abs(G.lateral) > 3.25 && G.onIceFace && !G.ropeClipped && !G.braceMode) {
+    G.falling = true;
+    resetPlayerToCheckpoint();
+  }
+}
+
+function syncPlayerVisuals(dt) {
+  const worldPos = worldPositionFromProgress(G.progress, G.lateral, G.jumpOffset);
+  G.playerMesh.position.copy(worldPos);
+
+  const frame = routeFrame(G.progress);
+  const tangentYaw = Math.atan2(frame.tangent.x, frame.tangent.z);
+  G.playerFacing = lerp(G.playerFacing, tangentYaw - G.lateralVelocity * 0.12, Math.min(1, dt * 6));
+  G.playerMesh.rotation.y = G.playerFacing;
+
+  const bob = G.started ? Math.sin(G.elapsed * (G.playerSpeed > 0.1 ? 10 : 4)) * (G.playerSpeed > 0.1 ? 0.05 : 0.015) : 0;
+  G.playerMesh.position.y += bob;
+  G.playerMesh.userData.iceAxe.rotation.z = G.braceMode ? -0.86 : 0.18 + Math.sin(G.elapsed * 8) * 0.06;
+  G.playerMesh.userData.iceAxe.position.x = G.braceMode ? 0.22 : 0.42;
+  G.playerMesh.userData.rope.visible = G.ropeClipped;
+  if (G.ropeClipped) {
+    G.playerMesh.userData.rope.position.set(-0.3, 0.6, -1.1);
+    G.playerMesh.userData.rope.rotation.z = Math.PI / 2;
+    G.playerMesh.userData.rope.scale.y = 0.7 + Math.abs(G.lateral) * 0.08;
+  }
+}
+
+
+// ---- weather.js ----
+function updateWeather(dt) {
+  G.windActive = HAS(2) && zone(G.progress, 0.43, 0.09);
+  G.windBandIndex = G.windActive ? 1 : 0;
+
+  if (G.windActive) {
+    const pulse = Math.sin(G.simTime * 2.4) + 0.45 * Math.sin(G.simTime * 4.8 + 0.8);
+    G.gustStrength = clamp(0.55 + pulse * 0.35, 0.08, 1.2);
+  } else {
+    G.gustStrength = 0;
+  }
+
+  G.stormActive = HAS(4) && G.simTime >= 20 && G.simTime <= 38;
+  G.visibilityM = G.stormActive ? (G.inShelter ? 86 : 34) : 180;
+
+  const fogDensity = G.stormActive ? (G.inShelter ? 0.02 : 0.06) : G.fogBaseDensity;
+  G.scene.fog.density = lerp(G.scene.fog.density, fogDensity, Math.min(1, dt * 1.8));
+  G.scene.fog.color.lerp(G.stormActive ? VISUAL.stormFog : VISUAL.fog, Math.min(1, dt * 1.4));
+  G.scene.background.lerp(G.stormActive ? VISUAL.stormFog : VISUAL.sky, Math.min(1, dt * 1.2));
+
+  G.sun.intensity = G.stormActive ? 0.45 : 1.55;
+  G.hemi.intensity = G.stormActive ? 0.75 : 1.05;
+  G.stormShell.material.opacity = lerp(G.stormShell.material.opacity, G.stormActive ? 0.42 : 0.0, Math.min(1, dt * 2));
+
+  const particles = G.snow.geometry.attributes.position;
+  for (let i = 0; i < particles.count; i++) {
+    const ix = i * 3;
+    const phase = i * 0.37 + G.simTime * (G.stormActive ? 1.6 : 0.5);
+    particles.array[ix + 0] += Math.sin(phase) * (G.stormActive ? 0.22 : 0.05);
+    particles.array[ix + 1] -= G.stormActive ? 0.55 : 0.18;
+    if (particles.array[ix + 1] < 0) {
+      particles.array[ix + 1] = 72;
+      particles.array[ix + 0] = Math.sin(i * 0.73) * 76;
+      particles.array[ix + 2] = -18 - ((i * 7) % 53) * 4.1;
+    }
+  }
+  particles.needsUpdate = true;
+}
+
+
+// ---- objectives.js ----
+const CHECKPOINT_MARKS = [MARKERS.checkpoint1, MARKERS.crevasseExit, MARKERS.highCamp, MARKERS.summitZone];
+
+function updateObjectives(dt) {
+  G.atCamp = zone(G.progress, 0.03, 0.045) || zone(G.progress, MARKERS.highCamp, 0.05);
+  G.inShelter = HAS(4) && zone(G.progress, MARKERS.shelter, 0.045);
+  G.onIceFace = zone(G.progress, MARKERS.iceFaceStart + 0.05, 0.09);
+  G.summitZone = zone(G.progress, MARKERS.summitZone, 0.02);
+
+  if (HAS(2) && !G.ropeClipped && G.progress > 0.468) {
+    G.progress = 0.468;
+    G.lateralVelocity *= 0.4;
+    if (G.windActive) {
+      G.slipEvents += dt * Math.max(0.8, G.gustStrength * 2.4);
+    }
+  }
+  if (HAS(2) && G.ropeClipped && G.progress > 0.5) {
+    G.crevasseCrossed = true;
+  }
+
+  for (let i = 0; i < CHECKPOINT_MARKS.length; i++) {
+    const mark = CHECKPOINT_MARKS[i];
+    if (G.progress >= mark && G.checkpointIndex < i + 1) {
+      G.checkpointIndex = i + 1;
+      G.lastCheckpointProgress = Math.max(G.lastCheckpointProgress, Math.max(0, mark - 0.01));
+      G.campRecoveryFlash = 1.0;
+    }
+  }
+
+  if (G.weatherMastPlanted && G.summitZone && !G.victory) {
+    G.sampleProgress = clamp(G.sampleProgress + dt * 10, 0, 100);
+    G.battery = clamp(G.battery - dt * 1.15, 0, 100);
+    if (G.sampleProgress >= 100) G.victory = true;
+  } else if (HAS(5) && G.weatherMastPlanted && !G.summitZone && !G.victory) {
+    G.sampleProgress = clamp(G.sampleProgress - dt * 3.5, 0, 100);
+  }
+
+  if (!G.weatherMastPlanted && G.summitZone && HAS(5)) {
+    G.hudObjective = 'Press F to plant the weather mast.';
+  } else if (HAS(5) && G.weatherMastPlanted && !G.victory) {
+    G.hudObjective = `Hold the summit position until sampling reaches 100%. (${Math.round(G.sampleProgress)}%)`;
+  } else if (HAS(4) && G.stormActive && !G.inShelter) {
+    G.hudObjective = 'Whiteout in progress. Push for shelter or keep climbing through the gusts.';
+  } else if (HAS(4) && G.inShelter && G.stormActive) {
+    G.hudObjective = 'Shelter found. Warmth drain reduced while the storm passes.';
+  } else if (HAS(3) && G.onIceFace) {
+    G.hudObjective = 'Blue ice face ahead. Hold Space to brace with the ice axe.';
+  } else if (HAS(2) && !G.ropeClipped && zone(G.progress, MARKERS.anchor, 0.036)) {
+    G.hudObjective = 'Anchor point reached. Press F to clip the rope before the crevasse.';
+  } else if (HAS(2) && G.windActive && !G.crevasseCrossed) {
+    G.hudObjective = 'Crosswind ridge active. Rope up and keep your line across the crevasse.';
+  } else if (G.checkpointIndex === 0) {
+    G.hudObjective = 'Leave base camp and climb to the first checkpoint.';
+  } else if (G.checkpointIndex === 1) {
+    G.hudObjective = HAS(2) ? 'Reach the ridge anchor and cross the crevasse.' : 'Climb from the ridge into the upper mountain.';
+  } else if (G.checkpointIndex === 2) {
+    G.hudObjective = 'Push to high camp and recover before the summit wall.';
+  } else if (G.checkpointIndex === 3) {
+    G.hudObjective = HAS(5) ? 'Reach the summit instruments and finish the mission.' : 'Reach the summit zone.';
+  } else if (G.victory) {
+    G.hudObjective = 'Sampling complete. Whiteout Summit secured.';
+  }
+
+  G.routeRibbonVisible = CHECKPOINT < 3;
+  if (G.ribbon) G.ribbon.visible = G.routeRibbonVisible;
+  if (G.anchorBeacon) G.anchorBeacon.visible = HAS(2) && !G.ropeClipped;
+  if (G.mast) G.mast.visible = HAS(5);
+  if (G.summitBeacon) {
+    G.summitBeacon.material.emissive = new THREE.Color(G.summitZone ? 0xffd377 : 0x000000);
+    G.summitBeacon.material.emissiveIntensity = G.summitZone ? 0.35 : 0.0;
+  }
+  if (G.shelterMesh) {
+    G.shelterMesh.material.emissive = new THREE.Color(G.inShelter ? 0x6eb6ff : 0x000000);
+    G.shelterMesh.material.emissiveIntensity = G.inShelter ? 0.15 : 0.0;
+  }
+  for (let i = 0; i < G.checkpointMeshes.length; i++) {
+    G.checkpointMeshes[i].material.opacity = i < G.checkpointIndex ? 1 : 0.55;
+    G.checkpointMeshes[i].material.transparent = true;
+    G.checkpointMeshes[i].material.emissiveIntensity = i < G.checkpointIndex ? 0.35 : 0.08;
+  }
+}
+
+
+// ---- hud.js ----
+function createHud() {
+  const overlay = document.createElement('div');
+  overlay.className = 'hud-overlay';
+  overlay.innerHTML = `
+    <div class="hud-top">
+      <div class="hud-title">
+        <span class="eyebrow">WHITEOUT SUMMIT</span>
+        <h1>Storm ascent protocol</h1>
+        <p id="hudObjective">Press Enter to begin the ascent.</p>
+      </div>
+      <div class="hud-status">
+        <div class="pill"><span>Checkpoint</span><strong id="checkpointLabel">0 / 4</strong></div>
+        <div class="pill"><span>Wind</span><strong id="windLabel">Calm</strong></div>
+        <div class="pill"><span>Visibility</span><strong id="visibilityLabel">180 m</strong></div>
+      </div>
+    </div>
+    <div class="hud-bars">
+      <div class="bar-card"><span>Stamina</span><div class="bar"><i id="staminaBar"></i></div><strong id="staminaLabel">100</strong></div>
+      <div class="bar-card"><span>Warmth</span><div class="bar"><i id="warmthBar"></i></div><strong id="warmthLabel">100</strong></div>
+      <div class="bar-card"><span>Oxygen</span><div class="bar"><i id="oxygenBar"></i></div><strong id="oxygenLabel">100</strong></div>
+      <div class="bar-card"><span>Battery</span><div class="bar"><i id="batteryBar"></i></div><strong id="batteryLabel">100</strong></div>
+    </div>
+    <div class="hud-bottom">
+      <div class="stack">
+        <div class="chip" id="modeChip">Ready</div>
+        <div class="chip" id="ropeChip">Rope idle</div>
+        <div class="chip" id="summitChip">Summit locked</div>
+      </div>
+      <div class="sample-card">
+        <span>Weather sampling</span>
+        <div class="bar sample"><i id="sampleBar"></i></div>
+        <strong id="sampleLabel">0%</strong>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+  G.overlay = overlay;
+  G.labels = {
+    objective: overlay.querySelector('#hudObjective'),
+    checkpoint: overlay.querySelector('#checkpointLabel'),
+    wind: overlay.querySelector('#windLabel'),
+    visibility: overlay.querySelector('#visibilityLabel'),
+    stamina: overlay.querySelector('#staminaLabel'),
+    warmth: overlay.querySelector('#warmthLabel'),
+    oxygen: overlay.querySelector('#oxygenLabel'),
+    battery: overlay.querySelector('#batteryLabel'),
+    mode: overlay.querySelector('#modeChip'),
+    rope: overlay.querySelector('#ropeChip'),
+    summit: overlay.querySelector('#summitChip'),
+    sample: overlay.querySelector('#sampleLabel'),
+  };
+  G.bars = {
+    stamina: overlay.querySelector('#staminaBar'),
+    warmth: overlay.querySelector('#warmthBar'),
+    oxygen: overlay.querySelector('#oxygenBar'),
+    battery: overlay.querySelector('#batteryBar'),
+    sample: overlay.querySelector('#sampleBar'),
+  };
+}
+
+function setBar(el, value) {
+  el.style.width = `${clamp(value, 0, 100)}%`;
+}
+
+function updateHud() {
+  if (!G.overlay) return;
+  G.labels.objective.textContent = G.hudObjective;
+  G.labels.checkpoint.textContent = `${G.checkpointIndex} / ${G.checkpointsTotal}`;
+  G.labels.wind.textContent = G.windActive ? `Band ${G.windBandIndex} · gust ${G.gustStrength.toFixed(2)}` : 'Calm';
+  G.labels.visibility.textContent = `${Math.round(G.visibilityM)} m`;
+  G.labels.stamina.textContent = Math.round(G.stamina);
+  G.labels.warmth.textContent = Math.round(G.warmth);
+  G.labels.oxygen.textContent = Math.round(G.oxygen);
+  G.labels.battery.textContent = Math.round(G.battery);
+  G.labels.mode.textContent = !G.started ? 'Ready gate' : G.braceMode ? 'Brace mode' : G.onIceFace ? 'Ice face' : G.stormActive ? 'Storm phase' : 'Traverse';
+  G.labels.rope.textContent = HAS(2) ? (G.ropeClipped ? `Rope clipped · ${G.anchorsPlaced} anchor` : `Anchors ${G.anchorsRemaining}`) : 'No rope system';
+  G.labels.summit.textContent = HAS(5) ? (G.weatherMastPlanted ? 'Mast planted' : 'Summit mast pending') : (G.summitZone ? 'Summit reached' : 'Summit locked');
+  G.labels.sample.textContent = `${Math.round(G.sampleProgress)}%`;
+  setBar(G.bars.stamina, G.stamina);
+  setBar(G.bars.warmth, G.warmth);
+  setBar(G.bars.oxygen, G.oxygen);
+  setBar(G.bars.battery, G.battery);
+  setBar(G.bars.sample, G.sampleProgress);
+}
+
+
+// ---- state.js ----
+function publishState() {
+  const pos = G.playerMesh ? G.playerMesh.position : worldPositionFromProgress(G.progress, G.lateral, G.jumpOffset);
+  const state = {
+    started: G.started,
+    paused: G.paused,
+    time: Number(G.simTime.toFixed(2)),
+    frame: G.frame,
+    fps: Number(G.fps.toFixed(1)),
+    quality: G.quality,
+    player_position: [Number(pos.x.toFixed(2)), Number(pos.y.toFixed(2)), Number(pos.z.toFixed(2))],
+    player_speed: Number(G.playerSpeed.toFixed(2)),
+    altitude_m: Number(altitudeAt(G.progress).toFixed(2)),
+    player_grounded: G.playerGrounded,
+    on_ice_face: G.onIceFace,
+    brace_mode: CHECKPOINT >= 3 ? G.braceMode : false,
+    falling: G.falling,
+    slip_events: G.slipEvents,
+    stamina: Number(G.stamina.toFixed(1)),
+    warmth: Number(G.warmth.toFixed(1)),
+    oxygen: Number(G.oxygen.toFixed(1)),
+    battery: Number(G.battery.toFixed(1)),
+    at_camp: G.atCamp,
+    in_shelter: G.inShelter,
+    checkpoint_index: G.checkpointIndex,
+    checkpoints_total: G.checkpointsTotal,
+    anchors_remaining: HAS(2) ? G.anchorsRemaining : 0,
+    anchors_placed: HAS(2) ? G.anchorsPlaced : 0,
+    rope_clipped: HAS(2) ? G.ropeClipped : false,
+    crevasse_crossed: HAS(2) ? G.crevasseCrossed : false,
+    wind_active: HAS(2) ? G.windActive : false,
+    wind_band_index: HAS(2) ? G.windBandIndex : 0,
+    gust_strength: HAS(2) ? Number(G.gustStrength.toFixed(2)) : 0,
+    storm_active: HAS(4) ? G.stormActive : false,
+    visibility_m: HAS(4) ? Number(G.visibilityM.toFixed(1)) : 180,
+    summit_zone: G.summitZone,
+    weather_mast_planted: HAS(5) ? G.weatherMastPlanted : false,
+    sample_progress: HAS(5) ? Number(G.sampleProgress.toFixed(1)) : 0,
+    victory: G.victory,
+    game_over: G.gameOver,
+    respawns: G.respawns,
+    hud_objective: G.hudObjective,
+  };
+
+  if (CHECKPOINT < 3) {
+    state.jump_available = G.jumpAvailable;
+    state.route_ribbon_visible = G.routeRibbonVisible;
+  }
+
+  window.__arena_state = state;
+}
+
+
+// ---- main.js ----
+function installInput() {
+  const latch = (code) => G.inputLatched.set(code, performance.now() + 160);
+  window.addEventListener('keydown', (event) => {
+    G.keyHeld[event.code] = true;
+    if (!event.repeat) latch(event.code);
+    if (event.code === 'Enter' && !event.repeat) {
+      if (!G.started) {
+        G.started = true;
+        G.startStamp = G.elapsed;
+        G.hudObjective = 'Climb out from base camp to the first checkpoint.';
+      }
+    }
+    if (event.code === 'KeyP' && !event.repeat && G.started && !G.victory && !G.gameOver) {
+      G.paused = !G.paused;
+      G.hudObjective = G.paused ? 'Paused. Press P to resume the ascent.' : G.hudObjective;
+    }
+  });
+  window.addEventListener('keyup', (event) => {
+    G.keyHeld[event.code] = false;
+  });
+}
+
+function createRenderer() {
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  document.body.appendChild(renderer.domElement);
+  G.renderer = renderer;
+  window.__arena_renderer = renderer;
+
+  const camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.1, 400);
+  G.camera = camera;
+  window.__arena_scene = G.scene;
+
+  window.addEventListener('resize', () => {
+    G.camera.aspect = window.innerWidth / window.innerHeight;
+    G.camera.updateProjectionMatrix();
+    G.renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+}
+
+function updateCamera(dt) {
+  const frame = routeFrame(G.progress);
+  const playerPos = G.playerMesh.position;
+  const back = frame.tangent.clone().multiplyScalar(-8.8);
+  const side = frame.right.clone().multiplyScalar(2.6 + clamp(G.lateral * 0.22, -0.8, 0.8));
+  const lift = new THREE.Vector3(0, 4.4 + (G.stormActive ? 0.4 : 0), 0);
+  const targetPos = playerPos.clone().add(back).add(side).add(lift);
+  G.camera.position.lerp(targetPos, Math.min(1, dt * 3.6));
+  const lookAt = playerPos.clone().add(frame.tangent.clone().multiplyScalar(8)).add(new THREE.Vector3(0, 1.4, 0));
+  G.camera.lookAt(lookAt);
+}
+
+function updateFps(dt) {
+  G.fpsAccumulator += dt;
+  G.fpsFrames += 1;
+  if (G.fpsAccumulator >= 0.4) {
+    G.fps = G.fpsFrames / G.fpsAccumulator;
+    G.fpsFrames = 0;
+    G.fpsAccumulator = 0;
+    G.quality = G.fps > 55 ? 'high' : G.fps > 38 ? 'medium' : 'low';
+  }
+}
+
+function tick(now) {
+  const dt = clamp((now - G.frameClock) / 1000, 0.001, 0.05);
+  G.frameClock = now;
+  G.frame += 1;
+  G.elapsed += dt;
+  if (G.started && !G.paused && !G.gameOver && !G.victory) {
+    G.simTime += dt;
+  }
+
+  updateFps(dt);
+  if (!G.paused) {
+    applyMovement(dt);
+    updateObjectives(dt);
+    updateWeather(dt);
+    syncPlayerVisuals(dt);
+    updateCamera(dt);
+  }
+  updateHud();
+  publishState();
+  G.renderer.render(G.scene, G.camera);
+  requestAnimationFrame(tick);
+}
+
+function boot() {
+  createWorld();
+  createPlayer();
+  createHud();
+  createRenderer();
+  installInput();
+  G.lastCheckpointProgress = 0.0;
+  syncPlayerVisuals(0);
+  updateObjectives(0);
+  updateWeather(0);
+  updateCamera(0.016);
+  publishState();
+  requestAnimationFrame(tick);
+}
+
+boot();
+  </script>
+</body>
+</html>

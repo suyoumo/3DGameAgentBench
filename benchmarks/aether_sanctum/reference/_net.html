@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><title>net probe</title>
+<style>body{margin:0;background:#0b0f14;color:#cfe;font:12px/1.6 monospace;padding:16px}</style></head>
+<body><pre id="out">…</pre>
+<script type="importmap">
+{"imports": {"three": "/assets/_shared/three/build/three.module.min.js",
+             "three/addons/": "/assets/_shared/three/jsm/"}}
+</script>
+<script type="module">
+import { THREE, Arena } from '/assets/_shared/arena-boot.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+
+const files = ['robot', 'sentinel', 'relic', 'lantern', 'wisp_fox'];
+const log = [];
+const url = (n, tag) => `/assets/aether_sanctum/assets/${n}.glb?${tag}`;
+
+async function pass(label, fn) {
+  for (const n of files) {
+    const t0 = performance.now();
+    try {
+      const bytes = await fn(url(n, label));
+      log.push(`${label} ${n}: ok ${bytes}B ${Math.round(performance.now() - t0)}ms`);
+    } catch (e) { log.push(`${label} ${n}: FAIL ${String(e).slice(0, 90)}`); }
+  }
+}
+
+// V1 — plain fetch, straight to arrayBuffer
+await pass('v1plain', async (u) => (await (await fetch(u)).arrayBuffer()).byteLength);
+
+// V2 — FileLoader's exact shape: pump body through a ReadableStream, rewrap in a Response
+await pass('v2pump', async (u) => {
+  const res = await fetch(u);
+  const reader = res.body.getReader();
+  const stream = new ReadableStream({ start(c) {
+    (function read() { reader.read().then(({ done, value }) => {
+      if (done) c.close(); else { c.enqueue(value); read(); }
+    }, (e) => c.error(e)); })();
+  } });
+  return (await new Response(stream).arrayBuffer()).byteLength;
+});
+
+// V3 — fetch carrying a composite AbortSignal whose controllers go unreferenced
+await pass('v3anysig', async (u) => {
+  const a = new AbortController(), b = new AbortController();
+  const req = new Request(u, { signal: AbortSignal.any([a.signal, b.signal]) });
+  return (await (await fetch(req)).arrayBuffer()).byteLength;
+});
+
+// V4 — three's own FileLoader, in isolation
+await pass('v4fileldr', (u) => new Promise((res, rej) => {
+  const fl = new THREE.FileLoader();
+  fl.setResponseType('arraybuffer');
+  fl.load(u, (d) => res(d.byteLength), undefined, rej);
+}));
+
+// V5 — the shipping path: fetch bytes ourselves, hand them to GLTFLoader.parse()
+const gl = new GLTFLoader();
+const dr = new DRACOLoader();
+dr.setDecoderPath('/assets/_shared/three/jsm/libs/draco/gltf/');
+gl.setDRACOLoader(dr);
+await pass('v5parse', async (u) => {
+  const buf = await (await fetch(u)).arrayBuffer();
+  const gltf = await new Promise((res, rej) => gl.parse(buf, '', res, rej));
+  return `${buf.byteLength}/${gltf.animations.length}clip`;
+});
+
+
+// V6 — XMLHttpRequest with arraybuffer + native progress events
+await pass('v6xhr', (u) => new Promise((res, rej) => {
+  const x = new XMLHttpRequest();
+  x.open('GET', u, true);
+  x.responseType = 'arraybuffer';
+  x.onprogress = () => {};
+  x.onload = () => (x.status === 200 ? res(x.response.byteLength) : rej(new Error('HTTP ' + x.status)));
+  x.onerror = () => rej(new Error('xhr error'));
+  x.send();
+}));
+
+// V7 — reader loop, then releaseLock, keeping the Response strongly referenced
+const _keep = [];
+await pass('v7release', async (u) => {
+  const res = await fetch(u);
+  _keep.push(res);
+  const reader = res.body.getReader();
+  let got = 0;
+  for (;;) { const { done, value } = await reader.read(); if (done) break; got += value.byteLength; }
+  reader.releaseLock();
+  return got;
+});
+
+// V8 — reader loop with GC pressure between chunks (what boot actually looks like)
+await pass('v8churn', async (u) => {
+  const res = await fetch(u);
+  const reader = res.body.getReader();
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read(); if (done) break;
+    got += value.byteLength;
+    for (let i = 0; i < 400; i++) new Float32Array(2048);
+  }
+  return got;
+});
+
+log.push(`SkeletonUtils: ${typeof (await import('three/addons/utils/SkeletonUtils.js')).clone}`);
+
+document.getElementById('out').textContent = log.join('\n');
+window.__arena_state = { probe: 'net', log };
+</script>
+</body></html>

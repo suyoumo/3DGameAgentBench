@@ -1,0 +1,71 @@
+{
+  "name": "Los Santos Drive — Change Protocol",
+  "description": "Migrated long-horizon 3D city-driving benchmark derived from the hand-built Los Santos Drive game. Scaffold only; suite details pending migration.",
+  "version": "0.1.0",
+  "assets": {},
+  "system_constraints": "TODO: finalize migrated benchmark constraints. Must be self-contained under benchmarks/los_santos_drive, expose window.__arena_state as a fresh plain object every frame, avoid CDN dependencies, and remain runnable under the repo's vendored three.js stack.",
+  "prompts": [
+    {
+      "id": "los_santos_drive",
+      "text": "TODO: final migrated Los Santos Drive prompt. Preserve city driving, heat/wanted pressure, deterministic mission progression, and a road-graph-driven world state instead of a scenery-only city shell.",
+      "state_schema": {},
+      "difficulty": "hard",
+      "tags": [
+        "open-world-driving",
+        "threejs",
+        "3d",
+        "change-protocol",
+        "city",
+        "wanted-system",
+        "missions"
+      ],
+      "expected_assets": [],
+      "criteria": [],
+      "changes": [
+        {
+          "id": "c1_build",
+          "type": "build",
+          "message": "TODO: build turn for city driving, traversal, base mission state, and time-of-day continuity.",
+          "state_fields_introduced": [],
+          "criteria_introduced": [],
+          "assets": []
+        },
+        {
+          "id": "c2_add_wanted_pressure",
+          "type": "add",
+          "message": "TODO: add wanted level, heat, and police pursuit without breaking the core driving loop.",
+          "state_fields_introduced": [],
+          "criteria_introduced": []
+        },
+        {
+          "id": "c3_add_mission_chain",
+          "type": "add",
+          "message": "TODO: add one deterministic mission chain such as pickup, escape, and delivery.",
+          "state_fields_introduced": [],
+          "criteria_introduced": []
+        },
+        {
+          "id": "c4_modify_pursuit_or_mission_rule",
+          "type": "modify",
+          "message": "TODO: force a real modification of an existing pursuit or mission rule rather than additive code only.",
+          "criteria_replaced": {}
+        },
+        {
+          "id": "c5_optional_add_vehicle_theft_or_onfoot",
+          "type": "add",
+          "message": "TODO: if it remains deterministic, add a bounded vehicle-theft or on-foot interaction step without turning the suite into an unrestricted sandbox.",
+          "state_fields_introduced": [],
+          "criteria_introduced": []
+        }
+      ]
+    }
+  ],
+  "taxonomy": {
+    "category": "G2",
+    "change_profile": null,
+    "input_mode": null,
+    "difficulty_target": null,
+    "role": "exemplar",
+    "counted_in_116": false
+  }
+}

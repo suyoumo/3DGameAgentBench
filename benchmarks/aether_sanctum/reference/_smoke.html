@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><title>Smoke — arena visual stack</title>
+<style>*{margin:0}body{overflow:hidden;background:#000}</style></head>
+<body>
+<script type="importmap">
+{"imports": {"three": "/assets/_shared/three/build/three.module.min.js",
+             "three/addons/": "/assets/_shared/three/jsm/"}}
+</script>
+<script type="module">
+import { THREE, Arena } from '/assets/_shared/arena-boot.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { Sky } from 'three/addons/objects/Sky.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+const log = [];
+const note = (m) => { log.push(m); window.__smoke = log; };
+
+const game = new Arena.Game();
+await game.init();
+note('game.init ok');
+
+// ── renderer / color grading ────────────────────────────────────────────────
+const R = game.renderer;
+R.toneMapping = THREE.AgXToneMapping;
+R.toneMappingExposure = 1.0;
+R.outputColorSpace = THREE.SRGBColorSpace;
+R.shadowMap.type = THREE.VSMShadowMap;
+note('tonemap=' + R.toneMapping + ' shadowType=' + R.shadowMap.type);
+
+// ── sky with the r185 built-in volumetric clouds ────────────────────────────
+const sky = new Sky();
+sky.scale.setScalar(45000);
+game.scene.add(sky);
+const su = sky.material.uniforms;
+su.turbidity.value = 6;
+su.rayleigh.value = 2.2;
+su.mieCoefficient.value = 0.006;
+su.mieDirectionalG.value = 0.88;
+su.cloudCoverage.value = 0.55;
+su.cloudDensity.value = 0.55;
+su.cloudScale.value = 0.00035;
+su.cloudSpeed.value = 0.0004;
+su.cloudElevation.value = 0.42;
+const sunDir = new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(78), THREE.MathUtils.degToRad(20));
+su.sunPosition.value.copy(sunDir);
+note('sky uniforms ok, clouds=' + (su.cloudCoverage !== undefined));
+
+// ── env map straight off the sky (no HDRI file needed) ──────────────────────
+const pmrem = new THREE.PMREMGenerator(R);
+pmrem.compileEquirectangularShader();
+const envRT = pmrem.fromScene(sky, 0.04);
+game.scene.environment = envRT.texture;
+game.scene.environmentIntensity = 1.0;
+game.scene.background = envRT.texture;
+game.scene.backgroundBlurriness = 0;
+note('pmrem env ok');
+
+// ── content: PBR showcase ───────────────────────────────────────────────────
+const floor = new THREE.Mesh(
+  new THREE.CircleGeometry(30, 96),
+  new THREE.MeshPhysicalMaterial({ color: 0x0d1218, roughness: 0.14, metalness: 0.0,
+                                   clearcoat: 1, clearcoatRoughness: 0.06 }));
+floor.rotation.x = -Math.PI / 2;
+floor.receiveShadow = true;
+game.scene.add(floor);
+
+const mats = [
+  new THREE.MeshPhysicalMaterial({ color: 0xffffff, metalness: 1, roughness: 0.12,
+                                   iridescence: 1, iridescenceIOR: 1.8 }),
+  new THREE.MeshPhysicalMaterial({ color: 0xffffff, transmission: 1, thickness: 1.4,
+                                   roughness: 0.05, ior: 1.5, dispersion: 4 }),
+  new THREE.MeshPhysicalMaterial({ color: 0xd8b46a, metalness: 1, roughness: 0.28 }),
+  new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0x35e0ff, emissiveIntensity: 6 }),
+];
+mats.forEach((m, i) => {
+  const mesh = new THREE.Mesh(new RoundedBoxGeometry(2.4, 2.4, 2.4, 6, 0.35), m);
+  mesh.position.set((i - 1.5) * 4.2, 1.4, 0);
+  mesh.castShadow = mesh.receiveShadow = true;
+  game.scene.add(mesh);
+});
+
+const sun = new THREE.DirectionalLight(0xffe6c4, 3.2);
+sun.position.copy(sunDir).multiplyScalar(60);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = sun.shadow.camera.bottom = -25;
+sun.shadow.camera.right = sun.shadow.camera.top = 25;
+sun.shadow.radius = 4;
+sun.shadow.blurSamples = 12;
+sun.shadow.bias = -0.0006;
+game.scene.add(sun);
+game.scene.fog = new THREE.FogExp2(0x9fb6c9, 0.006);
+
+// ── post chain ──────────────────────────────────────────────────────────────
+const W = window.innerWidth, H = window.innerHeight;
+const composer = new EffectComposer(R);
+composer.setSize(W, H);
+composer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+composer.addPass(new RenderPass(game.scene, game.camera));
+const gtao = new GTAOPass(game.scene, game.camera, W, H);
+gtao.output = GTAOPass.OUTPUT.Default;
+gtao.updateGtaoMaterial({ radius: 0.5, distanceExponent: 1.2, thickness: 1.0, scale: 1.1, samples: 16 });
+composer.addPass(gtao);
+const bloom = new UnrealBloomPass(new THREE.Vector2(W, H), 0.55, 0.5, 0.85);
+composer.addPass(bloom);
+composer.addPass(new SMAAPass());
+composer.addPass(new OutputPass());
+note('composer passes=' + composer.passes.length);
+
+// route the engine's render call through the composer without touching the engine
+let reentrant = false;
+const rawRender = R.render.bind(R);
+R.render = (scene, camera) => {
+  if (reentrant) { rawRender(scene, camera); return; }
+  reentrant = true;
+  try { composer.render(); } finally { reentrant = false; }
+};
+note('composer hook installed');
+
+// camera
+game.camera.position.set(0, 5.5, 14);
+game.camera.lookAt(0, 1.6, 0);
+game.cameraController.target = null;
+
+let t = 0;
+game.addEntity(Object.assign(new Arena.Entity(new THREE.Group()), {
+  update(dt) {
+    t += dt;
+    su.time.value = t;
+    window.__arena_state = { arena_loaded: true, t: +t.toFixed(2), passes: composer.passes.length,
+                             smoke_ok: true };
+  }
+}));
+game.start();
+note('started');
+</script>
+</body></html>

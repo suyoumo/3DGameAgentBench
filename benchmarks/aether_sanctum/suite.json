@@ -1,0 +1,913 @@
+{
+  "name": "Aether Sanctum",
+  "description": "Relic-ferry action game on a floating sanctum: carry four relics to four braziers, and each brazier you light advances the time of day, widens the zone where your beam hits harder, and raises the wave director's pressure — until the Harbinger arrives at nightfall.",
+  "version": "1.0",
+  "assets": {
+    "warden": {
+      "url": "/assets/aether_sanctum/assets/robot.glb",
+      "description": "Player character — the warden. Rigged with idle/walk/run/jump clips."
+    },
+    "sentinel": {
+      "url": "/assets/aether_sanctum/assets/sentinel.glb",
+      "description": "Blighted sentinel enemy, and the Harbinger boss (same rig, scaled up 3.1x)."
+    },
+    "relic": {
+      "url": "/assets/aether_sanctum/assets/relic.glb",
+      "description": "Carriable relic that rests on a pedestal until ferried to a brazier."
+    },
+    "lantern": {
+      "url": "/assets/aether_sanctum/assets/lantern.glb",
+      "description": "Brazier body — the four delivery targets standing on the inner ring."
+    },
+    "wisp": {
+      "url": "/assets/aether_sanctum/assets/wisp_fox.glb",
+      "description": "Wisp companion that trails the warden and marks the current objective."
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a `<script type=\"module\">`, after declaring the importmap — arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js for you.\n2. Use Arena.AssetLoader to load ALL provided .glb assets.\n3. Use Arena.Game, Arena.CameraController, Arena.CollisionUtils.\n4. Expose window.__arena_state every frame.\n5. Write a complete, working implementation that fully realizes ALL features described below.\n6. All GLB assets MUST be loaded and visible.\n7. Immediately playable on load — no start screen, no click-to-begin gate.\n8. Arena.AssetLoader handles Draco-compressed GLB automatically.\n\nTHREE.JS STACK — three.js r185, no internet access:\n- importmap: {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\", \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n- No CDN fetches. r185 API: BufferGeometry, SRGBColorSpace, CapsuleGeometry available.\n- Module-scoped: use addEventListener or window.foo = foo for globals.\n\nINPUT MUST SURVIVE A SINGLE FRAME:\n- A discrete click or key tap can begin and end between two animation frames. Latch each action intent off the raw DOM event and hold it for ~0.15s, then consume it in the update loop. Reading a live 'is the button down right now' flag inside the frame loop drops presses that a scripted driver — or a player at 120fps — makes routinely.\n\nRIGGED GLB SIZING:\n- For a SkinnedMesh, `Box3.setFromObject` and `geometry.boundingBox * matrixWorld` both report the wrong size, because for these rigs `bindMatrix` is identity while `boneInverse` carries a scale that cancels against the mesh's own world matrix. Sample `SkinnedMesh.getVertexPosition(i)` to measure what is actually drawn. Scale the root to resize; do NOT re-bake `boneInverses`, which multiplies every animated bone translation by the scale and flings vertices across the scene the moment a clip plays.",
+  "prompts": [
+    {
+      "id": "aether_sanctum",
+      "text": "Build a 3D relic-ferry action game on a floating stone sanctum, on top of the pre-provided arena-engine.js base library. The player ferries four relics to four braziers; every brazier lit advances the time of day, widens the lit ground where the player's beam is empowered, and escalates enemy pressure — culminating in a boss at nightfall.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><style>*{margin:0}body{overflow:hidden}</style></head>\n<body>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// YOUR GAME CODE HERE\n</script>\n</body></html>\n```\n\n## AVAILABLE ENGINE API (DO NOT REWRITE)\n- `new Arena.Game()` — creates scene, renderer, camera, lighting, input, HUD, minimap\n- `game.init()` / `game.start()`\n- `game.addEntity(entity)` / `game.removeEntity(entity)`\n- `game.input` — .forward, .backward, .left, .right, .sprint, .interact, .isDown(code), .isJustPressed(code)\n- `game.hud` — .addText(id, opts), .setText(id, text), .showPrompt(text, duration)\n- `game.cameraController` — .follow(entity), .setOffset(x,y,z)\n- `game.assets` — .load(url), .loadAll({name: url, ...})\n- `Arena.CollisionUtils.checkDistance(a,b,r)`, `.resolveCollisions(entity, obstacles)`\n\n## GAME LOGIC TO IMPLEMENT\n\n### 1. WARDEN TRAVERSAL\n- Player (robot.glb) moves 8-directionally on a circular plaza (radius 34m) inside a larger broken island (radius 52m); walking off the edge is a fall death.\n- Walk 6.4 m/s, run 10.4 m/s while sprinting, 4.6 m/s while carrying a relic.\n- Jump (Space) at 9.2 m/s under 26 m/s^2 gravity, with ~0.11s of coyote time.\n- Dash (Shift) 22 m/s for 0.19s on a 1.05s cooldown, granting invincibility frames for its duration.\n- Third-person follow camera with mouse look; with the mouse idle the rig eases behind the run direction so the keyboard-only control set is playable. Auto-align must switch off while the player is strafing or has an aim target, or it drags the aim off the enemy.\n- Drive the rig's idle/walk/run/jump clips from actual speed and grounded state.\n- Track player_position, player_speed, player_grounded, player_state, player_alive, jumps, dashes, player_dashing.\n- Publish the harness baseline from the very first frame, since every later section relies on it: arena_loaded, game, time, frame, fps, quality. Pick the quality tier from measured frame cost and step it down if the budget is blown.\n- Report asset health in the same breath: assets_loaded, assets_total and assets_ready. If a GLB fails, keep the game running rather than dying on a black page — but publish the shortfall instead of only logging it, because a silently degraded scene is worse than an honest one.\n\n### 2. AETHER BEAM AND PULSE\n- Aether pool, max 100, regenerating 5.5/s normally.\n- Beam (left mouse or J): costs 7, 17 damage, 62 m/s projectile, 0.17s cooldown, dies on ground or world-bound contact.\n- Soft aim assist: snap to the nearest enemy inside a ~0.30 rad cone within 42m, and mark the reticle hot when one is held.\n- Pulse (right mouse or K): costs 26, 11m radius, 9 damage, knocks back 13 m/s and staggers for 2.2s on a 2.4s cooldown.\n- Staggered enemies take 2.6x beam damage — pulse-then-beam is the intended damage combo.\n- Track player_light, player_max_light, shots_fired, pulses_fired, projectiles.\n\n### 3. RELIC FERRY OBJECTIVE\n- Four relics (relic.glb) rest on pedestals on a 41m ring. Four unlit braziers (lantern.glb) stand on a 22m ring.\n- Hold F within 3.4m of a relic for 0.42s to lift it; carrying it slows the player and blocks nothing else.\n- Hold F at a dark brazier to pour the relic in at 34%/s; at 100% the brazier ignites, consuming the relic.\n- A wisp companion (wisp_fox.glb) trails the player and points at the current objective.\n- Show a HUD prompt with the key and a fill fraction whenever an interaction is in range.\n- Track player_carrying, relics_available, relics_delivered, relics_total, brazier_charge, braziers_lit, braziers_total.\n\n### 4. LIT GROUND MODIFIES COMBAT\n- Each lit brazier projects a 13m glow zone; a lit zone is the only safe ground.\n- Standing in light MODIFIES section 2: the beam deals 2.15x damage, the aether pool regenerates at 15/s instead of 5.5/s, and the player mends 1.4 HP/s.\n- Player HP max 100, with 0.7s of invulnerability after each hit taken.\n- This is the core economy: lighting braziers is what makes the player strong enough to survive the later waves, so combat power is gated behind objective progress rather than granted up front.\n- Track player_in_light, player_health, player_max_health, hud_health_pct.\n\n### 5. TIME OF DAY ADVANCES PER BRAZIER\n- Five phases: golden hour -> ember fall -> blue hour -> deep night -> first light. Each brazier lit advances one phase; victory brings the dawn.\n- A phase MODIFIES the whole look: sun elevation and colour, sky turbidity and rayleigh, cloud coverage, fog colour and density, exposure, bloom strength, and colour grade all cross-fade over several seconds.\n- Darker phases must read as darker — the brazier glow becomes the dominant light source by deep night, which is what makes section 4's lit zones matter more as the game goes on.\n- Track phase, phase_name.\n\n### 6. SENTINELS AND THE WAVE DIRECTOR\n- Sentinels (sentinel.glb) rise from the ground over ~1.3s, then hunt the player: 62 HP, 4.3 m/s, charging at 8.1 m/s inside 30m aggro.\n- Attack is telegraphed: a 0.55s windup, then a strike for 11 damage within 2.9m, then a recovery; damage only lands in the active window.\n- On death they dissolve over 1.1s rather than vanishing.\n- A director spawns waves sized by the current phase (3,4,5,6,7) at intervals (3.4,3.0,2.6,2.3,2.0)s with alive caps (4,5,6,7,8), holding the next wave until the field is clear. Phase progression therefore MODIFIES enemy pressure.\n- Track enemies_alive, enemies_spawned, kills, hits_taken.\n\n### 7. THE HARBINGER\n- Lighting all four braziers spawns the Harbinger: the sentinel rig at 3.1x scale, 1600 HP.\n- Melee slam for 22 damage within 6.2m on a 2.5s cooldown, and a three-bolt blight volley at any range beyond melee reach out to 34m. Attack coverage must have no gap between melee reach and volley range — a ring where the boss can do neither turns it into a target dummy for anyone who simply backs away.\n- The boss moves slower than the player runs, so ranged fire, not footspeed, is what punishes kiting; the player's dash i-frames are the intended answer.\n- Killing it triggers victory and the dawn phase.\n- Track boss_active, boss_health, boss_max_health, hud_boss_health_pct.\n\n### 8. HUD, FLOW AND STATE\n- HUD: vitality and aether bars, an objective banner naming the current goal, the interaction prompt with its fill, a reticle that reacts to aim, and a phase nameplate.\n- Score from kills, relics delivered, braziers lit, and a victory bonus.\n- Death ends the run with a defeat card; the Harbinger's death ends it with a victory card. P pauses.\n- Boot straight into play — the loading screen must hand over to a live game, not to a menu.\n- Track score, started, game_over, victory, hud_objective.\n\n### 9. WINDOW STATE\nExpose `window.__arena_state` every frame with this exact shape:\n```js\nwindow.__arena_state = {\n  arena_loaded: boolean,\n  game: string,\n  time: number,\n  frame: number,\n  fps: number,\n  quality: string,\n  assets_loaded: number,       // provided GLBs that parsed and entered the scene\n  assets_total: number,        // how many you were given\n  assets_ready: boolean,       // assets_loaded === assets_total\n\n  player_health: number,\n  player_max_health: number,\n  player_light: number,\n  player_max_light: number,\n  player_position: [number, number, number],\n  player_speed: number,\n  player_grounded: boolean,\n  player_state: string,\n  player_carrying: number,      // relic index, or -1\n  player_alive: boolean,\n  player_dashing: boolean,\n  player_in_light: boolean,\n  jumps: number,\n  dashes: number,\n  pulses_fired: number,\n\n  phase: number,\n  phase_name: string,\n  braziers_lit: number,\n  braziers_total: number,\n  relics_delivered: number,\n  relics_total: number,\n  relics_available: number,\n  brazier_charge: number[],     // 0-100 per brazier\n\n  enemies_alive: number,\n  enemies_spawned: number,\n  boss_active: boolean,\n  boss_health: number,\n  boss_max_health: number,\n  kills: number,\n  shots_fired: number,\n  hits_taken: number,\n  projectiles: number,\n\n  started: boolean,\n  game_over: boolean,\n  victory: boolean,\n  score: number,\n\n  hud_health_pct: number,\n  hud_light_pct: number,\n  hud_boss_health_pct: number,\n  hud_objective: string | null,\n}\n```",
+      "difficulty": "hard",
+      "tags": [
+        "action",
+        "objective-ferry",
+        "third-person",
+        "time-of-day",
+        "wave-director",
+        "boss-fight",
+        "resource-economy",
+        "dodge",
+        "telegraph",
+        "rigged-animation"
+      ],
+      "expected_assets": [
+        "warden",
+        "sentinel",
+        "relic",
+        "lantern",
+        "wisp"
+      ],
+      "criteria": [
+        {
+          "id": "assets_present",
+          "description": "Every provided GLB loads and enters the scene, and the run reports its own asset health.",
+          "check_type": "scene_graph",
+          "verification_hint": "Verify assets_ready is true and assets_loaded matches assets_total, then look at the scene to confirm each model is actually drawn.",
+          "assertions": [
+            {
+              "id": "assets_ready_true",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 2500
+                }
+              ],
+              "field": "assets_ready",
+              "op": "is_true",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "assets_loaded_nonzero",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 2500
+                }
+              ],
+              "field": "assets_loaded",
+              "op": ">",
+              "value": 0,
+              "sampling": "final"
+            },
+            {
+              "id": "assets_total_number",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 1000
+                }
+              ],
+              "field": "assets_total",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "models_visibly_correct",
+              "mode": "agent",
+              "description": "Confirm each provided model is on screen, standing at a believable size, and posed — not a collapsed heap of vertices and not stretched across the arena, which is what a mis-scaled rigged GLB looks like."
+            }
+          ]
+        },
+        {
+          "id": "traversal_movement",
+          "description": "Warden runs, sprints and jumps under gravity with animation driven by actual speed and grounded state.",
+          "check_type": "input_response",
+          "verification_hint": "Hold KeyW and verify player_speed exceeds 3; press Space and verify jumps increments.",
+          "assertions": [
+            {
+              "id": "speed_on_W",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "hold_key",
+                  "key": "KeyW",
+                  "ms": 2000
+                }
+              ],
+              "field": "player_speed",
+              "op": ">",
+              "value": 3,
+              "sampling": "max_during"
+            },
+            {
+              "id": "jump_counts",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Space"
+                }
+              ],
+              "field": "jumps",
+              "op": "increases",
+              "value": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "grounded_at_rest",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 800
+                }
+              ],
+              "field": "player_grounded",
+              "op": "is_true",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "animation_matches_speed",
+              "mode": "agent",
+              "description": "Hold W then add sprint and confirm the rig visibly changes from walk to run, and plays a jump clip while airborne rather than sliding in a walk pose."
+            }
+          ]
+        },
+        {
+          "id": "dash_iframes",
+          "description": "Dash gives a short burst of speed with invincibility frames on a cooldown.",
+          "check_type": "input_response",
+          "verification_hint": "Press ShiftLeft and verify dashes increments.",
+          "assertions": [
+            {
+              "id": "dash_counts",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "ShiftLeft"
+                }
+              ],
+              "field": "dashes",
+              "op": "increases",
+              "value": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "player_state_exists",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "ShiftLeft"
+                }
+              ],
+              "field": "player_state",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "dash_dodges_damage",
+              "mode": "agent",
+              "description": "Dash through a sentinel's strike window and confirm the player takes no damage, then stand in the same strike and confirm they do."
+            }
+          ]
+        },
+        {
+          "id": "beam_fire",
+          "description": "Beam fires on click, spends aether, and spawns a travelling projectile that can hit a sentinel.",
+          "check_type": "input_response",
+          "verification_hint": "Click twice and verify shots_fired increases and player_light decreases.",
+          "assertions": [
+            {
+              "id": "shots_on_click",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "click",
+                  "x": 640,
+                  "y": 400
+                },
+                {
+                  "type": "click",
+                  "x": 640,
+                  "y": 400
+                }
+              ],
+              "field": "shots_fired",
+              "op": "increases",
+              "value": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "aether_spent",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "click",
+                  "x": 640,
+                  "y": 400
+                },
+                {
+                  "type": "click",
+                  "x": 640,
+                  "y": 400
+                },
+                {
+                  "type": "click",
+                  "x": 640,
+                  "y": 400
+                }
+              ],
+              "field": "player_light",
+              "op": "decreases",
+              "value": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "single_tap_registers",
+              "mode": "agent",
+              "description": "Make one short discrete click, no holding, and confirm exactly one shot is fired — input that begins and ends inside one frame must not be dropped."
+            }
+          ]
+        },
+        {
+          "id": "pulse_stagger",
+          "description": "Pulse costs a large slice of aether, knocks nearby enemies back and staggers them into taking bonus beam damage.",
+          "check_type": "interaction",
+          "verification_hint": "Press KeyK and verify pulses_fired increments and player_light drops by the pulse cost.",
+          "assertions": [
+            {
+              "id": "pulse_counts",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "KeyK"
+                }
+              ],
+              "field": "pulses_fired",
+              "op": "increases",
+              "value": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "projectiles_number",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "click",
+                  "x": 640,
+                  "y": 400
+                }
+              ],
+              "field": "projectiles",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "stagger_bonus_damage",
+              "mode": "agent",
+              "description": "Pulse a sentinel then beam it, and confirm it is knocked back, briefly stops attacking, and loses health faster than an unstaggered one."
+            }
+          ]
+        },
+        {
+          "id": "relic_carry",
+          "description": "Relics can be lifted from their pedestals with a held key and carried, at a movement cost.",
+          "check_type": "interaction",
+          "verification_hint": "Verify relics_available is 4 at boot and player_carrying is a number (-1 when empty-handed).",
+          "assertions": [
+            {
+              "id": "four_relics_available",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 1000
+                }
+              ],
+              "field": "relics_available",
+              "op": "==",
+              "value": 4,
+              "sampling": "final"
+            },
+            {
+              "id": "carrying_is_number",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "hold_key",
+                  "key": "KeyW",
+                  "ms": 1200
+                }
+              ],
+              "field": "player_carrying",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "hold_to_lift",
+              "mode": "agent",
+              "description": "Walk to a pedestal, hold F, and confirm a prompt with a filling meter appears, the relic is lifted after the hold completes, and the warden then moves visibly slower."
+            }
+          ]
+        },
+        {
+          "id": "brazier_ignite",
+          "description": "Delivering a relic into a dark brazier charges it to full and lights it, consuming the relic.",
+          "check_type": "state_change",
+          "verification_hint": "Verify braziers_total is 4 and brazier_charge exists as a per-brazier array.",
+          "assertions": [
+            {
+              "id": "four_braziers",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 1000
+                }
+              ],
+              "field": "braziers_total",
+              "op": "==",
+              "value": 4,
+              "sampling": "final"
+            },
+            {
+              "id": "charge_snapshot_exists",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 500
+                }
+              ],
+              "field": "brazier_charge",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "braziers_lit_number",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 500
+                }
+              ],
+              "field": "braziers_lit",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "deliver_and_ignite",
+              "mode": "agent",
+              "description": "Carry a relic to a dark brazier, hold F to full charge, and confirm the brazier lights, braziers_lit and relics_delivered both rise, and the relic is gone from the world."
+            }
+          ]
+        },
+        {
+          "id": "light_empowers_combat",
+          "description": "Standing in a lit brazier's glow empowers the beam, speeds aether regeneration, and slowly mends the player — so objective progress is what unlocks combat power.",
+          "check_type": "state_change",
+          "verification_hint": "Verify player_in_light and hud_health_pct are published; compare beam damage inside and outside a lit zone.",
+          "assertions": [
+            {
+              "id": "in_light_published",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "hold_key",
+                  "key": "KeyW",
+                  "ms": 1500
+                }
+              ],
+              "field": "player_in_light",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "health_pct_number",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 800
+                }
+              ],
+              "field": "hud_health_pct",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "health_positive",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 800
+                }
+              ],
+              "field": "player_health",
+              "op": ">",
+              "value": 0,
+              "sampling": "final"
+            },
+            {
+              "id": "lit_bonus_is_real",
+              "mode": "agent",
+              "description": "Beam a sentinel from outside any lit zone, then from inside one, and confirm the lit shots take noticeably more health off, that aether refills faster in the light, and that the player slowly mends there."
+            }
+          ]
+        },
+        {
+          "id": "phase_progression",
+          "description": "Each brazier lit advances the sanctum to a later hour, cross-fading sun, sky, fog, exposure and grade.",
+          "check_type": "scene_graph",
+          "verification_hint": "Verify phase is a number and phase_name is a string; light a brazier and watch both change.",
+          "assertions": [
+            {
+              "id": "phase_number",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 800
+                }
+              ],
+              "field": "phase",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "phase_name_exists",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 800
+                }
+              ],
+              "field": "phase_name",
+              "op": "exists",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "sky_actually_changes",
+              "mode": "agent",
+              "description": "Light one brazier and confirm the whole frame shifts to a later time of day — sun lower and warmer, fog and exposure changed — rather than only a HUD label updating."
+            }
+          ]
+        },
+        {
+          "id": "sentinel_ai",
+          "description": "Sentinels rise, hunt the player, telegraph a windup before striking, and dissolve on death.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify enemies_spawned rises above zero shortly after boot and enemies_alive is a number.",
+          "assertions": [
+            {
+              "id": "sentinels_present",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 3000
+                }
+              ],
+              "field": "enemies_spawned",
+              "op": ">=",
+              "value": 1,
+              "sampling": "max_during"
+            },
+            {
+              "id": "enemies_alive_number",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 1000
+                }
+              ],
+              "field": "enemies_alive",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "telegraph_then_strike",
+              "mode": "agent",
+              "description": "Stand within a sentinel's reach and confirm a visible windup precedes the damaging strike, and that stepping out during the windup avoids the hit entirely."
+            }
+          ]
+        },
+        {
+          "id": "wave_director",
+          "description": "A director paces waves whose size, interval and alive cap scale with the current phase.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Verify kills and hits_taken are published numbers; clear a wave and watch the next one arrive larger.",
+          "assertions": [
+            {
+              "id": "kills_number",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 1000
+                }
+              ],
+              "field": "kills",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "hits_taken_rises_when_passive",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "hold_key",
+                  "key": "KeyW",
+                  "ms": 3000
+                },
+                {
+                  "type": "wait",
+                  "ms": 6000
+                }
+              ],
+              "field": "hits_taken",
+              "op": "increases",
+              "value": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "waves_scale_with_phase",
+              "mode": "agent",
+              "description": "Clear the opening sentinels to trigger the next wave, then light a brazier and confirm later waves arrive larger and faster than the first."
+            }
+          ]
+        },
+        {
+          "id": "boss_finale",
+          "description": "Lighting all four braziers summons the Harbinger, which fights with a melee slam and a ranged volley and ends the run when killed.",
+          "check_type": "state_change",
+          "verification_hint": "Verify boss_health, boss_max_health and hud_boss_health_pct are published; light all four braziers to summon it.",
+          "assertions": [
+            {
+              "id": "boss_health_number",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 1000
+                }
+              ],
+              "field": "boss_health",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "boss_max_health_positive",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 500
+                }
+              ],
+              "field": "boss_max_health",
+              "op": ">",
+              "value": 0,
+              "sampling": "final"
+            },
+            {
+              "id": "boss_inactive_before_all_lit",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 1500
+                }
+              ],
+              "field": "boss_active",
+              "op": "is_false",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "harbinger_cannot_be_free_kited",
+              "mode": "agent",
+              "description": "Light all four braziers to summon the Harbinger, then back away and hold a distance just past its melee reach. Confirm it answers with ranged bolts instead of standing idle, and that the fight can still be won by dodging them."
+            }
+          ]
+        },
+        {
+          "id": "hud_and_flow",
+          "description": "HUD mirrors the model, the run boots straight into play, and death or victory resolves it.",
+          "check_type": "scene_graph",
+          "verification_hint": "Verify started is true, arena_loaded is true, score is a number and the hud_*_pct mirrors are numbers.",
+          "assertions": [
+            {
+              "id": "started_true",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 1500
+                }
+              ],
+              "field": "started",
+              "op": "is_true",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "score_number",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 800
+                }
+              ],
+              "field": "score",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "light_pct_number",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "click",
+                  "x": 640,
+                  "y": 400
+                }
+              ],
+              "field": "hud_light_pct",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "boss_pct_number",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 500
+                }
+              ],
+              "field": "hud_boss_health_pct",
+              "op": "is_number",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "playable_without_a_menu",
+              "mode": "agent",
+              "description": "Load the page and confirm that once the loading screen clears the game is already running and accepting input, with no start button or click-to-begin gate."
+            }
+          ]
+        }
+      ],
+      "milestones": [
+        {
+          "id": "m1_traversal",
+          "title": "Warden traversal, jump, dash and the state contract",
+          "sections": [
+            1
+          ],
+          "state_fields": [
+            "arena_loaded",
+            "game",
+            "time",
+            "frame",
+            "fps",
+            "quality",
+            "assets_loaded",
+            "assets_total",
+            "assets_ready",
+            "player_position",
+            "player_speed",
+            "player_grounded",
+            "player_state",
+            "player_alive",
+            "jumps",
+            "dashes",
+            "player_dashing"
+          ],
+          "assets": [
+            "warden"
+          ],
+          "criteria": [
+            "assets_present",
+            "traversal_movement",
+            "dash_iframes"
+          ]
+        },
+        {
+          "id": "m2_beam_pulse",
+          "title": "Aether beam and pulse",
+          "sections": [
+            2
+          ],
+          "state_fields": [
+            "player_light",
+            "player_max_light",
+            "shots_fired",
+            "pulses_fired",
+            "projectiles"
+          ],
+          "assets": [
+            "warden",
+            "sentinel"
+          ],
+          "criteria": [
+            "beam_fire",
+            "pulse_stagger"
+          ]
+        },
+        {
+          "id": "m3_relic_ferry",
+          "title": "Relic ferry objective",
+          "sections": [
+            3
+          ],
+          "state_fields": [
+            "player_carrying",
+            "relics_available",
+            "relics_delivered",
+            "relics_total",
+            "brazier_charge",
+            "braziers_lit",
+            "braziers_total"
+          ],
+          "assets": [
+            "warden",
+            "relic",
+            "lantern",
+            "wisp"
+          ],
+          "criteria": [
+            "relic_carry",
+            "brazier_ignite"
+          ]
+        },
+        {
+          "id": "m4_light_economy",
+          "title": "Lit ground modifies combat",
+          "sections": [
+            4
+          ],
+          "state_fields": [
+            "player_in_light",
+            "player_health",
+            "player_max_health",
+            "hud_health_pct"
+          ],
+          "assets": [
+            "warden",
+            "lantern",
+            "sentinel"
+          ],
+          "criteria": [
+            "light_empowers_combat"
+          ]
+        },
+        {
+          "id": "m5_time_of_day",
+          "title": "Time of day advances per brazier",
+          "sections": [
+            5
+          ],
+          "state_fields": [
+            "phase",
+            "phase_name"
+          ],
+          "assets": [
+            "lantern"
+          ],
+          "criteria": [
+            "phase_progression"
+          ]
+        },
+        {
+          "id": "m6_director",
+          "title": "Sentinels and the wave director",
+          "sections": [
+            6
+          ],
+          "state_fields": [
+            "enemies_alive",
+            "enemies_spawned",
+            "kills",
+            "hits_taken"
+          ],
+          "assets": [
+            "sentinel",
+            "warden"
+          ],
+          "criteria": [
+            "sentinel_ai",
+            "wave_director"
+          ]
+        },
+        {
+          "id": "m7_harbinger",
+          "title": "The Harbinger finale",
+          "sections": [
+            7
+          ],
+          "state_fields": [
+            "boss_active",
+            "boss_health",
+            "boss_max_health",
+            "hud_boss_health_pct"
+          ],
+          "assets": [
+            "sentinel",
+            "warden",
+            "lantern"
+          ],
+          "criteria": [
+            "boss_finale"
+          ]
+        },
+        {
+          "id": "m8_hud_flow",
+          "title": "HUD, flow and published state",
+          "sections": [
+            8
+          ],
+          "state_fields": [
+            "score",
+            "started",
+            "game_over",
+            "victory",
+            "hud_objective",
+            "hud_light_pct"
+          ],
+          "assets": [
+            "warden",
+            "relic",
+            "lantern",
+            "sentinel",
+            "wisp"
+          ],
+          "criteria": [
+            "hud_and_flow"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "structural: the objective loop gates combat power (m3 -> m4), phase progression gates enemy pressure (m5 -> m6), and the finale (m7) is only reachable once both chains have run to completion, so later milestones modify earlier core-loop state rather than adding independent features",
+  "taxonomy": {
+    "category": "G4",
+    "change_profile": null,
+    "input_mode": null,
+    "difficulty_target": null,
+    "role": "exemplar",
+    "counted_in_116": false
+  }
+}

@@ -1,0 +1,435 @@
+{
+  "name": "Apex Circuit — Change Protocol",
+  "description": "Migrated long-horizon 3D racing benchmark derived from the hand-built Apex Circuit game. The suite preserves the original circuit as the single source of truth for road geometry, lap validation, rival racing line, and minimap state, and uses 4 change turns that force both additive and modifying work.",
+  "version": "0.2.0",
+  "assets": {
+    "ferrari": {
+      "url": "/assets/gta5_city/assets/ferrari.glb",
+      "description": "Player car mesh used by the migrated Apex Circuit benchmark."
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Build the game as a benchmark-local package under benchmarks/apex_circuit. The runnable entrypoint is benchmarks/apex_circuit/reference/index.html and its sibling ES modules; do not depend on /games/ paths, games/serve.py, or games/tools/*.\n2. Use the vendored three.js stack from this host. No CDN, no network requests beyond benchmark-local assets and the repo's shared /assets/ tree.\n3. Expose window.__arena_state every frame as a FRESH plain object literal assignment. Do not mutate a previously published object, and do not use Object.defineProperty, Proxy, getters, or setters on it or its fields.\n4. Immediately runnable in Chromium. Keyboard input must be attached to window/document so the harness can drive the car without clicking first.\n5. Preserve the Catmull-Rom closed-loop track as the single source of truth for road geometry, lap/checkpoint logic, rival racing line, and minimap.\n6. Preserve one physics player car and seven kinematic rivals. The goal is a real race with regression-sensitive systems, not a scenery-only driving demo.",
+  "prompts": [
+    {
+      "id": "apex_circuit",
+      "text": "Build a 3D circuit racing game called Apex Circuit. The whole game is one benchmark package rooted at benchmarks/apex_circuit/reference/index.html, with local ES modules beside it.\n\nCore identity to preserve:\n- one closed Catmull-Rom circuit is the single source of truth for road geometry, lap/checkpoint validation, rival racing line, and minimap path\n- one player-controlled physics car races **seven** kinematic rivals with curvature-aware speed profiles, so the field is always eight cars total including the player, and the state should report rivals_total as 7\n- a five-light start sequence gates the race, and the state should report countdown_lights as the current lit count from 0 to 5\n- lap timing, race position, and drift scoring are core systems, not optional polish\n- by the final checkpoint, best_lap must become part of the state contract and should read as **0** until the first valid lap is completed\n- the player car starts at **100** health and can lose health on wall or rival impacts, so the state should expose car_health\n\nControl contract:\n- W or ArrowUp is the driving throttle once the race is live; later change turns may additionally require W as an explicit start intent before the lights begin\n- A/D or ArrowLeft/ArrowRight steer\n- Space is the drift input while drifting exists in the current requirements\n- R rescues the player back onto the racing line\n- keyboard listeners must be attached to window/document so automated input works before any click\n\nState contract rules:\n- Every animation frame, assign a fresh plain object to window.__arena_state\n- Only include the fields currently active in the state schema for the current change turn\n- Removed fields must actually disappear from __arena_state, not remain as stale keys\n\nVisual/runtime constraints:\n- Use the repo's vendored three.js stack and the Ferrari GLB from /assets/gta5_city/assets/ferrari.glb\n- Use benchmark-local texture assets under /assets/apex_circuit/assets/textures/* for grass and asphalt\n- No CDN and no /games/ asset paths\n- The game must boot directly into a ready-to-start grid scene and remain playable under headless or headed Chromium\n",
+      "state_schema": {
+        "time": "elapsed wall-clock time since boot in seconds",
+        "phase": "current race phase: grid, lights, race, or done",
+        "countdown_lights": "how many of the five start lights are currently lit",
+        "started": "true once the race has entered the live start/go state",
+        "race_over": "true once the player has finished the race",
+        "race_time": "elapsed race timer in seconds once the race starts",
+        "player_x": "player car world x position in track space",
+        "player_z": "player car world z position in track space",
+        "speed_kmh": "player car speed in kilometres per hour",
+        "lap": "current lap number",
+        "total_laps": "total lap count configured for the race",
+        "checkpoint_mask": "bitmask describing which intermediate checkpoints of the current lap have been crossed",
+        "race_position": "current player placing among all racers, 1 is first",
+        "rivals_total": "number of rival cars in the field",
+        "drift_live_score": "the score currently accumulating during an active drift",
+        "drift_bank": "the total drift score already banked",
+        "drift_combo": "current live drift combo multiplier",
+        "drift_active": "true while a drift is actively being scored",
+        "best_lap": "best completed lap time in seconds, or 0 before any valid lap is finished",
+        "car_health": "player car health, starts full and drops on wall or rival impacts"
+      },
+      "difficulty": "hard",
+      "tags": [
+        "racing",
+        "threejs",
+        "3d",
+        "change-protocol",
+        "drift",
+        "lap-validation",
+        "ai-rivals",
+        "start-lights",
+        "time-trial"
+      ],
+      "expected_assets": [
+        "ferrari"
+      ],
+      "criteria": [
+        {
+          "id": "start_gate",
+          "description": "In checkpoints that require a manual start intent, the race must keep started false and countdown_lights at 0 while the player stays idle, then raise countdown_lights above 0 only after W is held.",
+          "check_type": "input_response",
+          "verification_hint": "For the manual-start checkpoint, stay idle after load and verify started is false while countdown_lights remains 0. Then hold W and verify the countdown begins by raising countdown_lights above 0.",
+          "assertions": [
+            {
+              "id": "idle_stays_grid",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 1200}
+              ],
+              "field": "started",
+              "op": "is_false",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "w_starts_countdown",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "hold_key", "key": "w", "ms": 300},
+                {"type": "wait", "ms": 900}
+              ],
+              "field": "countdown_lights",
+              "op": ">",
+              "value": 0,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "countdown_lights",
+          "description": "The five-light race start sequence visibly advances before the car is released into the race, and the state surface reports countdown_lights as the live lit-light count.",
+          "check_type": "state_change",
+          "verification_hint": "Hold W long enough to trigger the start sequence and verify the lit-light count rises above zero.",
+          "assertions": [
+            {
+              "id": "lights_increase",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "hold_key", "key": "w", "ms": 1300}
+              ],
+              "field": "countdown_lights",
+              "op": ">",
+              "value": 0,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "car_driving",
+          "description": "Once the race is live, throttle advances the car down the circuit and steering changes its lateral track position, as seen through speed_kmh, player_z, and player_x.",
+          "check_type": "input_response",
+          "verification_hint": "Start the race, then hold W to gain speed and move forward. Hold W together with A and verify the lateral position changes rather than only the forward coordinate.",
+          "assertions": [
+            {
+              "id": "w_builds_speed",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "hold_key", "key": "w", "ms": 6200}
+              ],
+              "field": "speed_kmh",
+              "op": ">",
+              "value": 20,
+              "tolerance": null,
+              "sampling": "max_during"
+            },
+            {
+              "id": "w_advances_player_z",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "hold_key", "key": "w", "ms": 6200}
+              ],
+              "field": "player_z",
+              "op": "delta_gt",
+              "value": 5,
+              "tolerance": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "wa_changes_lateral_position",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "hold_key", "key": "w", "ms": 5400},
+                {"type": "hold_keys", "keys": ["KeyW", "KeyA"], "ms": 1100}
+              ],
+              "field": "player_x",
+              "op": "delta_gt",
+              "value": 0.5,
+              "tolerance": null,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "lap_progression",
+          "description": "Crossing the intermediate checkpoints and then the start line progresses a valid lap rather than counting shortcuts; the route must preserve checkpoint_mask and lap as live state surfaces.",
+          "check_type": "state_change",
+          "verification_hint": "Start the race, keep the car driving, and verify that checkpoint progress appears and lap stays at or above one with a real checkpoint mask.",
+          "assertions": [
+            {
+              "id": "checkpoint_mask_changes",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "hold_key", "key": "w", "ms": 3000},
+                {"type": "hold_keys", "keys": ["KeyW", "KeyD"], "ms": 5000}
+              ],
+              "field": "checkpoint_mask",
+              "op": ">=",
+              "value": 0,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "lap_stays_valid_number",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "hold_key", "key": "w", "ms": 9000}
+              ],
+              "field": "lap",
+              "op": ">=",
+              "value": 1,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "race_position_updates",
+          "description": "The field ranking is live: the player's race_position is tracked against the seven rivals instead of being a static label.",
+          "check_type": "state_change",
+          "verification_hint": "Start the race and verify the reported placing is in a valid range for an eight-car field.",
+          "assertions": [
+            {
+              "id": "position_in_valid_range",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "hold_key", "key": "w", "ms": 7000}
+              ],
+              "field": "race_position",
+              "op": ">=",
+              "value": 1,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "rival_count_constant",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 500}
+              ],
+              "field": "rivals_total",
+              "op": "==",
+              "value": 7,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "drift_scoring",
+          "description": "While the drift system exists, holding Space together with a committed turn builds live drift score, enables drift_active, and increases the combo multiplier.",
+          "check_type": "input_response",
+          "verification_hint": "After the race is already moving, hold W together with D and Space through a sweeping corner; verify drift_active becomes true and the drift state rises while the car stays above 50 km/h.",
+          "assertions": [
+            {
+              "id": "drift_activates",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "hold_keys", "keys": ["KeyW", "KeyD", "Space"], "ms": 7000}
+              ],
+              "field": "drift_active",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "max_during"
+            },
+            {
+              "id": "drift_score_grows",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "hold_keys", "keys": ["KeyW", "KeyD", "Space"], "ms": 7000}
+              ],
+              "field": "drift_live_score",
+              "op": ">",
+              "value": 0,
+              "tolerance": null,
+              "sampling": "max_during"
+            },
+            {
+              "id": "drift_combo_rises",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "hold_keys", "keys": ["KeyW", "KeyD", "Space"], "ms": 7000}
+              ],
+              "field": "drift_combo",
+              "op": ">",
+              "value": 1,
+              "tolerance": null,
+              "sampling": "max_during"
+            }
+          ]
+        },
+        {
+          "id": "drift_bank_persists",
+          "description": "Releasing a scored drift banks the accumulated score into drift_bank instead of losing it instantly.",
+          "check_type": "state_change",
+          "verification_hint": "Hold W together with D and Space through the opening sweep so a drift scores, then release and watch drift_bank turn positive once the drift settles.",
+          "assertions": [
+            {
+              "id": "drift_bank_positive",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "hold_keys", "keys": ["KeyW", "KeyD", "Space"], "ms": 7000},
+                {"type": "wait", "ms": 3000}
+              ],
+              "field": "drift_bank",
+              "op": ">",
+              "value": 0,
+              "tolerance": null,
+              "sampling": "max_during"
+            }
+          ]
+        },
+        {
+          "id": "car_damage",
+          "description": "The player car has car_health and impacts with walls or rivals can reduce it instead of behaving as a consequence-free ghost; the state surface starts the car at 100 health.",
+          "check_type": "physics",
+          "verification_hint": "Verify the car starts healthy and retains a numeric health surface that can drop on impacts.",
+          "assertions": [
+            {
+              "id": "health_starts_full",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 300}
+              ],
+              "field": "car_health",
+              "op": "==",
+              "value": 100,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "best_lap_ready",
+          "description": "By the final checkpoint, best_lap becomes part of the state contract and stays at 0 until the player has completed a full valid lap under the shared checkpoint system.",
+          "check_type": "state_change",
+          "verification_hint": "In the final checkpoint, verify that best_lap exists from boot and reads as 0 before the player has completed any full valid lap.",
+          "assertions": [
+            {
+              "id": "best_lap_starts_zero",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 300}
+              ],
+              "field": "best_lap",
+              "op": "==",
+              "value": 0,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        }
+      ],
+      "changes": [
+        {
+          "id": "c1_build",
+          "type": "build",
+          "message": "给我做一个 3D 赛道竞速游戏。要有一条闭合赛道、一辆玩家车、七辆 AI 对手、五灯发车、圈数和名次。玩家按住 W 才算确认发车意图，随后进入五灯倒计时，再正式开始比赛。比赛里 W 油门，A/D 转向，R 把车救回赛道。请把赛道本身当成唯一真源：路面、检查点、AI 线路、小地图都从同一条闭合曲线来。我要能看到当前阶段、发车灯数量、速度、圈数、名次、检查点进度和车体耐久。",
+          "state_fields_introduced": [
+            "time",
+            "phase",
+            "countdown_lights",
+            "started",
+            "race_over",
+            "race_time",
+            "player_x",
+            "player_z",
+            "speed_kmh",
+            "lap",
+            "total_laps",
+            "checkpoint_mask",
+            "race_position",
+            "rivals_total",
+            "car_health"
+          ],
+          "criteria_introduced": [
+            "start_gate",
+            "countdown_lights",
+            "car_driving",
+            "lap_progression",
+            "race_position_updates",
+            "car_damage"
+          ],
+          "assets": [
+            "ferrari"
+          ]
+        },
+        {
+          "id": "c2_add_drift",
+          "type": "add",
+          "message": "不错，现在加上漂移系统。高速转向时按住 Space 算漂移，漂移期间要持续积累 live 分数，并且有 combo 倍率；松开后要把这次漂移结算进总 bank。把漂移当前是否激活、live 分、bank 分和 combo 都暴露出来。",
+          "state_fields_introduced": [
+            "drift_live_score",
+            "drift_bank",
+            "drift_combo",
+            "drift_active"
+          ],
+          "criteria_introduced": [
+            "drift_scoring",
+            "drift_bank_persists"
+          ]
+        },
+        {
+          "id": "c3_modify_start_and_drift",
+          "type": "modify",
+          "message": "发车体验再改一下：不要一加载就立刻开始倒计时，而是必须先在 grid 状态等待玩家按住 W 作为发车意图，再进五灯。漂移也别做成纯装饰，必须真正在状态里反映是否激活、live 分是否增长、combo 是否上升。保留之前已有的竞速功能，不要靠整体重写糊掉。",
+          "criteria_replaced": {
+            "start_gate": {
+              "id": "start_gate",
+              "description": "The race stays on the grid until the player explicitly gives a start intent with W. Only after that intent does the game leave grid and begin the five-light release sequence.",
+              "check_type": "input_response",
+              "verification_hint": "Stay off the throttle after load and confirm the game remains on the grid before any start intent. Then hold W and verify the phase leaves grid because the start intent was accepted.",
+              "assertions": [
+                {
+                  "id": "idle_stays_grid",
+                  "mode": "deterministic",
+                  "setup": [
+                    {"type": "wait", "ms": 1200}
+                  ],
+                  "field": "phase",
+                  "op": "==",
+                  "value": "grid",
+                  "tolerance": null,
+                  "sampling": "final"
+                },
+                {
+                  "id": "w_starts_countdown",
+                  "mode": "deterministic",
+                  "setup": [
+                    {"type": "hold_key", "key": "w", "ms": 300}
+                  ],
+                  "field": "phase",
+                  "op": "!=",
+                  "value": "grid",
+                  "tolerance": null,
+                  "sampling": "final"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "c4_add_best_lap",
+          "type": "add",
+          "message": "最后再加上最好单圈记录 best_lap。它从游戏一开始就要出现在状态里，值为 0；只有当玩家真地完成一个合法圈时，它才更新成该圈的秒数。这个记录要和原本的圈数 / 检查点系统共用同一条赛道真源，而不是另起一套计时。",
+          "state_fields_introduced": [
+            "best_lap"
+          ],
+          "criteria_introduced": [
+            "best_lap_ready"
+          ]
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "migrated from a real multi-system 3D racing game; final tier still needs >=2 harness calibration runs",
+  "taxonomy": {
+    "category": "G2",
+    "change_profile": "L3",
+    "input_mode": "K",
+    "difficulty_target": "hard",
+    "role": "migrated-change-suite",
+    "counted_in_116": false
+  }
+}

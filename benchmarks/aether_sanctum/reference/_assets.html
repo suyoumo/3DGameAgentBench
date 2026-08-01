@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><title>Asset probe</title>
+<style>body{margin:0;background:#0b0f14;color:#cfe;font:12px/1.6 monospace;padding:16px}</style></head>
+<body><pre id="out">loading…</pre>
+<script type="importmap">
+{"imports": {"three": "/assets/_shared/three/build/three.module.min.js",
+             "three/addons/": "/assets/_shared/three/jsm/"}}
+</script>
+<script type="module">
+import { THREE, Arena } from '/assets/_shared/arena-boot.js';
+
+const loader = new Arena.AssetLoader();
+const files = {
+  robot:    '/assets/aether_sanctum/assets/robot.glb',
+  sentinel: '/assets/aether_sanctum/assets/sentinel.glb',
+  relic:    '/assets/aether_sanctum/assets/relic.glb',
+  lantern:  '/assets/aether_sanctum/assets/lantern.glb',
+  fox:      '/assets/aether_sanctum/assets/wisp_fox.glb',
+};
+const report = {};
+for (const [key, url] of Object.entries(files)) {
+  const t0 = performance.now();
+  try {
+    const a = await loader.load(url);
+    const box = new THREE.Box3().setFromObject(a.scene);
+    const size = box.getSize(new THREE.Vector3());
+    let meshes = 0, skinned = 0, tris = 0, mats = new Set();
+    a.scene.traverse((o) => {
+      if (o.isMesh) {
+        meshes++;
+        if (o.isSkinnedMesh) skinned++;
+        const g = o.geometry;
+        tris += (g.index ? g.index.count : g.attributes.position.count) / 3;
+        mats.add(o.material.type + (o.material.map ? '+map' : ''));
+      }
+    });
+    report[key] = {
+      ms: Math.round(performance.now() - t0),
+      size: [+size.x.toFixed(2), +size.y.toFixed(2), +size.z.toFixed(2)],
+      min_y: +box.min.y.toFixed(2),
+      meshes, skinned, tris: Math.round(tris),
+      materials: [...mats],
+      clips: a.animations.map((c) => `${c.name}:${c.duration.toFixed(2)}s`),
+    };
+  } catch (e) { report[key] = { error: String(e).slice(0, 200) }; }
+}
+document.getElementById('out').textContent = JSON.stringify(report, null, 2);
+window.__arena_state = { probe: 'assets', ...report };
+</script>
+</body></html>

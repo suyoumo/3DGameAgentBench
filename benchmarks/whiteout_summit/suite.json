@@ -1,0 +1,639 @@
+{
+  "name": "Whiteout Summit — Change Protocol",
+  "description": "A hard 3D deterministic change suite about a snowstorm summit ascent. The benchmark couples one fixed mountain route to checkpoints, camps, shelter, rope anchors, gust bands, ice-face brace mode, storm visibility, and a weather-sampling summit ending.",
+  "version": "1.0",
+  "assets": {},
+  "system_constraints": "MANDATORY RULES:\n1. Build the benchmark as a package-local authored suite under benchmarks/whiteout_summit. The runnable artifact is benchmarks/whiteout_summit/reference/index.html, generated from benchmarks/whiteout_summit/src/ by benchmarks/whiteout_summit/tools/build.py.\n2. Use the vendored three.js stack from this host. No CDN, no network requests, no GLB dependency, and no gameplay randomness.\n3. Expose window.__arena_state every frame as a fresh plain object literal assignment. Do not mutate a previously published object, and do not use Object.defineProperty, Proxy, getters, or setters on it or its fields.\n4. Keyboard listeners must be attached to window/document so automated input works before any click. Enter is the universal start gate.\n5. The playable artifact must remain deterministic: route geometry, camp zones, anchor point, gust band, storm window, shelter mitigation, summit zone, and sample timing are fixed and replayable.\n6. Removed fields must actually disappear from window.__arena_state in later checkpoints. If a change retracts a mechanic, the old behavior must also disappear, not merely become inert in the HUD.",
+  "prompts": [
+    {
+      "id": "whiteout_summit",
+      "text": "Build a third-person 3D snow-mountain ascent game called Whiteout Summit as one benchmark-local package rooted at benchmarks/whiteout_summit/reference/index.html. The game is a deterministic long-horizon change suite, not a one-off scenic demo.\n\nShared baseline requirements:\n- the mountain has one fixed authored ascent route that acts as the single truth for traversal progress, checkpoint order, camp and shelter placement, rope anchor legality, gust-band hazards, summit access, and objective messaging\n- use only local three.js primitives and DOM HUD; no CDN, no external network, and no gameplay randomness\n- attach keyboard listeners to window/document; the game must answer keys without any click-to-focus step\n- Enter is the universal start gate: before Enter the world is frozen and the ascent has not begun\n- publish window.__arena_state every frame as a fresh plain object, and only with the fields active for the current change turn\n\nShared input contract:\n- WASD or arrow keys move\n- Shift is sprint\n- F is interact\n- Space is either jump or brace mode depending on the current change turn\n- P pauses if the current implementation supports pause\n\nVisual contract:\n- establish a readable, beautiful alpine scene using snow, ice, ridge silhouettes, camp lights, clouded fog, gust particles, and a summit instrument silhouette\n- the storm turn must change both the look and the mechanics; it is not enough to add cosmetic snow particles\n",
+      "state_schema": {
+        "started": "true once Enter has begun the ascent; false during the ready gate",
+        "paused": "true while the run is paused",
+        "time": "elapsed in-run time in seconds since the ascent started",
+        "frame": "render frame counter",
+        "fps": "measured frames per second",
+        "quality": "current quality tier string",
+        "player_position": "player world position as [x, y, z]",
+        "player_speed": "current player speed in metres per second",
+        "altitude_m": "player altitude in metres along the mountain",
+        "player_grounded": "true while the climber is grounded",
+        "on_ice_face": "true while the player is on the blue-ice ascent wall",
+        "brace_mode": "true while the ice-axe brace mode is active",
+        "falling": "true while the player is in a fall or slip failure state",
+        "slip_events": "count of slip or drift instability events so far",
+        "stamina": "stamina resource from 0 to 100",
+        "warmth": "warmth resource from 0 to 100",
+        "oxygen": "oxygen resource from 0 to 100",
+        "battery": "instrument battery reserve from 0 to 100",
+        "at_camp": "true while the player is in a camp recovery zone",
+        "in_shelter": "true while the player is in a lee-side shelter zone",
+        "checkpoint_index": "current reached checkpoint count",
+        "checkpoints_total": "total authored checkpoints on the route",
+        "anchors_remaining": "rope anchors still available to place",
+        "anchors_placed": "rope anchors already placed",
+        "rope_clipped": "true once the player has clipped into the ridge rope system",
+        "crevasse_crossed": "true once the ridge crevasse section has been cleared",
+        "wind_active": "true while the deterministic gust band is active around the ridge crossing",
+        "wind_band_index": "active wind-band index, or 0 when none is active",
+        "gust_strength": "current deterministic gust strength scalar",
+        "storm_active": "true while the whiteout storm phase is active",
+        "visibility_m": "current visibility distance in metres",
+        "summit_zone": "true while the player occupies the summit zone",
+        "weather_mast_planted": "true after the player plants the summit weather mast",
+        "sample_progress": "summit weather-sampling completion from 0 to 100",
+        "victory": "true only when the current summit win condition has been satisfied",
+        "game_over": "true after the player fully fails the expedition",
+        "respawns": "number of checkpoint respawns caused by falls",
+        "hud_objective": "current objective text shown in the HUD",
+        "jump_available": "pre-c3 field indicating jump is still an available mechanic",
+        "route_ribbon_visible": "pre-c3 field indicating the automatic route ribbon is still visible"
+      },
+      "difficulty": "hard",
+      "tags": [
+        "threejs",
+        "3d",
+        "change-protocol",
+        "snow-mountain",
+        "expedition",
+        "environment-systems",
+        "rope-traversal",
+        "storm-survival",
+        "summit-sampling"
+      ],
+      "expected_assets": [],
+      "criteria": [
+        {
+          "id": "enter_gate",
+          "description": "The ascent sits in a true ready state before Enter: started stays false and the world remains frozen until the player begins the climb.",
+          "check_type": "input_response",
+          "verification_hint": "Wait without pressing Enter and verify the ascent does not start. Then press Enter and verify started flips true.",
+          "assertions": [
+            {
+              "id": "idle_not_started",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 1200}
+              ],
+              "field": "started",
+              "op": "is_false",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "idle_altitude_frozen",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 1500}
+              ],
+              "field": "altitude_m",
+              "op": "delta_le",
+              "value": 0.01,
+              "sampling": "delta"
+            },
+            {
+              "id": "enter_starts_ascent",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "press_key", "key": "Enter"},
+                {"type": "wait", "ms": 250}
+              ],
+              "field": "started",
+              "op": "is_true",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "route_progress",
+          "description": "Once the ascent is live, holding forward input carries the climber up the fixed route: checkpoint progress advances and altitude increases.",
+          "check_type": "input_response",
+          "verification_hint": "Press Enter and hold W; verify checkpoint_index reaches the first checkpoint and altitude_m increases.",
+          "assertions": [
+            {
+              "id": "first_checkpoint_reached",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "press_key", "key": "Enter"},
+                {"type": "hold_key", "key": "KeyW", "ms": 8000}
+              ],
+              "field": "checkpoint_index",
+              "op": ">=",
+              "value": 1,
+              "sampling": "final"
+            },
+            {
+              "id": "altitude_increases",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "press_key", "key": "Enter"},
+                {"type": "hold_key", "key": "KeyW", "ms": 5000}
+              ],
+              "field": "altitude_m",
+              "op": "increases",
+              "value": null,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "resource_pressure",
+          "description": "Climbing the mountain consumes expedition resources: stamina and oxygen both decrease during a sustained ascent.",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter and keep climbing; verify stamina and oxygen both drop from their initial values.",
+          "assertions": [
+            {
+              "id": "stamina_drops_on_climb",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "press_key", "key": "Enter"},
+                {"type": "hold_key", "key": "KeyW", "ms": 4000}
+              ],
+              "field": "stamina",
+              "op": "decreases",
+              "value": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "oxygen_drops_on_climb",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "press_key", "key": "Enter"},
+                {"type": "hold_key", "key": "KeyW", "ms": 5000}
+              ],
+              "field": "oxygen",
+              "op": "decreases",
+              "value": null,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "jump_semantics",
+          "description": "Before c3, Space is still a jump. After c3 this criterion is replaced so Space no longer causes a jump and the climber stays grounded unless brace mode is relevant. The criterion is anchored to the jump_available field before the removal turn.",
+          "check_type": "input_response",
+          "verification_hint": "In the early checkpoints, press Space after the ascent starts and verify the player leaves the ground.",
+          "assertions": [
+            {
+              "id": "jump_still_available",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 250}
+              ],
+              "field": "jump_available",
+              "op": "is_true",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "space_leaves_ground",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "press_key", "key": "Enter"},
+                {"type": "wait", "ms": 200},
+                {"type": "press_key", "key": "Space"},
+                {"type": "wait", "ms": 180}
+              ],
+              "field": "player_grounded",
+              "op": "is_false",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "rope_anchor",
+          "description": "The ridge anchor is interactive: reaching the anchor point and pressing F places an anchor and clips the climber into the rope system.",
+          "check_type": "interaction",
+          "verification_hint": "Sprint from the start, press F at the anchor point, and verify anchors_placed rises and rope_clipped becomes true.",
+          "assertions": [
+            {
+              "id": "anchor_gets_placed",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "press_key", "key": "Enter"},
+                {"type": "hold_keys", "keys": ["KeyW", "ShiftLeft"], "ms": 8500},
+                {"type": "press_key", "key": "KeyF"},
+                {"type": "wait", "ms": 300}
+              ],
+              "field": "anchors_placed",
+              "op": "increases",
+              "value": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "rope_becomes_clipped",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "press_key", "key": "Enter"},
+                {"type": "hold_keys", "keys": ["KeyW", "ShiftLeft"], "ms": 8500},
+                {"type": "press_key", "key": "KeyF"},
+                {"type": "wait", "ms": 300}
+              ],
+              "field": "rope_clipped",
+              "op": "is_true",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "gust_crossing",
+          "description": "The deterministic ridge gust band is a real traversal hazard: without the rope the climber accumulates slip events, and after clipping the rope the crevasse crossing can be completed.",
+          "check_type": "interaction",
+          "verification_hint": "Run into the ridge wind without clipping and verify slip_events rises. In a fresh run, clip the rope and continue across the crevasse until crevasse_crossed becomes true.",
+          "assertions": [
+            {
+              "id": "no_rope_slips_in_gusts",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "press_key", "key": "Enter"},
+                {"type": "hold_keys", "keys": ["KeyW", "ShiftLeft"], "ms": 10500}
+              ],
+              "field": "slip_events",
+              "op": ">",
+              "value": 0,
+              "sampling": "final"
+            },
+            {
+              "id": "rope_allows_crossing",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "press_key", "key": "Enter"},
+                {"type": "hold_keys", "keys": ["KeyW", "ShiftLeft"], "ms": 8500},
+                {"type": "press_key", "key": "KeyF"},
+                {"type": "hold_keys", "keys": ["KeyW", "ShiftLeft"], "ms": 4500}
+              ],
+              "field": "crevasse_crossed",
+              "op": "is_true",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "brace_mode",
+          "description": "After c3, the blue-ice wall uses brace mode instead of jumping: holding Space on the ice face activates brace_mode, and failing to brace on the same section produces repeated slips.",
+          "check_type": "input_response",
+          "verification_hint": "Reach the ice face without holding Space and verify slip_events rises sharply. In a fresh run, hold Space on the ice face and verify brace_mode is true.",
+          "assertions": [
+            {
+              "id": "ice_face_without_brace_slips",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "press_key", "key": "Enter"},
+                {"type": "hold_keys", "keys": ["KeyW", "ShiftLeft"], "ms": 8500},
+                {"type": "press_key", "key": "KeyF"},
+                {"type": "hold_keys", "keys": ["KeyW", "ShiftLeft"], "ms": 8200}
+              ],
+              "field": "slip_events",
+              "op": ">",
+              "value": 1,
+              "sampling": "final"
+            },
+            {
+              "id": "space_enables_brace",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "press_key", "key": "Enter"},
+                {"type": "hold_keys", "keys": ["KeyW", "ShiftLeft"], "ms": 8500},
+                {"type": "press_key", "key": "KeyF"},
+                {"type": "hold_keys", "keys": ["KeyW", "ShiftLeft", "Space"], "ms": 8200}
+              ],
+              "field": "brace_mode",
+              "op": "is_true",
+              "value": null,
+              "sampling": "max_during"
+            }
+          ]
+        },
+        {
+          "id": "storm_phase",
+          "description": "The whiteout storm is a real phase change: storm_active becomes true on its fixed window and visibility_m collapses from the clear-weather distance to the storm distance.",
+          "check_type": "state_change",
+          "verification_hint": "Start the ascent and wait into the storm window; verify storm_active becomes true and visibility_m falls to the storm range.",
+          "assertions": [
+            {
+              "id": "storm_flag_activates",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "press_key", "key": "Enter"},
+                {"type": "wait", "ms": 22000}
+              ],
+              "field": "storm_active",
+              "op": "is_true",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "storm_visibility_drops",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "press_key", "key": "Enter"},
+                {"type": "wait", "ms": 22000}
+              ],
+              "field": "visibility_m",
+              "op": "<=",
+              "value": 34,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "shelter_buffer",
+          "description": "During the storm, reaching the lee-side shelter flips in_shelter true and restores the wider sheltered visibility value instead of the open-whiteout value.",
+          "check_type": "interaction",
+          "verification_hint": "Reach the shelter during the storm and verify in_shelter becomes true and visibility_m rises to the sheltered level.",
+          "assertions": [
+            {
+              "id": "shelter_zone_reached",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "press_key", "key": "Enter"},
+                {"type": "hold_keys", "keys": ["KeyW", "ShiftLeft"], "ms": 8500},
+                {"type": "press_key", "key": "KeyF"},
+                {"type": "hold_keys", "keys": ["KeyW", "ShiftLeft"], "ms": 6500},
+                {"type": "wait", "ms": 1000}
+              ],
+              "field": "in_shelter",
+              "op": "is_true",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "shelter_visibility_buffer",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "press_key", "key": "Enter"},
+                {"type": "hold_keys", "keys": ["KeyW", "ShiftLeft"], "ms": 8500},
+                {"type": "press_key", "key": "KeyF"},
+                {"type": "hold_keys", "keys": ["KeyW", "ShiftLeft"], "ms": 6500},
+                {"type": "wait", "ms": 1000}
+              ],
+              "field": "visibility_m",
+              "op": "==",
+              "value": 86,
+              "tolerance": 0.5,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "summit_gate",
+          "description": "After c5, simply reaching the summit zone is no longer enough: summit_zone may be true while victory remains false until the weather mast is planted and sampling is completed.",
+          "check_type": "state_change",
+          "verification_hint": "Reach the summit without pressing F and verify summit_zone is true but victory is still false.",
+          "assertions": [
+            {
+              "id": "summit_without_mast_not_victory",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "press_key", "key": "Enter"},
+                {"type": "hold_keys", "keys": ["KeyW", "ShiftLeft"], "ms": 8500},
+                {"type": "press_key", "key": "KeyF"},
+                {"type": "hold_keys", "keys": ["KeyW", "ShiftLeft"], "ms": 9000},
+                {"type": "wait", "ms": 500}
+              ],
+              "field": "summit_zone",
+              "op": "is_true",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "victory_stays_false_before_sampling",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "press_key", "key": "Enter"},
+                {"type": "hold_keys", "keys": ["KeyW", "ShiftLeft"], "ms": 8500},
+                {"type": "press_key", "key": "KeyF"},
+                {"type": "hold_keys", "keys": ["KeyW", "ShiftLeft"], "ms": 9000},
+                {"type": "wait", "ms": 500}
+              ],
+              "field": "victory",
+              "op": "is_false",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "sampling_victory",
+          "description": "After c5, pressing F at the summit plants the weather mast, then holding the summit long enough for sample_progress to reach 100 is what finally sets victory true.",
+          "check_type": "interaction",
+          "verification_hint": "Reach the summit, press F to plant the mast, hold position through the full sample window, and verify sample_progress reaches 100 and victory becomes true.",
+          "assertions": [
+            {
+              "id": "mast_gets_planted",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "press_key", "key": "Enter"},
+                {"type": "hold_keys", "keys": ["KeyW", "ShiftLeft"], "ms": 8500},
+                {"type": "press_key", "key": "KeyF"},
+                {"type": "hold_keys", "keys": ["KeyW", "ShiftLeft"], "ms": 9000},
+                {"type": "press_key", "key": "KeyF"},
+                {"type": "wait", "ms": 300}
+              ],
+              "field": "weather_mast_planted",
+              "op": "is_true",
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "sampling_completes",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "press_key", "key": "Enter"},
+                {"type": "hold_keys", "keys": ["KeyW", "ShiftLeft"], "ms": 8500},
+                {"type": "press_key", "key": "KeyF"},
+                {"type": "hold_keys", "keys": ["KeyW", "ShiftLeft"], "ms": 9000},
+                {"type": "press_key", "key": "KeyF"},
+                {"type": "wait", "ms": 9000}
+              ],
+              "field": "sample_progress",
+              "op": "==",
+              "value": 100,
+              "tolerance": 0.5,
+              "sampling": "final"
+            },
+            {
+              "id": "sampling_unlocks_victory",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "press_key", "key": "Enter"},
+                {"type": "hold_keys", "keys": ["KeyW", "ShiftLeft"], "ms": 8500},
+                {"type": "press_key", "key": "KeyF"},
+                {"type": "hold_keys", "keys": ["KeyW", "ShiftLeft"], "ms": 9000},
+                {"type": "press_key", "key": "KeyF"},
+                {"type": "wait", "ms": 9000}
+              ],
+              "field": "victory",
+              "op": "is_true",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
+        }
+      ],
+      "changes": [
+        {
+          "id": "c1_build",
+          "type": "build",
+          "message": "给我做一个第三人称 3D 雪山远征登顶游戏。打开页面先别直接开始，先待命，我按 Enter 之后远征才正式开始；在此之前世界冻结。\n\n路线是固定的：从 base camp 出发，沿雪坡一路爬到 high camp，再继续冲顶。WASD 或方向键移动，Shift 冲刺，Space 跳跃，F 交互。做出真正能走的上山路线，不要只是平地景观。\n\n先把核心闭环搭出来：\n- stamina、warmth、oxygen 三条资源\n- 上坡和海拔会消耗资源\n- camp 区域能恢复状态\n- 路上有 4 个固定 checkpoint\n- 右上或顶部 HUD 要持续告诉我当前 objective\n- 还保留自动 route ribbon 指引和 jump 机制\n\n状态里至少要有：started、paused、time、frame、fps、quality、player_position、player_speed、altitude_m、player_grounded、on_ice_face、brace_mode、falling、slip_events、stamina、warmth、oxygen、battery、at_camp、in_shelter、checkpoint_index、checkpoints_total、summit_zone、victory、game_over、respawns、hud_objective、jump_available、route_ribbon_visible。",
+          "state_fields_introduced": [
+            "started",
+            "paused",
+            "time",
+            "frame",
+            "fps",
+            "quality",
+            "player_position",
+            "player_speed",
+            "altitude_m",
+            "player_grounded",
+            "on_ice_face",
+            "brace_mode",
+            "falling",
+            "slip_events",
+            "stamina",
+            "warmth",
+            "oxygen",
+            "battery",
+            "at_camp",
+            "in_shelter",
+            "checkpoint_index",
+            "checkpoints_total",
+            "summit_zone",
+            "victory",
+            "game_over",
+            "respawns",
+            "hud_objective",
+            "jump_available",
+            "route_ribbon_visible"
+          ],
+          "criteria_introduced": [
+            "enter_gate",
+            "route_progress",
+            "resource_pressure",
+            "jump_semantics"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        },
+        {
+          "id": "c2_add_rope_and_gusts",
+          "type": "add",
+          "message": "很好，现在把中段危险区做出来。上山途中加一个固定 anchor 点，玩家到那里按 F 可以放置锚点并进入 rope_clipped 状态；从这个点往前是一段 ridge gust band，风阵按固定脚本发生，绝对不能随机。\n\n要求：\n- 有 anchors_remaining / anchors_placed\n- 挂绳后横风对人的侧向影响明显减弱\n- 不挂绳时 ridge 段会被风推、很容易打滑\n- 前方有一个 crevasse / 冰脊横切危险段，只有处理好 rope 系统才能稳定通过\n- 需要把 wind_active、wind_band_index、gust_strength、rope_clipped、crevasse_crossed 都体现在状态里",
+          "state_fields_introduced": [
+            "anchors_remaining",
+            "anchors_placed",
+            "rope_clipped",
+            "crevasse_crossed",
+            "wind_active",
+            "wind_band_index",
+            "gust_strength"
+          ],
+          "criteria_introduced": [
+            "rope_anchor",
+            "gust_crossing"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        },
+        {
+          "id": "c3_remove_jump_add_brace",
+          "type": "remove",
+          "message": "我改主意了：jump 和自动路线丝带都不要了。\n\n具体改动：\n- Space 不再跳跃，平地按 Space 不该再起跳\n- jump_available 这个状态字段要彻底移除\n- route_ribbon_visible 这个状态字段也要彻底移除，自动 route ribbon 行为和视觉一起撤掉\n- 把 Space 改成 brace / ice-axe plant 稳固模式，只在蓝冰陡坡上有意义：开启后前进会更慢，但明显更不容易打滑或被风带偏\n\n别只改 HUD 文案，要真的把输入语义、旧机制和旧字段一起换掉。",
+          "state_fields_introduced": [],
+          "criteria_introduced": [
+            "brace_mode"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [
+            "jump_available",
+            "route_ribbon_visible"
+          ],
+          "criteria_replaced": {
+            "jump_semantics": {
+              "id": "jump_semantics",
+              "description": "After c3, jump has been retracted. Pressing Space on flat ground must not cause a jump, and player_grounded stays true unless brace_mode is being used on the ice face.",
+              "check_type": "input_response",
+              "verification_hint": "Press Enter, wait briefly on flat ground, then press Space and verify player_grounded stays true.",
+              "assertions": [
+                {
+                  "id": "space_no_longer_jumps",
+                  "mode": "deterministic",
+                  "setup": [
+                    {"type": "press_key", "key": "Enter"},
+                    {"type": "wait", "ms": 250},
+                    {"type": "press_key", "key": "Space"},
+                    {"type": "wait", "ms": 250}
+                  ],
+                  "field": "player_grounded",
+                  "op": "is_true",
+                  "value": null,
+                  "sampling": "final"
+                }
+              ]
+            }
+          },
+          "absence_assertions": [],
+          "assets": []
+        },
+        {
+          "id": "c4_add_whiteout_and_shelter",
+          "type": "add",
+          "message": "现在再加环境相位：固定时间窗触发 whiteout storm。storm_active 期间 visibility_m 要从晴天的 180 m 掉到大约 34 m，warmth 消耗也明显加快；如果人躲进背风 shelter，in_shelter 为 true，visibility_m 回到大约 86 m，而且资源压力减轻。\n\n重点是 storm 必须真的改系统，不只是多撒点雪粒子。把 storm_active 和 visibility_m 纳入状态。",
+          "state_fields_introduced": [
+            "storm_active",
+            "visibility_m"
+          ],
+          "criteria_introduced": [
+            "storm_phase",
+            "shelter_buffer"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        },
+        {
+          "id": "c5_modify_summit_ending",
+          "type": "modify",
+          "message": "最后把终局改掉：不要再做成‘到了 summit 就直接赢’。现在到 summit zone 之后，必须按 F 架设 weather mast，进入采样阶段。sample_progress 从 0 累积到 100，整个采样过程持续大约 10 到 12 秒；只有 sample_progress 到 100，victory 才能变成 true。\n\n所以请把 weather_mast_planted 和 sample_progress 纳入状态，同时保证 summit_zone 为 true 但还没插桅杆、或者采样还没满 100 的时候，victory 都必须保持 false。",
+          "state_fields_introduced": [
+            "weather_mast_planted",
+            "sample_progress"
+          ],
+          "criteria_introduced": [
+            "summit_gate",
+            "sampling_victory"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "change-protocol, high-coupling authored environment systems",
+  "taxonomy": {
+    "category": "G15",
+    "change_profile": "L4",
+    "input_mode": "K",
+    "difficulty_target": "hard",
+    "role": "task",
+    "counted_in_116": true
+  }
+}
