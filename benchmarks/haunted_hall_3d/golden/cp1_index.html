@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><title>Haunted Hall 3D — cp1</title>
+<style>*{margin:0}body{overflow:hidden;background:#0b0e17}
+#hud{position:fixed;top:10px;left:12px;color:#ecf0f1;font:16px monospace;white-space:pre;pointer-events:none;z-index:2}
+#msg{position:fixed;top:42%;width:100%;text-align:center;color:#ecf0f1;font:30px monospace;pointer-events:none;z-index:2}</style>
+<script type="importmap">
+{"imports": {"three": "/assets/_shared/three/build/three.module.min.js",
+             "three/addons/": "/assets/_shared/three/jsm/"}}
+</script>
+</head><body>
+<div id="hud"></div><div id="msg"></div>
+<script type="module">
+import * as THREE from 'three';
+// ============================================================================
+// cp1 oracle — requirements active after turn c1 (build):
+//   - 3D horror corridor on pure three.js primitives: long dark hallway,
+//     heavy fog, dim lights
+//   - WASD moves (4 u/s walk, W = -z; Shift sprints)
+//   - F toggles the flashlight: battery drains 5/s while on and the light
+//     dies automatically at 0; battery starts at 100, flashlight starts OFF
+//   - sanity starts at 100 and drains in the darkness: 2/s idle, 4/s while
+//     moving, 6/s sprinting (moving drains at least 2x idle); 0 = game over
+//   - Enter gate: the world stays frozen in a ready state until Enter
+// ============================================================================
+// CONTROLS
+//   Enter : start   |   W/A/S/D : move   |   Shift : sprint   |   F : flashlight
+// ----------------------------------------------------------------------------
+const WALK_SPEED = 4;
+const SPRINT_MULT = 1.8;
+const BATTERY_DRAIN = 5;                 // %/s while the flashlight is on
+const SANITY_IDLE = 2;                   // sanity/s drained standing in the dark
+const SANITY_MOVE = 4;                   // while walking
+const SANITY_SPRINT = 6;                 // while sprinting
+
+// --- scene ------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x05060a);
+scene.fog = new THREE.Fog(0x05060a, 4, 22);        // heavy horror fog
+const camera = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.1, 60);
+scene.add(new THREE.AmbientLight(0x8899bb, 0.12)); // dim ambient
+const flash = new THREE.SpotLight(0xfff2cc, 0, 30, 0.5, 0.4);
+scene.add(flash);
+scene.add(flash.target);
+
+const wallMat = new THREE.MeshStandardMaterial({ color: 0x2a2432 });
+for (const x of [-3, 3]) {
+  const wall = new THREE.Mesh(new THREE.BoxGeometry(0.5, 4, 64), wallMat);
+  wall.position.set(x, 2, -29);
+  scene.add(wall);
+}
+const floor = new THREE.Mesh(
+  new THREE.BoxGeometry(6.5, 0.2, 64),
+  new THREE.MeshStandardMaterial({ color: 0x1a1622 }));
+floor.position.set(0, -0.1, -29);
+scene.add(floor);
+const ceil = new THREE.Mesh(new THREE.BoxGeometry(6.5, 0.2, 64), wallMat);
+ceil.position.set(0, 4.1, -29);
+scene.add(ceil);
+// sparse dim sconces along the hall
+for (const z of [-6, -18, -30, -42, -54]) {
+  const scone = new THREE.PointLight(0x664455, 0.5, 8);
+  scone.position.set(0, 3.4, z);
+  scene.add(scone);
+  const bulb = new THREE.Mesh(
+    new THREE.SphereGeometry(0.12, 8, 6),
+    new THREE.MeshBasicMaterial({ color: 0x886677 }));
+  bulb.position.set(0, 3.4, z);
+  scene.add(bulb);
+}
+
+const player = new THREE.Mesh(
+  new THREE.BoxGeometry(0.6, 1.4, 0.6),
+  new THREE.MeshStandardMaterial({ color: 0x35d0ba }));
+player.position.set(0, 0.7, 0);
+scene.add(player);
+
+// --- game state ---------------------------------------------------------------
+let started = false, gameOver = false;
+let playerX = 0, playerZ = 0;
+let battery = 100;
+let flashlightOn = false;                // starts OFF: F toggles it on
+let sanity = 100;
+let gameT = 0;
+const keys = new Set();
+
+addEventListener("keydown", e => {
+  if (e.repeat) return;
+  if (e.key === "Enter") { started = true; return; }
+  const k = e.key.toLowerCase();
+  keys.add(k);
+  if (!started || gameOver) return;
+  if (k === "f") {
+    if (!flashlightOn && battery <= 0) return;   // dead battery: nothing to toggle
+    flashlightOn = !flashlightOn;
+  }
+});
+addEventListener("keyup", e => keys.delete(e.key.toLowerCase()));
+
+const hud = document.getElementById("hud");
+const msg = document.getElementById("msg");
+const clock = new THREE.Clock();
+
+function frame() {
+  requestAnimationFrame(frame);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (started && !gameOver) {
+    const sprinting = keys.has("shift");
+    let mx = 0, mz = 0;
+    if (keys.has("w")) mz -= 1;
+    if (keys.has("s")) mz += 1;
+    if (keys.has("a")) mx -= 1;
+    if (keys.has("d")) mx += 1;
+    const moving = mx !== 0 || mz !== 0;
+    if (moving) {
+      const n = Math.hypot(mx, mz);
+      const sp = WALK_SPEED * (sprinting ? SPRINT_MULT : 1);
+      playerX = Math.max(-2.5, Math.min(2.5, playerX + (mx / n) * sp * dt));
+      playerZ = Math.max(-59, Math.min(1, playerZ + (mz / n) * sp * dt));
+    }
+    if (flashlightOn) {
+      battery = Math.max(0, battery - BATTERY_DRAIN * dt);
+      if (battery <= 0) flashlightOn = false;    // battery died: light goes out
+    }
+    gameT += dt;
+    if (gameT > 0.5)   // one settling beat before the dark starts biting
+      sanity = Math.max(0, sanity -
+        (sprinting && moving ? SANITY_SPRINT : (moving ? SANITY_MOVE : SANITY_IDLE)) * dt);
+    if (sanity <= 0) gameOver = true;
+  }
+  player.position.set(playerX, 0.7, playerZ);
+  camera.position.set(playerX, 2.2, playerZ + 4.5);
+  camera.lookAt(playerX, 1.2, playerZ - 6);
+  flash.intensity = flashlightOn ? 3 : 0;
+  flash.position.set(playerX, 1.8, playerZ + 0.5);
+  flash.target.position.set(playerX, 1, playerZ - 10);
+
+  hud.textContent = `SANITY ${Math.round(sanity)}   BATTERY ${Math.round(battery)}%   LIGHT ${flashlightOn ? "ON" : "OFF"}`;
+  msg.textContent = !started ? "PRESS ENTER TO START" : (gameOver ? "YOU LOST YOUR MIND" : "");
+  exposeState();
+  renderer.render(scene, camera);
+}
+
+// State contract for checkpoint 1 (assigned as a plain object every frame).
+function exposeState() {
+  window.__arena_state = {
+    battery: battery,              // flashlight battery %, starts at 100
+    flashlight_on: flashlightOn,   // true while the flashlight is on with battery
+    sanity: sanity,                // 0-100, starts at 100; drains in darkness
+    player_x: playerX,             // player x in the corridor, starts at 0
+    player_z: playerZ              // player z in the corridor, starts at 0
+  };
+}
+exposeState();
+requestAnimationFrame(frame);
+</script>
+</body></html>

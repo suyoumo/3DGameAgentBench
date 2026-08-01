@@ -1,0 +1,582 @@
+{
+  "name": "Museum Heist 3D — Change Protocol",
+  "description": "Asset-light three.js 3D museum stealth heist used as a 3D change-protocol suite: 4 turns of evolving user requirements (build -> add noise system -> remove crouch stealth / add disguise -> add alarm & escape). Vendored r185, deterministic guard schedule, Enter-gated ready state; stable under headless Chromium with hardware GL.",
+  "version": "1.0",
+  "assets": {
+    "cesium_man": {
+      "url": "/assets/_shared/cesium_man.glb",
+      "description": "cesium_man"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. ONE self-contained index.html using three.js r185 via the importmap below (vendored on this host). NO CDN, NO GLB/external assets, NO network requests — build every visual from three.js primitives (BoxGeometry, etc.).\n2. Expose window.__arena_state every frame as a PLAIN object (literal assignment). No Object.defineProperty / Proxy / getters on it or its fields — the grader probes for accessor tampering.\n3. Write a complete, working implementation that fully realizes ALL current requirements — prioritize correctness over line count.\n4. Immediately runnable on load in a headless Chromium.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`; the whole examples/jsm tree is available, but this game needs none of it.\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail.",
+  "prompts": [
+    {
+      "id": "museum_heist_3d",
+      "text": "Build a 3D museum stealth heist game as ONE self-contained index.html on three.js r185.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\">\n<style>*{margin:0}body{overflow:hidden;background:#0b0e17}</style>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n</head>\n<body>\n<script type=\"module\">\nimport * as THREE from 'three';\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## TECHNICAL CONSTRAINTS\n- Build visuals from three.js primitives (BoxGeometry, lights, fog, ...); HUD may be a plain DOM overlay.\n- The game must run at a smooth 60fps in headless Chromium.\n- Keep the scene lightweight and readable.\n- Use the provided /assets/_shared/cesium_man.glb for the player and guards where helpful; otherwise build from primitives.\n\n## STATE CONTRACT (how the game is graded)\n- EVERY animation frame, assign a plain object to window.__arena_state, e.g. `window.__arena_state = { ... }`.\n- Do NOT use Object.defineProperty, Proxy, getters/setters or any other interception on window.__arena_state or on any field inside it. The grader probes for accessor tampering and treats it as fabricated telemetry.\n- The exact set of fields you must expose RIGHT NOW is listed in the STATE CONTRACT block of the current message. This set evolves as requirements change: later turns may add fields or ask you to remove some. Removed fields must actually disappear from __arena_state (no dead keys left behind).\n- Field names and types must match the contract exactly.\n- DETERMINISM: guard patrol routes, vision cones and investigation timings follow a fixed scripted schedule, never Math.random — automated checks replay exact timings.\n- CONTROL MAPPING: WASD moves; Ctrl crouches; Shift runs; E interacts/picks up. Enter is the universal start key: the game sits in a ready state (world frozen) until the player presses Enter — automated checks press Enter to start play. Other keys only exist if the current requirements ask for them.\n- INPUT LISTENING CONTRACT: attach keyboard listeners to window/document (e.g. window.addEventListener('keydown', ...)). Attach mouse/click listeners to window/document as well. The game MUST respond to inputs without the canvas being clicked or focused first — automated checks send keys before any mouse interaction.",
+      "state_schema": {
+        "player_x": "player world x in the museum; starts at 0",
+        "player_z": "player world z in the museum; starts at 0",
+        "crouching": "true while the player is crouched (Ctrl); crouching avoids the vision cone (retracted later)",
+        "detection": "detection meter 0-100; rises inside a guard's vision cone, full means spotted",
+        "guard_x": "lead guard world x; patrols a fixed route",
+        "guard_z": "lead guard world z; patrols a fixed route",
+        "spotted": "true once detection fills and the player is spotted",
+        "noise_level": "noise emitted by the player; running raises it, standing still lets it settle",
+        "guard_alert": "true while a guard is investigating a noise source",
+        "disguised": "true while the player wears a picked-up guard uniform; guards then ignore the player",
+        "alarm_active": "true once the alarm is triggered after a spotting",
+        "escape_timer": "seconds left to escape once the alarm sounds; starts counting down from 30"
+      },
+      "difficulty": "hard",
+      "tags": [
+        "stealth",
+        "threejs",
+        "3d",
+        "change-protocol",
+        "keyboard-control",
+        "deterministic-patrol",
+        "vision-cone",
+        "alarm"
+      ],
+      "expected_assets": [
+        "cesium_man"
+      ],
+      "criteria": [
+        {
+          "id": "stealth_movement",
+          "description": "Ctrl crouches the player for stealth; while crouched the player can still creep around with WASD.",
+          "check_type": "input_response",
+          "verification_hint": "Press Enter, then Ctrl; verify crouching is true. Crouch-walk with W; verify player_z changes.",
+          "assertions": [
+            {
+              "id": "crouch_on",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "Control"
+                },
+                {
+                  "type": "wait",
+                  "ms": 150
+                }
+              ],
+              "field": "crouching",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "crouch_creep",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "Control"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 500
+                }
+              ],
+              "field": "player_z",
+              "op": "delta_gt",
+              "value": 0.5,
+              "tolerance": null,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "detection_meter",
+          "description": "The detection meter starts empty and rises while the player stands exposed in a guard's vision cone; filling it means spotted.",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter; verify detection starts at zero, then walk into the cone and verify detection rises.",
+          "assertions": [
+            {
+              "id": "detection_zero",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                }
+              ],
+              "field": "detection",
+              "op": "==",
+              "value": 0,
+              "tolerance": 0,
+              "sampling": "final"
+            },
+            {
+              "id": "detection_rises",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 1800
+                },
+                {
+                  "type": "wait",
+                  "ms": 100
+                }
+              ],
+              "field": "detection",
+              "op": "increases",
+              "value": null,
+              "tolerance": null,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "guard_patrol",
+          "description": "The lead guard walks a fixed patrol route back and forth; its position changes over time.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Press Enter and watch the guard; verify guard_x advances then reverses along the route.",
+          "assertions": [
+            {
+              "id": "guard_outbound",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1500
+                }
+              ],
+              "field": "guard_x",
+              "op": "increases",
+              "value": null,
+              "tolerance": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "guard_returns",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1500
+                },
+                {
+                  "type": "wait",
+                  "ms": 1500
+                }
+              ],
+              "field": "guard_x",
+              "op": "decreases",
+              "value": null,
+              "tolerance": null,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "noise_system",
+          "description": "Running makes noise; a loud noise sends the nearest guard to investigate the source.",
+          "check_type": "interaction",
+          "verification_hint": "Press Enter and hold Shift to run; verify noise_level rises and a guard becomes alerted.",
+          "assertions": [
+            {
+              "id": "run_noisy",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "hold_key",
+                  "key": "Shift",
+                  "ms": 800
+                }
+              ],
+              "field": "noise_level",
+              "op": ">",
+              "value": 0,
+              "tolerance": null,
+              "sampling": "max_during"
+            },
+            {
+              "id": "guard_investigates",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "hold_key",
+                  "key": "Shift",
+                  "ms": 800
+                },
+                {
+                  "type": "wait",
+                  "ms": 2000
+                }
+              ],
+              "field": "guard_alert",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "max_during"
+            }
+          ]
+        },
+        {
+          "id": "disguise_system",
+          "description": "Picking up a guard uniform disguises the player; while disguised the guards ignore the player and detection no longer rises in the cone.",
+          "check_type": "interaction",
+          "verification_hint": "Press Enter, walk to the uniform and press E; verify disguised is true, then walk in the cone and verify detection stays flat.",
+          "assertions": [
+            {
+              "id": "disguise_on",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 800
+                },
+                {
+                  "type": "press_key",
+                  "key": "e"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                }
+              ],
+              "field": "disguised",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "ignored",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 800
+                },
+                {
+                  "type": "press_key",
+                  "key": "e"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 1500
+                },
+                {
+                  "type": "wait",
+                  "ms": 100
+                }
+              ],
+              "field": "detection",
+              "op": "delta_le",
+              "value": 0,
+              "tolerance": 0.5,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "alarm_trigger",
+          "description": "Being spotted triggers the alarm; alarm_active turns on and an escape countdown begins.",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter and get spotted; verify alarm_active fires and escape_timer starts counting.",
+          "assertions": [
+            {
+              "id": "alarm_fires",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 2500
+                },
+                {
+                  "type": "wait",
+                  "ms": 100
+                }
+              ],
+              "field": "alarm_active",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "max_during"
+            },
+            {
+              "id": "escape_counts",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 2500
+                },
+                {
+                  "type": "wait",
+                  "ms": 800
+                }
+              ],
+              "field": "escape_timer",
+              "op": ">",
+              "value": 0,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "guard_converge",
+          "description": "Once the alarm sounds all guards converge on the player; guard_x and guard_z close in toward the player.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Press Enter, trigger the alarm, then wait; verify guard_x and guard_z both move toward the player.",
+          "assertions": [
+            {
+              "id": "converge_x",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 2500
+                },
+                {
+                  "type": "wait",
+                  "ms": 2500
+                }
+              ],
+              "field": "guard_x",
+              "op": "delta_gt",
+              "value": 2.0,
+              "tolerance": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "converge_z",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 2500
+                },
+                {
+                  "type": "wait",
+                  "ms": 2500
+                }
+              ],
+              "field": "guard_z",
+              "op": "delta_gt",
+              "value": 2.0,
+              "tolerance": null,
+              "sampling": "delta"
+            }
+          ]
+        }
+      ],
+      "changes": [
+        {
+          "id": "c1_build",
+          "type": "build",
+          "message": "给我做个 3D 博物馆潜行盗窃小游戏：WASD 移动，按 Ctrl 蹲下潜行。有个保安沿固定路线巡逻，带视野锥；我暴露在视野锥里会被一个侦测条累积，攒满就算被发现。给我显示侦测条、保安位置和我是否被发现。保安路线是固定脚本（别用随机数）。页面加载后先待命，按回车才开始。",
+          "state_fields_introduced": [
+            "player_x",
+            "player_z",
+            "crouching",
+            "detection",
+            "guard_x",
+            "guard_z",
+            "spotted"
+          ],
+          "criteria_introduced": [
+            "stealth_movement",
+            "detection_meter",
+            "guard_patrol"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": [
+            "cesium_man"
+          ]
+        },
+        {
+          "id": "c2_add_noise",
+          "type": "add",
+          "message": "加个声音系统：我跑动（按住 Shift）会发出声音，声音太大会引来保安到声源处查看。给我显示噪音值和保安是否进入警戒。",
+          "state_fields_introduced": [
+            "noise_level",
+            "guard_alert"
+          ],
+          "criteria_introduced": [
+            "noise_system"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        },
+        {
+          "id": "c3_swap_disguise",
+          "type": "remove",
+          "message": "蹲下潜行太憋屈了，去掉吧，按 Ctrl 不该再能蹲下，蹲下状态字段也清掉。换成伪装系统：捡起一套保安制服穿上，保安就不再盘查我、视野锥也不再累积侦测。",
+          "state_fields_introduced": [
+            "disguised"
+          ],
+          "criteria_introduced": [
+            "disguise_system"
+          ],
+          "criteria_retired": [
+            "stealth_movement"
+          ],
+          "state_fields_retired": [
+            "crouching"
+          ],
+          "criteria_replaced": {},
+          "absence_assertions": [
+            {
+              "id": "no_crouch",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "Control"
+                },
+                {
+                  "type": "wait",
+                  "ms": 150
+                }
+              ],
+              "field": "crouching",
+              "op": "absent",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ],
+          "assets": []
+        },
+        {
+          "id": "c4_add_alarm",
+          "type": "modify",
+          "message": "加警报状态：一旦被发现就触发警报，所有保安向我包抄过来，我必须在 30 秒内逃出去。给我显示警报状态和倒计时。",
+          "state_fields_introduced": [
+            "alarm_active",
+            "escape_timer"
+          ],
+          "criteria_introduced": [
+            "alarm_trigger",
+            "guard_converge"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "change-protocol, structural（待 ≥2 harness 实测锚定）",
+  "taxonomy": {
+    "category": "G9",
+    "change_profile": "L4",
+    "input_mode": "K",
+    "difficulty_target": "hard",
+    "role": "task",
+    "counted_in_116": true
+  }
+}

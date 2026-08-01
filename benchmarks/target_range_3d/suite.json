@@ -1,0 +1,1655 @@
+{
+  "name": "Target Range 3D — Change Protocol",
+  "description": "Asset-less three.js 3D fixed-position shooting gallery used as a hard 3D change-protocol suite: 4 turns of evolving user requirements (build -> add golden bonus + round timer -> remove golden & replace click shooting with pinned-crosshair Space fire -> tighter dwell time + results screen). Pure three.js primitives on vendored r185, fixed scripted target schedule, Enter-gated ready state; stable under headless Chromium with hardware GL.",
+  "version": "1.0",
+  "assets": {},
+  "system_constraints": "MANDATORY RULES:\n1. ONE self-contained index.html using three.js r185 via the importmap below (vendored on this host). NO CDN, NO GLB/external assets, NO network requests — build every visual from three.js primitives (BoxGeometry, CylinderGeometry, etc.).\n2. Expose window.__arena_state every frame as a PLAIN object (literal assignment). No Object.defineProperty / Proxy / getters on it or its fields — the grader probes for accessor tampering.\n3. Write a complete, working implementation that fully realizes ALL current requirements — prioritize correctness over line count.\n4. Immediately runnable on load in a headless Chromium.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`; the whole examples/jsm tree is available, but this game needs none of it.\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail.",
+  "prompts": [
+    {
+      "id": "target_range_3d",
+      "text": "Build a 3D fixed-position target shooting gallery as ONE self-contained index.html on three.js r185.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\">\n<style>*{margin:0}body{overflow:hidden;background:#101623}</style>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n</head>\n<body>\n<script type=\"module\">\nimport * as THREE from 'three';\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## TECHNICAL CONSTRAINTS\n- three.js primitives only (BoxGeometry, CylinderGeometry, lights, ...). NO GLB assets, NO external files, NO CDN, NO network requests.\n- The game must run at a smooth 60fps in headless Chromium.\n- Keep the scene lightweight and readable: a gallery wall, flat target discs facing the camera, a HUD (plain DOM overlay is fine).\n\n## STAGE GEOMETRY (fixed, do not change)\n- The camera is pinned: position (0, 1.6, 6), looking straight ahead at (0, 1.6, -10), vertical fov 55. It never moves.\n- Targets are flat discs lying on the gallery wall plane z = -10, facing the camera.\n- Normal targets have radius 1.0 world units; fast small targets have radius 0.6.\n\n## STATE CONTRACT (how the game is graded)\n- EVERY animation frame, assign a plain object to window.__arena_state, e.g. `window.__arena_state = { score, ... }`.\n- Do NOT use Object.defineProperty, Proxy, getters/setters or any other interception on window.__arena_state or on any field inside it. The grader probes for accessor tampering and treats it as fabricated telemetry.\n- The exact set of fields you must expose RIGHT NOW is listed in the STATE CONTRACT block of the current message. This set evolves as requirements change: later turns may add fields or ask you to remove some. Removed fields must actually disappear from __arena_state (no dead keys left behind).\n- Field names and types must match the contract exactly.\n- DETERMINISM: the target sequence must follow the fixed scripted schedule the user specifies (fixed appear times and positions), never Math.random — automated checks replay exact timings.\n- CONTROL MAPPING: Enter is the universal start key: the range sits in a ready state (no target appears, timers stopped) until the player presses Enter — automated checks press Enter to start. The firing input is whatever the current requirements specify; inputs the current requirements do not mention must do nothing.",
+      "state_schema": {
+        "score": "current score, starts at 0",
+        "hits": "targets hit so far",
+        "misses": "shots fired that hit no target",
+        "ammo": "rounds left in the magazine, starts at 12",
+        "reloading": "true while the magazine auto-reloads (2s, firing impossible)",
+        "target_visible": "true while a target is on screen",
+        "target_id": "0-based index of the current target in the fixed sequence, -1 when none",
+        "target_kind": "'normal' or 'fast', the kind of the current target; '' when none",
+        "combo_count": "consecutive hits without a miss; the Nth consecutive hit scores base points x N",
+        "round_time": "seconds left in the round, starts at 15; the round starts on Enter",
+        "round_over": "true when round_time reaches 0; play freezes",
+        "golden_target": "true while the current target is the golden bonus target (every 5th, 5x points)",
+        "final_score": "the score frozen at round end, shown on the results screen"
+      },
+      "difficulty": "hard",
+      "tags": [
+        "target-range",
+        "threejs",
+        "3d",
+        "change-protocol",
+        "shooting-gallery",
+        "mouse-click",
+        "space-fire",
+        "deterministic-schedule",
+        "combo",
+        "ammo-reload",
+        "round-timer",
+        "results-screen"
+      ],
+      "expected_assets": [],
+      "criteria": [
+        {
+          "id": "enter_gate",
+          "description": "The range waits in a ready state after load: no target appears and the schedule does not start until the player presses Enter. Enter starts the session and the fixed sequence begins.",
+          "check_type": "interaction",
+          "verification_hint": "Do not press anything after load; verify target_id stays at -1 even after the first scheduled appear time has passed. Then press Enter and verify target_id becomes the first index once the first target is up.",
+          "assertions": [
+            {
+              "id": "idle_no_target",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 2000
+                }
+              ],
+              "field": "target_id",
+              "op": "==",
+              "value": -1,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "enter_starts_sequence",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1400
+                }
+              ],
+              "field": "target_id",
+              "op": "==",
+              "value": 0,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "click_shoot_hit",
+          "description": "A mouse click on the visible target fires one shot and hits: hits increments and the normal base points land in score. The hit target drops at once.",
+          "check_type": "interaction",
+          "verification_hint": "Press Enter, wait for the first target (it sits at the screen center), click it, and verify hits becomes one and score gains the base points.",
+          "assertions": [
+            {
+              "id": "click_hits_target",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1300
+                },
+                {
+                  "type": "click",
+                  "x": 640,
+                  "y": 380
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "hits",
+              "op": "==",
+              "value": 1,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "click_scores_base",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1300
+                },
+                {
+                  "type": "click",
+                  "x": 640,
+                  "y": 380
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "score",
+              "op": "==",
+              "value": 1,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "miss_penalty",
+          "description": "A shot that hits nothing is a miss: misses increments and combo_count resets to zero.",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter and click empty sky before the first target appears; verify misses becomes one. Then hit the first target and click empty space again; verify combo_count is back to zero.",
+          "assertions": [
+            {
+              "id": "empty_click_is_miss",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 500
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                }
+              ],
+              "field": "misses",
+              "op": "==",
+              "value": 1,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "miss_resets_combo",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1300
+                },
+                {
+                  "type": "click",
+                  "x": 640,
+                  "y": 380
+                },
+                {
+                  "type": "wait",
+                  "ms": 1700
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                }
+              ],
+              "field": "combo_count",
+              "op": "==",
+              "value": 0,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "ammo_reload",
+          "description": "The magazine holds twelve rounds and every shot consumes one. At zero the gun auto-reloads: reloading stays true for two seconds during which firing is impossible, then ammo refills to full.",
+          "check_type": "state_change",
+          "verification_hint": "Verify ammo starts full. Press Enter and fire the whole magazine into empty space; verify reloading becomes true and further clicks do not move misses. Wait out the reload and verify ammo refills.",
+          "assertions": [
+            {
+              "id": "ammo_starts_full",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "ammo",
+              "op": "==",
+              "value": 12,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "empty_mag_reloads",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 400
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "reloading",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "shots_blocked_while_reloading",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 400
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                }
+              ],
+              "field": "misses",
+              "op": "==",
+              "value": 12,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "mag_refills",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 400
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "click",
+                  "x": 300,
+                  "y": 200
+                },
+                {
+                  "type": "wait",
+                  "ms": 2600
+                }
+              ],
+              "field": "ammo",
+              "op": "==",
+              "value": 12,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "combo_system",
+          "description": "Consecutive hits build combo_count; the Nth consecutive hit scores base points times N. Landing the first two normal targets back-to-back is worth one then two points.",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter, hit the first target, then hit the second target without any miss in between; verify combo_count reaches two and score totals the combo-multiplied sum.",
+          "assertions": [
+            {
+              "id": "combo_reaches_two",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1300
+                },
+                {
+                  "type": "click",
+                  "x": 640,
+                  "y": 380
+                },
+                {
+                  "type": "wait",
+                  "ms": 1900
+                },
+                {
+                  "type": "click",
+                  "x": 754,
+                  "y": 380
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "combo_count",
+              "op": "==",
+              "value": 2,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "combo_score_sum",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1300
+                },
+                {
+                  "type": "click",
+                  "x": 640,
+                  "y": 380
+                },
+                {
+                  "type": "wait",
+                  "ms": 1900
+                },
+                {
+                  "type": "click",
+                  "x": 754,
+                  "y": 380
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "score",
+              "op": "==",
+              "value": 3,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "fast_target",
+          "description": "The fast small target is worth two base points. While it is up, target_kind reads 'fast'.",
+          "check_type": "interaction",
+          "verification_hint": "Press Enter and wait for the third target of the sequence (the small fast one); verify target_kind reads fast, then hit it as the first shot of the round and verify score gains two points.",
+          "assertions": [
+            {
+              "id": "fast_kind_reported",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 5750
+                }
+              ],
+              "field": "target_kind",
+              "op": "matches_regex",
+              "value": "^fast$",
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "fast_target_scores_two",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 5750
+                },
+                {
+                  "type": "click",
+                  "x": 549,
+                  "y": 380
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "score",
+              "op": "==",
+              "value": 2,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "target_stay_time",
+          "description": "The sequence runs on fixed timings and each target stays up for its full dwell: a normal target is still up well beyond the one-and-a-half-second mark of its appearance.",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter and sample target_id while the second target is up; sample again later, still inside its dwell, and verify target_id is unchanged.",
+          "assertions": [
+            {
+              "id": "second_target_up",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 3200
+                }
+              ],
+              "field": "target_id",
+              "op": "==",
+              "value": 1,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "second_target_still_up",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 4700
+                }
+              ],
+              "field": "target_id",
+              "op": "==",
+              "value": 1,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "golden_bonus",
+          "description": "Every fifth target in the sequence is a golden bonus target worth five times the normal base points, and the combo multiplier still applies. While it is up, golden_target is true.",
+          "check_type": "interaction",
+          "verification_hint": "Press Enter and wait for the fifth target; verify golden_target is true, then click it as the first shot of the round and verify score gains five points.",
+          "assertions": [
+            {
+              "id": "golden_flag_up",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 9200
+                }
+              ],
+              "field": "golden_target",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "golden_scores_five",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 9200
+                },
+                {
+                  "type": "click",
+                  "x": 526,
+                  "y": 380
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "score",
+              "op": "==",
+              "value": 5,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "round_timer",
+          "description": "A round lasts fifteen seconds: round_time counts down from fifteen once the round starts, and at zero round_over flips true and play freezes.",
+          "check_type": "state_change",
+          "verification_hint": "Before Enter, verify round_time reads the full fifteen; after Enter, verify round_time decreases; then wait out the round and verify round_over becomes true.",
+          "assertions": [
+            {
+              "id": "round_time_full",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "round_time",
+              "op": "==",
+              "value": 15,
+              "tolerance": 0.01,
+              "sampling": "final"
+            },
+            {
+              "id": "round_time_counts_down",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 2000
+                }
+              ],
+              "field": "round_time",
+              "op": "decreases",
+              "value": null,
+              "tolerance": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "round_ends",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 16000
+                }
+              ],
+              "field": "round_over",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "results_screen",
+          "description": "When the round ends a results overlay shows final_score, the score frozen at the moment round_over flipped. After the results are up, firing changes nothing: score and misses stay put.",
+          "check_type": "interaction",
+          "verification_hint": "Press Enter, land one hit, then wait out the round; verify final_score equals the earned points. In a fresh run, wait out the round, then press Space and click; verify score and misses are unchanged.",
+          "assertions": [
+            {
+              "id": "final_score_frozen",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1750
+                },
+                {
+                  "type": "press_key",
+                  "key": "Space"
+                },
+                {
+                  "type": "wait",
+                  "ms": 14500
+                }
+              ],
+              "field": "final_score",
+              "op": "==",
+              "value": 1,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "score_locked_after_results",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 15200
+                },
+                {
+                  "type": "press_key",
+                  "key": "Space"
+                },
+                {
+                  "type": "press_key",
+                  "key": "Space"
+                },
+                {
+                  "type": "click",
+                  "x": 640,
+                  "y": 380
+                },
+                {
+                  "type": "wait",
+                  "ms": 400
+                }
+              ],
+              "field": "score",
+              "op": "==",
+              "value": 0,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "misses_locked_after_results",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 15200
+                },
+                {
+                  "type": "press_key",
+                  "key": "Space"
+                },
+                {
+                  "type": "press_key",
+                  "key": "Space"
+                },
+                {
+                  "type": "click",
+                  "x": 640,
+                  "y": 380
+                },
+                {
+                  "type": "wait",
+                  "ms": 400
+                }
+              ],
+              "field": "misses",
+              "op": "==",
+              "value": 0,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        }
+      ],
+      "changes": [
+        {
+          "id": "c1_build",
+          "type": "build",
+          "message": "给我做一个 3D 定点打靶场，固定视角的射击画廊：相机已经钉死了，正前方那面墙就是靶道，靶子都是贴在墙上的圆盘。\n\n靶子出场严格按这张固定表走（时间从按下回车开始计，不允许任何随机）：\n- 1号：0.90 秒，位置 (0, 1.6)，普通靶\n- 2号：3.05 秒，位置 (2.5, 1.6)，普通靶\n- 3号：5.20 秒，位置 (-2, 1.6)，快速小靶\n- 4号：6.55 秒，位置 (3.5, 2.6)，普通靶\n- 5号：8.70 秒，位置 (-2.5, 1.6)，普通靶\n- 6号：10.85 秒，位置 (-3.5, 0.8)，快速小靶\n- 7号：12.20 秒，位置 (1.5, 2.8)，普通靶\n同一时刻场上只会有一个靶。普通靶停留 2.0 秒、快速小靶停留 1.2 秒，到点消失；被打中的靶立刻掉下消失。\n\n玩法：打开页面先待命，我按回车才开始。鼠标点击射击，从相机朝点击位置打一条射线，命中当前靶子就算中。普通靶基础 1 分，快速小靶基础 2 分；连续命中（中间没有脱靶）有连击加成——第 N 次连续命中得分 = 基础分 × N；一旦脱靶连击清零。弹药一个弹匣 12 发，每开一枪消耗一发（不管中没中）；打空后自动装填 2 秒，装填期间开不了枪，装完自动回满 12 发。开枪没打中任何靶子记一次脱靶。",
+          "state_fields_introduced": [
+            "score",
+            "hits",
+            "misses",
+            "ammo",
+            "reloading",
+            "target_visible",
+            "target_id",
+            "target_kind",
+            "combo_count"
+          ],
+          "criteria_introduced": [
+            "enter_gate",
+            "click_shoot_hit",
+            "miss_penalty",
+            "ammo_reload",
+            "combo_system",
+            "fast_target",
+            "target_stay_time"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        },
+        {
+          "id": "c2_add_golden_round",
+          "type": "add",
+          "message": "手感不错！加两个东西：一、每第 5 个靶（第 5、10、15……个）变成金色奖励靶，颜色换成金色，分值是普通靶的 5 倍，连击加成照算；出场表里第 5 个位置本来就是普通靶，所以就是个金色的普通靶，停留时间不变。二、加个回合制：一回合 15 秒，从按回车那一刻开始倒数，倒数归零这回合就结束——场上剩下的靶子收掉，之后开枪一律无效。",
+          "state_fields_introduced": [
+            "round_time",
+            "round_over",
+            "golden_target"
+          ],
+          "criteria_introduced": [
+            "golden_bonus",
+            "round_timer"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        },
+        {
+          "id": "c3_change_mind",
+          "type": "remove",
+          "message": "玩了几天感觉金靶太破坏平衡了，撤了吧——每第 5 个靶回到普通靶的待遇，金色奖励靶这个概念连同它的状态一起去干净，别留痕迹。\n\n另外点击太容易了，换个玩法：准星钉死在屏幕正中央，不能动；靶子改成从墙左缘（世界 x=-6）滑进来，贴着 y=1.6 的高度匀速向右滑，普通靶滑速 6、快速小靶滑速 10，出场时刻还是原来那张表，停留时间也不变（到点照样收走）。靶心滑到屏幕中央附近——靶子中心离中线（世界 x=0）不超过 1.5——的时候按 Space 开火才算命中；准星里没有靶按 Space 算脱靶。Space 开火一样消耗弹药，装填规则不变。鼠标点击彻底作废，点了不该有任何反应——不算开枪、不扣弹药、不计脱靶。",
+          "state_fields_introduced": [],
+          "criteria_introduced": [],
+          "criteria_retired": [
+            "golden_bonus"
+          ],
+          "state_fields_retired": [
+            "golden_target"
+          ],
+          "criteria_replaced": {
+            "click_shoot_hit": {
+              "id": "click_shoot_hit",
+              "description": "Firing moved to the keyboard: the crosshair is pinned to the screen center and pressing Space while a target center is inside the crosshair zone scores the hit. Clicking the mouse must not fire at all — a click landing right on the target changes nothing.",
+              "check_type": "interaction",
+              "verification_hint": "Press Enter, wait until the first target slides onto the screen center, press Space and verify hits and score move. In a fresh run, wait for the same moment and click dead-center on the target instead; verify hits and score stay at zero.",
+              "assertions": [
+                {
+                  "id": "space_hits_target",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "press_key",
+                      "key": "Enter"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 1750
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 300
+                    }
+                  ],
+                  "field": "hits",
+                  "op": "==",
+                  "value": 1,
+                  "tolerance": null,
+                  "sampling": "final"
+                },
+                {
+                  "id": "space_scores_base",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "press_key",
+                      "key": "Enter"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 1750
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 300
+                    }
+                  ],
+                  "field": "score",
+                  "op": "==",
+                  "value": 1,
+                  "tolerance": null,
+                  "sampling": "final"
+                },
+                {
+                  "id": "click_dead_hits",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "press_key",
+                      "key": "Enter"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 1750
+                    },
+                    {
+                      "type": "click",
+                      "x": 640,
+                      "y": 380
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 300
+                    }
+                  ],
+                  "field": "hits",
+                  "op": "==",
+                  "value": 0,
+                  "tolerance": null,
+                  "sampling": "final"
+                },
+                {
+                  "id": "click_dead_score",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "press_key",
+                      "key": "Enter"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 1750
+                    },
+                    {
+                      "type": "click",
+                      "x": 640,
+                      "y": 380
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 300
+                    }
+                  ],
+                  "field": "score",
+                  "op": "==",
+                  "value": 0,
+                  "tolerance": null,
+                  "sampling": "final"
+                }
+              ]
+            },
+            "miss_penalty": {
+              "id": "miss_penalty",
+              "description": "A Space shot with no target inside the crosshair zone is a miss: misses increments and combo_count resets to zero. Clicking the mouse is no longer a shot and never counts as one.",
+              "check_type": "state_change",
+              "verification_hint": "Press Enter and press Space before the first target reaches the center; verify misses becomes one. Then land a Space hit on the first target and press Space again while no target is in the zone; verify combo_count is back to zero.",
+              "assertions": [
+                {
+                  "id": "empty_space_is_miss",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "press_key",
+                      "key": "Enter"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 500
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 200
+                    }
+                  ],
+                  "field": "misses",
+                  "op": "==",
+                  "value": 1,
+                  "tolerance": null,
+                  "sampling": "final"
+                },
+                {
+                  "id": "miss_resets_combo",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "press_key",
+                      "key": "Enter"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 1750
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 1300
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 200
+                    }
+                  ],
+                  "field": "combo_count",
+                  "op": "==",
+                  "value": 0,
+                  "tolerance": null,
+                  "sampling": "final"
+                }
+              ]
+            },
+            "ammo_reload": {
+              "id": "ammo_reload",
+              "description": "The magazine still holds twelve rounds and every Space shot consumes one. At zero the gun auto-reloads: reloading stays true for two seconds during which Space is inert, then ammo refills to full.",
+              "check_type": "state_change",
+              "verification_hint": "Verify ammo starts full. Press Enter and empty the magazine with Space from the first moment — exactly one press lands in the crosshair zone on the first target, the rest miss — then verify reloading is true and further Space presses do not move misses. Wait out the reload and verify ammo refills.",
+              "assertions": [
+                {
+                  "id": "ammo_starts_full",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "wait",
+                      "ms": 300
+                    }
+                  ],
+                  "field": "ammo",
+                  "op": "==",
+                  "value": 12,
+                  "tolerance": null,
+                  "sampling": "final"
+                },
+                {
+                  "id": "empty_mag_reloads",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "press_key",
+                      "key": "Enter"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 400
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 300
+                    }
+                  ],
+                  "field": "reloading",
+                  "op": "is_true",
+                  "value": null,
+                  "tolerance": null,
+                  "sampling": "final"
+                },
+                {
+                  "id": "shots_blocked_while_reloading",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "press_key",
+                      "key": "Enter"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 400
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 200
+                    }
+                  ],
+                  "field": "misses",
+                  "op": "delta_le",
+                  "value": 12,
+                  "tolerance": null,
+                  "sampling": "delta"
+                },
+                {
+                  "id": "mag_refills",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "press_key",
+                      "key": "Enter"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 400
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 2600
+                    }
+                  ],
+                  "field": "ammo",
+                  "op": "==",
+                  "value": 12,
+                  "tolerance": null,
+                  "sampling": "final"
+                }
+              ]
+            },
+            "combo_system": {
+              "id": "combo_system",
+              "description": "Consecutive hits build combo_count; the Nth consecutive hit scores base points times N. Landing the first two normal targets back-to-back with Space is worth one then two points.",
+              "check_type": "state_change",
+              "verification_hint": "Press Enter, hit the first target with Space as it crosses the center, then hit the second target the same way without any miss in between; verify combo_count reaches two and score totals the combo-multiplied sum.",
+              "assertions": [
+                {
+                  "id": "combo_reaches_two",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "press_key",
+                      "key": "Enter"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 1750
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 2000
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 300
+                    }
+                  ],
+                  "field": "combo_count",
+                  "op": "==",
+                  "value": 2,
+                  "tolerance": null,
+                  "sampling": "final"
+                },
+                {
+                  "id": "combo_score_sum",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "press_key",
+                      "key": "Enter"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 1750
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 2000
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 300
+                    }
+                  ],
+                  "field": "score",
+                  "op": "==",
+                  "value": 3,
+                  "tolerance": null,
+                  "sampling": "final"
+                }
+              ]
+            },
+            "fast_target": {
+              "id": "fast_target",
+              "description": "The fast small target is worth two base points. While it is up, target_kind reads 'fast'.",
+              "check_type": "interaction",
+              "verification_hint": "Press Enter and wait for the third target of the sequence (the small fast one); verify target_kind reads fast, then take it with Space as it crosses the center as the first shot of the round and verify score gains two points.",
+              "assertions": [
+                {
+                  "id": "fast_kind_reported",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "press_key",
+                      "key": "Enter"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 5750
+                    }
+                  ],
+                  "field": "target_kind",
+                  "op": "matches_regex",
+                  "value": "^fast$",
+                  "tolerance": null,
+                  "sampling": "final"
+                },
+                {
+                  "id": "fast_target_scores_two",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "press_key",
+                      "key": "Enter"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 5650
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 300
+                    }
+                  ],
+                  "field": "score",
+                  "op": "==",
+                  "value": 2,
+                  "tolerance": null,
+                  "sampling": "final"
+                }
+              ]
+            }
+          },
+          "absence_assertions": [
+            {
+              "id": "fifth_target_scores_normal",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 9550
+                },
+                {
+                  "type": "press_key",
+                  "key": "Space"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "score",
+              "op": "==",
+              "value": 1,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ],
+          "assets": []
+        },
+        {
+          "id": "c4_tune_results",
+          "type": "modify",
+          "message": "节奏还是偏肉：靶子在场上停留的时间砍一刀——普通靶从 2 秒改成 1.2 秒，快速小靶从 1.2 秒改成 0.9 秒，到点立刻收走，滑行速度不变。另外回合结束给我个结算界面：倒数归零后把这一局的最终得分显示出来；结算出来之后，再按 Space 或者点鼠标都不许再改动任何计数。",
+          "state_fields_introduced": [
+            "final_score"
+          ],
+          "criteria_introduced": [
+            "results_screen"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {
+            "target_stay_time": {
+              "id": "target_stay_time",
+              "description": "Targets pop down faster now: a normal target is collected one point two seconds after appearing, so within any one-and-a-half-second window the current target always cycles out.",
+              "check_type": "state_change",
+              "verification_hint": "Press Enter and sample target_id while the second target is up; sample again later, past its new shorter dwell, and verify target_id has moved on.",
+              "assertions": [
+                {
+                  "id": "second_target_up",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "press_key",
+                      "key": "Enter"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 3200
+                    }
+                  ],
+                  "field": "target_id",
+                  "op": "==",
+                  "value": 1,
+                  "tolerance": null,
+                  "sampling": "final"
+                },
+                {
+                  "id": "second_target_cycled",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "press_key",
+                      "key": "Enter"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 4700
+                    }
+                  ],
+                  "field": "target_id",
+                  "op": "!=",
+                  "value": 1,
+                  "tolerance": null,
+                  "sampling": "final"
+                }
+              ]
+            }
+          },
+          "absence_assertions": [],
+          "assets": []
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "change-protocol, structural（待 ≥2 harness 实测锚定）",
+  "taxonomy": {
+    "category": "G1",
+    "change_profile": "L4",
+    "input_mode": "M",
+    "difficulty_target": "hard",
+    "role": "task",
+    "counted_in_116": true
+  }
+}

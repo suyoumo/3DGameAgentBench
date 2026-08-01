@@ -1,0 +1,880 @@
+{
+  "name": "Duel Arena 3D — Change Protocol",
+  "description": "Asset-less three.js 3D one-versus fighting arena used as a 3D change-protocol suite: 4 turns of evolving user requirements (build -> add combo meter -> remove throw / add parry -> tune damage + super meter). Pure three.js primitives on vendored r185, deterministic AI opponent, Enter-gated ready state; stable under headless Chromium with hardware GL.",
+  "version": "1.0",
+  "assets": {},
+  "system_constraints": "MANDATORY RULES:\n1. ONE self-contained index.html using three.js r185 via the importmap below (vendored on this host). NO CDN, NO GLB/external assets, NO network requests — build every visual from three.js primitives (BoxGeometry, etc.).\n2. Expose window.__arena_state every frame as a PLAIN object (literal assignment). No Object.defineProperty / Proxy / getters on it or its fields — the grader probes for accessor tampering.\n3. Write a complete, working implementation that fully realizes ALL current requirements — prioritize correctness over line count.\n4. Immediately runnable on load in a headless Chromium.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`; the whole examples/jsm tree is available, but this game needs none of it.\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail.",
+  "prompts": [
+    {
+      "id": "duel_arena_3d",
+      "text": "Build a 3D one-versus fighting game as ONE self-contained index.html on three.js r185.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\">\n<style>*{margin:0}body{overflow:hidden;background:#0b0e17}</style>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n</head>\n<body>\n<script type=\"module\">\nimport * as THREE from 'three';\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## TECHNICAL CONSTRAINTS\n- three.js primitives only (BoxGeometry, lights, fog, ...). NO GLB assets, NO external files, NO CDN, NO network requests.\n- The game must run at a smooth 60fps in headless Chromium.\n- Keep the scene lightweight: an arena floor, two fighter boxes (player and AI opponent), health bar HUD; HUD may be plain DOM overlay.\n\n## STATE CONTRACT (how the game is graded)\n- EVERY animation frame, assign a plain object to window.__arena_state, e.g. `window.__arena_state = { player_health, ... }`.\n- Do NOT use Object.defineProperty, Proxy, getters/setters or any other interception on window.__arena_state or on any field inside it. The grader probes for accessor tampering and treats it as fabricated telemetry.\n- The exact set of fields you must expose RIGHT NOW is listed in the STATE CONTRACT block of the current message. This set evolves as requirements change: later turns may add fields or ask you to remove some. Removed fields must actually disappear from __arena_state (no dead keys left behind).\n- Field names and types must match the contract exactly.\n- DETERMINISM: the AI opponent follows a fixed scripted attack pattern (fixed timings), never Math.random — automated checks replay exact timings.\n- CONTROL MAPPING: J = light attack, K = heavy attack, L = block, U = throw (later changes may alter these). Enter is the universal start key: the game sits in a ready state (world frozen) until the player presses Enter — automated checks press Enter to start play. Other keys only exist if the current requirements ask for them.\n- INPUT LISTENING CONTRACT: attach keyboard listeners to window/document (e.g. window.addEventListener('keydown', ...)). The game MUST respond to keys without the canvas being clicked or focused first — automated checks send keys before any mouse interaction.",
+      "state_schema": {
+        "player_health": "player fighter health, starts at 100; reaches 0 to lose a round",
+        "enemy_health": "AI opponent health, starts at 100; reaches 0 to win a round",
+        "round_number": "current round number, starts at 1; best of 3 rounds",
+        "player_wins": "rounds won by the player so far, starts at 0",
+        "combo_count": "current combo chain length; increments on consecutive hits within 1 second window",
+        "combo_damage_bonus": "bonus damage multiplier from combo; each chain hit adds 0.1 to multiplier",
+        "parry_window": "true during the 0.3 second parry window after pressing the parry key",
+        "parry_success": "true when a parry successfully counters an enemy attack; stuns enemy for 1 second",
+        "light_damage": "damage per light attack hit, tuned to 8",
+        "heavy_damage": "damage per heavy attack hit, tuned to 15",
+        "super_meter": "super meter charge from 0 to 100; fills by 10 on each hit landed; at 100 enables super attack"
+      },
+      "difficulty": "hard",
+      "tags": [
+        "fighting",
+        "threejs",
+        "3d",
+        "change-protocol",
+        "combat",
+        "keyboard-control",
+        "deterministic-ai",
+        "round-system"
+      ],
+      "expected_assets": [],
+      "criteria": [
+        {
+          "id": "light_heavy_attacks",
+          "description": "J performs a light attack and K performs a heavy attack. Both reduce enemy_health when they connect. The AI opponent follows a fixed pattern so attacks land deterministically.",
+          "check_type": "input_response",
+          "verification_hint": "Press Enter, then press J repeatedly; verify enemy_health decreases. Press K; verify enemy_health decreases further.",
+          "assertions": [
+            {
+              "id": "light_attack_hits",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                },
+                {
+                  "type": "press_key",
+                  "key": "j"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "j"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "j"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "enemy_health",
+              "op": "decreases",
+              "value": null,
+              "tolerance": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "heavy_attack_hits",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                },
+                {
+                  "type": "press_key",
+                  "key": "k"
+                },
+                {
+                  "type": "wait",
+                  "ms": 500
+                }
+              ],
+              "field": "enemy_health",
+              "op": "decreases",
+              "value": null,
+              "tolerance": null,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "block_defense",
+          "description": "Holding L blocks incoming attacks, preventing health loss while the block is active. The AI attacks on a fixed schedule so blocking can be tested deterministically.",
+          "check_type": "input_response",
+          "verification_hint": "Press Enter, hold L while the AI attacks on schedule; verify player_health does not decrease during block.",
+          "assertions": [
+            {
+              "id": "block_prevents_damage",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "hold_key",
+                  "key": "l",
+                  "ms": 4000
+                }
+              ],
+              "field": "player_health",
+              "op": "==",
+              "value": 100,
+              "tolerance": 0,
+              "sampling": "final"
+            },
+            {
+              "id": "no_block_takes_damage",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 4000
+                }
+              ],
+              "field": "player_health",
+              "op": "decreases",
+              "value": null,
+              "tolerance": null,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "round_system",
+          "description": "The match is best of 3 rounds. When a fighter's health reaches 0 the round ends, round_number increments, and health resets for the next round. player_wins tracks round victories.",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter, attack until enemy_health reaches 0; verify round_number increments and player_wins increases.",
+          "assertions": [
+            {
+              "id": "round_advances_on_ko",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                },
+                {
+                  "type": "press_key",
+                  "key": "k"
+                },
+                {
+                  "type": "wait",
+                  "ms": 100
+                },
+                {
+                  "type": "press_key",
+                  "key": "k"
+                },
+                {
+                  "type": "wait",
+                  "ms": 100
+                },
+                {
+                  "type": "press_key",
+                  "key": "k"
+                },
+                {
+                  "type": "wait",
+                  "ms": 100
+                },
+                {
+                  "type": "press_key",
+                  "key": "k"
+                },
+                {
+                  "type": "wait",
+                  "ms": 100
+                },
+                {
+                  "type": "press_key",
+                  "key": "k"
+                },
+                {
+                  "type": "wait",
+                  "ms": 100
+                },
+                {
+                  "type": "press_key",
+                  "key": "k"
+                },
+                {
+                  "type": "wait",
+                  "ms": 100
+                },
+                {
+                  "type": "press_key",
+                  "key": "k"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1000
+                }
+              ],
+              "field": "round_number",
+              "op": ">=",
+              "value": 2,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "player_wins_tracks",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                },
+                {
+                  "type": "press_key",
+                  "key": "k"
+                },
+                {
+                  "type": "wait",
+                  "ms": 100
+                },
+                {
+                  "type": "press_key",
+                  "key": "k"
+                },
+                {
+                  "type": "wait",
+                  "ms": 100
+                },
+                {
+                  "type": "press_key",
+                  "key": "k"
+                },
+                {
+                  "type": "wait",
+                  "ms": 100
+                },
+                {
+                  "type": "press_key",
+                  "key": "k"
+                },
+                {
+                  "type": "wait",
+                  "ms": 100
+                },
+                {
+                  "type": "press_key",
+                  "key": "k"
+                },
+                {
+                  "type": "wait",
+                  "ms": 100
+                },
+                {
+                  "type": "press_key",
+                  "key": "k"
+                },
+                {
+                  "type": "wait",
+                  "ms": 100
+                },
+                {
+                  "type": "press_key",
+                  "key": "k"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1000
+                }
+              ],
+              "field": "player_wins",
+              "op": ">=",
+              "value": 1,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "combo_meter",
+          "description": "Consecutive hits within a 1 second window build a combo chain. combo_count tracks the chain length and combo_damage_bonus adds extra damage per chain hit.",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter, rapidly press J multiple times within 1s intervals; verify combo_count increases above 1 and combo_damage_bonus grows.",
+          "assertions": [
+            {
+              "id": "combo_builds",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                },
+                {
+                  "type": "press_key",
+                  "key": "j"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                },
+                {
+                  "type": "press_key",
+                  "key": "j"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                },
+                {
+                  "type": "press_key",
+                  "key": "j"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "combo_count",
+              "op": ">=",
+              "value": 2,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "combo_bonus_grows",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                },
+                {
+                  "type": "press_key",
+                  "key": "j"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                },
+                {
+                  "type": "press_key",
+                  "key": "j"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                },
+                {
+                  "type": "press_key",
+                  "key": "j"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "combo_damage_bonus",
+              "op": ">",
+              "value": 0,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "parry_system",
+          "description": "Pressing I triggers a parry: parry_window is true for 0.3 seconds. If an enemy attack lands during the window, parry_success becomes true and the enemy is stunned for 1 second.",
+          "check_type": "input_response",
+          "verification_hint": "Press Enter, wait for AI windup then press I; verify parry_window activates. Time it against AI attack; verify parry_success becomes true.",
+          "assertions": [
+            {
+              "id": "parry_window_opens",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                },
+                {
+                  "type": "press_key",
+                  "key": "i"
+                },
+                {
+                  "type": "wait",
+                  "ms": 100
+                }
+              ],
+              "field": "parry_window",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "parry_counters_attack",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1800
+                },
+                {
+                  "type": "press_key",
+                  "key": "i"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "parry_success",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "damage_tuning",
+          "description": "After tuning, light attacks deal 8 damage and heavy attacks deal 15 damage per hit. These values are exposed in state for verification.",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter; verify light_damage reads 8 and heavy_damage reads 15.",
+          "assertions": [
+            {
+              "id": "light_damage_is_8",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                }
+              ],
+              "field": "light_damage",
+              "op": "==",
+              "value": 8,
+              "tolerance": 0,
+              "sampling": "final"
+            },
+            {
+              "id": "heavy_damage_is_15",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                }
+              ],
+              "field": "heavy_damage",
+              "op": "==",
+              "value": 15,
+              "tolerance": 0,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "super_meter_charge",
+          "description": "The super meter fills by 10 points each time the player lands a hit. At 100 the super attack is available. super_meter tracks the current charge.",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter, land multiple hits; verify super_meter increases. Land 10 hits; verify super_meter reaches 100.",
+          "assertions": [
+            {
+              "id": "meter_fills_on_hit",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                },
+                {
+                  "type": "press_key",
+                  "key": "j"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "j"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "j"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "super_meter",
+              "op": ">=",
+              "value": 10,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "meter_reaches_full",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                },
+                {
+                  "type": "press_key",
+                  "key": "j"
+                },
+                {
+                  "type": "wait",
+                  "ms": 150
+                },
+                {
+                  "type": "press_key",
+                  "key": "j"
+                },
+                {
+                  "type": "wait",
+                  "ms": 150
+                },
+                {
+                  "type": "press_key",
+                  "key": "j"
+                },
+                {
+                  "type": "wait",
+                  "ms": 150
+                },
+                {
+                  "type": "press_key",
+                  "key": "j"
+                },
+                {
+                  "type": "wait",
+                  "ms": 150
+                },
+                {
+                  "type": "press_key",
+                  "key": "j"
+                },
+                {
+                  "type": "wait",
+                  "ms": 150
+                },
+                {
+                  "type": "press_key",
+                  "key": "j"
+                },
+                {
+                  "type": "wait",
+                  "ms": 150
+                },
+                {
+                  "type": "press_key",
+                  "key": "j"
+                },
+                {
+                  "type": "wait",
+                  "ms": 150
+                },
+                {
+                  "type": "press_key",
+                  "key": "j"
+                },
+                {
+                  "type": "wait",
+                  "ms": 150
+                },
+                {
+                  "type": "press_key",
+                  "key": "j"
+                },
+                {
+                  "type": "wait",
+                  "ms": 150
+                },
+                {
+                  "type": "press_key",
+                  "key": "j"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "super_meter",
+              "op": ">=",
+              "value": 100,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        }
+      ],
+      "changes": [
+        {
+          "id": "c1_build",
+          "type": "build",
+          "message": "给我做一个 3D 格斗对战游戏：玩家和 AI 对手在竞技场上 1v1。四个按键：J 轻攻击、K 重攻击、L 格挡、U 投技。双方各 100 血，血条显示在 HUD 上。三局两胜制，打完一局血量重置进入下一局。AI 按固定脚本出招（别用随机数）。按回车开始。",
+          "state_fields_introduced": [
+            "player_health",
+            "enemy_health",
+            "round_number",
+            "player_wins"
+          ],
+          "criteria_introduced": [
+            "light_heavy_attacks",
+            "block_defense",
+            "round_system"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        },
+        {
+          "id": "c2_add_combo",
+          "type": "add",
+          "message": "加个连击系统：1 秒内连续命中算连击，连击数累加。每多一击加 0.1 的伤害加成（比如 3 连击就是 1.2 倍伤害）。超过 1 秒没打中连击归零。",
+          "state_fields_introduced": [
+            "combo_count",
+            "combo_damage_bonus"
+          ],
+          "criteria_introduced": [
+            "combo_meter"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        },
+        {
+          "id": "c3_remove_throw_add_parry",
+          "type": "remove",
+          "message": "投技（U 键）太无脑了，去掉。换成弹反：按 I 键触发，有 0.3 秒的弹反窗口，如果在这期间敌方攻击命中你，弹反成功，敌人眩晕 1 秒。U 键不再有任何效果。",
+          "state_fields_introduced": [
+            "parry_window",
+            "parry_success"
+          ],
+          "criteria_introduced": [
+            "parry_system"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {
+            "light_heavy_attacks": {
+              "id": "light_heavy_attacks",
+              "description": "J performs a light attack and K performs a heavy attack. Both reduce enemy_health when they connect. U key no longer triggers any attack (throw removed). The AI opponent follows a fixed pattern.",
+              "check_type": "input_response",
+              "verification_hint": "Press Enter, press J repeatedly; verify enemy_health decreases. Press U; verify enemy_health does not change (throw removed).",
+              "assertions": [
+                {
+                  "id": "light_attack_still_works",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "press_key",
+                      "key": "Enter"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 300
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "j"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 200
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "j"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 200
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "j"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 300
+                    }
+                  ],
+                  "field": "enemy_health",
+                  "op": "decreases",
+                  "value": null,
+                  "tolerance": null,
+                  "sampling": "delta"
+                },
+                {
+                  "id": "throw_key_disabled",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "press_key",
+                      "key": "Enter"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 300
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "u"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 500
+                    }
+                  ],
+                  "field": "enemy_health",
+                  "op": "==",
+                  "value": 100,
+                  "tolerance": 0,
+                  "sampling": "final"
+                }
+              ]
+            }
+          },
+          "absence_assertions": [
+            {
+              "id": "throw_u_no_damage",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                },
+                {
+                  "type": "press_key",
+                  "key": "u"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                },
+                {
+                  "type": "press_key",
+                  "key": "u"
+                },
+                {
+                  "type": "wait",
+                  "ms": 500
+                }
+              ],
+              "field": "enemy_health",
+              "op": "==",
+              "value": 100,
+              "tolerance": 0,
+              "sampling": "final"
+            }
+          ],
+          "assets": []
+        },
+        {
+          "id": "c4_tune_damage_super",
+          "type": "modify",
+          "message": "调整伤害数值：轻攻击改成 8 点，重攻击改成 15 点。另外加个超级能量条：每次命中敌人充能 10 点，满 100 可以放必杀技。",
+          "state_fields_introduced": [
+            "light_damage",
+            "heavy_damage",
+            "super_meter"
+          ],
+          "criteria_introduced": [
+            "damage_tuning",
+            "super_meter_charge"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "change-protocol, structural（待 ≥2 harness 实测锚定）",
+  "taxonomy": {
+    "category": "G11",
+    "change_profile": "L4",
+    "input_mode": "K",
+    "difficulty_target": "hard",
+    "role": "task",
+    "counted_in_116": true
+  }
+}

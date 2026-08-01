@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><title>Rhythm Runner 3D — cp1</title>
+<style>*{margin:0}body{overflow:hidden;background:#0b0e17}
+#hud{position:fixed;top:10px;left:12px;color:#ecf0f1;font:16px monospace;white-space:pre;pointer-events:none;z-index:2}
+#msg{position:fixed;top:42%;width:100%;text-align:center;color:#ecf0f1;font:30px monospace;pointer-events:none;z-index:2}</style>
+<script type="importmap">
+{"imports": {"three": "/assets/_shared/three/build/three.module.min.js",
+             "three/addons/": "/assets/_shared/three/jsm/"}}
+</script>
+</head><body>
+<div id="hud"></div><div id="msg"></div>
+<script type="module">
+import * as THREE from 'three';
+// ============================================================================
+// cp1 oracle — requirements active after turn c1 (build):
+//   - 3D rhythm runner on pure three.js primitives: three lanes, note cubes
+//     fly down the lanes toward the judgment line
+//   - D / F / J hit the left / middle / right lane; judgments: |dt|<=0.12s
+//     perfect (100), |dt|<=0.35s good (50); an unhit note past its window is
+//     a miss (0 points, combo resets)
+//   - consecutive non-miss hits build the combo; the chart is a FIXED script
+//     (no Math.random): tap notes at 2.0/2.9/3.8/7.0/7.8/8.6s on d/f/j/d/f/j
+//   - Enter gate: the world stays frozen in a ready state until Enter
+// ============================================================================
+// CONTROLS
+//   Enter : start   |   D / F / J : hit left / middle / right lane
+// ----------------------------------------------------------------------------
+const PERFECT_WINDOW = 0.12;
+const GOOD_WINDOW = 0.35;
+const TRAVEL = 1.5;                     // seconds from spawn to the line
+const SPAWN_Z = -30, LINE_Z = 0;
+const LANE_X = [-2.2, 0, 2.2];
+const LANE_KEYS = { d: 0, f: 1, j: 2 };
+// fixed chart: [hit time (s), lane 0/1/2]
+const CHART = [
+  [2.0, 0], [2.9, 1], [3.8, 2], [7.0, 0], [7.8, 1], [8.6, 2]
+];
+
+// --- scene ------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0e17);
+scene.fog = new THREE.Fog(0x0b0e17, 20, 46);
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 100);
+camera.position.set(0, 5.5, 8.5);
+camera.lookAt(0, 0, -8);
+scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+const sun = new THREE.DirectionalLight(0xffffff, 1.0);
+sun.position.set(3, 10, 5);
+scene.add(sun);
+
+for (const x of LANE_X) {                // lane strips
+  const lane = new THREE.Mesh(
+    new THREE.BoxGeometry(1.6, 0.1, 40),
+    new THREE.MeshStandardMaterial({ color: 0x1d2438 }));
+  lane.position.set(x, -0.05, -12);
+  scene.add(lane);
+}
+const lineMat = new THREE.MeshBasicMaterial({ color: 0x35d0ba });
+const line = new THREE.Mesh(new THREE.BoxGeometry(7.4, 0.06, 0.3), lineMat);
+line.position.set(0, 0.03, LINE_Z);
+scene.add(line);
+
+const noteGeo = new THREE.BoxGeometry(1.2, 0.6, 0.6);
+const noteMats = [0xe0514c, 0x4a90e0, 0xe0a04a].map(c => new THREE.MeshStandardMaterial({ color: c }));
+const notes = CHART.map(([t, lane]) => {
+  const m = new THREE.Mesh(noteGeo, noteMats[lane]);
+  m.visible = false;
+  scene.add(m);
+  return { t, lane, mesh: m, state: "pending" };   // pending|hit|missed
+});
+
+// --- game state ---------------------------------------------------------------
+let started = false;
+let gameT = 0;
+let score = 0, combo = 0;
+let lastJudgment = "";
+let notesHit = 0, notesMissed = 0;
+
+addEventListener("keydown", e => {
+  if (e.repeat) return;
+  if (e.key === "Enter") { started = true; return; }
+  if (!started) return;
+  const lane = LANE_KEYS[e.key.toLowerCase()];
+  if (lane === undefined) return;
+  strike(lane);
+});
+
+function strike(lane) {
+  // hit the nearest pending note of this lane inside the good window
+  let best = null, bestDt = Infinity;
+  for (const n of notes) {
+    if (n.state !== "pending" || n.lane !== lane) continue;
+    const dt = Math.abs(n.t - gameT);
+    if (dt < bestDt) { best = n; bestDt = dt; }
+  }
+  if (best && bestDt <= GOOD_WINDOW) {
+    best.state = "hit";
+    best.mesh.visible = false;
+    const perfect = bestDt <= PERFECT_WINDOW;
+    score += perfect ? 100 : 50;
+    combo += 1;
+    notesHit += 1;
+    lastJudgment = perfect ? "perfect" : "good";
+  }
+}
+
+const hud = document.getElementById("hud");
+const msg = document.getElementById("msg");
+const clock = new THREE.Clock();
+
+function frame() {
+  requestAnimationFrame(frame);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (started) {
+    gameT += dt;
+    for (const n of notes) {
+      if (n.state === "pending") {
+        if (gameT > n.t + GOOD_WINDOW) {         // slipped past unhit: miss
+          n.state = "missed";
+          notesMissed += 1;
+          combo = 0;
+          lastJudgment = "miss";
+        }
+      }
+      // position along the lane (fixed travel time, deterministic)
+      const sinceSpawn = gameT - (n.t - TRAVEL);
+      if (sinceSpawn >= 0 && n.state !== "hit") {
+        const z = SPAWN_Z + (sinceSpawn / TRAVEL) * (LINE_Z - SPAWN_Z);
+        if (z < 8) {
+          n.mesh.visible = n.state === "pending";
+          n.mesh.position.set(LANE_X[n.lane], 0.35, z);
+        } else {
+          n.mesh.visible = false;
+        }
+      }
+    }
+  }
+  hud.textContent = `SCORE ${score}   COMBO ${combo}   ${lastJudgment.toUpperCase()}` +
+    `   HIT ${notesHit}   MISS ${notesMissed}`;
+  msg.textContent = !started ? "PRESS ENTER TO START" : "";
+  exposeState();
+  renderer.render(scene, camera);
+}
+
+// State contract for checkpoint 1 (assigned as a plain object every frame).
+function exposeState() {
+  window.__arena_state = {
+    score: score,                    // cumulative; perfect 100 / good 50 / miss 0
+    combo: combo,                    // consecutive non-miss hits; resets on miss
+    last_judgment: lastJudgment,     // 'perfect' | 'good' | 'miss'; '' before any note
+    notes_hit: notesHit,             // perfect-or-good hits so far
+    notes_missed: notesMissed        // missed notes so far
+  };
+}
+exposeState();
+requestAnimationFrame(frame);
+</script>
+</body></html>

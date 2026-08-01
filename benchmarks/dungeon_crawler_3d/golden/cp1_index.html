@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><title>Dungeon Crawler 3D — cp1</title>
+<style>*{margin:0}body{overflow:hidden;background:#0b0e17}
+#hud{position:fixed;top:10px;left:12px;color:#ecf0f1;font:16px monospace;white-space:pre;pointer-events:none;z-index:2}
+#msg{position:fixed;top:42%;width:100%;text-align:center;color:#ecf0f1;font:30px monospace;pointer-events:none;z-index:2}</style>
+<script type="importmap">
+{"imports": {"three": "/assets/_shared/three/build/three.module.min.js",
+             "three/addons/": "/assets/_shared/three/jsm/"}}
+</script>
+</head><body>
+<div id="hud"></div><div id="msg"></div>
+<script type="module">
+import * as THREE from 'three';
+// ============================================================================
+// cp1 oracle — requirements active after turn c1 (build):
+//   - 3D third-person dungeon action-RPG on pure three.js primitives
+//   - WASD moves the player on the dungeon floor (5 u/s; W = -z)
+//   - left-click = fast light attack; 18 damage if enemy within 4.0 units
+//   - player health 100; one enemy patrols a FIXED waypoint loop at 4 u/s;
+//     touching the player costs 10 health (1s contact cooldown)
+//   - tracks enemy_hp (100) and kills; a kill resets the enemy to full hp
+//   - Enter gate: the world stays frozen in a ready state until Enter
+// ============================================================================
+// CONTROLS
+//   Enter : start (world is frozen until then)
+//   W/A/S/D : move   |   Left-click : light attack
+// ----------------------------------------------------------------------------
+const PLAYER_SPEED = 5;
+const ENEMY_SPEED = 4;
+const LIGHT_RANGE = 4.0;
+const LIGHT_DAMAGE = 18;
+const CONTACT_RANGE = 1.2;
+const CONTACT_DAMAGE = 10;
+const CONTACT_COOLDOWN = 1.0;
+// Fixed deterministic patrol loop (no Math.random anywhere).
+const WAYPOINTS = [[-4, 0], [0, 0], [0, -4], [3, -2], [-3, -2]];
+
+// --- scene ------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0e17);
+scene.fog = new THREE.Fog(0x0b0e17, 16, 42);
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 120);
+scene.add(new THREE.AmbientLight(0xffffff, 0.45));
+const torch = new THREE.DirectionalLight(0xffd9a0, 1.0);
+torch.position.set(3, 9, 4);
+scene.add(torch);
+
+const floor = new THREE.Mesh(
+  new THREE.BoxGeometry(20, 0.2, 20),
+  new THREE.MeshStandardMaterial({ color: 0x232a3d }));
+floor.position.y = -0.1;
+scene.add(floor);
+const wallMat = new THREE.MeshStandardMaterial({ color: 0x39415a });
+for (const [x, z, w, d] of [[0, -10, 20, 0.6], [0, 10, 20, 0.6], [-10, 0, 0.6, 20], [10, 0, 0.6, 20]]) {
+  const wall = new THREE.Mesh(new THREE.BoxGeometry(w, 2.4, d), wallMat);
+  wall.position.set(x, 1.2, z);
+  scene.add(wall);
+}
+
+const player = new THREE.Mesh(
+  new THREE.BoxGeometry(0.8, 1.2, 0.8),
+  new THREE.MeshStandardMaterial({ color: 0x35d0ba }));
+player.position.set(0, 0.6, 0);
+scene.add(player);
+
+const enemy = new THREE.Mesh(
+  new THREE.BoxGeometry(0.9, 1.4, 0.9),
+  new THREE.MeshStandardMaterial({ color: 0xe0514c }));
+enemy.position.set(WAYPOINTS[0][0], 0.7, WAYPOINTS[0][1]);
+scene.add(enemy);
+
+// --- game state ---------------------------------------------------------------
+let started = false, gameOver = false;
+let health = 100;
+let playerX = 0, playerZ = 0;
+let enemyHp = 100, kills = 0;
+let wpIdx = 1;                       // enemy currently walks toward WAYPOINTS[wpIdx]
+let contactCd = 0;
+const keys = new Set();
+
+addEventListener("keydown", e => {
+  if (e.repeat) return;
+  if (e.key === "Enter") { started = true; return; }
+  keys.add(e.key.toLowerCase());
+});
+addEventListener("keyup", e => keys.delete(e.key.toLowerCase()));
+addEventListener("mousedown", e => {
+  if (!started || gameOver || e.button !== 0) return;
+  lightAttack();
+});
+
+function lightAttack() {
+  const dx = enemy.position.x - playerX, dz = enemy.position.z - playerZ;
+  if (Math.hypot(dx, dz) <= LIGHT_RANGE) {
+    enemyHp -= LIGHT_DAMAGE;
+    if (enemyHp <= 0) {
+      kills += 1;
+      enemyHp = 100;                 // enemy resets to full health
+      enemy.position.set(WAYPOINTS[0][0], 0.7, WAYPOINTS[0][1]);
+      wpIdx = 1;
+    }
+  }
+}
+
+const hud = document.getElementById("hud");
+const msg = document.getElementById("msg");
+const clock = new THREE.Clock();
+
+function frame() {
+  requestAnimationFrame(frame);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (started && !gameOver) {
+    // player movement (W = -z)
+    let mx = 0, mz = 0;
+    if (keys.has("w")) mz -= 1;
+    if (keys.has("s")) mz += 1;
+    if (keys.has("a")) mx -= 1;
+    if (keys.has("d")) mx += 1;
+    if (mx || mz) {
+      const n = Math.hypot(mx, mz);
+      playerX = Math.max(-9, Math.min(9, playerX + (mx / n) * PLAYER_SPEED * dt));
+      playerZ = Math.max(-9, Math.min(9, playerZ + (mz / n) * PLAYER_SPEED * dt));
+    }
+    // enemy patrol along fixed waypoints
+    const tx = WAYPOINTS[wpIdx][0], tz = WAYPOINTS[wpIdx][1];
+    const ex = enemy.position.x, ez = enemy.position.z;
+    const ddx = tx - ex, ddz = tz - ez, dist = Math.hypot(ddx, ddz);
+    if (dist < 0.05) {
+      wpIdx = (wpIdx + 1) % WAYPOINTS.length;
+    } else {
+      const step = Math.min(dist, ENEMY_SPEED * dt);
+      enemy.position.x = ex + (ddx / dist) * step;
+      enemy.position.z = ez + (ddz / dist) * step;
+    }
+    // contact damage
+    contactCd = Math.max(0, contactCd - dt);
+    const pd = Math.hypot(enemy.position.x - playerX, enemy.position.z - playerZ);
+    if (pd < CONTACT_RANGE && contactCd <= 0) {
+      health = Math.max(0, health - CONTACT_DAMAGE);
+      contactCd = CONTACT_COOLDOWN;
+      if (health <= 0) gameOver = true;
+    }
+  }
+  player.position.set(playerX, 0.6, playerZ);
+  camera.position.set(playerX, 6.5, playerZ + 8);
+  camera.lookAt(playerX, 0.8, playerZ);
+
+  hud.textContent = `HP ${health}   ENEMY ${enemyHp}   KILLS ${kills}`;
+  msg.textContent = !started ? "PRESS ENTER TO START" : (gameOver ? "YOU DIED" : "");
+  exposeState();
+  renderer.render(scene, camera);
+}
+
+// State contract for checkpoint 1 (assigned as a plain object every frame).
+function exposeState() {
+  window.__arena_state = {
+    health: health,        // player health, starts at 100
+    player_x: playerX,     // player world x, starts at 0
+    player_z: playerZ,     // player world z, starts at 0
+    enemy_hp: enemyHp,     // patrolling enemy health, starts at 100
+    kills: kills           // enemies defeated, starts at 0
+  };
+}
+exposeState();
+requestAnimationFrame(frame);
+</script>
+</body></html>

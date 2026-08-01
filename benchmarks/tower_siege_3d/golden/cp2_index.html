@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><title>Tower Siege 3D — cp2</title>
+<style>*{margin:0}body{overflow:hidden;background:#0b0e17}
+#hud{position:fixed;top:10px;left:12px;color:#ecf0f1;font:16px monospace;white-space:pre;pointer-events:none;z-index:2}
+#msg{position:fixed;top:42%;width:100%;text-align:center;color:#ecf0f1;font:30px monospace;pointer-events:none;z-index:2}</style>
+<script type="importmap">
+{"imports": {"three": "/assets/_shared/three/build/three.module.min.js",
+             "three/addons/": "/assets/_shared/three/jsm/"}}
+</script>
+</head><body>
+<div id="hud"></div><div id="msg"></div>
+<script type="module">
+import * as THREE from 'three';
+// ============================================================================
+// cp2 oracle — requirements active after turn c2 (add tower upgrade):
+//   - everything from c1 (grid, placement, single path, waves, Enter gate)
+//   - NEW: clicking an existing tower upgrades it (costs gold): level +1 and
+//     damage per shot rises with level
+//   - NEW state fields: tower_level, tower_damage (of the most recently
+//     placed/upgraded tower; 0 before any tower exists)
+// ============================================================================
+// CONTROLS
+//   Enter : start the game (world is frozen until then)
+//   Click : empty buildable cell -> place tower; existing tower -> upgrade it
+// ----------------------------------------------------------------------------
+const CELL = 2.0;
+const COLS = 10, ROWS = 8;                 // grid spans x[-16,4], z[-10.5,5.5]
+const GRID_X0 = -16, GRID_Z0 = -10.5;
+const TOWER_COST = 50;
+const UPGRADE_COST = 40;
+const MAX_LEVEL = 5;
+const KILL_REWARD = 60;
+const TOWER_RANGE = 7.0;
+const FIRE_INTERVAL = 0.2;
+const BASE_DAMAGE = 10;                    // damage per shot = BASE_DAMAGE * level
+const ENEMY_SPEED = 4.0;
+const ENEMY_HP = 100;
+const WAVE_GAP = 0.3;
+const START_GOLD = 100, START_LIVES = 20;
+
+const PATHS = [
+  [[-17, -1.5], [-11, -1.5], [-11, 2.5], [-2, 2.5]]
+];
+
+function wavePlan(w, start) {
+  const plan = [];
+  for (let k = 0; k < 3; k++) {
+    plan.push({ t: start + 0.6 + k * 1.0, hp: ENEMY_HP, speed: ENEMY_SPEED, boss: false });
+  }
+  return plan;
+}
+function waveMaxHp(w) { return ENEMY_HP; }
+
+// --- scene ------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0e17);
+scene.fog = new THREE.Fog(0x0b0e17, 30, 70);
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 120);
+camera.position.set(0, 14, 7);
+camera.lookAt(0, 0, -1);
+scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+const sun = new THREE.DirectionalLight(0xffffff, 1.1);
+sun.position.set(6, 14, 8);
+scene.add(sun);
+
+const ground = new THREE.Mesh(
+  new THREE.BoxGeometry(26, 0.2, 22),
+  new THREE.MeshStandardMaterial({ color: 0x1a2135 }));
+ground.position.set(-5, -0.1, -2.5);
+scene.add(ground);
+const grid = new THREE.GridHelper(20, 10, 0x33405e, 0x2a3550);
+grid.position.set(-6, 0.01, -2.5);
+scene.add(grid);
+
+function pathLen(way) {
+  let L = 0;
+  for (let i = 0; i + 1 < way.length; i++)
+    L += Math.abs(way[i + 1][0] - way[i][0]) + Math.abs(way[i + 1][1] - way[i][1]);
+  return L;
+}
+function posAt(way, dist) {
+  for (let i = 0; i + 1 < way.length; i++) {
+    const [x0, z0] = way[i], [x1, z1] = way[i + 1];
+    const seg = Math.abs(x1 - x0) + Math.abs(z1 - z0);
+    if (dist <= seg) {
+      const t = seg ? dist / seg : 0;
+      return [x0 + (x1 - x0) * t, z0 + (z1 - z0) * t];
+    }
+    dist -= seg;
+  }
+  return way[way.length - 1];
+}
+function distToSeg(px, pz, a, b) {
+  const vx = b[0] - a[0], vz = b[1] - a[1];
+  const L2 = vx * vx + vz * vz;
+  let t = L2 ? ((px - a[0]) * vx + (pz - a[1]) * vz) / L2 : 0;
+  t = Math.max(0, Math.min(1, t));
+  const dx = px - (a[0] + vx * t), dz = pz - (a[1] + vz * t);
+  return Math.sqrt(dx * dx + dz * dz);
+}
+
+const PATH_COLORS = [0x51547a];
+PATHS.forEach((way, pi) => {
+  const mat = new THREE.MeshStandardMaterial({ color: PATH_COLORS[pi % PATH_COLORS.length] });
+  const L = pathLen(way);
+  for (let d = 0.5; d < L; d += 1.0) {
+    const [x, z] = posAt(way, d);
+    const tile = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.04, 0.95), mat);
+    tile.position.set(x, 0.02, z);
+    scene.add(tile);
+  }
+  const gate = new THREE.Mesh(
+    new THREE.BoxGeometry(1.2, 1.6, 1.2),
+    new THREE.MeshStandardMaterial({ color: 0x3a2030 }));
+  gate.position.set(way[0][0] - 0.5, 0.8, way[0][1]);
+  scene.add(gate);
+});
+const base = new THREE.Mesh(
+  new THREE.BoxGeometry(2.4, 3.2, 9.0),
+  new THREE.MeshStandardMaterial({ color: 0x2e4a68 }));
+base.position.set(0, 1.6, 1.5);
+scene.add(base);
+
+const blocked = new Set();
+for (let c = 0; c < COLS; c++) {
+  for (let r = 0; r < ROWS; r++) {
+    const cx = GRID_X0 + CELL * (c + 0.5), cz = GRID_Z0 + CELL * (r + 0.5);
+    for (const way of PATHS) {
+      for (let i = 0; i + 1 < way.length; i++) {
+        if (distToSeg(cx, cz, way[i], way[i + 1]) < 1.1) { blocked.add(c + "," + r); i = way.length; break; }
+      }
+    }
+  }
+}
+
+// --- game state ---------------------------------------------------------------
+let started = false, gameOver = false;
+let gameT = 0, gold = START_GOLD, lives = START_LIVES, wave = 1;
+const towers = [];
+const enemies = [];
+let pending = [];
+let spawnSeq = 0;
+let lastTower = null; // most recently placed/upgraded tower
+
+function scheduleWave(w, start) {
+  pending = wavePlan(w, start).map(p => {
+    const pathId = spawnSeq % PATHS.length;
+    spawnSeq++;
+    return { ...p, pathId };
+  });
+}
+scheduleWave(1, 0);
+
+const towerBaseGeo = new THREE.BoxGeometry(1.4, 0.5, 1.4);
+const towerTopGeo = new THREE.BoxGeometry(0.9, 0.9, 0.9);
+const towerBaseMat = new THREE.MeshStandardMaterial({ color: 0x6b7591 });
+const towerTopMat = new THREE.MeshStandardMaterial({ color: 0x35d0ba });
+const enemyGeo = new THREE.BoxGeometry(0.8, 0.8, 0.8);
+const enemyMat = new THREE.MeshStandardMaterial({ color: 0xe0514c });
+
+function spawnEnemy(p) {
+  const way = PATHS[p.pathId];
+  const mesh = new THREE.Mesh(enemyGeo, enemyMat);
+  mesh.position.set(way[0][0], 0.4, way[0][1]);
+  scene.add(mesh);
+  enemies.push({
+    pathId: p.pathId, way, hp: p.hp, maxHp: p.hp, speed: p.speed,
+    boss: p.boss, walked: 0, pathL: pathLen(way), mesh
+  });
+}
+
+// --- input ----------------------------------------------------------------------
+window.addEventListener("keydown", e => {
+  if (e.repeat) return;
+  if (e.key === "Enter") { started = true; return; }
+});
+const raycaster = new THREE.Raycaster();
+window.addEventListener("click", e => {
+  if (!started || gameOver) return;
+  const nx = (e.clientX / innerWidth) * 2 - 1;
+  const ny = -(e.clientY / innerHeight) * 2 + 1;
+  raycaster.setFromCamera({ x: nx, y: ny }, camera);
+  const hit = raycaster.intersectObject(ground, false)[0];
+  if (!hit) return;
+  const col = Math.floor((hit.point.x - GRID_X0) / CELL);
+  const row = Math.floor((hit.point.z - GRID_Z0) / CELL);
+  if (col < 0 || col >= COLS || row < 0 || row >= ROWS) return;
+  const existing = towers.find(t => t.col === col && t.row === row);
+  if (existing) {
+    // upgrade: costs gold, level +1, damage per shot rises with level
+    if (existing.level >= MAX_LEVEL || gold < UPGRADE_COST) return;
+    gold -= UPGRADE_COST;
+    existing.level += 1;
+    existing.top.scale.y = 0.6 + 0.4 * existing.level;
+    existing.top.position.y = 0.5 + 0.45 * existing.top.scale.y;
+    lastTower = existing;
+    return;
+  }
+  if (blocked.has(col + "," + row)) return;
+  if (gold < TOWER_COST) return;
+  gold -= TOWER_COST;
+  const x = GRID_X0 + CELL * (col + 0.5), z = GRID_Z0 + CELL * (row + 0.5);
+  const g = new THREE.Group();
+  const b = new THREE.Mesh(towerBaseGeo, towerBaseMat); b.position.y = 0.25; g.add(b);
+  const tp = new THREE.Mesh(towerTopGeo, towerTopMat); tp.position.y = 0.95; g.add(tp);
+  g.position.set(x, 0, z);
+  scene.add(g);
+  const tw = { col, row, x, z, level: 1, cd: 0, mesh: g, top: tp };
+  towers.push(tw);
+  lastTower = tw;
+});
+
+const hud = document.getElementById("hud");
+const msg = document.getElementById("msg");
+const clock = new THREE.Clock();
+
+function frame() {
+  requestAnimationFrame(frame);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (started && !gameOver) {
+    gameT += dt;
+    for (let i = pending.length - 1; i >= 0; i--) {
+      if (gameT >= pending[i].t) { spawnEnemy(pending[i]); pending.splice(i, 1); }
+    }
+    for (let i = enemies.length - 1; i >= 0; i--) {
+      const e = enemies[i];
+      e.walked += e.speed * dt;
+      if (e.walked >= e.pathL) {
+        lives -= 1;
+        scene.remove(e.mesh); enemies.splice(i, 1);
+        if (lives <= 0) { lives = 0; gameOver = true; }
+        continue;
+      }
+      const [x, z] = posAt(e.way, e.walked);
+      e.mesh.position.set(x, 0.4, z);
+    }
+    for (const tw of towers) {
+      tw.cd -= dt;
+      if (tw.cd > 0) continue;
+      tw.cd += FIRE_INTERVAL;
+      let best = null, bestD2 = TOWER_RANGE * TOWER_RANGE;
+      for (const e of enemies) {
+        const dx = e.mesh.position.x - tw.x, dz = e.mesh.position.z - tw.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 <= bestD2) { best = e; bestD2 = d2; }
+      }
+      if (best) {
+        best.hp -= BASE_DAMAGE * tw.level;   // damage per shot rises with level
+        if (best.hp <= 0) {
+          gold += KILL_REWARD;
+          scene.remove(best.mesh);
+          enemies.splice(enemies.indexOf(best), 1);
+        }
+      }
+    }
+    if (pending.length === 0 && enemies.length === 0) {
+      wave += 1;
+      scheduleWave(wave, gameT + WAVE_GAP);
+    }
+  }
+  hud.textContent = `GOLD ${gold}   LIVES ${lives}   WAVE ${wave}   TOWERS ${towers.length}`;
+  msg.textContent = !started ? "PRESS ENTER TO START" : (gameOver ? "GAME OVER" : "");
+  exposeState();
+  renderer.render(scene, camera);
+}
+
+function frontEnemy() {
+  let best = null;
+  for (const e of enemies) {
+    if (!best || e.walked / e.pathL > best.walked / best.pathL) best = e;
+  }
+  return best;
+}
+
+// State contract for checkpoint 2 (assigned as a plain object every frame).
+function exposeState() {
+  const front = frontEnemy();
+  window.__arena_state = {
+    gold: gold,
+    lives: lives,
+    wave: wave,
+    towers_placed: towers.length,
+    enemy_hp: front ? front.hp : waveMaxHp(wave),
+    enemy_progress: front ? front.walked / front.pathL : 0,
+    tower_level: lastTower ? lastTower.level : 0,        // 1 when placed, +1 per upgrade
+    tower_damage: lastTower ? BASE_DAMAGE * lastTower.level : 0  // damage per shot
+  };
+}
+exposeState();
+requestAnimationFrame(frame);
+</script>
+</body></html>

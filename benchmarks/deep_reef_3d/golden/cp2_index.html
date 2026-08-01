@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><title>Deep Reef 3D — cp2</title>
+<style>*{margin:0}body{overflow:hidden;background:#06202e}
+#hud{position:fixed;top:10px;left:12px;color:#ecf0f1;font:16px monospace;white-space:pre;pointer-events:none;z-index:2}
+#msg{position:fixed;top:42%;width:100%;text-align:center;color:#ecf0f1;font:30px monospace;pointer-events:none;z-index:2}</style>
+<script type="importmap">
+{"imports": {"three": "/assets/_shared/three/build/three.module.min.js",
+             "three/addons/": "/assets/_shared/three/jsm/"}}
+</script>
+</head><body>
+<div id="hud"></div><div id="msg"></div>
+<script type="module">
+import * as THREE from 'three';
+// ============================================================================
+// cp2 oracle — requirements active after turn c2 (add flashlight):
+//   - everything from cp1 (WASD free-swim 4 u/s, oxygen drain 2/s,
+//     shell pickups within 1.2 u, mouse-drag look, Enter gate)
+//   - NEW flashlight: F toggles it; it drains the battery at 5/s while on
+//     and auto-shuts at 0; its beam reveals hidden creatures within 3 u
+// ============================================================================
+// CONTROLS
+//   Enter : start   |   W/A/S/D : swim   |   F : flashlight
+//   mouse drag : look around
+// ----------------------------------------------------------------------------
+const SWIM_SPEED = 4;
+const OXYGEN_DRAIN = 2;                  // oxygen/s
+const PICKUP_RADIUS = 1.2;
+const BATTERY_DRAIN = 5;               // battery/s while the light is on
+const REVEAL_RADIUS = 3;               // flashlight reveals creatures this close
+const HIDDEN_CREATURES = [[1.0, 6], [-1.5, 14]];   // dark hiders, fixed spots
+// fixed reef layout (no Math.random anywhere)
+const SHELLS = [[0.3, 2], [-0.3, 4.5], [0.5, 9]];
+const CORALS = [[-3, 1], [2.5, 3], [-2, 6], [3, 7.5], [-3.5, 10], [1.5, 12], [-1, -3]];
+
+// --- scene ------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a3040);
+scene.fog = new THREE.Fog(0x0a3040, 10, 34);
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 100);
+scene.add(new THREE.AmbientLight(0x8fc8e0, 0.55));
+const sun = new THREE.DirectionalLight(0xbfe8ff, 0.8);
+sun.position.set(4, 18, 2);
+scene.add(sun);
+
+const floor = new THREE.Mesh(
+  new THREE.BoxGeometry(34, 0.2, 34),
+  new THREE.MeshStandardMaterial({ color: 0x9a8a6a }));
+floor.position.set(0, -1.6, 6);
+scene.add(floor);
+// corals: cones on the floor
+const coralMatA = new THREE.MeshStandardMaterial({ color: 0xd06a8a });
+const coralMatB = new THREE.MeshStandardMaterial({ color: 0x6a9ad0 });
+CORALS.forEach(([cx, cz], i) => {
+  const h = 1.2 + (i % 3) * 0.5;
+  const coral = new THREE.Mesh(
+    new THREE.ConeGeometry(0.6, h, 6),
+    i % 2 ? coralMatA : coralMatB);
+  coral.position.set(cx, -1.5 + h / 2, cz);
+  scene.add(coral);
+});
+// shells: small white discs
+const shellMat = new THREE.MeshStandardMaterial({ color: 0xf0ead8 });
+const shellMeshes = SHELLS.map(([sx, sz]) => {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.4, 0.15, 8), shellMat);
+  m.position.set(sx, -1.4, sz);
+  scene.add(m);
+  return { x: sx, z: sz, mesh: m, taken: false };
+});
+
+const player = new THREE.Mesh(
+  new THREE.BoxGeometry(0.7, 1.0, 0.7),
+  new THREE.MeshStandardMaterial({ color: 0x35d0ba }));
+player.position.set(0, 0, 0);
+scene.add(player);
+// hidden creatures: nearly invisible until the flashlight beam finds them
+const creatures = HIDDEN_CREATURES.map(([cx, cz]) => {
+  const m = new THREE.Mesh(
+    new THREE.BoxGeometry(0.6, 0.5, 0.9),
+    new THREE.MeshStandardMaterial({ color: 0x12303a }));
+  m.position.set(cx, -1.1, cz);
+  scene.add(m);
+  return { x: cx, z: cz, mesh: m, revealed: false };
+});
+// the flashlight itself (a light that follows the swimmer while on)
+const torch = new THREE.PointLight(0xfff2c8, 0, 9);
+scene.add(torch);
+
+// --- game state ---------------------------------------------------------------
+let started = false;
+let playerX = 0, playerZ = 0;
+let oxygen = 100;
+let gameT = 0;
+let shells = 0;
+let flashlightOn = false;
+let battery = 100;
+let creaturesRevealed = 0;
+let camYaw = 0, camPitch = 0.35, dragging = false;
+const keys = new Set();
+
+addEventListener("keydown", e => {
+  if (e.repeat) return;
+  if (e.key === "Enter") { started = true; return; }
+  const k = e.key.toLowerCase();
+  keys.add(k);
+  if (started && k === "f") {            // F toggles the flashlight
+    if (!flashlightOn && battery <= 0) return;   // dead battery: stays off
+    flashlightOn = !flashlightOn;
+  }
+});
+addEventListener("keyup", e => keys.delete(e.key.toLowerCase()));
+// mouse look: drag to orbit the camera (never steers the swimmer)
+addEventListener("mousedown", () => { dragging = true; });
+addEventListener("mouseup", () => { dragging = false; });
+addEventListener("mousemove", e => {
+  if (!dragging) return;
+  camYaw -= e.movementX * 0.004;
+  camPitch = Math.max(0.05, Math.min(1.2, camPitch + e.movementY * 0.004));
+});
+
+const hud = document.getElementById("hud");
+const msg = document.getElementById("msg");
+const clock = new THREE.Clock();
+
+function frame() {
+  requestAnimationFrame(frame);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (started) {
+    let mx = 0, mz = 0;
+    if (keys.has("w")) mz += 1;          // W = +z, deeper into the reef
+    if (keys.has("s")) mz -= 1;
+    if (keys.has("a")) mx -= 1;
+    if (keys.has("d")) mx += 1;
+    if (mx || mz) {
+      const n = Math.hypot(mx, mz);
+      playerX = Math.max(-14, Math.min(14, playerX + (mx / n) * SWIM_SPEED * dt));
+      playerZ = Math.max(-14, Math.min(14, playerZ + (mz / n) * SWIM_SPEED * dt));
+    }
+    gameT += dt;
+    if (gameT > 0.5) oxygen = Math.max(0, oxygen - OXYGEN_DRAIN * dt);
+    // flashlight battery + creature reveals
+    if (flashlightOn) {
+      battery = Math.max(0, battery - BATTERY_DRAIN * dt);
+      if (battery <= 0) flashlightOn = false;   // auto shut-off at zero
+      for (const c of creatures) {
+        if (!c.revealed && Math.hypot(playerX - c.x, playerZ - c.z) <= REVEAL_RADIUS) {
+          c.revealed = true;
+          c.mesh.material.color.setHex(0x54c8e8);   // lit up by the beam
+          creaturesRevealed += 1;
+        }
+      }
+    }
+    // shell pickups
+    for (const s of shellMeshes) {
+      if (!s.taken && Math.hypot(playerX - s.x, playerZ - s.z) <= PICKUP_RADIUS) {
+        s.taken = true;
+        s.mesh.visible = false;
+        shells += 1;
+      }
+    }
+  }
+  player.position.set(playerX, 0, playerZ);
+  torch.intensity = flashlightOn ? 2.2 : 0;
+  torch.position.set(playerX, 0.6, playerZ);
+  // orbit camera around the swimmer
+  const cx = playerX + Math.sin(camYaw) * 9 * Math.cos(camPitch);
+  const cz = playerZ + Math.cos(camYaw) * 9 * Math.cos(camPitch);
+  camera.position.set(cx, 9 * Math.sin(camPitch), cz);
+  camera.lookAt(playerX, 0, playerZ);
+
+  hud.textContent = `OXYGEN ${Math.round(oxygen)}   SHELLS ${shells}` +
+    `   BATTERY ${Math.round(battery)}${flashlightOn ? " [LIGHT]" : ""}   REVEALED ${creaturesRevealed}`;
+  msg.textContent = !started ? "PRESS ENTER TO START" : (oxygen <= 0 ? "OUT OF OXYGEN" : "");
+  exposeState();
+  renderer.render(scene, camera);
+}
+
+// State contract for checkpoint 2 (assigned as a plain object every frame).
+function exposeState() {
+  window.__arena_state = {
+    player_x: playerX,   // swimmer world x, starts at 0
+    player_z: playerZ,   // swimmer world z, starts at 0
+    oxygen: oxygen,      // starts at 100, drains while submerged
+    shells: shells,      // shells picked up so far
+    flashlight_on: flashlightOn,  // true while the flashlight is on
+    battery: battery,            // drains while the light is on
+    creatures_revealed: creaturesRevealed  // hidden creatures lit up so far
+  };
+}
+exposeState();
+requestAnimationFrame(frame);
+</script>
+</body></html>

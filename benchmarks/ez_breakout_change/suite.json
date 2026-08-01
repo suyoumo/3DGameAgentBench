@@ -1,0 +1,584 @@
+{
+  "name": "Breakout — Change Protocol Exemplar",
+  "description": "Asset-less 2D Canvas Breakout used as the reference implementation of the change-suite protocol: 4 turns of evolving user requirements (build -> add combo+particles -> remove particles / keyboard-to-mouse -> speed tune + start menu). Pure Canvas 2D + rAF, stable under headless Chromium.",
+  "version": "1.0",
+  "assets": {},
+  "system_constraints": "MANDATORY RULES:\n1. ONE self-contained index.html, pure Canvas 2D + requestAnimationFrame. NO WebGL, NO external libraries, NO imports, NO assets, NO network requests.\n2. Expose window.__arena_state every frame as a PLAIN object (literal assignment). No Object.defineProperty / Proxy / getters on it or its fields — the grader probes for accessor tampering.\n3. Write a complete, working implementation that fully realizes ALL current requirements — prioritize correctness over line count.\n4. Immediately runnable on load in a headless Chromium with an 800x600 viewport.",
+  "prompts": [
+    {
+      "id": "ez_breakout_change",
+      "text": "Build a classic 2D Breakout game as ONE self-contained index.html.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\">\n<style>*{margin:0}body{overflow:hidden;background:#111}</style></head>\n<body>\n<canvas id=\"game\" width=\"800\" height=\"600\"></canvas>\n<script>\n// YOUR GAME CODE HERE (complete working implementation, plain JS)\n</script>\n</body></html>\n```\n\n## TECHNICAL CONSTRAINTS\n- Pure Canvas 2D + requestAnimationFrame. NO WebGL, NO external libraries, NO imports, NO assets.\n- The canvas sits at the top-left of the page at (0,0); page margin is 0. 800x600 canvas units == 800x600 CSS pixels, so mouse event clientX/clientY map 1:1 onto canvas coordinates.\n- The game must run at a smooth 60fps in headless Chromium.\n\n## STATE CONTRACT (how the game is graded)\n- EVERY animation frame, assign a plain object to window.__arena_state, e.g. `window.__arena_state = { score, ... }`.\n- Do NOT use Object.defineProperty, Proxy, getters/setters or any other interception on window.__arena_state or on any field inside it. The grader probes for accessor tampering and treats it as fabricated telemetry.\n- The exact set of fields you must expose RIGHT NOW is listed in the STATE CONTRACT block of the current message. This set evolves as requirements change: later turns may add fields or ask you to remove some. Removed fields must actually disappear from __arena_state (no dead keys left behind).\n- Field names and types must match the contract exactly. Nested values (e.g. ball_pos.x) must be plain numbers.\n- CONTROL MAPPING: the paddle is steered by the input device the current requirements specify; Enter is the universal serve/start key — the ball does not move until the player presses Enter (before any start-screen requirement exists, Enter simply serves the ball, no UI needed). Automated checks press Enter to start play.\n- INPUT LISTENING CONTRACT: attach keyboard listeners to window/document (e.g. window.addEventListener('keydown', ...)). The game MUST respond to keys without the canvas being clicked or focused first — automated checks send keys before any mouse interaction. When mouse control is required, listen to mousemove on window as well, so moving the mouse anywhere over the page works.",
+      "state_schema": {
+        "score": "current score, starts at 0",
+        "lives": "remaining lives, starts at 3",
+        "paddle_x": "paddle center x in canvas pixels",
+        "ball_pos": "ball center position {x, y} in canvas pixels",
+        "ball_speed": "ball speed magnitude in px/frame",
+        "bricks_remaining": "unbroken brick count, starts at 40 (5 rows x 8 cols)",
+        "game_over": "true when lives reach 0",
+        "game_won": "true when all bricks are cleared",
+        "combo_count": "consecutive brick hits without losing the ball; a brick scores 10 * (1 + 0.5 * combo_count)",
+        "particles_active": "true while a brick-break particle burst is on screen",
+        "game_state": "'menu' before the player presses Enter, 'playing' afterwards"
+      },
+      "difficulty": "medium",
+      "tags": [
+        "breakout",
+        "canvas-2d",
+        "change-protocol",
+        "exemplar",
+        "combo",
+        "particles",
+        "mouse-control",
+        "start-menu"
+      ],
+      "expected_assets": [],
+      "criteria": [
+        {
+          "id": "bricks_layout",
+          "description": "A 5x8 grid of 40 breakable bricks sits at the top of the field when the game starts.",
+          "check_type": "scene_graph",
+          "verification_hint": "Shortly after load, verify bricks_remaining == 40.",
+          "assertions": [
+            {
+              "id": "bricks_initial_40",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "bricks_remaining",
+              "op": "==",
+              "value": 40,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "paddle_keyboard",
+          "description": "ArrowLeft/ArrowRight move the paddle horizontally. The paddle stays inside the canvas.",
+          "check_type": "input_response",
+          "verification_hint": "Hold ArrowLeft, verify paddle_x decreases. Then hold ArrowRight, verify paddle_x increases.",
+          "assertions": [
+            {
+              "id": "arrow_left_moves_paddle",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "hold_key",
+                  "key": "ArrowLeft",
+                  "ms": 800
+                }
+              ],
+              "field": "paddle_x",
+              "op": "delta_gt",
+              "value": 30,
+              "tolerance": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "arrow_right_moves_paddle",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "hold_key",
+                  "key": "ArrowRight",
+                  "ms": 800
+                }
+              ],
+              "field": "paddle_x",
+              "op": "delta_gt",
+              "value": 30,
+              "tolerance": null,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "ball_bounces",
+          "description": "The ball moves continuously and bounces off walls, the paddle and bricks. It never leaves the 800px-wide field horizontally.",
+          "check_type": "physics",
+          "verification_hint": "Verify ball_pos changes over time. Poll ball_pos.x during play, verify it stays <= 800.",
+          "assertions": [
+            {
+              "id": "ball_moves",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 3000
+                }
+              ],
+              "field": "ball_speed",
+              "op": ">",
+              "value": 0,
+              "tolerance": null,
+              "sampling": "max_during"
+            },
+            {
+              "id": "ball_stays_in_bounds",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 2500
+                }
+              ],
+              "field": "ball_pos.x",
+              "op": "<=",
+              "value": 800,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "brick_breaking",
+          "description": "The ball breaks bricks on contact. Each broken brick adds to the score and decrements bricks_remaining.",
+          "check_type": "interaction",
+          "verification_hint": "Let the ball play on its own, verify bricks_remaining decreases and score increases.",
+          "assertions": [
+            {
+              "id": "bricks_decrease",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 4500
+                }
+              ],
+              "field": "bricks_remaining",
+              "op": "decreases",
+              "value": null,
+              "tolerance": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "score_increases",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 4500
+                }
+              ],
+              "field": "score",
+              "op": "increases",
+              "value": null,
+              "tolerance": null,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "lives_system",
+          "description": "When the ball falls past the paddle to the bottom, lives decreases by 1 and the ball resets to the center.",
+          "check_type": "state_change",
+          "verification_hint": "Park the paddle at the far left edge with ArrowLeft and wait, verify lives decreases.",
+          "assertions": [
+            {
+              "id": "life_lost_when_missed",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "ArrowLeft",
+                  "ms": 1200
+                },
+                {
+                  "type": "wait",
+                  "ms": 6000
+                }
+              ],
+              "field": "lives",
+              "op": "decreases",
+              "value": null,
+              "tolerance": null,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "ball_speed_value",
+          "description": "Initial ball speed is 5 px/frame.",
+          "check_type": "physics",
+          "verification_hint": "Read ball_speed shortly after load, verify it equals 5.",
+          "assertions": [
+            {
+              "id": "initial_speed_5",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "ball_speed",
+              "op": "==",
+              "value": 5,
+              "tolerance": 0.01,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "combo_system",
+          "description": "Consecutive brick hits without losing the ball increment combo_count. A brick scores 10 * (1 + 0.5 * combo_count). Losing a ball resets combo_count to 0.",
+          "check_type": "state_change",
+          "verification_hint": "Let the ball play with the paddle centered, verify combo_count reaches >= 2 while bricks keep breaking.",
+          "assertions": [
+            {
+              "id": "combo_builds",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 8000
+                }
+              ],
+              "field": "combo_count",
+              "op": ">=",
+              "value": 2,
+              "tolerance": null,
+              "sampling": "max_during"
+            }
+          ]
+        },
+        {
+          "id": "brick_particles",
+          "description": "Breaking a brick triggers a particle burst at the brick location. particles_active is true while any burst is on screen.",
+          "check_type": "visual",
+          "verification_hint": "Wait for the ball to break a brick, verify particles_active becomes true during play.",
+          "assertions": [
+            {
+              "id": "particles_burst_on_break",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 4000
+                }
+              ],
+              "field": "particles_active",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "max_during"
+            }
+          ]
+        },
+        {
+          "id": "start_menu",
+          "description": "The game opens on a start menu (game_state == 'menu') with the ball frozen. Pressing Enter starts play (game_state == 'playing').",
+          "check_type": "interaction",
+          "verification_hint": "On load verify game_state is 'menu' and ball_pos.y stays at its initial value. Press Enter, verify game_state becomes 'playing'.",
+          "assertions": [
+            {
+              "id": "menu_on_load",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "game_state",
+              "op": "matches_regex",
+              "value": "^menu$",
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "ball_still_in_menu",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 1500
+                }
+              ],
+              "field": "ball_pos",
+              "op": "delta_le",
+              "value": 1,
+              "tolerance": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "enter_starts_game",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                }
+              ],
+              "field": "game_state",
+              "op": "matches_regex",
+              "value": "^playing$",
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        }
+      ],
+      "changes": [
+        {
+          "id": "c1_build",
+          "type": "build",
+          "message": "帮我做个经典打砖块。画布 800x600：用键盘左右方向键控制底部挡板移动；小球会持续弹跳，初始球速 5 px/frame，碰到墙壁和挡板会反弹；顶部摆 5 行 8 列一共 40 块砖，球碰到砖块就把砖打碎；每打碎一块砖得 10 分；一共 3 条命，球掉到底部没接住就扣一条命，然后球回到场地中间重新发出；命扣完算输，砖全清完算赢。",
+          "state_fields_introduced": [
+            "score",
+            "lives",
+            "paddle_x",
+            "ball_pos",
+            "ball_speed",
+            "bricks_remaining",
+            "game_over",
+            "game_won"
+          ],
+          "criteria_introduced": [
+            "bricks_layout",
+            "paddle_keyboard",
+            "ball_bounces",
+            "brick_breaking",
+            "lives_system",
+            "ball_speed_value"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        },
+        {
+          "id": "c2_add_combo",
+          "type": "add",
+          "message": "玩得挺顺！再加个连击系统：中间不丢球的情况下，每连续打碎一块砖连击数加 1，这块砖的得分按 (1 + 0.5 × 当前连击数) 倍算；一旦丢球连击清零。另外砖块碎的时候来个粒子爆炸特效，碎屑四散飞一下再消失那种。",
+          "state_fields_introduced": [
+            "combo_count",
+            "particles_active"
+          ],
+          "criteria_introduced": [
+            "combo_system",
+            "brick_particles"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        },
+        {
+          "id": "c3_change_mind",
+          "type": "remove",
+          "message": "那个爆炸特效太晃眼了，去掉吧，砖碎了就直接消失。还有挡板我不想用键盘了，改成跟着我的鼠标走，鼠标移到哪挡板就到哪，左右方向键彻底不要。",
+          "state_fields_introduced": [],
+          "criteria_introduced": [],
+          "criteria_retired": [
+            "brick_particles"
+          ],
+          "state_fields_retired": [
+            "particles_active"
+          ],
+          "criteria_replaced": {
+            "paddle_keyboard": {
+              "id": "paddle_keyboard",
+              "description": "The paddle follows the mouse x position. ArrowLeft/ArrowRight must NOT move the paddle.",
+              "check_type": "input_response",
+              "verification_hint": "Move the mouse to x=600, verify paddle_x approaches 600. Then hold ArrowLeft, verify paddle_x stays at the mouse position.",
+              "assertions": [
+                {
+                  "id": "paddle_follows_mouse",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "click",
+                      "x": 600,
+                      "y": 450
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 500
+                    }
+                  ],
+                  "field": "paddle_x",
+                  "op": "==",
+                  "value": 600,
+                  "tolerance": 30,
+                  "sampling": "final"
+                },
+                {
+                  "id": "arrow_keys_ignored",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "click",
+                      "x": 600,
+                      "y": 450
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 400
+                    },
+                    {
+                      "type": "hold_key",
+                      "key": "ArrowLeft",
+                      "ms": 800
+                    }
+                  ],
+                  "field": "paddle_x",
+                  "op": "==",
+                  "value": 600,
+                  "tolerance": 30,
+                  "sampling": "final"
+                }
+              ]
+            },
+            "lives_system": {
+              "id": "lives_system",
+              "description": "When the ball falls past the paddle to the bottom, lives decreases by 1 and the ball resets to the center.",
+              "check_type": "state_change",
+              "verification_hint": "Park the paddle at the far left edge with the mouse and wait, verify lives decreases.",
+              "assertions": [
+                {
+                  "id": "life_lost_when_missed",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "press_key",
+                      "key": "Enter"
+                    },
+                    {
+                      "type": "click",
+                      "x": 40,
+                      "y": 450
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 6000
+                    }
+                  ],
+                  "field": "lives",
+                  "op": "decreases",
+                  "value": null,
+                  "tolerance": null,
+                  "sampling": "delta"
+                }
+              ]
+            }
+          },
+          "absence_assertions": [
+            {
+              "id": "no_particles_on_break",
+              "mode": "agent",
+              "setup": [
+                {
+                  "type": "agent_action",
+                  "goal": "break a brick and verify no particle burst appears on screen"
+                }
+              ],
+              "field": null,
+              "op": null,
+              "value": null,
+              "sampling": "final"
+            }
+          ],
+          "assets": []
+        },
+        {
+          "id": "c4_tune",
+          "type": "modify",
+          "message": "感觉球有点慢，初始球速从 5 提到 8。另外开局别直接动，先显示一个标题画面，我按回车之后再正式开始。",
+          "state_fields_introduced": [
+            "game_state"
+          ],
+          "criteria_introduced": [
+            "start_menu"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {
+            "ball_speed_value": {
+              "id": "ball_speed_value",
+              "description": "Initial ball speed is 8 px/frame.",
+              "check_type": "physics",
+              "verification_hint": "Read ball_speed shortly after load, verify it equals 8.",
+              "assertions": [
+                {
+                  "id": "initial_speed_8",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "press_key",
+                      "key": "Enter"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 300
+                    }
+                  ],
+                  "field": "ball_speed",
+                  "op": "==",
+                  "value": 8,
+                  "tolerance": 0.01,
+                  "sampling": "final"
+                }
+              ]
+            }
+          },
+          "absence_assertions": [],
+          "assets": []
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "medium",
+  "difficulty_tier_basis": "change-protocol exemplar",
+  "taxonomy": {
+    "category": "G3",
+    "change_profile": "L4",
+    "input_mode": "MK",
+    "difficulty_target": "medium",
+    "role": "protocol_sample",
+    "counted_in_116": false
+  }
+}

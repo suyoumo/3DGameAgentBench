@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><title>Puzzle Chamber 3D — cp1</title>
+<style>*{margin:0}body{overflow:hidden;background:#0b0e17}
+#hud{position:fixed;top:10px;left:12px;color:#ecf0f1;font:16px monospace;white-space:pre;pointer-events:none;z-index:2}
+#msg{position:fixed;top:42%;width:100%;text-align:center;color:#ecf0f1;font:30px monospace;pointer-events:none;z-index:2}</style>
+<script type="importmap">
+{"imports": {"three": "/assets/_shared/three/build/three.module.min.js",
+             "three/addons/": "/assets/_shared/three/jsm/"}}
+</script>
+</head><body>
+<div id="hud"></div><div id="msg"></div>
+<script type="module">
+import * as THREE from 'three';
+// ============================================================================
+// cp1 oracle — requirements active after turn c1 (build):
+//   - 3D physics puzzle chamber on pure three.js primitives
+//   - WASD moves the player (4 u/s, W = -z); the crate blocks the player
+//   - hold E near the crate to push it (slides away from the player at 2 u/s);
+//     released, the crate stops dead (friction)
+//   - floor pressure plate at (6, 0), radius 1.5: pressed by crate or player;
+//     the door latches open once any plate/sensor is triggered
+//   - Enter gate: the world stays frozen in a ready state until Enter
+// ============================================================================
+// CONTROLS
+//   Enter : start   |   W/A/S/D : move   |   E (hold) : push the crate
+// ----------------------------------------------------------------------------
+const PLAYER_SPEED = 4;
+const PUSH_SPEED = 2;
+const PUSH_REACH = 2.2;                 // push latches only if this near on keydown
+const PLATE = [6, 0];                   // floor plate center
+const PLATE_R = 1.5;
+const CRATE_START = [2.0, 0.0];
+
+// --- scene ------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0e17);
+scene.fog = new THREE.Fog(0x0b0e17, 16, 40);
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 80);
+camera.position.set(0, 9, 9);
+camera.lookAt(0, 0, 0);
+scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+const sun = new THREE.DirectionalLight(0xffffff, 1.0);
+sun.position.set(4, 10, 5);
+scene.add(sun);
+
+const floor = new THREE.Mesh(
+  new THREE.BoxGeometry(16, 0.2, 12),
+  new THREE.MeshStandardMaterial({ color: 0x232a3d }));
+floor.position.y = -0.1;
+scene.add(floor);
+const wallMat = new THREE.MeshStandardMaterial({ color: 0x39415a });
+for (const [x, z, w, d] of [[0, -6, 16, 0.6], [0, 6, 16, 0.6], [-8, 0, 0.6, 12], [8, 0, 0.6, 12]]) {
+  const wall = new THREE.Mesh(new THREE.BoxGeometry(w, 3, d), wallMat);
+  wall.position.set(x, 1.5, z);
+  scene.add(wall);
+}
+const plateMat = new THREE.MeshStandardMaterial({ color: 0x8a6d3a });
+const plate = new THREE.Mesh(new THREE.CylinderGeometry(PLATE_R, PLATE_R, 0.08, 24), plateMat);
+plate.position.set(PLATE[0], 0.04, PLATE[1]);
+scene.add(plate);
+const doorMat = new THREE.MeshStandardMaterial({ color: 0x7a4a8a });
+const door = new THREE.Mesh(new THREE.BoxGeometry(2.2, 3, 0.3), doorMat);
+door.position.set(8, 1.5, 0);
+scene.add(door);
+
+const player = new THREE.Mesh(
+  new THREE.BoxGeometry(0.7, 1.2, 0.7),
+  new THREE.MeshStandardMaterial({ color: 0x35d0ba }));
+player.position.set(-3, 0.6, 0);
+scene.add(player);
+const crate = new THREE.Mesh(
+  new THREE.BoxGeometry(1, 1, 1),
+  new THREE.MeshStandardMaterial({ color: 0xb8894a }));
+crate.position.set(CRATE_START[0], 0.5, CRATE_START[1]);
+scene.add(crate);
+
+// --- game state ---------------------------------------------------------------
+let started = false;
+let playerX = -3, playerZ = 0;
+let crateX = CRATE_START[0], crateZ = CRATE_START[1];
+let pushing = false;
+let doorOpen = false;                   // latches open once triggered
+const keys = new Set();
+
+addEventListener("keydown", e => {
+  if (e.repeat) return;
+  if (e.key === "Enter") { started = true; return; }
+  const k = e.key.toLowerCase();
+  keys.add(k);
+  if (!started) return;
+  if (k === "e") {
+    // push latches only when close to the crate at press time
+    if (Math.hypot(crateX - playerX, crateZ - playerZ) <= PUSH_REACH) pushing = true;
+  }
+});
+addEventListener("keyup", e => {
+  const k = e.key.toLowerCase();
+  keys.delete(k);
+  if (k === "e") pushing = false;
+});
+
+function platePressed() {
+  const crateOn = Math.abs(crateX - PLATE[0]) <= PLATE_R && Math.abs(crateZ - PLATE[1]) <= PLATE_R;
+  const playerOn = Math.abs(playerX - PLATE[0]) <= PLATE_R && Math.abs(playerZ - PLATE[1]) <= PLATE_R;
+  return crateOn || playerOn;
+}
+
+const hud = document.getElementById("hud");
+const msg = document.getElementById("msg");
+const clock = new THREE.Clock();
+
+function frame() {
+  requestAnimationFrame(frame);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (started) {
+    let mx = 0, mz = 0;
+    if (keys.has("w")) mz -= 1;
+    if (keys.has("s")) mz += 1;
+    if (keys.has("a")) mx -= 1;
+    if (keys.has("d")) mx += 1;
+    if (mx || mz) {
+      const n = Math.hypot(mx, mz);
+      let nx = playerX + (mx / n) * PLAYER_SPEED * dt;
+      let nz = playerZ + (mz / n) * PLAYER_SPEED * dt;
+      // crate is solid: clamp the player out of its 1x1 footprint
+      if (Math.abs(nx - crateX) < 1.0 && Math.abs(nz - crateZ) < 1.0) {
+        if (Math.abs(nx - crateX) > Math.abs(nz - crateZ)) nx = crateX + Math.sign(nx - crateX) * 1.0;
+        else nz = crateZ + Math.sign(nz - crateZ) * 1.0;
+      }
+      playerX = Math.max(-7.4, Math.min(7.4, nx));
+      playerZ = Math.max(-5.4, Math.min(5.4, nz));
+    }
+    if (pushing) {
+      // crate slides directly away from the player; stops the instant E is up
+      const dx = crateX - playerX, dz = crateZ - playerZ;
+      const d = Math.hypot(dx, dz) || 1;
+      crateX = Math.max(-7, Math.min(7, crateX + (dx / d) * PUSH_SPEED * dt));
+      crateZ = Math.max(-5, Math.min(5, crateZ + (dz / d) * PUSH_SPEED * dt));
+    }
+    if (platePressed()) doorOpen = true;  // door latches open
+  }
+  player.position.set(playerX, 0.6, playerZ);
+  crate.position.set(crateX, 0.5, crateZ);
+  plateMat.emissive.setHex(platePressed() ? 0x334411 : 0x000000);
+  door.position.y = doorOpen ? 3.6 : 1.5;
+
+  hud.textContent = `DOOR ${doorOpen ? "OPEN" : "SHUT"}   PLATE ${platePressed() ? "PRESSED" : "-"}`;
+  msg.textContent = !started ? "PRESS ENTER TO START" : "";
+  exposeState();
+  renderer.render(scene, camera);
+}
+
+// State contract for checkpoint 1 (assigned as a plain object every frame).
+function exposeState() {
+  window.__arena_state = {
+    door_open: doorOpen,         // true once the door has latched open
+    plate_pressed: platePressed(), // live: crate or player is on the plate
+    crate_x: crateX,             // crate center x, starts at 2.0
+    crate_z: crateZ,             // crate center z, starts at 0.0
+    player_x: playerX,           // player center x, starts at -3.0
+    player_z: playerZ            // player center z, starts at 0.0
+  };
+}
+exposeState();
+requestAnimationFrame(frame);
+</script>
+</body></html>

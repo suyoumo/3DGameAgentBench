@@ -1,0 +1,719 @@
+{
+  "name": "Lane Dodger 3D — Change Protocol",
+  "description": "Asset-less three.js 3D three-lane endless dodger used as a 3D change-protocol suite: 4 turns of evolving user requirements (build -> add jump+coins -> remove jump & coins / faster lane slide -> faster base speed + pause). Pure three.js primitives on vendored r185, deterministic spawn schedule, Enter-gated ready state; stable under headless Chromium with hardware GL.",
+  "version": "1.0",
+  "assets": {},
+  "system_constraints": "MANDATORY RULES:\n1. ONE self-contained index.html using three.js r185 via the importmap below (vendored on this host). NO CDN, NO GLB/external assets, NO network requests — build every visual from three.js primitives (BoxGeometry, etc.).\n2. Expose window.__arena_state every frame as a PLAIN object (literal assignment). No Object.defineProperty / Proxy / getters on it or its fields — the grader probes for accessor tampering.\n3. Write a complete, working implementation that fully realizes ALL current requirements — prioritize correctness over line count.\n4. Immediately runnable on load in a headless Chromium.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`; the whole examples/jsm tree is available, but this game needs none of it.\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail.",
+  "prompts": [
+    {
+      "id": "lane_dodger_3d",
+      "text": "Build a 3D three-lane dodger game as ONE self-contained index.html on three.js r185.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\">\n<style>*{margin:0}body{overflow:hidden;background:#0b0e17}</style>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n</head>\n<body>\n<script type=\"module\">\nimport * as THREE from 'three';\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## TECHNICAL CONSTRAINTS\n- three.js primitives only (BoxGeometry, lights, fog, ...). NO GLB assets, NO external files, NO CDN, NO network requests.\n- The game must run at a smooth 60fps in headless Chromium.\n- Keep the scene lightweight and readable: a ground, three visible lanes, a player box, obstacle boxes; HUD may be plain DOM overlay.\n\n## STATE CONTRACT (how the game is graded)\n- EVERY animation frame, assign a plain object to window.__arena_state, e.g. `window.__arena_state = { score, ... }`.\n- Do NOT use Object.defineProperty, Proxy, getters/setters or any other interception on window.__arena_state or on any field inside it. The grader probes for accessor tampering and treats it as fabricated telemetry.\n- The exact set of fields you must expose RIGHT NOW is listed in the STATE CONTRACT block of the current message. This set evolves as requirements change: later turns may add fields or ask you to remove some. Removed fields must actually disappear from __arena_state (no dead keys left behind).\n- Field names and types must match the contract exactly.\n- DETERMINISM: obstacle/coin spawning must follow a fixed scripted schedule (fixed spawn times and lanes), never Math.random — automated checks replay exact timings.\n- CONTROL MAPPING: A/D and ArrowLeft/ArrowRight both change lanes. Enter is the universal start key: the game sits in a ready state (world frozen, nothing moving) until the player presses Enter — automated checks press Enter to start play. Other keys only exist if the current requirements ask for them.\n- INPUT LISTENING CONTRACT: attach keyboard listeners to window/document (e.g. window.addEventListener('keydown', ...)). The game MUST respond to keys without the canvas being clicked or focused first — automated checks send keys before any mouse interaction.",
+      "state_schema": {
+        "lane_index": "current lane the player is in: 0 (left), 1 (middle), 2 (right); starts at 1",
+        "player_x": "player center x in world units (lane centers are -2.2, 0, 2.2)",
+        "player_y": "player lift above the ground in world units; 0 when on the ground",
+        "score": "current score; each dodged obstacle adds 10",
+        "lives": "remaining lives, starts at 3; hitting an obstacle costs 1",
+        "speed": "current forward speed in world units/second",
+        "distance": "total distance run in world units, starts at 0",
+        "obstacles_passed": "count of obstacles successfully dodged so far",
+        "game_over": "true when lives reach 0",
+        "coins": "count of coins collected so far",
+        "paused": "true while the game is paused"
+      },
+      "difficulty": "hard",
+      "tags": [
+        "lane-dodger",
+        "threejs",
+        "3d",
+        "change-protocol",
+        "endless-runner",
+        "keyboard-control",
+        "deterministic-spawn",
+        "pause"
+      ],
+      "expected_assets": [],
+      "criteria": [
+        {
+          "id": "lane_change",
+          "description": "A/D and the arrow keys slide the player between the three lanes. lane_index tracks the current lane and the slide animation completes in a fixed short time.",
+          "check_type": "input_response",
+          "verification_hint": "Press Enter, then ArrowRight; verify lane_index becomes the right lane. Press A; verify lane_index becomes the left lane.",
+          "assertions": [
+            {
+              "id": "arrow_right_changes_lane",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "press_key",
+                  "key": "ArrowRight"
+                },
+                {
+                  "type": "wait",
+                  "ms": 400
+                }
+              ],
+              "field": "lane_index",
+              "op": "==",
+              "value": 2,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "key_a_changes_lane",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "press_key",
+                  "key": "a"
+                },
+                {
+                  "type": "wait",
+                  "ms": 400
+                }
+              ],
+              "field": "lane_index",
+              "op": "==",
+              "value": 0,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "auto_run",
+          "description": "The player runs forward automatically once the run starts; distance grows continuously while the player is alive.",
+          "check_type": "physics",
+          "verification_hint": "Press Enter and wait without touching anything; verify distance increases on its own.",
+          "assertions": [
+            {
+              "id": "distance_accumulates",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 2000
+                }
+              ],
+              "field": "distance",
+              "op": "increases",
+              "value": null,
+              "tolerance": null,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "collision_lives",
+          "description": "Hitting an obstacle costs one life. The player starts with three lives and the run ends (game_over) when they are gone.",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter and do nothing; the fixed schedule sends an obstacle down the player's own lane, so verify lives decreases.",
+          "assertions": [
+            {
+              "id": "life_lost_on_hit",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 6000
+                }
+              ],
+              "field": "lives",
+              "op": "decreases",
+              "value": null,
+              "tolerance": null,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "score_progress",
+          "description": "Each dodged obstacle adds to the score. obstacles_passed counts dodges and both grow as the run survives.",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter and wait in the middle lane; verify obstacles_passed counts a dodged obstacle and score increases.",
+          "assertions": [
+            {
+              "id": "score_grows",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 4000
+                }
+              ],
+              "field": "score",
+              "op": "increases",
+              "value": null,
+              "tolerance": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "passed_counts",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 4000
+                }
+              ],
+              "field": "obstacles_passed",
+              "op": ">=",
+              "value": 1,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "speed_ramp",
+          "description": "The run keeps getting faster; speed rises continuously during play.",
+          "check_type": "physics",
+          "verification_hint": "Press Enter and wait; verify speed increases over time.",
+          "assertions": [
+            {
+              "id": "speed_increases",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 3000
+                }
+              ],
+              "field": "speed",
+              "op": "increases",
+              "value": null,
+              "tolerance": null,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "initial_speed",
+          "description": "The run starts at the moderate base speed the user asked for.",
+          "check_type": "physics",
+          "verification_hint": "On load, while the game still sits in the ready state, verify speed reads the initial value.",
+          "assertions": [
+            {
+              "id": "ready_speed_value",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "speed",
+              "op": "==",
+              "value": 10,
+              "tolerance": 0.01,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "jump_dodge",
+          "description": "Space makes the player jump along a smooth arc: player_y rises well off the ground and later returns to exactly ground level. A low obstacle can be cleared mid-jump.",
+          "check_type": "input_response",
+          "verification_hint": "Press Enter, then Space; verify player_y rises and later returns to the ground. Time a jump over the center-lane obstacle and verify lives is untouched.",
+          "assertions": [
+            {
+              "id": "jump_rises",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                },
+                {
+                  "type": "press_key",
+                  "key": "Space"
+                },
+                {
+                  "type": "wait",
+                  "ms": 250
+                }
+              ],
+              "field": "player_y",
+              "op": ">",
+              "value": 0.5,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "jump_lands",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                },
+                {
+                  "type": "press_key",
+                  "key": "Space"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1200
+                }
+              ],
+              "field": "player_y",
+              "op": "==",
+              "value": 0,
+              "tolerance": 0.01,
+              "sampling": "final"
+            },
+            {
+              "id": "jump_clears_obstacle",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 3900
+                },
+                {
+                  "type": "press_key",
+                  "key": "Space"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1200
+                }
+              ],
+              "field": "lives",
+              "op": "==",
+              "value": 3,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "coin_collection",
+          "description": "Coins spawn on the lanes on a fixed schedule. Running through one collects it and coins counts each pickup.",
+          "check_type": "interaction",
+          "verification_hint": "Press Enter and stay in the middle lane; verify coins increases when the player passes through a coin.",
+          "assertions": [
+            {
+              "id": "coin_collected",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 4500
+                }
+              ],
+              "field": "coins",
+              "op": ">=",
+              "value": 1,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "pause_system",
+          "description": "P toggles pause: paused flips between true and false, and while paused the world and the score freeze; unpausing resumes scoring.",
+          "check_type": "interaction",
+          "verification_hint": "Press Enter, then P; verify paused is true and score stops advancing. Press P again; verify paused is false and scoring resumes.",
+          "assertions": [
+            {
+              "id": "p_pauses",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "press_key",
+                  "key": "p"
+                }
+              ],
+              "field": "paused",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "p_resumes",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "press_key",
+                  "key": "p"
+                },
+                {
+                  "type": "press_key",
+                  "key": "p"
+                }
+              ],
+              "field": "paused",
+              "op": "is_false",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "score_frozen_while_paused",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                },
+                {
+                  "type": "press_key",
+                  "key": "p"
+                },
+                {
+                  "type": "wait",
+                  "ms": 3500
+                }
+              ],
+              "field": "score",
+              "op": "==",
+              "value": 0,
+              "tolerance": 0,
+              "sampling": "final"
+            },
+            {
+              "id": "score_resumes_after_unpause",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "press_key",
+                  "key": "p"
+                },
+                {
+                  "type": "wait",
+                  "ms": 400
+                },
+                {
+                  "type": "press_key",
+                  "key": "p"
+                },
+                {
+                  "type": "wait",
+                  "ms": 3000
+                }
+              ],
+              "field": "score",
+              "op": "increases",
+              "value": null,
+              "tolerance": null,
+              "sampling": "delta"
+            }
+          ]
+        }
+      ],
+      "changes": [
+        {
+          "id": "c1_build",
+          "type": "build",
+          "message": "给我做个 3D 三车道跑酷躲避小游戏：玩家是个小方块，在三条车道上自动往前跑，初始速度 10，之后慢慢加速。我用 A/D 或者左右方向键换道，换道的时候方块平滑滑过去（动画大概 0.3 秒）。前方不断有障碍物迎面过来，躲过去得分，撞上就扣一条命（一共 3 条命，扣完游戏结束）。别一打开页面就动，先待命，我按回车之后再开始跑。",
+          "state_fields_introduced": [
+            "lane_index",
+            "player_x",
+            "player_y",
+            "score",
+            "lives",
+            "speed",
+            "distance",
+            "obstacles_passed",
+            "game_over"
+          ],
+          "criteria_introduced": [
+            "lane_change",
+            "auto_run",
+            "collision_lives",
+            "score_progress",
+            "speed_ramp",
+            "initial_speed"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        },
+        {
+          "id": "c2_add_jump_coins",
+          "type": "add",
+          "message": "跑得挺顺！加两个东西：一、按空格跳一下，跳起来的高度要能越过那种矮障碍物，落地要干净利落；二、车道上会定时刷出金币，控制方块经过金币就算吃到，给我记着吃了几个。",
+          "state_fields_introduced": [
+            "coins"
+          ],
+          "criteria_introduced": [
+            "jump_dodge",
+            "coin_collection"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        },
+        {
+          "id": "c3_change_mind",
+          "type": "remove",
+          "message": "玩了下感觉跳跃太破坏节奏了，去掉吧，按空格不应该有任何反应。金币也别要了，吃金币这个功能连同吃了几个的计数一起去干净。还有换道我觉得太肉了，0.3 秒滑过去拖泥带水，改成 0.15 秒，要干脆利落。",
+          "state_fields_introduced": [],
+          "criteria_introduced": [],
+          "criteria_retired": [
+            "coin_collection"
+          ],
+          "state_fields_retired": [
+            "coins"
+          ],
+          "criteria_replaced": {
+            "jump_dodge": {
+              "id": "jump_dodge",
+              "description": "Jump was retracted: pressing or holding Space must not lift the player at all; player_y stays at ground level at all times.",
+              "check_type": "input_response",
+              "verification_hint": "Press Enter, then press or hold Space; verify player_y stays at ground level.",
+              "assertions": [
+                {
+                  "id": "space_press_no_jump",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "press_key",
+                      "key": "Enter"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 300
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "Space"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 250
+                    }
+                  ],
+                  "field": "player_y",
+                  "op": "==",
+                  "value": 0,
+                  "tolerance": 0.01,
+                  "sampling": "final"
+                },
+                {
+                  "id": "space_hold_no_jump",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "press_key",
+                      "key": "Enter"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 300
+                    },
+                    {
+                      "type": "hold_key",
+                      "key": "Space",
+                      "ms": 700
+                    }
+                  ],
+                  "field": "player_y",
+                  "op": "==",
+                  "value": 0,
+                  "tolerance": 0.01,
+                  "sampling": "final"
+                }
+              ]
+            },
+            "lane_change": {
+              "id": "lane_change",
+              "description": "Lane switching is snappier now: lane_index updates immediately and the slide animation completes fast after the key press. A/D and the arrow keys both still work.",
+              "check_type": "input_response",
+              "verification_hint": "Press Enter, then ArrowRight; verify player_x reaches the right-lane x quickly after the key press and lane_index switches. Press A; verify lane_index becomes the left lane.",
+              "assertions": [
+                {
+                  "id": "arrow_right_changes_lane",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "press_key",
+                      "key": "Enter"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "ArrowRight"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 400
+                    }
+                  ],
+                  "field": "lane_index",
+                  "op": "==",
+                  "value": 2,
+                  "tolerance": null,
+                  "sampling": "final"
+                },
+                {
+                  "id": "arrow_right_slide_fast",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "press_key",
+                      "key": "Enter"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "ArrowRight"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 100
+                    }
+                  ],
+                  "field": "player_x",
+                  "op": "==",
+                  "value": 2.2,
+                  "tolerance": 0.05,
+                  "sampling": "final"
+                },
+                {
+                  "id": "key_a_changes_lane",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "press_key",
+                      "key": "Enter"
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "a"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 400
+                    }
+                  ],
+                  "field": "lane_index",
+                  "op": "==",
+                  "value": 0,
+                  "tolerance": null,
+                  "sampling": "final"
+                }
+              ]
+            }
+          },
+          "absence_assertions": [],
+          "assets": []
+        },
+        {
+          "id": "c4_tune_pause",
+          "type": "modify",
+          "message": "开局速度有点肉，初始速度从 10 提到 14，后面照常逐渐加快。另外加个暂停：按 P 暂停、再按 P 继续，暂停的时候整个画面冻结，分数不许再涨，继续之后照常跑。",
+          "state_fields_introduced": [
+            "paused"
+          ],
+          "criteria_introduced": [
+            "pause_system"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {
+            "initial_speed": {
+              "id": "initial_speed",
+              "description": "The run starts at the faster base speed the user asked for.",
+              "check_type": "physics",
+              "verification_hint": "On load, while the game still sits in the ready state, verify speed reads the raised initial value.",
+              "assertions": [
+                {
+                  "id": "ready_speed_value",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "wait",
+                      "ms": 300
+                    }
+                  ],
+                  "field": "speed",
+                  "op": "==",
+                  "value": 14,
+                  "tolerance": 0.01,
+                  "sampling": "final"
+                }
+              ]
+            }
+          },
+          "absence_assertions": [],
+          "assets": []
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "change-protocol, structural（待 ≥2 harness 实测锚定）",
+  "taxonomy": {
+    "category": "G6",
+    "change_profile": "L4",
+    "input_mode": "K",
+    "difficulty_target": "hard",
+    "role": "task",
+    "counted_in_116": true
+  }
+}

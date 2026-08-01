@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><title>Duel Arena 3D — cp3</title>
+<style>*{margin:0}body{overflow:hidden;background:#0b0e17}
+#hud{position:fixed;top:10px;left:12px;color:#ecf0f1;font:16px monospace;white-space:pre;pointer-events:none;z-index:2}
+#msg{position:fixed;top:42%;width:100%;text-align:center;color:#ecf0f1;font:30px monospace;pointer-events:none;z-index:2}</style>
+<script type="importmap">
+{"imports": {"three": "/assets/_shared/three/build/three.module.min.js",
+             "three/addons/": "/assets/_shared/three/jsm/"}}
+</script>
+</head><body>
+<div id="hud"></div><div id="msg"></div>
+<script type="module">
+import * as THREE from 'three';
+// ============================================================================
+// cp3 oracle — requirements active after turn c3 (remove throw, add parry):
+//   - everything from cp2 (J light / K heavy / L block, combo system,
+//     best-of-3 rounds, fixed AI strike script, Enter gate)
+//   - REMOVED: the U throw — pressing U has no effect whatsoever
+//   - NEW: parry on I — opens a 0.3s parry window; if an enemy strike lands
+//     during the window the parry succeeds: no damage and the enemy is
+//     stunned for 1s (its script pauses)
+// ============================================================================
+// CONTROLS
+//   Enter : start   |   J : light   |   K : heavy   |   L (hold) : block
+//   I : parry (0.3s window)
+// ----------------------------------------------------------------------------
+const LIGHT_DAMAGE = 8;
+const HEAVY_DAMAGE = 15;
+const ENEMY_DAMAGE = 10;
+const STRIKE_TIMES = [1.0, 2.2, 3.4];
+const CYCLE_LEN = 4.0;
+const COMBO_WINDOW = 1.0;
+const COMBO_STEP = 0.1;
+const PARRY_WINDOW = 0.3;
+const PARRY_STUN = 1.0;
+
+// --- scene ------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0e17);
+scene.fog = new THREE.Fog(0x0b0e17, 14, 36);
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 80);
+camera.position.set(0, 2.4, 7);
+camera.lookAt(0, 1.1, 0);
+scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+const sun = new THREE.DirectionalLight(0xffffff, 1.1);
+sun.position.set(3, 8, 5);
+scene.add(sun);
+
+const floor = new THREE.Mesh(
+  new THREE.CylinderGeometry(5, 5, 0.2, 32),
+  new THREE.MeshStandardMaterial({ color: 0x232a3d }));
+floor.position.y = -0.1;
+scene.add(floor);
+const ring = new THREE.Mesh(
+  new THREE.TorusGeometry(5, 0.06, 8, 48),
+  new THREE.MeshStandardMaterial({ color: 0x8a93b8 }));
+ring.rotation.x = Math.PI / 2;
+ring.position.y = 0.02;
+scene.add(ring);
+
+const player = new THREE.Mesh(
+  new THREE.BoxGeometry(0.7, 1.5, 0.7),
+  new THREE.MeshStandardMaterial({ color: 0x35d0ba }));
+player.position.set(-1.4, 0.75, 0);
+scene.add(player);
+const enemyMat = new THREE.MeshStandardMaterial({ color: 0xe0514c });
+const enemy = new THREE.Mesh(new THREE.BoxGeometry(0.7, 1.5, 0.7), enemyMat);
+enemy.position.set(1.4, 0.75, 0);
+scene.add(enemy);
+
+// --- game state ---------------------------------------------------------------
+let started = false;
+let playerHealth = 100, enemyHealth = 100;
+let roundNumber = 1, playerWins = 0, enemyWins = 0;
+let roundT = 0;
+let strikeIdx = 0;
+let betweenRounds = 0;
+let comboCount = 0;
+let comboTimer = 0;
+let parryT = 0;                         // time left in the parry window
+let parrySuccess = false;               // sticky: a parry has countered a strike
+let stunT = 0;                          // enemy stun time remaining
+let playerLunge = 0, enemyLunge = 0;
+const keys = new Set();
+
+addEventListener("keydown", e => {
+  if (e.repeat) return;
+  if (e.key === "Enter") { started = true; return; }
+  const k = e.key.toLowerCase();
+  keys.add(k);
+  if (!started || betweenRounds > 0) return;
+  if (k === "j") playerAttack(LIGHT_DAMAGE);
+  else if (k === "k") playerAttack(HEAVY_DAMAGE);
+  else if (k === "i") parryT = PARRY_WINDOW;
+  // "u" is deliberately unbound: the throw was removed in c3
+});
+addEventListener("keyup", e => keys.delete(e.key.toLowerCase()));
+
+function playerAttack(base) {
+  comboCount += 1;
+  comboTimer = 0;
+  const mult = 1 + (comboCount - 1) * COMBO_STEP;
+  enemyHealth = Math.max(0, enemyHealth - base * mult);
+  playerLunge = 0.18;
+  if (enemyHealth <= 0) endRound(true);
+}
+
+function comboBonus() {
+  return (comboCount - 1) * COMBO_STEP;
+}
+
+function endRound(playerWon) {
+  if (playerWon) playerWins += 1; else enemyWins += 1;
+  betweenRounds = 0.2;
+}
+
+const hud = document.getElementById("hud");
+const msg = document.getElementById("msg");
+const clock = new THREE.Clock();
+
+function frame() {
+  requestAnimationFrame(frame);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (started) {
+    if (betweenRounds > 0) {
+      betweenRounds -= dt;
+      if (betweenRounds <= 0) {
+        roundNumber += 1;
+        playerHealth = 100;
+        enemyHealth = 100;
+        roundT = 0;
+        strikeIdx = 0;
+        comboCount = 0;
+        comboTimer = 0;
+        parrySuccess = false;
+        stunT = 0;
+      }
+    } else {
+      roundT += dt;
+      parryT = Math.max(0, parryT - dt);
+      comboTimer += dt;
+      if (comboTimer > COMBO_WINDOW && comboCount > 0) comboCount = 0;
+      if (stunT > 0) {
+        stunT = Math.max(0, stunT - dt);   // stunned: the strike script pauses
+      } else {
+        const cycleT = roundT % CYCLE_LEN;
+        const cycleN = Math.floor(roundT / CYCLE_LEN);
+        const wantIdx = cycleN * STRIKE_TIMES.length +
+          STRIKE_TIMES.filter(t => t <= cycleT).length;
+        if (wantIdx > strikeIdx) {
+          strikeIdx = wantIdx;
+          enemyLunge = 0.18;
+          if (parryT > 0) {                // strike lands inside the parry window
+            parrySuccess = true;
+            stunT = PARRY_STUN;
+          } else if (!keys.has("l")) {
+            playerHealth = Math.max(0, playerHealth - ENEMY_DAMAGE);
+            if (playerHealth <= 0) endRound(false);
+          }
+        }
+      }
+    }
+  }
+  playerLunge = Math.max(0, playerLunge - dt);
+  enemyLunge = Math.max(0, enemyLunge - dt);
+  player.position.x = -1.4 + (playerLunge > 0 ? 0.4 : 0);
+  enemy.position.x = 1.4 - (enemyLunge > 0 ? 0.4 : 0);
+  enemyMat.emissive.setHex(stunT > 0 ? 0x444411 : 0x000000);
+
+  hud.textContent = `ROUND ${roundNumber}   YOU ${Math.ceil(playerHealth)}   FOE ${Math.ceil(enemyHealth)}   WINS ${playerWins}` +
+    (comboCount > 1 ? `   COMBO x${comboCount}` : "") +
+    (parryT > 0 ? "   [PARRY]" : "") + (stunT > 0 ? "   FOE STUNNED" : "") +
+    (keys.has("l") ? "   [BLOCK]" : "");
+  msg.textContent = !started ? "PRESS ENTER TO START" : "";
+  exposeState();
+  renderer.render(scene, camera);
+}
+
+// State contract for checkpoint 3 (assigned as a plain object every frame).
+function exposeState() {
+  window.__arena_state = {
+    player_health: playerHealth,       // player fighter health, starts at 100
+    enemy_health: enemyHealth,         // AI opponent health, starts at 100
+    round_number: roundNumber,         // current round, starts at 1 (best of 3)
+    player_wins: playerWins,           // rounds won by the player, starts at 0
+    combo_count: comboCount,           // current combo chain length
+    combo_damage_bonus: comboBonus(),  // multiplier bonus from the chain
+    parry_window: parryT > 0,          // true during the 0.3s parry window
+    parry_success: parrySuccess        // true once a parry counters a strike
+  };
+}
+exposeState();
+requestAnimationFrame(frame);
+</script>
+</body></html>

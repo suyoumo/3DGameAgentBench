@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><title>Rhythm Runner 3D — cp2</title>
+<style>*{margin:0}body{overflow:hidden;background:#0b0e17}
+#hud{position:fixed;top:10px;left:12px;color:#ecf0f1;font:16px monospace;white-space:pre;pointer-events:none;z-index:2}
+#msg{position:fixed;top:42%;width:100%;text-align:center;color:#ecf0f1;font:30px monospace;pointer-events:none;z-index:2}</style>
+<script type="importmap">
+{"imports": {"three": "/assets/_shared/three/build/three.module.min.js",
+             "three/addons/": "/assets/_shared/three/jsm/"}}
+</script>
+</head><body>
+<div id="hud"></div><div id="msg"></div>
+<script type="module">
+import * as THREE from 'three';
+// ============================================================================
+// cp2 oracle — requirements active after turn c2 (add hold notes):
+//   - everything from cp1 (three lanes, D/F/J taps, perfect/good/miss
+//     judgments, combo, fixed chart, Enter gate)
+//   - NEW: hold notes are long bars — keep the lane key held from the head
+//     through the tail to sustain them; releasing early is a miss.
+//     hold_active reports an active sustain; hold_progress runs 0..1 across
+//     the bar (0 when no hold is active)
+//   - chart addition: one d-lane hold note, head 4.5s, tail 5.5s
+// ============================================================================
+// CONTROLS
+//   Enter : start   |   D / F / J : tap lane   |   hold D/F/J : sustain bars
+// ----------------------------------------------------------------------------
+const PERFECT_WINDOW = 0.12;
+const GOOD_WINDOW = 0.35;
+const TRAVEL = 1.5;
+const SPAWN_Z = -30, LINE_Z = 0;
+const LANE_X = [-2.2, 0, 2.2];
+const LANE_KEYS = { d: 0, f: 1, j: 2 };
+const CHART = [
+  [2.0, 0], [2.9, 1], [3.8, 2], [5.9, 1], [6.7, 2]
+];
+const HOLD_NOTE = { lane: 0, head: 4.5, tail: 5.5 };   // the d-lane long bar
+
+// --- scene ------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0e17);
+scene.fog = new THREE.Fog(0x0b0e17, 20, 46);
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 100);
+camera.position.set(0, 5.5, 8.5);
+camera.lookAt(0, 0, -8);
+scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+const sun = new THREE.DirectionalLight(0xffffff, 1.0);
+sun.position.set(3, 10, 5);
+scene.add(sun);
+
+for (const x of LANE_X) {
+  const lane = new THREE.Mesh(
+    new THREE.BoxGeometry(1.6, 0.1, 40),
+    new THREE.MeshStandardMaterial({ color: 0x1d2438 }));
+  lane.position.set(x, -0.05, -12);
+  scene.add(lane);
+}
+const lineMat = new THREE.MeshBasicMaterial({ color: 0x35d0ba });
+const line = new THREE.Mesh(new THREE.BoxGeometry(7.4, 0.06, 0.3), lineMat);
+line.position.set(0, 0.03, LINE_Z);
+scene.add(line);
+
+const noteGeo = new THREE.BoxGeometry(1.2, 0.6, 0.6);
+const noteMats = [0xe0514c, 0x4a90e0, 0xe0a04a].map(c => new THREE.MeshStandardMaterial({ color: c }));
+const notes = CHART.map(([t, lane]) => {
+  const m = new THREE.Mesh(noteGeo, noteMats[lane]);
+  m.visible = false;
+  scene.add(m);
+  return { t, lane, mesh: m, state: "pending" };
+});
+// the long bar: head cube + tail cube + connecting body
+const holdMat = new THREE.MeshStandardMaterial({ color: 0x9a4ae0 });
+const holdHeadMesh = new THREE.Mesh(noteGeo, holdMat);
+const holdBody = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.4, 1), holdMat);
+const holdTailMesh = new THREE.Mesh(noteGeo, holdMat);
+for (const m of [holdHeadMesh, holdBody, holdTailMesh]) { m.visible = false; scene.add(m); }
+
+// --- game state ---------------------------------------------------------------
+let started = false;
+let gameT = 0;
+let score = 0, combo = 0;
+let lastJudgment = "";
+let notesHit = 0, notesMissed = 0;
+let holdState = "pending";             // pending|sustaining|done|missed
+const keysDown = new Set();
+
+addEventListener("keydown", e => {
+  if (e.repeat) return;
+  if (e.key === "Enter") { started = true; return; }
+  const k = e.key.toLowerCase();
+  keysDown.add(k);
+  if (!started) return;
+  const lane = LANE_KEYS[k];
+  if (lane === undefined) return;
+  strike(lane);
+});
+addEventListener("keyup", e => {
+  const k = e.key.toLowerCase();
+  keysDown.delete(k);
+  if (!started) return;
+  // early release of the d key mid-sustain is a miss
+  if (k === "d" && holdState === "sustaining" && gameT < HOLD_NOTE.tail - 0.15) {
+    holdState = "missed";
+    notesMissed += 1;
+    combo = 0;
+    lastJudgment = "miss";
+  }
+});
+
+function strike(lane) {
+  let best = null, bestDt = Infinity;
+  for (const n of notes) {
+    if (n.state !== "pending" || n.lane !== lane) continue;
+    const dt = Math.abs(n.t - gameT);
+    if (dt < bestDt) { best = n; bestDt = dt; }
+  }
+  if (best && bestDt <= GOOD_WINDOW) {
+    best.state = "hit";
+    best.mesh.visible = false;
+    const perfect = bestDt <= PERFECT_WINDOW;
+    score += perfect ? 100 : 50;
+    combo += 1;
+    notesHit += 1;
+    lastJudgment = perfect ? "perfect" : "good";
+  }
+}
+
+function holdActive() {
+  return holdState === "sustaining";
+}
+function holdProgress() {
+  if (holdState !== "sustaining") return 0;
+  return Math.max(0, Math.min(1, (gameT - HOLD_NOTE.head) / (HOLD_NOTE.tail - HOLD_NOTE.head)));
+}
+
+const hud = document.getElementById("hud");
+const msg = document.getElementById("msg");
+const clock = new THREE.Clock();
+
+function zAt(t) {                        // note z position for hit-time t
+  const sinceSpawn = gameT - (t - TRAVEL);
+  return SPAWN_Z + (sinceSpawn / TRAVEL) * (LINE_Z - SPAWN_Z);
+}
+
+function frame() {
+  requestAnimationFrame(frame);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (started) {
+    gameT += dt;
+    for (const n of notes) {
+      if (n.state === "pending" && gameT > n.t + GOOD_WINDOW) {
+        n.state = "missed";
+        notesMissed += 1;
+        combo = 0;
+        lastJudgment = "miss";
+      }
+      const z = zAt(n.t);
+      if (z >= SPAWN_Z && z < 8 && n.state !== "hit") {
+        n.mesh.visible = n.state === "pending";
+        n.mesh.position.set(LANE_X[n.lane], 0.35, z);
+      } else {
+        n.mesh.visible = false;
+      }
+    }
+    // hold-note lifecycle
+    if (holdState === "pending"
+        && keysDown.has("d")
+        && gameT >= HOLD_NOTE.head - GOOD_WINDOW
+        && gameT <= HOLD_NOTE.head + GOOD_WINDOW) {
+      holdState = "sustaining";          // key held as the head arrives
+    } else if (holdState === "pending" && gameT > HOLD_NOTE.tail + GOOD_WINDOW) {
+      holdState = "missed";              // never engaged by the tail's end: miss
+      notesMissed += 1;
+      combo = 0;
+      lastJudgment = "miss";
+    } else if (holdState === "sustaining" && gameT >= HOLD_NOTE.tail) {
+      holdState = "done";                // sustained through the tail
+      score += 100;
+      combo += 1;
+      notesHit += 1;
+      lastJudgment = "perfect";
+    }
+    // hold bar visuals
+    const zh = zAt(HOLD_NOTE.head), zt = zAt(HOLD_NOTE.tail);
+    const showBar = holdState !== "done" && zt >= SPAWN_Z && zh < 8;
+    holdHeadMesh.visible = showBar;
+    holdBody.visible = showBar;
+    holdTailMesh.visible = showBar;
+    if (showBar) {
+      holdHeadMesh.position.set(LANE_X[0], 0.35, Math.min(zh, 7));
+      holdTailMesh.position.set(LANE_X[0], 0.35, Math.min(zt, 7));
+      const cz = (Math.min(zh, 7) + Math.min(zt, 7)) / 2;
+      holdBody.position.set(LANE_X[0], 0.3, cz);
+      holdBody.scale.z = Math.max(0.01, Math.min(zh, 7) - Math.min(zt, 7));
+      holdMat.emissive.setHex(holdState === "sustaining" ? 0x331144 : 0x000000);
+    }
+  }
+  hud.textContent = `SCORE ${score}   COMBO ${combo}   ${lastJudgment.toUpperCase()}` +
+    `   HIT ${notesHit}   MISS ${notesMissed}` +
+    (holdActive() ? `   HOLD ${(holdProgress() * 100).toFixed(0)}%` : "");
+  msg.textContent = !started ? "PRESS ENTER TO START" : "";
+  exposeState();
+  renderer.render(scene, camera);
+}
+
+// State contract for checkpoint 2 (assigned as a plain object every frame).
+function exposeState() {
+  window.__arena_state = {
+    score: score,                    // cumulative; perfect 100 / good 50 / miss 0
+    combo: combo,                    // consecutive non-miss hits; resets on miss
+    last_judgment: lastJudgment,     // 'perfect' | 'good' | 'miss'; '' before any note
+    notes_hit: notesHit,             // perfect-or-good hits so far
+    notes_missed: notesMissed,       // missed notes so far
+    hold_active: holdActive(),       // true while a hold note is being sustained
+    hold_progress: holdProgress()    // 0..1 through the current hold; 0 when inactive
+  };
+}
+exposeState();
+requestAnimationFrame(frame);
+</script>
+</body></html>

@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><title>Island Survival 3D — cp4</title>
+<style>*{margin:0}body{overflow:hidden;background:#0b0e17}
+#hud{position:fixed;top:10px;left:12px;color:#ecf0f1;font:16px monospace;white-space:pre;pointer-events:none;z-index:2}
+#msg{position:fixed;top:42%;width:100%;text-align:center;color:#ecf0f1;font:30px monospace;pointer-events:none;z-index:2}</style>
+<script type="importmap">
+{"imports": {"three": "/assets/_shared/three/build/three.module.min.js",
+             "three/addons/": "/assets/_shared/three/jsm/"}}
+</script>
+</head><body>
+<div id="hud"></div><div id="msg"></div>
+<script type="module">
+import * as THREE from 'three';
+// ============================================================================
+// cp4 oracle — requirements active after turn c4 (add hunger + night enemies):
+//   - everything from cp3 (WASD 4, auto-gather zone income, C crafts the
+//     tool for 2 wood -> rate doubles, 100 health, hazard drains 10/s,
+//     Enter gate)
+//   - NEW hunger: drains at 2/s; press R to eat a berry (+25 hunger,
+//     starts with 3 berries)
+//   - NEW day/night cycle: 15 s day then 10 s night; two enemies spawn at
+//     fixed spots each night, chase the player at 3 u/s and drain
+//     10 health/s each in melee range; they vanish at dawn
+// ============================================================================
+// CONTROLS
+//   Enter : start   |   W/A/S/D : move   |   C : craft tool   |   R : eat berry
+//   (manual E-gather was removed in c3; the auto zone earns passively)
+// ----------------------------------------------------------------------------
+const WALK_SPEED = 4;
+const GATHER_RANGE = 1.5;
+const CRAFT_COST = 2;                  // wood needed for a tool
+const ZONE_POS = [0, 2.4];             // auto-gather zone on the W path
+const ZONE_RADIUS = 1.5;
+const AUTO_WOOD_RATE = 4;              // zone income: wood/s (x gather rate)
+const AUTO_STONE_RATE = 2;             // zone income: stone/s (x gather rate)
+const HUNGER_DRAIN = 2;                // hunger/s
+const BERRY_RESTORE = 25;              // hunger per berry
+const DAY_LEN = 15;                    // seconds of daylight per cycle
+const NIGHT_LEN = 10;                  // seconds of night per cycle
+const ENEMY_SPEED = 3;
+const ENEMY_RANGE = 1.2;               // melee reach
+const ENEMY_DPS = 10;                  // health/s per enemy in reach
+const ENEMY_SPAWNS = [[10, 10], [-10, 8]];   // fixed nightly spawn spots
+const HAZARD_POS = [0, 8];
+const HAZARD_RADIUS = 4;
+const HAZARD_DRAIN = 10;                 // health/s inside the hazard
+// fixed resource nodes (no Math.random anywhere)
+const TREES = [[0, 2.8], [3, 5], [-4, 3], [-2, -5]];
+const ROCKS = [[2.8, 0], [5, 3], [-3, -4]];
+
+// --- scene ------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0e17);
+scene.fog = new THREE.Fog(0x0b0e17, 20, 50);
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 100);
+camera.position.set(0, 13, -12);
+camera.lookAt(0, 0, 2);
+scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+const sun = new THREE.DirectionalLight(0xfff0d8, 0.9);
+sun.position.set(6, 14, 4);
+scene.add(sun);
+
+// sea + island disc
+const sea = new THREE.Mesh(
+  new THREE.BoxGeometry(90, 0.2, 90),
+  new THREE.MeshStandardMaterial({ color: 0x14406a }));
+sea.position.set(0, -0.5, 0);
+scene.add(sea);
+const island = new THREE.Mesh(
+  new THREE.CylinderGeometry(13, 14, 1, 28),
+  new THREE.MeshStandardMaterial({ color: 0xc2b280 }));
+island.position.set(0, -0.5, 0);
+scene.add(island);
+// hazard patch (red disc ahead on the W path)
+const hazard = new THREE.Mesh(
+  new THREE.CircleGeometry(HAZARD_RADIUS, 24),
+  new THREE.MeshBasicMaterial({ color: 0xa03028, transparent: true, opacity: 0.45 }));
+hazard.rotation.x = -Math.PI / 2;
+hazard.position.set(HAZARD_POS[0], 0.03, HAZARD_POS[1]);
+scene.add(hazard);
+// auto-gather zone (green circle on the W path)
+const zone = new THREE.Mesh(
+  new THREE.CircleGeometry(ZONE_RADIUS, 24),
+  new THREE.MeshBasicMaterial({ color: 0x3aa060, transparent: true, opacity: 0.35 }));
+zone.rotation.x = -Math.PI / 2;
+zone.position.set(ZONE_POS[0], 0.04, ZONE_POS[1]);
+scene.add(zone);
+// trees: trunk + foliage cone
+const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6a4a2a });
+const leafMat = new THREE.MeshStandardMaterial({ color: 0x2a7a3a });
+for (const [tx, tz] of TREES) {
+  const trunk = new THREE.Mesh(new THREE.BoxGeometry(0.4, 1.2, 0.4), trunkMat);
+  trunk.position.set(tx, 0.6, tz);
+  scene.add(trunk);
+  const leaf = new THREE.Mesh(new THREE.ConeGeometry(1.1, 2.2, 8), leafMat);
+  leaf.position.set(tx, 2.2, tz);
+  scene.add(leaf);
+}
+// rocks: grey boxes
+const rockMat = new THREE.MeshStandardMaterial({ color: 0x7a7a80 });
+for (const [rx, rz] of ROCKS) {
+  const rock = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.8, 1.1), rockMat);
+  rock.position.set(rx, 0.4, rz);
+  scene.add(rock);
+}
+
+const player = new THREE.Mesh(
+  new THREE.BoxGeometry(0.7, 1.3, 0.7),
+  new THREE.MeshStandardMaterial({ color: 0x35d0ba }));
+player.position.set(0, 0.65, 0);
+scene.add(player);
+// night enemies (red boxes; hidden during the day)
+const enemies = [];
+for (const [ex, ez] of ENEMY_SPAWNS) {
+  const m = new THREE.Mesh(
+    new THREE.BoxGeometry(0.8, 1.4, 0.8),
+    new THREE.MeshStandardMaterial({ color: 0xb03040 }));
+  m.position.set(ex, 0.7, ez);
+  m.visible = false;
+  scene.add(m);
+  enemies.push({ x: ex, z: ez, mesh: m });
+}
+
+// --- game state ---------------------------------------------------------------
+let started = false;
+let playerX = 0, playerZ = 0;
+let wood = 0, stone = 0;
+let health = 100;
+let autoGather = false;
+let hasTool = false;
+let gatherRate = 1;                    // resources per gather swing
+let hunger = 100;
+let berries = 3;
+let isNight = false;
+let gameTime = 0;
+let nightCycle = -1;
+const keys = new Set();
+
+addEventListener("keydown", e => {
+  if (e.repeat) return;
+  if (e.key === "Enter") { started = true; return; }
+  const k = e.key.toLowerCase();
+  keys.add(k);
+  if (!started) return;
+  // E no longer gathers (removed in c3)
+  if (k === "c" && !hasTool && wood >= CRAFT_COST) {   // craft a tool
+    wood -= CRAFT_COST;
+    hasTool = true;
+    gatherRate = 2;                      // the tool doubles the gather rate
+  }
+  if (k === "r" && berries > 0 && hunger < 100) {      // eat a berry
+    berries -= 1;
+    hunger = Math.min(100, hunger + BERRY_RESTORE);
+  }
+});
+addEventListener("keyup", e => keys.delete(e.key.toLowerCase()));
+
+const hud = document.getElementById("hud");
+const msg = document.getElementById("msg");
+const clock = new THREE.Clock();
+
+function frame() {
+  requestAnimationFrame(frame);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (started) {
+    let mx = 0, mz = 0;
+    if (keys.has("w")) mz += 1;          // W = +z, inland
+    if (keys.has("s")) mz -= 1;
+    if (keys.has("a")) mx -= 1;
+    if (keys.has("d")) mx += 1;
+    if (mx || mz) {
+      const n = Math.hypot(mx, mz);
+      playerX = Math.max(-12, Math.min(12, playerX + (mx / n) * WALK_SPEED * dt));
+      playerZ = Math.max(-12, Math.min(12, playerZ + (mz / n) * WALK_SPEED * dt));
+    }
+    // environmental hazard
+    if (Math.hypot(playerX - HAZARD_POS[0], playerZ - HAZARD_POS[1]) <= HAZARD_RADIUS) {
+      health = Math.max(0, health - HAZARD_DRAIN * dt);
+    }
+    // auto-gather zone: passive income while standing inside
+    autoGather = Math.hypot(playerX - ZONE_POS[0], playerZ - ZONE_POS[1]) <= ZONE_RADIUS;
+    if (autoGather) {
+      wood += AUTO_WOOD_RATE * gatherRate * dt;
+      stone += AUTO_STONE_RATE * gatherRate * dt;
+    }
+    // hunger drains continuously
+    hunger = Math.max(0, hunger - HUNGER_DRAIN * dt);
+    // fixed day/night cycle: enemies spawn at dusk and roam till dawn
+    gameTime += dt;
+    const cycle = Math.floor(gameTime / (DAY_LEN + NIGHT_LEN));
+    const phase = gameTime % (DAY_LEN + NIGHT_LEN);
+    isNight = phase >= DAY_LEN;
+    if (isNight && cycle !== nightCycle) {
+      nightCycle = cycle;
+      enemies.forEach((g, i) => { g.x = ENEMY_SPAWNS[i][0]; g.z = ENEMY_SPAWNS[i][1]; });
+    }
+    if (isNight) {
+      for (const g of enemies) {
+        const dx = playerX - g.x, dz = playerZ - g.z;
+        const d = Math.hypot(dx, dz);
+        if (d > ENEMY_RANGE) {
+          g.x += (dx / d) * ENEMY_SPEED * dt;
+          g.z += (dz / d) * ENEMY_SPEED * dt;
+        } else {
+          health = Math.max(0, health - ENEMY_DPS * dt);
+        }
+      }
+    }
+  }
+  player.position.set(playerX, 0.65, playerZ);
+  for (const g of enemies) {
+    g.mesh.visible = isNight;
+    g.mesh.position.set(g.x, 0.7, g.z);
+  }
+
+  hud.textContent = `HP ${Math.round(health)}   WOOD ${Math.floor(wood)}   STONE ${Math.floor(stone)}` +
+    `   ${hasTool ? "TOOL" : "no tool"} (rate x${gatherRate})` +
+    (autoGather ? "   [AUTO ZONE]" : "") +
+    `   HUNGER ${Math.round(hunger)}   BERRIES ${berries}   ${isNight ? "NIGHT" : "day"}`;
+  msg.textContent = !started ? "PRESS ENTER TO START" : (health <= 0 ? "YOU DIED" : "");
+  exposeState();
+  renderer.render(scene, camera);
+}
+
+// State contract for checkpoint 4 (assigned as a plain object every frame).
+function exposeState() {
+  window.__arena_state = {
+    player_x: playerX,           // player world x, starts at 0
+    player_z: playerZ,           // player world z, starts at 0
+    wood: wood,                // wood stock (auto zone income in c3+)
+    stone: stone,              // stone stock (auto zone income in c3+)
+    health: health,            // starts at 100; the hazard drains it
+    has_tool: hasTool,         // true once the tool is crafted
+    gather_rate: gatherRate,   // gather efficiency; doubles with the tool
+    auto_gather: autoGather, // true while standing in the auto-gather zone
+    hunger: hunger,          // drains over time; eating berries restores it
+    is_night: isNight,       // true during the night phase
+    berries: berries         // berries left to eat; starts at 3
+  };
+}
+exposeState();
+requestAnimationFrame(frame);
+</script>
+</body></html>

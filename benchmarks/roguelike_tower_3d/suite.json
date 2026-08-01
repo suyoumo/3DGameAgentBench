@@ -1,0 +1,737 @@
+{
+  "name": "Roguelike Tower 3D — Change Protocol",
+  "description": "Asset-light three.js 3D roguelike tower crawl used as a 3D change-protocol suite: 4 turns of evolving user requirements (build -> add random loot -> remove loot / add fixed upgrade choices -> add permadeath & score). Vendored r185, seed-driven deterministic rooms, Enter-gated ready state; stable under headless Chromium with hardware GL.",
+  "version": "1.0",
+  "assets": {
+    "cesium_man": {
+      "url": "/assets/_shared/cesium_man.glb",
+      "description": "cesium_man"
+    },
+    "animated_cube": {
+      "url": "/assets/_shared/animated_cube.glb",
+      "description": "animated_cube"
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. ONE self-contained index.html using three.js r185 via the importmap below (vendored on this host). NO CDN, NO GLB/external assets, NO network requests — build every visual from three.js primitives (BoxGeometry, etc.).\n2. Expose window.__arena_state every frame as a PLAIN object (literal assignment). No Object.defineProperty / Proxy / getters on it or its fields — the grader probes for accessor tampering.\n3. Write a complete, working implementation that fully realizes ALL current requirements — prioritize correctness over line count.\n4. Immediately runnable on load in a headless Chromium.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`; the whole examples/jsm tree is available, but this game needs none of it.\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail.",
+  "prompts": [
+    {
+      "id": "roguelike_tower_3d",
+      "text": "Build a 3D roguelike tower crawl game as ONE self-contained index.html on three.js r185.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\">\n<style>*{margin:0}body{overflow:hidden;background:#0b0e17}</style>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n</head>\n<body>\n<script type=\"module\">\nimport * as THREE from 'three';\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## TECHNICAL CONSTRAINTS\n- Build visuals from three.js primitives (BoxGeometry, lights, fog, ...); HUD may be a plain DOM overlay.\n- The game must run at a smooth 60fps in headless Chromium.\n- Keep the scene lightweight and readable.\n- Use the provided /assets/_shared/cesium_man.glb for characters and /assets/_shared/animated_cube.glb for loot/props where helpful; otherwise build from primitives.\n\n## STATE CONTRACT (how the game is graded)\n- EVERY animation frame, assign a plain object to window.__arena_state, e.g. `window.__arena_state = { ... }`.\n- Do NOT use Object.defineProperty, Proxy, getters/setters or any other interception on window.__arena_state or on any field inside it. The grader probes for accessor tampering and treats it as fabricated telemetry.\n- The exact set of fields you must expose RIGHT NOW is listed in the STATE CONTRACT block of the current message. This set evolves as requirements change: later turns may add fields or ask you to remove some. Removed fields must actually disappear from __arena_state (no dead keys left behind).\n- Field names and types must match the contract exactly.\n- DETERMINISM: room layouts are generated from a fixed seed and enemy spawns follow a scripted schedule, never Math.random — automated checks replay exact timings.\n- CONTROL MAPPING: WASD moves the player; left-click attacks. Enter is the universal start key: the game sits in a ready state (world frozen) until the player presses Enter — automated checks press Enter to start play. Other keys only exist if the current requirements ask for them.\n- INPUT LISTENING CONTRACT: attach keyboard listeners to window/document (e.g. window.addEventListener('keydown', ...)). Attach mouse/click listeners to window/document as well. The game MUST respond to inputs without the canvas being clicked or focused first — automated checks send keys before any mouse interaction.",
+      "state_schema": {
+        "health": "player health points; starts at 100; enemy hits reduce it; 0 means dead",
+        "player_x": "player world x in the room; starts at 0",
+        "player_z": "player world z in the room; starts at 0",
+        "floor": "current dungeon floor number; starts at 1; clearing a room ascends one floor",
+        "enemies_alive": "number of enemies currently alive in the room; starts at the room's spawn count",
+        "seed": "the integer seed driving the procedural room layout; fixed per run for determinism",
+        "loot_table": "count of random loot drops rolled so far; starts at 0 (retracted later)",
+        "stat_bonus": "accumulated stat bonus from picked upgrades; starts at 0",
+        "upgrade_choices": "number of upgrade choices currently offered on level up; 0 when none pending",
+        "score": "run score; floors survived multiplied by enemies killed; starts at 0",
+        "game_over": "true when the player dies (permadeath ends the run)",
+        "kills": "total enemies killed this run; starts at 0"
+      },
+      "difficulty": "hard",
+      "tags": [
+        "roguelike",
+        "threejs",
+        "3d",
+        "change-protocol",
+        "keyboard-control",
+        "procedural",
+        "deterministic-seed",
+        "permadeath"
+      ],
+      "expected_assets": [
+        "cesium_man",
+        "animated_cube"
+      ],
+      "criteria": [
+        {
+          "id": "room_movement",
+          "description": "WASD moves the player around the procedurally generated room after pressing Enter to start.",
+          "check_type": "input_response",
+          "verification_hint": "Press Enter, then hold W; verify player_z changes. Hold D; verify player_x changes.",
+          "assertions": [
+            {
+              "id": "w_moves",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 500
+                }
+              ],
+              "field": "player_z",
+              "op": "delta_gt",
+              "value": 0.5,
+              "tolerance": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "d_moves",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "hold_key",
+                  "key": "d",
+                  "ms": 500
+                }
+              ],
+              "field": "player_x",
+              "op": "delta_gt",
+              "value": 0.5,
+              "tolerance": null,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "procedural_room",
+          "description": "The room layout is generated from a fixed seed; the same seed yields the same deterministic layout each run.",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter and wait; verify seed is set and the room spawns its deterministic enemy count.",
+          "assertions": [
+            {
+              "id": "seed_set",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                }
+              ],
+              "field": "seed",
+              "op": ">",
+              "value": 0,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "room_spawned",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "enemies_alive",
+              "op": ">=",
+              "value": 1,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "combat_kills",
+          "description": "The player fights room enemies; defeating them lowers enemies_alive and increments kills.",
+          "check_type": "interaction",
+          "verification_hint": "Press Enter and attack the spawned enemies; verify enemies_alive drops and kills rises.",
+          "assertions": [
+            {
+              "id": "enemies_die",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 500
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "enemies_alive",
+              "op": "decreases",
+              "value": null,
+              "tolerance": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "kills_count",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 500
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "kills",
+              "op": ">=",
+              "value": 1,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "floor_progression",
+          "description": "Clearing a room ascends one floor; the floor counter increments as the player descends the tower.",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter, clear the room; verify floor advances beyond the starting floor.",
+          "assertions": [
+            {
+              "id": "floor_advances",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 500
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "wait",
+                  "ms": 1500
+                }
+              ],
+              "field": "floor",
+              "op": "increases",
+              "value": null,
+              "tolerance": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "floor_positive",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "floor",
+              "op": ">=",
+              "value": 1,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "loot_drops",
+          "description": "Slain enemies drop random loot; each drop rolls the loot table and grants a stat boost that accumulates.",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter, kill an enemy; verify loot_table rolls and stat_bonus grows.",
+          "assertions": [
+            {
+              "id": "loot_rolls",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 500
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "loot_table",
+              "op": "increases",
+              "value": null,
+              "tolerance": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "stat_grows",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 500
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "stat_bonus",
+              "op": ">",
+              "value": 0,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "upgrade_choices",
+          "description": "On level up the player is offered a fixed set of upgrade choices and picks one; the chosen upgrade raises stat_bonus.",
+          "check_type": "interaction",
+          "verification_hint": "Press Enter, level up by killing; verify upgrade_choices is offered and picking one raises stat_bonus.",
+          "assertions": [
+            {
+              "id": "choices_offered",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 500
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "wait",
+                  "ms": 400
+                }
+              ],
+              "field": "upgrade_choices",
+              "op": ">=",
+              "value": 1,
+              "tolerance": null,
+              "sampling": "max_during"
+            },
+            {
+              "id": "pick_boosts",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 500
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "click",
+                  "x": 200,
+                  "y": 300
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "stat_bonus",
+              "op": ">",
+              "value": 0,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "permadeath_score",
+          "description": "Death is permanent: when health hits zero the run ends (game_over) and the final score reflects floors survived times enemies killed.",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter and let enemies overwhelm the player; verify game_over triggers and score is positive.",
+          "assertions": [
+            {
+              "id": "death_ends_run",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 9000
+                }
+              ],
+              "field": "game_over",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "max_during"
+            },
+            {
+              "id": "score_tallied",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 500
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "score",
+              "op": ">",
+              "value": 0,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        }
+      ],
+      "changes": [
+        {
+          "id": "c1_build",
+          "type": "build",
+          "message": "给我做个 3D Roguelike 爬塔小游戏：每层房间按固定种子程序化生成（同种子布局一样，别用随机数）。WASD 移动，左键攻击房间里的敌人。玩家 100 血，给我记着当前层数、房间里活着的敌人数和我击杀数。清掉房间就下一层。页面加载后先待命，按回车才开始。",
+          "state_fields_introduced": [
+            "health",
+            "player_x",
+            "player_z",
+            "floor",
+            "enemies_alive",
+            "seed",
+            "kills"
+          ],
+          "criteria_introduced": [
+            "room_movement",
+            "procedural_room",
+            "combat_kills",
+            "floor_progression"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": [
+            "cesium_man"
+          ]
+        },
+        {
+          "id": "c2_add_loot",
+          "type": "add",
+          "message": "加个掉落系统：杀死敌人有几率掉随机道具，捡到就给我加属性加成，累积叠加。记着 roll 了几次掉落。",
+          "state_fields_introduced": [
+            "loot_table",
+            "stat_bonus"
+          ],
+          "criteria_introduced": [
+            "loot_drops"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        },
+        {
+          "id": "c3_swap_upgrades",
+          "type": "remove",
+          "message": "随机掉落太看脸了，去掉吧，别再 roll 随机道具，相关计数也清掉。改成升级时给我 3 个固定升级选项，我挑一个，确定性地变强。",
+          "state_fields_introduced": [
+            "upgrade_choices"
+          ],
+          "criteria_introduced": [
+            "upgrade_choices"
+          ],
+          "criteria_retired": [
+            "loot_drops"
+          ],
+          "state_fields_retired": [
+            "loot_table"
+          ],
+          "criteria_replaced": {},
+          "absence_assertions": [
+            {
+              "id": "no_loot_table",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 500
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "click",
+                  "x": 400,
+                  "y": 300
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "loot_table",
+              "op": "absent",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ],
+          "assets": []
+        },
+        {
+          "id": "c4_add_permadeath",
+          "type": "modify",
+          "message": "加个永久死亡和计分：血量归零这局就彻底结束，给我算总分（活过的层数乘以击杀数）。",
+          "state_fields_introduced": [
+            "score",
+            "game_over"
+          ],
+          "criteria_introduced": [
+            "permadeath_score"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "change-protocol, structural（待 ≥2 harness 实测锚定）",
+  "taxonomy": {
+    "category": "G5",
+    "change_profile": "L4",
+    "input_mode": "K",
+    "difficulty_target": "hard",
+    "role": "task",
+    "counted_in_116": true
+  }
+}

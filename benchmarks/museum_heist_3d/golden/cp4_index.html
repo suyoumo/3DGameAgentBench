@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><title>Museum Heist 3D — cp4</title>
+<style>*{margin:0}body{overflow:hidden;background:#0b0e17}
+#hud{position:fixed;top:10px;left:12px;color:#ecf0f1;font:16px monospace;white-space:pre;pointer-events:none;z-index:2}
+#msg{position:fixed;top:42%;width:100%;text-align:center;color:#ecf0f1;font:30px monospace;pointer-events:none;z-index:2}</style>
+<script type="importmap">
+{"imports": {"three": "/assets/_shared/three/build/three.module.min.js",
+             "three/addons/": "/assets/_shared/three/jsm/"}}
+</script>
+</head><body>
+<div id="hud"></div><div id="msg"></div>
+<script type="module">
+import * as THREE from 'three';
+// ============================================================================
+// cp4 oracle — requirements active after turn c4 (add alarm & escape):
+//   - everything from cp3 (WASD 4, Shift run 6.5 + noise, disguise via
+//     uniform pickup at (0.5, 3.0), fixed guard loop, vision cone
+//     14 / 30 deg, detection 120/s, spotted latches, Enter gate)
+//   - NEW alarm: once spotted the alarm latches on and a 30 s escape
+//     countdown starts ticking down
+//   - while the alarm sounds ALL guards converge on the player (the lead
+//     guard keeps its position exposed as guard_x/guard_z; two backup
+//     guards swarm in as visuals)
+// ============================================================================
+// CONTROLS
+//   Enter : start   |   W/A/S/D : move   |   E : pick up uniform
+//   Shift (hold) : run — noisy!   (crouch was removed in c3)
+//   Getting spotted now raises the alarm: escape before the timer ends
+// ----------------------------------------------------------------------------
+const WALK_SPEED = 4;
+const RUN_SPEED = 6.5;
+const CONE_RANGE = 14;
+const CONE_HALF_DEG = 30;
+const DETECT_RATE = 120;                 // detection/s inside the cone
+const DETECT_DECAY = 30;                 // detection/s decay outside
+const NOISE_LEVEL = 60;                  // noise while Shift is held
+const NOISE_DECAY = 40;                  // noise/s once released
+const NOISE_ALERT = 20;                  // guard hears noise above this
+const NOISE_RANGE = 15;                  // hearing radius
+const INVESTIGATE_SPEED = 4.5;
+const UNIFORM_POS = [0.5, 3.0];        // guard uniform pickup spot
+const PICKUP_RANGE = 1.5;
+const CONVERGE_SPEED = 6;            // guards close in once the alarm sounds
+const ESCAPE_TIME = 30;
+// fixed guard loop: [x, z, speed to next waypoint]
+const GUARD_LOOP = [
+  [-8, -6, 3], [-2, -6, 3], [-2, -6.5, 12], [-14, -6.5, 6]
+];
+
+// --- scene ------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0e17);
+scene.fog = new THREE.Fog(0x0b0e17, 18, 44);
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 90);
+camera.position.set(0, 10, -10);
+camera.lookAt(0, 0, 2);
+scene.add(new THREE.AmbientLight(0xffffff, 0.45));
+const sun = new THREE.DirectionalLight(0xfff0d8, 0.9);
+sun.position.set(4, 12, 6);
+scene.add(sun);
+
+const floor = new THREE.Mesh(
+  new THREE.BoxGeometry(30, 0.2, 30),
+  new THREE.MeshStandardMaterial({ color: 0x2a2430 }));
+floor.position.set(0, -0.1, 1);
+scene.add(floor);
+const wallMat = new THREE.MeshStandardMaterial({ color: 0x453a4a });
+for (const [x, z, w, d] of [[0, 16, 30, 0.6], [0, -14, 30, 0.6], [-15, 1, 0.6, 30], [15, 1, 0.6, 30]]) {
+  const wall = new THREE.Mesh(new THREE.BoxGeometry(w, 4, d), wallMat);
+  wall.position.set(x, 2, z);
+  scene.add(wall);
+}
+// exhibit pillars
+const pillarMat = new THREE.MeshStandardMaterial({ color: 0x6a5a70 });
+for (const [x, z] of [[-5, 4], [5, 4], [-5, 10], [5, 10], [0, 7]]) {
+  const p = new THREE.Mesh(new THREE.BoxGeometry(1.4, 3, 1.4), pillarMat);
+  p.position.set(x, 1.5, z);
+  scene.add(p);
+}
+// exit door marker
+const exit = new THREE.Mesh(
+  new THREE.BoxGeometry(3, 3.4, 0.3),
+  new THREE.MeshStandardMaterial({ color: 0x3a7a5a }));
+exit.position.set(0, 1.7, 15.6);
+scene.add(exit);
+
+const player = new THREE.Mesh(
+  new THREE.BoxGeometry(0.7, 1.3, 0.7),
+  new THREE.MeshStandardMaterial({ color: 0x35d0ba }));
+player.position.set(0, 0.65, 0);
+scene.add(player);
+const guard = new THREE.Mesh(
+  new THREE.BoxGeometry(0.8, 1.6, 0.8),
+  new THREE.MeshStandardMaterial({ color: 0xd0a03a }));
+guard.position.set(GUARD_LOOP[0][0], 0.8, GUARD_LOOP[0][1]);
+scene.add(guard);
+// vision cone wedge (flat fan on the floor, always facing +z)
+// (CircleGeometry lies in the XY plane; after rotation.x=-PI/2 its -y axis
+//  maps to world +z, so the fan is centered on plane angle -PI/2)
+const coneMat = new THREE.MeshBasicMaterial({ color: 0xd0a03a, transparent: true, opacity: 0.18 });
+const cone = new THREE.Mesh(new THREE.CircleGeometry(CONE_RANGE, 24, -Math.PI / 2 - THREE.MathUtils.degToRad(CONE_HALF_DEG), THREE.MathUtils.degToRad(CONE_HALF_DEG * 2)), coneMat);
+cone.rotation.x = -Math.PI / 2;
+cone.position.y = 0.05;
+scene.add(cone);
+// guard uniform pickup (vest marker on the floor)
+const uniform = new THREE.Mesh(
+  new THREE.BoxGeometry(0.9, 0.25, 0.9),
+  new THREE.MeshStandardMaterial({ color: 0xd0a03a }));
+uniform.position.set(UNIFORM_POS[0], 0.15, UNIFORM_POS[1]);
+scene.add(uniform);
+// two backup guards (visual only) that join the chase once the alarm sounds
+const backupGuards = [];
+for (const [bx, bz] of [[-14, -6], [6, -6]]) {
+  const m = new THREE.Mesh(
+    new THREE.BoxGeometry(0.8, 1.6, 0.8),
+    new THREE.MeshStandardMaterial({ color: 0x8a7030 }));
+  m.position.set(bx, 0.8, bz);
+  scene.add(m);
+  backupGuards.push({ x: bx, z: bz, mesh: m });
+}
+
+// --- game state ---------------------------------------------------------------
+let started = false;
+let playerX = 0, playerZ = 0;
+let disguised = false;
+let detection = 0;
+let spotted = false;
+let alarmActive = false;
+let escapeTimer = ESCAPE_TIME;
+let guardX = GUARD_LOOP[0][0], guardZ = GUARD_LOOP[0][1];
+let wpIdx = 1;
+let noiseLevel = 0;
+let guardAlert = false;
+let alertIdle = 0;                 // time spent below the calm threshold
+const keys = new Set();
+
+addEventListener("keydown", e => {
+  if (e.repeat) return;
+  if (e.key === "Enter") { started = true; return; }
+  const k = e.key.toLowerCase();
+  keys.add(k);
+  if (!started) return;
+  if (k === "e" && !disguised &&
+      Math.hypot(playerX - UNIFORM_POS[0], playerZ - UNIFORM_POS[1]) <= PICKUP_RANGE) {
+    disguised = true;          // guards stop checking the player
+    detection = 0;             // the meter is no longer kept
+    uniform.visible = false;
+  }
+});
+addEventListener("keyup", e => keys.delete(e.key.toLowerCase()));
+
+function inCone() {
+  if (disguised) return false;           // disguised: guards ignore the player
+  const dx = playerX - guardX, dz = playerZ - guardZ;
+  const dist = Math.hypot(dx, dz);
+  if (dist > CONE_RANGE || dz <= 0) return false;   // guard always faces +z
+  return Math.atan2(Math.abs(dx), dz) <= CONE_HALF_DEG * Math.PI / 180;
+}
+
+const hud = document.getElementById("hud");
+const msg = document.getElementById("msg");
+const clock = new THREE.Clock();
+
+function frame() {
+  requestAnimationFrame(frame);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (started) {
+    let mx = 0, mz = 0;
+    if (keys.has("w")) mz += 1;          // W = +z, deeper into the hall
+    if (keys.has("s")) mz -= 1;
+    if (keys.has("a")) mx -= 1;
+    if (keys.has("d")) mx += 1;
+    const running = keys.has("shift");
+    if (mx || mz) {
+      const n = Math.hypot(mx, mz);
+      const sp = running ? RUN_SPEED : WALK_SPEED;
+      playerX = Math.max(-14, Math.min(14, playerX + (mx / n) * sp * dt));
+      playerZ = Math.max(-13, Math.min(15, playerZ + (mz / n) * sp * dt));
+    }
+    // detection meter
+    if (inCone()) {
+      detection = Math.min(100, detection + DETECT_RATE * dt);
+      if (detection >= 100) spotted = true;
+    } else {
+      detection = Math.max(0, detection - DETECT_DECAY * dt);
+    }
+    // alarm: latches on a spotting, then the escape countdown ticks
+    if (spotted && !alarmActive) alarmActive = true;
+    if (alarmActive) escapeTimer = Math.max(0, escapeTimer - dt);
+    // noise system: Shift held = noisy; decays once released
+    if (running) noiseLevel = NOISE_LEVEL;
+    else noiseLevel = Math.max(0, noiseLevel - NOISE_DECAY * dt);
+    // a loud nearby noise sends the guard to investigate
+    const pgDist = Math.hypot(playerX - guardX, playerZ - guardZ);
+    if (noiseLevel > NOISE_ALERT && pgDist < NOISE_RANGE) {
+      guardAlert = true;
+      alertIdle = 0;
+    } else if (guardAlert) {
+      if (noiseLevel < 5) {
+        alertIdle += dt;
+        if (alertIdle > 1) guardAlert = false;   // noise settled: back to route
+      } else alertIdle = 0;
+    }
+    // guard movement: converge under the alarm, investigate noise, else patrol
+    if (alarmActive) {
+      const dx = playerX - guardX, dz = playerZ - guardZ;
+      const d = Math.hypot(dx, dz);
+      if (d > 0.3) {
+        const step = Math.min(d, CONVERGE_SPEED * dt);
+        guardX += (dx / d) * step;
+        guardZ += (dz / d) * step;
+      }
+      for (const g of backupGuards) {   // backup guards swarm in too
+        const bx = playerX - g.x, bz = playerZ - g.z;
+        const bd = Math.hypot(bx, bz);
+        if (bd > 0.5) {
+          const bs = Math.min(bd, CONVERGE_SPEED * dt);
+          g.x += (bx / bd) * bs;
+          g.z += (bz / bd) * bs;
+        }
+      }
+    } else if (guardAlert) {
+      const dx = playerX - guardX, dz = playerZ - guardZ;
+      const d = Math.hypot(dx, dz);
+      if (d > 0.3) {
+        const step = Math.min(d, INVESTIGATE_SPEED * dt);
+        guardX += (dx / d) * step;
+        guardZ += (dz / d) * step;
+      }
+    } else {
+      const [tx, tz, legSpeed] = GUARD_LOOP[wpIdx];
+      const dx = tx - guardX, dz = tz - guardZ;
+      const d = Math.hypot(dx, dz);
+      if (d < 0.05) wpIdx = (wpIdx + 1) % GUARD_LOOP.length;
+      else {
+        const step = Math.min(d, legSpeed * dt);
+        guardX += (dx / d) * step;
+        guardZ += (dz / d) * step;
+      }
+    }
+  }
+  player.position.set(playerX, 0.65, playerZ);
+  player.material.color.setHex(disguised ? 0xd0a03a : 0x35d0ba);
+  guard.position.set(guardX, 0.8, guardZ);
+  for (const g of backupGuards) g.mesh.position.set(g.x, 0.8, g.z);
+  cone.position.x = guardX;
+  cone.position.z = guardZ;
+
+  hud.textContent = `DETECTION ${Math.round(detection)}%   ${spotted ? "SPOTTED!" : "unseen"}` +
+    `   GUARD (${guardX.toFixed(1)}, ${guardZ.toFixed(1)})` +
+    `   NOISE ${Math.round(noiseLevel)}   ${guardAlert ? "GUARD ALERTED" : "guard calm"}` +
+    (disguised ? "   [DISGUISED]" : "") +
+    (alarmActive ? `   ALARM! ESCAPE ${escapeTimer.toFixed(1)}s` : "");
+  msg.textContent = !started ? "PRESS ENTER TO START" : "";
+  exposeState();
+  renderer.render(scene, camera);
+}
+
+// State contract for checkpoint 4 (assigned as a plain object every frame).
+function exposeState() {
+  window.__arena_state = {
+    player_x: playerX,       // player world x, starts at 0
+    player_z: playerZ,       // player world z, starts at 0
+    detection: detection,    // 0-100; fills inside the vision cone
+    guard_x: guardX,         // lead guard world x (fixed patrol loop)
+    guard_z: guardZ,         // lead guard world z
+    spotted: spotted,        // latches true once detection fills
+    noise_level: noiseLevel, // noise emitted by the player (Shift = noisy)
+    guard_alert: guardAlert, // true while the guard investigates a noise
+    disguised: disguised,    // true once the guard uniform is worn
+    alarm_active: alarmActive, // latches true once the player is spotted
+    escape_timer: escapeTimer  // seconds left to escape, counts down from 30
+  };
+}
+exposeState();
+requestAnimationFrame(frame);
+</script>
+</body></html>

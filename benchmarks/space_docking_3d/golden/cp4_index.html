@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><title>Space Docking 3D — cp4</title>
+<style>*{margin:0}body{overflow:hidden;background:#04060c}
+#hud{position:fixed;top:10px;left:12px;color:#ecf0f1;font:16px monospace;white-space:pre;pointer-events:none;z-index:2}
+#msg{position:fixed;top:42%;width:100%;text-align:center;color:#ecf0f1;font:30px monospace;pointer-events:none;z-index:2}</style>
+<script type="importmap">
+{"imports": {"three": "/assets/_shared/three/build/three.module.min.js",
+             "three/addons/": "/assets/_shared/three/jsm/"}}
+</script>
+</head><body>
+<div id="hud"></div><div id="msg"></div>
+<script type="module">
+import * as THREE from 'three';
+// ============================================================================
+// cp4 oracle — requirements active after turn c4 (add fuel limit + score):
+//   - everything from cp3 (auto-approach on D, A fine-tunes alignment,
+//     stand-off hover until aligned, manual thrust removed, Enter gate)
+//   - NEW fuel limit: the tank holds 100; the auto system burns 6/s and
+//     running dry before docking latches mission_failed
+//   - NEW score: a clean dock awards fuel remaining x 10
+// ============================================================================
+// CONTROLS
+//   Enter : start   |   D : engage auto-approach   |   A : fine-tune alignment
+//   (manual WASD thrust was removed in c3; QE roll is visual only)
+// ----------------------------------------------------------------------------
+const AUTO_ACCEL = 12;                   // auto-approach accel u/s^2
+const AUTO_CRUISE = 15;                  // auto-approach cruise speed u/s
+const AUTO_BURN = 6;                     // fuel/s while the auto system runs
+const PORT_X = 0, PORT_Z = 60;           // docking port position
+const DOCK_DIST = 3;
+const DOCK_SPEED = 3;
+const ALIGN_TOL = 5;                   // aligned within this many degrees
+const YAW_RATE = 25;                   // A/D heading nudge, deg/s
+
+// --- scene ------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x04060c);
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 200);
+camera.position.set(0, 10, -18);
+camera.lookAt(0, 0, 20);
+scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+const sun = new THREE.DirectionalLight(0xd8e8ff, 1.0);
+sun.position.set(8, 16, -6);
+scene.add(sun);
+// deterministic starfield (fixed formula positions, no Math.random)
+const starMat = new THREE.MeshBasicMaterial({ color: 0x9fb8d8 });
+for (let i = 0; i < 40; i++) {
+  const sx = ((i * 37) % 61) - 30, sy = ((i * 23) % 29) - 4, sz = ((i * 53) % 120) - 30;
+  const star = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.12), starMat);
+  star.position.set(sx, sy, sz);
+  scene.add(star);
+}
+// station: spine + ring + green docking port marker
+const stationMat = new THREE.MeshStandardMaterial({ color: 0x8a8f9a });
+const spine = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 14), stationMat);
+spine.position.set(PORT_X, 0, PORT_Z + 8);
+scene.add(spine);
+const ring = new THREE.Mesh(new THREE.TorusGeometry(4, 0.6, 8, 20), stationMat);
+ring.position.set(PORT_X, 0, PORT_Z + 4);
+scene.add(ring);
+const port = new THREE.Mesh(
+  new THREE.CylinderGeometry(1.2, 1.2, 0.6, 16),
+  new THREE.MeshStandardMaterial({ color: 0x3ad06a }));
+port.rotation.x = Math.PI / 2;
+port.position.set(PORT_X, 0, PORT_Z);
+scene.add(port);
+
+// ship: nose cone + hull
+const ship = new THREE.Group();
+const hull = new THREE.Mesh(
+  new THREE.BoxGeometry(1.0, 1.0, 2.4),
+  new THREE.MeshStandardMaterial({ color: 0x35d0ba }));
+ship.add(hull);
+const nose = new THREE.Mesh(
+  new THREE.ConeGeometry(0.55, 1.2, 8),
+  new THREE.MeshStandardMaterial({ color: 0x2aa898 }));
+nose.rotation.x = Math.PI / 2;
+nose.position.z = 1.8;
+ship.add(nose);
+scene.add(ship);
+
+// --- game state ---------------------------------------------------------------
+let started = false;
+let shipX = 0, shipZ = 0;
+let vx = 0, vz = 0;
+let fuel = 100;
+let docked = false;
+let roll = 0;
+let theta = 30;                        // heading offset from the port axis (deg)
+let autoApproach = false;
+let score = 0;
+let missionFailed = false;
+const keys = new Set();
+
+addEventListener("keydown", e => {
+  if (e.repeat) return;
+  if (e.key === "Enter") { started = true; return; }
+  const k = e.key.toLowerCase();
+  keys.add(k);
+  if (started && k === "d") autoApproach = true;   // D engages auto-approach
+});
+addEventListener("keyup", e => keys.delete(e.key.toLowerCase()));
+
+const hud = document.getElementById("hud");
+const msg = document.getElementById("msg");
+const clock = new THREE.Clock();
+
+function frame() {
+  requestAnimationFrame(frame);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (started && !docked && !missionFailed) {
+    // WASD/QE no longer drive the ship (removed in c3); QE roll is visual
+    if (keys.has("q")) roll -= 1.2 * dt;
+    if (keys.has("e")) roll += 1.2 * dt;
+    // the player only fine-tunes alignment: A nudges the heading toward 0
+    if (keys.has("a")) theta = Math.max(0, theta - YAW_RATE * dt);
+    if (autoApproach) {
+      // automated approach: fly to the port, stand off until aligned
+      const dist = Math.hypot(shipX - PORT_X, PORT_Z - shipZ);
+      let targetSpeed = Math.min(AUTO_CRUISE, Math.max(2, dist * 1.5));
+      if (dist <= DOCK_DIST && theta > ALIGN_TOL) targetSpeed = 0;
+      vz += Math.max(-AUTO_ACCEL * dt, Math.min(AUTO_ACCEL * dt, targetSpeed - vz));
+      vx = 0;
+      fuel = Math.max(0, fuel - AUTO_BURN * dt);
+    }
+    shipX += vx * dt;
+    shipZ += vz * dt;
+  }
+  if (docked) {
+    autoApproach = false;
+    if (score === 0) score = Math.round(fuel * 10);   // fuel-remaining bonus
+  }
+  if (!docked && fuel <= 0 && !missionFailed) {   // tank ran dry first
+    missionFailed = true;
+    autoApproach = false;
+    vx = 0; vz = 0;
+  }
+  const speed = Math.hypot(vx, vz);
+  const distance = Math.hypot(shipX - PORT_X, PORT_Z - shipZ);
+  const aligned = theta <= ALIGN_TOL;
+  if (started && !docked && distance <= DOCK_DIST && speed <= DOCK_SPEED && aligned) docked = true;
+
+  ship.position.set(shipX, 0, shipZ);
+  ship.rotation.z = roll;
+  ship.rotation.y = theta * Math.PI / 180;   // heading offset from the port axis
+
+  hud.textContent = `DIST ${distance.toFixed(1)}   SPEED ${speed.toFixed(1)}   FUEL ${Math.round(fuel)}` +
+    (docked ? "   DOCKED" : "") +
+    `   OFFSET ${theta.toFixed(1)}deg   ${aligned ? "ALIGNED" : "off-axis"}` +
+    `   ${autoApproach ? "AUTO-APPROACH" : ""}` +
+    `   SCORE ${score}${missionFailed ? "   MISSION FAILED" : ""}`;
+  msg.textContent = !started ? "PRESS ENTER TO START" : (docked ? "DOCKING COMPLETE" : (missionFailed ? "MISSION FAILED" : ""));
+  exposeState(speed, distance);
+  renderer.render(scene, camera);
+}
+
+// State contract for checkpoint 4 (assigned as a plain object every frame).
+function exposeState(speed, distance) {
+  window.__arena_state = {
+    ship_x: shipX,       // ship world x, starts at 0
+    ship_z: shipZ,       // ship world z, starts far from the station
+    distance: distance,  // distance to the docking port
+    speed: speed,        // ship speed magnitude
+    fuel: fuel,          // starts at 100; thrust burns it
+    docked: docked,      // latches true on a soft docking
+    angle_offset: theta, // heading offset from the port axis (deg)
+    aligned: theta <= ALIGN_TOL, // true within the docking tolerance
+    auto_approach: autoApproach, // true while the auto system flies the ship
+    score: score,              // fuel-remaining bonus awarded on docking
+    mission_failed: missionFailed  // true when the tank runs dry before docking
+  };
+}
+exposeState(0, Math.hypot(0 - PORT_X, PORT_Z - 0));
+requestAnimationFrame(frame);
+</script>
+</body></html>

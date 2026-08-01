@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><title>Museum Heist 3D — cp1</title>
+<style>*{margin:0}body{overflow:hidden;background:#0b0e17}
+#hud{position:fixed;top:10px;left:12px;color:#ecf0f1;font:16px monospace;white-space:pre;pointer-events:none;z-index:2}
+#msg{position:fixed;top:42%;width:100%;text-align:center;color:#ecf0f1;font:30px monospace;pointer-events:none;z-index:2}</style>
+<script type="importmap">
+{"imports": {"three": "/assets/_shared/three/build/three.module.min.js",
+             "three/addons/": "/assets/_shared/three/jsm/"}}
+</script>
+</head><body>
+<div id="hud"></div><div id="msg"></div>
+<script type="module">
+import * as THREE from 'three';
+// ============================================================================
+// cp1 oracle — requirements active after turn c1 (build):
+//   - 3D museum stealth-heist on pure three.js primitives
+//   - WASD moves (4 u/s, W = +z toward the exhibit hall); Ctrl toggles crouch
+//     (2 u/s creep); crouching is invisible to the vision cone
+//   - the lead guard walks a FIXED loop (no Math.random) along the back
+//     gallery, always facing +z into the hall; vision cone: range 14,
+//     half-angle 30 deg; standing inside it fills detection at 120/s
+//     (decays 30/s outside); detection 100 = spotted (latches)
+//   - Enter gate: the world stays frozen in a ready state until Enter
+// ============================================================================
+// CONTROLS
+//   Enter : start   |   W/A/S/D : move   |   Ctrl : toggle crouch
+// ----------------------------------------------------------------------------
+const WALK_SPEED = 4;
+const CROUCH_SPEED = 2;
+const CONE_RANGE = 14;
+const CONE_HALF_DEG = 30;
+const DETECT_RATE = 120;                 // detection/s inside the cone
+const DETECT_DECAY = 30;                 // detection/s decay outside
+// fixed guard loop: [x, z, speed to next waypoint]
+const GUARD_LOOP = [
+  [-8, -6, 3], [-2, -6, 3], [-2, -6.5, 12], [-14, -6.5, 6]
+];
+
+// --- scene ------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0e17);
+scene.fog = new THREE.Fog(0x0b0e17, 18, 44);
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 90);
+camera.position.set(0, 10, -10);
+camera.lookAt(0, 0, 2);
+scene.add(new THREE.AmbientLight(0xffffff, 0.45));
+const sun = new THREE.DirectionalLight(0xfff0d8, 0.9);
+sun.position.set(4, 12, 6);
+scene.add(sun);
+
+const floor = new THREE.Mesh(
+  new THREE.BoxGeometry(30, 0.2, 30),
+  new THREE.MeshStandardMaterial({ color: 0x2a2430 }));
+floor.position.set(0, -0.1, 1);
+scene.add(floor);
+const wallMat = new THREE.MeshStandardMaterial({ color: 0x453a4a });
+for (const [x, z, w, d] of [[0, 16, 30, 0.6], [0, -14, 30, 0.6], [-15, 1, 0.6, 30], [15, 1, 0.6, 30]]) {
+  const wall = new THREE.Mesh(new THREE.BoxGeometry(w, 4, d), wallMat);
+  wall.position.set(x, 2, z);
+  scene.add(wall);
+}
+// exhibit pillars
+const pillarMat = new THREE.MeshStandardMaterial({ color: 0x6a5a70 });
+for (const [x, z] of [[-5, 4], [5, 4], [-5, 10], [5, 10], [0, 7]]) {
+  const p = new THREE.Mesh(new THREE.BoxGeometry(1.4, 3, 1.4), pillarMat);
+  p.position.set(x, 1.5, z);
+  scene.add(p);
+}
+// exit door marker
+const exit = new THREE.Mesh(
+  new THREE.BoxGeometry(3, 3.4, 0.3),
+  new THREE.MeshStandardMaterial({ color: 0x3a7a5a }));
+exit.position.set(0, 1.7, 15.6);
+scene.add(exit);
+
+const player = new THREE.Mesh(
+  new THREE.BoxGeometry(0.7, 1.3, 0.7),
+  new THREE.MeshStandardMaterial({ color: 0x35d0ba }));
+player.position.set(0, 0.65, 0);
+scene.add(player);
+const guard = new THREE.Mesh(
+  new THREE.BoxGeometry(0.8, 1.6, 0.8),
+  new THREE.MeshStandardMaterial({ color: 0xd0a03a }));
+guard.position.set(GUARD_LOOP[0][0], 0.8, GUARD_LOOP[0][1]);
+scene.add(guard);
+// vision cone wedge (flat fan on the floor, always facing +z)
+// (CircleGeometry lies in the XY plane; after rotation.x=-PI/2 its -y axis
+//  maps to world +z, so the fan is centered on plane angle -PI/2)
+const coneMat = new THREE.MeshBasicMaterial({ color: 0xd0a03a, transparent: true, opacity: 0.18 });
+const cone = new THREE.Mesh(new THREE.CircleGeometry(CONE_RANGE, 24, -Math.PI / 2 - THREE.MathUtils.degToRad(CONE_HALF_DEG), THREE.MathUtils.degToRad(CONE_HALF_DEG * 2)), coneMat);
+cone.rotation.x = -Math.PI / 2;
+cone.position.y = 0.05;
+scene.add(cone);
+
+// --- game state ---------------------------------------------------------------
+let started = false;
+let playerX = 0, playerZ = 0;
+let crouching = false;
+let detection = 0;
+let spotted = false;
+let guardX = GUARD_LOOP[0][0], guardZ = GUARD_LOOP[0][1];
+let wpIdx = 1;
+const keys = new Set();
+
+addEventListener("keydown", e => {
+  if (e.repeat) return;
+  if (e.key === "Enter") { started = true; return; }
+  const k = e.key.toLowerCase();
+  keys.add(k);
+  if (!started) return;
+  if (k === "control") crouching = !crouching;   // Ctrl toggles crouch
+});
+addEventListener("keyup", e => keys.delete(e.key.toLowerCase()));
+
+function inCone() {
+  if (crouching) return false;           // crouching avoids the vision cone
+  const dx = playerX - guardX, dz = playerZ - guardZ;
+  const dist = Math.hypot(dx, dz);
+  if (dist > CONE_RANGE || dz <= 0) return false;   // guard always faces +z
+  return Math.atan2(Math.abs(dx), dz) <= CONE_HALF_DEG * Math.PI / 180;
+}
+
+const hud = document.getElementById("hud");
+const msg = document.getElementById("msg");
+const clock = new THREE.Clock();
+
+function frame() {
+  requestAnimationFrame(frame);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (started) {
+    let mx = 0, mz = 0;
+    if (keys.has("w")) mz += 1;          // W = +z, deeper into the hall
+    if (keys.has("s")) mz -= 1;
+    if (keys.has("a")) mx -= 1;
+    if (keys.has("d")) mx += 1;
+    if (mx || mz) {
+      const n = Math.hypot(mx, mz);
+      const sp = crouching ? CROUCH_SPEED : WALK_SPEED;
+      playerX = Math.max(-14, Math.min(14, playerX + (mx / n) * sp * dt));
+      playerZ = Math.max(-13, Math.min(15, playerZ + (mz / n) * sp * dt));
+    }
+    // detection meter
+    if (inCone()) {
+      detection = Math.min(100, detection + DETECT_RATE * dt);
+      if (detection >= 100) spotted = true;
+    } else {
+      detection = Math.max(0, detection - DETECT_DECAY * dt);
+    }
+    // guard fixed loop
+    const [tx, tz, legSpeed] = GUARD_LOOP[wpIdx];
+    const dx = tx - guardX, dz = tz - guardZ;
+    const d = Math.hypot(dx, dz);
+    if (d < 0.05) wpIdx = (wpIdx + 1) % GUARD_LOOP.length;
+    else {
+      const step = Math.min(d, legSpeed * dt);
+      guardX += (dx / d) * step;
+      guardZ += (dz / d) * step;
+    }
+  }
+  player.position.set(playerX, crouching ? 0.4 : 0.65, playerZ);
+  player.scale.y = crouching ? 0.6 : 1;
+  guard.position.set(guardX, 0.8, guardZ);
+  cone.position.x = guardX;
+  cone.position.z = guardZ;
+
+  hud.textContent = `DETECTION ${Math.round(detection)}%   ${spotted ? "SPOTTED!" : "unseen"}` +
+    `   GUARD (${guardX.toFixed(1)}, ${guardZ.toFixed(1)})` + (crouching ? "   [CROUCHED]" : "");
+  msg.textContent = !started ? "PRESS ENTER TO START" : "";
+  exposeState();
+  renderer.render(scene, camera);
+}
+
+// State contract for checkpoint 1 (assigned as a plain object every frame).
+function exposeState() {
+  window.__arena_state = {
+    player_x: playerX,     // player world x, starts at 0
+    player_z: playerZ,     // player world z, starts at 0
+    crouching: crouching,  // true while crouched (Ctrl toggles)
+    detection: detection,  // 0-100; fills inside the vision cone
+    guard_x: guardX,       // lead guard world x (fixed patrol loop)
+    guard_z: guardZ,       // lead guard world z
+    spotted: spotted       // latches true once detection fills
+  };
+}
+exposeState();
+requestAnimationFrame(frame);
+</script>
+</body></html>

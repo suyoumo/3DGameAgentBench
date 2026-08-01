@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><title>Breakout — cp2</title>
+<style>*{margin:0}body{overflow:hidden;background:#111}canvas{display:block;background:#1a1a2e}</style>
+</head><body>
+<canvas id="game" width="800" height="600"></canvas>
+<script>
+"use strict";
+// ============================================================================
+// cp2 oracle — requirements active after turn c2 (add):
+//   - everything from c1 (arrow keys, Enter serve, 40 bricks, 3 lives)
+//   - combo system: consecutive brick hits without losing the ball increment
+//     combo_count; a brick scores 10 * (1 + 0.5 * combo_count); losing a ball
+//     resets combo_count to 0
+//   - brick-break particle burst; particles_active is true while any burst is
+//     on screen (bursts fade slowly, spanning the gap between two brick hits)
+// ============================================================================
+const cv = document.getElementById("game"), ctx = cv.getContext("2d");
+const W = 800, H = 600;
+
+const LAUNCH_SPEED = 5;
+const paddle = { w: 100, h: 12, y: 540, x: 400, speed: 6 };
+const ball = { r: 8, x: 400, y: 520, vx: 0, vy: -LAUNCH_SPEED };
+
+const ROWS = 5, COLS = 8, BW = 90, BH = 24, GAP = 8, OFFX = 8, OFFY = 60;
+const ROW_COLORS = ["#e74c3c", "#e67e22", "#f1c40f", "#2ecc71", "#3498db"];
+let bricks = [];
+function buildBricks() {
+  bricks = [];
+  for (let r = 0; r < ROWS; r++)
+    for (let c = 0; c < COLS; c++)
+      bricks.push({ x: OFFX + c * (BW + GAP), y: OFFY + r * (BH + GAP), alive: true, color: ROW_COLORS[r] });
+}
+buildBricks();
+
+let score = 0, lives = 3, gameOver = false, gameWon = false;
+let combo = 0;
+let served = false; // ball stays put until the player presses Enter
+let particles = [];
+const keys = {};
+window.addEventListener("keydown", e => {
+  keys[e.key] = true;
+  if (e.key === "Enter") served = true;
+});
+window.addEventListener("keyup", e => { keys[e.key] = false; });
+
+function resetBall() {
+  ball.x = 400; ball.y = 520; ball.vx = 0; ball.vy = -LAUNCH_SPEED;
+}
+
+function spawnBurst(x, y, color) {
+  for (let i = 0; i < 14; i++) {
+    particles.push({
+      x: x, y: y,
+      vx: (Math.random() * 2 - 1) * 3.2,
+      vy: (Math.random() * 2 - 1) * 3.2 - 1,
+      life: 150 + Math.floor(Math.random() * 30),
+      maxLife: 180,
+      color: color
+    });
+  }
+}
+
+function update() {
+  // paddle input is always responsive, even before the serve
+  if (keys["ArrowLeft"]) paddle.x -= paddle.speed;
+  if (keys["ArrowRight"]) paddle.x += paddle.speed;
+  paddle.x = Math.max(paddle.w / 2, Math.min(W - paddle.w / 2, paddle.x));
+
+  // particles keep animating whenever they exist
+  for (const p of particles) {
+    p.x += p.vx; p.y += p.vy; p.vy += 0.06; p.life -= 1;
+  }
+  particles = particles.filter(p => p.life > 0);
+
+  if (!served || gameOver || gameWon) return;
+
+  ball.x += ball.vx; ball.y += ball.vy;
+
+  // walls
+  if (ball.x - ball.r < 0) { ball.x = ball.r; ball.vx = Math.abs(ball.vx); }
+  if (ball.x + ball.r > W) { ball.x = W - ball.r; ball.vx = -Math.abs(ball.vx); }
+  if (ball.y - ball.r < 0) { ball.y = ball.r; ball.vy = Math.abs(ball.vy); }
+
+  // paddle (bounce angle depends on hit offset, speed preserved)
+  if (ball.vy > 0 &&
+      ball.y + ball.r >= paddle.y && ball.y + ball.r <= paddle.y + paddle.h + ball.r &&
+      Math.abs(ball.x - paddle.x) <= paddle.w / 2 + ball.r) {
+    const off = Math.max(-1, Math.min(1, (ball.x - paddle.x) / (paddle.w / 2)));
+    const ang = off * Math.PI / 3;
+    const sp = Math.hypot(ball.vx, ball.vy);
+    ball.vx = sp * Math.sin(ang); ball.vy = -sp * Math.cos(ang);
+    ball.y = paddle.y - ball.r;
+  }
+
+  // bricks (at most one brick per frame)
+  for (const b of bricks) {
+    if (!b.alive) continue;
+    if (ball.x + ball.r >= b.x && ball.x - ball.r <= b.x + BW &&
+        ball.y + ball.r >= b.y && ball.y - ball.r <= b.y + BH) {
+      b.alive = false;
+      ball.vy = -ball.vy;
+      score += Math.round(10 * (1 + 0.5 * combo));
+      combo += 1;
+      spawnBurst(b.x + BW / 2, b.y + BH / 2, b.color);
+      break;
+    }
+  }
+
+  // bottom: miss costs a life, resets the combo and re-serves
+  if (ball.y - ball.r > H) {
+    lives -= 1;
+    combo = 0;
+    if (lives <= 0) { lives = 0; gameOver = true; ball.vx = 0; ball.vy = 0; }
+    else resetBall();
+  }
+
+  if (bricks.every(b => !b.alive)) { gameWon = true; ball.vx = 0; ball.vy = 0; }
+}
+
+function draw() {
+  ctx.fillStyle = "#1a1a2e"; ctx.fillRect(0, 0, W, H);
+  // brick grid with outlines
+  for (const b of bricks) {
+    if (!b.alive) continue;
+    ctx.fillStyle = b.color; ctx.fillRect(b.x, b.y, BW, BH);
+    ctx.strokeStyle = "rgba(0,0,0,0.35)"; ctx.strokeRect(b.x, b.y, BW, BH);
+  }
+  // particle bursts (fade out over their lifetime)
+  for (const p of particles) {
+    ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+    ctx.fillStyle = p.color; ctx.fillRect(p.x - 2, p.y - 2, 4, 4);
+  }
+  ctx.globalAlpha = 1;
+  // paddle and ball
+  ctx.fillStyle = "#ecf0f1";
+  ctx.fillRect(paddle.x - paddle.w / 2, paddle.y, paddle.w, paddle.h);
+  ctx.beginPath(); ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI * 2); ctx.fill();
+  // playfield frame and HUD
+  ctx.strokeStyle = "#34495e"; ctx.strokeRect(1, 36, W - 2, H - 37);
+  ctx.font = "18px monospace"; ctx.textAlign = "left";
+  ctx.fillText("SCORE " + score, 12, 28);
+  ctx.fillText("COMBO x" + combo, 12, 52);
+  ctx.textAlign = "right"; ctx.fillText("LIVES " + lives, W - 12, 28);
+  ctx.textAlign = "center";
+  if (!served) ctx.fillText("PRESS ENTER TO SERVE", W / 2, H / 2 + 80);
+  if (gameOver || gameWon) {
+    ctx.font = "42px monospace";
+    ctx.fillText(gameWon ? "YOU WIN!" : "GAME OVER", W / 2, H / 2);
+  }
+}
+
+// State contract for checkpoint 2 (assigned as a plain object every frame):
+function exposeState() {
+  window.__arena_state = {
+    score: score,                                    // current score, starts at 0
+    lives: lives,                                    // remaining lives, starts at 3
+    paddle_x: paddle.x,                              // paddle center x (px)
+    ball_pos: { x: ball.x, y: ball.y },              // ball center {x, y} (px)
+    ball_speed: Math.hypot(ball.vx, ball.vy),        // speed magnitude (px/frame)
+    bricks_remaining: bricks.filter(b => b.alive).length, // unbroken bricks, starts at 40
+    game_over: gameOver,                             // true when lives reach 0
+    game_won: gameWon,                               // true when all bricks cleared
+    combo_count: combo,                              // brick hits since last lost ball
+    particles_active: particles.length > 0           // true while a burst is on screen
+  };
+}
+
+function frame() {
+  update();
+  draw();
+  exposeState();
+  requestAnimationFrame(frame);
+}
+exposeState();
+requestAnimationFrame(frame);
+</script>
+</body></html>

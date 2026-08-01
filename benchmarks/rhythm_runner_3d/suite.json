@@ -1,0 +1,767 @@
+{
+  "name": "Rhythm Runner 3D — Change Protocol",
+  "description": "Asset-less three.js 3D rhythm music runner used as a 3D change-protocol suite: 4 turns of evolving user requirements (build -> add hold notes -> remove 3-lane / replace with circular 4-direction -> add speed ramp + score multiplier). Pure three.js primitives on vendored r185, deterministic note chart, Enter-gated ready state; stable under headless Chromium with hardware GL.",
+  "version": "1.0",
+  "assets": {},
+  "system_constraints": "MANDATORY RULES:\n1. ONE self-contained index.html using three.js r185 via the importmap below (vendored on this host). NO CDN, NO GLB/external assets, NO network requests — build every visual from three.js primitives (BoxGeometry, etc.).\n2. Expose window.__arena_state every frame as a PLAIN object (literal assignment). No Object.defineProperty / Proxy / getters on it or its fields — the grader probes for accessor tampering.\n3. Write a complete, working implementation that fully realizes ALL current requirements — prioritize correctness over line count.\n4. Immediately runnable on load in a headless Chromium.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`; the whole examples/jsm tree is available, but this game needs none of it.\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail.",
+  "prompts": [
+    {
+      "id": "rhythm_runner_3d",
+      "text": "Build a 3D rhythm music runner game as ONE self-contained index.html on three.js r185.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\">\n<style>*{margin:0}body{overflow:hidden;background:#0b0e17}</style>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n</head>\n<body>\n<script type=\"module\">\nimport * as THREE from 'three';\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## TECHNICAL CONSTRAINTS\n- three.js primitives only (BoxGeometry, lights, fog, ...). NO GLB assets, NO external files, NO CDN, NO network requests.\n- The game must run at a smooth 60fps in headless Chromium.\n- Keep the scene lightweight: a track with lanes, falling note boxes, a hit zone line; HUD may be plain DOM overlay.\n\n## STATE CONTRACT (how the game is graded)\n- EVERY animation frame, assign a plain object to window.__arena_state, e.g. `window.__arena_state = { score, ... }`.\n- Do NOT use Object.defineProperty, Proxy, getters/setters or any other interception on window.__arena_state or on any field inside it. The grader probes for accessor tampering and treats it as fabricated telemetry.\n- The exact set of fields you must expose RIGHT NOW is listed in the STATE CONTRACT block of the current message. This set evolves as requirements change: later turns may add fields or ask you to remove some. Removed fields must actually disappear from __arena_state (no dead keys left behind).\n- Field names and types must match the contract exactly.\n- DETERMINISM: the note chart is a fixed scripted sequence (fixed spawn times and lanes), never Math.random — automated checks replay exact timings. Notes fall at a constant speed so hit timing is predictable.\n- CONTROL MAPPING: D/F/J keys correspond to the three lanes (left/middle/right). Enter is the universal start key: the game sits in a ready state (world frozen) until the player presses Enter — automated checks press Enter to start play. Other keys only exist if the current requirements ask for them.\n- INPUT LISTENING CONTRACT: attach keyboard listeners to window/document (e.g. window.addEventListener('keydown', ...)). The game MUST respond to keys without the canvas being clicked or focused first — automated checks send keys before any mouse interaction.",
+      "state_schema": {
+        "score": "cumulative score, starts at 0; perfect hit adds 100, good hit adds 50, miss adds 0",
+        "combo": "current combo count of consecutive non-miss hits, starts at 0; resets on miss",
+        "last_judgment": "string: 'perfect', 'good', or 'miss' for the most recent note judgment; empty string before any note",
+        "notes_hit": "total notes successfully hit (perfect or good), starts at 0",
+        "notes_missed": "total notes missed, starts at 0",
+        "hold_active": "true while a hold note is being sustained (key held down during hold duration)",
+        "hold_progress": "progress through the current hold note from 0.0 to 1.0; 0 when no hold is active",
+        "direction_last": "string: 'up', 'down', 'left', or 'right' for the last arrow key pressed; empty string before any input",
+        "direction_hits": "total successful hits in circular 4-direction mode, starts at 0",
+        "bpm": "current beats per minute, starts at 120; increases over time in speed ramp mode",
+        "score_multiplier": "current score multiplier, starts at 1.0; increases by 0.5 for every 10 combo"
+      },
+      "difficulty": "hard",
+      "tags": [
+        "rhythm",
+        "threejs",
+        "3d",
+        "change-protocol",
+        "music",
+        "keyboard-control",
+        "deterministic-chart",
+        "timing-judgment"
+      ],
+      "expected_assets": [],
+      "criteria": [
+        {
+          "id": "note_falling",
+          "description": "Notes fall from the top toward the hit zone at a constant speed on a fixed chart. The note chart is deterministic and scripted.",
+          "check_type": "physics",
+          "verification_hint": "Press Enter and wait; verify notes_hit or notes_missed increases as notes reach the hit zone and time passes.",
+          "assertions": [
+            {
+              "id": "notes_reach_hitzone",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 5000
+                }
+              ],
+              "field": "notes_missed",
+              "op": ">=",
+              "value": 1,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "score_starts_zero",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 100
+                }
+              ],
+              "field": "score",
+              "op": "==",
+              "value": 0,
+              "tolerance": 0,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "timing_judgment",
+          "description": "Pressing the correct lane key when a note is in the hit zone produces a judgment: perfect (within tight window) or good (within loose window). Missing produces miss. last_judgment records the most recent result.",
+          "check_type": "input_response",
+          "verification_hint": "Press Enter, wait for a note in lane 1, press D at the right time; verify last_judgment becomes 'perfect' or 'good' and notes_hit increases.",
+          "assertions": [
+            {
+              "id": "hit_produces_judgment",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1800
+                },
+                {
+                  "type": "press_key",
+                  "key": "d"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                }
+              ],
+              "field": "notes_hit",
+              "op": ">=",
+              "value": 1,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "judgment_recorded",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1800
+                },
+                {
+                  "type": "press_key",
+                  "key": "d"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                }
+              ],
+              "field": "last_judgment",
+              "op": "matches_regex",
+              "value": "^(perfect|good)$",
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "combo_system",
+          "description": "Consecutive non-miss hits build the combo counter. A miss resets combo to 0. Score accumulates based on judgments.",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter, hit multiple notes in sequence; verify combo increases above 1 and score grows.",
+          "assertions": [
+            {
+              "id": "combo_builds",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1800
+                },
+                {
+                  "type": "press_key",
+                  "key": "d"
+                },
+                {
+                  "type": "wait",
+                  "ms": 800
+                },
+                {
+                  "type": "press_key",
+                  "key": "f"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "combo",
+              "op": ">=",
+              "value": 2,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "score_accumulates",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1800
+                },
+                {
+                  "type": "press_key",
+                  "key": "d"
+                },
+                {
+                  "type": "wait",
+                  "ms": 800
+                },
+                {
+                  "type": "press_key",
+                  "key": "f"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "score",
+              "op": ">=",
+              "value": 50,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "hold_notes",
+          "description": "Hold notes require pressing and holding the lane key for a duration. hold_active is true while sustaining, and hold_progress tracks completion from 0 to 1. Releasing early counts as a miss.",
+          "check_type": "input_response",
+          "verification_hint": "Press Enter, wait for a hold note, press and hold D; verify hold_active becomes true and hold_progress increases toward 1.0.",
+          "assertions": [
+            {
+              "id": "hold_activates",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 3800
+                },
+                {
+                  "type": "hold_key",
+                  "key": "d",
+                  "ms": 500
+                }
+              ],
+              "field": "hold_active",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "max_during"
+            },
+            {
+              "id": "hold_progress_advances",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 3800
+                },
+                {
+                  "type": "hold_key",
+                  "key": "d",
+                  "ms": 800
+                }
+              ],
+              "field": "hold_progress",
+              "op": ">",
+              "value": 0,
+              "tolerance": null,
+              "sampling": "max_during"
+            }
+          ]
+        },
+        {
+          "id": "circular_direction_mode",
+          "description": "The 3-lane system is replaced by circular 4-direction input using arrow keys (up/down/left/right). Notes approach from 4 directions and the player must press the matching arrow key. direction_last records the last key pressed.",
+          "check_type": "input_response",
+          "verification_hint": "Press Enter, press ArrowUp when a note arrives from above; verify direction_last becomes 'up' and direction_hits increases.",
+          "assertions": [
+            {
+              "id": "arrow_up_registers",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1800
+                },
+                {
+                  "type": "press_key",
+                  "key": "ArrowUp"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                }
+              ],
+              "field": "direction_last",
+              "op": "==",
+              "value": "up",
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "direction_hit_counts",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1800
+                },
+                {
+                  "type": "press_key",
+                  "key": "ArrowUp"
+                },
+                {
+                  "type": "wait",
+                  "ms": 800
+                },
+                {
+                  "type": "press_key",
+                  "key": "ArrowDown"
+                },
+                {
+                  "type": "wait",
+                  "ms": 800
+                },
+                {
+                  "type": "press_key",
+                  "key": "ArrowLeft"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "direction_hits",
+              "op": ">=",
+              "value": 1,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "lane_keys_disabled",
+          "description": "After switching to circular mode, the old D/F/J lane keys no longer produce hits. Only arrow keys are valid input.",
+          "check_type": "input_response",
+          "verification_hint": "Press Enter, press D/F/J keys; verify direction_hits does not increase (lane keys disabled).",
+          "assertions": [
+            {
+              "id": "dfj_no_effect",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1800
+                },
+                {
+                  "type": "press_key",
+                  "key": "d"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "f"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "j"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "direction_hits",
+              "op": "==",
+              "value": 0,
+              "tolerance": 0,
+              "sampling": "final"
+            },
+            {
+              "id": "direction_last_empty_after_dfj",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "d"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                }
+              ],
+              "field": "direction_last",
+              "op": "==",
+              "value": "",
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "speed_ramp",
+          "description": "BPM increases over time: starting at 120 BPM, it ramps up continuously during play. Notes fall faster as BPM grows.",
+          "check_type": "physics",
+          "verification_hint": "Press Enter and wait; verify bpm increases above the starting value of 120 over time.",
+          "assertions": [
+            {
+              "id": "bpm_increases",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 8000
+                }
+              ],
+              "field": "bpm",
+              "op": "increases",
+              "value": null,
+              "tolerance": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "bpm_starts_at_120",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 100
+                }
+              ],
+              "field": "bpm",
+              "op": "==",
+              "value": 120,
+              "tolerance": 0,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "score_multiplier_system",
+          "description": "The score multiplier increases by 0.5 for every 10 combo achieved. Starting at 1.0, reaching 10 combo makes it 1.5, 20 combo makes it 2.0, etc.",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter, build combo by hitting notes; verify score_multiplier increases above 1.0 after sustaining combo.",
+          "assertions": [
+            {
+              "id": "multiplier_starts_at_1",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 100
+                }
+              ],
+              "field": "score_multiplier",
+              "op": "==",
+              "value": 1.0,
+              "tolerance": 0.01,
+              "sampling": "final"
+            },
+            {
+              "id": "multiplier_grows_with_combo",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1800
+                },
+                {
+                  "type": "press_key",
+                  "key": "ArrowUp"
+                },
+                {
+                  "type": "wait",
+                  "ms": 500
+                },
+                {
+                  "type": "press_key",
+                  "key": "ArrowDown"
+                },
+                {
+                  "type": "wait",
+                  "ms": 500
+                },
+                {
+                  "type": "press_key",
+                  "key": "ArrowLeft"
+                },
+                {
+                  "type": "wait",
+                  "ms": 500
+                },
+                {
+                  "type": "press_key",
+                  "key": "ArrowRight"
+                },
+                {
+                  "type": "wait",
+                  "ms": 500
+                },
+                {
+                  "type": "press_key",
+                  "key": "ArrowUp"
+                },
+                {
+                  "type": "wait",
+                  "ms": 500
+                },
+                {
+                  "type": "press_key",
+                  "key": "ArrowDown"
+                },
+                {
+                  "type": "wait",
+                  "ms": 500
+                },
+                {
+                  "type": "press_key",
+                  "key": "ArrowLeft"
+                },
+                {
+                  "type": "wait",
+                  "ms": 500
+                },
+                {
+                  "type": "press_key",
+                  "key": "ArrowRight"
+                },
+                {
+                  "type": "wait",
+                  "ms": 500
+                },
+                {
+                  "type": "press_key",
+                  "key": "ArrowUp"
+                },
+                {
+                  "type": "wait",
+                  "ms": 500
+                },
+                {
+                  "type": "press_key",
+                  "key": "ArrowDown"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "score_multiplier",
+              "op": ">=",
+              "value": 1.5,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        }
+      ],
+      "changes": [
+        {
+          "id": "c1_build",
+          "type": "build",
+          "message": "给我做一个 3D 节奏跑酷游戏：三条轨道，音符方块从上方落下来，落到底部判定线时按对应按键（D/F/J 对应左/中/右轨道）。判定分 perfect（精确命中加 100 分）和 good（偏差命中加 50 分），没按就是 miss。连续不 miss 累加连击数，miss 了连击归零。音符谱面是固定脚本（别用随机数）。按回车开始。",
+          "state_fields_introduced": [
+            "score",
+            "combo",
+            "last_judgment",
+            "notes_hit",
+            "notes_missed"
+          ],
+          "criteria_introduced": [
+            "note_falling",
+            "timing_judgment",
+            "combo_system"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        },
+        {
+          "id": "c2_add_hold_notes",
+          "type": "add",
+          "message": "加长按音符：有些音符需要按住对应键一段时间（音符是个长条），按住期间算持续命中，提前松手算 miss。给我一个状态表示当前是否在长按中，以及长按进度（0 到 1）。",
+          "state_fields_introduced": [
+            "hold_active",
+            "hold_progress"
+          ],
+          "criteria_introduced": [
+            "hold_notes"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        },
+        {
+          "id": "c3_remove_lanes_add_circular",
+          "type": "remove",
+          "message": "三轨道太单调了，去掉。D/F/J 键不再有任何效果。换成圆形四方向模式：音符从上/下/左/右四个方向飞来，用方向键（ArrowUp/ArrowDown/ArrowLeft/ArrowRight）对应击打。记录最后按的方向和四方向模式下的命中总数。",
+          "state_fields_introduced": [
+            "direction_last",
+            "direction_hits"
+          ],
+          "criteria_introduced": [
+            "circular_direction_mode",
+            "lane_keys_disabled"
+          ],
+          "criteria_retired": [
+            "hold_notes",
+            "timing_judgment",
+            "combo_system"
+          ],
+          "state_fields_retired": [
+            "hold_active",
+            "hold_progress"
+          ],
+          "criteria_replaced": {
+            "timing_judgment": {
+              "id": "timing_judgment",
+              "description": "Pressing the correct arrow key when a note is in the hit zone produces a judgment: perfect or good. Missing produces miss. last_judgment records the most recent result. Only arrow keys are valid.",
+              "check_type": "input_response",
+              "verification_hint": "Press Enter, wait for a note, press the matching arrow key; verify last_judgment becomes 'perfect' or 'good' and notes_hit increases.",
+              "assertions": [
+                {
+                  "id": "arrow_hit_produces_judgment",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "press_key",
+                      "key": "Enter"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 1800
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "ArrowUp"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 200
+                    }
+                  ],
+                  "field": "notes_hit",
+                  "op": ">=",
+                  "value": 1,
+                  "tolerance": null,
+                  "sampling": "final"
+                },
+                {
+                  "id": "arrow_judgment_recorded",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "press_key",
+                      "key": "Enter"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 1800
+                    },
+                    {
+                      "type": "press_key",
+                      "key": "ArrowUp"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 200
+                    }
+                  ],
+                  "field": "last_judgment",
+                  "op": "matches_regex",
+                  "value": "^(perfect|good)$",
+                  "tolerance": null,
+                  "sampling": "final"
+                }
+              ]
+            }
+          },
+          "absence_assertions": [],
+          "assets": []
+        },
+        {
+          "id": "c4_add_speed_multiplier",
+          "type": "modify",
+          "message": "加速度递增：BPM 从 120 开始，随时间持续加快，音符下落越来越快。另外加个分数倍率：初始 1.0 倍，每累计 10 连击倍率加 0.5（10 连击 = 1.5 倍，20 连击 = 2.0 倍）。",
+          "state_fields_introduced": [
+            "bpm",
+            "score_multiplier"
+          ],
+          "criteria_introduced": [
+            "speed_ramp",
+            "score_multiplier_system"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "change-protocol, structural（待 ≥2 harness 实测锚定）",
+  "taxonomy": {
+    "category": "G14",
+    "change_profile": "L4",
+    "input_mode": "K",
+    "difficulty_target": "hard",
+    "role": "task",
+    "counted_in_116": true
+  }
+}

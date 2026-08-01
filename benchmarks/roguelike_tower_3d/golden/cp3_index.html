@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><title>Roguelike Tower 3D — cp3</title>
+<style>*{margin:0}body{overflow:hidden;background:#0b0e17}
+#hud{position:fixed;top:10px;left:12px;color:#ecf0f1;font:16px monospace;white-space:pre;pointer-events:none;z-index:2}
+#msg{position:fixed;top:42%;width:100%;text-align:center;color:#ecf0f1;font:30px monospace;pointer-events:none;z-index:2}</style>
+<script type="importmap">
+{"imports": {"three": "/assets/_shared/three/build/three.module.min.js",
+             "three/addons/": "/assets/_shared/three/jsm/"}}
+</script>
+</head><body>
+<div id="hud"></div><div id="msg"></div>
+<script type="module">
+import * as THREE from 'three';
+// ============================================================================
+// cp3 oracle — requirements active after turn c3 (remove loot, add upgrade choices):
+//   - 3D roguelike tower crawl on pure three.js primitives
+//   - rooms are laid out from a FIXED integer seed via a seeded LCG
+//     (never Math.random); the same seed reproduces the same room
+//   - WASD moves (4 u/s, W = +z); left-click swings: 25 damage to the
+//     nearest enemy within 2.5 u (any direction, no aiming needed)
+//   - enemies (90 hp) chase the player at 2.5 u/s once within 8 u and
+//     claw for 20 health/s within 1.2 u; the player has 100 health
+//   - clearing the room ascends one floor after a 1.2 s breather; the
+//     next floor spawns one more enemy than the last
+//   - REMOVED loot: kills no longer roll the loot table and the
+//     loot_table counter is gone from __arena_state
+//   - NEW upgrades: every kill levels up and offers 3 FIXED upgrade
+//     cards; click the left/middle/right screen third to pick one
+//     (+10/+12/+8 stat bonus); a 0.3 s debounce keeps combat clicks
+//     from mispicking
+//   - Enter gate: the world stays frozen in a ready state until Enter
+// ============================================================================
+// CONTROLS
+//   Enter : start   |   W/A/S/D : move   |   left-click : attack
+// ----------------------------------------------------------------------------
+const WALK_SPEED = 4;
+const ATTACK_RANGE = 2.5;
+const ATTACK_DMG = 25;
+const ENEMY_HP = 90;
+const ENEMY_CHASE = 2.5;
+const ENEMY_NOTICE = 8;
+const ENEMY_REACH = 1.2;
+const ENEMY_DPS = 20;
+const ADVANCE_DELAY = 1.2;               // breather before the next floor
+const SEED = 424242;
+
+// --- scene ------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0e17);
+scene.fog = new THREE.Fog(0x0b0e17, 14, 36);
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 80);
+camera.position.set(0, 14, -8);
+camera.lookAt(0, 0, 2);
+scene.add(new THREE.AmbientLight(0xffffff, 0.45));
+const sun = new THREE.DirectionalLight(0xfff0d8, 0.9);
+sun.position.set(5, 14, 3);
+scene.add(sun);
+
+const floorMesh = new THREE.Mesh(
+  new THREE.BoxGeometry(20, 0.2, 20),
+  new THREE.MeshStandardMaterial({ color: 0x2a2532 }));
+floorMesh.position.set(0, -0.1, 0);
+scene.add(floorMesh);
+const wallMat = new THREE.MeshStandardMaterial({ color: 0x453a4a });
+for (const [x, z, w, d] of [[0, 10, 20, 0.6], [0, -10, 20, 0.6], [-10, 0, 0.6, 20], [10, 0, 0.6, 20]]) {
+  const wall = new THREE.Mesh(new THREE.BoxGeometry(w, 3.4, d), wallMat);
+  wall.position.set(x, 1.7, z);
+  scene.add(wall);
+}
+
+// seeded LCG — the ONLY source of procedural variation (fully deterministic)
+let lcgState = SEED;
+function lcg() {
+  lcgState = (lcgState * 1103515245 + 12345) & 0x7fffffff;
+  return lcgState / 0x80000000;
+}
+// deterministic pillars from the seed
+const pillarMat = new THREE.MeshStandardMaterial({ color: 0x5a4a62 });
+for (let i = 0; i < 5; i++) {
+  const px = -8 + Math.floor(lcg() * 5) * 4;
+  const pz = -8 + Math.floor(lcg() * 5) * 4;
+  if (Math.hypot(px, pz) < 3 || Math.hypot(px, pz - 3.5) < 2.5) continue; // keep spawn lanes clear
+  const p = new THREE.Mesh(new THREE.BoxGeometry(1.2, 2.8, 1.2), pillarMat);
+  p.position.set(px, 1.4, pz);
+  scene.add(p);
+}
+
+const player = new THREE.Mesh(
+  new THREE.BoxGeometry(0.7, 1.3, 0.7),
+  new THREE.MeshStandardMaterial({ color: 0x35d0ba }));
+player.position.set(0, 0.65, 0);
+scene.add(player);
+const enemyMat = new THREE.MeshStandardMaterial({ color: 0xc04848 });
+const enemyPool = [];
+function spawnWave(count) {
+  for (const e of enemyPool) scene.remove(e.mesh);
+  enemyPool.length = 0;
+  for (let i = 0; i < count; i++) {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.8, 1.4, 0.8), enemyMat);
+    let ex, ez;
+    if (count === 1) { ex = 0; ez = 3.5; }        // floor 1: fixed opener
+    else {                                        // later floors: seeded ring
+      const a = lcg() * Math.PI * 2;
+      const r = 5 + lcg() * 3;
+      ex = Math.cos(a) * r; ez = Math.sin(a) * r;
+    }
+    mesh.position.set(ex, 0.7, ez);
+    scene.add(mesh);
+    enemyPool.push({ x: ex, z: ez, hp: ENEMY_HP, alive: true, mesh });
+  }
+}
+
+// --- game state ---------------------------------------------------------------
+let started = false;
+let playerX = 0, playerZ = 0;
+let health = 100;
+let floor = 1;
+let kills = 0;
+let statBonus = 0;
+let upgradeChoices = 0;                  // 3 while a level-up offer is open
+let offerT = 0;                          // time the offer has been open
+let advanceT = 0;                        // countdown to the next floor
+const keys = new Set();
+spawnWave(1);
+
+addEventListener("keydown", e => {
+  if (e.repeat) return;
+  if (e.key === "Enter") { started = true; return; }
+  keys.add(e.key.toLowerCase());
+});
+addEventListener("keyup", e => keys.delete(e.key.toLowerCase()));
+addEventListener("mousedown", e => {
+  if (!started || e.button !== 0) return;
+  // an open offer eats the click: pick a card by its screen third
+  if (upgradeChoices > 0) {
+    if (offerT >= 0.3) {         // debounce: combat clicks can't mispick
+      const third = innerWidth / 3;
+      statBonus += e.clientX < third ? 10 : (e.clientX < third * 2 ? 12 : 8);
+      upgradeChoices = 0;
+    }
+    return;
+  }
+  // swing: hit the nearest living enemy within reach
+  let best = null, bd = ATTACK_RANGE;
+  for (const en of enemyPool) {
+    if (!en.alive) continue;
+    const d = Math.hypot(en.x - playerX, en.z - playerZ);
+    if (d <= bd) { bd = d; best = en; }
+  }
+  if (best) {
+    best.hp -= ATTACK_DMG;
+    if (best.hp <= 0) {
+      best.alive = false;
+      best.mesh.visible = false;
+      kills += 1;
+      upgradeChoices = 3;        // level up: three fixed upgrades on offer
+      offerT = 0;
+      if (enemyPool.every(en => !en.alive)) advanceT = ADVANCE_DELAY;
+    }
+  }
+});
+
+const hud = document.getElementById("hud");
+const msg = document.getElementById("msg");
+const clock = new THREE.Clock();
+
+function frame() {
+  requestAnimationFrame(frame);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (started) {
+    let mx = 0, mz = 0;
+    if (keys.has("w")) mz += 1;          // W = +z
+    if (keys.has("s")) mz -= 1;
+    if (keys.has("a")) mx -= 1;
+    if (keys.has("d")) mx += 1;
+    if (mx || mz) {
+      const n = Math.hypot(mx, mz);
+      playerX = Math.max(-9, Math.min(9, playerX + (mx / n) * WALK_SPEED * dt));
+      playerZ = Math.max(-9, Math.min(9, playerZ + (mz / n) * WALK_SPEED * dt));
+    }
+    // enemies chase and claw
+    for (const en of enemyPool) {
+      if (!en.alive) continue;
+      const dx = playerX - en.x, dz = playerZ - en.z;
+      const d = Math.hypot(dx, dz);
+      if (d < ENEMY_REACH) {
+        health = Math.max(0, health - ENEMY_DPS * dt);
+      } else if (d < ENEMY_NOTICE) {
+        en.x += (dx / d) * ENEMY_CHASE * dt;
+        en.z += (dz / d) * ENEMY_CHASE * dt;
+      }
+      en.mesh.position.set(en.x, 0.7, en.z);
+    }
+    if (upgradeChoices > 0) offerT += dt;
+    // room cleared: ascend after the breather
+    if (advanceT > 0) {
+      advanceT -= dt;
+      if (advanceT <= 0) {
+        floor += 1;
+        spawnWave(floor);
+      }
+    }
+  }
+  player.position.set(playerX, 0.65, playerZ);
+
+  const alive = enemyPool.filter(en => en.alive).length;
+  hud.textContent = `HP ${Math.round(health)}   FLOOR ${floor}   ENEMIES ${alive}   KILLS ${kills}   SEED ${SEED}` +
+    `   BONUS +${statBonus}` +
+    (upgradeChoices > 0 ? "   LEVEL UP! click LEFT/MID/RIGHT card" : "");
+  msg.textContent = !started ? "PRESS ENTER TO START" : (health <= 0 ? "YOU DIED" : "");
+  exposeState();
+  renderer.render(scene, camera);
+}
+
+// State contract for checkpoint 3 (assigned as a plain object every frame).
+function exposeState() {
+  window.__arena_state = {
+    health: health,          // starts at 100; enemy claws reduce it
+    player_x: playerX,       // player world x, starts at 0
+    player_z: playerZ,       // player world z, starts at 0
+    floor: floor,            // current tower floor, starts at 1
+    enemies_alive: enemyPool.filter(en => en.alive).length,
+    seed: SEED,              // the fixed seed driving the room layout
+    kills: kills,            // total enemies killed this run
+    stat_bonus: statBonus,   // accumulated bonus from picked upgrades
+    upgrade_choices: upgradeChoices  // 3 while a level-up offer is open
+  };
+}
+exposeState();
+requestAnimationFrame(frame);
+</script>
+</body></html>

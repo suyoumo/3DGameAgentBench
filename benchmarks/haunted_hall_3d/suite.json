@@ -1,0 +1,672 @@
+{
+  "name": "Haunted Hall 3D — Change Protocol",
+  "description": "Asset-less three.js 3D horror atmosphere corridor used as a 3D change-protocol suite: 4 turns of evolving user requirements (build -> add sound-reactive enemy -> remove flashlight / add night vision -> add collectible notes). Pure three.js primitives on vendored r185, deterministic enemy patrol, Enter-gated ready state; stable under headless Chromium with hardware GL.",
+  "version": "1.0",
+  "assets": {},
+  "system_constraints": "MANDATORY RULES:\n1. ONE self-contained index.html using three.js r185 via the importmap below (vendored on this host). NO CDN, NO GLB/external assets, NO network requests — build every visual from three.js primitives (BoxGeometry, etc.).\n2. Expose window.__arena_state every frame as a PLAIN object (literal assignment). No Object.defineProperty / Proxy / getters on it or its fields — the grader probes for accessor tampering.\n3. Write a complete, working implementation that fully realizes ALL current requirements — prioritize correctness over line count.\n4. Immediately runnable on load in a headless Chromium.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`; the whole examples/jsm tree is available, but this game needs none of it.\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail.",
+  "prompts": [
+    {
+      "id": "haunted_hall_3d",
+      "text": "Build a 3D horror atmosphere corridor game as ONE self-contained index.html on three.js r185.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\">\n<style>*{margin:0}body{overflow:hidden;background:#000}</style>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n</head>\n<body>\n<script type=\"module\">\nimport * as THREE from 'three';\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## TECHNICAL CONSTRAINTS\n- three.js primitives only (BoxGeometry, lights, fog, ...). NO GLB assets, NO external files, NO CDN, NO network requests.\n- The game must run at a smooth 60fps in headless Chromium.\n- Keep the scene lightweight: a dark corridor with walls, dim point lights, fog; HUD may be plain DOM overlay.\n\n## STATE CONTRACT (how the game is graded)\n- EVERY animation frame, assign a plain object to window.__arena_state, e.g. `window.__arena_state = { battery, ... }`.\n- Do NOT use Object.defineProperty, Proxy, getters/setters or any other interception on window.__arena_state or on any field inside it. The grader probes for accessor tampering and treats it as fabricated telemetry.\n- The exact set of fields you must expose RIGHT NOW is listed in the STATE CONTRACT block of the current message. This set evolves as requirements change: later turns may add fields or ask you to remove some. Removed fields must actually disappear from __arena_state (no dead keys left behind).\n- Field names and types must match the contract exactly.\n- DETERMINISM: enemy patrol follows a fixed scripted path and timing, never Math.random — automated checks replay exact timings.\n- CONTROL MAPPING: WASD moves the player through the corridor. F toggles flashlight. Enter is the universal start key: the game sits in a ready state (world frozen) until the player presses Enter — automated checks press Enter to start play. Other keys only exist if the current requirements ask for them.\n- INPUT LISTENING CONTRACT: attach keyboard listeners to window/document (e.g. window.addEventListener('keydown', ...)). The game MUST respond to keys without the canvas being clicked or focused first — automated checks send keys before any mouse interaction.",
+      "state_schema": {
+        "battery": "flashlight battery percentage, starts at 100; drains 5 per second while flashlight is on; 0 means flashlight off",
+        "flashlight_on": "true when the flashlight is currently turned on and has battery",
+        "sanity": "player sanity meter from 0 to 100, starts at 100; drains slowly in darkness, faster when running; 0 means game over",
+        "player_x": "player x position in the corridor, starts at 0",
+        "player_z": "player z position in the corridor, starts at 0",
+        "enemy_distance": "distance from the player to the enemy in world units; enemy patrols a fixed loop",
+        "enemy_alerted": "true when the enemy has detected the player (triggered by running noise within detection range)",
+        "night_vision_on": "true when night vision goggles are active; lasts 8 seconds then needs recharge",
+        "night_vision_charge": "night vision recharge percentage 0-100; drains while active, recharges in darkness when off",
+        "notes_collected": "number of collectible notes picked up so far, starts at 0; total 5 notes in the corridor",
+        "sanity_restored": "total sanity points restored by collecting notes so far"
+      },
+      "difficulty": "hard",
+      "tags": [
+        "horror",
+        "threejs",
+        "3d",
+        "change-protocol",
+        "atmosphere",
+        "keyboard-control",
+        "stealth",
+        "deterministic-patrol"
+      ],
+      "expected_assets": [],
+      "criteria": [
+        {
+          "id": "corridor_movement",
+          "description": "WASD moves the player through the dark corridor. The player position updates in response to held keys.",
+          "check_type": "input_response",
+          "verification_hint": "Press Enter, then hold W for 500ms; verify player_z decreases (forward). Hold D; verify player_x increases.",
+          "assertions": [
+            {
+              "id": "w_moves_forward",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 500
+                }
+              ],
+              "field": "player_z",
+              "op": "delta_gt",
+              "value": 0.5,
+              "tolerance": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "d_moves_right",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "hold_key",
+                  "key": "d",
+                  "ms": 500
+                }
+              ],
+              "field": "player_x",
+              "op": "delta_gt",
+              "value": 0.5,
+              "tolerance": null,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "flashlight_battery",
+          "description": "F toggles the flashlight. While on, battery drains at 5 percent per second. When battery hits 0 the flashlight turns off automatically.",
+          "check_type": "input_response",
+          "verification_hint": "Press Enter, press F to turn on flashlight; verify flashlight_on is true. Wait 2 seconds; verify battery decreases by about 10.",
+          "assertions": [
+            {
+              "id": "f_toggles_flashlight",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "f"
+                },
+                {
+                  "type": "wait",
+                  "ms": 100
+                }
+              ],
+              "field": "flashlight_on",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "battery_drains_while_on",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "f"
+                },
+                {
+                  "type": "wait",
+                  "ms": 3000
+                }
+              ],
+              "field": "battery",
+              "op": "decreases",
+              "value": null,
+              "tolerance": null,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "sanity_drain",
+          "description": "Sanity drains slowly over time in the dark corridor. The sanity meter starts at 100 and decreases continuously during play.",
+          "check_type": "physics",
+          "verification_hint": "Press Enter and wait without moving; verify sanity decreases over time.",
+          "assertions": [
+            {
+              "id": "sanity_decreases_over_time",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 5000
+                }
+              ],
+              "field": "sanity",
+              "op": "decreases",
+              "value": null,
+              "tolerance": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "sanity_starts_full",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 100
+                }
+              ],
+              "field": "sanity",
+              "op": "==",
+              "value": 100,
+              "tolerance": 0,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "enemy_sound_detection",
+          "description": "The enemy patrols a fixed loop. Running (holding Shift+W) makes noise that alerts the enemy when within detection range. enemy_alerted becomes true when detected.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Press Enter, hold Shift+W to run toward the enemy patrol path; verify enemy_alerted becomes true and enemy_distance decreases.",
+          "assertions": [
+            {
+              "id": "running_alerts_enemy",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 4000
+                }
+              ],
+              "field": "enemy_alerted",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "enemy_approaches_when_alerted",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 4000
+                }
+              ],
+              "field": "enemy_distance",
+              "op": "decreases",
+              "value": null,
+              "tolerance": null,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "running_drains_sanity_faster",
+          "description": "Running (holding Shift while moving) drains sanity faster than walking. The sanity drain rate while running is at least double the idle rate.",
+          "check_type": "physics",
+          "verification_hint": "Press Enter, hold Shift+W to run for 3 seconds; verify sanity decreases more than it would idle for the same duration.",
+          "assertions": [
+            {
+              "id": "running_sanity_drain",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 3000
+                }
+              ],
+              "field": "sanity",
+              "op": "<",
+              "value": 90,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "idle_drain_slower",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 3200
+                }
+              ],
+              "field": "sanity",
+              "op": ">",
+              "value": 85,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "night_vision_system",
+          "description": "Night vision goggles (V key) replace the flashlight. They last 8 seconds on a full charge, then need recharge. night_vision_charge drains while active and recharges in darkness when off.",
+          "check_type": "input_response",
+          "verification_hint": "Press Enter, press V; verify night_vision_on is true and night_vision_charge decreases. Wait for depletion; verify night_vision_on becomes false.",
+          "assertions": [
+            {
+              "id": "v_activates_night_vision",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "v"
+                },
+                {
+                  "type": "wait",
+                  "ms": 100
+                }
+              ],
+              "field": "night_vision_on",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "charge_drains_while_active",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "v"
+                },
+                {
+                  "type": "wait",
+                  "ms": 3000
+                }
+              ],
+              "field": "night_vision_charge",
+              "op": "decreases",
+              "value": null,
+              "tolerance": null,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "night_vision_recharge",
+          "description": "When night vision is off, the charge recharges over time in the dark. After depleting, waiting recharges it back toward 100.",
+          "check_type": "physics",
+          "verification_hint": "Press Enter, activate and deplete night vision, then wait; verify night_vision_charge increases back.",
+          "assertions": [
+            {
+              "id": "recharge_after_depletion",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "v"
+                },
+                {
+                  "type": "wait",
+                  "ms": 9000
+                },
+                {
+                  "type": "wait",
+                  "ms": 5000
+                }
+              ],
+              "field": "night_vision_charge",
+              "op": ">",
+              "value": 0,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "flashlight_key_disabled",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "f"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                }
+              ],
+              "field": "night_vision_on",
+              "op": "is_false",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "collectible_notes",
+          "description": "Five notes are placed along the corridor. Walking over one collects it, incrementing notes_collected. Each note restores 10 sanity points.",
+          "check_type": "interaction",
+          "verification_hint": "Press Enter, walk forward to the first note position; verify notes_collected increases and sanity_restored increases by 10.",
+          "assertions": [
+            {
+              "id": "note_collected_on_walk",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 2000
+                }
+              ],
+              "field": "notes_collected",
+              "op": ">=",
+              "value": 1,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "note_restores_sanity",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 2000
+                }
+              ],
+              "field": "sanity_restored",
+              "op": ">=",
+              "value": 10,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "notes_reveal_progress",
+          "description": "Collecting all 5 notes reveals the full map. notes_collected reaching 5 means all lore is discovered and sanity_restored totals 50.",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter, walk the full corridor collecting all notes; verify notes_collected reaches 5 and sanity_restored reaches 50.",
+          "assertions": [
+            {
+              "id": "all_notes_collected",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 12000
+                }
+              ],
+              "field": "notes_collected",
+              "op": "==",
+              "value": 5,
+              "tolerance": 0,
+              "sampling": "final"
+            },
+            {
+              "id": "total_sanity_restored",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 12000
+                }
+              ],
+              "field": "sanity_restored",
+              "op": "==",
+              "value": 50,
+              "tolerance": 0,
+              "sampling": "final"
+            }
+          ]
+        }
+      ],
+      "changes": [
+        {
+          "id": "c1_build",
+          "type": "build",
+          "message": "给我做一个 3D 恐怖走廊游戏：一条又长又暗的走廊，WASD 移动。玩家有个手电筒，按 F 开关，开着的时候电池每秒掉 5%，电池耗尽手电自动关。还有个理智值（sanity），从 100 开始，在黑暗中会慢慢掉。氛围要恐怖：浓雾、昏暗灯光。按回车开始。",
+          "state_fields_introduced": [
+            "battery",
+            "flashlight_on",
+            "sanity",
+            "player_x",
+            "player_z"
+          ],
+          "criteria_introduced": [
+            "corridor_movement",
+            "flashlight_battery",
+            "sanity_drain"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        },
+        {
+          "id": "c2_add_enemy",
+          "type": "add",
+          "message": "加个敌人：它沿固定路线巡逻（别用随机数）。玩家跑动（按住 Shift 加速跑）会发出声音，在探测范围内会惊动敌人，敌人会追过来。跑动还会让理智掉得更快（至少是站着不动的两倍速度）。",
+          "state_fields_introduced": [
+            "enemy_distance",
+            "enemy_alerted"
+          ],
+          "criteria_introduced": [
+            "enemy_sound_detection",
+            "running_drains_sanity_faster"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        },
+        {
+          "id": "c3_remove_flashlight_add_nightvision",
+          "type": "remove",
+          "message": "手电筒太普通了，去掉。F 键不再有任何效果。换成夜视仪：按 V 键开关，满电能用 8 秒，用完自动关。关掉后在黑暗中自动充电，充满又能用。电池字段和手电状态都清掉。",
+          "state_fields_introduced": [
+            "night_vision_on",
+            "night_vision_charge"
+          ],
+          "criteria_introduced": [
+            "night_vision_system",
+            "night_vision_recharge"
+          ],
+          "criteria_retired": [
+            "flashlight_battery"
+          ],
+          "state_fields_retired": [
+            "battery",
+            "flashlight_on"
+          ],
+          "criteria_replaced": {},
+          "absence_assertions": [
+            {
+              "id": "f_key_no_effect",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "f"
+                },
+                {
+                  "type": "wait",
+                  "ms": 500
+                }
+              ],
+              "field": "night_vision_on",
+              "op": "is_false",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ],
+          "assets": []
+        },
+        {
+          "id": "c4_add_notes",
+          "type": "modify",
+          "message": "走廊里放 5 张可收集的笔记，走过去自动拾取。每捡一张恢复 10 点理智，5 张全捡完累计恢复 50 点。全部收集完揭示完整地图。记录已收集数量和累计恢复的理智值。",
+          "state_fields_introduced": [
+            "notes_collected",
+            "sanity_restored"
+          ],
+          "criteria_introduced": [
+            "collectible_notes",
+            "notes_reveal_progress"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "change-protocol, structural（待 ≥2 harness 实测锚定）",
+  "taxonomy": {
+    "category": "G13",
+    "change_profile": "L4",
+    "input_mode": "K",
+    "difficulty_target": "hard",
+    "role": "task",
+    "counted_in_116": true
+  }
+}

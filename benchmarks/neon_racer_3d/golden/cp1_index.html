@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><title>Neon Racer 3D — cp1</title>
+<style>*{margin:0}body{overflow:hidden;background:#0b0e17}
+#hud{position:fixed;top:10px;left:12px;color:#9ff5ff;font:16px monospace;white-space:pre;pointer-events:none;z-index:2;text-shadow:0 0 6px #0aa}
+#msg{position:fixed;top:42%;width:100%;text-align:center;color:#ecf0f1;font:30px monospace;pointer-events:none;z-index:2;text-shadow:0 0 12px #f0c}</style>
+<script type="importmap">
+{"imports": {"three": "/assets/_shared/three/build/three.module.min.js",
+             "three/addons/": "/assets/_shared/three/jsm/"}}
+</script>
+</head><body>
+<div id="hud"></div><div id="msg"></div>
+<script type="module">
+import * as THREE from 'three';
+// ============================================================================
+// cp1 oracle — requirements active after turn c1 (build):
+//   - neon 3D circuit racer on pure three.js primitives (no GLB, no CDN)
+//   - stadium loop (2x100 straights + 2 semicircles r=30, loop ~388.5),
+//     FIXED scripted layout: 8 checkpoints evenly spaced by arc length
+//   - WASD: W throttle (accelerate 0 -> top speed 40), A/D steer, S brake
+//   - speed ramps from 0 toward top_speed=40 and never exceeds it
+//   - checkpoint = index of last checkpoint passed (start line = 0);
+//     passing them IN ORDER advances it; passing CP0 after CP7 = lap++
+//   - Enter gate: world frozen in a ready state until Enter
+// ============================================================================
+// CONTROLS
+//   Enter : start the race (world is frozen until then)
+//   W     : throttle          S : brake
+//   A / D : steer (A turns toward -x, D toward +x)
+// ----------------------------------------------------------------------------
+const TOP_SPEED = 40;           // pinned by requirement: 最高 40
+const ACCEL = 16;               // throttle acceleration (u/s^2)
+const COAST_DECEL = 4;          // gentle coast-down when no throttle
+const BRAKE_DECEL = 24;         // S brake
+const STEER = 2.0;              // steering rate (rad/s)
+
+// --- fixed scripted track layout (deterministic, no randomness) -------------
+// Stadium centerline parametrized by arc length s:
+//   [0,100)            straight 1: (0, s)            heading +z
+//   [100,100+30π)      semicircle, center (-30,100)
+//   [...,+100)         straight 2: (-60, 100-s')     heading -z
+//   [...,+30π)         semicircle, center (-30,0)
+const R_TURN = 30, STRAIGHT = 100;
+const LOOP = 2 * STRAIGHT + 2 * Math.PI * R_TURN;   // ~388.5
+function trackPoint(s) {
+  s = ((s % LOOP) + LOOP) % LOOP;
+  if (s < STRAIGHT) return { x: 0, z: s, hx: 0, hz: 1 };
+  s -= STRAIGHT;
+  if (s < Math.PI * R_TURN) {
+    const phi = s / R_TURN;
+    return { x: -R_TURN + R_TURN * Math.cos(phi), z: STRAIGHT + R_TURN * Math.sin(phi),
+             hx: -Math.sin(phi), hz: Math.cos(phi) };
+  }
+  s -= Math.PI * R_TURN;
+  if (s < STRAIGHT) return { x: -2 * R_TURN, z: STRAIGHT - s, hx: 0, hz: -1 };
+  s -= STRAIGHT;
+  const phi = Math.PI + s / R_TURN;
+  return { x: -R_TURN + R_TURN * Math.cos(phi), z: R_TURN * Math.sin(phi),
+           hx: -Math.sin(phi), hz: Math.cos(phi) };
+}
+const N_CP = 8;
+const CP_RADIUS = 6;
+const CHECKPOINTS = [];
+for (let k = 0; k < N_CP; k++) CHECKPOINTS.push(trackPoint(k * LOOP / N_CP));
+
+// --- scene ------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0e17);
+scene.fog = new THREE.Fog(0x0b0e17, 60, 220);
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 400);
+scene.add(new THREE.AmbientLight(0xffffff, 0.65));
+const sun = new THREE.DirectionalLight(0xffffff, 0.9);
+sun.position.set(30, 60, 20);
+scene.add(sun);
+
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(500, 500),
+  new THREE.MeshStandardMaterial({ color: 0x0d1020 }));
+ground.rotation.x = -Math.PI / 2;
+ground.position.y = -0.06;
+scene.add(ground);
+const grid = new THREE.GridHelper(400, 100, 0x0f3a4a, 0x141428);
+grid.position.y = -0.03;
+scene.add(grid);
+
+// track surface: two straight slabs + two discs at the turn centers
+const asphalt = new THREE.MeshStandardMaterial({ color: 0x161a2e });
+for (const x of [0, -60]) {
+  const slab = new THREE.Mesh(new THREE.BoxGeometry(12, 0.12, 100), asphalt);
+  slab.position.set(x, 0, 50);
+  scene.add(slab);
+}
+for (const z of [0, 100]) {
+  const disc = new THREE.Mesh(new THREE.CylinderGeometry(36, 36, 0.12, 48), asphalt);
+  disc.position.set(-30, 0, z);
+  scene.add(disc);
+}
+// neon centerline glow
+{
+  const pts = [];
+  for (let i = 0; i < 128; i++) {
+    const p = trackPoint(i * LOOP / 128);
+    pts.push(new THREE.Vector3(p.x, 0.09, p.z));
+  }
+  const line = new THREE.LineLoop(
+    new THREE.BufferGeometry().setFromPoints(pts),
+    new THREE.LineBasicMaterial({ color: 0x00e5ff }));
+  scene.add(line);
+}
+// start/finish stripe
+{
+  const stripe = new THREE.Mesh(
+    new THREE.BoxGeometry(12, 0.04, 0.8),
+    new THREE.MeshBasicMaterial({ color: 0xff00c8 }));
+  stripe.position.set(0, 0.09, 0);
+  scene.add(stripe);
+}
+// checkpoint pylons
+for (let i = 0; i < N_CP; i++) {
+  const cp = CHECKPOINTS[i];
+  const pylon = new THREE.Mesh(
+    new THREE.BoxGeometry(0.5, 2.4, 0.5),
+    new THREE.MeshStandardMaterial({
+      color: 0x101020,
+      emissive: i === 0 ? 0x00ff88 : 0xff00c8, emissiveIntensity: 0.9 }));
+  pylon.position.set(cp.x, 1.2, cp.z);
+  scene.add(pylon);
+}
+
+// player car
+const car = new THREE.Group();
+{
+  const body = new THREE.Mesh(
+    new THREE.BoxGeometry(1.4, 0.5, 2.4),
+    new THREE.MeshStandardMaterial({ color: 0x181818, emissive: 0xff6a00, emissiveIntensity: 0.55 }));
+  body.position.y = 0.35;
+  car.add(body);
+  const cabin = new THREE.Mesh(
+    new THREE.BoxGeometry(0.9, 0.42, 1.0),
+    new THREE.MeshStandardMaterial({ color: 0x0a0a14, emissive: 0x222244, emissiveIntensity: 0.5 }));
+  cabin.position.set(0, 0.8, -0.2);
+  car.add(cabin);
+  const glow = new THREE.Mesh(
+    new THREE.PlaneGeometry(2.2, 3.2),
+    new THREE.MeshBasicMaterial({ color: 0x00e5ff, transparent: true, opacity: 0.28,
+      blending: THREE.AdditiveBlending, depthWrite: false }));
+  glow.rotation.x = -Math.PI / 2;
+  glow.position.y = 0.02;
+  car.add(glow);
+}
+scene.add(car);
+
+// --- game state ---------------------------------------------------------------
+let started = false;
+let gameT = 0;
+let speed = 0;                  // current forward speed, ramps toward TOP_SPEED
+let theta = 0;                  // heading angle; 0 = +z, A turns toward -x
+let px = 0, pz = 0;             // car center on the track
+let lap = 1;                    // current lap number, starts at 1
+let checkpoint = 0;             // index of last checkpoint passed (start line = 0)
+
+const keys = new Set();
+addEventListener("keydown", e => {
+  if (e.key === "Enter") { started = true; return; }
+  keys.add(e.code || e.key);
+});
+addEventListener("keyup", e => keys.delete(e.code || e.key));
+const held = c => keys.has(c);
+
+const hud = document.getElementById("hud");
+const msg = document.getElementById("msg");
+const clock = new THREE.Clock();
+
+function frame() {
+  requestAnimationFrame(frame);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (started) {
+    gameT += dt;
+    if (held("KeyW")) speed = Math.min(TOP_SPEED, speed + ACCEL * dt);
+    else if (held("KeyS")) speed = Math.max(0, speed - BRAKE_DECEL * dt);
+    else speed = Math.max(0, speed - COAST_DECEL * dt);
+    if (held("KeyA")) theta -= STEER * dt;   // steer toward -x
+    if (held("KeyD")) theta += STEER * dt;   // steer toward +x
+    px += Math.sin(theta) * speed * dt;
+    pz += Math.cos(theta) * speed * dt;
+
+    const nxt = (checkpoint + 1) % N_CP;     // checkpoints must be passed in order
+    const cp = CHECKPOINTS[nxt];
+    const dx = px - cp.x, dz = pz - cp.z;
+    if (dx * dx + dz * dz < CP_RADIUS * CP_RADIUS) {
+      checkpoint = nxt;
+      if (nxt === 0) lap += 1;               // completed the loop
+    }
+  }
+
+  car.position.set(px, 0, pz);
+  car.rotation.y = theta;
+  const fx = Math.sin(theta), fz = Math.cos(theta);
+  camera.position.set(px + fx * 13, 6.5, pz + fz * 13);
+  camera.lookAt(px, 1.2, pz);
+
+  hud.textContent = `SPEED ${speed.toFixed(1)} / ${TOP_SPEED}   LAP ${lap}   CP ${checkpoint}/${N_CP - 1}`;
+  msg.textContent = started ? "" : "PRESS ENTER TO START";
+  exposeState();
+  renderer.render(scene, camera);
+}
+
+// State contract for checkpoint 1 (assigned as a plain object every frame).
+function exposeState() {
+  window.__arena_state = {
+    speed: speed,                // ramps 0 -> top_speed, never above it
+    player_x: px,                // car center x; starts at 0
+    player_z: pz,                // car center z; starts at 0, grows as car advances
+    lap: lap,                    // starts at 1
+    checkpoint: checkpoint,      // last checkpoint passed; starts at 0
+    top_speed: TOP_SPEED         // 40
+  };
+}
+exposeState();
+requestAnimationFrame(frame);
+</script>
+</body></html>

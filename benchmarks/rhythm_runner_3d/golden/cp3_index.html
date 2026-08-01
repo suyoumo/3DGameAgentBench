@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><title>Rhythm Runner 3D — cp3</title>
+<style>*{margin:0}body{overflow:hidden;background:#0b0e17}
+#hud{position:fixed;top:10px;left:12px;color:#ecf0f1;font:16px monospace;white-space:pre;pointer-events:none;z-index:2}
+#msg{position:fixed;top:42%;width:100%;text-align:center;color:#ecf0f1;font:30px monospace;pointer-events:none;z-index:2}</style>
+<script type="importmap">
+{"imports": {"three": "/assets/_shared/three/build/three.module.min.js",
+             "three/addons/": "/assets/_shared/three/jsm/"}}
+</script>
+</head><body>
+<div id="hud"></div><div id="msg"></div>
+<script type="module">
+import * as THREE from 'three';
+// ============================================================================
+// cp3 oracle — requirements active after turn c3 (remove lanes, add circular):
+//   - the three-lane mode is GONE: D/F/J have no effect at all; hold notes
+//     and their state fields are retired with it
+//   - NEW: circular 4-direction mode — notes fly in from up/down/left/right
+//     toward the center ring; ArrowUp/ArrowDown/ArrowLeft/ArrowRight strike
+//     the matching direction; same perfect/good/miss judgment windows; the
+//     last pressed direction and the total circular-mode hits are tracked
+//   - fixed chart (no Math.random): notes at 2.0/2.9/3.85/4.6/5.4/6.2s from
+//     up/down/left/right/up/down
+// ============================================================================
+// CONTROLS
+//   Enter : start   |   Arrow keys : strike the matching direction
+// ----------------------------------------------------------------------------
+const PERFECT_WINDOW = 0.12;
+const GOOD_WINDOW = 0.35;
+const TRAVEL = 1.5;
+const R = 20;                            // spawn distance from center
+// direction -> spawn offset and key name
+const DIRS = {
+  up:    { pos: [0, -R], key: "arrowup" },
+  down:  { pos: [0, R],  key: "arrowdown" },
+  left:  { pos: [-R, 0], key: "arrowleft" },
+  right: { pos: [R, 0],  key: "arrowright" }
+};
+const KEY_DIR = {
+  arrowup: "up", arrowdown: "down", arrowleft: "left", arrowright: "right"
+};
+// fixed chart: [hit time (s), direction]
+const CHART = [
+  [2.0, "up"], [2.9, "down"], [3.85, "left"], [4.6, "right"], [5.4, "up"], [6.2, "down"]
+];
+
+// --- scene ------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0e17);
+scene.fog = new THREE.Fog(0x0b0e17, 24, 50);
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 100);
+camera.position.set(0, 14, 7);
+camera.lookAt(0, 0, 0);
+scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+const sun = new THREE.DirectionalLight(0xffffff, 1.0);
+sun.position.set(4, 12, 4);
+scene.add(sun);
+
+const pad = new THREE.Mesh(              // arena floor
+  new THREE.CylinderGeometry(9, 9, 0.2, 40),
+  new THREE.MeshStandardMaterial({ color: 0x1d2438 }));
+pad.position.y = -0.1;
+scene.add(pad);
+const ring = new THREE.Mesh(             // center judgment ring
+  new THREE.TorusGeometry(1.2, 0.08, 8, 40),
+  new THREE.MeshBasicMaterial({ color: 0x35d0ba }));
+ring.rotation.x = Math.PI / 2;
+ring.position.y = 0.05;
+scene.add(ring);
+
+const noteGeo = new THREE.BoxGeometry(0.9, 0.9, 0.9);
+const dirMats = { up: 0xe0514c, down: 0x4a90e0, left: 0xe0a04a, right: 0x9a4ae0 };
+const notes = CHART.map(([t, dir]) => {
+  const m = new THREE.Mesh(noteGeo, new THREE.MeshStandardMaterial({ color: dirMats[dir] }));
+  m.visible = false;
+  scene.add(m);
+  return { t, dir, mesh: m, state: "pending" };
+});
+
+// --- game state ---------------------------------------------------------------
+let started = false;
+let gameT = 0;
+let score = 0, combo = 0;
+let lastJudgment = "";
+let notesHit = 0, notesMissed = 0;
+let directionLast = "";
+let directionHits = 0;
+
+addEventListener("keydown", e => {
+  if (e.repeat) return;
+  if (e.key === "Enter") { started = true; return; }
+  if (!started) return;
+  const dir = KEY_DIR[e.key.toLowerCase()];
+  if (dir === undefined) return;         // d/f/j (and everything else): no effect
+  directionLast = dir;
+  strike(dir);
+});
+
+function strike(dir) {
+  let best = null, bestDt = Infinity;
+  for (const n of notes) {
+    if (n.state !== "pending" || n.dir !== dir) continue;
+    const dt = Math.abs(n.t - gameT);
+    if (dt < bestDt) { best = n; bestDt = dt; }
+  }
+  if (best && bestDt <= GOOD_WINDOW) {
+    best.state = "hit";
+    best.mesh.visible = false;
+    const perfect = bestDt <= PERFECT_WINDOW;
+    score += perfect ? 100 : 50;
+    combo += 1;
+    notesHit += 1;
+    directionHits += 1;
+    lastJudgment = perfect ? "perfect" : "good";
+  }
+}
+
+const hud = document.getElementById("hud");
+const msg = document.getElementById("msg");
+const clock = new THREE.Clock();
+
+function frame() {
+  requestAnimationFrame(frame);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (started) {
+    gameT += dt;
+    for (const n of notes) {
+      if (n.state === "pending" && gameT > n.t + GOOD_WINDOW) {
+        n.state = "missed";
+        notesMissed += 1;
+        combo = 0;
+        lastJudgment = "miss";
+      }
+      const sinceSpawn = gameT - (n.t - TRAVEL);
+      if (sinceSpawn >= 0 && sinceSpawn <= TRAVEL + 0.6 && n.state !== "hit") {
+        const k = Math.min(1.15, sinceSpawn / TRAVEL);   // 0 at spawn, 1 at center
+        const [sx, sz] = DIRS[n.dir].pos;
+        n.mesh.visible = n.state === "pending";
+        n.mesh.position.set(sx * (1 - k), 0.45, sz * (1 - k));
+      } else {
+        n.mesh.visible = false;
+      }
+    }
+  }
+  hud.textContent = `SCORE ${score}   COMBO ${combo}   ${lastJudgment.toUpperCase()}` +
+    `   HIT ${notesHit}   MISS ${notesMissed}   DIR ${directionLast || "-"} (${directionHits})`;
+  msg.textContent = !started ? "PRESS ENTER TO START" : "";
+  exposeState();
+  renderer.render(scene, camera);
+}
+
+// State contract for checkpoint 3 (assigned as a plain object every frame).
+// hold_active / hold_progress were retired in c3 and are deliberately NOT exposed.
+function exposeState() {
+  window.__arena_state = {
+    score: score,                    // cumulative; perfect 100 / good 50 / miss 0
+    combo: combo,                    // consecutive non-miss hits; resets on miss
+    last_judgment: lastJudgment,     // 'perfect' | 'good' | 'miss'; '' before any note
+    notes_hit: notesHit,             // perfect-or-good hits so far
+    notes_missed: notesMissed,       // missed notes so far
+    direction_last: directionLast,   // last arrow direction pressed; '' before any
+    direction_hits: directionHits    // successful hits in circular 4-direction mode
+  };
+}
+exposeState();
+requestAnimationFrame(frame);
+</script>
+</body></html>

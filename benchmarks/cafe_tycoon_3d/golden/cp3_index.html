@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><title>Cafe Tycoon 3D — cp3</title>
+<style>*{margin:0}body{overflow:hidden;background:#0b0e17}
+#hud{position:fixed;top:10px;left:12px;color:#ecf0f1;font:16px monospace;white-space:pre;pointer-events:none;z-index:2}
+#msg{position:fixed;top:42%;width:100%;text-align:center;color:#ecf0f1;font:30px monospace;pointer-events:none;z-index:2}</style>
+<script type="importmap">
+{"imports": {"three": "/assets/_shared/three/build/three.module.min.js",
+             "three/addons/": "/assets/_shared/three/jsm/"}}
+</script>
+</head><body>
+<div id="hud"></div><div id="msg"></div>
+<script type="module">
+import * as THREE from 'three';
+// ============================================================================
+// cp3 oracle — requirements active after turn c3 (modify: swap to auto-serve):
+//   - click-to-serve RETRACTED: clicking a waiting customer is a no-op now;
+//     there is no manual-serve code path at all
+//   - NEW staff system: press H to hire staff; staff auto-serve the front
+//     waiting customer (one serve per SERVE_TIME per staff member); wages are
+//     paid per staff per WAGE_CYCLE and deducted from gold
+//   - everything else from c1-c2 unchanged (tables, queue, menu unlock, Enter)
+// ============================================================================
+// CONTROLS
+//   Enter         : open the cafe (world is frozen until then)
+//   click floor   : place a table
+//   click counter : unlock the next drink
+//   H             : hire a staff member (auto-serves customers)
+// ----------------------------------------------------------------------------
+const WALK_SPEED = 8;
+const SERVE_TIME = 2.0;         // one staff member serves one customer per 2s
+const WAGE_EACH = 10;           // wage cost per staff per cycle
+const WAGE_CYCLE = 8.0;         // seconds between wage payments
+const DOOR = new THREE.Vector3(4.5, 0, 2.5);
+const EXIT = new THREE.Vector3(7.5, 0, 5.5);
+const SLOT_Z = -4.0;
+const SLOT_X = [-5.7, -4.3, -2.9, -1.5, -0.1, 1.3, 2.7, 4.1, 5.5, 6.9];
+// Fixed deterministic arrival schedule (game-time seconds after Enter).
+const ARRIVAL_SCHEDULE = [0.6, 2.0, 3.4, 4.8, 6.2, 7.6, 9.0, 10.4, 11.8, 13.2];
+const PRICE_TABLE = [5, 8, 12, 17, 23];
+const DRINK_NAMES = ["coffee", "latte", "mocha", "matcha", "signature"];
+
+// --- scene ------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0e17);
+scene.fog = new THREE.Fog(0x0b0e17, 30, 70);
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 120);
+camera.position.set(0, 10, 10);
+camera.lookAt(0, 0, -2);
+scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+const sun = new THREE.DirectionalLight(0xfff2dd, 1.0);
+sun.position.set(6, 12, 8);
+scene.add(sun);
+
+const floor = new THREE.Mesh(
+  new THREE.BoxGeometry(26, 0.5, 20),
+  new THREE.MeshStandardMaterial({ color: 0x2a2333 }));
+floor.position.set(0, -0.25, -2);
+scene.add(floor);
+const backWall = new THREE.Mesh(
+  new THREE.BoxGeometry(26, 8, 0.4),
+  new THREE.MeshStandardMaterial({ color: 0x1c1830 }));
+backWall.position.set(0, 4, -12);
+scene.add(backWall);
+
+// Counter (back-left) with a tall menu board above it.
+const counter = new THREE.Mesh(
+  new THREE.BoxGeometry(3.5, 1.2, 1.4),
+  new THREE.MeshStandardMaterial({ color: 0x6b4a2f }));
+counter.position.set(-12.2, 0.6, -6.2);
+scene.add(counter);
+const menuBoard = new THREE.Mesh(
+  new THREE.BoxGeometry(3.5, 5.4, 0.3),
+  new THREE.MeshStandardMaterial({ color: 0x24384a }));
+menuBoard.position.set(-12.2, 3.9, -6.2);
+scene.add(menuBoard);
+// Generous invisible hitbox covering desk + board (click target).
+const counterHit = new THREE.Mesh(
+  new THREE.BoxGeometry(5.0, 5.8, 3.6),
+  new THREE.MeshBasicMaterial({ visible: false }));
+counterHit.position.set(-12.2, 3.9, -6.2);
+scene.add(counterHit);
+
+// --- tables -------------------------------------------------------------------
+const tableTopGeo = new THREE.BoxGeometry(1.2, 0.1, 1.2);
+const tableLegGeo = new THREE.CylinderGeometry(0.08, 0.08, 0.55, 8);
+const tableMat = new THREE.MeshStandardMaterial({ color: 0x8a6a45 });
+const legMat = new THREE.MeshStandardMaterial({ color: 0x4a3a28 });
+let tables = 0;
+function placeTable(x, z) {
+  const g = new THREE.Group();
+  const top = new THREE.Mesh(tableTopGeo, tableMat);
+  top.position.y = 0.58;
+  const leg = new THREE.Mesh(tableLegGeo, legMat);
+  leg.position.y = 0.275;
+  g.add(top, leg);
+  g.position.set(x, 0, z);
+  scene.add(g);
+  tables += 1;
+}
+
+// --- customers ----------------------------------------------------------------
+const custBodyGeo = new THREE.CylinderGeometry(0.32, 0.38, 0.95, 10);
+const custHeadGeo = new THREE.SphereGeometry(0.26, 10, 10);
+const custHitGeo = new THREE.BoxGeometry(1.8, 2.0, 2.4);
+const custColors = [0xc0577a, 0x577ac0, 0x57c07a, 0xc0a457, 0x8a57c0,
+                    0xc07a57, 0x57b0c0, 0xa0c057, 0xc057b0, 0x7a8ac0];
+const customers = [];
+let spawnIdx = 0;
+
+function spawnCustomer() {
+  const g = new THREE.Group();
+  const mat = new THREE.MeshStandardMaterial({ color: custColors[customers.length % custColors.length] });
+  const body = new THREE.Mesh(custBodyGeo, mat);
+  body.position.y = 0.85;
+  const head = new THREE.Mesh(custHeadGeo, new THREE.MeshStandardMaterial({ color: 0xe8c8a0 }));
+  head.position.y = 1.58;
+  const hit = new THREE.Mesh(custHitGeo, new THREE.MeshBasicMaterial({ visible: false }));
+  hit.position.y = 1.0;
+  g.add(body, head, hit);
+  g.position.copy(DOOR);
+  scene.add(g);
+  const c = { group: g, hit: hit, state: "walk", slot: -1 };
+  customers.push(c);
+  retargetQueue();
+}
+function retargetQueue() {
+  let qi = 0;
+  for (const c of customers) {
+    if (c.state === "leave") continue;
+    c.slot = qi;
+    c.target = new THREE.Vector3(SLOT_X[qi], 0, SLOT_Z);
+    qi += 1;
+  }
+}
+function queueCount() {
+  let n = 0;
+  for (const c of customers) if (c.state === "wait") n += 1;
+  return n;
+}
+function frontCustomer() {
+  for (const c of customers) if (c.state === "wait") return c;
+  return null;
+}
+function pricePerCustomer() { return PRICE_TABLE[menuItems - 1]; }
+function serveByStaff(c) {
+  c.state = "leave";
+  c.target = EXIT.clone();
+  served += 1;
+  gold += pricePerCustomer();
+  retargetQueue();
+}
+
+// --- staff ----------------------------------------------------------------------
+const staffBodyGeo = new THREE.CylinderGeometry(0.32, 0.38, 0.95, 10);
+const staffHeadGeo = new THREE.SphereGeometry(0.26, 10, 10);
+const staffMat = new THREE.MeshStandardMaterial({ color: 0x2f8a5a });
+const staffTimers = [];   // one serve cooldown timer per hired staff member
+let staff = 0;
+let wageClock = 0;        // time since last wage payment
+
+function hireStaff() {
+  staff += 1;
+  staffTimers.push(0);
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(staffBodyGeo, staffMat);
+  body.position.y = 0.85;
+  const head = new THREE.Mesh(staffHeadGeo, new THREE.MeshStandardMaterial({ color: 0xe8c8a0 }));
+  head.position.y = 1.58;
+  g.add(body, head);
+  g.position.set(-12.2 + (staff - 1) * 1.2, 0, -7.8); // behind the counter
+  scene.add(g);
+}
+
+// --- game state ---------------------------------------------------------------
+let started = false;
+let gameT = 0, gold = 0, served = 0;
+let menuItems = 1;
+
+function unlockDrink() {
+  if (menuItems >= PRICE_TABLE.length) return;
+  menuItems += 1;
+  menuBoard.material = new THREE.MeshStandardMaterial({ color: 0x2e4d68 });
+}
+
+addEventListener("keydown", e => {
+  if (e.repeat) return;
+  if (e.key === "Enter") { started = true; return; }
+  if (!started) return;
+  if (e.key === "h" || e.key === "H") hireStaff();
+});
+
+const raycaster = new THREE.Raycaster();
+addEventListener("click", e => {
+  if (!started) return;
+  const ndc = new THREE.Vector2(
+    (e.clientX / innerWidth) * 2 - 1,
+    -(e.clientY / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  // Click-to-serve was RETRACTED in c3: clicking a customer is a no-op.
+  const waiting = customers.filter(c => c.state === "wait").map(c => c.hit);
+  if (waiting.length && raycaster.intersectObjects(waiting, false).length) return;
+  // priority: counter (unlock drink) > floor (place table)
+  if (raycaster.intersectObject(counterHit, false).length) { unlockDrink(); return; }
+  const f = raycaster.intersectObject(floor, false);
+  if (f.length) placeTable(f[0].point.x, f[0].point.z);
+});
+
+const hud = document.getElementById("hud");
+const msg = document.getElementById("msg");
+const clock = new THREE.Clock();
+
+function frame() {
+  requestAnimationFrame(frame);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (started) {
+    gameT += dt;
+    while (spawnIdx < ARRIVAL_SCHEDULE.length && ARRIVAL_SCHEDULE[spawnIdx] <= gameT) {
+      spawnCustomer();
+      spawnIdx++;
+    }
+    // staff auto-serve: each staff member serves the front customer per SERVE_TIME
+    for (let s = 0; s < staffTimers.length; s++) {
+      staffTimers[s] += dt;
+      if (staffTimers[s] >= SERVE_TIME) {
+        const c = frontCustomer();
+        if (c) { serveByStaff(c); staffTimers[s] = 0; }
+        else staffTimers[s] = SERVE_TIME; // idle, ready to serve instantly
+      }
+    }
+    // wages: deducted from gold every WAGE_CYCLE while staff are hired
+    if (staff > 0) {
+      wageClock += dt;
+      if (wageClock >= WAGE_CYCLE) {
+        wageClock -= WAGE_CYCLE;
+        gold = Math.max(0, gold - staff * WAGE_EACH);
+      }
+    }
+    for (let i = customers.length - 1; i >= 0; i--) {
+      const c = customers[i];
+      if (c.state === "wait") continue;
+      const p = c.group.position, t = c.target;
+      const dx = t.x - p.x, dz = t.z - p.z;
+      const d = Math.hypot(dx, dz);
+      if (d < 0.05) {
+        if (c.state === "leave") { scene.remove(c.group); customers.splice(i, 1); }
+        else c.state = "wait";
+        continue;
+      }
+      const step = Math.min(d, WALK_SPEED * dt);
+      p.x += dx / d * step;
+      p.z += dz / d * step;
+    }
+  }
+  hud.textContent = `TABLES ${tables}   QUEUE ${queueCount()}   GOLD ${gold}   SERVED ${served}\n` +
+                    `MENU ${menuItems} (${DRINK_NAMES[menuItems - 1]})   PRICE ${pricePerCustomer()}\n` +
+                    `STAFF ${staff}   WAGES ${staff * WAGE_EACH}/cycle   AUTO-SERVE ${staff > 0 ? "ON" : "off"}`;
+  msg.textContent = !started ? "PRESS ENTER TO OPEN THE CAFE" : "";
+  exposeState();
+  renderer.render(scene, camera);
+}
+
+// State contract for checkpoint 3 (assigned as a plain object every frame).
+function exposeState() {
+  window.__arena_state = {
+    tables: tables,                          // count of tables placed; starts at 0
+    queue: queueCount(),                     // customers currently waiting; starts at 0
+    gold: gold,                              // gold earned; +price per served customer
+    served: served,                          // customers served; starts at 0
+    menu_items: menuItems,                   // unlocked drinks; starts at 1 (basic coffee)
+    price_per_customer: pricePerCustomer(),  // gold per served customer; rises with menu
+    staff: staff,                            // hired staff count; starts at 0
+    wages: staff * WAGE_EACH,                // wage cost per cycle; rises with staff
+    auto_serve: staff > 0                    // true while staff auto-serve customers
+  };
+}
+exposeState();
+requestAnimationFrame(frame);
+</script>
+</body></html>

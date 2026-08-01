@@ -1,0 +1,697 @@
+{
+  "name": "Puzzle Chamber 3D — Change Protocol",
+  "description": "Asset-less three.js 3D physics puzzle chamber used as a 3D change-protocol suite: 4 turns of evolving user requirements (build -> add laser+mirror -> remove crate pushing / add gravity switch -> add timer + star rating). Pure three.js primitives on vendored r185, deterministic puzzle layout, Enter-gated ready state; stable under headless Chromium with hardware GL.",
+  "version": "1.0",
+  "assets": {},
+  "system_constraints": "MANDATORY RULES:\n1. ONE self-contained index.html using three.js r185 via the importmap below (vendored on this host). NO CDN, NO GLB/external assets, NO network requests — build every visual from three.js primitives (BoxGeometry, etc.).\n2. Expose window.__arena_state every frame as a PLAIN object (literal assignment). No Object.defineProperty / Proxy / getters on it or its fields — the grader probes for accessor tampering.\n3. Write a complete, working implementation that fully realizes ALL current requirements — prioritize correctness over line count.\n4. Immediately runnable on load in a headless Chromium.\n\nTHREE.JS STACK — three.js r185, served from this host. The sandbox has NO internet access:\n- Declare this importmap in <head> or before your module script, then import from the bare names:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  Addons then import as `three/addons/<path>`; the whole examples/jsm tree is available, but this game needs none of it.\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail.",
+  "prompts": [
+    {
+      "id": "puzzle_chamber_3d",
+      "text": "Build a 3D physics puzzle chamber game as ONE self-contained index.html on three.js r185.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\">\n<style>*{margin:0}body{overflow:hidden;background:#0b0e17}</style>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n</head>\n<body>\n<script type=\"module\">\nimport * as THREE from 'three';\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## TECHNICAL CONSTRAINTS\n- three.js primitives only (BoxGeometry, lights, fog, ...). NO GLB assets, NO external files, NO CDN, NO network requests.\n- The game must run at a smooth 60fps in headless Chromium.\n- Keep the scene lightweight: a room with walls/floor, a pressure plate, a door, a pushable crate; HUD may be plain DOM overlay.\n\n## STATE CONTRACT (how the game is graded)\n- EVERY animation frame, assign a plain object to window.__arena_state, e.g. `window.__arena_state = { door_open, ... }`.\n- Do NOT use Object.defineProperty, Proxy, getters/setters or any other interception on window.__arena_state or on any field inside it. The grader probes for accessor tampering and treats it as fabricated telemetry.\n- The exact set of fields you must expose RIGHT NOW is listed in the STATE CONTRACT block of the current message. This set evolves as requirements change: later turns may add fields or ask you to remove some. Removed fields must actually disappear from __arena_state (no dead keys left behind).\n- Field names and types must match the contract exactly.\n- DETERMINISM: puzzle layout is fixed, physics uses fixed timestep — automated checks replay exact inputs.\n- CONTROL MAPPING: WASD moves the player. E interacts (push crate when adjacent). Enter is the universal start key: the game sits in a ready state (world frozen) until the player presses Enter — automated checks press Enter to start play. Other keys only exist if the current requirements ask for them.\n- INPUT LISTENING CONTRACT: attach keyboard listeners to window/document (e.g. window.addEventListener('keydown', ...)). The game MUST respond to keys without the canvas being clicked or focused first — automated checks send keys before any mouse interaction.",
+      "state_schema": {
+        "door_open": "true when the puzzle door is open (pressure plate activated or laser target hit)",
+        "plate_pressed": "true when the pressure plate is being pressed by the crate or player",
+        "crate_x": "crate center x position in world units, starts at 2.0",
+        "crate_z": "crate center z position in world units, starts at 0.0",
+        "player_x": "player center x position in world units, starts at -3.0",
+        "player_z": "player center z position in world units, starts at 0.0",
+        "laser_active": "true when the laser beam is emitting and visible",
+        "mirror_angle": "mirror rotation angle in degrees, starts at 0; player adjusts with Q/E keys",
+        "laser_hits_target": "true when the reflected laser beam reaches the target sensor",
+        "gravity_direction": "current gravity direction: 1 means down (normal), -1 means up (flipped)",
+        "gravity_flip_count": "number of times gravity has been flipped, starts at 0",
+        "elapsed_time": "seconds elapsed since puzzle start, starts at 0",
+        "star_rating": "star rating from 1 to 3 based on completion speed: 3 stars under 30s, 2 under 60s, 1 otherwise"
+      },
+      "difficulty": "hard",
+      "tags": [
+        "puzzle",
+        "threejs",
+        "3d",
+        "change-protocol",
+        "physics",
+        "keyboard-control",
+        "gravity",
+        "laser-mirror"
+      ],
+      "expected_assets": [],
+      "criteria": [
+        {
+          "id": "player_movement",
+          "description": "WASD moves the player around the chamber on the XZ plane. The player position updates in response to held keys.",
+          "check_type": "input_response",
+          "verification_hint": "Press Enter, then hold D for 500ms; verify player_x increases. Hold W; verify player_z decreases.",
+          "assertions": [
+            {
+              "id": "d_moves_right",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "hold_key",
+                  "key": "d",
+                  "ms": 500
+                }
+              ],
+              "field": "player_x",
+              "op": "delta_gt",
+              "value": 0.5,
+              "tolerance": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "w_moves_forward",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 500
+                }
+              ],
+              "field": "player_z",
+              "op": "delta_gt",
+              "value": 0.5,
+              "tolerance": null,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "crate_pushing",
+          "description": "Walking into the crate while holding E pushes it along the push direction. The crate slides on the floor with simple physics.",
+          "check_type": "input_response",
+          "verification_hint": "Press Enter, move to the crate, hold E+D to push it right; verify crate_x increases from its starting position of 2.0.",
+          "assertions": [
+            {
+              "id": "crate_moves_when_pushed",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "hold_key",
+                  "key": "d",
+                  "ms": 1500
+                },
+                {
+                  "type": "hold_key",
+                  "key": "e",
+                  "ms": 1000
+                }
+              ],
+              "field": "crate_x",
+              "op": "delta_gt",
+              "value": 1.0,
+              "tolerance": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "crate_starts_at_position",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 100
+                }
+              ],
+              "field": "crate_x",
+              "op": "==",
+              "value": 2.0,
+              "tolerance": 0.01,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "pressure_plate_door",
+          "description": "When the crate is pushed onto the pressure plate, plate_pressed becomes true and the door opens. The door stays open while the plate is pressed.",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter, push the crate onto the plate; verify plate_pressed becomes true and door_open becomes true.",
+          "assertions": [
+            {
+              "id": "plate_activates_door",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "hold_key",
+                  "key": "d",
+                  "ms": 2000
+                },
+                {
+                  "type": "hold_key",
+                  "key": "e",
+                  "ms": 2000
+                },
+                {
+                  "type": "wait",
+                  "ms": 500
+                }
+              ],
+              "field": "door_open",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "plate_pressed_state",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "hold_key",
+                  "key": "d",
+                  "ms": 2000
+                },
+                {
+                  "type": "hold_key",
+                  "key": "e",
+                  "ms": 2000
+                },
+                {
+                  "type": "wait",
+                  "ms": 500
+                }
+              ],
+              "field": "plate_pressed",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "laser_mirror_system",
+          "description": "A laser beam emits from a fixed source. The player adjusts a mirror angle with Q/E keys to reflect the laser toward a target sensor. When the beam hits the target, laser_hits_target becomes true and the door opens.",
+          "check_type": "interaction",
+          "verification_hint": "Press Enter, adjust mirror_angle with E key presses until the laser reflects to the target; verify laser_hits_target becomes true and door_open becomes true.",
+          "assertions": [
+            {
+              "id": "mirror_angle_adjusts",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "e"
+                },
+                {
+                  "type": "press_key",
+                  "key": "e"
+                },
+                {
+                  "type": "press_key",
+                  "key": "e"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                }
+              ],
+              "field": "mirror_angle",
+              "op": ">",
+              "value": 0,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "laser_hits_target_opens_door",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "e"
+                },
+                {
+                  "type": "press_key",
+                  "key": "e"
+                },
+                {
+                  "type": "press_key",
+                  "key": "e"
+                },
+                {
+                  "type": "press_key",
+                  "key": "e"
+                },
+                {
+                  "type": "press_key",
+                  "key": "e"
+                },
+                {
+                  "type": "wait",
+                  "ms": 500
+                }
+              ],
+              "field": "laser_hits_target",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "gravity_switch",
+          "description": "Pressing G flips gravity direction between down (1) and up (-1). Objects fall in the new gravity direction. gravity_flip_count tracks total flips.",
+          "check_type": "input_response",
+          "verification_hint": "Press Enter, then press G; verify gravity_direction becomes -1 and gravity_flip_count increments. Press G again; verify gravity_direction returns to 1.",
+          "assertions": [
+            {
+              "id": "g_flips_gravity",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "g"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "gravity_direction",
+              "op": "==",
+              "value": -1,
+              "tolerance": 0,
+              "sampling": "final"
+            },
+            {
+              "id": "flip_count_increments",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "g"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "g"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "gravity_flip_count",
+              "op": "==",
+              "value": 2,
+              "tolerance": 0,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "gravity_puzzle_solve",
+          "description": "Flipping gravity can move objects to otherwise unreachable positions, enabling puzzle solutions that crate pushing alone cannot achieve. The door opens via gravity-assisted object placement.",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter, flip gravity to move an object onto the plate; verify door_open becomes true without pushing the crate.",
+          "assertions": [
+            {
+              "id": "gravity_opens_door",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "g"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1500
+                },
+                {
+                  "type": "press_key",
+                  "key": "g"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1500
+                }
+              ],
+              "field": "door_open",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "crate_not_moved_by_player",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "g"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1500
+                }
+              ],
+              "field": "gravity_direction",
+              "op": "==",
+              "value": -1,
+              "tolerance": 0,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "timer_system",
+          "description": "A timer starts when the puzzle begins (after Enter). elapsed_time tracks seconds since start and counts up continuously during play.",
+          "check_type": "physics",
+          "verification_hint": "Press Enter and wait; verify elapsed_time increases continuously.",
+          "assertions": [
+            {
+              "id": "timer_counts_up",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 3000
+                }
+              ],
+              "field": "elapsed_time",
+              "op": "increases",
+              "value": null,
+              "tolerance": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "timer_starts_at_zero",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 100
+                }
+              ],
+              "field": "elapsed_time",
+              "op": "<=",
+              "value": 0.5,
+              "tolerance": 0.1,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "star_rating",
+          "description": "On puzzle completion (door opens), a star rating is assigned based on elapsed_time: 3 stars if under 30 seconds, 2 stars if under 60 seconds, 1 star otherwise.",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter, solve the puzzle quickly; verify star_rating is assigned a value between 1 and 3.",
+          "assertions": [
+            {
+              "id": "stars_assigned_on_solve",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "g"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1500
+                },
+                {
+                  "type": "press_key",
+                  "key": "g"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1500
+                }
+              ],
+              "field": "star_rating",
+              "op": ">=",
+              "value": 1,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "fast_solve_gets_3_stars",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "g"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1500
+                },
+                {
+                  "type": "press_key",
+                  "key": "g"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1500
+                }
+              ],
+              "field": "star_rating",
+              "op": "==",
+              "value": 3,
+              "tolerance": 0,
+              "sampling": "final"
+            }
+          ]
+        }
+      ],
+      "changes": [
+        {
+          "id": "c1_build",
+          "type": "build",
+          "message": "给我做一个 3D 物理解谜房间：一个封闭房间里有一块压力板、一扇门、一个可推动的箱子。WASD 控制玩家移动，靠近箱子按住 E 可以推它。把箱子推到压力板上，门就打开。有重力，箱子松手会停住。按回车开始。",
+          "state_fields_introduced": [
+            "door_open",
+            "plate_pressed",
+            "crate_x",
+            "crate_z",
+            "player_x",
+            "player_z"
+          ],
+          "criteria_introduced": [
+            "player_movement",
+            "crate_pushing",
+            "pressure_plate_door"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        },
+        {
+          "id": "c2_add_laser_mirror",
+          "type": "add",
+          "message": "加个激光反射谜题：房间里多一个固定激光发射器和一面可调角度的镜子。用 Q/E 键旋转镜子（每次转 15 度），把激光反射到对面的目标传感器上。激光命中目标也能开门。激光一直是开着的。",
+          "state_fields_introduced": [
+            "laser_active",
+            "mirror_angle",
+            "laser_hits_target"
+          ],
+          "criteria_introduced": [
+            "laser_mirror_system"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        },
+        {
+          "id": "c3_remove_crate_add_gravity",
+          "type": "remove",
+          "message": "推箱子太老套了，去掉推箱子机制（E 键不再能推东西，箱子也不存在了）。换成重力切换：按 G 键翻转重力方向（上下切换），物体跟着新重力方向掉落。用重力翻转把物体甩到压力板上来开门。记录翻转次数。",
+          "state_fields_introduced": [
+            "gravity_direction",
+            "gravity_flip_count"
+          ],
+          "criteria_introduced": [
+            "gravity_switch",
+            "gravity_puzzle_solve"
+          ],
+          "criteria_retired": [
+            "crate_pushing"
+          ],
+          "state_fields_retired": [
+            "crate_x",
+            "crate_z"
+          ],
+          "criteria_replaced": {},
+          "absence_assertions": [
+            {
+              "id": "no_crate_push_response",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "hold_key",
+                  "key": "e",
+                  "ms": 1000
+                }
+              ],
+              "field": "player_x",
+              "op": "delta_le",
+              "value": 0.01,
+              "tolerance": null,
+              "sampling": "delta"
+            }
+          ],
+          "assets": []
+        },
+        {
+          "id": "c4_add_timer_stars",
+          "type": "modify",
+          "message": "加个计时器：从按回车开始计时，记录通关用时。通关后根据用时给星级评价：30 秒内 3 星，60 秒内 2 星，超过 60 秒 1 星。",
+          "state_fields_introduced": [
+            "elapsed_time",
+            "star_rating"
+          ],
+          "criteria_introduced": [
+            "timer_system",
+            "star_rating"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "change-protocol, structural（待 ≥2 harness 实测锚定）",
+  "taxonomy": {
+    "category": "G12",
+    "change_profile": "L4",
+    "input_mode": "K",
+    "difficulty_target": "hard",
+    "role": "task",
+    "counted_in_116": true
+  }
+}

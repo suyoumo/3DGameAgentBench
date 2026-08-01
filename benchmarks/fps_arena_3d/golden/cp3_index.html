@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><title>FPS Arena 3D — cp3</title>
+<style>*{margin:0}body{overflow:hidden;background:#0b0e17}
+#hud{position:fixed;top:10px;left:12px;color:#ecf0f1;font:16px monospace;white-space:pre;z-index:2}
+#msg{position:fixed;top:42%;width:100%;text-align:center;color:#ecf0f1;font:30px monospace;pointer-events:none;z-index:2}
+#cross{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);color:#ecf0f1;font:24px monospace;pointer-events:none;z-index:2}</style>
+<script type="importmap">
+{"imports": {"three": "/assets/_shared/three/build/three.module.min.js",
+             "three/addons/": "/assets/_shared/three/jsm/"}}
+</script>
+</head><body>
+<div id="hud"></div><div id="msg"></div><div id="cross">+</div>
+<script type="module">
+import * as THREE from 'three';
+// ============================================================================
+// cp3 oracle — requirements active after turn c3 (remove shield, add dodge):
+//   - everything from cp1 (WASD/mouse-aim/click-fire, magazine, fixed-script
+//     enemy, kill scoring, Enter gate)
+//   - REMOVED: the shield system entirely — no shield state, damage hits
+//     health directly
+//   - NEW: Shift triggers a dodge roll: 0.4s of invulnerability, then a 2s
+//     cooldown before it can be used again
+// ============================================================================
+// CONTROLS
+//   Enter : start   |   W/A/S/D : move   |   Right-drag : aim   |   Click : fire
+//   Shift : dodge roll (0.4s invulnerable, 2s cooldown)   |   R : reload
+// ----------------------------------------------------------------------------
+const PLAYER_SPEED = 5;
+const WEAPON_DAMAGE = 25;
+const MAG_SIZE = 30;
+const ENEMY_HP = 100;
+const ENEMY_DAMAGE = 10;
+const ENEMY_SPAWN_T = 0.5;
+const ENEMY_RESPAWN_T = 2.0;
+const FIRE_OFFSETS = [1.5, 1.9, 2.3, 2.7, 3.1, 3.5];   // 6 shots, then holds
+const ENEMY_POS = [0, 1, -14];
+const DODGE_TIME = 0.4;
+const DODGE_COOLDOWN = 2.0;
+
+// --- scene ------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0e17);
+scene.fog = new THREE.Fog(0x0b0e17, 18, 50);
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.1, 120);
+scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+const sun = new THREE.DirectionalLight(0xffffff, 1.0);
+sun.position.set(4, 10, 6);
+scene.add(sun);
+
+const floor = new THREE.Mesh(
+  new THREE.BoxGeometry(24, 0.2, 40),
+  new THREE.MeshStandardMaterial({ color: 0x1d2438 }));
+floor.position.set(0, -0.1, -8);
+scene.add(floor);
+const wallMat = new THREE.MeshStandardMaterial({ color: 0x39415a });
+for (const [x, z, w, d] of [[0, -28, 24, 0.6], [0, 12, 24, 0.6], [-12, -8, 0.6, 40], [12, -8, 0.6, 40]]) {
+  const wall = new THREE.Mesh(new THREE.BoxGeometry(w, 3, d), wallMat);
+  wall.position.set(x, 1.5, z);
+  scene.add(wall);
+}
+const crateMat = new THREE.MeshStandardMaterial({ color: 0x5a4a3a });
+for (const [x, z] of [[-4, -8], [4, -10], [0, -5]]) {
+  const crate = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.6, 1.6), crateMat);
+  crate.position.set(x, 0.8, z);
+  scene.add(crate);
+}
+
+const enemy = new THREE.Mesh(
+  new THREE.BoxGeometry(1, 2, 1),
+  new THREE.MeshStandardMaterial({ color: 0xe0514c }));
+enemy.position.set(...ENEMY_POS);
+enemy.visible = false;
+scene.add(enemy);
+
+// --- game state ---------------------------------------------------------------
+let started = false, gameOver = false;
+let gameT = 0;
+let health = 100;
+let ammo = MAG_SIZE;
+let score = 0, kills = 0;
+let playerX = 0, playerZ = 0;
+let yaw = 0, pitch = 0;
+let dodgeT = 0;                         // time left in the dodge roll
+let dodgeCd = 0;                        // cooldown remaining before dodge is ready
+let enemyHp = ENEMY_HP, enemyAlive = false, enemySpawnT = ENEMY_SPAWN_T, fireIdx = 0;
+const keys = new Set();
+const raycaster = new THREE.Raycaster();
+
+addEventListener("keydown", e => {
+  if (e.repeat) return;
+  if (e.key === "Enter") { started = true; return; }
+  if (e.key === "Shift") { tryDodge(); return; }
+  if (e.key === "r" || e.key === "R") { if (started && !gameOver) ammo = MAG_SIZE; return; }
+  keys.add(e.key.toLowerCase());
+});
+addEventListener("keyup", e => keys.delete(e.key.toLowerCase()));
+// mouse-look only while right-dragging: raw cursor jumps (e.g. a synthetic
+// click elsewhere in the viewport) must never swing the aim off the crosshair.
+addEventListener("mousemove", e => {
+  if (!started || gameOver || !(e.buttons & 2)) return;
+  yaw = Math.max(-1.4, Math.min(1.4, yaw - e.movementX * 0.003));
+  pitch = Math.max(-0.7, Math.min(0.7, pitch - e.movementY * 0.003));
+});
+addEventListener("contextmenu", e => e.preventDefault());
+addEventListener("mousedown", e => {
+  if (!started || gameOver || e.button !== 0) return;
+  fire();
+});
+
+function tryDodge() {
+  if (!started || gameOver) return;
+  if (dodgeCd > 0 || dodgeT > 0) return;
+  dodgeT = DODGE_TIME;
+  dodgeCd = DODGE_COOLDOWN;
+}
+
+function fire() {
+  if (ammo <= 0) { ammo = MAG_SIZE; return; }
+  ammo -= 1;
+  raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+  if (enemyAlive && raycaster.intersectObject(enemy).length > 0) {
+    enemyHp -= WEAPON_DAMAGE;
+    if (enemyHp <= 0) {
+      enemyAlive = false;
+      enemy.visible = false;
+      enemySpawnT = gameT + ENEMY_RESPAWN_T;
+      fireIdx = 0;
+      kills += 1;
+      score += 100;
+    }
+  }
+}
+
+const hud = document.getElementById("hud");
+const msg = document.getElementById("msg");
+const clock = new THREE.Clock();
+
+function frame() {
+  requestAnimationFrame(frame);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (started && !gameOver) {
+    gameT += dt;
+    let mx = 0, mz = 0;
+    if (keys.has("w")) mz -= 1;
+    if (keys.has("s")) mz += 1;
+    if (keys.has("a")) mx -= 1;
+    if (keys.has("d")) mx += 1;
+    if (mx || mz) {
+      const n = Math.hypot(mx, mz);
+      playerX = Math.max(-11, Math.min(11, playerX + (mx / n) * PLAYER_SPEED * dt));
+      playerZ = Math.max(-27, Math.min(11, playerZ + (mz / n) * PLAYER_SPEED * dt));
+    }
+    dodgeT = Math.max(0, dodgeT - dt);
+    dodgeCd = Math.max(0, dodgeCd - dt);
+    if (!enemyAlive && gameT >= enemySpawnT) {
+      enemyAlive = true;
+      enemyHp = ENEMY_HP;
+      enemy.visible = true;
+      enemy.position.set(...ENEMY_POS);
+      fireIdx = 0;
+    }
+    if (enemyAlive && fireIdx < FIRE_OFFSETS.length
+        && gameT >= enemySpawnT + FIRE_OFFSETS[fireIdx]) {
+      fireIdx += 1;
+      if (dodgeT <= 0) {                 // invulnerable while rolling
+        health = Math.max(0, health - ENEMY_DAMAGE);
+        if (health <= 0) gameOver = true;
+      }
+    }
+  }
+  camera.position.set(playerX, 1.6, playerZ);
+  camera.rotation.set(0, 0, 0);
+  camera.rotateY(yaw);
+  camera.rotateX(pitch);
+  camera.rotation.z = dodgeT > 0 ? Math.sin((DODGE_TIME - dodgeT) / DODGE_TIME * Math.PI) * 0.3 : 0;
+
+  hud.textContent = `HP ${health}   AMMO ${ammo}/${MAG_SIZE}   SCORE ${score}   KILLS ${kills}` +
+    (dodgeT > 0 ? "   [DODGING]" : (dodgeCd > 0 ? `   DODGE ${dodgeCd.toFixed(1)}s` : "   DODGE READY"));
+  msg.textContent = !started ? "PRESS ENTER TO START" : (gameOver ? "YOU DIED" : "");
+  exposeState();
+  renderer.render(scene, camera);
+}
+
+// State contract for checkpoint 3 (assigned as a plain object every frame).
+// shield / shield_active were retired in c3 and are deliberately NOT exposed.
+function exposeState() {
+  window.__arena_state = {
+    health: health,              // player health, starts at 100
+    ammo: ammo,                  // rounds in the magazine, starts at 30
+    score: score,                // +100 per kill
+    kills: kills,                // total kills, starts at 0
+    player_x: playerX,           // player world x, starts at 0
+    player_z: playerZ,           // player world z, starts at 0
+    dodge_active: dodgeT > 0,    // true during the 0.4s dodge roll
+    dodge_cooldown: dodgeCd      // seconds before dodge is ready again; 0 = ready
+  };
+}
+exposeState();
+requestAnimationFrame(frame);
+</script>
+</body></html>
