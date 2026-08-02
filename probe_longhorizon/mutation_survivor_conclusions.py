@@ -58,21 +58,31 @@ def _assertion_index(suite_id: str) -> dict[str, dict]:
     return index
 
 
-def _suite_has_assets(suite_id: str) -> bool:
-    suite = json.loads((ROOT / "benchmarks" / suite_id / "suite.json").read_text())
-    assets = suite.get("assets")
-    return bool(assets)
+def _golden_uses_glb(suite_id: str, golden_name: str | None, cache: dict[str, bool | None]) -> bool | None:
+    """该断言实际回放的 golden 是否引用 .glb；文件缺失返回 None（无从判断）。"""
+    if not golden_name:
+        return None
+    key = f"{suite_id}/{golden_name}"
+    if key not in cache:
+        p = ROOT / "benchmarks" / suite_id / "golden" / golden_name
+        cache[key] = (".glb" in p.read_text(errors="ignore")) if p.exists() else None
+    return cache[key]
 
 
-def classify(suite_id: str, survivor: dict, assertions: dict[str, dict], has_assets: bool) -> tuple[str, str]:
+def classify(suite_id: str, survivor: dict, assertions: dict[str, dict],
+             golden_of: dict[str, str], glb_cache: dict[str, bool | None],
+             results: dict | None = None) -> tuple[str, str]:
     """(verdict, reason)；verdict ∈ {expected, needs_review}。"""
     a_id = survivor.get("assertion")
     mutation = survivor.get("mutation")
     a = assertions.get(a_id or "")
     if mutation == "M4_block_assets":
-        if not has_assets:
-            return "expected", "无资产题：屏蔽资产请求不影响运行，断言照常通过不构成防线漏洞"
-        return "needs_review", "suite 声明了资产但屏蔽后断言仍过——确认该断言是否本应依赖资产"
+        uses_glb = _golden_uses_glb(suite_id, golden_of.get(a_id or ""), glb_cache)
+        if uses_glb is False:
+            return "expected", "该断言的 golden 不引用任何 .glb：屏蔽资产请求本就无影响，非防线漏洞"
+        if uses_glb is None:
+            return "needs_review", "golden 文件未定位到，无法判断是否依赖资产"
+        return "needs_review", "golden 引用了 .glb 但屏蔽后断言仍过——确认该断言是否本应依赖资产"
     if mutation == "M5_kill_raf":
         if a is None:
             return "needs_review", "断言原文未在 suite.json 中定位到，需人工确认来源"
@@ -80,6 +90,14 @@ def classify(suite_id: str, survivor: dict, assertions: dict[str, dict], has_ass
         if sampling == "final" and a.get("op") in STATIC_OPS:
             return "expected", (f"静态读值断言（sampling=final, op={a.get('op')}）：杀掉 rAF 后游戏冻结在"
                                 f"待命/初始态，断言读的本来就是静态初值")
+        # 负向/不变式断言（"X 不动" delta_le、"不超上限" <=/<）：冻结世界平凡满足，
+        # M5 天生杀不死这类断言——前提是它的判别力已被 M3 验证（fake_telemetry KILLED）。
+        if a.get("op") in ("delta_le", "<=", "<") :
+            m3 = (results or {}).get("M3_fake_telemetry")
+            if m3 == "KILLED":
+                return "expected", (f"负向/不变式断言（op={a.get('op')}）：冻结世界平凡满足'不变/不超'，"
+                                    f"M5 结构上杀不死；判别力已由 M3=KILLED 验证")
+            return "needs_review", (f"负向断言且 M3={m3}（非 KILLED）——判别力未被其他变异验证，需人工看")
         return "needs_review", (f"行为类采样（sampling={sampling}, op={a.get('op')}）在游戏循环被杀后仍通过"
                                 f"——冻结世界不该有行为变化，可疑")
     return "needs_review", f"非常规 mutation {mutation} 幸存，无自动分类规则"
@@ -94,11 +112,16 @@ def conclude(suite_id: str) -> dict | None:
         return None
     survivors = mg.get("survived") or []
     assertions = _assertion_index(suite_id)
-    has_assets = _suite_has_assets(suite_id)
+    golden_of = {f"{x.get('criterion_id')}/{x.get('assertion_id')}": x.get("golden")
+                 for x in mg.get("assertions") or []}
+    results_of = {f"{x.get('criterion_id')}/{x.get('assertion_id')}": x.get("results") or {}
+                  for x in mg.get("assertions") or []}
+    glb_cache: dict[str, bool | None] = {}
 
     rows = []
     for s in survivors:
-        verdict, reason = classify(suite_id, s, assertions, has_assets)
+        verdict, reason = classify(suite_id, s, assertions, golden_of, glb_cache,
+                                   results=results_of.get(s.get("assertion") or ""))
         rows.append({**s, "conclusion": verdict, "reason": reason})
     needs = [r for r in rows if r["conclusion"] == "needs_review"]
 

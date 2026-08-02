@@ -254,17 +254,38 @@ def mutation_gate(suite_id: str, current_sha1: str) -> tuple[dict[str, Any], lis
         })
     survived_count = int(report.get("survived_count") or 0)
     if survived_count:
-        # 非 M3 幸存不是 FAIL（S7 只锚 M3），但每一项都该有人工结论：
-        # 是预期行为（无资产题的 M4、静态初值断言的 M5）还是断言真孔。
+        # 非 M3 幸存不是 FAIL（S7 只锚 M3），但每一项都该有结论：
+        # mutation_survivor_conclusions.py 出具逐条结论后，无待复核项 → 降为 info；
+        # 有待复核项或未出具 → 保持 warning。
         by_mut = report.get("survived_by_mutation") or {}
         breakdown = ", ".join(f"{m}×{n}" for m, n in sorted(by_mut.items())) or f"{survived_count} survivor(s)"
-        review_targets.append({
-            "kind": "mutation_survivors",
-            "severity": "warning",
-            "message": f"non-blocking mutation survivors need per-item conclusions: {breakdown}",
-            "source": "mutation_gate",
-            "artifact_ref": str(artifact_path.relative_to(ARTIFACTS.parent)),
-        })
+        conclusions = report.get("survivor_conclusions") or {}
+        needs = conclusions.get("needs_review")
+        conclusions_path = admission_artifact_dir(suite_id) / "MUTATION_SURVIVORS.md"
+        if conclusions and conclusions_path.exists() and needs == 0:
+            review_targets.append({
+                "kind": "mutation_survivors",
+                "severity": "info",
+                "message": f"mutation survivors all concluded expected ({breakdown}) — see MUTATION_SURVIVORS.md",
+                "source": "mutation_survivor_conclusions",
+                "artifact_ref": str(conclusions_path.relative_to(ARTIFACTS.parent)),
+            })
+        elif conclusions and needs:
+            review_targets.append({
+                "kind": "mutation_survivors",
+                "severity": "warning",
+                "message": f"{needs} mutation survivor(s) still need human conclusions ({breakdown}) — see MUTATION_SURVIVORS.md",
+                "source": "mutation_survivor_conclusions",
+                "artifact_ref": str(conclusions_path.relative_to(ARTIFACTS.parent)),
+            })
+        else:
+            review_targets.append({
+                "kind": "mutation_survivors",
+                "severity": "warning",
+                "message": f"non-blocking mutation survivors need per-item conclusions: {breakdown}",
+                "source": "mutation_gate",
+                "artifact_ref": str(artifact_path.relative_to(ARTIFACTS.parent)),
+            })
     return gate_payload(
         status,
         suite_id=suite_id,
