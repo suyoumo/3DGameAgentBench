@@ -44,15 +44,13 @@ import {
 
 const BOT_COUNT = 15;
 const SEED = 20260729;
-// Checkpoint gating for the change-protocol oracle packages (see MIGRATION_PLAYBOOK.md §2.1).
-// cp1 core BR loop · cp2 +zone · cp3 +meds(hold) · cp4 meds→instant + faster zone, progress field
-// retired · cp5 meds removed entirely, armour compensation (start 50, cap 150).
-const CHECKPOINT = Number(globalThis.__nfCheckpoint ?? 5);
-const HAS_ZONE = CHECKPOINT >= 2;
-const HAS_MEDS = CHECKPOINT === 3 || CHECKPOINT === 4;
-const MED_INSTANT = CHECKPOINT >= 4;
-const ZONE_FAST = CHECKPOINT >= 4;
-const ARMOUR_COMP = CHECKPOINT >= 5;
+// Benchmark checkpoint gate: which change turn this build represents (1..4, default = final).
+// c1 = core combat, c2 = +loot/heal economy, c3 = +shrinking zone, c4 = zone lethality modified
+// + endgame placement. build.py injects globalThis.__nightfallCheckpoint per golden package.
+const CHECKPOINT = Number(globalThis.__nightfallCheckpoint ?? 4);
+const HAS_LOOT = CHECKPOINT >= 2;
+const HAS_ZONE = CHECKPOINT >= 3;
+const ZONE_LETHAL = CHECKPOINT >= 4;   // c4 modify: zone damage doubled, no healing inside the wall
 /**
  * The clock, in hours and in hours-per-real-second (`SkySystem.update`'s unit).
  *
@@ -125,9 +123,9 @@ class Player {
   height = 1.8;
   health = 100;
   maxHealth = 100;
-  armour = ARMOUR_COMP ? 50 : 0;
-  maxArmour = ARMOUR_COMP ? 150 : 100;
-  meds = HAS_MEDS ? 2 : 0;
+  armour = 0;
+  maxArmour = 100;
+  meds = 2;
 
   // Per-frame state other code reads. Declared rather than lazily assigned: `eyeHeight - landDip`
   // runs on the first frame, and `undefined` there poisons the camera position with NaN for the rest
@@ -406,9 +404,7 @@ class LootSystem {
     this.#glyphs.name = 'loot_glyphs';
     scene.add(this.#glyphs);
 
-    const kinds = HAS_MEDS
-      ? ['weapon', 'weapon', 'weapon', 'ammo', 'ammo', 'armour', 'med', 'med']
-      : ['weapon', 'weapon', 'weapon', 'ammo', 'ammo', 'armour', 'armour', 'ammo'];
+    const kinds = ['weapon', 'weapon', 'weapon', 'ammo', 'ammo', 'armour', 'med', 'med'];
     for (let i = 0; i < count; i++) {
       const p = nav.randomPoint(null, Infinity, new THREE.Vector3());
       if (!p) continue;
@@ -621,7 +617,7 @@ async function boot() {
   const input = new Input({canvas: engine.renderer.domElement});
   attachInput(engine, input);
   input.bindAll({
-    fire: ['Mouse0'], aim: ['Mouse1'], reload: ['KeyR'], sprint: ['ShiftLeft', 'ShiftRight'],
+    fire: ['Mouse0', 'KeyJ'], aim: ['Mouse1'], reload: ['KeyR'], sprint: ['ShiftLeft', 'ShiftRight'],
     jump: ['Space'], crouch: ['ControlLeft', 'KeyC'], interact: ['KeyE'], heal: ['KeyF'],
     slot1: ['Digit1'], slot2: ['Digit2'], slot3: ['Digit3'], swap: ['KeyQ'],
   });
@@ -667,7 +663,15 @@ async function boot() {
   });
 
   const zone = new Zone({scene: engine.scene, radius: ARENA * 0.95, arena: ARENA, rng, firstWarn: 28});
-  const loot = new LootSystem({scene: engine.scene, rng, collider, nav, count: 62});
+  if (!HAS_ZONE) {
+    // Pre-c3 checkpoints: no wall, no zone pressure. Freeze the object in place rather than
+    // branching every consumer — bots read zone.distanceOutside/damage and must see "always safe".
+    zone.mesh.visible = false;
+    zone.update = () => null;
+    zone.damage = () => 0;
+    zone.distanceOutside = () => 0;
+  }
+  const loot = new LootSystem({scene: engine.scene, rng, collider, nav, count: HAS_LOOT ? 62 : 0});
 
   loading.setProgress(0.97, 'calibrating optics');
   const hud = new NightfallHUD({arena: ARENA, world});
@@ -852,7 +856,9 @@ function updatePlayer(game, dt) {
     if (player.selectSlot(next)) audio.boltCycle({gain: 0.35});
   }
 
-  const triggerDown = input.action('fire') && !game.over;
+  // Edge-latch the trigger as well as the held state: a synthetic click can begin and end
+  // between two frames, and the arena input contract says a discrete click must still fire.
+  const triggerDown = (input.action('fire') || input.actionPressed('fire')) && !game.over;
   if (w.canFire(triggerDown)) {
     firePlayer(game);
   } else if (triggerDown && w.empty && !w.busy && !player.dryFired) {
@@ -867,44 +873,48 @@ function updatePlayer(game, dt) {
   player.updateViewModel(dt, collider);
 
   // ---- healing ----
-  if (HAS_MEDS && input.action('heal') && player.meds > 0 && player.health < player.maxHealth) {
-    if (MED_INSTANT) {
-      // c4 modify: medkits apply instantly on the F press edge instead of a 2 s channel.
-      if (input.actionPressed('heal')) {
-        player.meds--;
-        player.health = Math.min(player.maxHealth, player.health + 32);
-        audio.pickup({gain: 0.5});
-        hud.toast('medkit used');
-      }
-      player.healing = 0;
-    } else {
+  if (HAS_LOOT) {
+    const healBlocked = ZONE_LETHAL && zone.distanceOutside(player.position) > 0;
+    // The channel starts whenever F is held with a medkit in reserve — even at full health —
+    // so the bar is always demonstrable; the kit is only consumed (and health restored) when
+    // the channel completes while actually hurt. Outside the hardened zone, channeling is blocked.
+    if (input.action('heal') && player.meds > 0 && !healBlocked) {
       player.healing += dt;
       if (player.healing >= 2) {
         player.healing = 0;
-        player.meds--;
-        player.health = Math.min(player.maxHealth, player.health + 32);
-        audio.pickup({gain: 0.5});
-        hud.toast('medkit used');
+        if (player.health < player.maxHealth) {
+          player.meds--;
+          player.health = Math.min(player.maxHealth, player.health + 32);
+          audio.pickup({gain: 0.5});
+          hud.toast('medkit used');
+        }
       }
+    } else {
+      player.healing = 0;
+      if (healBlocked && input.action('heal')) hud.toast('cannot heal outside the zone');
     }
-  } else {
-    player.healing = 0;
   }
 
   // ---- looting ----
-  const item = game.loot.nearest(player.position, 2.4);
-  game.prompt = item ? lootPrompt(item)
-    : player.healing > 0 ? `healing… ${Math.round((player.healing / 2) * 100)}%`
-    : null;
-  if (item && input.actionPressed('interact')) takeLoot(game, item);
+  if (HAS_LOOT) {
+    const item = game.loot.nearest(player.position, 2.4);
+    game.prompt = item ? lootPrompt(item)
+      : player.healing > 0 ? `healing… ${Math.round((player.healing / 2) * 100)}%`
+      : null;
+    if (item && input.actionPressed('interact')) takeLoot(game, item);
+  } else {
+    game.prompt = null;
+  }
 
   // ---- zone ----
-  const zd = zone.damage(player.position, dt);
-  if (zd > 0) {
-    player.applyDamage(zd);
-    // The zone has no direction, so it gets an occasional random-bearing pulse rather than an arc
-    // that would falsely point somewhere.
-    if (Math.random() < dt * 3) hud.tookDamage(Math.random() * Math.PI * 2, 0.3);
+  if (HAS_ZONE) {
+    const zd = zone.damage(player.position, dt) * (ZONE_LETHAL ? 2 : 1);
+    if (zd > 0) {
+      player.applyDamage(zd);
+      // The zone has no direction, so it gets an occasional random-bearing pulse rather than an arc
+      // that would falsely point somewhere.
+      if (Math.random() < dt * 3) hud.tookDamage(Math.random() * Math.PI * 2, 0.3);
+    }
   }
 }
 
@@ -953,6 +963,7 @@ function reapDeaths(game) {
 }
 
 function updateZone(game, dt) {
+  if (!HAS_ZONE) return;
   const {zone, hud, audio} = game;
   const event = zone.update(dt, game.elapsed);
   if (event === 'closing') {
@@ -1206,7 +1217,6 @@ function endMatch(game, won) {
         </div>`,
       buttons: [
         {label: 'REDEPLOY', primary: true, onClick: () => location.reload()},
-        {label: 'RESET', onClick: () => { location.reload(); }},
       ],
     }).open();
   }, won ? 1400 : 2600);
@@ -1249,30 +1259,46 @@ function lootPrompt(item) {
  * ---------------------------------------------------------------------------------------------- */
 
 /**
- * Publish live state for the automated check.
- *
- * The check drives synthetic keys at the page and asserts that something in here *moves*, so the
- * fields are the ones that cannot change unless the game is genuinely running: the player's position,
- * the match clock, the sky hour, the zone radius and the shot count.
+ * Publish live state for the automated check — a FRESH plain object every frame, with the field
+ * set gated per checkpoint (change-protocol contract: fields from later turns must not exist in
+ * earlier golden checkpoints, so the cross-discrimination probe can see them go missing).
  */
 function publishState(game) {
-  const st = window.__arena_state ?? (window.__arena_state = {});
   const p = game.player;
-  st.game = 'nightfall';
-  st.t = +game.elapsed.toFixed(2);
-  st.hour = +game.sky.hour.toFixed(3);
-  st.player = [+p.position.x.toFixed(2), +p.position.y.toFixed(2), +p.position.z.toFixed(2)];
-  st.yaw = +p.yaw.toFixed(3);
-  st.health = Math.round(p.health);
-  st.armour = Math.round(p.armour);
-  st.weapon = p.weapon.id;
-  st.ammo = p.weapon.ammo;
-  st.reserve = p.weapon.reserve;
-  st.kills = p.kills;
-  st.shots = p.shotsFired;
-  st.alive = game.aliveCount;
-  st.zone = [+game.zone.radius.toFixed(1), game.zone.phase, game.zone.state];
-  st.over = game.over;
+  const state = {
+    game: 'operation_nightfall',
+    time: +game.elapsed.toFixed(2),
+    hour: +game.sky.hour.toFixed(3),
+    player_x: +p.position.x.toFixed(2),
+    player_z: +p.position.z.toFixed(2),
+    yaw: +p.yaw.toFixed(3),
+    health: Math.round(p.health),
+    weapon: p.weapon.id,
+    ammo: p.weapon.ammo,
+    reserve: p.weapon.reserve,
+    reloading: p.weapon.reloading > 0,
+    kills: p.kills,
+    shots: p.shotsFired,
+    alive_count: game.aliveCount,
+    operators_total: BOT_COUNT + 1,
+    game_over: game.over,
+  };
+  if (HAS_LOOT) {
+    state.armour = Math.round(p.armour);
+    state.meds = p.meds;
+    state.healing = p.healing > 0;
+  }
+  if (HAS_ZONE) {
+    state.zone_radius = +game.zone.radius.toFixed(1);
+    state.zone_phase = game.zone.phase;
+    state.zone_state = game.zone.state;
+    state.outside_zone = game.zone.distanceOutside(p.position) > 0;
+  }
+  if (ZONE_LETHAL) {
+    state.zone_dps_multiplier = 2;
+    state.placement = game.placement;
+  }
+  window.__arena_state = state;
 }
 
 /**

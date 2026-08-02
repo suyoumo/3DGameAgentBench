@@ -43,8 +43,8 @@ golden_validated=false 放行跑过真实模型实验——实验数据仅作下
 | suite | 来源 | 角色（taxonomy.role） |
 |---|---|---|
 | `apex_circuit` | `games/apex-circuit/` F1 式计时赛 | `migrated-change-suite`（G2/L3；角色枚举待与 taxonomy 统一）。**2026-08-01 三关全过**：task_admission 0E 0W → golden_replay cp1–cp4 全 PASS + 交叉判别 3/3 → mutation_gate M3 100%（16/16）。按定档规则达 A-合格；入榜前建议补 S5 实跑 + flake_check |
-| `los_santos_drive` | `games/losantos/` 开放城市驾驶 | `exemplar` |
-| `operation_nightfall` | `games/nightfall/` 大逃杀射击 | `exemplar` |
+| `los_santos_drive` | `games/losantos/` 开放城市驾驶 | `migrated-change-suite`（G2/L4，5 轮含 modify+remove 双回改）。**2026-08-02 三关全过**：task_admission 0E 0W → golden_replay cp1–cp5 全 PASS（69 条 det 断言）+ 交叉判别 4/4 → mutation_gate M3 100%（17/17）。按定档规则达 A-合格；入榜前建议补 S5 实跑 + flake_check |
+| `operation_nightfall` | `games/nightfall/` 大逃杀射击 | `migrated-change-suite`（G1/L3）。**2026-08-02 三关全过**：task_admission 0E 0W → golden_replay cp1–cp4 全 PASS（47 条 det 断言）+ 交叉判别 3/3 → mutation_gate M3 100%（14/14）。按定档规则达 A-合格；入榜前建议补 S5 实跑 + flake_check |
 | `whiteout_summit` | 雪山主题（G15/L4） | `task` |
 
 这四道是 `games/` 手工高质量游戏的 benchmark 化产物（自包含结构：suite.json + reference/ +

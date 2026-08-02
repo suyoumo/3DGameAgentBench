@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Operation Nightfall</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="A sixteen-operator battle royale in a coastal freight yard at last light.">
+<style>
+  /*
+   * Only Nightfall's own HUD lives here. Everything with an `arena-` prefix — panels, bars, killfeed,
+   * screens, minimap — is styled by engine/ui.js, which injects its own sheet. This file styles the
+   * *contents* of those panels, which is the part the engine cannot know about.
+   *
+   * Two rules throughout. Numbers are tabular-nums so a health value ticking 100 → 99 does not shift
+   * the layout, and every panel is `pointer-events: none` so no HUD element can ever eat a click that
+   * was meant to re-capture the mouse.
+   */
+  :root {
+    --nf-accent: #ffb347;
+    --nf-hp: #5fd38a;
+    --nf-warn: #ffc14d;
+    --nf-bad: #ff5b4d;
+    --nf-cold: #7fb8ff;
+    --nf-ink: #e8edf5;
+    --nf-dim: #8e9cb0;
+    --nf-face: rgba(9, 12, 18, 0.52);
+    --nf-edge: rgba(255, 255, 255, 0.09);
+  }
+
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: #05070b;
+    /* Belt and braces with the canvas listener: nothing on this page should ever show a text cursor
+       or select a HUD label mid-firefight. */
+    user-select: none; -webkit-user-select: none;
+    cursor: crosshair;
+  }
+  canvas { display: block; }
+
+  /* A panel's shared plate. Backdrop blur is the one expensive thing here, and it is worth it: it
+     keeps white text legible over both a bright sky and a black shadow without an opaque box. */
+  .nf-vitals, .nf-ammo, .nf-status, .nf-score, .nf-slots {
+    pointer-events: none;
+    font: 500 13px/1.25 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    color: var(--nf-ink);
+    letter-spacing: 0.02em;
+    font-variant-numeric: tabular-nums;
+  }
+  .nf-vitals, .nf-ammo, .nf-status, .nf-score {
+    padding: 9px 13px;
+    background: var(--nf-face);
+    border: 1px solid var(--nf-edge);
+    border-radius: 9px;
+    backdrop-filter: blur(7px) saturate(1.15);
+    -webkit-backdrop-filter: blur(7px) saturate(1.15);
+    box-shadow: 0 6px 22px rgba(0, 0, 0, 0.38);
+  }
+
+  /* ---- vitals, bottom-left --------------------------------------------------------------------- */
+  .nf-hp-row { display: flex; align-items: baseline; gap: 6px; }
+  .nf-hp-num {
+    font: 700 30px/1 ui-monospace, "SF Mono", Menlo, monospace;
+    color: var(--nf-hp);
+    text-shadow: 0 0 16px rgba(95, 211, 138, 0.35);
+    font-variant-numeric: tabular-nums;
+  }
+  .nf-hp-unit {
+    font-size: 10px; font-weight: 700; letter-spacing: 0.16em;
+    color: var(--nf-dim); text-transform: uppercase;
+  }
+  /* Armour reads as a bonus *on top of* health, so it sits inline with it, prefixed with a plus, and
+     is empty rather than zero when you have none — a "+0" is noise you would learn to ignore. */
+  .nf-armour {
+    margin-left: 4px;
+    font: 700 15px/1 ui-monospace, Menlo, monospace;
+    color: var(--nf-cold);
+    text-shadow: 0 0 12px rgba(127, 184, 255, 0.4);
+  }
+  .nf-armour:empty { display: none; }
+
+  /* ---- ammo, bottom-right --------------------------------------------------------------------- */
+  .nf-ammo { min-width: 148px; text-align: right; }
+  .nf-gun {
+    font-size: 10px; font-weight: 700; letter-spacing: 0.15em;
+    color: var(--nf-dim); text-transform: uppercase;
+    white-space: nowrap;
+  }
+  .nf-rounds {
+    display: flex; align-items: baseline; justify-content: flex-end; gap: 5px;
+    margin-top: 2px;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+  .nf-rounds b { font-size: 30px; font-weight: 700; line-height: 1; color: var(--nf-ink); }
+  .nf-rounds span { font-size: 14px; font-weight: 500; color: var(--nf-dim); }
+
+  /* Magazine state, driven by `dataset.state` in hud.js. Colour first, then a pulse only when the
+     magazine is actually empty: a low-ammo warning that animates would be on screen most of a match. */
+  .nf-ammo[data-state="low"] .nf-rounds b { color: var(--nf-warn); }
+  .nf-ammo[data-state="empty"] .nf-rounds b { color: var(--nf-bad); }
+  .nf-ammo[data-state="empty"] { animation: nf-pulse 1.1s ease-in-out infinite; }
+  .nf-ammo[data-state="empty"] .nf-gun { color: var(--nf-bad); }
+  @keyframes nf-pulse {
+    0%, 100% { border-color: var(--nf-edge); }
+    50% { border-color: rgba(255, 91, 77, 0.55); }
+  }
+
+  /* The reload ring is a track that only exists while reloading — `height: 0` collapsed rather than
+     `display: none`, so the ammo panel does not resize under your eye at the moment you reload. */
+  .nf-reload {
+    margin-top: 5px; height: 0; overflow: hidden;
+    background: rgba(255, 255, 255, 0.12);
+    border-radius: 2px;
+    transition: height 0.12s ease;
+  }
+  .nf-reload.on { height: 3px; }
+  .nf-reload > i {
+    display: block; height: 100%; width: 0%;
+    background: var(--nf-accent);
+    box-shadow: 0 0 8px var(--nf-accent);
+  }
+
+  /* ---- loadout strip -------------------------------------------------------------------------- */
+  .nf-slots { display: flex; gap: 6px; justify-content: flex-end; }
+  .nf-slot {
+    display: flex; align-items: center; gap: 5px;
+    padding: 4px 8px 4px 5px;
+    background: var(--nf-face);
+    border: 1px solid var(--nf-edge);
+    border-radius: 6px;
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    transition: border-color 0.12s, opacity 0.12s;
+  }
+  .nf-slot em {
+    display: grid; place-items: center;
+    width: 15px; height: 15px;
+    font: 700 9px/1 ui-monospace, Menlo, monospace; font-style: normal;
+    color: var(--nf-dim);
+    background: rgba(255, 255, 255, 0.08);
+    border-radius: 3px;
+  }
+  .nf-slot span {
+    font-size: 10px; font-weight: 700; letter-spacing: 0.1em;
+    color: var(--nf-dim);
+  }
+  .nf-slot.on { border-color: rgba(255, 179, 71, 0.65); background: rgba(255, 179, 71, 0.12); }
+  .nf-slot.on em { color: #1a1206; background: var(--nf-accent); }
+  .nf-slot.on span { color: var(--nf-ink); }
+  .nf-slot.empty { opacity: 0.32; }
+
+  /* ---- alive count + zone, top-centre --------------------------------------------------------- */
+  .nf-status { text-align: center; min-width: 190px; }
+  .nf-alive { display: flex; align-items: baseline; justify-content: center; gap: 6px; }
+  .nf-alive b {
+    font: 700 24px/1 ui-monospace, Menlo, monospace;
+    color: var(--nf-accent);
+    font-variant-numeric: tabular-nums;
+    text-shadow: 0 0 14px rgba(255, 179, 71, 0.3);
+  }
+  .nf-alive span {
+    font-size: 10px; font-weight: 700; letter-spacing: 0.16em; color: var(--nf-dim);
+  }
+  .nf-zone {
+    margin-top: 3px;
+    font-size: 10px; font-weight: 700; letter-spacing: 0.12em;
+    color: var(--nf-dim);
+    white-space: nowrap;
+  }
+  .nf-zone b { font-family: ui-monospace, Menlo, monospace; font-variant-numeric: tabular-nums; }
+  .nf-zone.warn { color: var(--nf-dim); }
+  .nf-zone.crit { color: var(--nf-cold); }
+  /* Outside the zone is the one HUD state that gets to animate, because it is the one state where
+     ignoring the HUD kills you. */
+  .nf-zone.danger { color: var(--nf-bad); animation: nf-flash 0.75s ease-in-out infinite; }
+  @keyframes nf-flash { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+
+  /* ---- score, top-left ------------------------------------------------------------------------ */
+  .nf-score { text-align: left; min-width: 92px; }
+  .nf-kills { display: flex; align-items: baseline; gap: 6px; }
+  .nf-kills b {
+    font: 700 24px/1 ui-monospace, Menlo, monospace;
+    color: var(--nf-ink); font-variant-numeric: tabular-nums;
+  }
+  .nf-kills span { font-size: 10px; font-weight: 700; letter-spacing: 0.16em; color: var(--nf-dim); }
+  .nf-clock {
+    margin-top: 2px;
+    font: 600 11px/1 ui-monospace, Menlo, monospace;
+    color: var(--nf-dim); font-variant-numeric: tabular-nums; letter-spacing: 0.06em;
+  }
+
+  /* ---- interaction prompt --------------------------------------------------------------------- */
+  .nf-prompt {
+    pointer-events: none;
+    padding: 5px 11px;
+    background: rgba(9, 12, 18, 0.6);
+    border: 1px solid var(--nf-edge);
+    border-radius: 6px;
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    color: var(--nf-ink);
+    white-space: nowrap;
+  }
+  /* The key cap. Rendering the key as a physical-looking cap rather than the letter E in a sentence
+     is the difference between a label and an instruction. */
+  .nf-prompt em {
+    display: inline-grid; place-items: center;
+    min-width: 17px; height: 17px; padding: 0 4px; margin-right: 3px;
+    font: 700 10px/1 ui-monospace, Menlo, monospace; font-style: normal;
+    color: #1a1206; background: var(--nf-accent);
+    border-radius: 3px; box-shadow: 0 1px 0 rgba(0, 0, 0, 0.4);
+    vertical-align: 1px;
+  }
+
+  /* ---- compass strip -------------------------------------------------------------------------- */
+  .nf-compass {
+    pointer-events: none;
+    /* The strip is a full-width canvas faded at both ends, so the marks dissolve instead of being
+       chopped off by a hard edge. */
+    width: min(560px, 46vw);
+    mask-image: linear-gradient(to right, transparent, #000 16%, #000 84%, transparent);
+    -webkit-mask-image: linear-gradient(to right, transparent, #000 16%, #000 84%, transparent);
+    opacity: 0.92;
+  }
+  .nf-compass canvas { display: block; width: 100%; height: 34px; }
+
+  /* ---- killfeed accents (engine markup, our colours) ------------------------------------------- */
+  .nf-you { color: var(--nf-accent); font-weight: 700; }
+  .arena-killfeed em.crit { color: var(--nf-bad); }
+
+  /* ---- end-of-match screen -------------------------------------------------------------------- */
+  .nf-verdict {
+    margin: 0 0 16px; max-width: 40ch;
+    font: 400 14px/1.55 ui-sans-serif, system-ui, sans-serif;
+    color: var(--nf-dim);
+  }
+  .nf-verdict b { color: var(--nf-ink); font-weight: 700; }
+  .nf-stats {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px;
+    margin-bottom: 4px;
+  }
+  .nf-stats > div {
+    padding: 11px 8px;
+    background: rgba(255, 255, 255, 0.045);
+    border: 1px solid var(--nf-edge);
+    border-radius: 8px;
+    text-align: center;
+  }
+  .nf-stats b {
+    display: block;
+    font: 700 21px/1 ui-monospace, Menlo, monospace;
+    color: var(--nf-accent); font-variant-numeric: tabular-nums;
+  }
+  .nf-stats span {
+    display: block; margin-top: 4px;
+    font-size: 9px; font-weight: 700; letter-spacing: 0.13em; text-transform: uppercase;
+    color: var(--nf-dim);
+  }
+
+  /* Narrow screens: the yard is playable but the strip and the four-up stat grid are not. */
+  @media (max-width: 720px) {
+    .nf-compass { display: none; }
+    .nf-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+</style>
+<script type="importmap">
+{"imports": {
+  "three": "/assets/_shared/three/build/three.module.min.js",
+  "three/addons/": "/assets/_shared/three/jsm/"
+}}
+</script>
+</head>
+<body>
+<script type="module" src="./main.js"></script>
+</body>
+</html>

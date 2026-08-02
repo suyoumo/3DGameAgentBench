@@ -1,2 +1,109 @@
 <!DOCTYPE html>
-<html><body>los_santos_drive scaffold placeholder cp2</body></html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Los Santos Drive</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="An open city, a borrowed Ferrari, kinetic traffic, and a five-star police problem.">
+<style>
+  /* Only Los Santos' own HUD contents live here — panels/bars/feeds are styled by engine/ui.js. */
+  :root {
+    --ls-gold: #ffd166;
+    --ls-ink: #eef1f5;
+    --ls-dim: #98a2b3;
+    --ls-bad: #ff5b4d;
+  }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden; background: #05070b;
+    user-select: none; -webkit-user-select: none;
+  }
+  canvas { display: block; }
+
+  .ls-job { min-width: 230px; max-width: 320px; }
+  .ls-money {
+    font: 800 24px/1 ui-monospace, "SF Mono", Menlo, monospace;
+    color: #5fd38a; letter-spacing: 0.02em; font-variant-numeric: tabular-nums;
+    text-shadow: 0 0 14px rgba(95, 211, 138, 0.35);
+  }
+  .ls-mission {
+    margin-top: 6px;
+    font: 500 12.5px/1.45 ui-sans-serif, system-ui, sans-serif;
+    color: var(--ls-ink);
+  }
+  .ls-mission b { color: var(--ls-gold); }
+  .ls-timer {
+    margin-top: 3px;
+    font: 700 15px/1 ui-monospace, Menlo, monospace;
+    color: var(--ls-gold); font-variant-numeric: tabular-nums;
+  }
+  .ls-timer:empty { display: none; }
+
+  .ls-wanted { font-size: 26px; letter-spacing: 4px; text-shadow: 0 2px 8px rgba(0,0,0,0.8); }
+  .ls-wanted i { font-style: normal; color: rgba(255,255,255,0.22); transition: color 150ms; }
+  .ls-wanted i.on { color: var(--ls-gold); text-shadow: 0 0 14px rgba(255, 209, 102, 0.6); }
+  .ls-wanted.hot i.on { animation: ls-star 0.9s ease-in-out infinite; }
+  @keyframes ls-star { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
+
+  .ls-clock {
+    font: 650 12px/1 ui-monospace, Menlo, monospace;
+    color: var(--ls-dim); letter-spacing: 0.18em;
+    text-shadow: 0 1px 3px rgba(0,0,0,0.9);
+  }
+
+  .ls-speedo { min-width: 170px; text-align: right; transition: opacity 250ms; }
+  .ls-speed-row { display: flex; align-items: baseline; justify-content: flex-end; gap: 7px; }
+  .ls-speed-row b {
+    font: 800 34px/1 ui-monospace, "SF Mono", Menlo, monospace;
+    color: var(--ls-ink); font-variant-numeric: tabular-nums;
+  }
+  .ls-speed-row span {
+    font-size: 10px; font-weight: 700; letter-spacing: 0.14em; color: var(--ls-dim);
+    text-transform: uppercase;
+  }
+  .ls-speed-row em {
+    display: grid; place-items: center; min-width: 22px; height: 22px;
+    font: 800 13px/1 ui-monospace, Menlo, monospace; font-style: normal;
+    color: #131313; background: var(--ls-gold); border-radius: 5px;
+  }
+  .ls-rpm, .ls-dmg {
+    margin-top: 6px; height: 4px; border-radius: 2px; overflow: hidden;
+    background: rgba(255, 255, 255, 0.12);
+  }
+  .ls-rpm > i, .ls-dmg > i {
+    display: block; height: 100%; width: 0%;
+    background: var(--ls-gold);
+    transition: width 60ms linear;
+  }
+  .ls-dmg > i { background: #5fd38a; }
+
+  .ls-prompt {
+    padding: 6px 12px;
+    background: rgba(9, 12, 18, 0.6);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 7px;
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+    color: var(--ls-ink); font-size: 13px; white-space: nowrap;
+  }
+  .ls-prompt:empty { display: none; }
+  .ls-prompt em {
+    display: inline-grid; place-items: center;
+    min-width: 17px; height: 17px; padding: 0 4px; margin-right: 4px;
+    font: 700 10px/1 ui-monospace, Menlo, monospace; font-style: normal;
+    color: #131313; background: var(--ls-gold); border-radius: 3px;
+    vertical-align: 1px;
+  }
+</style>
+<script type="importmap">
+{"imports": {
+  "three": "/assets/_shared/three/build/three.module.min.js",
+  "three/addons/": "/assets/_shared/three/jsm/"
+}}
+</script>
+</head>
+<body>
+<script type="module" src="./cp2_pkg/main.js"></script>
+</body>
+</html>
+
+<!-- oracle checkpoint package -->
+<!-- __arena_state -->

@@ -1,71 +1,454 @@
 {
   "name": "Operation Nightfall — Change Protocol",
-  "description": "Migrated long-horizon 3D shooter-survival benchmark derived from the hand-built Operation Nightfall game. Scaffold only; suite details pending migration.",
-  "version": "0.1.0",
-  "assets": {},
-  "system_constraints": "TODO: finalize migrated benchmark constraints. Must be self-contained under benchmarks/operation_nightfall, expose window.__arena_state as a fresh plain object every frame, avoid CDN dependencies, and remain runnable under the repo's vendored three.js stack.",
+  "description": "Migrated long-horizon 3D battle-royale benchmark derived from the hand-built Operation Nightfall game: 16 seeded operators in a coastal freight yard at last light. Four change turns: core combat -> loot/heal economy -> shrinking zone -> zone lethality doubled with endgame placement. Player and bots share one ballistic path (resolveShot); the day clock advancing toward dusk is part of the game's identity.",
+  "version": "0.2.0",
+  "assets": {
+    "soldier": {
+      "url": "/assets/gta5_city/assets/soldier.glb",
+      "description": "Rigged soldier mesh cloned for the fifteen bots."
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Build the game as a benchmark-local package under benchmarks/operation_nightfall. The runnable entrypoint is benchmarks/operation_nightfall/reference/index.html plus sibling ES modules; do not depend on /games/ paths, games/serve.py, or games/tools/*.\n2. Use the vendored three.js stack from this host. No CDN, no network requests beyond the repo's shared /assets/ tree and benchmark-local assets.\n3. Expose window.__arena_state every frame as a FRESH plain object literal assignment. No Object.defineProperty, Proxy, getters or setters on it or its fields. Fields removed or not yet required by the current change turn must not exist on the object.\n4. Immediately runnable in Chromium. Keyboard listeners attach to window/document and gameplay must work WITHOUT pointer lock: synthetic keys and clicks arrive on an unlocked page.\n5. DETERMINISM: bot spawn ring, loot table and zone schedule derive from the fixed seed 20260729 — never bare Math.random for anything an automated check replays.\n6. The match is 16 operators total: the player plus 15 bots sharing the player's exact ballistic resolution path.",
   "prompts": [
     {
       "id": "operation_nightfall",
-      "text": "TODO: final migrated Operation Nightfall prompt. Preserve shared ballistic logic between player and bots, shrinking-zone pressure, loot/ammo/armour state, and the day-to-night survival arc.",
-      "state_schema": {},
+      "text": "Build a 3D last-one-standing shooter called Operation Nightfall as a benchmark package rooted at benchmarks/operation_nightfall/reference/index.html.\n\nCore identity to preserve:\n- a coastal freight yard arena with **16** operators total: the player plus 15 seeded bots, and every bullet — player or bot — resolves through one shared code path\n- the match clock is the mood: play starts in late golden hour and the sky visibly dims toward dusk as the match runs\n- the M9 sidearm magazine holds **15** rounds; firing consumes ammo and R reloads from reserve\n- bots apply real pressure: standing still gets the player shot\n\nControl contract:\n- WASD moves, Shift sprints, Space jumps\n- Left mouse fires; a single discrete click must fire exactly one shot even if it begins and ends between two frames\n- R reloads; F holds to heal once medkits exist in the requirements\n- keyboard and mouse listeners attach to window/document; nothing may be gated behind pointer lock or a prior canvas click\n\nState contract rules:\n- Every animation frame, assign a fresh plain object to window.__arena_state\n- Only include the fields currently required by the active change turn; later-turn fields must not exist early, and removed fields must actually disappear\n\nRuntime constraints:\n- vendored three.js from /assets/_shared/, soldier GLB from /assets/gta5_city/assets/soldier.glb, textures under /assets/operation_nightfall/assets/textures/*\n- runs headless or headed in Chromium at a playable frame rate\n",
+      "state_schema": {
+        "time": "elapsed match time in seconds since boot",
+        "hour": "current sky clock hour; advances continuously toward dusk while the match runs",
+        "player_x": "player world x position",
+        "player_z": "player world z position",
+        "yaw": "player facing yaw in radians",
+        "health": "player health, starts at 100, reduced by bot fire",
+        "weapon": "id of the currently held weapon, starts as the m9 sidearm",
+        "ammo": "rounds in the current magazine; the m9 magazine holds 15",
+        "reserve": "spare rounds outside the magazine",
+        "reloading": "true while a reload is in progress",
+        "kills": "player kill count",
+        "shots": "total shots the player has fired",
+        "alive_count": "operators still alive, starts at 16 and falls as eliminations happen",
+        "operators_total": "total operators booked into the match; reads 16 for the whole match",
+        "game_over": "true once the match has ended",
+        "armour": "player armour points, starts at 0 until armour is looted",
+        "meds": "medkits carried, starts at 2",
+        "healing": "true while the player is actively channeling a medkit heal",
+        "zone_radius": "current safe-zone radius in metres; shrinks as phases close",
+        "zone_phase": "0-based index of the current zone phase",
+        "zone_state": "zone state machine value: warn, closing or final",
+        "outside_zone": "true while the player is outside the safe circle",
+        "zone_dps_multiplier": "multiplier applied to zone damage; the hardened zone runs at 2",
+        "placement": "final placement once eliminated or victorious; stays 0 while the match is live"
+      },
       "difficulty": "hard",
       "tags": [
-        "shooter",
+        "battle-royale",
+        "fps",
         "threejs",
         "3d",
         "change-protocol",
-        "battle-royale",
-        "zone-pressure",
-        "survival"
+        "shrinking-zone",
+        "seeded-bots",
+        "day-night",
+        "keyboard-control",
+        "mouse-control"
       ],
-      "expected_assets": [],
-      "criteria": [],
+      "expected_assets": [
+        "soldier"
+      ],
+      "criteria": [
+        {
+          "id": "movement_controls",
+          "description": "WASD moves the operator across the yard: holding W changes player_x and player_z through the character controller rather than teleporting.",
+          "check_type": "input_response",
+          "verification_hint": "Hold W for a couple of seconds and verify player_x moves by several metres.",
+          "assertions": [
+            {
+              "id": "w_moves_player",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "hold_key", "key": "w", "ms": 2500}
+              ],
+              "field": "player_x",
+              "op": "delta_gt",
+              "value": 2,
+              "tolerance": null,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "shooting_ammo",
+          "description": "Left mouse fires the held weapon: shots increments and ammo drops below the 15-round magazine, even for one discrete click.",
+          "check_type": "input_response",
+          "verification_hint": "Click once on the canvas centre; verify shots reaches at least 1 and ammo drops below 15.",
+          "assertions": [
+            {
+              "id": "click_fires_one",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 1500},
+                {"type": "click", "x": 800, "y": 450},
+                {"type": "wait", "ms": 500}
+              ],
+              "field": "shots",
+              "op": ">=",
+              "value": 1,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "ammo_consumed",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 1500},
+                {"type": "click", "x": 800, "y": 450},
+                {"type": "wait", "ms": 500}
+              ],
+              "field": "ammo",
+              "op": "<",
+              "value": 15,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "reload_cycle",
+          "description": "R starts a reload: reloading goes true during the cycle and the magazine refills to its 15-round capacity afterwards.",
+          "check_type": "state_change",
+          "verification_hint": "Fire once, press R, verify reloading turns true and ammo returns to 15 after the reload completes.",
+          "assertions": [
+            {
+              "id": "reload_flag_rises",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 1200},
+                {"type": "click", "x": 800, "y": 450},
+                {"type": "wait", "ms": 300},
+                {"type": "press_key", "key": "r"},
+                {"type": "wait", "ms": 1200}
+              ],
+              "field": "reloading",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "max_during"
+            },
+            {
+              "id": "mag_refills",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 1200},
+                {"type": "click", "x": 800, "y": 450},
+                {"type": "wait", "ms": 300},
+                {"type": "press_key", "key": "r"},
+                {"type": "wait", "ms": 2600}
+              ],
+              "field": "ammo",
+              "op": "==",
+              "value": 15,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "match_clock",
+          "description": "The sky clock is live: hour advances continuously while the match runs, carrying the yard toward dusk.",
+          "check_type": "state_change",
+          "verification_hint": "Idle for several seconds and verify hour increases.",
+          "assertions": [
+            {
+              "id": "hour_advances",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 8000}
+              ],
+              "field": "hour",
+              "op": "increases",
+              "value": null,
+              "tolerance": null,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "bot_pressure",
+          "description": "The 15 seeded bots are real combatants: the match's alive_count falls within the first minute as operators trade fire, without any player input.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Idle for ~50 seconds; verify alive_count drops below its starting 16 as bots eliminate each other.",
+          "assertions": [
+            {
+              "id": "bots_fight_each_other",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 50000}
+              ],
+              "field": "alive_count",
+              "op": "<",
+              "value": 16,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "squad_count",
+          "description": "The match books 16 operators: operators_total reads 16 for the whole match while alive_count tracks the living.",
+          "check_type": "state_change",
+          "verification_hint": "Read operators_total shortly after boot and verify it is 16.",
+          "assertions": [
+            {
+              "id": "sixteen_at_boot",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 800}
+              ],
+              "field": "operators_total",
+              "op": "==",
+              "value": 16,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "med_economy",
+          "description": "The operator carries 2 medkits and holding F channels a heal: healing reads true during the channel even at full health, and the kit is only consumed when the channel completes while hurt.",
+          "check_type": "interaction",
+          "verification_hint": "Verify meds is 2 at boot; hold F for a second and verify healing turns true during the channel.",
+          "assertions": [
+            {
+              "id": "meds_start_two",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 800}
+              ],
+              "field": "meds",
+              "op": "==",
+              "value": 2,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "heal_channel_flags",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 2000},
+                {"type": "hold_key", "key": "f", "ms": 1500}
+              ],
+              "field": "healing",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "max_during"
+            }
+          ]
+        },
+        {
+          "id": "armour_baseline",
+          "description": "Armour is part of the loot economy: the operator starts with 0 armour and only gains it from pickups.",
+          "check_type": "state_change",
+          "verification_hint": "Read armour shortly after boot and verify it is 0.",
+          "assertions": [
+            {
+              "id": "armour_starts_zero",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 800}
+              ],
+              "field": "armour",
+              "op": "==",
+              "value": 0,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "zone_pressure",
+          "description": "A shrinking safe zone drives the match: it opens in the warn state, then the wall closes and zone_radius falls.",
+          "check_type": "state_change",
+          "verification_hint": "Verify zone_state starts as warn and that zone_radius has decreased after the first close begins.",
+          "assertions": [
+            {
+              "id": "zone_starts_warn",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 800}
+              ],
+              "field": "zone_state",
+              "op": "==",
+              "value": "warn",
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "zone_radius_shrinks",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 40000}
+              ],
+              "field": "zone_radius",
+              "op": "decreases",
+              "value": null,
+              "tolerance": null,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "endgame_placement",
+          "description": "The match resolves an endgame placement: placement stays 0 while the match is live and is only assigned when the run ends.",
+          "check_type": "state_change",
+          "verification_hint": "During live play verify placement reads 0.",
+          "assertions": [
+            {
+              "id": "placement_zero_live",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 1500}
+              ],
+              "field": "placement",
+              "op": "==",
+              "value": 0,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        }
+      ],
       "changes": [
         {
           "id": "c1_build",
           "type": "build",
-          "message": "TODO: build turn for movement, aim/fire, health, kills, and baseline bot pressure.",
-          "state_fields_introduced": [],
-          "criteria_introduced": [],
-          "assets": []
+          "message": "给我做一个 16 人大逃杀射击游戏的核心战斗切片：一片海滨货运场，玩家加 15 个 bot，操作员总数固定为 16，出生位置由固定种子决定。WASD 移动、鼠标左键开火（单次点击必须打出一发）、R 换弹；M9 手枪弹匣 15 发。bot 之间要真的互相交火——开局一分钟内就应该有人被淘汰，存活人数随之下降。天色时钟从傍晚金光开始持续推进，比赛全程能看到变暗。把经过时间、天色时钟、玩家位置朝向、血量、武器与弹药、换弹状态、击杀数、开火数、操作员总数、存活人数和比赛是否结束都暴露出来。",
+          "state_fields_introduced": [
+            "time",
+            "hour",
+            "player_x",
+            "player_z",
+            "yaw",
+            "health",
+            "weapon",
+            "ammo",
+            "reserve",
+            "reloading",
+            "kills",
+            "shots",
+            "alive_count",
+            "operators_total",
+            "game_over"
+          ],
+          "criteria_introduced": [
+            "movement_controls",
+            "shooting_ammo",
+            "reload_cycle",
+            "match_clock",
+            "bot_pressure",
+            "squad_count"
+          ],
+          "assets": [
+            "soldier"
+          ]
         },
         {
-          "id": "c2_add_loot_and_economy",
+          "id": "c2_add_loot",
           "type": "add",
-          "message": "TODO: add loot, ammo, armour, or reload economy without breaking the core combat loop.",
-          "state_fields_introduced": [],
-          "criteria_introduced": []
+          "message": "加上补给经济：场地里按同一固定种子撒补给点，玩家开局带 2 个医疗包。按住 F 就开始读条治疗（治疗中要有状态标记，哪怕当前满血也能演示读条），读条完成时只有真的受了伤才消耗医疗包并回血；护甲从 0 开始，只能靠拾取获得。把护甲值、医疗包数量和治疗中状态都暴露出来。",
+          "state_fields_introduced": [
+            "armour",
+            "meds",
+            "healing"
+          ],
+          "criteria_introduced": [
+            "med_economy",
+            "armour_baseline"
+          ]
         },
         {
-          "id": "c3_add_zone_pressure",
+          "id": "c3_add_zone",
           "type": "add",
-          "message": "TODO: add shrinking-zone state and survival pressure so old combat logic must coexist with a moving danger boundary.",
-          "state_fields_introduced": [],
-          "criteria_introduced": []
+          "message": "加上缩圈：一道发光的墙圈住安全区，先给一段预警，然后墙开始收缩，圈外持续掉血；bot 也要懂得跑圈。把当前圈半径、阶段序号、圈状态机（预警/收缩/终局）以及玩家是否在圈外都暴露出来。",
+          "state_fields_introduced": [
+            "zone_radius",
+            "zone_phase",
+            "zone_state",
+            "outside_zone"
+          ],
+          "criteria_introduced": [
+            "zone_pressure"
+          ]
         },
         {
-          "id": "c4_modify_survival_rule",
+          "id": "c4_harden_zone",
           "type": "modify",
-          "message": "TODO: force a real modification of an existing combat, bot, or survival rule rather than additive code only.",
-          "criteria_replaced": {}
-        },
-        {
-          "id": "c5_add_endgame_resolution",
-          "type": "add",
-          "message": "TODO: add endgame resolution, placement, or match-end logic while preserving prior systems.",
-          "state_fields_introduced": [],
-          "criteria_introduced": []
+          "message": "决赛体验再狠一点：圈外伤害整体翻倍（倍率 2），而且圈外禁止使用医疗包——想恢复必须先回到圈内。同时把结算做完整：比赛进行中名次保持 0，只有被淘汰或者夺冠时才写入最终名次。把伤害倍率和名次都暴露出来。",
+          "state_fields_introduced": [
+            "zone_dps_multiplier",
+            "placement"
+          ],
+          "criteria_introduced": [
+            "endgame_placement"
+          ],
+          "criteria_replaced": {
+            "zone_pressure": {
+              "id": "zone_pressure",
+              "description": "The hardened zone still opens in warn and shrinks, but now runs doubled damage: the state must expose zone_dps_multiplier as 2 alongside the live radius.",
+              "check_type": "state_change",
+              "verification_hint": "Verify zone_state starts as warn, zone_radius decreases after the first close, and zone_dps_multiplier reads 2.",
+              "assertions": [
+                {
+                  "id": "zone_starts_warn",
+                  "mode": "deterministic",
+                  "setup": [
+                    {"type": "wait", "ms": 800}
+                  ],
+                  "field": "zone_state",
+                  "op": "==",
+                  "value": "warn",
+                  "tolerance": null,
+                  "sampling": "final"
+                },
+                {
+                  "id": "zone_radius_shrinks",
+                  "mode": "deterministic",
+                  "setup": [
+                    {"type": "wait", "ms": 40000}
+                  ],
+                  "field": "zone_radius",
+                  "op": "decreases",
+                  "value": null,
+                  "tolerance": null,
+                  "sampling": "delta"
+                },
+                {
+                  "id": "zone_damage_doubled",
+                  "mode": "deterministic",
+                  "setup": [
+                    {"type": "wait", "ms": 800}
+                  ],
+                  "field": "zone_dps_multiplier",
+                  "op": "==",
+                  "value": 2,
+                  "tolerance": null,
+                  "sampling": "final"
+                }
+              ]
+            }
+          }
         }
       ]
     }
   ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "migrated from a real multi-system 3D battle royale; final tier still needs >=2 harness calibration runs",
   "taxonomy": {
     "category": "G1",
-    "change_profile": null,
-    "input_mode": null,
-    "difficulty_target": null,
-    "role": "exemplar",
+    "change_profile": "L3",
+    "input_mode": "PK",
+    "difficulty_target": "hard",
+    "role": "migrated-change-suite",
     "counted_in_116": false
   }
 }

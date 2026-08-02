@@ -1,14 +1,42 @@
 {
   "name": "Los Santos Drive — Change Protocol",
-  "description": "Migrated long-horizon 3D city-driving benchmark derived from the hand-built Los Santos Drive game. Scaffold only; suite details pending migration.",
-  "version": "0.1.0",
-  "assets": {},
-  "system_constraints": "TODO: finalize migrated benchmark constraints. Must be self-contained under benchmarks/los_santos_drive, expose window.__arena_state as a fresh plain object every frame, avoid CDN dependencies, and remain runnable under the repo's vendored three.js stack.",
+  "description": "Migrated long-horizon 3D open-city driving benchmark derived from the hand-built Los Santos Drive game. Five change turns over one shared road-graph city: build the driving+mission core, add a wanted/heat pursuit system whose decay depends on police line-of-sight, add an on-foot mode with carjacking, modify mission acceptance from proximity-trigger to explicit keypress, then remove the money economy in favour of reputation. Designed hard: the modify and remove turns both force edits inside systems built two turns earlier.",
+  "version": "0.2.0",
+  "assets": {
+    "xbot": {
+      "url": "/assets/gta5_city/assets/xbot.glb",
+      "description": "Rigged pedestrian/player character with idle/walk/run clips."
+    },
+    "ferrari": {
+      "url": "/assets/gta5_city/assets/ferrari.glb",
+      "description": "The hero car the player starts in."
+    }
+  },
+  "system_constraints": "MANDATORY RULES:\n1. Build the game as a benchmark-local package under benchmarks/los_santos_drive. The runnable entrypoint is benchmarks/los_santos_drive/reference/index.html and its sibling ES modules; do not depend on /games/ paths, games/serve.py, or games/tools/*.\n2. Use the vendored three.js stack from this host. No CDN, no network requests beyond benchmark-local assets and the repo's shared /assets/ tree.\n3. Expose window.__arena_state every frame as a FRESH plain object literal assignment. Do not mutate a previously published object, and do not use Object.defineProperty, Proxy, getters, or setters on it or its fields. Fields removed by a change turn must actually disappear from the object.\n4. Immediately runnable in Chromium. Keyboard listeners attach to window/document so the harness can drive the car without clicking first.\n5. One road graph is the single source of truth: traffic, police routing, and mission targets all read the same graph. The city is a driving space, not a scenery backdrop.\n6. Exactly one car runs full vehicle dynamics (the player's); everything else is kinematic.",
   "prompts": [
     {
       "id": "los_santos_drive",
-      "text": "TODO: final migrated Los Santos Drive prompt. Preserve city driving, heat/wanted pressure, deterministic mission progression, and a road-graph-driven world state instead of a scenery-only city shell.",
-      "state_schema": {},
+      "text": "Build an open-city driving game called Los Santos Drive as a benchmark-local package rooted at benchmarks/los_santos_drive/reference/index.html.\n\nCore identity to preserve:\n- one road network graph is the single source of truth: kinematic traffic follows it, mission targets are placed on it, and (once police exist) pursuit cars route over it with Dijkstra before switching to direct chase inside 45 m\n- the player starts behind the wheel of the hero car; driving is W/S throttle-brake, A/D steer, Space handbrake, R recovers a wrecked car to the nearest road lane\n- a day/night cycle advances continuously; the city's windows come on at dusk\n- a rotating job board cycles delivery, checkpoint-sprint, and repo missions; each mission is a list of world-space objectives consumed in order, placed on the road graph so every target is reachable by car\n- the state contract reports position, speed, car health, mission progress, and the world clock every frame\n\nControl contract:\n- W/S/A/D or arrows drive; Space is the handbrake; R resets a wrecked car\n- KeyM accepts a new job when none is active\n- F enters/exits cars only once the on-foot turn introduces it\n- keyboard listeners must be attached to window/document so automated input works before any click\n\nState contract rules:\n- Every animation frame, assign a fresh plain object to window.__arena_state\n- Only include the fields currently active in the state schema for the current change turn\n- Removed fields must actually disappear from __arena_state, not remain as stale keys\n\nDeterminism and numbers the graders rely on:\n- car_health starts at 100; heat is capped at 5 stars (wanted_stars is floor(heat) clamped to 5)\n- knocking down a pedestrian adds 1.2 heat; stealing an occupied car adds 0.28; ramming a police car adds 0.6\n- heat decays ONLY while no police car is within 170 m and no crime happened in the last 6 seconds — proximity to police must freeze the decay, and the decay rate is 0.22 heat per second after a 4 second escape delay\n- mission timers: the checkpoint sprint carries a countdown timer; when the mission-acceptance turn arrives, sprints get 70 seconds\n- reputation (once it exists) is jobs_done * 100\n\nVisual/runtime constraints:\n- Use the repo's vendored three.js stack, the xbot GLB for pedestrians and the on-foot player, and the ferrari GLB for the hero car\n- Use benchmark-local texture assets under /assets/los_santos_drive/assets/textures/*\n- No CDN and no /games/ asset paths\n- Runs immediately under headless or headed Chromium\n",
+      "state_schema": {
+        "time": "elapsed wall-clock seconds since boot",
+        "hour": "world clock in hours, advancing continuously from the 17.25 dusk start",
+        "player_x": "player world x (car position while driving, body position on foot)",
+        "player_z": "player world z",
+        "speed_kmh": "current car speed in km/h while driving; 0 on foot",
+        "gear": "current gearbox gear while driving; 0 on foot",
+        "car_health": "current car hit points, starts at 100, drops on collisions and police rams",
+        "jobs_done": "missions completed so far",
+        "mission_kind": "active mission kind: delivery, sprint, or repo; null when none",
+        "mission_active": "true while a mission is in progress",
+        "traffic_count": "live kinematic traffic cars",
+        "peds_count": "live pedestrians",
+        "wanted_stars": "police wanted level 0-5, floor of heat",
+        "heat": "continuous police heat value behind the stars",
+        "cops_active": "pursuit cars currently spawned",
+        "mode": "drive or foot, once the on-foot turn exists",
+        "money": "cash earned from jobs (exists only until the economy-removal turn)",
+        "reputation": "jobs_done * 100, replaces money after the economy-removal turn"
+      },
       "difficulty": "hard",
       "tags": [
         "open-world-driving",
@@ -17,55 +45,501 @@
         "change-protocol",
         "city",
         "wanted-system",
-        "missions"
+        "missions",
+        "road-graph",
+        "day-night"
       ],
-      "expected_assets": [],
-      "criteria": [],
+      "expected_assets": [
+        "xbot",
+        "ferrari"
+      ],
+      "criteria": [
+        {
+          "id": "car_driving",
+          "description": "Holding W accelerates the hero car along the road and the speed_kmh surface rises with it; the car's position advances across the city.",
+          "check_type": "input_response",
+          "verification_hint": "Hold W for several seconds; verify speed_kmh climbs above 40 and the player position moves more than 20 world units.",
+          "assertions": [
+            {
+              "id": "w_builds_speed",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "hold_key", "key": "w", "ms": 4000}
+              ],
+              "field": "speed_kmh",
+              "op": ">",
+              "value": 40,
+              "tolerance": null,
+              "sampling": "max_during"
+            },
+            {
+              "id": "car_moves",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "hold_key", "key": "w", "ms": 4000}
+              ],
+              "field": "player_z",
+              "op": "delta_gt",
+              "value": 20,
+              "tolerance": null,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "car_health_surface",
+          "description": "The car has car_health starting at 100 that drops when the car hits traffic or buildings instead of being a consequence-free ghost.",
+          "check_type": "physics",
+          "verification_hint": "Verify car_health reads 100 at boot, then drive flat-out into the city and verify it has dropped below 100.",
+          "assertions": [
+            {
+              "id": "health_starts_100",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 500}
+              ],
+              "field": "car_health",
+              "op": "==",
+              "value": 100,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "collisions_cost_health",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "hold_keys", "keys": ["KeyW", "KeyA"], "ms": 2500},
+                {"type": "wait", "ms": 500}
+              ],
+              "field": "car_health",
+              "op": "<",
+              "value": 100,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "world_clock",
+          "description": "The day/night clock advances continuously while the game runs; hour rises from its dusk start.",
+          "check_type": "state_change",
+          "verification_hint": "Sample hour twice a few seconds apart and verify it increased.",
+          "assertions": [
+            {
+              "id": "hour_advances",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 4000}
+              ],
+              "field": "hour",
+              "op": "increases",
+              "value": null,
+              "tolerance": null,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "living_city",
+          "description": "The city is populated: kinematic traffic cars and pedestrians exist and are tracked in state.",
+          "check_type": "state_change",
+          "verification_hint": "Verify traffic_count is at least 20 and peds_count is at least 8 after boot.",
+          "assertions": [
+            {
+              "id": "traffic_present",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 1500}
+              ],
+              "field": "traffic_count",
+              "op": ">",
+              "value": 20,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "peds_present",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 1500}
+              ],
+              "field": "peds_count",
+              "op": ">",
+              "value": 8,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "mission_board",
+          "description": "Jobs can be taken and tracked: pressing KeyM flips mission_active true, exposes mission_kind, and completing objectives increments jobs_done.",
+          "check_type": "interaction",
+          "verification_hint": "Press KeyM to accept a job and verify mission_active flips true with a non-null mission_kind.",
+          "assertions": [
+            {
+              "id": "mission_starts",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 1000},
+                {"type": "press_key", "key": "KeyM"},
+                {"type": "wait", "ms": 800}
+              ],
+              "field": "mission_active",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "mission_kind_set",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 1000},
+                {"type": "press_key", "key": "KeyM"},
+                {"type": "wait", "ms": 800}
+              ],
+              "field": "mission_kind",
+              "op": "exists",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "wanted_heat_rises",
+          "description": "Crimes raise police heat: heat starts at 0, and knocking down a pedestrian adds 1.2 heat so wanted_stars follows floor(heat).",
+          "check_type": "state_change",
+          "verification_hint": "Verify heat reads 0 at boot; then drive into a pedestrian and verify heat jumps by about 1.2 and wanted_stars becomes 1.",
+          "assertions": [
+            {
+              "id": "heat_starts_zero",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 800}
+              ],
+              "field": "heat",
+              "op": "==",
+              "value": 0,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "ped_hit_adds_heat",
+              "mode": "agent",
+              "description": "Drive into a pedestrian at speed and confirm heat jumps by roughly 1.2 and wanted_stars reads 1 immediately after the hit.",
+              "setup": [
+                {"type": "agent_action", "goal": "find a pedestrian on a sidewalk, drive into them at speed, then read heat and wanted_stars from state"}
+              ],
+              "field": null,
+              "op": null,
+              "value": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "police_pursuit_spawns",
+          "description": "Once wanted_stars reaches 1 the police actually come: pursuit cars spawn on the road graph and cops_active rises above zero.",
+          "check_type": "ai_behavior",
+          "verification_hint": "Raise heat above 1 by hitting pedestrians, then verify cops_active goes above 0 within a few seconds.",
+          "assertions": [
+            {
+              "id": "cops_spawn_when_wanted",
+              "mode": "agent",
+              "description": "Drive into pedestrians until wanted_stars reaches at least 1, then confirm cops_active rises above 0 and police cars visibly navigate toward the player.",
+              "setup": [
+                {"type": "agent_action", "goal": "commit enough crimes (hit pedestrians or traffic) to reach wanted_stars >= 1, then observe cops_active and the minimap for pursuing police cars"}
+              ],
+              "field": null,
+              "op": null,
+              "value": null,
+              "sampling": "final"
+            },
+            {
+              "id": "heat_capped",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "hold_key", "key": "w", "ms": 8000}
+              ],
+              "field": "wanted_stars",
+              "op": "<=",
+              "value": 5,
+              "tolerance": null,
+              "sampling": "max_during"
+            }
+          ]
+        },
+        {
+          "id": "heat_decay_requires_escape",
+          "description": "Losing the police is a verb, not a timer: heat only decays while no police car is within 170 m and no crime happened for 6 seconds. Sitting next to a pursuing cop must not cool you down.",
+          "check_type": "ai_behavior",
+          "verification_hint": "With active pursuit nearby, verify heat does not decrease; then drive far from all cops, stop committing crimes, and verify heat begins to fall after the escape delay.",
+          "assertions": [
+            {
+              "id": "escape_decays_heat",
+              "mode": "agent",
+              "description": "Acquire at least 1 wanted star, then outrun the police until no cop is within 170 m, commit no crimes, and confirm heat visibly decreases after roughly 4-10 seconds of clean escape; also confirm heat holds steady while a cop stays close.",
+              "setup": [
+                {"type": "agent_action", "goal": "gain a wanted star, then escape beyond 170 m from all cops and hold for 10 seconds; compare heat readings while near cops versus while escaped"}
+              ],
+              "field": null,
+              "op": null,
+              "value": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "onfoot_mode",
+          "description": "F steps out of the car when nearly stopped and back into the nearest car; the mode field flips between drive and foot and speed_kmh reads 0 on foot.",
+          "check_type": "input_response",
+          "verification_hint": "While stopped, press F and verify mode becomes foot with speed_kmh 0; press F again near the car and verify mode returns to drive.",
+          "assertions": [
+            {
+              "id": "f_exits_car",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 1500},
+                {"type": "press_key", "key": "KeyF"},
+                {"type": "wait", "ms": 800}
+              ],
+              "field": "mode",
+              "op": "==",
+              "value": "foot",
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "foot_speed_zero",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 1500},
+                {"type": "press_key", "key": "KeyF"},
+                {"type": "wait", "ms": 800}
+              ],
+              "field": "speed_kmh",
+              "op": "==",
+              "value": 0,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "f_reenters_car",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 1500},
+                {"type": "press_key", "key": "KeyF"},
+                {"type": "wait", "ms": 900},
+                {"type": "press_key", "key": "KeyF"},
+                {"type": "wait", "ms": 800}
+              ],
+              "field": "mode",
+              "op": "==",
+              "value": "drive",
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "mission_needs_key",
+          "description": "After the acceptance change, driving through the job ring must NOT start a mission; only pressing KeyM accepts a job.",
+          "check_type": "interaction",
+          "verification_hint": "Idle near the job ring without pressing KeyM and verify mission_active stays false; then press KeyM and verify a mission starts.",
+          "assertions": [
+            {
+              "id": "ring_does_not_autostart",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 6000}
+              ],
+              "field": "mission_active",
+              "op": "is_false",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "key_starts_mission",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 1000},
+                {"type": "press_key", "key": "KeyM"},
+                {"type": "wait", "ms": 800}
+              ],
+              "field": "mission_active",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "reputation_replaces_money",
+          "description": "After the economy removal, jobs pay reputation (jobs_done * 100) and the reputation field exists from boot at 0.",
+          "check_type": "state_change",
+          "verification_hint": "Verify reputation reads 0 at boot before any job has completed.",
+          "assertions": [
+            {
+              "id": "reputation_starts_zero",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 500}
+              ],
+              "field": "reputation",
+              "op": "==",
+              "value": 0,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        }
+      ],
       "changes": [
         {
           "id": "c1_build",
           "type": "build",
-          "message": "TODO: build turn for city driving, traversal, base mission state, and time-of-day continuity.",
-          "state_fields_introduced": [],
-          "criteria_introduced": [],
-          "assets": []
+          "message": "给我做一个开放城市驾驶游戏。一张路网图是唯一真源：车流沿它跑、任务点落在它上面。玩家一开场就坐在英雄跑车里，W/S 油门刹车、A/D 转向、Space 手刹、R 把撞烂的车恢复到最近的车道上。城市要有昼夜循环（从黄昏开始，天色持续推进），路上要有会动的车流和行人。再做一个轮换任务板：送货、检查点冲刺、收车三种任务轮着来，按 M 接任务，任务目标依次完成，做完 jobs_done 加一。车有 100 点耐久，撞车会掉。状态里要能看到位置、速度、档位、车辆耐久、时钟、任务进度和城市人口。",
+          "state_fields_introduced": [
+            "time",
+            "hour",
+            "player_x",
+            "player_z",
+            "speed_kmh",
+            "gear",
+            "car_health",
+            "jobs_done",
+            "mission_kind",
+            "mission_active",
+            "traffic_count",
+            "peds_count",
+            "money"
+          ],
+          "criteria_introduced": [
+            "car_driving",
+            "car_health_surface",
+            "world_clock",
+            "living_city",
+            "mission_board"
+          ],
+          "assets": [
+            "xbot",
+            "ferrari"
+          ]
         },
         {
-          "id": "c2_add_wanted_pressure",
+          "id": "c2_add_wanted",
           "type": "add",
-          "message": "TODO: add wanted level, heat, and police pursuit without breaking the core driving loop.",
-          "state_fields_introduced": [],
-          "criteria_introduced": []
+          "message": "加一套通缉系统。撞倒行人加 1.2 热度、撞车流加 0.28、撞警车加 0.6，热度上限 5 星（星级是热度向下取整）。有星级时警车会在路网上生成并用寻路追过来，靠近后直接冲撞。关键规则：热度只有在 170 米内没有任何警车、且 6 秒内没有新罪行时才会衰减，衰减前还要 4 秒逃脱确认，之后每秒掉 0.22——贴着警察躲起来不算逃脱。状态里加 wanted_stars、heat、cops_active。",
+          "state_fields_introduced": [
+            "wanted_stars",
+            "heat",
+            "cops_active"
+          ],
+          "criteria_introduced": [
+            "wanted_heat_rises",
+            "police_pursuit_spawns",
+            "heat_decay_requires_escape"
+          ]
         },
         {
-          "id": "c3_add_mission_chain",
+          "id": "c3_add_onfoot",
           "type": "add",
-          "message": "TODO: add one deterministic mission chain such as pickup, escape, and delivery.",
-          "state_fields_introduced": [],
-          "criteria_introduced": []
+          "message": "让玩家能下车。车速低于 25 km/h 时按 F 下车，变成第三人称步行（WASD 走路、Shift 跑、Space 跳）；走到任何车旁边按 F 就能上车开走——抢有主的车会被举报加热度，借停着的车不会。状态里加 mode 字段（drive 或 foot），步行时 speed_kmh 报 0。",
+          "state_fields_introduced": [
+            "mode"
+          ],
+          "criteria_introduced": [
+            "onfoot_mode"
+          ]
         },
         {
-          "id": "c4_modify_pursuit_or_mission_rule",
+          "id": "c4_modify_mission_acceptance",
           "type": "modify",
-          "message": "TODO: force a real modification of an existing pursuit or mission rule rather than additive code only.",
-          "criteria_replaced": {}
+          "message": "任务接取改一下：金色任务环只做路标，开车穿过它不再自动接任务——必须按 M 才算接。另外检查点冲刺的限时收紧到 70 秒。之前做好的驾驶、通缉、下车功能都不许坏。",
+          "criteria_replaced": {
+            "mission_board": {
+              "id": "mission_board",
+              "description": "Jobs are accepted ONLY by pressing KeyM, which flips mission_active true and sets mission_kind; the gold ring is a signpost and driving through it must not start a mission. Sprint missions carry a 70 second timer.",
+              "check_type": "interaction",
+              "verification_hint": "Idle near the ring and verify no mission auto-starts, then press KeyM and verify one starts.",
+              "assertions": [
+                {
+                  "id": "mission_starts",
+                  "mode": "deterministic",
+                  "setup": [
+                    {"type": "wait", "ms": 1000},
+                    {"type": "press_key", "key": "KeyM"},
+                    {"type": "wait", "ms": 800}
+                  ],
+                  "field": "mission_active",
+                  "op": "is_true",
+                  "value": null,
+                  "tolerance": null,
+                  "sampling": "final"
+                },
+                {
+                  "id": "mission_kind_set",
+                  "mode": "deterministic",
+                  "setup": [
+                    {"type": "wait", "ms": 1000},
+                    {"type": "press_key", "key": "KeyM"},
+                    {"type": "wait", "ms": 800}
+                  ],
+                  "field": "mission_kind",
+                  "op": "exists",
+                  "value": null,
+                  "tolerance": null,
+                  "sampling": "final"
+                }
+              ]
+            }
+          },
+          "criteria_introduced": [
+            "mission_needs_key"
+          ]
         },
         {
-          "id": "c5_optional_add_vehicle_theft_or_onfoot",
-          "type": "add",
-          "message": "TODO: if it remains deterministic, add a bounded vehicle-theft or on-foot interaction step without turning the suite into an unrestricted sandbox.",
-          "state_fields_introduced": [],
-          "criteria_introduced": []
+          "id": "c5_remove_money",
+          "type": "remove",
+          "message": "把金钱系统整个撤掉。做任务不再发钱，改成声望：reputation = 完成任务数 × 100，从 0 开始。money 字段从状态里彻底删掉，不许留一个永远是 0 的死键，也不许留伪造已删状态的死代码。其余功能保持不变。",
+          "state_fields_introduced": [
+            "reputation"
+          ],
+          "state_fields_retired": [
+            "money"
+          ],
+          "criteria_introduced": [
+            "reputation_replaces_money"
+          ],
+          "absence_assertions": [
+            {
+              "id": "money_gone",
+              "mode": "deterministic",
+              "setup": [
+                {"type": "wait", "ms": 1000}
+              ],
+              "field": "money",
+              "op": "absent",
+              "value": null,
+              "sampling": "final"
+            }
+          ]
         }
       ]
     }
   ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "migrated from a real multi-system open-city game; 5 turns with cross-system modify (mission acceptance built in c1, changed in c4) and remove (economy built in c1, retired in c5); final tier needs >=2 harness calibration runs",
   "taxonomy": {
     "category": "G2",
-    "change_profile": null,
-    "input_mode": null,
-    "difficulty_target": null,
-    "role": "exemplar",
+    "change_profile": "L4",
+    "input_mode": "K",
+    "difficulty_target": "hard",
+    "role": "migrated-change-suite",
     "counted_in_116": false
   }
 }

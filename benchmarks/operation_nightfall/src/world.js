@@ -30,9 +30,9 @@ const CONTAINER = {w: 2.44, h: 2.59, d: 6.06};   // real ISO 20-foot, because th
 
 /**
  * @param {object} ctx
- * @param {import('./engine/index.js').Engine} ctx.engine
- * @param {import('./engine/index.js').WorldCollider} ctx.collider
- * @param {import('./engine/index.js').AssetKit} ctx.assets
+ * @param {import('../engine/index.js').Engine} ctx.engine
+ * @param {import('../engine/index.js').WorldCollider} ctx.collider
+ * @param {import('../engine/index.js').AssetKit} ctx.assets
  * @param {number} [ctx.seed]
  * @param {(label: string, ratio: number) => void} [ctx.progress]
  */
