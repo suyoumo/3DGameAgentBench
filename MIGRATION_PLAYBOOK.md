@@ -182,9 +182,14 @@ results = await det_runner.run_det_assertions(
 | `op_failed: 0 > 0`（结算类值） | `final` 单点读错过了结算时刻 | 换 `max_during`（§2.3） |
 | drift/连招类断言时过时不过 | 串行 setup 断裂了连续动作 | 一段式 `hold_keys`（§2.5） |
 | 交叉判别 "cpK 变更轮无判别力" | 新轮次没有产生可检测差异 | 给该轮加一条立即可测的 criterion（如 best_lap 从缺失变为 0） |
+| 交叉判别无判别力（行为在断言窗内观察不到） | 旧行为存在但触发点太远/太晚（los_santos：任务环离出生点 25m，6s 窗内开不到） | 把触发物移进断言窗可达范围（环移到出生点旁 3m），让旧行为可观察，判别力才成立 |
+| 撞不到目标 / 碰撞类断言测不出 | 直线行驶太"干净"，golden 车技太好 | 设计确定性的脏路线（W+A 定时转向怼固定建筑/静止车），网格标定 hold 时长 |
+| 需要撞"会动的目标"（行人/车流） | 固定键盘脚本对移动目标不可确定 | 拆两条：det 断言锚定初值/边界（heat==0、上限），行为本身交给 1 条 agent 断言 |
 | admission R13 精确值警告 | 断言里的数值没写进需求文本 | 把数值写进 prompt text / turn message |
-| admission A1 无字段锚点 | 判据描述里没提到任何 state 字段名 | 描述里点名字段（countdown_lights、car_health…） |
+| admission A1 无字段锚点 | 判据描述里没提到任何 state 字段名 | 描述里点名字段（countdown_lights、car_health…）——注意 criteria_replaced 里的新版描述同样要带锚点 |
+| admission C6 引用已撤回字段 | remove 轮的新判据 hint 里提到了被撤字段名 | hint 措辞避开该字段名；缺席证据交给 absence_assertions |
 | M5_kill_raf survived（开机快照断言） | 值在第一帧前就可读，杀 rAF 不影响 | 非阻塞（M3 才是硬门）；要补则加 renderFrame 前置 |
+| S5 实跑：模型代码正确但功能全灭 | 模型模仿 oracle 工具链自造 `__xxCheckpoint` 门控，运行时无人注入 → 功能永久关闭 | 判 instruction_following 公正；预防可在题面加一句"当前轮功能必须默认生效，不得置于任何开关/flag 之后" |
 
 ---
 

@@ -11,15 +11,21 @@ This suite preserves the original game's strongest system coupling rather than f
 
 ## Status
 
-**All three admission gates passed (2026-08-02):**
+**All admission gates passed + real probe run complete (2026-08-02):**
 
 - `task_admission`: A-待golden验证 tier, **E=0 W=0**
 - `golden_replay`: **cp1–cp5 all PASS** (69 deterministic assertions) + **cross-discrimination 4/4 PASS**
 - `mutation_gate`: **M3 fake_telemetry kill rate 100%** (17/17 assertion×golden pairs)
+- `flake_check`: **STABLE** (3 rounds, flaky=0 across all 69 assertions)
+- **S5 probe run** (qwencli+qwen3.7-plus): trajectory **0.68**, final 0.84,
+  per_checkpoint [1.0, 0.5, 0.31, 0.75, 0.84], STALLED at cp3, zero full rewrites
 
-Per the TASK_STANDARD v2 tiering rules this meets **A-合格**. Remaining before leaderboard
-registration: one real `run_change_experiment` probe run (S5), a `flake_check` pass, and a
-disputed-row human review.
+Disputed-row audit: all 15 FAIL rows reviewed, **zero wrongful verdicts**. The dominant model
+failure was genuinely interesting: the model wrapped its own police/on-foot systems behind a
+`globalThis.__lsCheckpoint` gate it invented (mimicking oracle tooling patterns), leaving
+correctly-written code permanently disabled at runtime — a long-horizon delivery-semantics
+failure no single-turn benchmark would catch. Difficulty stratification is real: the same
+model scores 0.875 on `apex_circuit` (L3) and 0.68 here (L4).
 
 ## Why this suite is deliberately hard (L4 profile, 5 turns)
 

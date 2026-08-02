@@ -1,4 +1,5 @@
 import logging
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -8,7 +9,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.database import init_db
-from app.routers import eval_router, model_router, leaderboard_router, suite_router
+from app.routers import eval_router, model_router, leaderboard_router, suite_router, experiment_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
@@ -35,6 +36,7 @@ app.include_router(eval_router.router)
 app.include_router(model_router.router)
 app.include_router(leaderboard_router.router)
 app.include_router(suite_router.router)
+app.include_router(experiment_router.router)
 
 
 @app.get("/sandbox/{task_id}/{run_id}/{file_path:path}")
@@ -77,6 +79,24 @@ async def serve_judge_evidence(task_id: str, run_id: str, file_path: str):
     suffix = target.suffix.lower()
     media_types = {".json": "application/json", ".png": "image/png", ".html": "text/html", ".js": "application/javascript"}
     return FileResponse(str(target), media_type=media_types.get(suffix, "application/octet-stream"))
+
+
+# Per-round snapshots of long-horizon change experiments (cpK_index.html reference
+# /assets/... absolutely, so every round is playable straight from this origin).
+LH_ARTIFACTS_DIR = Path(__file__).parent.parent / "probe_longhorizon" / "artifacts"
+_LH_SUITE_RE = re.compile(r"^[A-Za-z0-9_\-]+$")
+_LH_FILE_RE = re.compile(r"^(cp\d+_(index\.html|prompt\.md)|report\.json)$")
+
+
+@app.get("/lh-artifacts/{suite_id}/{filename}")
+async def serve_lh_artifact(suite_id: str, filename: str):
+    if not _LH_SUITE_RE.match(suite_id) or not _LH_FILE_RE.match(filename):
+        return HTMLResponse("Forbidden", status_code=403)
+    target = LH_ARTIFACTS_DIR / f"change_exp_{suite_id}" / filename
+    if not target.exists() or not target.is_file():
+        return HTMLResponse("Not found", status_code=404)
+    media_types = {".html": "text/html", ".md": "text/markdown; charset=utf-8", ".json": "application/json"}
+    return FileResponse(str(target), media_type=media_types.get(target.suffix.lower(), "application/octet-stream"))
 
 
 @app.get("/assets/{file_path:path}")

@@ -43,7 +43,7 @@ golden_validated=false 放行跑过真实模型实验——实验数据仅作下
 | suite | 来源 | 角色（taxonomy.role） |
 |---|---|---|
 | `apex_circuit` | `games/apex-circuit/` F1 式计时赛 | `migrated-change-suite`（G2/L3；角色枚举待与 taxonomy 统一）。**2026-08-01 三关全过**：task_admission 0E 0W → golden_replay cp1–cp4 全 PASS + 交叉判别 3/3 → mutation_gate M3 100%（16/16）。按定档规则达 A-合格；入榜前建议补 S5 实跑 + flake_check |
-| `los_santos_drive` | `games/losantos/` 开放城市驾驶 | `migrated-change-suite`（G2/L4，5 轮含 modify+remove 双回改）。**2026-08-02 三关全过**：task_admission 0E 0W → golden_replay cp1–cp5 全 PASS（69 条 det 断言）+ 交叉判别 4/4 → mutation_gate M3 100%（17/17）。按定档规则达 A-合格；入榜前建议补 S5 实跑 + flake_check |
+| `los_santos_drive` | `games/losantos/` 开放城市驾驶 | `migrated-change-suite`（G2/L4，5 轮含 modify+remove 双回改）。**2026-08-02 admitted_longhorizon**（suite_admission 五门全过：lint / replay 69 断言+判别 4/4 / flake STABLE / mutation M3 100% / human_review 代拟签核）。**S5 实跑已完成**（qwencli+qwen3.7-plus）：trajectory 0.68 / final 0.84 / STALLED，15 条 FAIL 全审计 0 冤判——难度分层实测成立（同模型 Apex 0.875） |
 | `operation_nightfall` | `games/nightfall/` 大逃杀射击 | `migrated-change-suite`（G1/L3）。**2026-08-02 三关全过**：task_admission 0E 0W → golden_replay cp1–cp4 全 PASS（47 条 det 断言）+ 交叉判别 3/3 → mutation_gate M3 100%（14/14）。按定档规则达 A-合格；入榜前建议补 S5 实跑 + flake_check |
 | `whiteout_summit` | 雪山主题（G15/L4） | `task` |
 
