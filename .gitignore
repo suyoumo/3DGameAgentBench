@@ -8,6 +8,10 @@ build/
 .DS_Store
 .pytest_cache/
 probe_longhorizon/artifacts/task_audit/llm_cache/
+# 单题审计产物（task_admission --suite 的 per-suite 三件套，随手重跑即得）
+probe_longhorizon/artifacts/task_audit/AUDIT_TABLE.*.md
+probe_longhorizon/artifacts/task_audit/findings.*.json
+probe_longhorizon/artifacts/task_audit/review.*.html
 probe_longhorizon/artifacts/.pool_locks/
 probe_longhorizon/artifacts/.change_pool_locks/
 probe_longhorizon/artifacts/*.log

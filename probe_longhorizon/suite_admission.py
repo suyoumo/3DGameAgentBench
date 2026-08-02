@@ -38,12 +38,17 @@ def _load_suite(suite_id: str) -> dict[str, Any]:
 
 
 def _read_task_admission_artifact(suite_id: str) -> dict[str, Any] | None:
-    findings = load_json(ARTIFACTS / "task_audit" / "findings.json")
-    if not findings:
-        return None
-    for suite in findings.get("suites") or []:
-        if suite.get("suite") == suite_id:
-            return suite
+    """全库 findings.json 里该题的条目；没有就 None（lint_gate 自己重跑 audit_suite，
+    这里只是交叉引用）。优先读 per-suite 的 findings.<suite>.json —— task_admission
+    --suite 现在写那个文件，比全量工件更新。"""
+    base = ARTIFACTS / "task_audit"
+    for path in (base / f"findings.{suite_id}.json", base / "findings.json"):
+        findings = load_json(path)
+        if not findings:
+            continue
+        for suite in findings.get("suites") or []:
+            if suite.get("suite") == suite_id:
+                return suite
     return None
 
 

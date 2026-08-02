@@ -21,6 +21,12 @@ S5 的实跑、S6 的 golden replay（golden_replay.py）。
 用法：
   .venv/bin/python probe_longhorizon/task_admission.py            # 全量 + 写 AUDIT_TABLE.md
   .venv/bin/python probe_longhorizon/task_admission.py --suite racing_time_trial -v
+
+输出路径：全量跑写 AUDIT_TABLE.md / findings.json / review.html（全库口径，
+suite_admission.lint_gate 会交叉引用 findings.json）。**--suite 单题跑写
+per-suite 的 AUDIT_TABLE.<suite>.md / findings.<suite>.json / review.<suite>.html**，
+绝不覆盖全量产物 —— 单题结果只含 1 题，覆盖上去等于静默删掉其余 60+ 题的审计结论。
+显式 --md 优先于这个规则（自己指定路径就自己负责）。
 """
 from __future__ import annotations
 
@@ -871,11 +877,28 @@ def audit_change_suite(suite_id: str, suite: dict, llm: dict | None = None) -> d
             "llm_dropped": 0, "issues": issues, "ctx": ctx}
 
 
+def resolve_outputs(suite: str | None, md: str | None) -> tuple[Path, str]:
+    """决定产物路径。返回 (报告路径, 兄弟产物后缀)。
+
+    单题跑绝不写全量产物。全量 findings.json 是全库口径工件
+    （suite_admission.lint_gate 交叉引用它），被一份只含 1 题的结果覆盖，
+    等于静默删掉其余所有题的审计结论 —— 2026-08-02 真发生过两次，
+    66 题先被冲成 los_santos_drive、又被冲成 tower_siege_3d，都是从 git HEAD 捞回来的。
+    """
+    if md:
+        return Path(md), ""                       # 显式指定即照办
+    if suite:
+        return REPORT.with_suffix(f".{suite}.md"), f".{suite}"
+    return REPORT, ""
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--suite")
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--md", default=str(REPORT))
+    ap.add_argument("--md", default=None,
+                    help=f"报告路径。默认全量跑写 {REPORT.name}，--suite 单题跑写 "
+                         f"{REPORT.stem}.<suite>.md（不覆盖全量产物）")
     ap.add_argument("--llm", action="store_true",
                     help="启用 LLM 语义层（B=隐式引用抽取→规则终判 W 级，C=设计评审 advisory）")
     ap.add_argument("--llm-model", default="qwen3.7-plus")
@@ -883,6 +906,9 @@ def main() -> int:
                     help="B 层 hint 锚定的隐式引用升级为 ERROR（默认 WARN，因抽取层含 LLM）")
     args = ap.parse_args()
     llm = {"model": args.llm_model, "strict": args.strict_llm} if args.llm else None
+
+    # 输出路径：单题跑绝不写全量产物（见 resolve_outputs 的注释）
+    out, suffix = resolve_outputs(args.suite, args.md)
 
     results = []
     for d in sorted(BENCH.iterdir()):
@@ -935,17 +961,18 @@ def main() -> int:
         md.append(f"### {r['suite']} — {r['tier']}")
         md.extend(f"- {i}" for i in r["issues"])
         md.append("")
-    out = Path(args.md)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(md))
     print(f"报告 → {out}")
-
     # ── findings.json（机器可读）+ review.html（人审工作台）──────────────────
     import datetime
     payload = {
         "generated": datetime.datetime.now().isoformat(timespec="seconds"),
         "llm_enabled": bool(llm),
         "llm_model": (llm or {}).get("model"),
+        # 全库口径 or 单题跑：读方（suite_admission、人审工作台）据此知道
+        # "这里没有某题" 意味着 "没审" 还是 "本次只审了一题"。
+        "scope": args.suite or "all",
         "suites": [],
     }
     for r in results:
@@ -959,16 +986,18 @@ def main() -> int:
                                                     "criteria", "milestones", "det_pct", "det_pct_legacy",
                                                     "strat_pct", "sem_pct", "coupling", "tested")}
                                  | {"issues": items, "ctx": r["ctx"]})
-    fj = out.parent / "findings.json"
+    fj = out.parent / f"findings{suffix}.json"
     fj.write_text(json.dumps(payload, ensure_ascii=False, indent=1))
     print(f"结构化 findings → {fj}")
     try:
         from admission_review import render_html
-        hp = out.parent / "review.html"
+        hp = out.parent / f"review{suffix}.html"
         render_html(payload, hp)
         print(f"人审工作台 → {hp}   （浏览器直接打开；决议存 localStorage，可导出 JSON）")
     except Exception as e:
         print(f"review.html 生成失败（findings.json 仍可用）: {type(e).__name__}: {e}")
+    if suffix:
+        print(f"（单题跑：已写 per-suite 产物，全库 {REPORT.name} / findings.json 未改动）")
     return 0
 
 

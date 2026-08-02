@@ -422,3 +422,44 @@ def test_r14_not_fired_for_delta_gt(bench):
     write_golden(bench, 3)
     r = ta.audit_suite(SUITE_ID, make_suite(entry))
     assert not any(i.rule == "R14" for i in r["issues"])
+
+
+# ── 产物路径隔离（回归：单题跑冲掉全量审计）────────────────────────────────────
+
+def test_full_run_writes_canonical_artifacts():
+    """无 --suite → 写正典路径，兄弟产物无后缀（findings.json / review.html）。"""
+    out, suffix = ta.resolve_outputs(None, None)
+    assert out == ta.REPORT
+    assert suffix == ""
+    assert (out.parent / f"findings{suffix}.json").name == "findings.json"
+
+
+def test_single_suite_never_touches_full_artifacts():
+    """--suite 必须写 per-suite 产物。
+
+    回归 2026-08-02：`--suite X` 曾无条件写全量三件套，把 66 题的审计结论
+    静默冲成 1 题；suite_admission.lint_gate 交叉引用同一份 findings.json，
+    所以其余 65 题当场变成"未审计"。当天连中两次（los_santos_drive、
+    tower_siege_3d），两次都靠 git HEAD 捞回来。
+    """
+    out, suffix = ta.resolve_outputs("tower_siege_3d", None)
+    assert out != ta.REPORT, "单题跑写到了全量报告路径"
+    assert out.name == "AUDIT_TABLE.tower_siege_3d.md"
+    assert suffix == ".tower_siege_3d"
+    # 兄弟产物同样带后缀，否则 findings.json / review.html 仍会被覆盖
+    assert (out.parent / f"findings{suffix}.json").name == "findings.tower_siege_3d.json"
+    assert (out.parent / f"review{suffix}.html").name == "review.tower_siege_3d.html"
+
+
+def test_explicit_md_wins_and_keeps_siblings_unsuffixed(tmp_path):
+    """显式 --md 照办（含与 --suite 并用），后缀留空以免在自定义目录下再加一层。"""
+    p = tmp_path / "custom.md"
+    assert ta.resolve_outputs(None, str(p)) == (p, "")
+    assert ta.resolve_outputs("tower_siege_3d", str(p)) == (p, "")
+
+
+def test_scope_key_distinguishes_partial_audit():
+    """payload 带 scope：读者能区分"没审"和"只审了一题"。"""
+    import inspect
+    src = inspect.getsource(ta.main)
+    assert '"scope": args.suite or "all"' in src
