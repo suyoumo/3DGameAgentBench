@@ -123,6 +123,17 @@ async def run_mutation_test(page, assertion: dict, mutation_name: str, mutation_
 async def main(suite_id: str):
     from playwright.async_api import async_playwright
 
+    # M5 杀掉 rAF 后，FPS 探针的 evaluate promise 永远悬着；浏览器关闭时 Playwright 把
+    # 这些协议 future 拒绝为 TargetClosedError，无人 retrieve → asyncio 刷一屏
+    # "Future exception was never retrieved"。对本工具是必然出现的纯噪声，只静默这一种。
+    loop = asyncio.get_running_loop()
+    def _quiet_target_closed(l, ctx):
+        exc = ctx.get("exception")
+        if exc is not None and type(exc).__name__ == "TargetClosedError":
+            return
+        l.default_exception_handler(ctx)
+    loop.set_exception_handler(_quiet_target_closed)
+
     criteria = get_suite_criteria(suite_id)
     suite_raw = suite_json_path(suite_id).read_text()
     current_suite_sha1 = suite_sha1_for_text(suite_raw)
