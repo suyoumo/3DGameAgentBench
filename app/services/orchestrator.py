@@ -369,6 +369,20 @@ async def _run_judging(task_id: str, db_factory, criteria: list[dict]):
                         return
 
                     # Single scoring path: deduped rows, denominator = criteria actually judged.
+                    def _fusion_meta(r: dict) -> dict | None:
+                        """Trimmed fusion evidence for the row. Keys only exist on rows the
+                        deterministic channel touched, so plain LLM rows store NULL."""
+                        meta = {k: r[k] for k in ("deterministic_verdict", "disputed",
+                                                  "judge_opinion", "telemetry_mismatches")
+                                if k in r}
+                        ars = r.get("assertion_results")
+                        if ars:
+                            meta["assertion_results"] = [
+                                {k: a.get(k) for k in ("assertion_id", "verdict", "reason",
+                                                       "sampled_value") if a.get(k) is not None}
+                                for a in ars]
+                        return meta or None
+
                     for r in rows:
                         session.add(JudgeResult(
                             run_id=run_id,
@@ -382,6 +396,7 @@ async def _run_judging(task_id: str, db_factory, criteria: list[dict]):
                             judge_reasoning=r.get("judge_reasoning"),
                             judge_model=judge_prov.get("judge_model"),
                             judge_prompt_hash=judge_prov.get("judge_prompt_hash"),
+                            fusion_metadata_json=_fusion_meta(r),
                         ))
 
                     run.status = STATUS_COMPLETED

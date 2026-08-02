@@ -251,11 +251,15 @@ async def _task_to_response(task: EvalTask, db: AsyncSession) -> EvalTaskRespons
         judge_results = []
         for jr in jrs:
             desc = criteria_map.get(jr.criterion_id, {}).get("description", jr.criterion_id)
+            fm = jr.fusion_metadata_json or {}
             judge_results.append(JudgeResultSchema(
                 criterion_id=jr.criterion_id, criterion_description=desc,
                 passed=jr.passed, confidence=jr.confidence,
                 evidence_type=jr.evidence_type,
                 evidence_text=jr.evidence_text, judge_reasoning=jr.judge_reasoning,
+                disputed=fm.get("disputed"),
+                deterministic_verdict=fm.get("deterministic_verdict"),
+                fusion=jr.fusion_metadata_json,
             ))
 
         metrics = RunMetrics(**run.metrics_json) if run.metrics_json else None

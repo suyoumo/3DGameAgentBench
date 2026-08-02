@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 from pathlib import Path
 
@@ -16,6 +17,10 @@ from app.services.orchestrator import run_evaluation, _emit
 log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/suites", tags=["suites"])
+
+# Canonical admission verdicts live where the probe tooling writes them
+# (probe_longhorizon/suite_admission.py). The app only reads.
+ADMISSION_DIR = Path(__file__).parent.parent.parent / "probe_longhorizon" / "artifacts" / "admission"
 
 
 class SuiteRunConfig(BaseModel):
@@ -38,8 +43,22 @@ class SuiteRunResponse(BaseModel):
 
 @router.get("")
 async def get_all_suites():
-    """List all available benchmark suites."""
-    return list_suites()
+    """List all available benchmark suites, each annotated with its admission status.
+
+    admission_status comes from the canonical verdict file when one exists
+    ("not_evaluated" otherwise). Cheap: one small JSON read per suite with a verdict.
+    """
+    suites = list_suites()
+    for s in suites:
+        status = "not_evaluated"
+        path = ADMISSION_DIR / s.get("id", "") / "verdict.json"
+        if path.exists():
+            try:
+                status = json.loads(path.read_text()).get("status") or "not_evaluated"
+            except Exception:
+                status = "not_evaluated"
+        s["admission_status"] = status
+    return suites
 
 
 @router.get("/{suite_id}")
@@ -49,6 +68,27 @@ async def get_suite_detail(suite_id: str):
     if not suite:
         raise HTTPException(404, f"Suite '{suite_id}' not found")
     return suite
+
+
+@router.get("/{suite_id}/admission")
+async def get_suite_admission(suite_id: str):
+    """Canonical admission verdict for one suite (read-only surface).
+
+    The verdict is produced offline by probe_longhorizon/suite_admission.py; this
+    endpoint only relays it. A suite with no verdict yet returns 200 with
+    status="not_evaluated" — the absence of a verdict is itself meaningful UI state,
+    not an error. Running a suite through generic eval never requires this to pass.
+    """
+    if not get_suite(suite_id):
+        raise HTTPException(404, f"Suite '{suite_id}' not found")
+    path = ADMISSION_DIR / suite_id / "verdict.json"
+    if not path.exists():
+        return {"suite_id": suite_id, "status": "not_evaluated",
+                "hint": f"run: .venv/bin/python probe_longhorizon/suite_admission.py --suite {suite_id}"}
+    try:
+        return json.loads(path.read_text())
+    except Exception as e:
+        raise HTTPException(500, f"verdict.json unreadable: {type(e).__name__}: {e}")
 
 
 @router.post("/run", response_model=SuiteRunResponse)

@@ -58,6 +58,12 @@ class JudgeResultSchema(BaseModel):
     evidence_type: str
     evidence_text: str | None = None
     judge_reasoning: str | None = None
+    # Fusion audit surface (NULL when the deterministic channel never touched the row):
+    # disputed = det channel and LLM disagreed; deterministic_verdict = PASS/FAIL/UNVERIFIED;
+    # fusion = the full trimmed fusion payload (judge_opinion, telemetry_mismatches, ...).
+    disputed: bool | None = None
+    deterministic_verdict: str | None = None
+    fusion: dict | None = None
 
 
 class RunMetrics(BaseModel):

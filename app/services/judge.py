@@ -1003,7 +1003,10 @@ async def _run_deterministic_fusion(
                     mismatch_checks = [m for m in mismatches
                                        if m.get("verdict") == "telemetry_mismatch"]
                     if mismatch_checks:
-                        # Map telemetry checks to the fields they invalidate
+                        # Fields invalidated by each mismatch. Generalized C1 names the exact
+                        # field it caught (telemetry_check.py puts it in `field`) — use that
+                        # first. The hardcoded known-name sets remain only as fallback for
+                        # mismatch shapes that carry no `field` (legacy C1 path, C2 motion).
                         _POS_FIELDS = {"player_position", "player_pos", "cue_ball_pos", "boat_pos", "walker_pos"}
                         _MOTION_FIELDS = {"speed_kmh", "speed", "ball_vel", "player_vel"}
                         _TELEMETRY_FIELD_MAP = {
@@ -1012,26 +1015,25 @@ async def _run_deterministic_fusion(
                         }
                         invalidated_fields: set[str] = set()
                         for mc in mismatch_checks:
-                            check_name = mc.get("check", "")
-                            invalidated_fields |= _TELEMETRY_FIELD_MAP.get(check_name, set())
+                            fld = (mc.get("field") or "").split(".")[0]
+                            if fld:
+                                invalidated_fields.add(fld)
+                            else:
+                                invalidated_fields |= _TELEMETRY_FIELD_MAP.get(mc.get("check", ""), set())
 
-                        for cid, fdata in fusion_results.items():
-                            # Only mark criteria whose assertions reference invalidated fields
-                            crit_fields = set()
-                            for ar in fdata.get("assertion_results", []):
-                                # Extract field from assertion results (sampled from the assertion)
-                                pass
-                            # Check the original criterion's assertion fields
-                            crit_obj = next((c for c in criteria if c["id"] == cid), None)
-                            if crit_obj:
-                                for a in (crit_obj.get("assertions") or []):
-                                    fld = (a.get("field") or "").split(".")[0]
-                                    if fld:
-                                        crit_fields.add(fld)
-                            if crit_fields & invalidated_fields:
-                                fdata["telemetry_mismatches"] = mismatch_checks
-                                fdata["deterministic_verdict"] = "FAIL"
-                                fdata["failure_category"] = "telemetry_mismatch"
+                        # Walk ALL criteria, not just the ones that already have deterministic
+                        # fusion entries: a criterion whose assertions read a fabricated field
+                        # must FAIL even if none of its assertions are deterministic.
+                        for c in criteria:
+                            cid = c["id"]
+                            crit_fields = {(a.get("field") or "").split(".")[0]
+                                           for a in (c.get("assertions") or []) if a.get("field")}
+                            if not (crit_fields & invalidated_fields):
+                                continue
+                            fdata = fusion_results.setdefault(cid, {"assertion_results": []})
+                            fdata["telemetry_mismatches"] = mismatch_checks
+                            fdata["deterministic_verdict"] = "FAIL"
+                            fdata["failure_category"] = "telemetry_mismatch"
 
             finally:
                 await browser.close()

@@ -85,5 +85,10 @@ class JudgeResult(Base):
     # sha1[:12] of the exact prompt text sent, so verdicts can be grouped by prompt version.
     judge_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
     judge_prompt_hash: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    # Structured fusion evidence: deterministic_verdict, disputed, the LLM's original
+    # opinion, telemetry mismatches, trimmed assertion results. NULL for rows written
+    # before the fusion-persistence migration and for rows with no fusion data.
+    # Audit/display only — never re-enters scoring.
+    fusion_metadata_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     run: Mapped["ModelRun"] = relationship(back_populates="judge_results")

@@ -362,9 +362,17 @@ function renderRuns(task) {
 
         const judgeHtml = run.judge_results.map(jr => {
             const conf = jr.confidence !== null ? `<span class="judge-confidence">${(jr.confidence*100).toFixed(0)}%</span>` : '';
+            // Fusion audit badges: disputed = deterministic channel and LLM disagreed
+            // (human spot-check material); det = which channel decided the verdict.
+            const det = jr.deterministic_verdict
+                ? `<span style="font-size:0.62rem;padding:0.05rem 0.3rem;border-radius:3px;margin-left:0.3rem;background:${jr.deterministic_verdict==='FAIL'?'#622':'#262'};color:#ddd" title="deterministic verdict">det:${esc(jr.deterministic_verdict)}</span>` : '';
+            const disp = jr.disputed
+                ? `<span style="font-size:0.62rem;padding:0.05rem 0.3rem;border-radius:3px;margin-left:0.3rem;background:#850;color:#fda" title="LLM 与确定性通道结论相反 — 人审抽检对象">disputed</span>` : '';
+            const tm = (jr.fusion && jr.fusion.telemetry_mismatches && jr.fusion.telemetry_mismatches.length)
+                ? `<span style="font-size:0.62rem;padding:0.05rem 0.3rem;border-radius:3px;margin-left:0.3rem;background:#606;color:#fcf" title="telemetry mismatch — 遥测被判不可信">telemetry⚠</span>` : '';
             return `<div class="judge-item">
                 <span class="${jr.passed?'judge-pass':'judge-fail'}">${jr.passed?'PASS':'FAIL'}${conf}</span>
-                <div><div>${esc(jr.criterion_description)}</div>${jr.judge_reasoning?`<div class="judge-reasoning">${esc(jr.judge_reasoning)}</div>`:''}</div>
+                <div><div>${esc(jr.criterion_description)}${det}${disp}${tm}</div>${jr.judge_reasoning?`<div class="judge-reasoning">${esc(jr.judge_reasoning)}</div>`:''}</div>
             </div>`;
         }).join('');
 
@@ -608,8 +616,9 @@ async function loadSuites() {
         const resp = await fetch(`${API}/api/suites`);
         const suites = await resp.json();
         const sel = document.getElementById('suite-select');
+        const ADM_TAGS = { admitted_longhorizon: ' ✅A', admission_pending: ' 🟡', admission_blocked: ' ❌', stale: ' ⏳' };
         sel.innerHTML = '<option value="">-- Choose a suite --</option>' +
-            suites.map(s => `<option value="${s.id}">${esc(s.name)} — ${s.prompt_count} prompts</option>`).join('');
+            suites.map(s => `<option value="${s.id}">${esc(s.name)} — ${s.prompt_count} prompts${ADM_TAGS[s.admission_status] || ''}</option>`).join('');
         sel.onchange = () => {
             if (sel.value) loadSuiteDetail(sel.value);
             else { currentSuite = null; hideSuiteUI(); }
@@ -627,17 +636,51 @@ function hideSuiteUI() {
     document.getElementById('suite-run-summary').textContent = '';
 }
 
+// Canonical admission verdict (probe_longhorizon/suite_admission.py) — read-only badge.
+const ADM_COLORS = {
+    admitted_longhorizon: '#2a7', admission_pending: '#b80',
+    admission_blocked: '#d33', stale: '#c60', not_evaluated: '#666',
+    generic_eval_ready: '#579',
+};
+const GATE_MARKS = { pass: '✅', warn: '🟡', fail: '❌', missing: '·', stale: '⏳', skipped: '·' };
+
+function renderAdmission(adm) {
+    if (!adm) return '';
+    const color = ADM_COLORS[adm.status] || '#666';
+    const badge = `<span style="background:${color};color:#fff;padding:0.15rem 0.5rem;border-radius:10px;font-size:0.72rem">${esc(adm.status)}</span>`;
+    if (adm.status === 'not_evaluated') {
+        return `<div style="margin-top:0.5rem">Admission: ${badge}
+            <span style="font-size:0.7rem;color:#888;margin-left:0.4rem">${esc(adm.hint || '')}</span></div>`;
+    }
+    const gates = Object.entries(adm.gates || {}).map(([name, g]) =>
+        `<span style="font-size:0.72rem;margin-right:0.6rem" title="${esc(g.overall || g.message || '')}">${GATE_MARKS[g.status] || '?'} ${esc(name)}</span>`
+    ).join('');
+    const targets = (adm.review_targets || []).map(t =>
+        `<li style="font-size:0.74rem;color:${t.severity === 'error' ? '#d66' : '#b90'}">[${esc(t.severity)}] ${esc(t.kind)}: ${esc(t.message)}</li>`
+    ).join('');
+    return `<div style="margin-top:0.5rem;border-top:1px solid #333;padding-top:0.4rem">
+        <div>Admission: ${badge} <span style="font-size:0.68rem;color:#777;margin-left:0.4rem">sha ${esc(adm.suite_sha1 || '?')} · ${esc((adm.generated_at || '').slice(0, 19))}</span></div>
+        <div style="margin-top:0.3rem">${gates}</div>
+        ${targets ? `<details style="margin-top:0.3rem"><summary style="cursor:pointer;font-size:0.74rem;color:#999">人工审点 ${(adm.review_targets || []).length} 条</summary><ul style="margin:0.3rem 0 0 1rem;padding:0">${targets}</ul></details>` : ''}
+    </div>`;
+}
+
 async function loadSuiteDetail(suiteId) {
     try {
         const resp = await fetch(`${API}/api/suites/${suiteId}`);
         currentSuite = await resp.json();
+        let admission = null;
+        try {
+            admission = await (await fetch(`${API}/api/suites/${suiteId}/admission`)).json();
+        } catch (e) { /* admission surface is optional; suite UI must not break without it */ }
 
         // Suite info
         const info = document.getElementById('suite-info');
         info.classList.remove('hidden'); info.style.display = '';
         const assetNames = Object.keys(currentSuite.assets || {});
         info.innerHTML = `<h3>${esc(currentSuite.name)}</h3><p>${esc(currentSuite.description)}</p>
-            ${assetNames.length ? `<div class="asset-list">Assets: ${assetNames.map(a => `<span>${esc(a)}</span>`).join('')}</div>` : ''}`;
+            ${assetNames.length ? `<div class="asset-list">Assets: ${assetNames.map(a => `<span>${esc(a)}</span>`).join('')}</div>` : ''}
+            ${renderAdmission(admission)}`;
 
         // Prompt selection
         const promptsEl = document.getElementById('suite-prompts');
