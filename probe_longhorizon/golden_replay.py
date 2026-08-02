@@ -181,7 +181,31 @@ async def replay(suite_id: str) -> dict:
         report["overall"] = "PASS"
 
     OUT.mkdir(parents=True, exist_ok=True)
-    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2))
+    try:
+        report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2))
+    except TypeError:
+        # _Missing 哨兵漏过 _scrub 的罕见路径（高负载下页面瞬态）会让 20 分钟的回放在
+        # 最后一行 json.dumps 整体白跑（2026-08-02 museum cp1-cp9 实踩）。哨兵语义等同
+        # _scrub 的 None——落盘降级 + 打印泄漏路径供根因排查，产物不丢。
+        leaks: list[str] = []
+
+        def _walk(o, path=""):
+            if type(o).__name__ == "_Missing":
+                leaks.append(path)
+            elif isinstance(o, dict):
+                for k, v in o.items():
+                    _walk(v, f"{path}.{k}")
+            elif isinstance(o, (list, tuple)):
+                for i, v in enumerate(o):
+                    _walk(v, f"{path}[{i}]")
+
+        _walk(report)
+        print(f"WARN: 报告含 {len(leaks)} 处 _Missing 哨兵，已按 None 落盘（请排查 _scrub 漏径）:")
+        for p in leaks[:20]:
+            print(f"  {p}")
+        report_path.write_text(json.dumps(
+            report, ensure_ascii=False, indent=2,
+            default=lambda o: None if type(o).__name__ == "_Missing" else str(o)))
     return report
 
 

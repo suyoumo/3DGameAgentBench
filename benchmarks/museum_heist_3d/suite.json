@@ -582,7 +582,7 @@
                 },
                 {
                   "type": "hold_keys",
-                  "keys": ["shift", "w"],
+                  "keys": ["Shift", "w"],
                   "ms": 800
                 },
                 {
