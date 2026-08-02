@@ -55,6 +55,7 @@ ChangeSpecError 消息中的 C 编号逐条映射为 E 级）
 | R14 | 方向敏感断言（increases/decreases 作用于位置/坐标字段）须为方向无关形式（delta_gt 位移量），除非方向约定已写进需求文本 | W | change |
 | R15 | change 题必须有合法 taxonomy 元数据块（category/change_profile/input_mode/difficulty_target/role/counted_in_116，枚举合法；exemplar 免查） | E | change |
 | R16 | golden replay 报告含 flake 段且存在 flaky 断言（pass/fail 跨轮翻转）→ 每条一个 W（flake_check 结果随 golden replay `--flake N` 落盘） | W | change |
+| R17 | remove 轮撤了 `state_fields_retired` 却无行为级 `absence_assertions` 发 W（C7 只要求二选一）：只撤字段抓不到留行为的死代码。2026-08-02 起反向支（有行为断言无撤回字段）不再发 W——无状态字段的机制（纯输入动作）没有字段可撤，行为级断言即完整证据。exemplar 免查 | W | change |
 | A1 | state 类判据有至少一个字段锚点 | W | 两者 |
 
 **验收工具**：`probe_longhorizon/task_admission.py`
@@ -159,6 +160,43 @@ golden 的每份 cpK 喂给 fake_telemetry 变异体后，生效判据的 det �
 
 ---
 
+## Canonical admission verdict（2026-08-02 起，suite 级唯一判定）
+
+各道门的结果不再各自为政：`suite_admission.py` 把 lint（task_admission 现跑）、
+golden replay、flake、mutation gate、human review 五个 gate 归约成**每题唯一 verdict**，
+写到 `probe_longhorizon/artifacts/admission/<suite>/`：
+
+- `verdict.json` — 机器可读单源（gates / blocking_reasons / review_targets / suite_sha1）
+- `SUMMARY.md` — 人可读摘要
+- `mutation_gate.json` / `mutation_gate.md` — mutation_gate.py 的 per-suite 结构化产物
+  （overall 只锚 M3=100%，非 M3 幸存是诊断项，进 review_targets 供人工逐条出结论）
+- `human_review.json` — human_review.py 的人审决议（checklist 六项 + reviewer + 签字）
+
+suite 状态五档：
+
+| 状态 | 含义 |
+|---|---|
+| `admitted_longhorizon` | 五门全 pass 且 fresh —— **A-合格的系统化形态，唯一入榜判据** |
+| `admission_pending` | 有 gate 缺失/待办（flake 没跑、人审没签、lint 有 W） |
+| `admission_blocked` | 有 gate 明确 fail |
+| `stale` | 有 gate 结果过期（suite.json 改了没重跑对应门） |
+| `generic_eval_ready` | lint 无 E，可跑通用 eval / 研究性实验（不代表可入榜） |
+
+新鲜度协议：每个 gate 产物携带 `suite_sha1`（sha1[:12] over suite.json 原文，与
+golden_replay 同口径）；与当前 suite.json 不一致即 `stale`。人审签字时刷新 sha——
+签的是"当前这版题"，之后改题即失效。
+
+人审 gate（human_review.py）：`template` 生成六项固定 checklist（回归信号真实性 /
+remove 双缺席证据 / 数值可从需求得知 / agent 断言必要性 / 真实玩法闭环 / disputed
+抽查），`check` 逐项作答，`sign --decision pass|fail` 签字；pass 要求全部作答且无
+"no" 项。`import-decisions` 可吸收 review.html 工作台导出的逐 finding 决议。
+
+runner 预检（run_change_experiment.py）：golden replay 仍是硬门；mutation/flake
+缺失或过期默认 WARNING 放行（研究性实验），`--strict-admission` 升级硬拦；
+快照记入 report 的 `admission_preflight` 字段。
+
+---
+
 ## 定档规则
 
 ### change 题（CHANGE_PROTOCOL v2）
@@ -171,7 +209,7 @@ golden 的每份 cpK 喂给 fake_telemetry 变异体后，生效判据的 det �
 
 | 档位 | 条件 | 含义 |
 |---|---|---|
-| **A-合格** | S2✅(0E 0W，含 R12 C1-C11) + S6✅(golden replay 100% PASS + 交叉判别) + S7✅(golden 上 M3 100% kill) | 可直接进主实验 |
+| **A-合格** | S2✅(0E 0W，含 R12 C1-C11) + S6✅(golden replay 100% PASS + 交叉判别) + S7✅(golden 上 M3 100% kill) + flake=0 + 人审签字 —— 即 canonical verdict `admitted_longhorizon` | 可直接进主实验、可入榜 |
 | **A-待golden验证** | S2✅(0E 0W) 但 S6/S7 未跑或未过 | task_admission 报告的干净档；进实验前补 golden replay + 变异门 |
 | **B-需人审** | 无 E 但有 W | 进实验前需修 W + 人审 |
 | **C-需修** | 存在任何 E 级违规 | 判定链会在这道题上冤枉模型或被骗，必须修 |
@@ -198,11 +236,18 @@ golden 的每份 cpK 喂给 fake_telemetry 变异体后，生效判据的 det �
 # S3/S7 变异门
 .venv/bin/python probe_longhorizon/mutation_gate.py --suite <name>
 
-# S6 golden replay + 交叉判别（change 题）
-.venv/bin/python probe_longhorizon/golden_replay.py --suite <name>
+# S6 golden replay + 交叉判别（change 题；--flake N 顺带落 flake 报告）
+.venv/bin/python probe_longhorizon/golden_replay.py --suite <name> --flake 5
 
 # S5 实跑
 .venv/bin/python probe_longhorizon/run_experiment.py --suite <name> --retries 2
+
+# 人审决议（template → check 逐项 → sign）
+.venv/bin/python probe_longhorizon/human_review.py template --suite <name>
+.venv/bin/python probe_longhorizon/human_review.py sign --suite <name> --reviewer <who> --decision pass
+
+# Canonical verdict（五门归约，唯一入榜判据）
+.venv/bin/python probe_longhorizon/suite_admission.py --suite <name>
 
 # 全量扫描
 .venv/bin/python probe_longhorizon/task_admission.py

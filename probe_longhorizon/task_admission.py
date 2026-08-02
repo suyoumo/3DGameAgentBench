@@ -818,6 +818,10 @@ def audit_change_suite(suite_id: str, suite: dict, llm: dict | None = None) -> d
     # 两件事：只有 absent 字段断言抓不到留了行为的死代码，只有行为断言抓不到假字段。
     # 缺任何一半发 W（升 B-需人审，由人审 checklist remove_has_dual_absence 出结论）。
     # exemplar 免查（同 R15/R16）。
+    # 2026-08-02 起放宽（用户拍板）：只查"撤了字段却无行为断言"这一支。
+    # 另一支"有行为断言但无撤回字段"对无状态字段的机制（投技/轻击这类纯输入动作，
+    # 合同从未暴露计数字段）是结构性误报——没有字段可撤时行为级断言就是完整证据，
+    # 不再发 W（假字段风险由人审 checklist remove_has_dual_absence 把握）。
     if not (isinstance(_tax, dict) and _tax.get("role") == "exemplar"):
         for _t in changes:
             if _t.get("type") != "remove":
@@ -828,11 +832,6 @@ def audit_change_suite(suite_id: str, suite: dict, llm: dict | None = None) -> d
                 issues.append(Issue("W", "R17",
                                     f"remove 轮 {_t.get('id')} 撤了字段 {sorted(_retired)} 但无行为级 "
                                     f"absence_assertions——留死代码/残余交互的实现抓不到（缺席证据要双份）",
-                                    ms=_t.get("id")))
-            elif _absences and not _retired:
-                issues.append(Issue("W", "R17",
-                                    f"remove 轮 {_t.get('id')} 只有行为级缺席断言、无 state_fields_retired"
-                                    f"——挂假字段的实现抓不到（缺席证据要双份）",
                                     ms=_t.get("id")))
 
     # S5: 有没有实跑证据（产物目录名包含 suite id 或其首词）

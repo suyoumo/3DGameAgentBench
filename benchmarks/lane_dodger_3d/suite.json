@@ -660,7 +660,35 @@
               ]
             }
           },
-          "absence_assertions": [],
+          "absence_assertions": [
+            {
+              "id": "space_no_jump",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 500
+                },
+                {
+                  "type": "press_key",
+                  "key": "Space"
+                },
+                {
+                  "type": "wait",
+                  "ms": 400
+                }
+              ],
+              "field": "player_y",
+              "op": "delta_le",
+              "value": 0.05,
+              "tolerance": null,
+              "sampling": "delta"
+            }
+          ],
           "assets": []
         },
         {

@@ -730,7 +730,51 @@
               ]
             }
           },
-          "absence_assertions": [],
+          "absence_assertions": [
+            {
+              "id": "dfj_no_lane_hits",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1800
+                },
+                {
+                  "type": "press_key",
+                  "key": "d"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "f"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "j"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "notes_hit",
+              "op": "==",
+              "value": 0,
+              "tolerance": 0,
+              "sampling": "final"
+            }
+          ],
           "assets": []
         },
         {

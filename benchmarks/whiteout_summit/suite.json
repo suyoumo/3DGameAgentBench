@@ -584,7 +584,35 @@
               ]
             }
           },
-          "absence_assertions": [],
+          "absence_assertions": [
+            {
+              "id": "space_no_jump_on_flat",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 500
+                },
+                {
+                  "type": "press_key",
+                  "key": "Space"
+                },
+                {
+                  "type": "wait",
+                  "ms": 400
+                }
+              ],
+              "field": "player_grounded",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ],
           "assets": []
         },
         {
