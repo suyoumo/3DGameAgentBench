@@ -1,5 +1,4 @@
 import logging
-import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -81,22 +80,10 @@ async def serve_judge_evidence(task_id: str, run_id: str, file_path: str):
     return FileResponse(str(target), media_type=media_types.get(suffix, "application/octet-stream"))
 
 
-# Per-round snapshots of long-horizon change experiments (cpK_index.html reference
-# /assets/... absolutely, so every round is playable straight from this origin).
-LH_ARTIFACTS_DIR = Path(__file__).parent.parent / "probe_longhorizon" / "artifacts"
-_LH_SUITE_RE = re.compile(r"^[A-Za-z0-9_\-]+$")
-_LH_FILE_RE = re.compile(r"^(cp\d+_(index\.html|prompt\.md)|report\.json)$")
-
-
-@app.get("/lh-artifacts/{suite_id}/{filename}")
-async def serve_lh_artifact(suite_id: str, filename: str):
-    if not _LH_SUITE_RE.match(suite_id) or not _LH_FILE_RE.match(filename):
-        return HTMLResponse("Forbidden", status_code=403)
-    target = LH_ARTIFACTS_DIR / f"change_exp_{suite_id}" / filename
-    if not target.exists() or not target.is_file():
-        return HTMLResponse("Not found", status_code=404)
-    media_types = {".html": "text/html", ".md": "text/markdown; charset=utf-8", ".json": "application/json"}
-    return FileResponse(str(target), media_type=media_types.get(target.suffix.lower(), "application/octet-stream"))
+# Per-round game files of long-horizon change experiments (git-backed + flat
+# snapshots) — routes live in experiment_router.files_router, outside /api so
+# every round is playable straight from this origin.
+app.include_router(experiment_router.files_router)
 
 
 @app.get("/assets/{file_path:path}")

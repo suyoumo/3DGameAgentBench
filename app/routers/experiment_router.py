@@ -19,13 +19,17 @@ just the final workspace state under /sandbox/.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import os
 import re
+import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse, Response
 
 from app.config import settings
 from app.services.suite_runner import get_suite
@@ -33,6 +37,9 @@ from app.services.suite_runner import get_suite
 log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/experiments", tags=["experiments"])
+# Artifact files (per-round game snapshots) live outside /api so they can be
+# iframed/played directly; registered separately in app.main.
+files_router = APIRouter(tags=["experiments"])
 
 ARTIFACTS_DIR = Path(__file__).parent.parent.parent / "probe_longhorizon" / "artifacts"
 EXP_PREFIX = "change_exp_"
@@ -199,7 +206,6 @@ def _enrich_checkpoint(rec: dict, suite_id: str, task_id: str,
     }
     smoke = rec.get("smoke") or {}
 
-    artifact = _exp_dir(suite_id) / f"cp{cp}_index.html"
     prompt_md = _exp_dir(suite_id) / f"cp{cp}_prompt.md"
 
     return {
@@ -227,7 +233,7 @@ def _enrich_checkpoint(rec: dict, suite_id: str, task_id: str,
         "stalled": rec.get("stalled", False),
         "chain_aborted": rec.get("chain_aborted", False),
         "abort_reason": rec.get("abort_reason"),
-        "artifact_url": f"/lh-artifacts/{suite_id}/cp{cp}_index.html" if artifact.exists() else None,
+        "artifact_url": _round_artifact_url(suite_id, cp, rec),
         "prompt_url": f"/lh-artifacts/{suite_id}/cp{cp}_prompt.md" if prompt_md.exists() else None,
         "evidence_base": f"/judge-evidence/{task_id}/cp{cp}",
         "screenshots": _screenshots(task_id, cp),
@@ -258,3 +264,137 @@ async def get_experiment(suite_id: str):
         "final_sandbox_url": f"/sandbox/{task_id}/{report.get('run_id', 'ws')}/index.html",
         "git_log": report.get("git_log"),
     }
+
+
+# ── Per-round game files, served from the experiment's git history ────────────
+#
+# The runner commits the whole workspace after every round (report.json records
+# each round's git_sha) and ships the history as ws.bundle (older runs: a ws.git
+# bare repo). Serving files with `git show <sha>:<path>` is the only correct way
+# to play a MULTI-FILE game at round K: the flat cpK_index.html snapshot only
+# captured index.html, and the live sandbox holds the FINAL round's siblings —
+# mixing them would show round-K HTML driving round-N code.
+
+GIT_CACHE_DIR = settings.data_dir / "lh_git_cache"
+_GIT_ENV = {"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+            "HOME": os.environ.get("HOME", "/tmp")}
+_clone_lock = asyncio.Lock()
+
+ROUND_PATH_RE = re.compile(r"^[A-Za-z0-9_\-./ ]{1,300}$")
+
+LH_MEDIA_TYPES = {
+    ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript",
+    ".css": "text/css", ".json": "application/json", ".md": "text/markdown; charset=utf-8",
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".svg": "image/svg+xml", ".webp": "image/webp",
+    ".glb": "model/gltf-binary", ".gltf": "model/gltf+json", ".wasm": "application/wasm",
+    ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".wav": "audio/wav", ".txt": "text/plain",
+}
+
+
+def _legacy_git_dir(suite_id: str) -> Path:
+    return _exp_dir(suite_id) / "ws.git"
+
+
+def _bundle_path(suite_id: str) -> Path:
+    return _exp_dir(suite_id) / "ws.bundle"
+
+
+def _has_git_history(suite_id: str) -> bool:
+    return _legacy_git_dir(suite_id).is_dir() or _bundle_path(suite_id).exists()
+
+
+def _round_artifact_url(suite_id: str, cp: int, rec: dict) -> str | None:
+    if rec.get("git_sha") and _has_git_history(suite_id):
+        return f"/lh-artifacts/{suite_id}/cp{cp}/index.html"
+    # No commit for this round (e.g. generation aborted) — fall back to the flat
+    # index.html snapshot, which is complete for single-file games.
+    flat = _exp_dir(suite_id) / f"cp{cp}_index.html"
+    return f"/lh-artifacts/{suite_id}/cp{cp}_index.html" if flat.exists() else None
+
+
+async def _run_git(*args: str) -> tuple[int, bytes, bytes]:
+    proc = await asyncio.create_subprocess_exec(
+        "git", *args, env=_GIT_ENV,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    out, err = await proc.communicate()
+    return proc.returncode, out, err
+
+
+async def _repo_dir(suite_id: str) -> Path | None:
+    """Git dir holding the experiment's round commits.
+
+    Prefers a legacy ws.git bare repo in place; otherwise clones ws.bundle into
+    data/lh_git_cache/<suite>.git, re-cloning when the bundle changes (mtime
+    stamp). Bundles are tiny; a clone is a one-off few-hundred-ms hit.
+    """
+    legacy = _legacy_git_dir(suite_id)
+    if legacy.is_dir():
+        return legacy
+    bundle = _bundle_path(suite_id)
+    if not bundle.exists():
+        return None
+    dest = GIT_CACHE_DIR / f"{suite_id}.git"
+    stamp = dest / "bundle.mtime"
+    try:
+        mtime = str(int(bundle.stat().st_mtime))
+    except OSError:
+        return None
+    async with _clone_lock:
+        if dest.is_dir() and stamp.exists() and stamp.read_text() == mtime:
+            return dest
+        GIT_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        if dest.exists():
+            shutil.rmtree(dest)
+        code, _, err = await _run_git("clone", "--bare", "-q", str(bundle), str(dest))
+        if code != 0:
+            log.warning(f"git clone of {bundle} failed: {err.decode(errors='replace')[:300]}")
+            return None
+        stamp.write_text(mtime)
+        return dest
+
+
+def _round_sha(suite_id: str, cp: int) -> str | None:
+    report = _load_report(suite_id)
+    if not report:
+        return None
+    rec = next((c for c in report.get("checkpoints", []) if c.get("checkpoint") == cp), None)
+    return (rec or {}).get("git_sha")
+
+
+@files_router.get("/lh-artifacts/{suite_id}/cp{cp}/{path:path}")
+async def serve_round_file(suite_id: str, cp: int, path: str):
+    """Any file of the game exactly as it stood after round `cp` (git-backed)."""
+    if not SUITE_ID_RE.match(suite_id) or not ROUND_PATH_RE.match(path) or ".." in path:
+        return Response("Forbidden", status_code=403)
+    sha = _round_sha(suite_id, cp)
+    if not sha:
+        return Response("No commit recorded for this round", status_code=404)
+    repo = await _repo_dir(suite_id)
+    if repo is None:
+        return Response("No git history for this experiment", status_code=404)
+    code, out, _ = await _run_git("--git-dir", str(repo), "show", f"{sha}:{path}")
+    if code != 0:
+        return Response("Not found", status_code=404)
+    suffix = Path(path).suffix.lower()
+    return Response(content=out,
+                    media_type=LH_MEDIA_TYPES.get(suffix, "application/octet-stream"),
+                    headers={"Cache-Control": "public, max-age=3600"})
+
+
+_LH_FLAT_FILE_RE = re.compile(r"^(cp\d+_(index\.html|prompt\.md)|report\.json)$")
+
+
+@files_router.get("/lh-artifacts/{suite_id}/{filename}")
+async def serve_lh_artifact(suite_id: str, filename: str):
+    """Flat per-round snapshot files written by the runner (single-file games /
+    prompts / raw report)."""
+    if not SUITE_ID_RE.match(suite_id) or not _LH_FLAT_FILE_RE.match(filename):
+        return Response("Forbidden", status_code=403)
+    target = _exp_dir(suite_id) / filename
+    if not target.exists() or not target.is_file():
+        return Response("Not found", status_code=404)
+    media_types = {".html": "text/html", ".md": "text/markdown; charset=utf-8",
+                   ".json": "application/json"}
+    return FileResponse(str(target),
+                        media_type=media_types.get(target.suffix.lower(), "application/octet-stream"))

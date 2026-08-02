@@ -12,6 +12,7 @@
         <nav>
             <button class="nav-btn active" data-view="create">New Eval</button>
             <button class="nav-btn" data-view="tasks">Tasks</button>
+            <button class="nav-btn" data-view="longhorizon">长程 Long-Horizon</button>
             <button class="nav-btn" data-view="leaderboard">Leaderboard</button>
             <button class="nav-btn" data-view="benchmarks">Benchmarks</button>
         </nav>
@@ -78,6 +79,25 @@
         <section id="tasks-section" class="view hidden">
             <h2>Evaluation Tasks</h2>
             <div id="task-list"></div>
+        </section>
+
+        <!-- Long-Horizon experiments (multi-round change suites) -->
+        <section id="longhorizon-section" class="view hidden">
+            <h2>长程实验 <span class="lb-sub">— 多轮需求变更（build → add / modify / remove），每轮产物均可玩</span></h2>
+            <div id="exp-list"></div>
+        </section>
+
+        <!-- Long-Horizon experiment detail: one card per round -->
+        <section id="exp-detail-section" class="view hidden">
+            <div class="results-header">
+                <h2 id="exp-title">Experiment</h2>
+                <div>
+                    <span id="exp-status" class="status-badge"></span>
+                    <button id="exp-back-btn">Back</button>
+                </div>
+            </div>
+            <div id="exp-summary"></div>
+            <div id="exp-rounds"></div>
         </section>
 
         <!-- Leaderboard -->

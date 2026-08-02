@@ -20,6 +20,8 @@ function showView(view) {
     if (eventSource) { eventSource.close(); eventSource = null; }
     if (view === 'create') document.getElementById('create-section').classList.remove('hidden');
     else if (view === 'tasks') { document.getElementById('tasks-section').classList.remove('hidden'); loadTasks(); }
+    else if (view === 'longhorizon') { document.getElementById('longhorizon-section').classList.remove('hidden'); loadExperiments(); }
+    else if (view === 'expdetail') document.getElementById('exp-detail-section').classList.remove('hidden');
     else if (view === 'leaderboard') { document.getElementById('leaderboard-section').classList.remove('hidden'); loadLeaderboard(); }
     else if (view === 'benchmarks') { document.getElementById('benchmarks-section').classList.remove('hidden'); loadSuites(); }
     else if (view === 'results') document.getElementById('results-section').classList.remove('hidden');
@@ -617,6 +619,254 @@ document.getElementById('add-criterion-btn').addEventListener('click', addCriter
 document.getElementById('approve-btn').addEventListener('click', approveCriteria);
 
 function esc(s) { if(!s) return ''; return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+
+// --- Long-Horizon change experiments (per-round playable artifacts + scores) ---
+const TURN_LABEL = { build: '构建', add: '加需求', modify: '改需求', remove: '撤需求' };
+const GROUP_LABEL = { new: '新增', regression: '回归', absence: '缺席' };
+const expScoreClass = v => (v === null || v === undefined) ? 'none' : v >= 0.7 ? 'high' : v >= 0.4 ? 'mid' : 'low';
+const expPct = v => (v === null || v === undefined) ? '—' : `${Math.round(v * 100)}%`;
+const fmtDur = ms => !ms ? '—' : ms >= 60000 ? `${(ms / 60000).toFixed(1)}min` : `${Math.round(ms / 1000)}s`;
+
+function expBars(scores, nTurns, clickable) {
+    const bars = scores.map((s, i) => {
+        const h = (s === null || s === undefined) ? 4 : Math.max(4, Math.round(s * 34));
+        return `<div class="exp-bar-wrap" ${clickable ? `data-cp="${i + 1}"` : ''} title="第${i + 1}轮：${s === null || s === undefined ? '未判分' : Math.round(s * 100) + '%'}">
+            <div class="exp-bar ${expScoreClass(s)}" style="height:${h}px"></div>
+            <span class="exp-bar-label">${i + 1}</span>
+        </div>`;
+    });
+    for (let i = scores.length; i < nTurns; i++) {
+        bars.push(`<div class="exp-bar-wrap" title="第${i + 1}轮：未跑">
+            <div class="exp-bar pending" style="height:4px"></div>
+            <span class="exp-bar-label">${i + 1}</span>
+        </div>`);
+    }
+    return `<div class="exp-bars">${bars.join('')}</div>`;
+}
+
+async function loadExperiments() {
+    const c = document.getElementById('exp-list');
+    c.innerHTML = '<p class="loading">Loading...</p>';
+    try {
+        const exps = await (await fetch(`${API}/api/experiments`)).json();
+        if (!exps.length) {
+            c.innerHTML = '<p class="loading">还没有长程实验产物（probe_longhorizon/artifacts/change_exp_*/report.json）。</p>';
+            return;
+        }
+        c.innerHTML = exps.map(e => {
+            const traj = e.trajectory || {};
+            const chips = [
+                `<span class="exp-chip" title="harness">${esc(e.harness || '?')}</span>`,
+                e.stalled ? '<span class="exp-chip warn" title="连续 2 轮无新增通过且回归净退步">停滞</span>' : '',
+                e.full_rewrites ? `<span class="exp-chip warn" title="相似度 < 0.5 的轮数">整体重写×${e.full_rewrites}</span>` : '',
+            ].filter(Boolean).join('');
+            return `<div class="exp-card" data-suite="${esc(e.suite_id)}">
+                <div class="exp-card-main">
+                    <div class="exp-card-title">${esc(e.name)} <span class="lb-sub">${esc(e.suite_id)}</span></div>
+                    <div class="exp-card-meta">
+                        <span class="status-badge status-${e.status}">${e.status}</span>
+                        <span>${e.n_checkpoints}/${e.n_turns} 轮</span>
+                        ${chips}
+                        <span class="lb-sub">${e.updated_at ? new Date(e.updated_at).toLocaleString() : ''}</span>
+                    </div>
+                </div>
+                ${expBars(e.per_checkpoint, e.n_turns, false)}
+                <div class="exp-card-scores">
+                    <div><span class="lb-sub">轨迹均分</span> <span class="lb-score ${expScoreClass(traj.trajectory)}">${expPct(traj.trajectory)}</span></div>
+                    <div><span class="lb-sub">终态分</span> <span class="lb-score ${expScoreClass(traj.final)}">${expPct(traj.final)}</span></div>
+                </div>
+            </div>`;
+        }).join('');
+        c.querySelectorAll('.exp-card').forEach(el =>
+            el.addEventListener('click', () => showExperiment(el.dataset.suite)));
+    } catch (e) {
+        console.error(e);
+        c.innerHTML = '<p class="loading">Error loading experiments.</p>';
+    }
+}
+
+function renderExpJudge(rows) {
+    if (!rows || !rows.length) return '';
+    return rows.map(jr => {
+        const na = jr.evidence_type === 'not_evaluated';
+        const verdict = na ? '<span class="judge-na">n/a</span>'
+            : `<span class="${jr.passed ? 'judge-pass' : 'judge-fail'}">${jr.passed ? 'PASS' : 'FAIL'}${jr.confidence !== null && jr.confidence !== undefined ? `<span class="judge-confidence">${Math.round(jr.confidence * 100)}%</span>` : ''}</span>`;
+        const grp = jr.group ? `<span class="group-badge grp-${jr.group}">${GROUP_LABEL[jr.group] || jr.group}</span>` : '';
+        const det = jr.deterministic_verdict
+            ? `<span class="mini-chip" style="background:${jr.deterministic_verdict === 'FAIL' ? '#622' : '#262'}" title="deterministic verdict">det:${esc(jr.deterministic_verdict)}</span>` : '';
+        const disp = jr.disputed ? '<span class="mini-chip" style="background:#850;color:#fda" title="LLM 与确定性通道结论相反 — 人审抽检对象">disputed</span>' : '';
+        const tm = jr.telemetry_mismatches ? '<span class="mini-chip" style="background:#606;color:#fcf" title="telemetry mismatch — 遥测被判不可信">telemetry⚠</span>' : '';
+        const desc = jr.description || jr.criterion_id;
+        return `<div class="judge-item">
+            ${verdict}
+            <div><div>${grp}<code class="judge-cid">${esc(jr.criterion_id)}</code> ${esc(desc)}${det}${disp}${tm}</div>
+            ${jr.judge_reasoning ? `<div class="judge-reasoning">${esc(jr.judge_reasoning)}</div>` : ''}</div>
+        </div>`;
+    }).join('');
+}
+
+function renderExpRound(cp) {
+    const sc = cp.score || null;
+    const scoreBadge = cp.judge_unmeasurable
+        ? '<span class="score-badge score-low" title="判官不可测，非模型得分">?</span>'
+        : `<span class="score-badge ${expScoreClass(sc && sc.score)}">${expPct(sc && sc.score)}</span>`;
+    const parts = sc ? [
+        sc.new !== null && sc.new !== undefined ? `新增 ${expPct(sc.new)}` : null,
+        sc.reg !== null && sc.reg !== undefined ? `回归 ${expPct(sc.reg)}` : null,
+        sc.rem !== null && sc.rem !== undefined ? `缺席 ${expPct(sc.rem)}` : null,
+    ].filter(Boolean).map(t => `<span class="exp-chip">${t}</span>`).join('') : '';
+
+    const warn = [
+        cp.full_rewrite ? `<span class="exp-chip warn" title="与上一轮相似度 ${cp.index_similarity ?? '?'} < 0.5，判定为整体重写">⚠ 整体重写</span>` : '',
+        cp.stalled ? '<span class="exp-chip warn">⚠ 停滞</span>' : '',
+    ].filter(Boolean).join('');
+
+    const banner = cp.chain_aborted
+        ? `<div class="exp-banner err">本轮生成失败，实验中止：${esc(cp.abort_reason || '')}</div>`
+        : cp.judge_unmeasurable
+            ? `<div class="exp-banner warn">判官不可测（不计分，非模型失败）：${esc(cp.judge_unmeasurable)}</div>` : '';
+
+    // Playable snapshot of THIS round (falls back to a hint when the file is gone)
+    const play = cp.artifact_url
+        ? `<div class="preview-wrapper" id="exp-pw-${cp.checkpoint}">
+            <div class="preview-placeholder">
+                <button class="btn-load-preview exp-load" data-url="${esc(cp.artifact_url)}" data-cp="${cp.checkpoint}">▶ 加载第 ${cp.checkpoint} 轮版本</button>
+                <span class="preview-hint">每轮快照独立可玩（点击加载，省浏览器资源）</span>
+            </div>
+            <button class="fullscreen-btn exp-open" data-url="${esc(cp.artifact_url)}" title="新标签页打开试玩">⛶ Play</button>
+        </div>`
+        : '<div class="run-status">本轮无产物快照</div>';
+
+    const shots = (cp.screenshots || []).length
+        ? `<div class="exp-shots">${cp.screenshots.map(u => {
+            const name = u.split('/').pop().replace(/^cp\d+_/, '').replace(/\.png$/, '');
+            return `<a href="${esc(u)}" target="_blank" title="${esc(name)}"><img src="${esc(u)}" loading="lazy" alt="${esc(name)}"><span>${esc(name)}</span></a>`;
+        }).join('')}</div>` : '';
+
+    const gen = cp.generation || {};
+    const meta = [
+        `生成 ${fmtDur(gen.total_time_ms)}${gen.attempts > 1 ? `（${gen.attempts} 次尝试）` : ''}`,
+        cp.smoke && cp.smoke.frames !== null && cp.smoke.frames !== undefined ? `smoke ${cp.smoke.alive ? '✓' : '✗'} ${cp.smoke.frames}帧` : null,
+        cp.index_bytes ? `index.html ${(cp.index_bytes / 1024).toFixed(1)}KB` : null,
+        cp.git_sha ? `commit ${cp.git_sha}` : null,
+        cp.index_similarity !== null && cp.index_similarity !== undefined ? `相似度 ${cp.index_similarity}` : null,
+    ].filter(Boolean).map(t => `<span>${esc(t)}</span>`).join('');
+
+    const absDet = (cp.absence || []).filter(a =>
+        !(cp.judge || []).some(j => j.criterion_id === `absent:${a.assertion_id}`));
+    const absHtml = absDet.length ? `<div class="exp-abs"><h4>缺席检查（确定性）</h4>${absDet.map(a =>
+        `<div class="judge-item"><span class="${a.verdict === 'PASS' ? 'judge-pass' : 'judge-fail'}">${esc(a.verdict)}</span>
+         <div><code class="judge-cid">${esc(a.assertion_id)}</code>${a.reason ? ` <span class="lb-sub">${esc(a.reason)}</span>` : ''}</div></div>`).join('')}</div>` : '';
+
+    const links = [
+        cp.prompt_url ? `<a class="exp-link" href="${esc(cp.prompt_url)}" target="_blank">本轮提示词</a>` : null,
+        `<a class="exp-link" href="${esc(cp.evidence_base)}/verdict.json" target="_blank">verdict.json</a>`,
+        `<a class="exp-link" href="${esc(cp.evidence_base)}/scene_info.json" target="_blank">scene_info.json</a>`,
+    ].filter(Boolean).join(' · ');
+
+    const js = cp.judge_summary;
+    return `<div class="round-card" id="exp-round-${cp.checkpoint}">
+        <div class="round-header">
+            <div class="round-title">
+                <span class="round-no">第 ${cp.checkpoint} 轮</span>
+                <span class="turn-badge turn-${esc(cp.turn_type)}">${TURN_LABEL[cp.turn_type] || esc(cp.turn_type)}</span>
+                <code class="lb-sub">${esc(cp.turn_id)}</code>
+                ${warn}
+            </div>
+            <div class="round-score">${parts}${scoreBadge}</div>
+        </div>
+        ${banner}
+        <div class="round-body">
+            <div class="round-left">
+                ${play}
+                ${cp.message ? `<div class="round-message"><span class="lb-sub">本轮用户消息</span>${esc(cp.message)}</div>` : ''}
+                <div class="run-metrics" style="margin-top:0.6rem">${meta}</div>
+                ${cp.diff_stat ? `<details class="run-files"><summary>本轮 diff</summary><pre class="exp-pre">${esc(cp.diff_stat)}</pre></details>` : ''}
+                <div style="margin-top:0.4rem">${links}</div>
+            </div>
+            <div class="round-right">
+                ${js ? `<h4 class="round-judge-h">判分 ${js.passed}/${js.judged} 通过${js.not_evaluated ? `（${js.not_evaluated} 未判）` : ''}</h4>` : ''}
+                ${renderExpJudge(cp.judge)}
+                ${absHtml}
+                ${shots}
+            </div>
+        </div>
+    </div>`;
+}
+
+async function showExperiment(suiteId) {
+    showView('expdetail');
+    document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.view === 'longhorizon'));
+    const summary = document.getElementById('exp-summary');
+    const rounds = document.getElementById('exp-rounds');
+    summary.innerHTML = '<p class="loading">Loading...</p>';
+    rounds.innerHTML = '';
+    try {
+        const e = await (await fetch(`${API}/api/experiments/${encodeURIComponent(suiteId)}`)).json();
+        document.getElementById('exp-title').textContent = e.name || suiteId;
+        const st = document.getElementById('exp-status');
+        st.textContent = e.status;
+        st.className = `status-badge status-${e.status}`;
+
+        const traj = e.trajectory || {};
+        summary.innerHTML = `<div class="exp-summary-box">
+            <div class="exp-summary-scores">
+                <div><span class="lb-sub">轨迹均分（每轮均值）</span><div class="lb-score ${expScoreClass(traj.trajectory)} exp-big">${expPct(traj.trajectory)}</div></div>
+                <div><span class="lb-sub">终态分（最后一轮）</span><div class="lb-score ${expScoreClass(traj.final)} exp-big">${expPct(traj.final)}</div></div>
+                <div class="exp-progression">${expBars(e.per_checkpoint, e.n_turns, true)}<span class="lb-sub">每轮得分 · 点击跳转</span></div>
+            </div>
+            <div class="exp-card-meta" style="margin-top:0.6rem">
+                <span class="exp-chip" title="被测 harness">${esc(e.harness || '?')}</span>
+                <span class="exp-chip" title="判官 harness">judge: ${esc(e.judge_harness || '?')}</span>
+                ${e.stalled ? '<span class="exp-chip warn">停滞</span>' : ''}
+                ${e.full_rewrites ? `<span class="exp-chip warn">整体重写×${e.full_rewrites}</span>` : ''}
+                <a class="exp-link" href="${esc(e.final_sandbox_url)}" target="_blank">最终工作区（live）</a>
+                <span class="lb-sub">${e.updated_at ? new Date(e.updated_at).toLocaleString() : ''}</span>
+            </div>
+        </div>`;
+
+        const done = e.checkpoints.map(cp => renderExpRound(cp)).join('');
+        const pendingTurns = e.turns.slice(e.checkpoints.length).map((t, i) => `
+            <div class="round-card pending-round">
+                <div class="round-header">
+                    <div class="round-title">
+                        <span class="round-no">第 ${e.checkpoints.length + i + 1} 轮</span>
+                        <span class="turn-badge turn-${esc(t.type)}">${TURN_LABEL[t.type] || esc(t.type)}</span>
+                        <code class="lb-sub">${esc(t.id)}</code>
+                        <span class="lb-sub">${e.status === 'running' ? '未跑到' : '未执行'}</span>
+                    </div>
+                </div>
+                ${t.message ? `<div class="round-message" style="margin:0.6rem 1rem 1rem">${esc(t.message)}</div>` : ''}
+            </div>`).join('');
+        rounds.innerHTML = done + pendingTurns;
+
+        // Bind: load-in-place iframe, open-in-tab, progression jump
+        rounds.querySelectorAll('.exp-load').forEach(btn => btn.addEventListener('click', () => {
+            const wrap = document.getElementById(`exp-pw-${btn.dataset.cp}`);
+            const ph = wrap?.querySelector('.preview-placeholder');
+            if (!ph) return;
+            const iframe = document.createElement('iframe');
+            iframe.className = 'run-preview';
+            iframe.src = btn.dataset.url;
+            iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-pointer-lock');
+            iframe.tabIndex = 0;
+            const ov = document.createElement('div');
+            ov.className = 'iframe-overlay';
+            ov.textContent = '点击聚焦游戏（键盘输入）';
+            ov.addEventListener('click', () => { iframe.focus(); iframe.contentWindow?.focus(); ov.style.display = 'none'; });
+            ph.replaceWith(iframe, ov);
+        }));
+        rounds.querySelectorAll('.exp-open').forEach(btn => btn.addEventListener('click', () => window.open(btn.dataset.url, '_blank')));
+        summary.querySelectorAll('.exp-bar-wrap[data-cp]').forEach(el => el.addEventListener('click', () => {
+            document.getElementById(`exp-round-${el.dataset.cp}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }));
+    } catch (err) {
+        console.error(err);
+        summary.innerHTML = `<div class="run-error">Failed to load: ${esc(err.message)}</div>`;
+    }
+}
+
+document.getElementById('exp-back-btn').addEventListener('click', () => showView('longhorizon'));
 
 // --- Benchmark Suites ---
 let currentSuite = null;
