@@ -22,16 +22,17 @@ def run(coro):
 # ─────────────────────────── _evaluate_op: absent 算子 ───────────────────────────
 
 class TestAbsentOp:
-    """absent：sampled_value is None → True，否则 False（协议 §6.1 的精确定义）。
+    """absent：字段不存在（MISSING 哨兵）或显式为 null → True，否则 False（协议 §6.1）。
 
     注意 0 / False / "" 都是"字段存在"——缺席检查判的是存在性，不是真值性。
     """
 
     def test_missing_field_is_absent(self):
-        assert ae._evaluate_op("absent", None, None, None) is True
+        assert ae._evaluate_op("absent", ae.MISSING, None, None) is True
 
     def test_explicit_null_is_absent(self):
-        # JS null 经 evaluate 到 Python 就是 None，与字段不存在同态（协议：为 null → PASS）
+        # 字段在、值为 null 也算缺席（协议：为 null → PASS）。absent 是唯一把这两种
+        # 情况都收下的算子——其余算子必须区分，见 TestNullIsNotMissing。
         assert ae._evaluate_op("absent", None, None, None) is True
 
     def test_zero_is_present(self):
@@ -48,6 +49,11 @@ class TestAbsentOp:
 
     def test_number_is_present(self):
         assert ae._evaluate_op("absent", 42, None, None) is False
+
+    def test_exists_true_for_null_value(self):
+        # exists 判"契约里有没有这一项"，值为 null 照样算有
+        assert ae._evaluate_op("exists", None, None, None) is True
+        assert ae._evaluate_op("exists", ae.MISSING, None, None) is False
 
 
 # ─────────────────────────── run_assertion 接线（FakePage） ───────────────────────────
@@ -114,6 +120,95 @@ class TestRunAssertionAbsent:
         assert r["verdict"] == "UNVERIFIED"
         assert r["reason"].startswith("probe_missing")
         assert "integrity" in r
+
+
+# ── null ≠ 缺失（回归：违约值白拿不扣分的 UNVERIFIED）─────────────────────────
+#
+# 2026-08-02 apex_circuit cp4 实测。契约（c4_add_best_lap）要求 best_lap "从游戏一开始
+# 就要出现在状态里，值为 0"，断言 `best_lap == 0`。模型发的是 `best_lap: null`
+# （main.js: `race.bestLap != null ? +race.bestLap.toFixed(2) : null`）—— 字段在，
+# 值违约。旧实现里 _resolve_field 把"字段不存在"和"值是 null"都塌成 None，
+# missing-guard 一并拦成 UNVERIFIED，理由还写着一句假话 "field not in state"。
+# 后果：把契约要求的初始值发成 null 就能换到一个不扣分的判定。
+# （那一轮判官独立抓到了 passed=False，所以 0.5 的分数是对的；错的是确定性通道
+# 给出的理由和它本该出的 FAIL。）
+
+class TestNullIsNotMissing:
+    """字段在、值为 null → 交给算子判（通常 FAIL）；字段真不在 → probe_missing UNVERIFIED。"""
+
+    def test_null_value_fails_equality_not_unverified(self):
+        page = FakePage(state={"best_lap": None})
+        r = run(ae.run_assertion(
+            page, make_assertion("==", field="best_lap", value=0), host_gl=CLEAN_GL))
+        assert r["verdict"] == "FAIL", "值违约必须扣分，不能算'测不了'"
+        assert r["reason"].startswith("op_failed")
+
+    def test_truly_missing_field_stays_unverified(self):
+        page = FakePage(state={"lap": 1})
+        r = run(ae.run_assertion(
+            page, make_assertion("==", field="best_lap", value=0), host_gl=CLEAN_GL))
+        assert r["verdict"] == "UNVERIFIED"
+        assert r["reason"] == "probe_missing: field not in state"
+
+    def test_correct_value_still_passes(self):
+        page = FakePage(state={"best_lap": 0})
+        r = run(ae.run_assertion(
+            page, make_assertion("==", field="best_lap", value=0), host_gl=CLEAN_GL))
+        assert r["verdict"] == "PASS"
+
+    def test_null_target_still_matches_null_value(self):
+        # 显式拿 null 当目标值的断言不能被这次修改打坏
+        page = FakePage(state={"best_lap": None})
+        r = run(ae.run_assertion(
+            page, make_assertion("==", field="best_lap", value=None), host_gl=CLEAN_GL))
+        assert r["verdict"] == "PASS"
+
+    def test_reason_never_claims_missing_for_present_field(self):
+        """字段在的时候，理由里绝不能出现 'not in state' —— 那是事实错误，会误导人审。"""
+        for val in (None, "", 0, False):
+            page = FakePage(state={"best_lap": val})
+            r = run(ae.run_assertion(
+                page, make_assertion("==", field="best_lap", value=99), host_gl=CLEAN_GL))
+            assert "not in state" not in (r["reason"] or ""), f"val={val!r}"
+
+    def test_sentinel_never_reaches_artifacts(self):
+        """哨兵不是 JSON 可序列化的，绝不能出现在 sampled_value / samples 里。"""
+        import json
+        for state in ({}, {"best_lap": None}, {"best_lap": 3.5}):
+            for op, sampling in (("==", "final"), ("increases", "delta"), (">", "max_during")):
+                page = FakePage(state=state)
+                r = run(ae.run_assertion(
+                    page, make_assertion(op, field="best_lap", value=0, sampling=sampling),
+                    host_gl=CLEAN_GL))
+                json.dumps(r)   # 带哨兵就会 TypeError
+                assert r["sampled_value"] is not ae.MISSING
+
+    def test_delta_ops_stay_unverified_on_null_endpoint(self):
+        """null 端点上做差没有意义 —— 这类确实是'测不了'，保持 UNVERIFIED 不误判 FAIL。"""
+        page = FakePage(state={"best_lap": None})
+        r = run(ae.run_assertion(
+            page, make_assertion("increases", field="best_lap", sampling="delta"),
+            host_gl=CLEAN_GL))
+        assert r["verdict"] == "UNVERIFIED"
+
+
+class TestResolveFieldDistinguishes:
+    def test_missing_returns_sentinel(self):
+        assert ae._resolve_field({"a": 1}, "best_lap") is ae.MISSING
+
+    def test_null_returns_none(self):
+        assert ae._resolve_field({"best_lap": None}, "best_lap") is None
+
+    def test_nested_missing_returns_sentinel(self):
+        assert ae._resolve_field({"pos": {"x": 1}}, "pos.y") is ae.MISSING
+
+    def test_nested_null_returns_none(self):
+        assert ae._resolve_field({"pos": {"y": None}}, "pos.y") is None
+
+    def test_sentinel_is_falsy_and_not_equal_to_none(self):
+        # 万一有人写 `if v:` —— 哨兵按假值走，与旧的 None 行为一致
+        assert not ae.MISSING
+        assert ae.MISSING is not None
 
 
 class TestRunAssertionIntegrity:

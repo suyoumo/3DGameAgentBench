@@ -124,15 +124,57 @@ async def check_state_integrity(page, field_paths: list[str] | None = None) -> d
                 "detail": f"probe_error: {type(e).__name__}: {e}"}
 
 
+# 字段真的不在 state 里 —— 和"字段在、值是 null"必须分开。
+# 为什么：契约要求 `best_lap == 0`，模型发了 `best_lap: null`。两者在 _resolve_field
+# 里都塌成 None，于是 run_assertion 的 missing-guard 把它拦成
+# "probe_missing: field not in state" → UNVERIFIED（不计分）。可字段明明在，
+# 只是值违约，正确判定是 FAIL。2026-08-02 apex_circuit cp4 实测：判官抓到了
+# （passed=False），确定性通道却给出一条**事实错误**的理由 —— 谁把 null 当成
+# "还没实现"就能白拿一个不扣分的 UNVERIFIED。
+# 用哨兵而不是抛异常：sampling 分支要把它塞进 tuple/list（delta/sustained），
+# 异常会中断整轮取样。
+class _Missing:
+    __slots__ = ()
+
+    def __repr__(self) -> str:      # 进 report.json 前一律换成 None，这只给日志看
+        return "<missing>"
+
+    def __bool__(self) -> bool:
+        return False
+
+
+MISSING = _Missing()
+
+
+def _is_missing(v: Any) -> bool:
+    return v is MISSING or (
+        isinstance(v, (tuple, list)) and len(v) > 0 and all(x is MISSING for x in v))
+
+
+def _scrub(v: Any) -> Any:
+    """哨兵不能出现在 JSON 产物里 —— 落盘前换回 None。"""
+    if v is MISSING:
+        return None
+    if isinstance(v, tuple):
+        return [_scrub(x) for x in v]
+    if isinstance(v, list):
+        return [_scrub(x) for x in v]
+    return v
+
+
 def _resolve_field(state: dict, field_path: str) -> Any:
-    """Resolve a dot-path like 'player_position.x' from the state dict."""
+    """Resolve a dot-path like 'player_position.x' from the state dict.
+
+    缺失返回 MISSING 哨兵；字段存在而值为 null 返回 None。调用方要区分这两种情况，
+    见 MISSING 的注释。
+    """
     parts = field_path.split(".")
     obj = state
     for p in parts:
         if isinstance(obj, dict) and p in obj:
             obj = obj[p]
         else:
-            return None  # field not present
+            return MISSING  # field not present
     return obj
 
 
@@ -205,7 +247,7 @@ async def _sample_state(page, sampling: str, setup: list[dict], field: str) -> d
     if sampling == "final":
         await _execute_setup(page, setup)
         state = await page.evaluate(STATE_READ_JS)
-        result["value"] = _resolve_field(state, field) if state else None
+        result["value"] = _resolve_field(state, field) if state else MISSING
 
     elif sampling == "max_during":
         # Poll at 10Hz during the setup window
@@ -225,28 +267,28 @@ async def _sample_state(page, sampling: str, setup: list[dict], field: str) -> d
                     await page.wait_for_timeout(100)
                     elapsed += 100
                     state = await page.evaluate(STATE_READ_JS)
-                    v = _resolve_field(state, field) if state else None
-                    if v is not None:
+                    v = _resolve_field(state, field) if state else MISSING
+                    if not _is_missing(v):
                         values.append(v)
                 for k in reversed(keys):
                     await _input_up(page, k)
             else:
                 await _execute_setup(page, [action])
                 state = await page.evaluate(STATE_READ_JS)
-                v = _resolve_field(state, field) if state else None
-                if v is not None:
+                v = _resolve_field(state, field) if state else MISSING
+                if not _is_missing(v):
                     values.append(v)
         result["samples"] = values
         numeric_vals = [v for v in values if isinstance(v, (int, float))]
-        result["value"] = max(numeric_vals) if numeric_vals else (values[-1] if values else None)
+        result["value"] = max(numeric_vals) if numeric_vals else (values[-1] if values else MISSING)
 
     elif sampling == "delta":
         # Read before, execute setup, read after
         state_before = await page.evaluate(STATE_READ_JS)
-        val_before = _resolve_field(state_before, field) if state_before else None
+        val_before = _resolve_field(state_before, field) if state_before else MISSING
         await _execute_setup(page, setup)
         state_after = await page.evaluate(STATE_READ_JS)
-        val_after = _resolve_field(state_after, field) if state_after else None
+        val_after = _resolve_field(state_after, field) if state_after else MISSING
         result["value"] = (val_before, val_after)
         result["samples"] = [val_before, val_after]
 
@@ -266,7 +308,7 @@ async def _sample_state(page, sampling: str, setup: list[dict], field: str) -> d
                     await page.wait_for_timeout(100)
                     elapsed += 100
                     state = await page.evaluate(STATE_READ_JS)
-                    v = _resolve_field(state, field) if state else None
+                    v = _resolve_field(state, field) if state else MISSING
                     values.append(v)
                 for k in reversed(keys):
                     await _input_up(page, k)
@@ -287,13 +329,14 @@ async def _sample_state(page, sampling: str, setup: list[dict], field: str) -> d
 def _evaluate_op(op: str, sampled_value: Any, target_value: Any, tolerance: Any) -> bool | None:
     """Evaluate the operator. Returns True/False/None (None = cannot determine)."""
     if op == "exists":
-        return sampled_value is not None
+        # 字段在即算存在，值是 null 也算 —— 判的是"契约里有没有这一项"。
+        return not _is_missing(sampled_value)
 
     if op == "absent":
         # 撤回字段的缺席证据（协议 §6.1）：字段不存在或显式为 null 即符合预期。
         # 与 exists 对称，因此同样豁免 run_assertion 的 missing-guard——否则"字段缺席"
         # 会在求值前被拦成 probe_missing UNVERIFIED，缺席检查永远测不出来。
-        return sampled_value is None
+        return _is_missing(sampled_value) or sampled_value is None
 
     if op == "is_number":
         return isinstance(sampled_value, (int, float))
@@ -304,30 +347,35 @@ def _evaluate_op(op: str, sampled_value: Any, target_value: Any, tolerance: Any)
     if op == "is_false":
         return sampled_value is False
 
-    if sampled_value is None:
+    if _is_missing(sampled_value):
         return None  # UNVERIFIED — field missing
+
+    # 字段在、值是 null：这不是"测不了"，是值不满足契约。往下走让算子给出 FAIL。
+    # （`== null` 这种显式拿 null 当目标值的写法照样能过。）
+    if sampled_value is None:
+        return sampled_value == target_value
 
     if op == "increases":
         if isinstance(sampled_value, tuple) and len(sampled_value) == 2:
             before, after = sampled_value
-            if before is None or after is None:
-                return None
+            if _is_missing(before) or _is_missing(after) or before is None or after is None:
+                return None  # null 端点无法做差 —— 真的测不了，不是违约
             return isinstance(after, (int, float)) and isinstance(before, (int, float)) and after > before
         return None
 
     if op == "decreases":
         if isinstance(sampled_value, tuple) and len(sampled_value) == 2:
             before, after = sampled_value
-            if before is None or after is None:
-                return None
+            if _is_missing(before) or _is_missing(after) or before is None or after is None:
+                return None  # null 端点无法做差 —— 真的测不了，不是违约
             return isinstance(after, (int, float)) and isinstance(before, (int, float)) and after < before
         return None
 
     if op == "delta_gt":
         if isinstance(sampled_value, tuple) and len(sampled_value) == 2:
             before, after = sampled_value
-            if before is None or after is None:
-                return None
+            if _is_missing(before) or _is_missing(after) or before is None or after is None:
+                return None  # null 端点无法做差 —— 真的测不了，不是违约
             if isinstance(before, dict) and isinstance(after, dict):
                 # Vector delta
                 dx = (after.get("x", 0) or 0) - (before.get("x", 0) or 0)
@@ -342,8 +390,8 @@ def _evaluate_op(op: str, sampled_value: Any, target_value: Any, tolerance: Any)
         # delta_gt 表达不了否定语义，需求变更题的缺席/静止检查全靠它。
         if isinstance(sampled_value, tuple) and len(sampled_value) == 2:
             before, after = sampled_value
-            if before is None or after is None:
-                return None
+            if _is_missing(before) or _is_missing(after) or before is None or after is None:
+                return None  # null 端点无法做差 —— 真的测不了，不是违约
             if isinstance(before, dict) and isinstance(after, dict):
                 dx = (after.get("x", 0) or 0) - (before.get("x", 0) or 0)
                 dy = (after.get("y", 0) or 0) - (before.get("y", 0) or 0)
@@ -455,31 +503,34 @@ async def run_assertion(page, assertion: dict, host_gl: dict | None = None,
         if host_gl.get("software"):
             return {"assertion_id": a_id, "verdict": "UNVERIFIED",
                     "reason": f"software_renderer: {renderer}",
-                    "fps": fps, "renderer": renderer, "sampled_value": sampled_value,
+                    "fps": fps, "renderer": renderer, "sampled_value": _scrub(sampled_value),
                     "integrity": integrity}
         if fps_floor and fps is not None and fps < fps_floor:
             return {"assertion_id": a_id, "verdict": "UNVERIFIED",
                     "reason": f"fps_too_low: measured {fps} < floor {fps_floor}",
-                    "fps": fps, "renderer": renderer, "sampled_value": sampled_value,
+                    "fps": fps, "renderer": renderer, "sampled_value": _scrub(sampled_value),
                     "integrity": integrity}
 
     # Field missing check. `delta`/`sustained` sampling yields a tuple/list, so an absent field
-    # arrives as (None, None) instead of None and used to fall through to the generic
+    # arrives as (MISSING, MISSING) instead of MISSING and used to fall through to the generic
     # "evaluation_inconclusive" — which reads like a logic problem rather than a missing probe.
     # Same UNVERIFIED either way; this only makes the reason actionable.
     # "absent" 与 "exists" 并列豁免：这两个算子判的就是字段在不在，missing 是它们的有效输入。
-    missing = sampled_value is None or (
-        isinstance(sampled_value, (tuple, list)) and len(sampled_value) > 0
-        and all(v is None for v in sampled_value)
-    )
-    if missing and op not in ("exists", "absent"):
+    #
+    # 只认 MISSING（字段真不在 state 里）。**字段在、值为 null 不再走这里** —— 那是
+    # 值违约，要交给算子判 FAIL。旧代码用 `is None` 兼收两种，于是模型把契约要求的
+    # `best_lap: 0` 发成 `null` 就能换到一个不扣分的 UNVERIFIED，理由还写着一句
+    # 假话"field not in state"（2026-08-02 apex_circuit cp4 实测）。
+    if _is_missing(sampled_value) and op not in ("exists", "absent"):
         return {"assertion_id": a_id, "verdict": "UNVERIFIED",
                 "reason": "probe_missing: field not in state",
-                "fps": fps, "renderer": renderer, "sampled_value": sampled_value,
+                "fps": fps, "renderer": renderer, "sampled_value": None,
                 "integrity": integrity}
 
     # Evaluate
     result = _evaluate_op(op, sampled_value, value, tolerance)
+
+    shown = _scrub(sampled_value)      # 哨兵不进产物
 
     if result is None:
         verdict = "UNVERIFIED"
@@ -489,18 +540,18 @@ async def run_assertion(page, assertion: dict, host_gl: dict | None = None,
         reason = None
     else:
         verdict = "FAIL"
-        reason = f"op_failed: {sampled_value} {op} {value}"
+        reason = f"op_failed: {shown} {op} {value}"
 
     return {
         "assertion_id": a_id,
         "verdict": verdict,
         "reason": reason,
-        "sampled_value": sampled_value,
+        "sampled_value": shown,
         "target_value": value,
         "op": op,
         "fps": fps,
         "renderer": renderer,
-        "samples": sample.get("samples", []),
+        "samples": _scrub(sample.get("samples", [])),
         "integrity": integrity,
     }
 
