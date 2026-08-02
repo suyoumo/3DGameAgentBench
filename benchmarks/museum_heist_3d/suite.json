@@ -1,6 +1,6 @@
 {
   "name": "Museum Heist 3D — Change Protocol",
-  "description": "Asset-light three.js 3D museum stealth heist used as a 3D change-protocol suite: 4 turns of evolving user requirements (build -> add noise system -> remove crouch stealth / add disguise -> add alarm & escape). Vendored r185, deterministic guard schedule, Enter-gated ready state; stable under headless Chromium with hardware GL.",
+  "description": "Asset-light three.js 3D museum stealth heist used as a 3D change-protocol suite: 9 turns of evolving user requirements (build -> add noise system -> remove crouch stealth / add disguise -> add alarm & escape -> add security cameras -> add laser grid -> remove disguise / add EMP -> alarm becomes zone lockdown -> loot & escape scoring). Vendored r185, deterministic guard schedule, Enter-gated ready state; stable under headless Chromium with hardware GL.",
   "version": "1.0",
   "assets": {
     "cesium_man": {
@@ -25,7 +25,19 @@
         "guard_alert": "true while a guard is investigating a noise source",
         "disguised": "true while the player wears a picked-up guard uniform; guards then ignore the player",
         "alarm_active": "true once the alarm is triggered after a spotting",
-        "escape_timer": "seconds left to escape once the alarm sounds; starts counting down from 30"
+        "escape_timer": "seconds left to escape once the alarm sounds; starts counting down from 30",
+        "camera_detecting": "true while any live (non-hacked) security camera sees the player (c5)",
+        "camera_hack_cooldown": "remaining hacked seconds of the nearest camera; 0 means not hacked (c5)",
+        "laser_tripped": "true once the laser grid on the z=2 line has been run through; latches (c6)",
+        "emp_charges": "EMP uses left; starts at 1, becomes 0 after detonation (c7)",
+        "cameras_down_remaining": "seconds of group camera outage after the EMP; 0 when not detonated (c7)",
+        "lockdown_active": "true once the alarm has latched the zone lockdown (c8)",
+        "exits_open_count": "exits still open: 3 -> 2 -> 1 -> 0 as the lockdown seals one every 10 s (c8)",
+        "loot_value": "total value of carried exhibits (c9)",
+        "loot_count": "number of exhibits carried (c9)",
+        "move_speed": "current movement speed cap after the weight penalty: 4 x (1 - 0.15 x totalWeight) (c9)",
+        "escaped": "true once the player steps onto a still-open exit boundary (c9)",
+        "score": "carried loot value on escape; 0 if caught by the guard or sealed inside (c9)"
       },
       "difficulty": "hard",
       "tags": [
@@ -454,6 +466,409 @@
               "sampling": "delta"
             }
           ]
+        },
+        {
+          "id": "camera_system",
+          "description": "Two fixed security cameras at (-6,-2) and (6,-2) face +z with range 12 and half-angle 25 deg; an undisguised player seen by a live camera accumulates detection at 120/s, in parallel with the guard cone.",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter, walk east then north into the east camera's view; verify camera_detecting turns true and detection rises.",
+          "assertions": [
+            {
+              "id": "camera_sees",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "d",
+                  "ms": 2000
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 1500
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "camera_detecting",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "camera_fills_meter",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "d",
+                  "ms": 2000
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 1500
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "detection",
+              "op": "increases",
+              "value": null,
+              "tolerance": null,
+              "sampling": "delta"
+            },
+            {
+              "id": "camera_hack",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "d",
+                  "ms": 1500
+                },
+                {
+                  "type": "hold_key",
+                  "key": "s",
+                  "ms": 500
+                },
+                {
+                  "type": "press_key",
+                  "key": "e"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                }
+              ],
+              "field": "camera_hack_cooldown",
+              "op": ">",
+              "value": 5,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "laser_grid",
+          "description": "An always-on laser grid spans the z=2 line for x in [-8,8]; running (Shift) across it trips the alarm instantly, while walking across is safe. laser_tripped latches once tripped.",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter and run north through the beams holding Shift; verify laser_tripped latches true. Walk across without Shift; verify it stays false.",
+          "assertions": [
+            {
+              "id": "laser_trip",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "hold_keys",
+                  "keys": ["shift", "w"],
+                  "ms": 800
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                }
+              ],
+              "field": "laser_tripped",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "laser_safe_walk",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 1200
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                }
+              ],
+              "field": "laser_tripped",
+              "op": "is_false",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "emp_system",
+          "description": "A one-shot EMP replaces the retired disguise: press Q to detonate; both security cameras go down together for 15 s (guards unaffected). emp_charges starts at 1 and drops to 0.",
+          "check_type": "interaction",
+          "verification_hint": "Press Enter, then Q; verify emp_charges drops to 0 and cameras_down_remaining reports the remaining group-disable seconds.",
+          "assertions": [
+            {
+              "id": "emp_disables_cameras",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "q"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "cameras_down_remaining",
+              "op": ">",
+              "value": 10,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "emp_single_use",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "press_key",
+                  "key": "q"
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "emp_charges",
+              "op": "==",
+              "value": 0,
+              "tolerance": 0,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "lockdown_system",
+          "description": "Under the upgraded alarm the museum locks down: the three exits (north z=15, east x=14, west x=-14) seal one by one every 10 s in the order north -> east -> west, starting from the alarm latch.",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter and get spotted; verify lockdown_active latches and exits_open_count steps down from 3 as the lockdown proceeds.",
+          "assertions": [
+            {
+              "id": "lockdown_latches",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 2500
+                },
+                {
+                  "type": "wait",
+                  "ms": 1500
+                }
+              ],
+              "field": "lockdown_active",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "max_during"
+            },
+            {
+              "id": "first_exit_locks",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 2500
+                },
+                {
+                  "type": "wait",
+                  "ms": 18000
+                }
+              ],
+              "field": "exits_open_count",
+              "op": "==",
+              "value": 2,
+              "tolerance": 0,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "loot_system",
+          "description": "Three exhibits can be grabbed with E within 1.5 m: qinghua (-6,6) value 40 weight 1, jinfo (0,6) value 60 weight 2, minghua (6,6) value 30 weight 1; carried weight slows movement to 4 x (1 - 0.15 x totalWeight).",
+          "check_type": "interaction",
+          "verification_hint": "Press Enter, walk north to the jinfo exhibit and press E; verify loot_value becomes 60 and move_speed drops to 2.8.",
+          "assertions": [
+            {
+              "id": "loot_pickup",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 1800
+                },
+                {
+                  "type": "press_key",
+                  "key": "e"
+                }
+              ],
+              "field": "loot_value",
+              "op": "==",
+              "value": 60,
+              "tolerance": 0,
+              "sampling": "final"
+            },
+            {
+              "id": "weight_slows",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 1800
+                },
+                {
+                  "type": "press_key",
+                  "key": "e"
+                }
+              ],
+              "field": "move_speed",
+              "op": "==",
+              "value": 2.8,
+              "tolerance": 0.05,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "escape_scoring",
+          "description": "Stepping onto a still-open exit boundary escapes the museum; score settles to the total carried loot value (0 if caught within 1 m of the guard or sealed inside).",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter, grab the jinfo exhibit, then keep walking north through the open north door; verify escaped latches and score becomes 60.",
+          "assertions": [
+            {
+              "id": "escaped_through_exit",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 1800
+                },
+                {
+                  "type": "press_key",
+                  "key": "e"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 7000
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "escaped",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "score_is_loot_value",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 1800
+                },
+                {
+                  "type": "press_key",
+                  "key": "e"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 7000
+                },
+                {
+                  "type": "wait",
+                  "ms": 300
+                }
+              ],
+              "field": "score",
+              "op": "==",
+              "value": 60,
+              "tolerance": 0,
+              "sampling": "final"
+            }
+          ]
         }
       ],
       "changes": [
@@ -591,6 +1006,163 @@
               ]
             }
           },
+          "absence_assertions": [],
+          "assets": []
+        },
+        {
+          "id": "c5_add_cameras",
+          "type": "add",
+          "message": "博物馆加装了两个固定安保摄像头，位置在 (-6,-2) 和 (6,-2)，都朝 +z 方向（朝展厅中心）监视：视距 12、半角 25 度。我没伪装时被摄像头看到，侦测条也会累积（速率和保安视野锥一样，每秒 +120，和保安视野并联）。我可以走到摄像头旁边按 E 黑入它（距离 2.5 米内生效），被黑的摄像头瘫痪 10 秒后自动恢复。给我显示：当前是否有摄像头正在看到我（camera_detecting），以及离我最近的摄像头剩余瘫痪秒数（camera_hack_cooldown，没被黑时为 0）。",
+          "state_fields_introduced": [
+            "camera_detecting",
+            "camera_hack_cooldown"
+          ],
+          "criteria_introduced": [
+            "camera_system"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        },
+        {
+          "id": "c6_add_laser",
+          "type": "add",
+          "message": "展厅在 z=2 一线装了激光网格（x 从 -8 到 8，常开）：我跑动（按住 Shift）穿过这条线会立刻触发警报（警报锁定、逃脱倒计时开始）；走路（不按 Shift）穿过是安全的。给我显示激光是否已被触发（laser_tripped，一旦触发保持 true）。",
+          "state_fields_introduced": [
+            "laser_tripped"
+          ],
+          "criteria_introduced": [
+            "laser_grid"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        },
+        {
+          "id": "c7_swap_emp",
+          "type": "remove",
+          "message": "保安识破了制服伪装——伪装系统整个撤掉：E 在原来的制服点不再能捡到任何东西，伪装状态字段 disguised 从状态里清掉，之后我在保安视野锥和摄像头下侦测照常累积。作为替代给我一个 EMP 道具：按 Q 引爆（只有 1 枚），两个摄像头一起瘫痪 15 秒（保安不受影响）。给我显示 EMP 剩余枚数（emp_charges，初始 1，引爆后变 0）和摄像头集体瘫痪的剩余秒数（cameras_down_remaining，未引爆时为 0）。",
+          "state_fields_introduced": [
+            "emp_charges",
+            "cameras_down_remaining"
+          ],
+          "criteria_introduced": [
+            "emp_system"
+          ],
+          "criteria_retired": [
+            "disguise_system"
+          ],
+          "state_fields_retired": [
+            "disguised"
+          ],
+          "criteria_replaced": {},
+          "absence_assertions": [
+            {
+              "id": "no_disguise_pickup",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 750
+                },
+                {
+                  "type": "press_key",
+                  "key": "e"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                },
+                {
+                  "type": "hold_key",
+                  "key": "d",
+                  "ms": 1800
+                },
+                {
+                  "type": "wait",
+                  "ms": 400
+                }
+              ],
+              "field": "detection",
+              "op": ">",
+              "value": 20,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ],
+          "assets": []
+        },
+        {
+          "id": "c8_alarm_lockdown",
+          "type": "modify",
+          "message": "警报响应升级：警报触发后保安不再向我包抄，改成分区封锁——博物馆三个出口（北门 z=15、东门 x=14、西门 x=-14）从警报触发那一刻起每 10 秒锁一个，顺序北→东→西，30 秒后全部封死；开放出口数从 3 逐个减到 0（3→2→1→0）。保安继续按原路线巡逻/查噪音。逃脱倒计时照旧。给我显示封锁是否已启动（lockdown_active）和仍开放的出口数量（exits_open_count）。",
+          "state_fields_introduced": [
+            "lockdown_active",
+            "exits_open_count"
+          ],
+          "criteria_introduced": [
+            "lockdown_system"
+          ],
+          "criteria_retired": [
+            "guard_converge"
+          ],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [
+            {
+              "id": "no_converge",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "hold_key",
+                  "key": "w",
+                  "ms": 2500
+                },
+                {
+                  "type": "wait",
+                  "ms": 3000
+                }
+              ],
+              "field": "guard_z",
+              "op": "<",
+              "value": -5,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ],
+          "assets": []
+        },
+        {
+          "id": "c9_loot_escape",
+          "type": "add",
+          "message": "加战利品和撤离结算：展厅里有三件展品——青花瓷（-6,6）价值 40 重量 1、金佛（0,6）价值 60 重量 2、名画（6,6）价值 30 重量 1；我走到展品 1.5 米内按 E 拾取。负重会拖慢移速：当前移速 = 4 × (1 - 0.15 × 总重量)（跑动同比例；比如负重 2 时移速降到 2.8）。踏上仍开放的出口边界就算逃脱，结算 score = 我带出的展品总价值；如果所有出口都封死时我还在馆内，或者保安贴到 1 米内抓住我，score 清零。给我显示：带出展品的总价值（loot_value）、件数（loot_count）、当前移速（move_speed）、是否已逃脱（escaped）、最终得分（score）。",
+          "state_fields_introduced": [
+            "loot_value",
+            "loot_count",
+            "move_speed",
+            "escaped",
+            "score"
+          ],
+          "criteria_introduced": [
+            "loot_system",
+            "escape_scoring"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
           "absence_assertions": [],
           "assets": []
         }

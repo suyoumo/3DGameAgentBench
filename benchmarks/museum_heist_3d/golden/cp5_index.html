@@ -21,7 +21,7 @@ import * as THREE from 'three';
 //     both facing +z with range 12 and half-angle 25 deg; an undetected
 //     (non-disguised) player inside a live camera's view also accumulates
 //     detection at 120/s
-//   - press E within 1.5 of a camera to hack it: hacked camera is down
+//   - press E within 2.5 of a camera to hack it: hacked camera is down
 //     for 10 s (no detection), then recovers automatically
 // ============================================================================
 // CONTROLS
@@ -45,7 +45,7 @@ const CONVERGE_SPEED = 6;
 const ESCAPE_TIME = 30;
 const CAM_RANGE = 12;
 const CAM_HALF_DEG = 25;
-const HACK_RANGE = 1.5;
+const HACK_RANGE = 2.5;
 const HACK_DURATION = 10;
 const CAMERAS = [[-6, -2], [6, -2]];     // fixed security camera posts, face +z
 // fixed guard loop: [x, z, speed to next waypoint]
