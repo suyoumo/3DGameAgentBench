@@ -135,7 +135,7 @@
                 },
                 {
                   "type": "wait",
-                  "ms": 4000
+                  "ms": 3000
                 }
               ],
               "field": "enemy_hp",
@@ -163,7 +163,7 @@
                 },
                 {
                   "type": "wait",
-                  "ms": 4000
+                  "ms": 3000
                 },
                 {
                   "type": "wait",

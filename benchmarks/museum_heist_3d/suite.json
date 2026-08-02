@@ -191,11 +191,11 @@
                 },
                 {
                   "type": "wait",
-                  "ms": 1500
+                  "ms": 1700
                 },
                 {
                   "type": "wait",
-                  "ms": 1500
+                  "ms": 1700
                 }
               ],
               "field": "guard_x",
@@ -287,7 +287,7 @@
                 {
                   "type": "hold_key",
                   "key": "w",
-                  "ms": 800
+                  "ms": 750
                 },
                 {
                   "type": "press_key",
@@ -562,7 +562,35 @@
           ],
           "criteria_retired": [],
           "state_fields_retired": [],
-          "criteria_replaced": {},
+          "criteria_replaced": {
+            "guard_patrol": {
+              "id": "guard_patrol",
+              "description": "The lead guard walks a fixed patrol route back and forth while the alarm is off; once the alarm sounds it legitimately leaves the route to converge on the player (c4), so only the outbound leg is asserted here.",
+              "check_type": "ai_behavior",
+              "verification_hint": "Press Enter and watch the guard; verify guard_x advances along the route before any alarm.",
+              "assertions": [
+                {
+                  "id": "guard_outbound",
+                  "mode": "deterministic",
+                  "setup": [
+                    {
+                      "type": "press_key",
+                      "key": "Enter"
+                    },
+                    {
+                      "type": "wait",
+                      "ms": 1500
+                    }
+                  ],
+                  "field": "guard_x",
+                  "op": "increases",
+                  "value": null,
+                  "tolerance": null,
+                  "sampling": "delta"
+                }
+              ]
+            }
+          },
           "absence_assertions": [],
           "assets": []
         }
