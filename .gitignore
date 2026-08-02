@@ -34,3 +34,5 @@ games/artifacts/
 # 实验用的裸仓库 GIT_DIR：跑完由 scripts/bundle_ws_git.py 折成 ws.bundle 入库，
 # 目录本身别跟踪（1391 个 hook 样例/松散 object/logs，每跑一次换一批，全是噪声）
 ws.git/
+# 长程实验的裸仓库缓存（可再生）
+data/lh_git_cache/
