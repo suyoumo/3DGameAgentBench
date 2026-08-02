@@ -11,6 +11,7 @@ ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT))
 
 from probe_longhorizon.admission_schema import (
+    ADMISSION_ROOT,
     ARTIFACTS,
     GATE_FAIL,
     GATE_MISSING,
@@ -407,18 +408,108 @@ def write_summary_markdown(verdict: dict[str, Any], path: Path) -> Path:
     return path
 
 
+def _change_suite_ids() -> list[str]:
+    """全部 change suite 的目录名（prompts[0] 带 changes；exemplar 标杆除外）。"""
+    out = []
+    for d in sorted((ROOT / "benchmarks").iterdir()):
+        sj = d / "suite.json"
+        if not sj.exists():
+            continue
+        try:
+            suite = json.loads(sj.read_text())
+        except Exception:
+            continue
+        entry = (suite.get("prompts") or [{}])[0]
+        if not isinstance(entry.get("changes"), list):
+            continue
+        tax = suite.get("taxonomy") or {}
+        if isinstance(tax, dict) and tax.get("role") == "exemplar":
+            continue
+        out.append(d.name)
+    return out
+
+
+_GATE_ORDER = ("lint", "golden_replay", "flake", "mutation", "human_review")
+_GATE_MARK = {"pass": "✅", "warn": "🟡", "fail": "❌", "missing": "·", "stale": "⏳", "skipped": "·"}
+
+
+def _blockers(verdict: dict[str, Any]) -> str:
+    """一句话说清这题现在缺什么（工作队列语义，不是复述状态）。"""
+    todo = []
+    for name in _GATE_ORDER:
+        g = verdict["gates"].get(name) or {}
+        st = g.get("status")
+        if st == "pass":
+            continue
+        if name == "human_review":
+            todo.append("人审签字" if st in ("missing", "warn") else f"人审 {st}")
+        elif st == "missing":
+            todo.append(f"跑 {name}")
+        elif st == "stale":
+            todo.append(f"重跑 {name}（suite 已改）")
+        elif st == "fail":
+            todo.append(f"修 {name}")
+        elif st == "warn":
+            todo.append(f"清 {name} W 项")
+    return "、".join(todo) or "—"
+
+
+def write_fleet_markdown(verdicts: list[dict[str, Any]], path: Path) -> Path:
+    order = {"admitted_longhorizon": 0, "stale": 1, "admission_pending": 2,
+             "admission_blocked": 3, "generic_eval_ready": 4}
+    rows = sorted(verdicts, key=lambda v: (order.get(v["status"], 9), v["suite_id"]))
+    counts: dict[str, int] = {}
+    for v in rows:
+        counts[v["status"]] = counts.get(v["status"], 0) + 1
+    lines = [
+        "# 全库 admission 卡点清单（suite_admission.py --all 自动生成）",
+        "",
+        f"生成时间：{datetime.now(timezone.utc).isoformat()[:19]}Z　"
+        f"状态分布：{'　'.join(f'{k}×{n}' for k, n in sorted(counts.items()))}",
+        "",
+        "| suite | 状态 | " + " | ".join(_GATE_ORDER) + " | 下一步（卡点） |",
+        "|---|---|" + "---|" * len(_GATE_ORDER) + "---|",
+    ]
+    for v in rows:
+        marks = " | ".join(_GATE_MARK.get((v["gates"].get(g) or {}).get("status"), "?")
+                           for g in _GATE_ORDER)
+        lines.append(f"| {v['suite_id']} | {v['status']} | {marks} | {_blockers(v)} |")
+    lines += ["", "图例：✅ pass　🟡 warn　❌ fail　· missing　⏳ stale（suite 改动后未重跑）", ""]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines))
+    return path
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--suite", required=True)
+    ap.add_argument("--suite")
+    ap.add_argument("--all", action="store_true",
+                    help="对全部 change suite 生成 verdict，并写全库卡点清单 FLEET.md")
     args = ap.parse_args()
+    if not args.suite and not args.all:
+        ap.error("需要 --suite <id> 或 --all")
 
-    verdict = build_verdict(args.suite)
-    out_dir = admission_artifact_dir(args.suite)
-    verdict_path = write_json(out_dir / "verdict.json", verdict)
-    summary_path = write_summary_markdown(verdict, out_dir / "SUMMARY.md")
-    print(f"suite admission verdict → {verdict_path}")
-    print(f"suite admission summary → {summary_path}")
-    print(f"status: {verdict['status']}")
+    suite_ids = _change_suite_ids() if args.all else [args.suite]
+    verdicts = []
+    for sid in suite_ids:
+        try:
+            verdict = build_verdict(sid)
+        except Exception as e:
+            print(f"ERROR {sid}: {type(e).__name__}: {e}")
+            continue
+        out_dir = admission_artifact_dir(sid)
+        write_json(out_dir / "verdict.json", verdict)
+        write_summary_markdown(verdict, out_dir / "SUMMARY.md")
+        verdicts.append(verdict)
+        print(f"{verdict['status']:22s} {sid}")
+
+    if args.all and verdicts:
+        fleet = write_fleet_markdown(verdicts, ADMISSION_ROOT / "FLEET.md")
+        print(f"\n全库卡点清单 → {fleet}")
+    elif verdicts:
+        out_dir = admission_artifact_dir(verdicts[0]["suite_id"])
+        print(f"suite admission verdict → {out_dir / 'verdict.json'}")
+        print(f"suite admission summary → {out_dir / 'SUMMARY.md'}")
     return 0
 
 

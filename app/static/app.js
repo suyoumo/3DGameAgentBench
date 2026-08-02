@@ -199,7 +199,18 @@ async function loadLeaderboard() {
                 data.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul></div>`
             : '';
 
+        // Admission annotation: suite-level trust labels (advisory — nothing is filtered).
+        // not_evaluated suites are omitted from the line: they are just "no verdict yet".
+        const admCounts = Object.entries((data.admission && data.admission.counts) || {})
+            .filter(([k]) => k !== 'not_evaluated');
+        const admLine = admCounts.length
+            ? `<p class="lb-note">Suite admission: ${admCounts
+                .map(([k, n]) => `<span style="color:${ADM_COLORS[k] || '#888'}">${esc(k)}×${n}</span>`)
+                .join(' · ')} <span class="lb-sub">— A-合格 = admitted_longhorizon（canonical verdict）</span></p>`
+            : '';
+
         c.innerHTML = warn
+            + admLine
             + renderRanking(data.ranking)
             + renderHarnesses(rows)
             + renderPairwise(data.pairwise)

@@ -24,7 +24,9 @@ tier today; the rest report as ``unrated`` rather than being silently folded in.
 from __future__ import annotations
 
 import itertools
+import json
 from collections import defaultdict
+from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends
@@ -68,6 +70,22 @@ def _tier_of(suite_id: str | None) -> str:
 
 
 _taxonomy_cache: dict[str, dict | None] = {}
+
+# Canonical admission verdicts (probe_longhorizon/suite_admission.py). Read fresh on
+# every request — statuses move while offline sweeps run, and the files are tiny.
+_ADMISSION_DIR = Path(__file__).parent.parent.parent / "probe_longhorizon" / "artifacts" / "admission"
+
+
+def _admission_of(suite_id: str | None) -> str:
+    if not suite_id:
+        return "not_evaluated"
+    path = _ADMISSION_DIR / suite_id / "verdict.json"
+    if not path.exists():
+        return "not_evaluated"
+    try:
+        return json.loads(path.read_text()).get("status") or "not_evaluated"
+    except Exception:
+        return "not_evaluated"
 
 
 def _taxonomy_of(suite_id: str | None) -> dict | None:
@@ -368,6 +386,33 @@ async def get_leaderboard(board: Literal["all", "change", "legacy"] = "all", db:
         if rows_t:
             by_tier[tier] = sorted(rows_t, key=lambda r: -r["mean"])
 
+    # ── admission annotation (advisory: labels suites, never filters or reweights) ──
+    # Scored suites always get labeled. On the change board, change-suite scores mostly
+    # live in probe artifacts (run_change_experiment), not in this DB — so the board's
+    # whole membership domain is annotated too, or the panel would stay empty until
+    # change runs land in the app DB.
+    scored_suites: set[str] = set()
+    for s in stats.values():
+        scored_suites |= s["suite_ids"]
+    if board == "change":
+        from app.services.suite_runner import list_suites
+        scored_suites |= {s["id"] for s in list_suites()
+                          if s.get("id") and _in_board(s["id"], "change")}
+    admission_by_suite = {sid: _admission_of(sid) for sid in sorted(scored_suites)}
+    admission_counts: dict[str, int] = {}
+    for st_ in admission_by_suite.values():
+        admission_counts[st_] = admission_counts.get(st_, 0) + 1
+    not_admitted = sorted(sid for sid, st_ in admission_by_suite.items()
+                          if st_ not in ("admitted_longhorizon", "not_evaluated"))
+    if board == "change" and not_admitted:
+        warnings.append(
+            f"{len(not_admitted)} suite(s) in this board are not admission-clean "
+            f"(pending/blocked/stale): {', '.join(not_admitted[:8])}"
+            + (" …" if len(not_admitted) > 8 else "")
+            + ". Their scores are shown but the suites are not yet leaderboard-eligible "
+              "(A-合格 = admitted_longhorizon)."
+        )
+
     return {
         "board": board,
         "harnesses": harnesses,
@@ -376,6 +421,10 @@ async def get_leaderboard(board: Literal["all", "change", "legacy"] = "all", db:
         "by_tier": by_tier,
         "tier_order": [t for t in TIER_ORDER if t in by_tier],
         "warnings": warnings,
+        "admission": {
+            "by_suite": admission_by_suite,
+            "counts": admission_counts,
+        },
         "totals": {
             "items_evaluated": len(items_seen),
             "harnesses": len(harnesses),
