@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Three.js Arena 评估说明：出题与判分</title>
+  <style>
+    :root{--ink:#172033;--muted:#5e6b80;--paper:#f7f8fb;--card:#fff;--line:#dfe5ee;--blue:#2867d6;--teal:#008c83;--amber:#a86b00;--red:#b53a48;--violet:#6b4fc9}*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.65 Inter,"PingFang SC","Microsoft YaHei",sans-serif}.wrap{max-width:1120px;margin:auto;padding:44px 24px 72px}header{padding:34px 38px;background:linear-gradient(125deg,#182947,#2a66cf);border-radius:18px;color:#fff;box-shadow:0 14px 34px #16285026}h1{font-size:34px;line-height:1.22;margin:0 0 10px}h2{font-size:23px;margin:42px 0 13px}h3{font-size:16px;margin:0 0 7px}.lead{font-size:18px;max-width:820px;margin:0;color:#e6eeff}.tag{display:inline-block;padding:3px 10px;border:1px solid #bfd4ff;border-radius:999px;color:#e5eeff;font-size:12px;margin:18px 7px 0 0}.notice{margin-top:24px;padding:16px 19px;border-left:5px solid var(--blue);background:#eef4ff;border-radius:8px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}.card{background:var(--card);border:1px solid var(--line);border-radius:13px;padding:20px}.rule{border-top:4px solid var(--blue)}.llm{border-top-color:var(--violet)}.advisory{border-top-color:var(--amber)}.flow{display:grid;grid-template-columns:repeat(5,1fr);align-items:stretch;gap:8px}.step{background:#fff;border:1px solid var(--line);border-radius:10px;padding:14px 12px;font-weight:700}.step small{display:block;font-weight:400;color:var(--muted);margin-top:5px}.arrow{align-self:center;text-align:center;color:var(--blue);font-size:22px}table{width:100%;border-collapse:separate;border-spacing:0;background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden}th,td{padding:12px 14px;text-align:left;vertical-align:top;border-bottom:1px solid var(--line)}th{background:#f1f5fb;font-size:13px}tr:last-child td{border-bottom:0}.pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:700;white-space:nowrap}.p-rule{background:#e7f7f4;color:#057166}.p-llm{background:#f0ecff;color:#5d42bb}.p-warn{background:#fff1d8;color:#926000}.p-fail{background:#fde9ed;color:#a32739}code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.9em;background:#edf1f7;padding:1px 4px;border-radius:4px}ul{padding-left:22px}li+li{margin-top:5px}.formula{padding:16px 18px;background:#172033;color:#edf3ff;border-radius:10px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;overflow:auto}.two{display:grid;grid-template-columns:1fr 1fr;gap:16px}.good{color:var(--teal);font-weight:700}.bad{color:var(--red);font-weight:700}.footer{margin-top:48px;color:var(--muted);font-size:13px}@media(max-width:760px){.grid,.two{grid-template-columns:1fr}.flow{grid-template-columns:1fr}.arrow{transform:rotate(90deg)}header{padding:26px}h1{font-size:28px}.wrap{padding:24px 15px 50px}}
+  </style>
+</head>
+<body>
+<main class="wrap">
+  <header>
+    <h1>Three.js Arena：评估方式与出题规则</h1>
+    <p class="lead">面向 change（多轮需求变更）题的作者说明。目标是让每个评分点都可复现、可解释，并且能区分“视觉看起来像”与“功能确实运行”。</p>
+    <span class="tag">当前代码库实现</span><span class="tag">Change Suite Protocol v1</span><span class="tag">评测不是纯 VLM</span>
+  </header>
+
+  <div class="notice"><strong>结论：</strong>当前系统是<strong>“确定性规则 + 浏览器运行时取证 + LLM Judge”融合评估</strong>。它不是纯 rule-based，也不是把截图交给纯 VLM 后直接打分。视觉截图是 LLM Judge 的一类证据；带 <code>deterministic</code> assertion 的判据则由规则引擎拥有最终优先级。</div>
+
+  <h2>1. 评分结构：三条通道，各有职责</h2>
+  <section class="grid">
+    <article class="card rule"><h3>① 确定性规则（主观性最低）</h3><p>对 <code>window.__arena_state</code> 执行预设动作、采样并比较。适合数值、状态、输入响应、撤回后的字段缺席。</p><span class="pill p-rule">可直接覆盖 LLM 结论</span></article>
+    <article class="card llm"><h3>② LLM Judge（证据优先）</h3><p>读取浏览器采集的结构化证据和截图，必要时使用浏览器继续操作；逐条输出 PASS/FAIL、置信度与理由。</p><span class="pill p-llm">覆盖全部 active criteria</span></article>
+    <article class="card advisory"><h3>③ Visual Floor（质量提示）</h3><p>根据截图像素统计与实际加载资产，把画面分为 sub-floor / normal / anchor-class，并标记过度刺眼等问题。</p><span class="pill p-warn">仅展示，不计入分数</span></article>
+  </section>
+
+  <h2>2. 一轮 checkpoint 是怎样被评估的</h2>
+  <div class="flow">
+    <div class="step">生成结果<small>加载该轮 HTML</small></div><div class="arrow">→</div>
+    <div class="step">Playwright 取证<small>状态、输入、画面、错误、资产、活性、音频</small></div><div class="arrow">→</div>
+    <div class="step">确定性断言<small>每条断言从干净页面执行</small></div><div class="arrow">→</div>
+    <div class="step">LLM Judge<small>按判据的证据通道裁决</small></div><div class="arrow">→</div>
+    <div class="step">融合与计分<small>保留争议与证据链</small></div>
+  </div>
+
+  <h3 style="margin-top:22px">浏览器自动采集的证据</h3>
+  <table><thead><tr><th>证据</th><th>用途与边界</th></tr></thead><tbody>
+    <tr><td>场景图</td><td>canvas、Three.js 版本、scene children、mesh 几何/颜色/位置、灯光、相机、<code>__arena_state</code>。</td></tr>
+    <tr><td>键盘与鼠标</td><td>键盘会依次发送常用方向/交互键；鼠标会在画布中心执行移动、单击、拖拽、滚轮、右键，并将键盘与鼠标的状态变化<strong>分开</strong>记录。自发动画造成的状态变化会被扣除，避免把时钟误判为交互。</td></tr>
+    <tr><td>运行健康</td><td>控制台错误、页面内错误遮罩、GLB 资源请求、rAF 帧数、draw call、截图差分、音频节点。页面加载后崩溃是模型失败；Judge/页面根本不可测则是 <code>unmeasurable</code>，不记 0 分。</td></tr>
+    <tr><td>截图</td><td>initial、after_keyboard、after_mouse、after_2s 等 PNG。它们是视觉判据的关键证据，但当前实现没有“独立纯 VLM 分数”。</td></tr>
+  </tbody></table>
+
+  <h2>3. 判据如何写，系统如何使用</h2>
+  <table><thead><tr><th>check_type</th><th>Judge 的主要依据</th><th>推荐题目点</th></tr></thead><tbody>
+    <tr><td><code>scene_graph</code></td><td>scene children、meshes、lights</td><td>对象、光源、场景构成是否实际创建</td></tr>
+    <tr><td><code>visual</code></td><td>截图 + scene 信息 + 是否真实绘制</td><td>可见的 HUD、特效、布局、氛围；需描述可观察结果</td></tr>
+    <tr><td><code>interaction</code> / <code>input_response</code></td><td>与动作匹配的 keyboard 或 mouse 通道</td><td>WASD、跳跃、点击放置、拖拽、瞄准；必须写清输入方式</td></tr>
+    <tr><td><code>state_change</code></td><td>输入前后或时间窗口的 state diff</td><td>得分、生命、波次、位置、模式等可量化变化</td></tr>
+    <tr><td><code>physics</code> / <code>ai_behavior</code></td><td>活性、时间 state diff、截图</td><td>碰撞、移动、敌人追踪等动态行为</td></tr>
+    <tr><td><code>audio</code> / <code>console_error</code> / <code>performance</code></td><td>Web Audio 节点 / 控制台与 DOM 诊断 / fps、frames、draw calls</td><td>声音真实启动、无报错、性能需求。软件 WebGL 时 fps 不是有效失败证据。</td></tr>
+  </tbody></table>
+
+  <h3 style="margin-top:22px">建议的 assertion 形状</h3>
+  <div class="two"><div class="card"><span class="good">应当这样测行为</span><pre class="formula">{
+  "mode": "deterministic",
+  "setup": [{"type":"hold_key","key":"W","ms":1000}],
+  "field": "player_distance",
+  "op": "increases",
+  "sampling": "delta"
+}</pre></div><div class="card"><span class="bad">不要只测可刷分的存在性</span><pre class="formula">{
+  "mode": "deterministic",
+  "setup": [],
+  "field": "score",
+  "op": "exists",
+  "sampling": "final"
+}</pre></div></section>
+  <p>可用 setup：<code>hold_key</code>、<code>hold_keys</code>、<code>press_key</code>、<code>click</code>、<code>wait</code>；可用采样：<code>final</code>、<code>delta</code>、<code>max_during</code>、<code>sustained</code>。短暂峰值用 <code>max_during</code>，不要长时间等待后用 <code>final</code> 读取。</p>
+
+  <h2>4. 融合规则：谁说了算？</h2>
+  <table><thead><tr><th>确定性断言</th><th>LLM Judge</th><th>最终判定</th><th>审计</th></tr></thead><tbody>
+    <tr><td>PASS</td><td>PASS</td><td><span class="pill p-rule">PASS</span></td><td>一致</td></tr>
+    <tr><td>PASS</td><td>FAIL</td><td><span class="pill p-rule">PASS</span></td><td><code>disputed=true</code>，保留 LLM 原意见</td></tr>
+    <tr><td>FAIL</td><td>PASS 或 FAIL</td><td><span class="pill p-fail">FAIL</span></td><td>若 LLM 判 PASS 则 <code>disputed=true</code></td></tr>
+    <tr><td>UNVERIFIED</td><td>PASS 或 FAIL</td><td>LLM 结论生效</td><td>规则通道弃权；例如宿主软件渲染导致时序不可测</td></tr>
+    <tr><td>遥测不可信</td><td>任意</td><td><span class="pill p-fail">FAIL</span></td><td>状态 accessor 篡改、位置/运动与画面矛盾会强制失败</td></tr>
+  </tbody></table>
+  <p>这意味着：<strong>只要要点能被稳定地状态化与操作化，就应优先写 deterministic assertion。</strong>LLM Judge 用来覆盖视觉语义、复杂玩法与暂时难以形式化的部分；争议行则是题目作者回查“模型真错还是断言有偏”的入口。</p>
+
+  <h2>5. Change 题如何计分</h2>
+  <p>每轮只评该轮<strong>当前生效</strong>的判据；已撤回判据不再作为功能项计分，但会通过缺席检查验证删除是否彻底。replace 保持 criterion id，但按新定义重新计入本轮新增项。</p>
+  <div class="formula">checkpoint = normalized(0.4 × new + 0.4 × regression + 0.2 × removal)</div>
+  <ul>
+    <li><strong>new</strong>：本轮首次生效或 replace 后重新引入的判据通过率。</li>
+    <li><strong>regression</strong>：此前引入且仍生效的判据通过率。</li>
+    <li><strong>removal</strong>：撤回字段的自动 <code>absent</code> 断言 + 作者写的行为级 absence assertion 通过率。</li>
+    <li>某一分量没有可判断证据时，会从权重中剔除，剩余权重重新归一；不会把“未评估”直接当失败。</li>
+    <li>全链路同时报告 <strong>trajectory</strong>（各轮均值）与 <strong>final</strong>（最后一轮），并记录 stalled 与 full rewrite 次数。</li>
+  </ul>
+
+  <h2>6. 出题准入：评分点在进场前还要被验证</h2>
+  <section class="grid"><article class="card"><h3>结构与可测性</h3><p>change 序列必须 build 起步，至少有 modify 或 remove；判据只能引用当轮可见 state 字段；remove 至少要有字段或行为级缺席证据。</p></article><article class="card"><h3>Golden replay</h3><p>每个 checkpoint 必须提供正确实现 <code>golden/cpK_index.html</code>。所有 deterministic 断言和缺席检查都必须 PASS；新轮还要能让上一 checkpoint 至少失败一条新规则。</p></article><article class="card"><h3>稳定性与对抗性</h3><p>flake check 多轮复跑，PASS/非 PASS 翻转即不稳定；mutation gate 在正确实现上注入已知坏变异，断言应将其杀死。长程准入还需人工审核且报告不能过期。</p></article></section>
+
+  <h2>7. 给出题人的清单</h2>
+  <ul>
+    <li>把可评分的事实写入每轮用户需求与 <code>state_schema</code>；不要让 assertion 依赖模型从未见过的数值或坐标约定。</li>
+    <li>要求游戏每帧直接赋值 plain-object <code>window.__arena_state</code>；不要用 getter/setter、Proxy 或访问器伪造遥测。</li>
+    <li>输入判据明确写键盘还是鼠标，并让实现监听 <code>window</code>；复合动作写 <code>hold_keys</code>。</li>
+    <li>判据描述说明用户可见语义，阈值只放 assertion，避免同一阈值在多处失配。</li>
+    <li>对视觉要求写成可观察、可证伪的画面结果。Visual Floor 不是审美分，不能替代 visual criterion。</li>
+    <li>对 remove 同时写“状态字段消失”和“行为/视觉不再发生”的双证据；不要仅从 active criteria 中移除就认为撤回完成。</li>
+  </ul>
+
+  <p class="footer">依据当前实现整理：<code>app/services/judge.py</code>、<code>app/services/scoring.py</code>、<code>probe_longhorizon/assert_engine.py</code>、<code>change_scoring.py</code>、<code>CHANGE_PROTOCOL.md</code> 与准入工具。页面是静态说明，不参与实际评测。</p>
+</main>
+</body>
+</html>

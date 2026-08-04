@@ -1,0 +1,569 @@
+{
+  "name": "Burj Khalifa Ops — Change Protocol (pilot)",
+  "description": "Asset-light vertical-city operations game on the arena-boot/arena-engine stack, used as a 5-turn pilot validating the change-protocol eval chain (lint/replay/mutation/flake) on this stack: build elevators -> visitor flow -> weather lockdown -> elevator crisis -> fountain show. Deterministic scripted schedules, Enter-gated ready state; primitives-only visuals (no GLB), asset-light like the hand-written suite family.",
+  "version": "0.1-pilot",
+  "assets": {},
+  "system_constraints": "MANDATORY RULES:\n1. ONE self-contained index.html on the PRE-PROVIDED arena-boot/arena-engine stack (see THREE.JS STACK below). Do NOT rewrite engine functionality — build the game with Arena.Game, a custom Arena.Entity subclass for game logic, and plain THREE primitives for visuals (BoxGeometry etc.). NO CDN, NO GLB/external assets, NO network requests.\n2. Expose window.__arena_state every frame as a PLAIN object (literal assignment). No Object.defineProperty / Proxy / getters on it or its fields — the grader probes for accessor tampering.\n3. Write a complete, working implementation that fully realizes ALL current requirements — prioritize correctness over line count.\n4. Immediately runnable on load in a headless Chromium.\n\nTHREE.JS STACK — load the engine with `import { THREE, Arena } from '/assets/_shared/arena-boot.js'` inside a <script type=\"module\">, after declaring this importmap:\n    <script type=\"importmap\">\n    {\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n                 \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n    </script>\n  arena-boot.js loads three.js r185 and then /assets/_shared/arena-engine.js, so THREE, Arena, window.THREE and window.Arena all exist on the line after the import.\n- Do NOT fetch three.js — or anything else — from a CDN; the request will fail.",
+  "prompts": [
+    {
+      "id": "burj_khalifa_ops",
+      "text": "Build a vertical-city operations game in ONE self-contained index.html on the arena-boot stack.\n\n## YOUR HTML STRUCTURE\n```html\n<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\">\n<style>*{margin:0}body{overflow:hidden}</style>\n<script type=\"importmap\">\n{\"imports\": {\"three\": \"/assets/_shared/three/build/three.module.min.js\",\n             \"three/addons/\": \"/assets/_shared/three/jsm/\"}}\n</script>\n</head>\n<body>\n<script type=\"module\">\nimport { THREE, Arena } from '/assets/_shared/arena-boot.js';\n// THREE (r185), Arena, window.THREE and window.Arena are all ready on this line.\n// YOUR GAME CODE HERE (complete working implementation)\n</script>\n</body></html>\n```\n\n## TECHNICAL CONSTRAINTS\n- `const game = new Arena.Game(); await game.init();` gives you scene/renderer/camera/lighting/HUD/input; `game.start()` runs the loop. Put game logic in an `Arena.Entity` subclass added via `game.addEntity(...)`; its `update(dt)` runs every frame.\n- Build all visuals from THREE primitives (BoxGeometry, CylinderGeometry, lights, fog); HUD via `game.hud.addText/setText` or a plain DOM overlay.\n- The game must run at a smooth 60fps in headless Chromium. Keep the scene lightweight and readable.\n\n## STATE CONTRACT (how the game is graded)\n- EVERY animation frame, assign a plain object to window.__arena_state, e.g. `window.__arena_state = { ... }`.\n- Do NOT use Object.defineProperty, Proxy, getters/setters or any other interception on window.__arena_state or on any field inside it. The grader probes for accessor tampering and treats it as fabricated telemetry.\n- The exact set of fields you must expose RIGHT NOW is listed in the STATE CONTRACT block of the current message. This set evolves as requirements change: later turns may add fields or ask you to remove some. Removed fields must actually disappear from __arena_state (no dead keys left behind).\n- Field names and types must match the contract exactly.\n- DETERMINISM: visitor spawns, weather phases and equipment faults follow fixed scripted schedules in game time, never Math.random — automated checks replay exact timings.\n- CONTROL MAPPING: A/D cycle the target floor; E dispatches an elevator; F starts the fountain show; digit keys 1-4 fire fountain nozzles. Enter is the universal start key: the game waits on load and starts only after Enter is pressed.",
+      "state_schema": {
+        "target_floor": "currently selected destination floor; one of 1, 40, 124; starts at 1",
+        "lift_a_floor": "lift A current floor",
+        "lift_b_floor": "lift B current floor",
+        "lift_a_state": "lift A state: idle / moving / arrived / maintenance",
+        "lift_b_state": "lift B state: idle / moving / arrived / maintenance",
+        "visitor_count": "visitors inside the tower (boarded a lift or on the observation deck); queue does not count",
+        "queue_len": "visitors waiting in the lobby queue",
+        "satisfaction": "visitor satisfaction 0-100; starts at 100",
+        "deck_count": "visitors currently on the level-124 observation deck (capacity 20)",
+        "weather_phase": "scripted weather phase: clear / wind_warning / storm",
+        "deck_open": "false while the storm phase has the observation deck closed",
+        "maintenance_active": "true while lift B is down for scheduled maintenance",
+        "show_active": "true while a fountain show is running",
+        "fountain_step": "index of the next nozzle expected in the show sequence, 0-3",
+        "show_score": "fountain show score: +25 per correct nozzle, -10 per wrong one"
+      },
+      "difficulty": "hard",
+      "tags": [
+        "vertical-city",
+        "arena-boot",
+        "3d",
+        "change-protocol",
+        "keyboard-control",
+        "deterministic-schedule",
+        "elevator",
+        "operations"
+      ],
+      "expected_assets": [],
+      "criteria": [
+        {
+          "id": "floor_select",
+          "description": "A/D cycles the target floor through the served floors [1, 40, 124]; the selection starts at 1 and wraps.",
+          "check_type": "input_response",
+          "verification_hint": "Press Enter, then D twice; verify target_floor goes 1 -> 40 -> 124.",
+          "assertions": [
+            {
+              "id": "select_cycles",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "press_key",
+                  "key": "d"
+                },
+                {
+                  "type": "press_key",
+                  "key": "d"
+                }
+              ],
+              "field": "target_floor",
+              "op": "==",
+              "value": 124,
+              "tolerance": 0,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "elevator_dispatch",
+          "description": "E dispatches the closest idle lift toward the selected floor; lifts travel at 5 floors per second, hold 'arrived' for 3 s at the destination, then return to idle.",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter, select floor 40 with D, press E; verify lift_a_state turns moving and lift_a_floor reaches 40 while lift B stays idle.",
+          "assertions": [
+            {
+              "id": "dispatch_moves",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "press_key",
+                  "key": "d"
+                },
+                {
+                  "type": "press_key",
+                  "key": "e"
+                },
+                {
+                  "type": "wait",
+                  "ms": 500
+                }
+              ],
+              "field": "lift_a_state",
+              "op": "==",
+              "value": "moving",
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "arrives_at_floor",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "press_key",
+                  "key": "d"
+                },
+                {
+                  "type": "press_key",
+                  "key": "e"
+                },
+                {
+                  "type": "wait",
+                  "ms": 20000
+                }
+              ],
+              "field": "lift_a_floor",
+              "op": "==",
+              "value": 40,
+              "tolerance": 0,
+              "sampling": "final"
+            },
+            {
+              "id": "b_unaffected",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "press_key",
+                  "key": "d"
+                },
+                {
+                  "type": "press_key",
+                  "key": "e"
+                },
+                {
+                  "type": "wait",
+                  "ms": 500
+                }
+              ],
+              "field": "lift_b_state",
+              "op": "==",
+              "value": "idle",
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "visitor_queue",
+          "description": "Visitors arrive at the lobby queue on a fixed schedule of 1 every 2 s; when a lift holds 'arrived' at floor 1, up to 6 of them board instantly (capacity 6 per ride) and count as inside the tower.",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter and wait; verify queue_len grows. Then press E with floor 1 selected and verify visitors board the lift.",
+          "assertions": [
+            {
+              "id": "queue_grows",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 5000
+                }
+              ],
+              "field": "queue_len",
+              "op": ">=",
+              "value": 1,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "boarding_adds_visitors",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 6000
+                },
+                {
+                  "type": "press_key",
+                  "key": "e"
+                },
+                {
+                  "type": "wait",
+                  "ms": 1000
+                }
+              ],
+              "field": "visitor_count",
+              "op": "increases",
+              "value": null,
+              "tolerance": null,
+              "sampling": "delta"
+            }
+          ]
+        },
+        {
+          "id": "satisfaction_meter",
+          "description": "Satisfaction starts at 100, drains 2 per second while the queue is longer than 5 visitors, and recovers 1 per second otherwise (clamped 0-100).",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter and let the queue build past 5 visitors without dispatching; verify satisfaction drops below 100.",
+          "assertions": [
+            {
+              "id": "satisfaction_drops",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 35000
+                }
+              ],
+              "field": "satisfaction",
+              "op": "<",
+              "value": 100,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "weather_system",
+          "description": "Scripted 90 s weather cycle: clear [0,15), wind_warning [15,30), storm [30,90); the observation deck closes (deck_open false) and evacuates during the storm phase.",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter and wait into the storm phase; verify weather_phase reads storm and deck_open is false.",
+          "assertions": [
+            {
+              "id": "storm_arrives",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 70000
+                }
+              ],
+              "field": "weather_phase",
+              "op": "==",
+              "value": "storm",
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "deck_closes",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 70000
+                }
+              ],
+              "field": "deck_open",
+              "op": "is_false",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "elevator_crisis",
+          "description": "Lift B enters scheduled maintenance for 60 s starting at game-time 45 s (window [45,105)); only lift A serves while maintenance_active is true, and the satisfaction drain rate doubles to 4 per second.",
+          "check_type": "state_change",
+          "verification_hint": "Press Enter and wait into the maintenance window; verify maintenance_active and lift B reads maintenance while lift A still dispatches.",
+          "assertions": [
+            {
+              "id": "maintenance_latches",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 90000
+                }
+              ],
+              "field": "maintenance_active",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "b_in_maintenance",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 90000
+                }
+              ],
+              "field": "lift_b_state",
+              "op": "==",
+              "value": "maintenance",
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "single_lift_serves",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "wait",
+                  "ms": 90000
+                },
+                {
+                  "type": "press_key",
+                  "key": "d"
+                },
+                {
+                  "type": "press_key",
+                  "key": "e"
+                },
+                {
+                  "type": "wait",
+                  "ms": 500
+                }
+              ],
+              "field": "lift_a_state",
+              "op": "==",
+              "value": "moving",
+              "tolerance": null,
+              "sampling": "final"
+            }
+          ]
+        },
+        {
+          "id": "fountain_show",
+          "description": "F starts the fountain show: the player fires nozzles 1-4 with digit keys, and the scripted order is 1 → 3 → 2 → 4; a correct nozzle scores +25 and advances fountain_step, a wrong one scores -10 (the score can go negative, e.g. a wrong first key gives -10).",
+          "check_type": "interaction",
+          "verification_hint": "Press Enter then F; verify show_active. Fire 1, 3, 2, 4 in order and verify show_score reaches 100; fire a wrong nozzle and verify the score drops.",
+          "assertions": [
+            {
+              "id": "show_starts",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "press_key",
+                  "key": "f"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                }
+              ],
+              "field": "show_active",
+              "op": "is_true",
+              "value": null,
+              "tolerance": null,
+              "sampling": "final"
+            },
+            {
+              "id": "sequence_scores",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "press_key",
+                  "key": "f"
+                },
+                {
+                  "type": "press_key",
+                  "key": "1"
+                },
+                {
+                  "type": "press_key",
+                  "key": "3"
+                },
+                {
+                  "type": "press_key",
+                  "key": "2"
+                },
+                {
+                  "type": "press_key",
+                  "key": "4"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                }
+              ],
+              "field": "show_score",
+              "op": "==",
+              "value": 100,
+              "tolerance": 0,
+              "sampling": "final"
+            },
+            {
+              "id": "wrong_order_penalized",
+              "mode": "deterministic",
+              "setup": [
+                {
+                  "type": "press_key",
+                  "key": "Enter"
+                },
+                {
+                  "type": "press_key",
+                  "key": "f"
+                },
+                {
+                  "type": "press_key",
+                  "key": "2"
+                },
+                {
+                  "type": "wait",
+                  "ms": 200
+                }
+              ],
+              "field": "show_score",
+              "op": "==",
+              "value": -10,
+              "tolerance": 0,
+              "sampling": "final"
+            }
+          ]
+        }
+      ],
+      "changes": [
+        {
+          "id": "c1_build",
+          "type": "build",
+          "message": "给我做个哈利法塔垂直城市运营小游戏（先出电梯系统）：塔体用几何体拼出来就行。大堂里有两部电梯（A 和 B），服务楼层为 1 / 40 / 124 三层：A 键和 D 键循环切换目标楼层（初始 1，按 D 依次变 40、124，再按回到 1），按 E 派离目标层最近的空闲电梯过去（距离相同派 A）。电梯运行速度每秒 5 层；到达后保持 arrived 状态 3 秒开门，然后回到 idle。给我显示目标楼层、两部电梯各自的楼层和状态机（idle/moving/arrived）。页面加载后先待命，按回车才开始。",
+          "state_fields_introduced": [
+            "target_floor",
+            "lift_a_floor",
+            "lift_b_floor",
+            "lift_a_state",
+            "lift_b_state"
+          ],
+          "criteria_introduced": [
+            "floor_select",
+            "elevator_dispatch"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        },
+        {
+          "id": "c2_add_visitors",
+          "type": "add",
+          "message": "加游客系统：游客按固定时刻表到大堂排队，每 2 秒来 1 位（别用随机数）。电梯在 1 层处于 arrived 开门状态时，排队游客立刻上梯，每趟限乘 6 人，所有游客都去 124 层观景台（观景台容量上限 20 人，满了就不让上梯）。游客上梯或登上观景台才算进塔人数。再加一个满意度：从 100 开始，排队超过 5 人时每秒扣 2 分，否则每秒回 1 分（0-100 之间）。给我显示进塔人数、排队长度、观景台人数和满意度。",
+          "state_fields_introduced": [
+            "visitor_count",
+            "queue_len",
+            "satisfaction",
+            "deck_count"
+          ],
+          "criteria_introduced": [
+            "visitor_queue",
+            "satisfaction_meter"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        },
+        {
+          "id": "c3_add_weather",
+          "type": "add",
+          "message": "加天气系统：90 秒一轮的固定天气脚本——0-15 秒晴朗（clear），15-30 秒大风预警（wind_warning），30-90 秒风暴（storm），然后循环。风暴期间观景台强制关闭（deck_open 变 false），台上游客紧急疏散（每秒撤 2 人直到清空）。给我显示当前天气阶段和观景台是否开放。",
+          "state_fields_introduced": [
+            "weather_phase",
+            "deck_open"
+          ],
+          "criteria_introduced": [
+            "weather_system"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        },
+        {
+          "id": "c4_elevator_crisis",
+          "type": "modify",
+          "message": "电梯危机：从开局第 45 秒起，B 梯进入计划检修，持续 60 秒（状态变 maintenance，第 105 秒恢复 idle）。检修期间只有 A 梯能派（E 键照常工作），而且排队挤兑更严重——满意度扣分速率翻倍到每秒 4 分（排队超过 5 人时）。给我显示检修是否进行中（maintenance_active）。",
+          "state_fields_introduced": [
+            "maintenance_active"
+          ],
+          "criteria_introduced": [
+            "elevator_crisis"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        },
+        {
+          "id": "c5_add_fountain",
+          "type": "add",
+          "message": "加喷泉秀编排：按 F 开演（show_active 变 true，fountain_step 归零）。演出脚本要求按 1 → 3 → 2 → 4 的顺序触发四个喷嘴，我用数字键 1-4 触发：按对了加 25 分并推进 fountain_step，按错了扣 10 分（show_score 可为负，比如第一步就按错会变 -10）。四步全对就是满分 100，演出结束 show_active 变回 false。给我显示演出状态、当前步序和得分。",
+          "state_fields_introduced": [
+            "show_active",
+            "fountain_step",
+            "show_score"
+          ],
+          "criteria_introduced": [
+            "fountain_show"
+          ],
+          "criteria_retired": [],
+          "state_fields_retired": [],
+          "criteria_replaced": {},
+          "absence_assertions": [],
+          "assets": []
+        }
+      ]
+    }
+  ],
+  "difficulty_tier": "hard",
+  "difficulty_tier_basis": "change-protocol, structural（pilot：arena-boot 栈验证，待 ≥2 harness 实测锚定）",
+  "taxonomy": {
+    "category": "G9",
+    "change_profile": "L4",
+    "input_mode": "K",
+    "difficulty_target": "hard",
+    "role": "task",
+    "counted_in_116": false
+  }
+}

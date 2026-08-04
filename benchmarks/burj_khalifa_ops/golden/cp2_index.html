@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><title>Burj Khalifa Ops — cp2</title>
+<style>*{margin:0}body{overflow:hidden;background:#0d1420}
+#hud{position:fixed;top:10px;left:12px;color:#ecf0f1;font:16px monospace;white-space:pre;pointer-events:none;z-index:2}
+#msg{position:fixed;top:42%;width:100%;text-align:center;color:#ecf0f1;font:30px monospace;pointer-events:none;z-index:2}</style>
+<script type="importmap">
+{"imports": {"three": "/assets/_shared/three/build/three.module.min.js",
+             "three/addons/": "/assets/_shared/three/jsm/"}}
+</script>
+</head><body>
+<div id="hud"></div><div id="msg"></div>
+<script type="module">
+import { THREE, Arena } from '/assets/_shared/arena-boot.js';
+// ============================================================================
+// cp2 oracle — requirements active after turn c2 (add visitor flow):
+//   - everything from cp1 (floors [1,40,124], A/D select, E dispatch, 5
+//     floors/s, arrived 3 s, Enter gate)
+//   - NEW visitors: fixed schedule 1 visitor per 2 s joins the lobby queue;
+//     when a lift is "arrived" at floor 1, up to 6 board instantly (capacity
+//     6/ride, all destinations = deck 124, deck capacity 20 — full deck means
+//     no boarding); visitors count as inside the tower once aboard or on deck
+//   - satisfaction: starts 100, -2/s while queue_len > 5, +1/s otherwise,
+//     clamped [0,100]
+// ============================================================================
+const FLOORS = [1, 40, 124];
+const LIFT_SPEED = 5;
+const ARRIVE_HOLD = 3;
+const FLOOR_H = 3;
+const DECK_FLOOR = 124;
+const DECK_CAP = 20;
+const RIDE_CAP = 6;
+const SPAWN_EVERY = 2;       // seconds per visitor (fixed schedule)
+const QUEUE_SOFT_CAP = 5;    // queue longer than this drains satisfaction
+const SAT_DROP = 2;          // per second while queue_len > QUEUE_SOFT_CAP
+const SAT_RECOVER = 1;       // per second otherwise
+
+const game = new Arena.Game();
+await game.init();
+game.camera.position.set(120, 90, 230);
+game.camera.lookAt(0, 60, 0);
+
+// --- scene --------------------------------------------------------------------
+const matTower = new THREE.MeshStandardMaterial({ color: 0x9fb4c8 });
+const matGlass = new THREE.MeshStandardMaterial({ color: 0x6f8fa8 });
+const podium = new THREE.Mesh(new THREE.BoxGeometry(70, 9, 70), matGlass);
+podium.position.set(0, 4.5, 0);
+game.scene.add(podium);
+let tierW = 46, tierY = 9;
+for (let i = 0; i < 8; i++) {
+  const h = 36 - i * 2;
+  const tier = new THREE.Mesh(new THREE.BoxGeometry(tierW, h, tierW), matTower);
+  tier.position.set(0, tierY + h / 2, 0);
+  game.scene.add(tier);
+  tierY += h;
+  tierW = Math.max(8, tierW - 5);
+}
+const spire = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 3, 60, 8),
+  new THREE.MeshStandardMaterial({ color: 0xc8d4dc }));
+spire.position.set(0, tierY + 30, 0);
+game.scene.add(spire);
+const ground = new THREE.Mesh(new THREE.BoxGeometry(400, 1, 400),
+  new THREE.MeshStandardMaterial({ color: 0x1c2733 }));
+ground.position.set(0, -0.5, 0);
+game.scene.add(ground);
+for (let i = 0; i < 24; i++) {
+  const a = (i / 24) * Math.PI * 2;
+  const r = 130 + (i % 5) * 22;
+  const h = 30 + (i * 37 % 60);
+  const b = new THREE.Mesh(new THREE.BoxGeometry(12, h, 12),
+    new THREE.MeshStandardMaterial({ color: 0x2a3a4a }));
+  b.position.set(Math.cos(a) * r, h / 2, Math.sin(a) * r);
+  game.scene.add(b);
+}
+const carA = new THREE.Mesh(new THREE.BoxGeometry(4, 5, 4),
+  new THREE.MeshStandardMaterial({ color: 0x35d0ba }));
+const carB = new THREE.Mesh(new THREE.BoxGeometry(4, 5, 4),
+  new THREE.MeshStandardMaterial({ color: 0xd0a03a }));
+carA.position.set(-5, FLOOR_H, 24);
+carB.position.set(5, FLOOR_H, 24);
+game.scene.add(carA, carB);
+// lobby queue markers (one box per waiting visitor, up to a visual cap)
+const queueMat = new THREE.MeshStandardMaterial({ color: 0x8a6fd0 });
+const queueMeshes = [];
+for (let i = 0; i < 30; i++) {
+  const q = new THREE.Mesh(new THREE.BoxGeometry(1.2, 2.4, 1.2), queueMat);
+  q.position.set(-24 + (i % 10) * 2.4, 1.2, 34 + Math.floor(i / 10) * 2.4);
+  q.visible = false;
+  game.scene.add(q);
+  queueMeshes.push(q);
+}
+
+// --- game state ---------------------------------------------------------------
+let started = false;
+let gameT = 0;
+let targetIdx = 0;
+let queueLen = 0;
+let spawnT = 0;
+let deckCount = 0;
+let satisfaction = 100;
+const lifts = [
+  { floor: 1, state: "idle", target: 1, holdLeft: 0, riders: 0, mesh: carA },
+  { floor: 1, state: "idle", target: 1, holdLeft: 0, riders: 0, mesh: carB },
+];
+
+function dispatch() {
+  const target = FLOORS[targetIdx];
+  let best = null, bestD = Infinity;
+  for (const L of lifts) {
+    if (L.state !== "idle") continue;
+    const d = Math.abs(L.floor - target);
+    if (d < bestD) { bestD = d; best = L; }
+  }
+  if (!best) return;
+  best.target = target;
+  if (best.floor === target) { best.state = "arrived"; best.holdLeft = ARRIVE_HOLD; onArrive(best); }
+  else best.state = "moving";
+}
+
+function onArrive(L) {
+  if (L.floor === 1) {
+    // doors open at the lobby: queue boards instantly, capped by ride and deck room
+    const room = DECK_CAP - deckCount;
+    const board = Math.min(RIDE_CAP, queueLen, Math.max(0, room));
+    queueLen -= board;
+    L.riders += board;
+  } else if (L.floor === DECK_FLOOR) {
+    deckCount += L.riders;
+    L.riders = 0;
+  }
+}
+
+addEventListener("keydown", e => {
+  if (e.repeat) return;
+  if (e.key === "Enter") { started = true; return; }
+  if (!started) return;
+  const k = e.key.toLowerCase();
+  if (k === "a") targetIdx = (targetIdx + FLOORS.length - 1) % FLOORS.length;
+  if (k === "d") targetIdx = (targetIdx + 1) % FLOORS.length;
+  if (k === "e") dispatch();
+});
+
+const hud = document.getElementById("hud");
+const msg = document.getElementById("msg");
+
+class Ops extends Arena.Entity {
+  update(dt) {
+    if (started) {
+      gameT += dt;
+      // visitor spawn schedule (deterministic)
+      spawnT += dt;
+      while (spawnT >= SPAWN_EVERY) { queueLen += 1; spawnT -= SPAWN_EVERY; }
+      // satisfaction
+      if (queueLen > QUEUE_SOFT_CAP) satisfaction = Math.max(0, satisfaction - SAT_DROP * dt);
+      else satisfaction = Math.min(100, satisfaction + SAT_RECOVER * dt);
+      for (const L of lifts) {
+        if (L.state === "moving") {
+          const dir = Math.sign(L.target - L.floor);
+          L.floor += dir * LIFT_SPEED * dt;
+          if ((dir > 0 && L.floor >= L.target) || (dir < 0 && L.floor <= L.target)) {
+            L.floor = L.target;
+            L.state = "arrived";
+            L.holdLeft = ARRIVE_HOLD;
+            onArrive(L);
+          }
+        } else if (L.state === "arrived") {
+          L.holdLeft -= dt;
+          if (L.holdLeft <= 0) L.state = "idle";
+        }
+        L.mesh.position.y = L.floor * FLOOR_H;
+      }
+    }
+    for (let i = 0; i < queueMeshes.length; i++) queueMeshes[i].visible = i < queueLen;
+    hud.textContent = `TARGET ${FLOORS[targetIdx]}F   ` +
+      `LIFT A ${lifts[0].floor.toFixed(1)}F ${lifts[0].state} (${lifts[0].riders})   ` +
+      `LIFT B ${lifts[1].floor.toFixed(1)}F ${lifts[1].state} (${lifts[1].riders})\n` +
+      `QUEUE ${queueLen}   TOWER ${lifts[0].riders + lifts[1].riders + deckCount}   ` +
+      `DECK ${deckCount}/${DECK_CAP}   SATISFACTION ${Math.round(satisfaction)}`;
+    msg.textContent = started ? "" : "PRESS ENTER TO START";
+    exposeState();
+  }
+}
+game.addEntity(new Ops());
+
+// State contract for checkpoint 2 (assigned as a plain object every frame).
+function exposeState() {
+  window.__arena_state = {
+    target_floor: FLOORS[targetIdx],
+    lift_a_floor: lifts[0].floor,
+    lift_b_floor: lifts[1].floor,
+    lift_a_state: lifts[0].state,
+    lift_b_state: lifts[1].state,
+    visitor_count: lifts[0].riders + lifts[1].riders + deckCount,
+    queue_len: queueLen,
+    satisfaction: satisfaction,
+    deck_count: deckCount
+  };
+}
+exposeState();
+game.start();
+</script>
+</body></html>
