@@ -292,14 +292,21 @@ UNVERIFIED(evaluation_inconclusive)——不算过也不算挂，等于白写。
 
 到这里，你的创造性工作就完成了。剩下的——写 golden、跑准入链、按诊断修——
 是机械活，而且有验证门兜底（写烂了门会打回来，所以交给 AI 是安全的）。
-**复制下面这段 prompt，把 `<…>` 改掉，交给任意 coding agent**（Kimi CLI / qwen / codex，
-在仓库根目录跑）：
+
+交接有两种方式，任选：
+
+- **Agent 支持 skills**（推荐）：本仓库带 `.agents/skills/arena-task-admission/`，
+  agent 在这仓库工作时加载它就知道该读什么、跑哪些脚本、怎么修——你只需说
+  "把 `benchmarks/<题目id>/` 推到准入链全绿"，再补一段设计意图。
+- **一次性 prompt**：复制下面这段，把 `<…>` 改掉，交给任意 coding agent
+  （Kimi CLI / qwen / codex，在仓库根目录跑）：
 
 ```text
 请把 benchmarks/<题目id>/ 推到准入链全绿：
 1. 先读 probe_longhorizon/AUTO_ADMIT_PROMPT.md（完整流程与纪律，严格遵守）
-2. 读 benchmarks/<题目id>/suite.json（我设计的题：需求轮次 + 评分点，默认它是对的；
-   只有确认判据本身有缺陷才允许改，且要逐条汇报理由）
+2. 读 benchmarks/<题目id>/suite.json（我设计的题：需求轮次 + 评分点。
+   结构合规问题——缺 taxonomy、判据接线、schema 键不齐等——直接修并在汇报列清单；
+   判据语义默认是对的，只有确认判据本身有缺陷才允许改，且要逐条汇报理由）
 3. 参考 benchmarks/lane_dodger_3d/golden/cp1_index.html 的写法
 4. 写 benchmarks/<题目id>/golden/cp1..cpN_index.html（N = 轮数），然后跑
    .venv/bin/python probe_longhorizon/admit_chain.py --suite <题目id>

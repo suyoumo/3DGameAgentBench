@@ -274,13 +274,16 @@ goal 必须是能写成操作序列的具体动作（"按住 W 确认场景里�
 
 <h3>3.4 评分点写完后：一段 prompt 把机械活交给 AI</h3>
 <div class="callout good">到这里你的创造性工作就完成了。剩下的——写 golden、跑准入链、按诊断修——
-是机械活，而且有验证门兜底（写烂了门会打回来，交给 AI 是安全的）。
-<strong>复制下面这段 prompt，把 <code>&lt;…&gt;</code> 改掉，交给任意 coding agent</strong>
-（Kimi CLI / qwen / codex，在仓库根目录跑）：</div>
+是机械活，而且有验证门兜底（写烂了门会打回来，交给 AI 是安全的）。交接两种任选：
+<strong>① Agent 支持 skills（推荐）</strong>：仓库带 <code>.agents/skills/arena-task-admission/</code>，
+agent 加载后就知道该读什么、跑哪些脚本——你只需说"把 <code>benchmarks/&lt;题目id&gt;/</code> 推到准入链全绿"
+加一段设计意图；<strong>② 一次性 prompt</strong>：复制下面这段，把 <code>&lt;…&gt;</code> 改掉，
+交给任意 coding agent（Kimi CLI / qwen / codex，在仓库根目录跑）：</div>
 <pre><code>请把 benchmarks/&lt;题目id&gt;/ 推到准入链全绿：
 1. 先读 probe_longhorizon/AUTO_ADMIT_PROMPT.md（完整流程与纪律，严格遵守）
-2. 读 benchmarks/&lt;题目id&gt;/suite.json（我设计的题：需求轮次 + 评分点，默认它是对的；
-   只有确认判据本身有缺陷才允许改，且要逐条汇报理由）
+2. 读 benchmarks/&lt;题目id&gt;/suite.json（我设计的题：需求轮次 + 评分点。
+   结构合规问题——缺 taxonomy、判据接线、schema 键不齐等——直接修并在汇报列清单；
+   判据语义默认是对的，只有确认判据本身有缺陷才允许改，且要逐条汇报理由）
 3. 参考 benchmarks/lane_dodger_3d/golden/cp1_index.html 的写法
 4. 写 benchmarks/&lt;题目id&gt;/golden/cp1..cpN_index.html（N = 轮数），然后跑
    .venv/bin/python probe_longhorizon/admit_chain.py --suite &lt;题目id&gt;
