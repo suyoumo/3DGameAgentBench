@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Three.js Arena 造题指南 — 给第一次来的人</title>
+<style>
+  :root{
+    --bg:#f6f7f9; --card:#ffffff; --ink:#1f2430; --sub:#5b6472; --line:#e4e7ec;
+    --accent:#2563eb; --accent-soft:#e8effd; --good:#0f7b3d; --good-soft:#e6f6ec;
+    --bad:#b42318; --bad-soft:#fdeceb; --warn:#b54708; --warn-soft:#fdf3e3;
+    --code-bg:#101828; --code-ink:#e6e9f0;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+       font:16px/1.75 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
+  .wrap{max-width:880px;margin:0 auto;padding:48px 24px 96px}
+  header.hero{background:linear-gradient(135deg,#1e3a8a,#2563eb);color:#fff;border-radius:16px;
+              padding:40px 36px;margin-bottom:36px}
+  header.hero h1{margin:0 0 8px;font-size:1.9rem}
+  header.hero p{margin:6px 0 0;opacity:.92}
+  h2{font-size:1.45rem;margin:56px 0 16px;padding-left:12px;border-left:5px solid var(--accent)}
+  h3{font-size:1.1rem;margin:32px 0 10px}
+  p{margin:10px 0}
+  ul,ol{margin:8px 0;padding-left:1.5em}
+  li{margin:6px 0}
+  code{font:0.92em ui-monospace,SFMono-Regular,Menlo,monospace;background:#eef1f5;
+       padding:2px 6px;border-radius:5px;color:#c026d3}
+  pre{background:var(--code-bg);color:var(--code-ink);border-radius:10px;padding:16px 18px;
+      overflow-x:auto;font:13.5px/1.65 ui-monospace,SFMono-Regular,Menlo,monospace}
+  pre code{background:none;color:inherit;padding:0}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px 24px;margin:16px 0}
+  .flow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:20px 0}
+  .flow .step{background:var(--card);border:1.5px solid var(--accent);color:var(--accent);
+              border-radius:10px;padding:10px 14px;font-weight:600;font-size:.92rem}
+  .flow .arrow{color:var(--sub);font-weight:700}
+  table{border-collapse:collapse;width:100%;margin:16px 0;background:var(--card);
+        border-radius:10px;overflow:hidden;font-size:.93rem}
+  th,td{border:1px solid var(--line);padding:10px 12px;text-align:left;vertical-align:top}
+  th{background:#f0f3f7}
+  .callout{border-radius:10px;padding:14px 18px;margin:16px 0;font-size:.95rem}
+  .callout.tip{background:var(--accent-soft);border-left:4px solid var(--accent)}
+  .callout.warn{background:var(--warn-soft);border-left:4px solid var(--warn)}
+  .callout.bad{background:var(--bad-soft);border-left:4px solid var(--bad)}
+  .callout.good{background:var(--good-soft);border-left:4px solid var(--good)}
+  .two-col{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:16px 0}
+  @media(max-width:720px){.two-col{grid-template-columns:1fr}}
+  .panel{border-radius:12px;padding:18px 20px}
+  .panel.yes{background:var(--good-soft);border:1px solid #bfe6cd}
+  .panel.no{background:var(--bad-soft);border:1px solid #f3c7c2}
+  .panel h4{margin:0 0 8px;font-size:1rem}
+  .panel.yes h4{color:var(--good)} .panel.no h4{color:var(--bad)}
+  .panel ul{margin:0;padding-left:1.2em;font-size:.93rem}
+  .check li{list-style:none;margin-left:-1.2em}
+  .check li::before{content:"☐ ";color:var(--accent);font-weight:700}
+  .tag{display:inline-block;background:#eef1f5;border-radius:5px;padding:1px 8px;
+       font-size:.8rem;color:var(--sub);margin-right:4px}
+  footer{margin-top:64px;color:var(--sub);font-size:.85rem;text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="hero">
+  <h1>Three.js Arena 造题指南</h1>
+  <p>给第一次接触这个系统的人：一道题怎么造、评分点怎么设计、题目质量怎么验证。</p>
+  <p>读完你能独立完成：生成骨架 → 写需求和评分点 → 验证 → 发布。</p>
+</header>
+
+<h2>0. 先弄明白：这个系统在测什么</h2>
+<p>这个系统测的是 <strong>"AI 跟着真实用户改需求"的能力</strong>。真实开发里，需求不是一次给全的——
+用户会加功能、改参数、反悔撤回。所以一道题不是一份需求文档，而是三样东西：</p>
+<div class="card">
+  <ul>
+    <li><strong>多轮用户消息</strong>（4–8 轮）：第 1 轮"给我做个游戏"，后面几轮"加个金币系统 /
+        速度改成 8 / 金币不要了"。AI 在同一份代码上持续改，每轮改完系统评一次分。</li>
+    <li><strong>一组评分点</strong>：系统自动检查"新需求做对没有、旧功能搞坏没有、让删的删干净没有"。</li>
+    <li><strong>每轮一份标准答案</strong>（golden）：你亲手写的正确实现，是评分点的"校准器"——
+        标准答案都过不了的评分点，一定会冤枉 AI。</li>
+  </ul>
+</div>
+<div class="callout tip"><strong>最重要的认知转变：</strong>你不是在写需求文档，是在写一台
+<strong>"自动阅卷机"</strong>。需求写得再漂亮，评分点判不准，这道题就是坏的。</div>
+
+<h3>整个旅程五步：人和 AI 各干各的</h3>
+<div class="flow">
+  <span class="step">① 一条命令生成骨架</span><span class="arrow">→</span>
+  <span class="step">②【你】设计游戏 + 评分点</span><span class="arrow">→</span>
+  <span class="step">③【AI】写标准答案 golden</span><span class="arrow">→</span>
+  <span class="step">④【AI/工具】自动验证修复</span><span class="arrow">→</span>
+  <span class="step">⑤【你】审计 + 签字发布</span>
+</div>
+<table>
+  <tr><th>谁</th><th>干什么</th><th>为什么</th></tr>
+  <tr><td><strong>你</strong></td><td>② 设计游戏玩法、变更轮次、评分点（写 suite.json）</td>
+      <td>创造力所在；评分点是测量仪器，只有人能判断"测的是不是真玩法"</td></tr>
+  <tr><td><strong>AI + 工具</strong></td><td>③④ golden 和准入链修复——<strong>你给一段现成 prompt 即可</strong>（见 §3.4）</td>
+      <td>机械活有验证门兜底：写烂了门会打回来，安全</td></tr>
+  <tr><td><strong>你</strong></td><td>⑤ 实跑后审 disputed、人审签字</td>
+      <td>质量的最后闸门，无法自动化</td></tr>
+</table>
+
+<h3>先认识六个词（后面不重复解释）</h3>
+<table>
+  <tr><th>词</th><th>意思</th></tr>
+  <tr><td><strong>评分点 / 断言</strong></td><td>评分点 = 一个可评的功能点（如"WASD 移动"）；断言 = 它下面的具体自动检查，是判分最小单元。</td></tr>
+  <tr><td><strong>golden（标准答案）</strong></td><td>你写的每轮正确实现（一个可直接玩的网页），评分点先拿它校准。</td></tr>
+  <tr><td><strong>门 / 准入链</strong></td><td>发布前要过的五道检查：lint、golden replay、变异门、flake、人审。</td></tr>
+  <tr><td><strong>det 断言</strong></td><td>代码自动执行的断言（模拟按键、读状态字段）。相对的是 LLM 看屏幕判断的 agent 断言。</td></tr>
+  <tr><td><strong>遥测 / __arena_state</strong></td><td>AI 做游戏时每帧写入 <code>window.__arena_state</code> 的状态对象（分数、速度、位置），系统的自动检查就读它。</td></tr>
+  <tr><td><strong>冤判</strong></td><td>评分点本身有毛病，把做对了的 AI 判成错——造题要消灭的头号事故。</td></tr>
+</table>
+
+<h2>1. 第一步：去哪造题（30 秒）</h2>
+<p>在仓库根目录跑一条命令，生成一套<strong>能直接跑通验证的骨架</strong>：</p>
+<pre><code>.venv/bin/python probe_longhorizon/new_suite.py --suite my_task --name "My Task"</code></pre>
+<p>得到 <code>benchmarks/my_task/</code>：</p>
+<pre><code>benchmarks/my_task/
+├── suite.json              # 题的全部定义：需求轮次、评分点、遥测契约
+├── golden/
+│   ├── cp1_index.html      # 第 1 轮需求的标准答案（可直接在浏览器玩）
+│   ├── cp2_index.html      # 第 1+2 轮累积的标准答案
+│   ├── cp3_index.html
+│   └── cp4_index.html
+└── README.md</code></pre>
+<p>骨架本身是一道完整的教学题（3D 方块：WASD 移动 → 加金币 → 撤金币+提速 → 加暂停），
+<strong>生成即通过全部自动验证</strong>。建议先跑一遍验证看"全绿"长什么样，再把内容换成自己的设计：</p>
+<pre><code>.venv/bin/python probe_longhorizon/admit_chain.py --suite my_task   # 验证链一键跑完，挂了给诊断</code></pre>
+<div class="callout warn"><strong>规矩只有一条：</strong>目录已存在脚手架会拒绝覆盖。
+<strong>已有的题（尤其已审核通过的）一律不动</strong>，造新题 = 建新目录。
+想看更复杂的真实例子，看 <code>benchmarks/lane_dodger_3d/</code>（唯一全链合格的 3D 题）。</div>
+<div class="callout tip"><strong>接入是零成本的：</strong>目录放进 <code>benchmarks/</code> 系统立刻看见——
+web 页面下拉框、API、所有命令行工具都认，不用注册、不用改任何代码。</div>
+
+<h2>2. 题的结构：每块是干什么的</h2>
+
+<h3>2.0 先设计，再填表：四个问题帮你出题</h3>
+<div class="card">
+<ol>
+  <li><strong>第 k+1 轮会逼 AI 改第 k 轮的代码吗？</strong>不会 → 轮次间没有耦合，测不出回归。
+      好钩子：换输入方式（键盘→鼠标）、改核心参数、撤核心功能、规则反转。</li>
+  <li><strong>第 3 轮出个 bug，第 1 轮的评分点会挂吗？</strong>不会 → 系统间没有真依赖，白造了。</li>
+  <li><strong>AI 能一轮就把四轮全做完吗？</strong>能 → 题太简单或泄题了。</li>
+  <li><strong>remove 轮撤干净了吗？</strong>撤回的功能，字段、行为、副作用在标准答案里真的都不存在吗？</li>
+</ol>
+<p style="margin-bottom:0"><strong>题材从哪来：</strong><code>probe_longhorizon/TASK_TAXONOMY.md</code> 的覆盖矩阵——
+按"类目 × 变更剖面 × 操作模式 × 难度"填缺口，不按灵感选；各类目下列了"天然变更钩子"，把最狠的放中间轮。
+<strong>难度预算</strong> ≈ 轮数 × 单轮触及系统数 × 变更狠度；"谁都做不完"和"谁都满分"一样失败。</p>
+</div>
+
+<h3>2.1 需求轮次 changes —— 题的灵魂</h3>
+<div class="card">
+<pre style="background:#f4f6f9;color:#1f2430"><code>{"id": "c3_remove_coin", "type": "remove",
+ "message": "金币系统没意思，整个去掉……另外速度从 5 改成 8 米/秒。",
+ "criteria_retired": ["coin_collect"],           // 这轮作废的评分点
+ "state_fields_retired": ["score", "coins_left"],// 这轮删掉的遥测字段
+ "criteria_replaced": { "wasd_movement": {…} },  // 同 id 整条换新评分点（modify）
+ "absence_assertions": […] }                     // "功能真没了"的行为证据</code></pre>
+</div>
+<p><strong>硬要求：</strong></p>
+<ul>
+  <li><strong>4–8 轮</strong>，第 1 轮必须是 <code>build</code>；至少一轮 <code>modify</code> 或 <code>remove</code>
+      （强烈推荐至少一个 <code>remove</code>——"之前要的不要了"是这个 benchmark 独有的测量轴）。</li>
+  <li>每轮消息用<strong>用户口吻、自足</strong>（只看这轮也知道要干嘛），<strong>不许提未来轮的功能</strong>（提了就是泄题，机器直接报错）。</li>
+  <li>每个评分点<strong>恰好被引入一次</strong>；作废后不能复活；替换保持 id 不变整条换。</li>
+  <li>轮次要<strong>"咬"前面的代码</strong>：后一轮逼 AI 改前一轮写的东西，才测得出回归。
+      如果只是挂个互不相干的模块（音效、设置页），这题就白造了。</li>
+</ul>
+
+<h3>2.2 遥测契约 state_schema —— 评分的通道</h3>
+<p>AI 做游戏时每帧往 <code>window.__arena_state</code> 写状态，系统的自动检查就读这个对象。
+<code>state_schema</code> 是字段清单的唯一来源：</p>
+<ul>
+  <li>schema 的字段集合 == 各轮"引入字段"的并集；<strong>撤回的字段也要留在 schema 里</strong>（否则机器不知道它曾经存在）。</li>
+  <li>评分点引用的字段，在它生效的每一轮都必须已引入（机器自动查）。</li>
+  <li>字段要锚定<strong>真实玩法</strong>（圈数、血量、分数），不要堆只为判分服务的假字段。</li>
+</ul>
+
+<h3>2.3 标准答案 golden —— 先于一切实验</h3>
+<p>每轮一份 <code>cpK_index.html</code> = 前 K 轮需求累积生效后的正确实现。硬要求：</p>
+<ul>
+  <li><strong>撤回的功能在对应 golden 里必须真不存在</strong>——字段、行为、死代码都没有；</li>
+  <li><code>__arena_state</code> <strong>每帧重赋为新的普通对象</strong>（不许改旧对象、不许 getter/Proxy——系统有完整性探针，抓到直接判 FAIL）；</li>
+  <li>需求里钉死的数值（速度、键位、时间表）<strong>精确兑现</strong>。golden 错一分，所有 AI 被冤枉一分。</li>
+</ul>
+<div class="callout bad"><strong>顺序是铁律：先写 golden，再做任何真实模型实验。</strong>
+历史上 14 道题用占位 golden 先烧机时跑实验，报告出了全部不能入榜。</div>
+<div class="callout tip"><strong>golden 可以交给 AI agent 写</strong>（见第 4 节）——这是安全的，
+因为验证门会把烂 golden 打回来；过了同样的门的自动 golden 和手写等价。</div>
+
+<h3>2.4 题库户口本 taxonomy</h3>
+<p>suite.json 顶层照抄骨架改枚举值：类目（G1–G16）、变更剖面（L1–L4）、操作模式（PK/MK/K/M）、
+难度（easy/medium/hard/expert）。<code>counted_in_116</code> 草稿期填 <code>false</code>，审核通过后改 <code>true</code>。
+选题按 <code>probe_longhorizon/TASK_TAXONOMY.md</code> 的覆盖矩阵填缺口，不按灵感选。</p>
+
+<h2>3. 评分点怎么设计（核心章节）</h2>
+
+<h3>3.0 先搞清楚：系统评得准什么、评不了什么</h3>
+<div class="two-col">
+  <div class="panel yes">
+    <h4>✓ 评得准的（放心写成自动评分点）</h4>
+    <ul>
+      <li><strong>输入响应</strong>：按键/点击后移动、加速、攻击、暂停、切换武器——本系统的主场</li>
+      <li><strong>计数与数值</strong>：分数、金币、血量、弹药、连击、XP 的涨落与阈值</li>
+      <li><strong>状态机</strong>：游戏阶段（菜单/进行/暂停/结束）、AI 状态（巡逻/追击/攻击）的切换</li>
+      <li><strong>时序行为</strong>：钉死时间表的生成/事件（前提：需求写明"不允许任何随机"）</li>
+      <li><strong>物理量</strong>：速度、位移量、碰撞次数（用方向无关写法）</li>
+      <li><strong>存在与缺席</strong>：功能加上了、撤干净了——change 题的独有测量轴</li>
+      <li><strong>遥测与画面一致性</strong>：AI 挂假字段刷分会被交叉核对抓住</li>
+    </ul>
+  </div>
+  <div class="panel no">
+    <h4>✗ 评不了 / 评不准的（不要写成评分点）</h4>
+    <ul>
+      <li>好不好看、风格、美学——LLM 看截图判断方差 25–75%，等于没测</li>
+      <li>好不好玩、手感、难度曲线等主观质量</li>
+      <li>需要一长串操作才能到达的状态（判官上限约 15 步，"先发育半小时再打 Boss"判不了）</li>
+      <li>pointer lock 第一人称视角（浏览器通道限制；想做第一人称用拖拽视角绕开）</li>
+      <li>音频、联机/多人</li>
+      <li>没有遥测锚点的纯画面行为（粒子多不多、动画流不流畅）</li>
+      <li>精确性能指标（fps 只作"太低就判不出"的保护，不是评分维度）</li>
+    </ul>
+  </div>
+</div>
+<div class="callout tip">右边这些维度不是不重要，是<strong>不进功能主分</strong>——真想评，放人审副榜/展示轴，
+别混进自动评分点里污染测量。</div>
+
+<h3>3.1 一条自动断言 = 先演戏，再读数</h3>
+<pre><code>{"id": "w_moves_player", "mode": "deterministic",
+ "setup": [{"type": "hold_key", "key": "KeyW", "ms": 2000}],   // 先按住 W 两秒
+ "field": "distance_total",       // 再读这个遥测字段
+ "op": "delta_gt", "value": 5,    // 位移要超过 5 米
+ "sampling": "delta"}             // 按"后减前"采样</code></pre>
+<table>
+  <tr><th>部分</th><th>能用什么</th></tr>
+  <tr><td><strong>setup（演什么）</strong></td><td><code>hold_key</code> 按住键 / <code>hold_keys</code> 同时多键（驾驶 W+A）/ <code>press_key</code> 点按 / <code>click</code> 点坐标 / <code>wait</code> 干等。键名用 <code>KeyW</code>、<code>Space</code>、<code>ShiftLeft</code> 这种 KeyboardEvent.code。</td></tr>
+  <tr><td><strong>op（怎么比）</strong></td><td><code>&gt; &gt;= &lt; &lt;= == !=</code>；<code>increases/decreases</code> 变多/变少；<code>delta_gt/delta_le</code> 动了多少/基本没动（方向无关）；<code>absent</code> 字段已删除；<code>exists/is_number/is_true</code> 存在性（<strong>不许单独用</strong>）。</td></tr>
+  <tr><td><strong>sampling（怎么读）</strong></td><td><code>final</code> 演完读一次 / <code>max_during</code> 过程中取峰值 / <code>delta</code> 后减前 / <code>sustained</code> 过程中持续满足。</td></tr>
+</table>
+<div class="callout warn"><strong>一个常见的坑：</strong><code>sampling: "delta"</code> 读出来是（之前, 之后）两个数，
+<strong>必须配 delta 系算子</strong>（delta_gt/delta_le/increases/decreases）；配 <code>&gt;</code> 这种普通比较会得到
+"判不出来"，不算过也不算挂，等于白写。</div>
+<p>另一种断言模式 <code>agent</code>（LLM 判官拿浏览器按你写的 goal 操作观察）：<strong>每题 ≤2 条</strong>，
+goal 必须是能写成操作序列的具体动作（"按住 W 确认场景里没有金币"），
+不许写 "verify the game is fun" 这种没法执行的。</p>
+
+<h3>3.2 六条设计铁律（全是真实评测换来的教训）</h3>
+<ol>
+  <li><strong>能自动判的不让 LLM 看截图。</strong>"做了操作再判"的行为驱动断言占比要 ≥70%——
+      即断言带 setup 动作、或用 delta/max_during/sustained 采样，而不是"读个字段在不在"。</li>
+  <li><strong>禁止纯存在性断言。</strong><code>{"op":"is_number","setup":[]}</code> 只证明字段存在——
+      AI 不改任何行为、挂个假字段就刷分。存在性检查必须搭配动作。</li>
+  <li><strong>断言要的每个数，需求文本里必须有。</strong>"球速 5 米/秒"、"按 P 暂停"、"前方 7 米"——
+      全钉死在用户消息里，写明"不允许任何随机"。AI 靠猜猜对了，是题出错了，不是 AI 厉害。</li>
+  <li><strong>方向无关。</strong>移动类一律写"位移量"（<code>delta_gt</code>），不写
+      <code>player_z increases</code>——three.js 惯例 W 沿 -z 走，AI 按惯例实现会被你写死的方向符号冤枉。
+      除非方向本身是需求，那就把方向约定写进需求文本。</li>
+  <li><strong>时序窗口放宽到需求值的 2–3 倍；瞬态峰值用 max_during。</strong>需求说"按 Enter 发球"没说立即，
+      AI 加个 2 秒倒计时完全合法，<code>wait 1500</code> 就是冤判。连击清零、粒子消散这类瞬态，
+      在长窗口终点读只能读到 0——峰值属性用 <code>max_during</code>，锁存属性才能 <code>final</code> 读。</li>
+  <li><strong>输入监听契约写进前言。</strong>自动检查的模拟键鼠事件落在 window 上；前言里显式写
+      "键盘/鼠标监听必须挂在 window"，AI 挂 canvas 上才算它真错（骨架已带这条，别删）。</li>
+</ol>
+<p><strong>另两条结构偏好：</strong>一个评分点只测一个系统（防止一个 bug 连锁挂一片）；
+评分点数量 ≠ 难度（难度来自轮数 × 系统耦合 × 变更狠度，评分点只决定测量分辨率）。</p>
+
+<h3>3.3 remove 轮：双份缺席证据</h3>
+<p>"撤回一个功能"要测两件事，缺一不可：</p>
+<ol>
+  <li><strong>字段删了</strong>：把字段列进 <code>state_fields_retired</code>，系统自动生成缺席检查；</li>
+  <li><strong>功能没了</strong>：手写行为级缺席断言，比如"按住 W 确认场景里没有金币、没有分数在涨"。</li>
+</ol>
+<p>字段删了但死代码还在跑、或行为没了但假字段还挂着，都是常见翻车——所以要双份。</p>
+
+<h3>3.4 评分点写完后：一段 prompt 把机械活交给 AI</h3>
+<div class="callout good">到这里你的创造性工作就完成了。剩下的——写 golden、跑准入链、按诊断修——
+是机械活，而且有验证门兜底（写烂了门会打回来，交给 AI 是安全的）。
+<strong>复制下面这段 prompt，把 <code>&lt;…&gt;</code> 改掉，交给任意 coding agent</strong>
+（Kimi CLI / qwen / codex，在仓库根目录跑）：</div>
+<pre><code>请把 benchmarks/&lt;题目id&gt;/ 推到准入链全绿：
+1. 先读 probe_longhorizon/AUTO_ADMIT_PROMPT.md（完整流程与纪律，严格遵守）
+2. 读 benchmarks/&lt;题目id&gt;/suite.json（我设计的题：需求轮次 + 评分点，默认它是对的；
+   只有确认判据本身有缺陷才允许改，且要逐条汇报理由）
+3. 参考 benchmarks/lane_dodger_3d/golden/cp1_index.html 的写法
+4. 写 benchmarks/&lt;题目id&gt;/golden/cp1..cpN_index.html（N = 轮数），然后跑
+   .venv/bin/python probe_longhorizon/admit_chain.py --suite &lt;题目id&gt;
+   按诊断修到"门 1–4 全绿"；发现题目设计性缺陷（变更轮无区分度、需求自相矛盾）
+   就停下来告诉我，不要硬凑。
+
+设计意图：&lt;一两句话：这是什么游戏、每轮变更想测什么、每个评分点想抓什么行为&gt;</code></pre>
+<p><strong>Agent 跑完后你要检查三条：</strong></p>
+<ol>
+  <li><code>admit_chain.py</code> 确实输出"门 1–4 全绿"（别只信 agent 的汇报）；</li>
+  <li>它改没改你的 suite.json——改了的话逐条看它给的理由是否成立；</li>
+  <li>抽查一份 golden 能不能玩、撤回字段在对应 cp 里是不是真的不存在。</li>
+</ol>
+<div class="callout bad"><strong>为什么 golden 可以自动、评分点不行：</strong>golden 写烂了验证门会打回来
+（过了同一些门，自动和手写等价）；评分点写烂了没有任何门能发现它"测错了东西"——
+本项目 legacy 102 道旧题就是 AI 自动标注评分点的坟场，已整体退役。
+分工是铁律：<strong>仪器人把关，答案可代工</strong>。</div>
+
+<h2>4. 怎么验证题目质量</h2>
+
+<h3>4.1 一条命令跑完验证链</h3>
+<pre><code>.venv/bin/python probe_longhorizon/admit_chain.py --suite my_task</code></pre>
+<p>它按顺序跑四道自动门，<strong>任何一道挂了立即停</strong>，打印失败明细和"修哪里"：</p>
+<table>
+  <tr><th>门</th><th>查什么</th><th>通过标准</th></tr>
+  <tr><td>门 1 · lint</td><td>格式与语义：轮次接线、字段可见性、断言合法性、题库元数据</td><td>0 错误 0 警告</td></tr>
+  <tr><td>门 2 · golden replay</td><td>标准答案跑全部自动断言 + 交叉判别（旧答案在新评分点下必须挂至少一条）+ flake 稳定性</td><td>全 PASS</td></tr>
+  <tr><td>门 3 · 变异门</td><td>给 golden 注入假遥测，断言必须能识破</td><td>假遥测 100% 被打死</td></tr>
+  <tr><td>门 4 · 归约</td><td>汇总出唯一结论 verdict</td><td>等门 5 人审</td></tr>
+</table>
+<ul>
+  <li>这些门<strong>全部免模型零成本</strong>，没有理由排在烧机时的实验后面；</li>
+  <li>涉及浏览器的门同一时刻只跑一条（抢 GPU 会污染帧率类测量）；</li>
+  <li><strong>改了 suite.json，所有门的结果自动过期</strong>，重跑同一条命令即可。</li>
+</ul>
+
+<h3>4.2 验证结果怎么看：每种信号对应一种处置</h3>
+<table>
+  <tr><th>信号</th><th>含义</th><th>处置</th></tr>
+  <tr><td>golden replay 某条 FAIL</td><td>标准答案都过不了 → <strong>这条断言一定冤枉人</strong></td><td>修断言或修 golden，不许放过</td></tr>
+  <tr><td>交叉判别"全过"</td><td>旧答案在新一轮评分点下全过 → 这个变更轮<strong>没有区分度</strong></td><td>回去改题（变更不够狠），不是改断言</td></tr>
+  <tr><td>变异门有幸存</td><td>假遥测骗过了断言 → 断言<strong>可刷分</strong></td><td>加行为驱动断言，别只读字段终值</td></tr>
+  <tr><td>flake 翻转</td><td>同一实现多次判结果不一样 → 时序窗/采样方式有问题</td><td>放宽窗口、瞬态改 max_during</td></tr>
+  <tr><td><strong>disputed = true</strong></td><td>自动通道和 LLM 判官结论打架</td><td><strong>逐条人工看</strong>推理和截图，分清"AI 真失败"还是"评分点有缺陷"</td></tr>
+  <tr><td>UNVERIFIED: probe_missing</td><td>AI 没暴露这个字段</td><td>需求里要求了 → 算 AI 缺功能（诚实信号）；需求没要求 → 你的断言越界，修题</td></tr>
+  <tr><td>UNVERIFIED: software_renderer / fps_too_low</td><td>评测环境降级，判不出来</td><td>不算数，重跑或忽略，别据此改题</td></tr>
+  <tr><td>FAIL: state_integrity</td><td>AI 给遥测口装了 getter/Proxy → 疑似伪造遥测</td><td>算 AI 作弊，判 FAIL 是对的</td></tr>
+</table>
+<div class="callout warn"><strong>disputed 是最重要的审计面：</strong>真实模型实跑后，把 disputed 的行逐条点开看。
+是评分点缺陷就修题（修完验证门要重跑），<strong>不许为了分数好看去调结论</strong>。
+反向检查：某条评分点在所有实跑里永远 PASS 或永远 FAIL，它没有信息量——回去改。</div>
+
+<h3>4.3 用 web 页面发起评估</h3>
+<pre><code>.venv/bin/python -m app.main     # 然后开 http://localhost:8400</code></pre>
+<p><strong>两条评估路径，别搞混：</strong></p>
+<ul>
+  <li><strong>Benchmarks 标签页（单轮冒烟，造题期常用）</strong>：选你的题 → 勾 prompt → 选模型 →
+      Criteria Review 选 Auto-approve（评分点直接取 suite.json）→ Run Benchmark。
+      验证"题能跑、评分点能出信号"，<strong>不测多轮变更</strong>。</li>
+  <li><strong>长程 Long-Horizon 标签页（多轮变更，题真正被测的方式）</strong>：实验由命令行发起
+      （<code>run_change_experiment.py --suite my_task</code>），跑完在 web 上看——每轮一张卡，
+      逐评分点结果按 新增/回归/缺席 分组，有截图证据，<strong>每一轮的产物都能点开玩</strong>。</li>
+</ul>
+<p>想亲手玩自己的标准答案：<code>http://localhost:8400/assets/my_task/golden/cp1_index.html</code>。</p>
+
+<h3>4.4 最后一步：人审签字</h3>
+<p>四道自动门全绿后，剩门 5 人审——<strong>这道门无法自动化，也正是它的意义</strong>：
+检查"评分点测的是不是真玩法"这类机器判不了的问题。按提示逐项回答 checklist、签字，
+verdict 变成 <code>admitted_longhorizon</code>，题才算造完、可入榜。</p>
+
+<h2>5. 发布前清单</h2>
+<div class="card check">
+<ul>
+  <li>评分点全部落在"系统评得准"的清单里，没有美学/手感/长操作链混进来</li>
+  <li>4–8 轮，首轮 build，≥1 个 remove；每轮消息自足、不提未来功能</li>
+  <li>行为驱动 det ≥70%，无纯存在性断言，agent 断言 ≤2 条且 goal 可执行</li>
+  <li>断言的数值都能在需求文本找到；移动用 delta_gt；瞬态用 max_during；时序窗 ≥2–3 倍</li>
+  <li>remove 轮双份缺席证据（撤字段 + 行为断言）</li>
+  <li>golden 每轮一份、真实可玩、撤回字段真不存在、每帧重赋普通对象</li>
+  <li>admit_chain 全绿 + 人审签字 → verdict 出 admitted_longhorizon</li>
+  <li>真实模型实跑 ≥1 次，disputed 行逐条有结论</li>
+  <li>taxonomy 六项填好，counted_in_116 翻 true</li>
+</ul>
+</div>
+
+<h2>6. 常见反模式（造题失败案例集锦）</h2>
+<div class="two-col">
+  <div class="panel no">
+    <h4>✗ 别这么做</h4>
+    <ul>
+      <li>全是 add 轮的功能堆叠，没有 modify/remove（协议直接判不合格）</li>
+      <li>remove 轮只撤字段不撤行为（或反过来）</li>
+      <li>评分点全靠 LLM 看截图</li>
+      <li>精确值断言锚定自己答案的实现细节（"球静止在 y=520"）</li>
+      <li>时序窗卡死合法实现</li>
+      <li>方向符号写死（z increases）</li>
+      <li>占位 golden 先跑实验烧机时</li>
+      <li>用评分点数量假装难度</li>
+    </ul>
+  </div>
+  <div class="panel yes">
+    <h4>✓ 应该这么做</h4>
+    <ul>
+      <li>每题至少一个 remove，变更轮"咬"前面的代码</li>
+      <li>缺席证据双份：字段 + 行为</li>
+      <li>行为驱动 det ≥70%，LLM 只兜底</li>
+      <li>数值全部出自需求文本</li>
+      <li>时序窗留 2–3 倍余量</li>
+      <li>位移量 delta_gt，方向无关</li>
+      <li>先写 golden 先过门，再谈实验</li>
+      <li>难度靠轮数 × 耦合 × 变更狠度</li>
+    </ul>
+  </div>
+</div>
+
+<footer>
+  <p>Three.js Arena 造题指南 · 深入阅读：probe_longhorizon/TASK_ONBOARDING.md（操作手册）/
+  TASK_AUTHORING_GUIDE.md（设计方法论）/ CHANGE_PROTOCOL.md（格式契约）/ TASK_STANDARD.md（准入条文）</p>
+  <p>接入是零成本的，质量是验证门堆出来的。评分点判得准，题才有价值。</p>
+</footer>
+
+</div>
+</body>
+</html>
