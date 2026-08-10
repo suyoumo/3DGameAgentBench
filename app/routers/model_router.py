@@ -2,7 +2,7 @@ import asyncio
 
 from fastapi import APIRouter
 
-from app.config import HARNESS_PRESETS
+from app.config import HARNESS_PRESETS, generation_parameter_specs
 from app.schemas import HarnessInfo
 from app.services.executor import check_binary_available
 
@@ -19,5 +19,6 @@ async def list_harnesses():
             display_name=v["display_name"],
             binary=v["binary"],
             available=available,
+            generation_parameters=generation_parameter_specs(k),
         ))
     return results

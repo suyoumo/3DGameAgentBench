@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import os
 import re
@@ -7,7 +8,7 @@ import time
 from pathlib import Path
 from typing import Callable, Awaitable
 
-from app.config import settings, HARNESS_PRESETS
+from app.config import settings, HARNESS_PRESETS, validate_generation_parameters
 
 log = logging.getLogger(__name__)
 
@@ -136,6 +137,87 @@ def _slugify(name: str) -> str:
     return re.sub(r'[^a-zA-Z0-9_-]', '_', name).strip('_')[:40]
 
 
+def _object_child(parent: dict, key: str, source: str) -> dict:
+    value = parent.setdefault(key, {})
+    if not isinstance(value, dict):
+        raise ValueError(f"{source}.{key} must be an object")
+    return value
+
+
+def apply_generation_parameters(
+    harness_id: str,
+    generation_config: dict | None,
+    env: dict[str, str],
+    sandbox_path: Path,
+) -> None:
+    """Apply validated per-run controls through each CLI's supported config channel."""
+    if not generation_config:
+        return
+
+    max_tokens = generation_config.get("max_tokens")
+    temperature = generation_config.get("temperature")
+    error = validate_generation_parameters(
+        harness_id, max_tokens=max_tokens, temperature=temperature,
+    )
+    if error:
+        raise ValueError(error)
+    if max_tokens is None and temperature is None:
+        return
+
+    binary = HARNESS_PRESETS[harness_id]["binary"]
+    if binary == "qwen":
+        # Qwen Code reads project-local settings from the working tree.  The
+        # directory is hidden from generated-file accounting and persists for
+        # continuation runs in the same sandbox.
+        path = sandbox_path / ".qwen" / "settings.json"
+        config = {}
+        if path.exists():
+            try:
+                config = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise ValueError(f"Cannot merge Qwen settings at {path}: {exc}") from exc
+        if not isinstance(config, dict):
+            raise ValueError(f"Qwen settings at {path} must contain a JSON object")
+        model = _object_child(config, "model", "Qwen settings")
+        generation = _object_child(model, "generationConfig", "Qwen settings.model")
+        sampling = _object_child(generation, "samplingParams", "Qwen settings.model.generationConfig")
+        if max_tokens is not None:
+            sampling["max_tokens"] = max_tokens
+        if temperature is not None:
+            sampling["temperature"] = temperature
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(config, indent=2), encoding="utf-8")
+        return
+
+    if binary == "opencode":
+        inline = env.get("OPENCODE_CONFIG_CONTENT", "{}")
+        try:
+            config = json.loads(inline)
+        except ValueError as exc:
+            raise ValueError("OPENCODE_CONFIG_CONTENT must contain valid JSON") from exc
+        if not isinstance(config, dict):
+            raise ValueError("OPENCODE_CONFIG_CONTENT must contain a JSON object")
+        if temperature is not None:
+            agents = _object_child(config, "agent", "OpenCode config")
+            build = _object_child(agents, "build", "OpenCode config.agent")
+            build["temperature"] = temperature
+        env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config, separators=(",", ":"))
+        if max_tokens is not None:
+            env["OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX"] = str(max_tokens)
+        return
+
+    if binary == "kimi":
+        if max_tokens is not None:
+            env["KIMI_MODEL_MAX_COMPLETION_TOKENS"] = str(max_tokens)
+        if temperature is not None:
+            env["KIMI_MODEL_TEMPERATURE"] = str(temperature)
+        return
+
+    # validate_generation_parameters rejects configured values for every other
+    # binary, so reaching this branch would mean the capability table drifted.
+    raise ValueError(f"No generation-parameter adapter for binary '{binary}'")
+
+
 async def execute_harness(
     harness_id: str,
     prompt: str,
@@ -143,6 +225,7 @@ async def execute_harness(
     timeout: int | None = None,
     run_id: str | None = None,
     on_output: Callable[[str], Awaitable[None]] | None = None,
+    generation_config: dict | None = None,
 ) -> dict:
     harness = HARNESS_PRESETS.get(harness_id)
     if not harness:
@@ -172,6 +255,7 @@ async def execute_harness(
     env["PATH"] = f"{Path.home()}/.local/bin:{Path.home()}/.kimi-code/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:{env.get('PATH', '')}"
     env["QWEN_CODE_SUPPRESS_YOLO_WARNING"] = "1"
     env.setdefault("QODER_MODEL_STREAM_IDLE_TIMEOUT_MS", "600000")
+    apply_generation_parameters(harness_id, generation_config, env, sandbox_path)
 
     log.info(f"Starting {harness_id} in {sandbox_path}")
     start = time.time()
@@ -292,6 +376,7 @@ async def continue_harness(
     timeout: int | None = None,
     run_id: str | None = None,
     on_output: Callable[[str], Awaitable[None]] | None = None,
+    generation_config: dict | None = None,
 ) -> dict:
     """Send a follow-up prompt to fix issues from a previous run."""
     harness = HARNESS_PRESETS.get(harness_id)
@@ -322,6 +407,7 @@ async def continue_harness(
     env["PATH"] = f"{Path.home()}/.local/bin:{Path.home()}/.kimi-code/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:{env.get('PATH', '')}"
     env["QWEN_CODE_SUPPRESS_YOLO_WARNING"] = "1"
     env.setdefault("QODER_MODEL_STREAM_IDLE_TIMEOUT_MS", "600000")
+    apply_generation_parameters(harness_id, generation_config, env, sandbox_path)
 
     log.info(f"Continuing {harness_id} in {sandbox_path}")
     start = time.time()

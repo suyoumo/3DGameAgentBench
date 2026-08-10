@@ -24,6 +24,7 @@ tier today; the rest report as ``unrated`` rather than being silently folded in.
 from __future__ import annotations
 
 import itertools
+import hashlib
 import json
 from collections import defaultdict
 from pathlib import Path
@@ -56,6 +57,22 @@ TIER_ORDER = ["easy", "medium", "hard", "expert", "unrated"]
 VISUAL_FLOOR_TIERS = ("anchor-class", "normal", "sub-floor")
 
 _tier_cache: dict[str, str] = {}
+
+
+def _run_variant(run: ModelRun) -> tuple[str, str, dict]:
+    """Keep sampling variants separate without changing the executable harness id."""
+    stored = ((run.metrics_json or {}).get("generation_config") or {})
+    config = {
+        key: stored[key]
+        for key in ("max_tokens", "temperature")
+        if stored.get(key) is not None
+    }
+    if not config:
+        return run.model, run.display_name, {}
+    canonical = json.dumps(config, sort_keys=True, separators=(",", ":"))
+    digest = hashlib.sha1(canonical.encode("utf-8")).hexdigest()[:10]
+    details = ", ".join(f"{key}={value}" for key, value in config.items())
+    return f"{run.model}~{digest}", f"{run.display_name} [{details}]", config
 
 
 def _tier_of(suite_id: str | None) -> str:
@@ -200,10 +217,11 @@ async def get_leaderboard(board: Literal["all", "change", "legacy"] = "all", db:
             continue
         if not _in_board(task.suite_id, board):
             continue
-        hid = run.model
+        hid, variant_name, generation_config = _run_variant(run)
         s = stats.setdefault(hid, {
             "harness_id": hid,
-            "display_name": run.display_name,
+            "display_name": variant_name,
+            "generation_config": generation_config,
             "scores": [],
             "times_ms": [],
             "criteria_passed": 0,
@@ -268,6 +286,7 @@ async def get_leaderboard(board: Literal["all", "change", "legacy"] = "all", db:
         harnesses.append({
             "harness_id": hid,
             "display_name": s["display_name"],
+            "generation_config": s["generation_config"],
             "avg_score": round(_mean(s["scores"]), 3) if n else None,
             "task_count": n,
             "suite_count": len(s["suite_ids"]),
@@ -444,9 +463,9 @@ async def get_diagnostics(harness_id: str | None = None, db: AsyncSession = Depe
     same reason and reported separately.
     """
     q = select(JudgeResult, ModelRun).join(ModelRun, JudgeResult.run_id == ModelRun.id)
-    if harness_id:
-        q = q.where(ModelRun.model == harness_id)
     pairs = (await db.execute(q)).all()
+    if harness_id:
+        pairs = [(jr, run) for jr, run in pairs if _run_variant(run)[0] == harness_id]
 
     skipped_not_evaluated = 0
     skipped_unmeasurable = 0
@@ -510,7 +529,6 @@ async def get_harness_history(harness_id: str, db: AsyncSession = Depends(get_db
         select(ModelRun, EvalTask)
         .join(EvalTask, ModelRun.task_id == EvalTask.id)
         .where(
-            ModelRun.model == harness_id,
             # Include cancelled for the same reason as unmeasurable/failed below: hiding them
             # would make a harness look like it ran fewer suites than it actually attempted.
             ModelRun.status.in_([STATUS_COMPLETED, STATUS_UNMEASURABLE, "failed", "cancelled"]),
@@ -518,8 +536,11 @@ async def get_harness_history(harness_id: str, db: AsyncSession = Depends(get_db
         .order_by(EvalTask.created_at.desc())
     )).all()
 
+    rows = [(run, task) for run, task in rows if _run_variant(run)[0] == harness_id]
+
     history = []
     for run, task in rows:
+        _, _, generation_config = _run_variant(run)
         history.append({
             "task_id": task.id,
             "suite_id": task.suite_id,
@@ -530,6 +551,7 @@ async def get_harness_history(harness_id: str, db: AsyncSession = Depends(get_db
             "score": run.score,
             "unmeasurable_reason": run.unmeasurable_reason,
             "time_s": round((run.generation_time_ms or 0) / 1000, 1),
+            "generation_config": generation_config,
             "created_at": task.created_at.isoformat(),
         })
     return history

@@ -62,6 +62,32 @@ function renderHarnessCheckboxes() {
 }
 
 let harnessRowId = 0;
+
+function syncGenerationInputs(row, harness) {
+    const specs = harness?.generation_parameters || {};
+    [['.hr-max-tokens', 'max_tokens'], ['.hr-temperature', 'temperature']].forEach(([selector, name]) => {
+        const input = row.querySelector(selector);
+        if (!input) return;
+        const spec = specs[name];
+        input.disabled = !spec;
+        input.title = spec ? `${name}: ${spec.min}–${spec.max}; blank uses model default` : `${name} is not supported by this CLI`;
+        input.placeholder = spec ? 'default' : 'N/A';
+        if (spec) {
+            input.min = spec.min;
+            input.max = spec.max;
+            input.step = spec.step;
+        } else {
+            input.value = '';
+        }
+    });
+}
+
+function optionalNumber(row, selector, parser) {
+    const input = row.querySelector(selector);
+    if (!input || input.disabled || input.value.trim() === '') return undefined;
+    return parser(input.value);
+}
+
 function addHarnessRow(defaultId) {
     const rows = document.getElementById('harness-rows');
     if (!rows) return;
@@ -74,16 +100,20 @@ function addHarnessRow(defaultId) {
     row.innerHTML = `
         <select class="hr-select">${options}</select>
         <input type="text" class="hr-label" placeholder="Custom label (optional)">
+        <label class="hr-param"><span>Max tokens</span><input type="number" class="hr-max-tokens"></label>
+        <label class="hr-param"><span>Temp</span><input type="number" class="hr-temperature"></label>
         <span class="hr-tag">${available.find(h => h.id === (defaultId || available[0]?.id))?.binary || ''}</span>
         <button type="button" class="hr-remove">&times;</button>
     `;
     rows.appendChild(row);
+    syncGenerationInputs(row, available.find(h => h.id === (defaultId || available[0]?.id)));
     row.querySelector('.hr-remove').addEventListener('click', () => {
         if (rows.children.length > 1) row.remove();
     });
     row.querySelector('.hr-select').addEventListener('change', (e) => {
         const h = available.find(x => x.id === e.target.value);
         row.querySelector('.hr-tag').textContent = h?.binary || '';
+        syncGenerationInputs(row, h);
     });
 }
 document.getElementById('add-harness-row')?.addEventListener('click', () => addHarnessRow());
@@ -357,6 +387,15 @@ function renderRuns(task) {
                 + ((vf.notes || []).length ? `\n${vf.notes.join('\n')}` : '');
             return `<span class="vf-badge vf-${vf.tier}" title="${esc(tip)}">${icon} ${vf.tier}${garish ? ' ·garish?' : ''}</span>`;
         })() : '';
+        const gc = run.generation_config || {};
+        const generationChips = [
+            gc.max_tokens !== undefined ? `max tokens: ${gc.max_tokens}` : '',
+            gc.temperature !== undefined ? `temp: ${gc.temperature}` : '',
+            gc.concurrency > 1 ? `concurrency: ${gc.concurrency}` : '',
+        ].filter(Boolean);
+        const generationSummary = generationChips.length
+            ? `<div class="generation-config">${generationChips.map(v => `<span>${esc(v)}</span>`).join('')}</div>`
+            : '<div class="generation-config"><span>model defaults</span></div>';
         const metrics = run.metrics ? `<div class="run-metrics">${vfChip}<span>Tools: ${run.metrics.tool_calls}</span><span>Time: ${run.generation_time_ms?(run.generation_time_ms/1000).toFixed(1)+'s':'-'}</span><span>Files: ${run.files_created?.length||0}</span></div>` : '';
 
         // Action buttons
@@ -406,7 +445,7 @@ function renderRuns(task) {
         return `<div class="run-card" id="run-${run.id}">
             <div class="run-card-header"><h3>${statusDot}${esc(run.display_name)}${elapsedHtml}</h3><span class="score-badge ${sc}">${scoreText}</span></div>
             ${preview}
-            <div class="run-details">${metrics}${actions}${judgeHtml}${evidenceHtml}${logHtml}${filesHtml}</div>
+            <div class="run-details">${generationSummary}${metrics}${actions}${judgeHtml}${evidenceHtml}${logHtml}${filesHtml}</div>
         </div>`;
     }).join('');
 
@@ -591,6 +630,8 @@ document.getElementById('eval-form').addEventListener('submit', async (e) => {
         return {
             harness_id: sel.value,
             display_name: label || sel.options[sel.selectedIndex].dataset.display || sel.value,
+            max_tokens: optionalNumber(row, '.hr-max-tokens', v => parseInt(v)),
+            temperature: optionalNumber(row, '.hr-temperature', v => parseFloat(v)),
         };
     });
     if (!pairs.length) { alert('Add at least one model'); return; }
@@ -996,15 +1037,20 @@ function addSuiteModelRow(defaultId) {
     row.innerHTML = `
         <select class="hr-select">${options}</select>
         <input type="text" class="hr-label" placeholder="Label (optional)" style="width:100px">
-        <span class="sm-label">Conc:</span>
-        <input type="number" class="sm-concurrency hr-conc" value="1" min="1" max="5" style="width:50px;padding:0.2rem 0.3rem;font-size:0.8rem;text-align:center;background:#222;border:1px solid #444;border-radius:4px;color:#e0e0e0">
+        <label class="hr-param"><span>Max tokens</span><input type="number" class="hr-max-tokens"></label>
+        <label class="hr-param"><span>Temp</span><input type="number" class="hr-temperature"></label>
+        <label class="hr-param"><span>Conc</span><input type="number" class="hr-conc" value="1" min="1" max="20" step="1"></label>
         <button type="button" class="hr-remove">&times;</button>
     `;
     rows.appendChild(row);
+    syncGenerationInputs(row, available.find(h => h.id === (defaultId || available[0]?.id)));
     row.querySelector('.hr-remove').addEventListener('click', () => {
         if (rows.children.length > 1) { row.remove(); updateSuiteSummary(); }
     });
-    row.querySelector('.hr-select').addEventListener('change', updateSuiteSummary);
+    row.querySelector('.hr-select').addEventListener('change', e => {
+        syncGenerationInputs(row, available.find(h => h.id === e.target.value));
+        updateSuiteSummary();
+    });
     row.querySelector('.hr-conc').addEventListener('change', updateSuiteSummary);
 }
 
@@ -1017,7 +1063,7 @@ function updateSuiteSummary() {
 
     document.getElementById('suite-prompt-summary').textContent = `${pCount} prompt(s) selected`;
     document.getElementById('suite-run-summary').innerHTML = pCount > 0 && mCount > 0
-        ? `Will create <strong style="color:#4a9eff">${totalTasks}</strong> task(s): ${pCount} prompt(s) × ${mCount} model(s)`
+        ? `Will create <strong style="color:#4a9eff">${pCount}</strong> prompt task(s) with ${mCount} model config(s) each — ${totalTasks} run(s) total`
         : '';
     document.getElementById('run-suite-btn').disabled = !(pCount > 0 && mCount > 0);
 }
@@ -1040,6 +1086,8 @@ document.getElementById('run-suite-btn').addEventListener('click', async () => {
             harness_id: sel.value,
             display_name: label || sel.options[sel.selectedIndex].dataset.display || sel.value,
             concurrency: conc,
+            max_tokens: optionalNumber(row, '.hr-max-tokens', v => parseInt(v)),
+            temperature: optionalNumber(row, '.hr-temperature', v => parseFloat(v)),
         };
     });
     if (!harnessPairs.length) { alert('Add at least one model'); btn.disabled = false; btn.textContent = 'Run Benchmark'; return; }
@@ -1059,7 +1107,7 @@ document.getElementById('run-suite-btn').addEventListener('click', async () => {
         });
         if (!resp.ok) { const err = await resp.json(); throw new Error(err.detail || 'Failed'); }
         const result = await resp.json();
-        alert(`Started! ${result.total_prompts} prompt(s) × ${harnessPairs.length} model(s) = ${result.task_ids.length} task(s) created.\nCheck the Tasks tab to monitor.`);
+        alert(`Started ${result.task_ids.length} prompt task(s) with ${harnessPairs.length} model config(s) each.\nCheck the Tasks tab to monitor.`);
         showView('tasks');
     } catch (e) { alert('Failed: ' + e.message); }
     finally { btn.disabled = false; btn.textContent = 'Run Benchmark'; }

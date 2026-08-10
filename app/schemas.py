@@ -1,5 +1,5 @@
 from datetime import datetime
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 # Older channel names → the vocabulary the judge prompt routes on.
 CHECK_TYPE_ALIASES = {"state_diff": "state_change", "console_errors": "console_error",
@@ -11,6 +11,9 @@ CHECK_TYPE_ALIASES = {"state_diff": "state_change", "console_errors": "console_e
 class HarnessPair(BaseModel):
     harness_id: str
     display_name: str
+    max_tokens: int | None = Field(default=None, ge=1, le=1_000_000)
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    concurrency: int = Field(default=1, ge=1, le=20)
 
 
 class CreateEvalRequest(BaseModel):
@@ -84,6 +87,7 @@ class ModelRunResult(BaseModel):
     generation_time_ms: int | None = None
     error: str | None = None
     files_created: list[str] | None = None
+    generation_config: dict | None = None
     metrics: RunMetrics | None = None
     judge_results: list[JudgeResultSchema] = []
 
@@ -115,3 +119,4 @@ class HarnessInfo(BaseModel):
     display_name: str
     binary: str
     available: bool = True
+    generation_parameters: dict[str, dict[str, float | int]] = Field(default_factory=dict)

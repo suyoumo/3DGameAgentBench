@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 
 from sqlalchemy import select
@@ -23,6 +24,21 @@ log = logging.getLogger(__name__)
 _task_events: dict[str, asyncio.Queue] = {}
 _approval_events: dict[str, asyncio.Event] = {}
 _terminal_tasks: set[str] = set()
+
+
+@asynccontextmanager
+async def _run_slot(
+    local_semaphore: asyncio.Semaphore,
+    scheduler_key: str | None,
+    run_semaphores: dict[str, asyncio.Semaphore] | None,
+):
+    """Acquire a shared suite-row limit before the task-local safety cap."""
+    async with AsyncExitStack() as stack:
+        run_sem = (run_semaphores or {}).get(scheduler_key or "")
+        if run_sem:
+            await stack.enter_async_context(run_sem)
+        await stack.enter_async_context(local_semaphore)
+        yield
 
 MAX_EVENT_AGE = 50  # cleanup queues for tasks beyond this count
 
@@ -76,7 +92,12 @@ def _read_visual_floor(task_id: str, run_id: str, suffix: str = "") -> dict | No
     return None
 
 
-async def run_evaluation(task_id: str, db_factory):
+async def run_evaluation(
+    task_id: str,
+    db_factory,
+    *,
+    run_semaphores: dict[str, asyncio.Semaphore] | None = None,
+):
     try:
         async with db_factory() as db:
             task = await db.get(EvalTask, task_id)
@@ -133,7 +154,11 @@ async def run_evaluation(task_id: str, db_factory):
             runs = (await db.execute(
                 select(ModelRun).where(ModelRun.task_id == task_id)
             )).scalars().all()
-            run_ids = [(r.id, r.model) for r in runs]
+            run_ids = [(
+                r.id,
+                r.model,
+                ((r.metrics_json or {}).get("generation_config") or {}).get("scheduler_key"),
+            ) for r in runs]
 
             # Write manifest for easy filesystem browsing
             import json as _json
@@ -142,16 +167,24 @@ async def run_evaluation(task_id: str, db_factory):
             manifest = {
                 "task_id": task_id,
                 "prompt": task.prompt,
-                "runs": {r.id: {"display_name": r.display_name, "harness": r.model} for r in runs},
+                "runs": {
+                    r.id: {
+                        "display_name": r.display_name,
+                        "harness": r.model,
+                        "generation_config": (r.metrics_json or {}).get("generation_config"),
+                    }
+                    for r in runs
+                },
             }
             (task_dir / "manifest.json").write_text(_json.dumps(manifest, indent=2, ensure_ascii=False))
 
             sem = asyncio.Semaphore(settings.max_concurrent_runs)
 
-            async def _run_one(run_id: str, model: str):
-                async with sem:
+            async def _run_one(run_id: str, model: str, scheduler_key: str | None):
+                async with _run_slot(sem, scheduler_key, run_semaphores):
                     async with db_factory() as session:
                         run = await session.get(ModelRun, run_id)
+                        generation_config = (run.metrics_json or {}).get("generation_config")
                         run.status = "running"
                         await session.commit()
                         await _emit(task_id, {"phase": "model_running", "run_id": run_id, "harness": model})
@@ -194,6 +227,7 @@ async def run_evaluation(task_id: str, db_factory):
                             result = await execute_harness(
                                 model, task.prompt, sandbox_path,
                                 timeout=task.cli_timeout, run_id=run_id, on_output=on_output,
+                                generation_config=generation_config,
                             )
                             # Refresh to check if cancelled externally
                             await session.refresh(run)
@@ -202,7 +236,10 @@ async def run_evaluation(task_id: str, db_factory):
                                 return
 
                             run.generation_time_ms = result["generation_time_ms"]
-                            run.metrics_json = result.get("metrics")
+                            run.metrics_json = {
+                                **(run.metrics_json or {}),
+                                **(result.get("metrics") or {}),
+                            }
 
                             if result["success"]:
                                 run.generated_html_path = str(sandbox_path / "index.html")
@@ -222,7 +259,7 @@ async def run_evaluation(task_id: str, db_factory):
                         await session.commit()
                         await _emit(task_id, {"phase": "model_done", "run_id": run_id, "status": run.status})
 
-            await asyncio.gather(*[_run_one(rid, m) for rid, m in run_ids])
+            await asyncio.gather(*[_run_one(rid, m, key) for rid, m, key in run_ids])
 
             # Phase 4: Judge (each with own DB session + concurrency limit)
             await _run_judging(task_id, db_factory, criteria)

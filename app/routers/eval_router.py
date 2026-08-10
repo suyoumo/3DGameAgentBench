@@ -22,9 +22,17 @@ from app.schemas import (
 )
 from app.services.orchestrator import run_evaluation, run_rejudge, get_event_queue, get_approval_event
 from app.services.executor import cancel_run, continue_harness
-from app.config import HARNESS_PRESETS, settings
+from app.config import HARNESS_PRESETS, settings, validate_generation_parameters
 
 router = APIRouter(prefix="/api/eval", tags=["eval"])
+
+
+def _generation_config(pair, scheduler_key: str) -> dict:
+    config = pair.model_dump(
+        include={"max_tokens", "temperature", "concurrency"}, exclude_none=True,
+    )
+    config["scheduler_key"] = scheduler_key
+    return config
 
 
 @router.post("", response_model=EvalTaskResponse)
@@ -35,6 +43,14 @@ async def create_eval(req: CreateEvalRequest, bg: BackgroundTasks, db: AsyncSess
         raise HTTPException(400, f"Unknown harness IDs: {invalid}. Available: {list(HARNESS_PRESETS.keys())}")
     if req.judge_harness not in HARNESS_PRESETS:
         raise HTTPException(400, f"Unknown judge harness: {req.judge_harness}")
+    for pair in req.harness_pairs:
+        error = validate_generation_parameters(
+            pair.harness_id,
+            max_tokens=pair.max_tokens,
+            temperature=pair.temperature,
+        )
+        if error:
+            raise HTTPException(400, error)
 
     task = EvalTask(
         prompt=req.prompt, judge_model=req.judge_model, judge_harness=req.judge_harness,
@@ -43,8 +59,13 @@ async def create_eval(req: CreateEvalRequest, bg: BackgroundTasks, db: AsyncSess
     db.add(task)
     await db.flush()
 
-    for pair in req.harness_pairs:
-        run = ModelRun(task_id=task.id, model=pair.harness_id, display_name=pair.display_name)
+    for index, pair in enumerate(req.harness_pairs):
+        run = ModelRun(
+            task_id=task.id,
+            model=pair.harness_id,
+            display_name=pair.display_name,
+            metrics_json={"generation_config": _generation_config(pair, f"row-{index}")},
+        )
         db.add(run)
 
     await db.commit()
@@ -167,11 +188,21 @@ async def continue_run(task_id: str, run_id: str, bg: BackgroundTasks, db: Async
     run.error = None
     await db.commit()
 
-    bg.add_task(_continue_in_background, task_id, run_id, run.model, task.cli_timeout)
+    generation_config = (run.metrics_json or {}).get("generation_config")
+    bg.add_task(
+        _continue_in_background,
+        task_id, run_id, run.model, task.cli_timeout, generation_config,
+    )
     return {"status": "continuing"}
 
 
-async def _continue_in_background(task_id: str, run_id: str, model: str, timeout: int | None):
+async def _continue_in_background(
+    task_id: str,
+    run_id: str,
+    model: str,
+    timeout: int | None,
+    generation_config: dict | None,
+):
     from app.services.orchestrator import _emit
     sandbox_path = settings.sandbox_dir / task_id / run_id
 
@@ -191,11 +222,15 @@ async def _continue_in_background(task_id: str, run_id: str, model: str, timeout
         result = await continue_harness(
             model, feedback, sandbox_path,
             timeout=timeout, run_id=run_id, on_output=on_output,
+            generation_config=generation_config,
         )
         async with async_session() as session:
             run = await session.get(ModelRun, run_id)
             run.generation_time_ms = (run.generation_time_ms or 0) + result["generation_time_ms"]
-            run.metrics_json = result.get("metrics")
+            run.metrics_json = {
+                **(run.metrics_json or {}),
+                **(result.get("metrics") or {}),
+            }
             if result["success"]:
                 run.generated_html_path = str(sandbox_path / "index.html")
                 run.status = "completed"
@@ -263,12 +298,13 @@ async def _task_to_response(task: EvalTask, db: AsyncSession) -> EvalTaskRespons
             ))
 
         metrics = RunMetrics(**run.metrics_json) if run.metrics_json else None
+        generation_config = (run.metrics_json or {}).get("generation_config")
 
         run_results.append(ModelRunResult(
             id=run.id, model=run.model, display_name=run.display_name,
             status=run.status, score=run.score,
             generation_time_ms=run.generation_time_ms, error=run.error,
-            files_created=run.files_created, metrics=metrics,
+            files_created=run.files_created, generation_config=generation_config, metrics=metrics,
             judge_results=judge_results,
         ))
 

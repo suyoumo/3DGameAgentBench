@@ -106,6 +106,52 @@ HARNESS_PRESETS: dict[str, dict] = {
 }
 
 
+# Per-invocation generation controls supported by each CLI integration.  These
+# are deliberately capability-gated: passing an unknown flag to an agent CLI
+# can either fail the run or, worse, be silently ignored and make two variants
+# look comparable when they were actually identical.
+GENERATION_PARAMETER_SPECS: dict[str, dict[str, dict[str, float | int]]] = {
+    "qwen": {
+        "max_tokens": {"min": 1, "max": 1_000_000, "step": 1024},
+        "temperature": {"min": 0.0, "max": 2.0, "step": 0.1},
+    },
+    "opencode": {
+        "max_tokens": {"min": 1, "max": 1_000_000, "step": 1024},
+        "temperature": {"min": 0.0, "max": 2.0, "step": 0.1},
+    },
+    "kimi": {
+        "max_tokens": {"min": 1, "max": 1_000_000, "step": 1024},
+        "temperature": {"min": 0.0, "max": 2.0, "step": 0.1},
+    },
+}
+
+
+def generation_parameter_specs(harness_id: str) -> dict[str, dict[str, float | int]]:
+    harness = HARNESS_PRESETS.get(harness_id)
+    if not harness:
+        return {}
+    return GENERATION_PARAMETER_SPECS.get(harness["binary"], {})
+
+
+def validate_generation_parameters(
+    harness_id: str,
+    *,
+    max_tokens: int | None,
+    temperature: float | None,
+) -> str | None:
+    specs = generation_parameter_specs(harness_id)
+    supplied = {"max_tokens": max_tokens, "temperature": temperature}
+    for name, value in supplied.items():
+        if value is None:
+            continue
+        spec = specs.get(name)
+        if not spec:
+            return f"Harness '{harness_id}' does not support {name}"
+        if value < spec["min"] or value > spec["max"]:
+            return f"{name} must be between {spec['min']} and {spec['max']}"
+    return None
+
+
 class Settings(BaseSettings):
     cliproxy_base_url: str = "http://127.0.0.1:8317/v1"
     cliproxy_api_key: str = "sk-local-dev"
