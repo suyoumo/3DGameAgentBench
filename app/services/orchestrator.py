@@ -1,6 +1,8 @@
 import asyncio
 import json
 import logging
+import os
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from pathlib import Path
 
 from sqlalchemy import select
@@ -24,12 +26,30 @@ _task_events: dict[str, asyncio.Queue] = {}
 _approval_events: dict[str, asyncio.Event] = {}
 _terminal_tasks: set[str] = set()
 
+
+@asynccontextmanager
+async def _run_slot(
+    local_semaphore: asyncio.Semaphore,
+    scheduler_key: str | None,
+    run_semaphores: dict[str, asyncio.Semaphore] | None,
+):
+    """Acquire a shared suite-row limit before the task-local safety cap."""
+    async with AsyncExitStack() as stack:
+        run_sem = (run_semaphores or {}).get(scheduler_key or "")
+        if run_sem:
+            await stack.enter_async_context(run_sem)
+        await stack.enter_async_context(local_semaphore)
+        yield
+
 MAX_EVENT_AGE = 50  # cleanup queues for tasks beyond this count
+EVENT_QUEUE_MAX = 500
+WATCHER_FILE_LIMIT = 1000
+WATCHER_IGNORED_DIRS = {"node_modules", ".git", "__pycache__", ".venv"}
 
 
 def get_event_queue(task_id: str) -> asyncio.Queue:
     if task_id not in _task_events:
-        _task_events[task_id] = asyncio.Queue()
+        _task_events[task_id] = asyncio.Queue(maxsize=EVENT_QUEUE_MAX)
     return _task_events[task_id]
 
 
@@ -50,9 +70,57 @@ def _cleanup_task(task_id: str):
         _terminal_tasks.clear()
 
 
-async def _emit(task_id: str, event: dict):
+async def emit_event(task_id: str, event: dict):
+    """Publish without letting an unconsumed SSE queue block a model process."""
     q = get_event_queue(task_id)
-    await q.put(event)
+    if q.full():
+        with suppress(asyncio.QueueEmpty):
+            q.get_nowait()
+    q.put_nowait(event)
+
+
+def _visible_file_sizes(sandbox_path: Path) -> dict[str, int]:
+    """Return a bounded snapshot without traversing generated dependency trees."""
+    sizes: dict[str, int] = {}
+    if not sandbox_path.exists():
+        return sizes
+    for root, dirs, filenames in os.walk(sandbox_path):
+        dirs[:] = [
+            name for name in dirs
+            if name not in WATCHER_IGNORED_DIRS and not name.startswith(".")
+        ]
+        for filename in filenames:
+            if filename.startswith("."):
+                continue
+            path = Path(root) / filename
+            try:
+                sizes[str(path.relative_to(sandbox_path))] = path.stat().st_size
+            except OSError:
+                continue
+            if len(sizes) >= WATCHER_FILE_LIMIT:
+                return sizes
+    return sizes
+
+
+async def _load_task_criteria(task: EvalTask) -> list[dict]:
+    """Resolve criteria once for both interactive and suite executions."""
+    if task.criteria_json:
+        return task.criteria_json
+
+    if task.suite_id and task.prompt_id:
+        suite_path = settings.sandbox_dir.parent / "benchmarks" / task.suite_id / "suite.json"
+        if suite_path.exists():
+            suite_data = json.loads(suite_path.read_text(encoding="utf-8"))
+            for prompt in suite_data.get("prompts", []):
+                if prompt.get("id") == task.prompt_id and prompt.get("criteria"):
+                    criteria = prompt["criteria"]
+                    log.info(
+                        "Using pre-stored criteria from suite %s/%s (%d criteria)",
+                        task.suite_id, task.prompt_id, len(criteria),
+                    )
+                    return criteria
+
+    return await generate_criteria(task.prompt, task.judge_model)
 
 
 def _read_visual_floor(task_id: str, run_id: str, suffix: str = "") -> dict | None:
@@ -76,7 +144,13 @@ def _read_visual_floor(task_id: str, run_id: str, suffix: str = "") -> dict | No
     return None
 
 
-async def run_evaluation(task_id: str, db_factory):
+async def run_evaluation(
+    task_id: str,
+    db_factory,
+    *,
+    auto_approve: bool = False,
+    run_semaphores: dict[str, asyncio.Semaphore] | None = None,
+):
     try:
         async with db_factory() as db:
             task = await db.get(EvalTask, task_id)
@@ -86,32 +160,19 @@ async def run_evaluation(task_id: str, db_factory):
             # Phase 1: Get criteria (pre-stored from suite.json, or generate via LLM)
             task.status = "generating_criteria"
             await db.commit()
-            await _emit(task_id, {"phase": "generating_criteria"})
+            await emit_event(task_id, {"phase": "generating_criteria"})
 
-            criteria = None
-            # Try pre-stored criteria from suite.json
-            if task.suite_id and task.prompt_id:
-                suite_path = settings.sandbox_dir.parent / "benchmarks" / task.suite_id / "suite.json"
-                if suite_path.exists():
-                    import json as _json
-                    suite_data = _json.loads(suite_path.read_text())
-                    for p in suite_data.get("prompts", []):
-                        if p.get("id") == task.prompt_id and p.get("criteria"):
-                            criteria = p["criteria"]
-                            log.info(f"Using pre-stored criteria from suite {task.suite_id}/{task.prompt_id} ({len(criteria)} criteria)")
-                            break
-
-            # Fall back to LLM generation
-            if criteria is None:
-                criteria = await generate_criteria(task.prompt, task.judge_model)
+            criteria = await _load_task_criteria(task)
 
             task.criteria_json = criteria
             task.status = "awaiting_approval"
             await db.commit()
-            await _emit(task_id, {"phase": "awaiting_approval", "criteria": criteria})
+            await emit_event(task_id, {"phase": "awaiting_approval", "criteria": criteria})
 
             # Phase 2: Wait for user approval (race-safe: check if already set)
             approval = get_approval_event(task_id)
+            if auto_approve:
+                approval.set()
             # Don't clear - if user already approved, the event is already set
             if not approval.is_set():
                 await approval.wait()
@@ -121,19 +182,23 @@ async def run_evaluation(task_id: str, db_factory):
             if not criteria:
                 task.status = "failed"
                 await db.commit()
-                await _emit(task_id, {"phase": "failed", "error": "No criteria after approval"})
+                await emit_event(task_id, {"phase": "failed", "error": "No criteria after approval"})
                 _cleanup_task(task_id)
                 return
 
             # Phase 3: Execute harnesses in parallel (each with own DB session)
             task.status = "running"
             await db.commit()
-            await _emit(task_id, {"phase": "running"})
+            await emit_event(task_id, {"phase": "running"})
 
             runs = (await db.execute(
                 select(ModelRun).where(ModelRun.task_id == task_id)
             )).scalars().all()
-            run_ids = [(r.id, r.model) for r in runs]
+            run_ids = [(
+                r.id,
+                r.model,
+                ((r.metrics_json or {}).get("generation_config") or {}).get("scheduler_key"),
+            ) for r in runs]
 
             # Write manifest for easy filesystem browsing
             import json as _json
@@ -142,87 +207,102 @@ async def run_evaluation(task_id: str, db_factory):
             manifest = {
                 "task_id": task_id,
                 "prompt": task.prompt,
-                "runs": {r.id: {"display_name": r.display_name, "harness": r.model} for r in runs},
+                "runs": {
+                    r.id: {
+                        "display_name": r.display_name,
+                        "harness": r.model,
+                        "generation_config": (r.metrics_json or {}).get("generation_config"),
+                    }
+                    for r in runs
+                },
             }
             (task_dir / "manifest.json").write_text(_json.dumps(manifest, indent=2, ensure_ascii=False))
 
             sem = asyncio.Semaphore(settings.max_concurrent_runs)
 
-            async def _run_one(run_id: str, model: str):
-                async with sem:
+            async def _run_one(run_id: str, model: str, scheduler_key: str | None):
+                async with _run_slot(sem, scheduler_key, run_semaphores):
                     async with db_factory() as session:
                         run = await session.get(ModelRun, run_id)
+                        generation_config = (run.metrics_json or {}).get("generation_config")
                         run.status = "running"
                         await session.commit()
-                        await _emit(task_id, {"phase": "model_running", "run_id": run_id, "harness": model})
+                        await emit_event(task_id, {"phase": "model_running", "run_id": run_id, "harness": model})
 
                         sandbox_path = settings.sandbox_dir / task_id / run_id
 
                         async def on_output(line: str):
-                            await _emit(task_id, {"phase": "model_output", "run_id": run_id, "line": line})
+                            await emit_event(task_id, {"phase": "model_output", "run_id": run_id, "line": line})
 
                         # Background file watcher: detect file creation/modification in sandbox
                         async def file_watcher():
-                            known_files: dict[str, int] = {}  # path -> size
+                            known_files: dict[str, int] = {}
                             while True:
                                 await asyncio.sleep(3)
                                 try:
-                                    if not sandbox_path.exists():
-                                        continue
-                                    for f in sandbox_path.rglob("*"):
-                                        if not f.is_file() or f.name.startswith("."):
-                                            continue
-                                        rel = str(f.relative_to(sandbox_path))
-                                        try:
-                                            size = f.stat().st_size
-                                        except OSError:
-                                            continue
+                                    current_files = await asyncio.to_thread(
+                                        _visible_file_sizes, sandbox_path,
+                                    )
+                                    for rel, size in current_files.items():
                                         if rel not in known_files:
                                             known_files[rel] = size
-                                            await _emit(task_id, {"phase": "model_output", "run_id": run_id,
+                                            await emit_event(task_id, {"phase": "model_output", "run_id": run_id,
                                                 "line": f"[file] created {rel} ({size} bytes)"})
                                         elif size != known_files[rel]:
                                             old_size = known_files[rel]
                                             known_files[rel] = size
-                                            await _emit(task_id, {"phase": "model_output", "run_id": run_id,
+                                            await emit_event(task_id, {"phase": "model_output", "run_id": run_id,
                                                 "line": f"[file] {rel} growing: {old_size} → {size} bytes"})
                                 except Exception:
-                                    pass
+                                    log.debug("File watcher snapshot failed", exc_info=True)
                         watcher_task = asyncio.create_task(file_watcher())
+                        cancelled = False
 
                         try:
                             result = await execute_harness(
                                 model, task.prompt, sandbox_path,
                                 timeout=task.cli_timeout, run_id=run_id, on_output=on_output,
+                                generation_config=generation_config,
                             )
                             # Refresh to check if cancelled externally
                             await session.refresh(run)
                             if run.status == "cancelled":
-                                await _emit(task_id, {"phase": "model_done", "run_id": run_id, "status": "cancelled"})
-                                return
+                                cancelled = True
 
-                            run.generation_time_ms = result["generation_time_ms"]
-                            run.metrics_json = result.get("metrics")
+                            if not cancelled:
+                                run.generation_time_ms = result["generation_time_ms"]
+                                run.metrics_json = {
+                                    **(run.metrics_json or {}),
+                                    **(result.get("metrics") or {}),
+                                }
 
-                            if result["success"]:
-                                run.generated_html_path = str(sandbox_path / "index.html")
-                                run.status = "completed"
-                                run.files_created = result.get("files_created")
-                            else:
-                                run.status = "failed"
-                                run.error = result.get("error")
+                                if result["success"]:
+                                    run.generated_html_path = str(sandbox_path / "index.html")
+                                    run.status = "completed"
+                                    run.files_created = result.get("files_created")
+                                else:
+                                    run.status = "failed"
+                                    run.error = result.get("error")
                         except Exception as e:
                             await session.refresh(run)
                             if run.status != "cancelled":
                                 run.status = "failed"
                                 run.error = str(e)
                             log.exception(f"Harness {model} failed")
+                        finally:
+                            watcher_task.cancel()
+                            with suppress(asyncio.CancelledError):
+                                await watcher_task
 
-                        watcher_task.cancel()
+                        if cancelled:
+                            await emit_event(task_id, {
+                                "phase": "model_done", "run_id": run_id, "status": "cancelled",
+                            })
+                            return
                         await session.commit()
-                        await _emit(task_id, {"phase": "model_done", "run_id": run_id, "status": run.status})
+                        await emit_event(task_id, {"phase": "model_done", "run_id": run_id, "status": run.status})
 
-            await asyncio.gather(*[_run_one(rid, m) for rid, m in run_ids])
+            await asyncio.gather(*[_run_one(rid, m, key) for rid, m, key in run_ids])
 
             # Phase 4: Judge (each with own DB session + concurrency limit)
             await _run_judging(task_id, db_factory, criteria)
@@ -237,7 +317,7 @@ async def run_evaluation(task_id: str, db_factory):
                     await db.commit()
         except Exception:
             pass
-        await _emit(task_id, {"phase": "failed", "error": str(e)})
+        await emit_event(task_id, {"phase": "failed", "error": str(e)})
         _cleanup_task(task_id)
 
 
@@ -251,7 +331,7 @@ async def run_rejudge(task_id: str, db_factory):
             await _run_judging(task_id, db_factory, task.criteria_json)
     except Exception as e:
         log.exception(f"Rejudge {task_id} failed")
-        await _emit(task_id, {"phase": "failed", "error": str(e)})
+        await emit_event(task_id, {"phase": "failed", "error": str(e)})
         _cleanup_task(task_id)
 
 
@@ -260,7 +340,7 @@ async def _run_judging(task_id: str, db_factory, criteria: list[dict]):
         task = await db.get(EvalTask, task_id)
         task.status = "judging"
         await db.commit()
-    await _emit(task_id, {"phase": "judging"})
+    await emit_event(task_id, {"phase": "judging"})
 
     screenshot_dir = settings.sandbox_dir / task_id / "screenshots"
     screenshot_dir.mkdir(parents=True, exist_ok=True)
@@ -292,11 +372,14 @@ async def _run_judging(task_id: str, db_factory, criteria: list[dict]):
                 run.score = None
                 await session.commit()
 
-                html_url = f"http://127.0.0.1:{settings.server_port}/sandbox/{task_id}/{run_id}/index.html"
-                await _emit(task_id, {"phase": "judging_run", "run_id": run_id, "display_name": display_name})
+                preview_origin = (
+                    settings.preview_origin or f"http://127.0.0.1:{settings.preview_port}"
+                ).rstrip("/")
+                html_url = f"{preview_origin}/sandbox/{task_id}/{run_id}/index.html"
+                await emit_event(task_id, {"phase": "judging_run", "run_id": run_id, "display_name": display_name})
 
                 async def on_judge_step(step_info: dict):
-                    await _emit(task_id, {
+                    await emit_event(task_id, {
                         "phase": "judge_step",
                         "run_id": run_id,
                         **step_info,
@@ -338,7 +421,7 @@ async def _run_judging(task_id: str, db_factory, criteria: list[dict]):
                         metrics["visual_floor"] = vf
                     run.metrics_json = metrics
                     await session.commit()
-                    await _emit(task_id, {"phase": "judge_unmeasurable", "run_id": run_id,
+                    await emit_event(task_id, {"phase": "judge_unmeasurable", "run_id": run_id,
                                           "reason": exc.kind, "detail": exc.detail[:300]})
 
                 try:
@@ -359,7 +442,7 @@ async def _run_judging(task_id: str, db_factory, criteria: list[dict]):
                             results = None
                             if attempt == 0 and exc.retryable:
                                 log.warning(f"Judge unusable for {run_id} ({exc.kind}), retrying once")
-                                await _emit(task_id, {"phase": "judge_retry", "run_id": run_id,
+                                await emit_event(task_id, {"phase": "judge_retry", "run_id": run_id,
                                                       "reason": exc.kind})
                                 continue
                             break
@@ -421,7 +504,7 @@ async def _run_judging(task_id: str, db_factory, criteria: list[dict]):
                     return
 
                 await session.commit()
-                await _emit(task_id, {"phase": "judge_done", "run_id": run_id, "score": run.score})
+                await emit_event(task_id, {"phase": "judge_done", "run_id": run_id, "score": run.score})
 
     await asyncio.gather(*[_judge_one(*rd) for rd in run_data])
 
@@ -441,5 +524,5 @@ async def _run_judging(task_id: str, db_factory, criteria: list[dict]):
         await db.commit()
         final_status = task.status
 
-    await _emit(task_id, {"phase": final_status})
+    await emit_event(task_id, {"phase": final_status})
     _cleanup_task(task_id)

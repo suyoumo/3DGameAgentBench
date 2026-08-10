@@ -1,8 +1,11 @@
+import asyncio
 import logging
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -11,6 +14,20 @@ from app.database import init_db
 from app.routers import eval_router, model_router, leaderboard_router, suite_router, experiment_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+
+preview_app = FastAPI(
+    title="Three.js Arena Preview",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
+preview_app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["GET", "HEAD", "OPTIONS"],
+    allow_headers=["*"],
+)
 
 
 def _safe_path(base: Path, *parts: str) -> Path | None:
@@ -26,7 +43,40 @@ async def lifespan(app: FastAPI):
     settings.sandbox_dir.mkdir(parents=True, exist_ok=True)
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     await init_db()
-    yield
+    preview_server = None
+    preview_thread = None
+    if settings.preview_server_enabled:
+        if settings.preview_port == settings.server_port:
+            raise RuntimeError("ARENA_PREVIEW_PORT must differ from ARENA_SERVER_PORT")
+        import uvicorn
+
+        preview_server = uvicorn.Server(uvicorn.Config(
+            preview_app,
+            host=settings.preview_host,
+            port=settings.preview_port,
+            log_level="warning",
+            lifespan="off",
+        ))
+        preview_thread = threading.Thread(
+            target=preview_server.run,
+            name="arena-preview-server",
+            daemon=True,
+        )
+        preview_thread.start()
+        for _ in range(50):
+            if preview_server.started or not preview_thread.is_alive():
+                break
+            await asyncio.sleep(0.1)
+        if not preview_server.started:
+            raise RuntimeError(
+                f"Preview server failed to start on {settings.preview_host}:{settings.preview_port}"
+            )
+    try:
+        yield
+    finally:
+        if preview_server and preview_thread:
+            preview_server.should_exit = True
+            await asyncio.to_thread(preview_thread.join, 5)
 
 
 app = FastAPI(title="Three.js Arena", version="0.3.0", lifespan=lifespan)
@@ -38,7 +88,14 @@ app.include_router(suite_router.router)
 app.include_router(experiment_router.router)
 
 
-@app.get("/sandbox/{task_id}/{run_id}/{file_path:path}")
+@app.get("/api/runtime-config")
+async def runtime_config():
+    return {
+        "preview_origin": settings.preview_origin,
+        "preview_port": settings.preview_port,
+    }
+
+
 async def serve_sandbox(task_id: str, run_id: str, file_path: str):
     base = (settings.sandbox_dir / task_id / run_id).resolve()
     target = _safe_path(base, file_path)
@@ -76,17 +133,12 @@ async def serve_judge_evidence(task_id: str, run_id: str, file_path: str):
     if not target.exists() or not target.is_file():
         return HTMLResponse("Not found", status_code=404)
     suffix = target.suffix.lower()
-    media_types = {".json": "application/json", ".png": "image/png", ".html": "text/html", ".js": "application/javascript"}
+    if suffix in {".html", ".htm", ".js", ".mjs"}:
+        return HTMLResponse("Executable evidence is available only through the preview origin", status_code=403)
+    media_types = {".json": "application/json", ".png": "image/png"}
     return FileResponse(str(target), media_type=media_types.get(suffix, "application/octet-stream"))
 
 
-# Per-round game files of long-horizon change experiments (git-backed + flat
-# snapshots) — routes live in experiment_router.files_router, outside /api so
-# every round is playable straight from this origin.
-app.include_router(experiment_router.files_router)
-
-
-@app.get("/assets/{file_path:path}")
 async def serve_assets(file_path: str):
     """Serve benchmark asset files (GLB models, textures, etc.)"""
     base = (Path(__file__).parent.parent / "benchmarks").resolve()
@@ -105,10 +157,8 @@ async def serve_assets(file_path: str):
         ".mjs": "application/javascript", ".wasm": "application/wasm",
         ".html": "text/html", ".css": "text/css", ".txt": "text/plain",
     }
-    from fastapi.responses import Response
-    content = target.read_bytes()
-    return Response(
-        content=content,
+    return FileResponse(
+        str(target),
         media_type=media_types.get(suffix, "application/octet-stream"),
         headers={"Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=3600"},
     )
@@ -125,8 +175,6 @@ GAMES_MEDIA_TYPES = {
 }
 
 
-@app.get("/games")
-@app.get("/games/{file_path:path}")
 async def serve_games(file_path: str = ""):
     """Serve the playable games in games/.
 
@@ -146,6 +194,22 @@ async def serve_games(file_path: str = ""):
         media_type=GAMES_MEDIA_TYPES.get(target.suffix.lower(), "application/octet-stream"),
         headers={"Cache-Control": "public, max-age=300"},
     )
+
+
+# Generated and playable content is reachable only on the preview origin. The
+# control/API app deliberately does not register these routes.
+preview_app.add_api_route(
+    "/sandbox/{task_id}/{run_id}/{file_path:path}", serve_sandbox, methods=["GET", "HEAD"],
+)
+preview_app.include_router(experiment_router.files_router)
+preview_app.add_api_route("/assets/{file_path:path}", serve_assets, methods=["GET", "HEAD"])
+preview_app.add_api_route("/games", serve_games, methods=["GET", "HEAD"])
+preview_app.add_api_route("/games/{file_path:path}", serve_games, methods=["GET", "HEAD"])
+
+
+@preview_app.get("/health")
+async def preview_health():
+    return {"status": "ok"}
 
 
 static_dir = Path(__file__).parent / "static"

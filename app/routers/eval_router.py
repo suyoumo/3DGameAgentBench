@@ -4,7 +4,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from fastapi.responses import FileResponse
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
@@ -20,11 +20,25 @@ from app.schemas import (
     ApproveCriteriaRequest,
     RunMetrics,
 )
-from app.services.orchestrator import run_evaluation, run_rejudge, get_event_queue, get_approval_event
+from app.services.orchestrator import (
+    emit_event,
+    get_approval_event,
+    get_event_queue,
+    run_evaluation,
+    run_rejudge,
+)
 from app.services.executor import cancel_run, continue_harness
-from app.config import HARNESS_PRESETS, settings
+from app.config import HARNESS_PRESETS, settings, validate_generation_parameters
 
 router = APIRouter(prefix="/api/eval", tags=["eval"])
+
+
+def _generation_config(pair, scheduler_key: str) -> dict:
+    config = pair.model_dump(
+        include={"max_tokens", "temperature", "concurrency"}, exclude_none=True,
+    )
+    config["scheduler_key"] = scheduler_key
+    return config
 
 
 @router.post("", response_model=EvalTaskResponse)
@@ -35,6 +49,14 @@ async def create_eval(req: CreateEvalRequest, bg: BackgroundTasks, db: AsyncSess
         raise HTTPException(400, f"Unknown harness IDs: {invalid}. Available: {list(HARNESS_PRESETS.keys())}")
     if req.judge_harness not in HARNESS_PRESETS:
         raise HTTPException(400, f"Unknown judge harness: {req.judge_harness}")
+    for pair in req.harness_pairs:
+        error = validate_generation_parameters(
+            pair.harness_id,
+            max_tokens=pair.max_tokens,
+            temperature=pair.temperature,
+        )
+        if error:
+            raise HTTPException(400, error)
 
     task = EvalTask(
         prompt=req.prompt, judge_model=req.judge_model, judge_harness=req.judge_harness,
@@ -43,8 +65,13 @@ async def create_eval(req: CreateEvalRequest, bg: BackgroundTasks, db: AsyncSess
     db.add(task)
     await db.flush()
 
-    for pair in req.harness_pairs:
-        run = ModelRun(task_id=task.id, model=pair.harness_id, display_name=pair.display_name)
+    for index, pair in enumerate(req.harness_pairs):
+        run = ModelRun(
+            task_id=task.id,
+            model=pair.harness_id,
+            display_name=pair.display_name,
+            metrics_json={"generation_config": _generation_config(pair, f"row-{index}")},
+        )
         db.add(run)
 
     await db.commit()
@@ -66,21 +93,30 @@ async def _rejudge_in_background(task_id: str):
 
 @router.get("", response_model=list[EvalTaskListItem])
 async def list_evals(db: AsyncSession = Depends(get_db)):
-    tasks = (await db.execute(
-        select(EvalTask).order_by(EvalTask.created_at.desc()).limit(50)
-    )).scalars().all()
+    rows = (await db.execute(
+        select(
+            EvalTask,
+            func.count(ModelRun.id).label("run_count"),
+            func.sum(case((ModelRun.status == "completed", 1), else_=0)).label("completed_count"),
+        )
+        .outerjoin(ModelRun, ModelRun.task_id == EvalTask.id)
+        .group_by(EvalTask.id)
+        .order_by(EvalTask.created_at.desc())
+        .limit(50)
+    )).all()
 
-    result = []
-    for t in tasks:
-        runs = (await db.execute(
-            select(ModelRun).where(ModelRun.task_id == t.id)
-        )).scalars().all()
-        completed = sum(1 for r in runs if r.status == "completed")
-        result.append(EvalTaskListItem(
-            id=t.id, prompt=t.prompt, display_title=t.display_title, status=t.status,
-            created_at=t.created_at, run_count=len(runs), completed_count=completed,
-        ))
-    return result
+    return [
+        EvalTaskListItem(
+            id=task.id,
+            prompt=task.prompt,
+            display_title=task.display_title,
+            status=task.status,
+            created_at=task.created_at,
+            run_count=run_count,
+            completed_count=completed_count or 0,
+        )
+        for task, run_count, completed_count in rows
+    ]
 
 
 @router.get("/{task_id}", response_model=EvalTaskResponse)
@@ -167,18 +203,27 @@ async def continue_run(task_id: str, run_id: str, bg: BackgroundTasks, db: Async
     run.error = None
     await db.commit()
 
-    bg.add_task(_continue_in_background, task_id, run_id, run.model, task.cli_timeout)
+    generation_config = (run.metrics_json or {}).get("generation_config")
+    bg.add_task(
+        _continue_in_background,
+        task_id, run_id, run.model, task.cli_timeout, generation_config,
+    )
     return {"status": "continuing"}
 
 
-async def _continue_in_background(task_id: str, run_id: str, model: str, timeout: int | None):
-    from app.services.orchestrator import _emit
+async def _continue_in_background(
+    task_id: str,
+    run_id: str,
+    model: str,
+    timeout: int | None,
+    generation_config: dict | None,
+):
     sandbox_path = settings.sandbox_dir / task_id / run_id
 
     async def on_output(line: str):
-        await _emit(task_id, {"phase": "model_output", "run_id": run_id, "line": line})
+        await emit_event(task_id, {"phase": "model_output", "run_id": run_id, "line": line})
 
-    await _emit(task_id, {"phase": "model_running", "run_id": run_id, "harness": model})
+    await emit_event(task_id, {"phase": "model_running", "run_id": run_id, "harness": model})
 
     # Determine feedback from current state
     has_index = (sandbox_path / "index.html").exists()
@@ -191,11 +236,15 @@ async def _continue_in_background(task_id: str, run_id: str, model: str, timeout
         result = await continue_harness(
             model, feedback, sandbox_path,
             timeout=timeout, run_id=run_id, on_output=on_output,
+            generation_config=generation_config,
         )
         async with async_session() as session:
             run = await session.get(ModelRun, run_id)
             run.generation_time_ms = (run.generation_time_ms or 0) + result["generation_time_ms"]
-            run.metrics_json = result.get("metrics")
+            run.metrics_json = {
+                **(run.metrics_json or {}),
+                **(result.get("metrics") or {}),
+            }
             if result["success"]:
                 run.generated_html_path = str(sandbox_path / "index.html")
                 run.status = "completed"
@@ -205,14 +254,14 @@ async def _continue_in_background(task_id: str, run_id: str, model: str, timeout
                 run.status = "failed"
                 run.error = result.get("error")
             await session.commit()
-        await _emit(task_id, {"phase": "model_done", "run_id": run_id, "status": run.status})
+        await emit_event(task_id, {"phase": "model_done", "run_id": run_id, "status": run.status})
     except Exception as e:
         async with async_session() as session:
             run = await session.get(ModelRun, run_id)
             run.status = "failed"
             run.error = str(e)
             await session.commit()
-        await _emit(task_id, {"phase": "model_done", "run_id": run_id, "status": "failed"})
+        await emit_event(task_id, {"phase": "model_done", "run_id": run_id, "status": "failed"})
 
 
 @router.get("/{task_id}/folder")
@@ -238,15 +287,18 @@ async def _task_to_response(task: EvalTask, db: AsyncSession) -> EvalTaskRespons
         select(ModelRun).where(ModelRun.task_id == task.id)
     )).scalars().all()
 
+    judge_results_by_run: dict[str, list[JudgeResult]] = {run.id: [] for run in runs}
+    if runs:
+        judge_rows = (await db.execute(
+            select(JudgeResult).where(JudgeResult.run_id.in_([run.id for run in runs]))
+        )).scalars().all()
+        for judge_result in judge_rows:
+            judge_results_by_run[judge_result.run_id].append(judge_result)
+
+    criteria_map = {c["id"]: c for c in (task.criteria_json or [])}
     run_results = []
     for run in runs:
-        jrs = (await db.execute(
-            select(JudgeResult).where(JudgeResult.run_id == run.id)
-        )).scalars().all()
-
-        criteria_map = {}
-        if task.criteria_json:
-            criteria_map = {c["id"]: c for c in task.criteria_json}
+        jrs = judge_results_by_run[run.id]
 
         judge_results = []
         for jr in jrs:
@@ -263,12 +315,13 @@ async def _task_to_response(task: EvalTask, db: AsyncSession) -> EvalTaskRespons
             ))
 
         metrics = RunMetrics(**run.metrics_json) if run.metrics_json else None
+        generation_config = (run.metrics_json or {}).get("generation_config")
 
         run_results.append(ModelRunResult(
             id=run.id, model=run.model, display_name=run.display_name,
             status=run.status, score=run.score,
             generation_time_ms=run.generation_time_ms, error=run.error,
-            files_created=run.files_created, metrics=metrics,
+            files_created=run.files_created, generation_config=generation_config, metrics=metrics,
             judge_results=judge_results,
         ))
 

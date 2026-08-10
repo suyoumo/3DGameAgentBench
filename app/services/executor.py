@@ -1,13 +1,20 @@
 import asyncio
+import json
 import logging
 import os
 import re
 import signal
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Awaitable
 
-from app.config import settings, HARNESS_PRESETS
+from app.config import (
+    HarnessSpec,
+    get_harness_spec,
+    settings,
+    validate_generation_parameters,
+)
 
 log = logging.getLogger(__name__)
 
@@ -136,6 +143,295 @@ def _slugify(name: str) -> str:
     return re.sub(r'[^a-zA-Z0-9_-]', '_', name).strip('_')[:40]
 
 
+def _object_child(parent: dict, key: str, source: str) -> dict:
+    value = parent.setdefault(key, {})
+    if not isinstance(value, dict):
+        raise ValueError(f"{source}.{key} must be an object")
+    return value
+
+
+def apply_generation_parameters(
+    harness_id: str,
+    generation_config: dict | None,
+    env: dict[str, str],
+    sandbox_path: Path,
+) -> None:
+    """Apply validated per-run controls through each CLI's supported config channel."""
+    if not generation_config:
+        return
+
+    max_tokens = generation_config.get("max_tokens")
+    temperature = generation_config.get("temperature")
+    error = validate_generation_parameters(
+        harness_id, max_tokens=max_tokens, temperature=temperature,
+    )
+    if error:
+        raise ValueError(error)
+    if max_tokens is None and temperature is None:
+        return
+
+    spec = get_harness_spec(harness_id)
+    if spec is None:
+        raise ValueError(f"Unknown harness: {harness_id}")
+    binary = spec.binary
+    if binary == "qwen":
+        # Qwen Code reads project-local settings from the working tree.  The
+        # directory is hidden from generated-file accounting and persists for
+        # continuation runs in the same sandbox.
+        path = sandbox_path / ".qwen" / "settings.json"
+        config = {}
+        if path.exists():
+            try:
+                config = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise ValueError(f"Cannot merge Qwen settings at {path}: {exc}") from exc
+        if not isinstance(config, dict):
+            raise ValueError(f"Qwen settings at {path} must contain a JSON object")
+        model = _object_child(config, "model", "Qwen settings")
+        generation = _object_child(model, "generationConfig", "Qwen settings.model")
+        sampling = _object_child(generation, "samplingParams", "Qwen settings.model.generationConfig")
+        if max_tokens is not None:
+            sampling["max_tokens"] = max_tokens
+        if temperature is not None:
+            sampling["temperature"] = temperature
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(config, indent=2), encoding="utf-8")
+        return
+
+    if binary == "opencode":
+        inline = env.get("OPENCODE_CONFIG_CONTENT", "{}")
+        try:
+            config = json.loads(inline)
+        except ValueError as exc:
+            raise ValueError("OPENCODE_CONFIG_CONTENT must contain valid JSON") from exc
+        if not isinstance(config, dict):
+            raise ValueError("OPENCODE_CONFIG_CONTENT must contain a JSON object")
+        if temperature is not None:
+            agents = _object_child(config, "agent", "OpenCode config")
+            build = _object_child(agents, "build", "OpenCode config.agent")
+            build["temperature"] = temperature
+        env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config, separators=(",", ":"))
+        if max_tokens is not None:
+            env["OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX"] = str(max_tokens)
+        return
+
+    if binary == "kimi":
+        if max_tokens is not None:
+            env["KIMI_MODEL_MAX_COMPLETION_TOKENS"] = str(max_tokens)
+        if temperature is not None:
+            env["KIMI_MODEL_TEMPERATURE"] = str(temperature)
+        return
+
+    # validate_generation_parameters rejects configured values for every other
+    # binary, so reaching this branch would mean the capability table drifted.
+    raise ValueError(f"No generation-parameter adapter for binary '{binary}'")
+
+
+@dataclass(slots=True)
+class HarnessInvocation:
+    """Fully resolved command passed to the shared subprocess runner."""
+
+    spec: HarnessSpec
+    args: list[str]
+    cwd: str
+    env: dict[str, str]
+    stdin_payload: bytes | None
+
+
+def build_harness_invocation(
+    harness_id: str,
+    prompt: str,
+    sandbox_path: Path,
+    generation_config: dict | None = None,
+) -> HarnessInvocation:
+    spec = get_harness_spec(harness_id)
+    if spec is None:
+        raise ValueError(f"Unknown harness: {harness_id}")
+
+    sandbox_path.mkdir(parents=True, exist_ok=True)
+    abs_sandbox = str(sandbox_path.resolve())
+    args = list(spec.args_template)
+    if spec.cwd_arg:
+        args = [spec.cwd_arg, abs_sandbox, *args]
+
+    stdin_payload = None
+    if spec.stdin_prompt:
+        prompt_flag = "-p" if "-p" in args else "--prompt" if "--prompt" in args else None
+        if prompt_flag:
+            args.insert(args.index(prompt_flag) + 1, prompt)
+        else:
+            stdin_payload = prompt.encode()
+    else:
+        args.append(prompt)
+
+    env = os.environ.copy()
+    env["PATH"] = (
+        f"{Path.home()}/.local/bin:{Path.home()}/.kimi-code/bin:/opt/homebrew/bin:"
+        f"/usr/local/bin:/usr/bin:/bin:{env.get('PATH', '')}"
+    )
+    env["QWEN_CODE_SUPPRESS_YOLO_WARNING"] = "1"
+    env.setdefault("QODER_MODEL_STREAM_IDLE_TIMEOUT_MS", "600000")
+    apply_generation_parameters(harness_id, generation_config, env, sandbox_path)
+
+    return HarnessInvocation(
+        spec=spec,
+        args=args,
+        cwd=abs_sandbox,
+        env=env,
+        stdin_payload=stdin_payload,
+    )
+
+
+def _append_tail(buffer: bytearray, data: bytes, limit: int) -> None:
+    buffer.extend(data)
+    if len(buffer) > limit:
+        del buffer[:-limit]
+
+
+def _workspace_signature(path: Path) -> tuple[tuple[str, int, int], ...]:
+    """Cheap change signal for generated files; hidden/tool directories are excluded."""
+    rows = []
+    skip_dirs = {"node_modules", ".git", "__pycache__", ".venv"}
+    for root, dirs, filenames in os.walk(path):
+        dirs[:] = [d for d in dirs if d not in skip_dirs and not d.startswith(".")]
+        for filename in filenames:
+            if filename.startswith("."):
+                continue
+            file_path = Path(root) / filename
+            try:
+                stat = file_path.stat()
+            except OSError:
+                continue
+            rows.append((str(file_path.relative_to(path)), stat.st_size, stat.st_mtime_ns))
+    return tuple(sorted(rows))
+
+
+async def _run_harness_process(
+    invocation: HarnessInvocation,
+    sandbox_path: Path,
+    *,
+    timeout: int | None,
+    run_id: str | None,
+    on_output: Callable[[str], Awaitable[None]] | None,
+    before_signature: tuple[tuple[str, int, int], ...],
+) -> dict:
+    start = time.monotonic()
+    metrics = {"tool_calls": 0, "stdout_lines": 0, "stderr_lines": 0}
+    effective_timeout = timeout or settings.cli_timeout
+    stdout_tail = bytearray()
+    stderr_tail = bytearray()
+    proc = None
+    outcome = "failed"
+    error = None
+    exit_code = None
+
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            invocation.spec.binary,
+            *invocation.args,
+            cwd=invocation.cwd,
+            stdin=asyncio.subprocess.PIPE if invocation.stdin_payload is not None else None,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=invocation.env,
+            limit=8 * 1024 * 1024,
+        )
+        if run_id:
+            _running_procs[run_id] = proc
+
+        if invocation.stdin_payload is not None:
+            proc.stdin.write(invocation.stdin_payload)
+            await proc.stdin.drain()
+            proc.stdin.close()
+
+        async def read_stream(stream, is_stderr: bool) -> None:
+            while True:
+                line = await stream.readline()
+                if not line:
+                    break
+                decoded = line.decode(errors="replace").rstrip("\n")
+                if is_stderr:
+                    metrics["stderr_lines"] += 1
+                    _append_tail(stderr_tail, line, 4_000)
+                    continue
+
+                metrics["stdout_lines"] += 1
+                _append_tail(stdout_tail, line, 8_000)
+                if any(token in decoded for token in (
+                    '"tool_use"', '"tool_result"', '"function"', '"type":"tool',
+                )):
+                    metrics["tool_calls"] += 1
+                if on_output:
+                    display = _parse_stream_line(decoded)
+                    if display:
+                        await on_output(display)
+
+        await asyncio.wait_for(
+            asyncio.gather(
+                read_stream(proc.stdout, False),
+                read_stream(proc.stderr, True),
+                proc.wait(),
+            ),
+            timeout=effective_timeout,
+        )
+        exit_code = proc.returncode
+        if exit_code == 0:
+            outcome = "completed"
+        else:
+            error = f"CLI exited with code {exit_code}"
+    except asyncio.TimeoutError:
+        outcome = "timeout"
+        error = f"CLI timed out after {effective_timeout}s"
+        if proc and proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+            exit_code = proc.returncode
+    except asyncio.CancelledError:
+        outcome = "cancelled"
+        error = "Cancelled by user"
+        if proc and proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+            exit_code = proc.returncode
+    except FileNotFoundError:
+        outcome = "binary_missing"
+        error = f"Binary '{invocation.spec.binary}' not found in PATH. Install it first."
+    except Exception as exc:
+        outcome = "failed"
+        error = f"{type(exc).__name__}: {exc}"
+        if proc and proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+            exit_code = proc.returncode
+    finally:
+        if run_id:
+            _running_procs.pop(run_id, None)
+
+    files = _list_files(sandbox_path)
+    has_index = (sandbox_path / "index.html").is_file()
+    after_signature = _workspace_signature(sandbox_path)
+    artifact_changed = after_signature != before_signature
+    success = outcome == "completed" and has_index
+    stderr_text = bytes(stderr_tail).decode(errors="replace")
+    if outcome == "completed" and not has_index:
+        error = "No index.html generated"
+    elif error and stderr_text:
+        error = f"{error}. Stderr: {stderr_text[-500:]}"
+
+    return {
+        "success": success,
+        "outcome": outcome,
+        "exit_code": exit_code,
+        "artifact_changed": artifact_changed,
+        "error": error,
+        "generation_time_ms": int((time.monotonic() - start) * 1000),
+        "metrics": metrics,
+        "files_created": files,
+        "stdout_tail": bytes(stdout_tail).decode(errors="replace")[-2000:],
+        "stderr_tail": stderr_text[-1000:],
+    }
+
+
 async def execute_harness(
     harness_id: str,
     prompt: str,
@@ -143,146 +439,23 @@ async def execute_harness(
     timeout: int | None = None,
     run_id: str | None = None,
     on_output: Callable[[str], Awaitable[None]] | None = None,
+    generation_config: dict | None = None,
 ) -> dict:
-    harness = HARNESS_PRESETS.get(harness_id)
-    if not harness:
-        raise ValueError(f"Unknown harness: {harness_id}")
-
-    sandbox_path.mkdir(parents=True, exist_ok=True)
     abs_sandbox = str(sandbox_path.resolve())
-
     full_prompt = EXECUTION_PROMPT.format(prompt=prompt, sandbox_path=abs_sandbox)
-    binary = harness["binary"]
-    args = list(harness["args_template"])
-
-    if harness.get("cwd_arg"):
-        args = [harness["cwd_arg"], abs_sandbox] + args
-
-    use_stdin = False
-    if harness["stdin_prompt"]:
-        if "-p" in args or "--prompt" in args:
-            idx = args.index("-p") if "-p" in args else args.index("--prompt")
-            args.insert(idx + 1, full_prompt)
-        else:
-            use_stdin = True
-    else:
-        args.append(full_prompt)
-
-    env = os.environ.copy()
-    env["PATH"] = f"{Path.home()}/.local/bin:{Path.home()}/.kimi-code/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:{env.get('PATH', '')}"
-    env["QWEN_CODE_SUPPRESS_YOLO_WARNING"] = "1"
-    env.setdefault("QODER_MODEL_STREAM_IDLE_TIMEOUT_MS", "600000")
-
+    before_signature = _workspace_signature(sandbox_path)
+    invocation = build_harness_invocation(
+        harness_id, full_prompt, sandbox_path, generation_config,
+    )
     log.info(f"Starting {harness_id} in {sandbox_path}")
-    start = time.time()
-
-    metrics = {"tool_calls": 0, "stdout_lines": 0, "stderr_lines": 0}
-    effective_timeout = timeout or settings.cli_timeout
-    proc = None
-
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            binary, *args,
-            cwd=abs_sandbox,
-            stdin=asyncio.subprocess.PIPE if use_stdin else None,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=env,
-            limit=100 * 1024 * 1024,
-        )
-
-        if run_id:
-            _running_procs[run_id] = proc
-
-        stdout_data = b""
-        stderr_data = b""
-
-        if use_stdin:
-            proc.stdin.write(full_prompt.encode())
-            await proc.stdin.drain()
-            proc.stdin.close()
-
-        async def read_stream(stream, is_stderr):
-            nonlocal stdout_data, stderr_data
-            lines = 0
-            while True:
-                line = await stream.readline()
-                if not line:
-                    break
-                lines += 1
-                decoded = line.decode(errors="replace").rstrip("\n")
-                if is_stderr:
-                    stderr_data += line
-                    metrics["stderr_lines"] = lines
-                else:
-                    stdout_data += line
-                    metrics["stdout_lines"] = lines
-                    if '"tool_use"' in decoded or '"tool_result"' in decoded or '"function"' in decoded or '"type":"tool' in decoded:
-                        metrics["tool_calls"] += 1
-                    # Stream parsed output to frontend
-                    if on_output and not is_stderr:
-                        display = _parse_stream_line(decoded)
-                        if display:
-                            await on_output(display)
-
-        await asyncio.wait_for(
-            asyncio.gather(
-                read_stream(proc.stdout, False),
-                read_stream(proc.stderr, True),
-            ),
-            timeout=effective_timeout,
-        )
-        await proc.wait()
-
-    except asyncio.TimeoutError:
-        if proc:
-            proc.kill()
-            await proc.wait()
-        elapsed_ms = int((time.time() - start) * 1000)
-        return {
-            "success": False,
-            "error": f"CLI timed out after {effective_timeout}s",
-            "generation_time_ms": elapsed_ms,
-            "metrics": metrics,
-            "files_created": _list_files(sandbox_path),
-        }
-    except asyncio.CancelledError:
-        if proc:
-            proc.kill()
-            await proc.wait()
-        elapsed_ms = int((time.time() - start) * 1000)
-        return {
-            "success": False,
-            "error": "Cancelled by user",
-            "generation_time_ms": elapsed_ms,
-            "metrics": metrics,
-            "files_created": _list_files(sandbox_path),
-        }
-    except FileNotFoundError:
-        return {
-            "success": False,
-            "error": f"Binary '{binary}' not found in PATH. Install it first.",
-            "generation_time_ms": 0,
-            "metrics": metrics,
-            "files_created": [],
-        }
-    finally:
-        if run_id:
-            _running_procs.pop(run_id, None)
-
-    elapsed_ms = int((time.time() - start) * 1000)
-    files = _list_files(sandbox_path)
-    has_index = (sandbox_path / "index.html").exists()
-
-    return {
-        "success": has_index and proc.returncode == 0,
-        "error": None if has_index else f"No index.html generated (exit code: {proc.returncode}). Stderr: {stderr_data[-500:].decode(errors='replace')}",
-        "generation_time_ms": elapsed_ms,
-        "metrics": metrics,
-        "files_created": files,
-        "stdout_tail": stdout_data[-2000:].decode(errors="replace"),
-        "stderr_tail": stderr_data[-1000:].decode(errors="replace"),
-    }
+    return await _run_harness_process(
+        invocation,
+        sandbox_path,
+        timeout=timeout,
+        run_id=run_id,
+        on_output=on_output,
+        before_signature=before_signature,
+    )
 
 
 async def continue_harness(
@@ -292,104 +465,24 @@ async def continue_harness(
     timeout: int | None = None,
     run_id: str | None = None,
     on_output: Callable[[str], Awaitable[None]] | None = None,
+    generation_config: dict | None = None,
 ) -> dict:
     """Send a follow-up prompt to fix issues from a previous run."""
-    harness = HARNESS_PRESETS.get(harness_id)
-    if not harness:
-        raise ValueError(f"Unknown harness: {harness_id}")
-
-    sandbox_path.mkdir(parents=True, exist_ok=True)
     abs_sandbox = str(sandbox_path.resolve())
-
     full_prompt = CONTINUE_PROMPT.format(feedback=feedback, sandbox_path=abs_sandbox)
-    binary = harness["binary"]
-    args = list(harness["args_template"])
-
-    if harness.get("cwd_arg"):
-        args = [harness["cwd_arg"], abs_sandbox] + args
-
-    use_stdin = False
-    if harness["stdin_prompt"]:
-        if "-p" in args or "--prompt" in args:
-            idx = args.index("-p") if "-p" in args else args.index("--prompt")
-            args.insert(idx + 1, full_prompt)
-        else:
-            use_stdin = True
-    else:
-        args.append(full_prompt)
-
-    env = os.environ.copy()
-    env["PATH"] = f"{Path.home()}/.local/bin:{Path.home()}/.kimi-code/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:{env.get('PATH', '')}"
-    env["QWEN_CODE_SUPPRESS_YOLO_WARNING"] = "1"
-    env.setdefault("QODER_MODEL_STREAM_IDLE_TIMEOUT_MS", "600000")
-
+    before_signature = _workspace_signature(sandbox_path)
+    invocation = build_harness_invocation(
+        harness_id, full_prompt, sandbox_path, generation_config,
+    )
     log.info(f"Continuing {harness_id} in {sandbox_path}")
-    start = time.time()
-    metrics = {"tool_calls": 0, "stdout_lines": 0, "stderr_lines": 0}
-    effective_timeout = timeout or settings.cli_timeout
-    proc = None
-
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            binary, *args,
-            cwd=abs_sandbox,
-            stdin=asyncio.subprocess.PIPE if use_stdin else None,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=env,
-            limit=100 * 1024 * 1024,
-        )
-        if run_id:
-            _running_procs[run_id] = proc
-
-        stdout_data = b""
-        stderr_data = b""
-
-        if use_stdin:
-            proc.stdin.write(full_prompt.encode())
-            await proc.stdin.drain()
-            proc.stdin.close()
-
-        async def read_stream(stream, is_stderr):
-            nonlocal stdout_data, stderr_data
-            lines = 0
-            while True:
-                line = await stream.readline()
-                if not line:
-                    break
-                lines += 1
-                decoded = line.decode(errors="replace").rstrip("\n")
-                if is_stderr:
-                    stderr_data += line
-                else:
-                    stdout_data += line
-                    if on_output:
-                        await on_output(decoded)
-
-        await asyncio.wait_for(
-            asyncio.gather(read_stream(proc.stdout, False), read_stream(proc.stderr, True)),
-            timeout=effective_timeout,
-        )
-        await proc.wait()
-    except (asyncio.TimeoutError, asyncio.CancelledError):
-        if proc:
-            proc.kill()
-            await proc.wait()
-    finally:
-        if run_id:
-            _running_procs.pop(run_id, None)
-
-    elapsed_ms = int((time.time() - start) * 1000)
-    files = _list_files(sandbox_path)
-    has_index = (sandbox_path / "index.html").exists()
-
-    return {
-        "success": has_index,
-        "error": None if has_index else "Still no index.html after continue",
-        "generation_time_ms": elapsed_ms,
-        "metrics": metrics,
-        "files_created": files,
-    }
+    return await _run_harness_process(
+        invocation,
+        sandbox_path,
+        timeout=timeout,
+        run_id=run_id,
+        on_output=on_output,
+        before_signature=before_signature,
+    )
 
 
 def _list_files(path: Path) -> list[str]:

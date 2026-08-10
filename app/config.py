@@ -1,4 +1,5 @@
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from pydantic_settings import BaseSettings
 
@@ -106,6 +107,78 @@ HARNESS_PRESETS: dict[str, dict] = {
 }
 
 
+@dataclass(frozen=True, slots=True)
+class HarnessSpec:
+    """Typed, read-only view of one CLI integration."""
+
+    id: str
+    display_name: str
+    binary: str
+    args_template: tuple[str, ...]
+    stdin_prompt: bool
+    cwd_arg: str | None = None
+
+
+def get_harness_spec(harness_id: str) -> HarnessSpec | None:
+    raw = HARNESS_PRESETS.get(harness_id)
+    if raw is None:
+        return None
+    return HarnessSpec(
+        id=harness_id,
+        display_name=raw["display_name"],
+        binary=raw["binary"],
+        args_template=tuple(raw["args_template"]),
+        stdin_prompt=bool(raw["stdin_prompt"]),
+        cwd_arg=raw.get("cwd_arg"),
+    )
+
+
+# Per-invocation generation controls supported by each CLI integration.  These
+# are deliberately capability-gated: passing an unknown flag to an agent CLI
+# can either fail the run or, worse, be silently ignored and make two variants
+# look comparable when they were actually identical.
+GENERATION_PARAMETER_SPECS: dict[str, dict[str, dict[str, float | int]]] = {
+    "qwen": {
+        "max_tokens": {"min": 1, "max": 1_000_000, "step": 1024},
+        "temperature": {"min": 0.0, "max": 2.0, "step": 0.1},
+    },
+    "opencode": {
+        "max_tokens": {"min": 1, "max": 1_000_000, "step": 1024},
+        "temperature": {"min": 0.0, "max": 2.0, "step": 0.1},
+    },
+    "kimi": {
+        "max_tokens": {"min": 1, "max": 1_000_000, "step": 1024},
+        "temperature": {"min": 0.0, "max": 2.0, "step": 0.1},
+    },
+}
+
+
+def generation_parameter_specs(harness_id: str) -> dict[str, dict[str, float | int]]:
+    harness = get_harness_spec(harness_id)
+    if harness is None:
+        return {}
+    return GENERATION_PARAMETER_SPECS.get(harness.binary, {})
+
+
+def validate_generation_parameters(
+    harness_id: str,
+    *,
+    max_tokens: int | None,
+    temperature: float | None,
+) -> str | None:
+    specs = generation_parameter_specs(harness_id)
+    supplied = {"max_tokens": max_tokens, "temperature": temperature}
+    for name, value in supplied.items():
+        if value is None:
+            continue
+        spec = specs.get(name)
+        if not spec:
+            return f"Harness '{harness_id}' does not support {name}"
+        if value < spec["min"] or value > spec["max"]:
+            return f"{name} must be between {spec['min']} and {spec['max']}"
+    return None
+
+
 class Settings(BaseSettings):
     cliproxy_base_url: str = "http://127.0.0.1:8317/v1"
     cliproxy_api_key: str = "sk-local-dev"
@@ -126,6 +199,10 @@ class Settings(BaseSettings):
     # the harness, not the generated code, so the browser must be given a hardware GL path.
     playwright_gpu: bool = True
     server_port: int = 8400
+    preview_host: str = "127.0.0.1"
+    preview_port: int = 8401
+    preview_origin: str | None = None
+    preview_server_enabled: bool = True
 
     model_config = {"env_prefix": "ARENA_"}
 

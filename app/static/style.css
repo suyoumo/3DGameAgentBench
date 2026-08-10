@@ -29,12 +29,18 @@ textarea:focus, select:focus, input:focus { outline: none; border-color: #4a9eff
 
 /* Multi-row harness picker */
 .harness-rows { display: flex; flex-direction: column; gap: 0.4rem; }
-.harness-row { display: flex; align-items: center; gap: 0.5rem; padding: 0.4rem 0.6rem; background: #1a1a1a; border: 1px solid #333; border-radius: 6px; }
+.harness-row { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; padding: 0.4rem 0.6rem; background: #1a1a1a; border: 1px solid #333; border-radius: 6px; }
 .harness-row select { flex: 1; padding: 0.4rem; background: #222; border: 1px solid #444; border-radius: 4px; color: #e0e0e0; font-size: 0.85rem; }
 .harness-row input[type="text"] { width: 140px; padding: 0.3rem 0.5rem; background: #222; border: 1px solid #444; border-radius: 4px; color: #aaa; font-size: 0.8rem; }
+.harness-row .hr-param { display: flex; align-items: center; gap: 0.25rem; color: #888; font-size: 0.68rem; white-space: nowrap; }
+.harness-row .hr-param input { width: 78px; padding: 0.3rem 0.4rem; background: #222; border: 1px solid #444; border-radius: 4px; color: #e0e0e0; font-size: 0.78rem; }
+.harness-row .hr-param input:disabled { color: #666; background: #1b1b1b; cursor: not-allowed; }
 .harness-row .hr-remove { background: none; border: none; color: #f44336; font-size: 1.2rem; cursor: pointer; padding: 0 0.3rem; }
 .harness-row .hr-remove:hover { color: #ff6666; }
 .harness-row .hr-tag { font-size: 0.65rem; color: #888; background: #222; padding: 0.1rem 0.4rem; border-radius: 3px; white-space: nowrap; }
+
+.generation-config { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-bottom: 0.45rem; }
+.generation-config span { font-size: 0.66rem; color: #9bb8d8; background: #182433; border: 1px solid #29415d; border-radius: 3px; padding: 0.12rem 0.4rem; }
 
 button { padding: 0.6rem 1.2rem; background: #333; color: #e0e0e0; border: none; border-radius: 6px; cursor: pointer; font-size: 0.85rem; }
 button:hover { background: #444; }

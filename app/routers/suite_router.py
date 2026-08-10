@@ -9,10 +9,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db, async_session
-from app.config import HARNESS_PRESETS, settings
+from app.config import HARNESS_PRESETS, settings, validate_generation_parameters
 from app.models import EvalTask, ModelRun
+from app.schemas import HarnessPair
 from app.services.suite_runner import list_suites, get_suite, build_prompt_with_assets
-from app.services.orchestrator import run_evaluation, _emit
+from app.services.orchestrator import run_evaluation
 
 log = logging.getLogger(__name__)
 
@@ -26,7 +27,7 @@ ADMISSION_DIR = Path(__file__).parent.parent.parent / "probe_longhorizon" / "art
 class SuiteRunConfig(BaseModel):
     """Configuration for running a benchmark suite."""
     suite_id: str
-    harness_pairs: list[dict]  # [{harness_id, display_name, concurrency}]
+    harness_pairs: list[HarnessPair]
     judge_model: str = "qwen3.7-plus"
     judge_harness: str = "qwencli+qwen3.7-plus"
     cli_timeout: int | None = None
@@ -100,8 +101,17 @@ async def run_suite(req: SuiteRunConfig, bg: BackgroundTasks, db: AsyncSession =
 
     # Validate harness IDs
     for pair in req.harness_pairs:
-        if pair.get("harness_id") not in HARNESS_PRESETS:
-            raise HTTPException(400, f"Unknown harness: {pair.get('harness_id')}")
+        if pair.harness_id not in HARNESS_PRESETS:
+            raise HTTPException(400, f"Unknown harness: {pair.harness_id}")
+        error = validate_generation_parameters(
+            pair.harness_id,
+            max_tokens=pair.max_tokens,
+            temperature=pair.temperature,
+        )
+        if error:
+            raise HTTPException(400, error)
+    if req.judge_harness not in HARNESS_PRESETS:
+        raise HTTPException(400, f"Unknown judge harness: {req.judge_harness}")
 
     # Filter prompts
     prompts = suite.get("prompts", [])
@@ -129,22 +139,27 @@ async def run_suite(req: SuiteRunConfig, bg: BackgroundTasks, db: AsyncSession =
         db.add(task)
         await db.flush()
 
-        for pair in req.harness_pairs:
+        for index, pair in enumerate(req.harness_pairs):
+            generation_config = pair.model_dump(
+                include={"max_tokens", "temperature", "concurrency"}, exclude_none=True,
+            )
+            generation_config["scheduler_key"] = f"row-{index}"
             run = ModelRun(
                 task_id=task.id,
-                model=pair["harness_id"],
-                display_name=pair.get("display_name", pair["harness_id"]),
+                model=pair.harness_id,
+                display_name=pair.display_name,
+                metrics_json={"generation_config": generation_config},
             )
             db.add(run)
 
         await db.commit()
         task_ids.append(task.id)
 
-        # If auto_approve, we need to handle criteria generation + auto-approval
-        if req.auto_approve:
-            bg.add_task(_run_suite_task_auto, task.id)
-        else:
-            bg.add_task(_run_suite_task_manual, task.id)
+    concurrency_limits = {
+        f"row-{index}": pair.concurrency
+        for index, pair in enumerate(req.harness_pairs)
+    }
+    bg.add_task(_run_suite_batch, task_ids, req.auto_approve, concurrency_limits)
 
     return SuiteRunResponse(
         suite_id=req.suite_id,
@@ -153,62 +168,30 @@ async def run_suite(req: SuiteRunConfig, bg: BackgroundTasks, db: AsyncSession =
     )
 
 
-async def _run_suite_task_auto(task_id: str):
-    """Run a suite task with auto-approval of criteria."""
-    import json as _json
-    from app.services.orchestrator import get_approval_event
-
-    try:
-        async with async_session() as db:
-            task = await db.get(EvalTask, task_id)
-            if not task:
-                return
-
-            # Try pre-stored criteria from suite.json first (no LLM needed)
-            criteria = None
-            if task.suite_id and task.prompt_id:
-                suite_path = Path(__file__).parent.parent.parent / "benchmarks" / task.suite_id / "suite.json"
-                if suite_path.exists():
-                    suite_data = _json.loads(suite_path.read_text())
-                    for p in suite_data.get("prompts", []):
-                        if p.get("id") == task.prompt_id and p.get("criteria"):
-                            criteria = p["criteria"]
-                            break
-
-            if criteria:
-                task.criteria_json = criteria
-                task.status = "awaiting_approval"
-                await db.commit()
-                event = get_approval_event(task_id)
-                event.set()
-            else:
-                # Fall back to LLM criteria generation
-                from app.services.criteria import generate_criteria
-                task.status = "generating_criteria"
-                await db.commit()
-                await _emit(task_id, {"phase": "generating_criteria"})
-                criteria = await generate_criteria(task.prompt, task.judge_model)
-                task.criteria_json = criteria
-                task.status = "awaiting_approval"
-                await db.commit()
-                event = get_approval_event(task_id)
-                event.set()
-
-        await run_evaluation(task_id, async_session)
-    except Exception as e:
-        log.exception(f"Suite task {task_id} failed: {e}")
-        async with async_session() as db:
-            task = await db.get(EvalTask, task_id)
-            if task:
-                task.status = "failed"
-                await db.commit()
-        await _emit(task_id, {"phase": "failed", "error": str(e)})
-
-
-async def _run_suite_task_manual(task_id: str):
-    """Run a suite task that waits for manual criteria approval."""
-    await run_evaluation(task_id, async_session)
-
+async def _run_suite_batch(
+    task_ids: list[str],
+    auto_approve: bool,
+    concurrency_limits: dict[str, int],
+):
+    """Start all prompts together while enforcing each model row's run limit."""
+    run_semaphores = {
+        key: asyncio.Semaphore(limit) for key, limit in concurrency_limits.items()
+    }
+    results = await asyncio.gather(
+        *(
+            run_evaluation(
+                task_id,
+                async_session,
+                auto_approve=auto_approve,
+                run_semaphores=run_semaphores,
+            )
+            for task_id in task_ids
+        ),
+        return_exceptions=True,
+    )
+    for task_id, result in zip(task_ids, results):
+        if isinstance(result, Exception):
+            log.error("Suite task %s escaped its runner: %s", task_id, result)
 
 @router.get("/{suite_id}/results")
 async def get_suite_results(suite_id: str, db: AsyncSession = Depends(get_db)):
@@ -217,26 +200,28 @@ async def get_suite_results(suite_id: str, db: AsyncSession = Depends(get_db)):
     suite_id is recorded on every task created by POST /run, so filtering is a plain
     column match. An unknown suite_id returns an empty list, not a 404.
     """
-    tasks = (await db.execute(
-        select(EvalTask)
+    recent_tasks = (
+        select(EvalTask.id)
         .where(EvalTask.suite_id == suite_id, EvalTask.status == "completed")
         .order_by(EvalTask.created_at.desc())
         .limit(50)
-    )).scalars().all()
+        .subquery()
+    )
+    rows = (await db.execute(
+        select(EvalTask, ModelRun)
+        .join(recent_tasks, recent_tasks.c.id == EvalTask.id)
+        .join(ModelRun, ModelRun.task_id == EvalTask.id)
+        .where(ModelRun.status == "completed")
+        .order_by(EvalTask.created_at.desc())
+    )).all()
 
-    results = []
-    for task in tasks:
-        runs = (await db.execute(
-            select(ModelRun).where(ModelRun.task_id == task.id, ModelRun.status == "completed")
-        )).scalars().all()
-
-        for run in runs:
-            results.append({
-                "task_id": task.id,
-                "prompt_preview": task.prompt[:100],
-                "harness": run.display_name,
-                "score": run.score,
-                "time_s": round((run.generation_time_ms or 0) / 1000, 1),
-            })
-
-    return results
+    return [
+        {
+            "task_id": task.id,
+            "prompt_preview": task.prompt[:100],
+            "harness": run.display_name,
+            "score": run.score,
+            "time_s": round((run.generation_time_ms or 0) / 1000, 1),
+        }
+        for task, run in rows
+    ]

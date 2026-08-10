@@ -24,13 +24,14 @@ tier today; the rest report as ``unrated`` rather than being silently folded in.
 from __future__ import annotations
 
 import itertools
+import hashlib
 import json
 from collections import defaultdict
 from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -56,6 +57,22 @@ TIER_ORDER = ["easy", "medium", "hard", "expert", "unrated"]
 VISUAL_FLOOR_TIERS = ("anchor-class", "normal", "sub-floor")
 
 _tier_cache: dict[str, str] = {}
+
+
+def _run_variant(run: ModelRun) -> tuple[str, str, dict]:
+    """Keep sampling variants separate without changing the executable harness id."""
+    stored = ((run.metrics_json or {}).get("generation_config") or {})
+    config = {
+        key: stored[key]
+        for key in ("max_tokens", "temperature")
+        if stored.get(key) is not None
+    }
+    if not config:
+        return run.model, run.display_name, {}
+    canonical = json.dumps(config, sort_keys=True, separators=(",", ":"))
+    digest = hashlib.sha1(canonical.encode("utf-8")).hexdigest()[:10]
+    details = ", ".join(f"{key}={value}" for key, value in config.items())
+    return f"{run.model}~{digest}", f"{run.display_name} [{details}]", config
 
 
 def _tier_of(suite_id: str | None) -> str:
@@ -174,19 +191,23 @@ async def get_leaderboard(board: Literal["all", "change", "legacy"] = "all", db:
     are excluded from every board. Board membership is read from suite.json on disk,
     so a task whose suite directory is gone counts as legacy.
     """
-    tasks = {t.id: t for t in (await db.execute(select(EvalTask))).scalars().all()}
-    runs = (await db.execute(select(ModelRun))).scalars().all()
+    run_rows = (await db.execute(
+        select(ModelRun, EvalTask).join(EvalTask, EvalTask.id == ModelRun.task_id)
+    )).all()
 
     # criteria pass counts, excluding rows the judge never actually returned a verdict for
     judged: dict[str, tuple[int, int]] = {}
     rows = (await db.execute(
-        select(JudgeResult.run_id, JudgeResult.passed, JudgeResult.evidence_type)
+        select(
+            JudgeResult.run_id,
+            func.sum(case((JudgeResult.passed.is_(True), 1), else_=0)),
+            func.count(),
+        )
+        .where(JudgeResult.evidence_type != EVIDENCE_NOT_EVALUATED)
+        .group_by(JudgeResult.run_id)
     )).all()
-    for run_id, passed, evidence_type in rows:
-        if evidence_type == EVIDENCE_NOT_EVALUATED:
-            continue
-        p, n = judged.get(run_id, (0, 0))
-        judged[run_id] = (p + (1 if passed else 0), n + 1)
+    for run_id, passed_count, judged_count in rows:
+        judged[run_id] = (passed_count or 0, judged_count)
 
     stats: dict[str, dict] = {}
     # harness -> item_key -> [scores]   (a repeat of the same item is averaged, not double-counted)
@@ -194,16 +215,14 @@ async def get_leaderboard(board: Literal["all", "change", "legacy"] = "all", db:
     tier_scores: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
     items_seen: set[str] = set()
 
-    for run in runs:
-        task = tasks.get(run.task_id)
-        if not task:
-            continue
+    for run, task in run_rows:
         if not _in_board(task.suite_id, board):
             continue
-        hid = run.model
+        hid, variant_name, generation_config = _run_variant(run)
         s = stats.setdefault(hid, {
             "harness_id": hid,
-            "display_name": run.display_name,
+            "display_name": variant_name,
+            "generation_config": generation_config,
             "scores": [],
             "times_ms": [],
             "criteria_passed": 0,
@@ -268,6 +287,7 @@ async def get_leaderboard(board: Literal["all", "change", "legacy"] = "all", db:
         harnesses.append({
             "harness_id": hid,
             "display_name": s["display_name"],
+            "generation_config": s["generation_config"],
             "avg_score": round(_mean(s["scores"]), 3) if n else None,
             "task_count": n,
             "suite_count": len(s["suite_ids"]),
@@ -444,9 +464,9 @@ async def get_diagnostics(harness_id: str | None = None, db: AsyncSession = Depe
     same reason and reported separately.
     """
     q = select(JudgeResult, ModelRun).join(ModelRun, JudgeResult.run_id == ModelRun.id)
-    if harness_id:
-        q = q.where(ModelRun.model == harness_id)
     pairs = (await db.execute(q)).all()
+    if harness_id:
+        pairs = [(jr, run) for jr, run in pairs if _run_variant(run)[0] == harness_id]
 
     skipped_not_evaluated = 0
     skipped_unmeasurable = 0
@@ -510,7 +530,6 @@ async def get_harness_history(harness_id: str, db: AsyncSession = Depends(get_db
         select(ModelRun, EvalTask)
         .join(EvalTask, ModelRun.task_id == EvalTask.id)
         .where(
-            ModelRun.model == harness_id,
             # Include cancelled for the same reason as unmeasurable/failed below: hiding them
             # would make a harness look like it ran fewer suites than it actually attempted.
             ModelRun.status.in_([STATUS_COMPLETED, STATUS_UNMEASURABLE, "failed", "cancelled"]),
@@ -518,8 +537,11 @@ async def get_harness_history(harness_id: str, db: AsyncSession = Depends(get_db
         .order_by(EvalTask.created_at.desc())
     )).all()
 
+    rows = [(run, task) for run, task in rows if _run_variant(run)[0] == harness_id]
+
     history = []
     for run, task in rows:
+        _, _, generation_config = _run_variant(run)
         history.append({
             "task_id": task.id,
             "suite_id": task.suite_id,
@@ -530,6 +552,7 @@ async def get_harness_history(harness_id: str, db: AsyncSession = Depends(get_db
             "score": run.score,
             "unmeasurable_reason": run.unmeasurable_reason,
             "time_s": round((run.generation_time_ms or 0) / 1000, 1),
+            "generation_config": generation_config,
             "created_at": task.created_at.isoformat(),
         })
     return history

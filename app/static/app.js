@@ -1,10 +1,28 @@
 const API = '';
+let previewOrigin = `${window.location.protocol}//${window.location.hostname}:8401`;
 let harnesses = [];
 let currentTaskId = null;
 let currentCriteria = [];
 let eventSource = null;
 let judgeLog = {};
 let modelOutput = {};  // run_id -> array of output lines
+
+async function loadRuntimeConfig() {
+    try {
+        const config = await (await fetch(`${API}/api/runtime-config`)).json();
+        if (config.preview_origin) {
+            previewOrigin = new URL(config.preview_origin).origin;
+        } else if (config.preview_port) {
+            previewOrigin = `${window.location.protocol}//${window.location.hostname}:${config.preview_port}`;
+        }
+    } catch (err) {
+        console.warn('Using default preview origin:', err);
+    }
+}
+
+function previewUrl(path) {
+    return path ? new URL(path, `${previewOrigin}/`).href : '';
+}
 
 // --- Navigation ---
 document.querySelectorAll('.nav-btn').forEach(btn => {
@@ -62,6 +80,32 @@ function renderHarnessCheckboxes() {
 }
 
 let harnessRowId = 0;
+
+function syncGenerationInputs(row, harness) {
+    const specs = harness?.generation_parameters || {};
+    [['.hr-max-tokens', 'max_tokens'], ['.hr-temperature', 'temperature']].forEach(([selector, name]) => {
+        const input = row.querySelector(selector);
+        if (!input) return;
+        const spec = specs[name];
+        input.disabled = !spec;
+        input.title = spec ? `${name}: ${spec.min}–${spec.max}; blank uses model default` : `${name} is not supported by this CLI`;
+        input.placeholder = spec ? 'default' : 'N/A';
+        if (spec) {
+            input.min = spec.min;
+            input.max = spec.max;
+            input.step = spec.step;
+        } else {
+            input.value = '';
+        }
+    });
+}
+
+function optionalNumber(row, selector, parser) {
+    const input = row.querySelector(selector);
+    if (!input || input.disabled || input.value.trim() === '') return undefined;
+    return parser(input.value);
+}
+
 function addHarnessRow(defaultId) {
     const rows = document.getElementById('harness-rows');
     if (!rows) return;
@@ -74,16 +118,20 @@ function addHarnessRow(defaultId) {
     row.innerHTML = `
         <select class="hr-select">${options}</select>
         <input type="text" class="hr-label" placeholder="Custom label (optional)">
+        <label class="hr-param"><span>Max tokens</span><input type="number" class="hr-max-tokens"></label>
+        <label class="hr-param"><span>Temp</span><input type="number" class="hr-temperature"></label>
         <span class="hr-tag">${available.find(h => h.id === (defaultId || available[0]?.id))?.binary || ''}</span>
         <button type="button" class="hr-remove">&times;</button>
     `;
     rows.appendChild(row);
+    syncGenerationInputs(row, available.find(h => h.id === (defaultId || available[0]?.id)));
     row.querySelector('.hr-remove').addEventListener('click', () => {
         if (rows.children.length > 1) row.remove();
     });
     row.querySelector('.hr-select').addEventListener('change', (e) => {
         const h = available.find(x => x.id === e.target.value);
         row.querySelector('.hr-tag').textContent = h?.binary || '';
+        syncGenerationInputs(row, h);
     });
 }
 document.getElementById('add-harness-row')?.addEventListener('click', () => addHarnessRow());
@@ -357,6 +405,15 @@ function renderRuns(task) {
                 + ((vf.notes || []).length ? `\n${vf.notes.join('\n')}` : '');
             return `<span class="vf-badge vf-${vf.tier}" title="${esc(tip)}">${icon} ${vf.tier}${garish ? ' ·garish?' : ''}</span>`;
         })() : '';
+        const gc = run.generation_config || {};
+        const generationChips = [
+            gc.max_tokens !== undefined ? `max tokens: ${gc.max_tokens}` : '',
+            gc.temperature !== undefined ? `temp: ${gc.temperature}` : '',
+            gc.concurrency > 1 ? `concurrency: ${gc.concurrency}` : '',
+        ].filter(Boolean);
+        const generationSummary = generationChips.length
+            ? `<div class="generation-config">${generationChips.map(v => `<span>${esc(v)}</span>`).join('')}</div>`
+            : '<div class="generation-config"><span>model defaults</span></div>';
         const metrics = run.metrics ? `<div class="run-metrics">${vfChip}<span>Tools: ${run.metrics.tool_calls}</span><span>Time: ${run.generation_time_ms?(run.generation_time_ms/1000).toFixed(1)+'s':'-'}</span><span>Files: ${run.files_created?.length||0}</span></div>` : '';
 
         // Action buttons
@@ -406,13 +463,13 @@ function renderRuns(task) {
         return `<div class="run-card" id="run-${run.id}">
             <div class="run-card-header"><h3>${statusDot}${esc(run.display_name)}${elapsedHtml}</h3><span class="score-badge ${sc}">${scoreText}</span></div>
             ${preview}
-            <div class="run-details">${metrics}${actions}${judgeHtml}${evidenceHtml}${logHtml}${filesHtml}</div>
+            <div class="run-details">${generationSummary}${metrics}${actions}${judgeHtml}${evidenceHtml}${logHtml}${filesHtml}</div>
         </div>`;
     }).join('');
 
     // Bind action buttons
     el.querySelectorAll('.fullscreen-btn').forEach(btn => btn.addEventListener('click', () => {
-        window.open(`/sandbox/${btn.dataset.task}/${btn.dataset.run}/index.html`, '_blank');
+        window.open(previewUrl(`/sandbox/${btn.dataset.task}/${btn.dataset.run}/index.html`), '_blank', 'noopener');
     }));
     el.querySelectorAll('.iframe-overlay').forEach(overlay => overlay.addEventListener('click', () => {
         const iframe = document.getElementById(`iframe-${overlay.dataset.run}`);
@@ -426,8 +483,8 @@ function renderRuns(task) {
         const iframe = document.createElement('iframe');
         iframe.className = 'run-preview';
         iframe.id = `iframe-${btn.dataset.run}`;
-        iframe.src = `/sandbox/${btn.dataset.task}/${btn.dataset.run}/index.html`;
-        iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin');
+        iframe.src = previewUrl(`/sandbox/${btn.dataset.task}/${btn.dataset.run}/index.html`);
+        iframe.setAttribute('sandbox', 'allow-scripts');
         iframe.tabIndex = 0;
         const ov = document.createElement('div');
         ov.className = 'iframe-overlay';
@@ -591,6 +648,8 @@ document.getElementById('eval-form').addEventListener('submit', async (e) => {
         return {
             harness_id: sel.value,
             display_name: label || sel.options[sel.selectedIndex].dataset.display || sel.value,
+            max_tokens: optionalNumber(row, '.hr-max-tokens', v => parseInt(v)),
+            temperature: optionalNumber(row, '.hr-temperature', v => parseFloat(v)),
         };
     });
     if (!pairs.length) { alert('Add at least one model'); return; }
@@ -730,10 +789,10 @@ function renderExpRound(cp) {
     const play = cp.artifact_url
         ? `<div class="preview-wrapper" id="exp-pw-${cp.checkpoint}">
             <div class="preview-placeholder">
-                <button class="btn-load-preview exp-load" data-url="${esc(cp.artifact_url)}" data-cp="${cp.checkpoint}">▶ 加载第 ${cp.checkpoint} 轮版本</button>
+                <button class="btn-load-preview exp-load" data-url="${esc(previewUrl(cp.artifact_url))}" data-cp="${cp.checkpoint}">▶ 加载第 ${cp.checkpoint} 轮版本</button>
                 <span class="preview-hint">每轮快照独立可玩（点击加载，省浏览器资源）</span>
             </div>
-            <button class="fullscreen-btn exp-open" data-url="${esc(cp.artifact_url)}" title="新标签页打开试玩">⛶ Play</button>
+            <button class="fullscreen-btn exp-open" data-url="${esc(previewUrl(cp.artifact_url))}" title="新标签页打开试玩">⛶ Play</button>
         </div>`
         : '<div class="run-status">本轮无产物快照</div>';
 
@@ -759,7 +818,7 @@ function renderExpRound(cp) {
          <div><code class="judge-cid">${esc(a.assertion_id)}</code>${a.reason ? ` <span class="lb-sub">${esc(a.reason)}</span>` : ''}</div></div>`).join('')}</div>` : '';
 
     const links = [
-        cp.prompt_url ? `<a class="exp-link" href="${esc(cp.prompt_url)}" target="_blank">本轮提示词</a>` : null,
+        cp.prompt_url ? `<a class="exp-link" href="${esc(previewUrl(cp.prompt_url))}" target="_blank" rel="noopener">本轮提示词</a>` : null,
         `<a class="exp-link" href="${esc(cp.evidence_base)}/verdict.json" target="_blank">verdict.json</a>`,
         `<a class="exp-link" href="${esc(cp.evidence_base)}/scene_info.json" target="_blank">scene_info.json</a>`,
     ].filter(Boolean).join(' · ');
@@ -820,7 +879,7 @@ async function showExperiment(suiteId) {
                 <span class="exp-chip" title="判官 harness">judge: ${esc(e.judge_harness || '?')}</span>
                 ${e.stalled ? '<span class="exp-chip warn">停滞</span>' : ''}
                 ${e.full_rewrites ? `<span class="exp-chip warn">整体重写×${e.full_rewrites}</span>` : ''}
-                <a class="exp-link" href="${esc(e.final_sandbox_url)}" target="_blank">最终工作区（live）</a>
+                <a class="exp-link" href="${esc(previewUrl(e.final_sandbox_url))}" target="_blank" rel="noopener">最终工作区（live）</a>
                 <span class="lb-sub">${e.updated_at ? new Date(e.updated_at).toLocaleString() : ''}</span>
             </div>
         </div>`;
@@ -848,7 +907,7 @@ async function showExperiment(suiteId) {
             const iframe = document.createElement('iframe');
             iframe.className = 'run-preview';
             iframe.src = btn.dataset.url;
-            iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-pointer-lock');
+            iframe.setAttribute('sandbox', 'allow-scripts allow-pointer-lock');
             iframe.tabIndex = 0;
             const ov = document.createElement('div');
             ov.className = 'iframe-overlay';
@@ -856,7 +915,7 @@ async function showExperiment(suiteId) {
             ov.addEventListener('click', () => { iframe.focus(); iframe.contentWindow?.focus(); ov.style.display = 'none'; });
             ph.replaceWith(iframe, ov);
         }));
-        rounds.querySelectorAll('.exp-open').forEach(btn => btn.addEventListener('click', () => window.open(btn.dataset.url, '_blank')));
+        rounds.querySelectorAll('.exp-open').forEach(btn => btn.addEventListener('click', () => window.open(btn.dataset.url, '_blank', 'noopener')));
         summary.querySelectorAll('.exp-bar-wrap[data-cp]').forEach(el => el.addEventListener('click', () => {
             document.getElementById(`exp-round-${el.dataset.cp}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }));
@@ -996,15 +1055,20 @@ function addSuiteModelRow(defaultId) {
     row.innerHTML = `
         <select class="hr-select">${options}</select>
         <input type="text" class="hr-label" placeholder="Label (optional)" style="width:100px">
-        <span class="sm-label">Conc:</span>
-        <input type="number" class="sm-concurrency hr-conc" value="1" min="1" max="5" style="width:50px;padding:0.2rem 0.3rem;font-size:0.8rem;text-align:center;background:#222;border:1px solid #444;border-radius:4px;color:#e0e0e0">
+        <label class="hr-param"><span>Max tokens</span><input type="number" class="hr-max-tokens"></label>
+        <label class="hr-param"><span>Temp</span><input type="number" class="hr-temperature"></label>
+        <label class="hr-param"><span>Conc</span><input type="number" class="hr-conc" value="1" min="1" max="20" step="1"></label>
         <button type="button" class="hr-remove">&times;</button>
     `;
     rows.appendChild(row);
+    syncGenerationInputs(row, available.find(h => h.id === (defaultId || available[0]?.id)));
     row.querySelector('.hr-remove').addEventListener('click', () => {
         if (rows.children.length > 1) { row.remove(); updateSuiteSummary(); }
     });
-    row.querySelector('.hr-select').addEventListener('change', updateSuiteSummary);
+    row.querySelector('.hr-select').addEventListener('change', e => {
+        syncGenerationInputs(row, available.find(h => h.id === e.target.value));
+        updateSuiteSummary();
+    });
     row.querySelector('.hr-conc').addEventListener('change', updateSuiteSummary);
 }
 
@@ -1017,7 +1081,7 @@ function updateSuiteSummary() {
 
     document.getElementById('suite-prompt-summary').textContent = `${pCount} prompt(s) selected`;
     document.getElementById('suite-run-summary').innerHTML = pCount > 0 && mCount > 0
-        ? `Will create <strong style="color:#4a9eff">${totalTasks}</strong> task(s): ${pCount} prompt(s) × ${mCount} model(s)`
+        ? `Will create <strong style="color:#4a9eff">${pCount}</strong> prompt task(s) with ${mCount} model config(s) each — ${totalTasks} run(s) total`
         : '';
     document.getElementById('run-suite-btn').disabled = !(pCount > 0 && mCount > 0);
 }
@@ -1040,6 +1104,8 @@ document.getElementById('run-suite-btn').addEventListener('click', async () => {
             harness_id: sel.value,
             display_name: label || sel.options[sel.selectedIndex].dataset.display || sel.value,
             concurrency: conc,
+            max_tokens: optionalNumber(row, '.hr-max-tokens', v => parseInt(v)),
+            temperature: optionalNumber(row, '.hr-temperature', v => parseFloat(v)),
         };
     });
     if (!harnessPairs.length) { alert('Add at least one model'); btn.disabled = false; btn.textContent = 'Run Benchmark'; return; }
@@ -1059,15 +1125,17 @@ document.getElementById('run-suite-btn').addEventListener('click', async () => {
         });
         if (!resp.ok) { const err = await resp.json(); throw new Error(err.detail || 'Failed'); }
         const result = await resp.json();
-        alert(`Started! ${result.total_prompts} prompt(s) × ${harnessPairs.length} model(s) = ${result.task_ids.length} task(s) created.\nCheck the Tasks tab to monitor.`);
+        alert(`Started ${result.task_ids.length} prompt task(s) with ${harnessPairs.length} model config(s) each.\nCheck the Tasks tab to monitor.`);
         showView('tasks');
     } catch (e) { alert('Failed: ' + e.message); }
     finally { btn.disabled = false; btn.textContent = 'Run Benchmark'; }
 });
 
 // Init
-loadHarnesses();
-loadTasks();
+(async () => {
+    await loadRuntimeConfig();
+    await Promise.all([loadHarnesses(), loadTasks()]);
+})();
 setInterval(() => {
     if (document.visibilityState === 'hidden') return;
     if (!document.getElementById('tasks-section').classList.contains('hidden')) loadTasks();
