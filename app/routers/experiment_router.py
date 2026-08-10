@@ -276,8 +276,8 @@ async def get_experiment(suite_id: str):
 # mixing them would show round-K HTML driving round-N code.
 
 GIT_CACHE_DIR = settings.data_dir / "lh_git_cache"
-_GIT_ENV = {"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
-            "HOME": os.environ.get("HOME", "/tmp")}
+_GIT_ENV = os.environ.copy()
+_GIT_ENV["GIT_TERMINAL_PROMPT"] = "0"
 _clone_lock = asyncio.Lock()
 
 ROUND_PATH_RE = re.compile(r"^[A-Za-z0-9_\-./ ]{1,300}$")
