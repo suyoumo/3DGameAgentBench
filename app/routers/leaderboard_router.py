@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -191,19 +191,23 @@ async def get_leaderboard(board: Literal["all", "change", "legacy"] = "all", db:
     are excluded from every board. Board membership is read from suite.json on disk,
     so a task whose suite directory is gone counts as legacy.
     """
-    tasks = {t.id: t for t in (await db.execute(select(EvalTask))).scalars().all()}
-    runs = (await db.execute(select(ModelRun))).scalars().all()
+    run_rows = (await db.execute(
+        select(ModelRun, EvalTask).join(EvalTask, EvalTask.id == ModelRun.task_id)
+    )).all()
 
     # criteria pass counts, excluding rows the judge never actually returned a verdict for
     judged: dict[str, tuple[int, int]] = {}
     rows = (await db.execute(
-        select(JudgeResult.run_id, JudgeResult.passed, JudgeResult.evidence_type)
+        select(
+            JudgeResult.run_id,
+            func.sum(case((JudgeResult.passed.is_(True), 1), else_=0)),
+            func.count(),
+        )
+        .where(JudgeResult.evidence_type != EVIDENCE_NOT_EVALUATED)
+        .group_by(JudgeResult.run_id)
     )).all()
-    for run_id, passed, evidence_type in rows:
-        if evidence_type == EVIDENCE_NOT_EVALUATED:
-            continue
-        p, n = judged.get(run_id, (0, 0))
-        judged[run_id] = (p + (1 if passed else 0), n + 1)
+    for run_id, passed_count, judged_count in rows:
+        judged[run_id] = (passed_count or 0, judged_count)
 
     stats: dict[str, dict] = {}
     # harness -> item_key -> [scores]   (a repeat of the same item is averaged, not double-counted)
@@ -211,10 +215,7 @@ async def get_leaderboard(board: Literal["all", "change", "legacy"] = "all", db:
     tier_scores: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
     items_seen: set[str] = set()
 
-    for run in runs:
-        task = tasks.get(run.task_id)
-        if not task:
-            continue
+    for run, task in run_rows:
         if not _in_board(task.suite_id, board):
             continue
         hid, variant_name, generation_config = _run_variant(run)

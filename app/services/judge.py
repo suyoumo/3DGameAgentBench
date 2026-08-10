@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Callable, Awaitable
 
-from app.config import settings, HARNESS_PRESETS, browser_launch_args
+from app.config import HarnessSpec, browser_launch_args, get_harness_spec, settings
 from app.schemas import CHECK_TYPE_ALIASES
 from app.services.scoring import (
     EVIDENCE_NOT_EVALUATED,
@@ -1117,10 +1117,10 @@ def judge_prompt_hash(prompt) -> str:
     return hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
 
 
-def _judge_model_id(harness: dict, harness_id: str) -> str:
+def _judge_model_id(harness: HarnessSpec, harness_id: str) -> str:
     """Model identifier the judge CLI actually runs with: the `-m` value from the
     harness args, else the harness id itself (harness uses its built-in default model)."""
-    args = harness.get("args_template") or []
+    args = harness.args_template
     if "-m" in args:
         idx = args.index("-m")
         if idx + 1 < len(args):
@@ -1234,8 +1234,10 @@ async def judge_run(
         browser_proc = None
 
     # ── Step 3: Spawn CLI agent as judge ──
-    harness = HARNESS_PRESETS.get(judge_harness_id) or HARNESS_PRESETS.get("qwencli+qwen3.7-plus")
-    binary = harness["binary"]
+    harness = get_harness_spec(judge_harness_id) or get_harness_spec("qwencli+qwen3.7-plus")
+    if harness is None:
+        raise JudgeUnmeasurable("binary_missing", "No judge harness is configured")
+    binary = harness.binary
     judge_prompt = JUDGE_PROMPT.format(prompt=prompt)
     # Embed the compact evidence brief so the judge need not read the huge scene_info.json
     judge_prompt = judge_prompt.replace("<<EVIDENCE_BRIEF>>", _build_evidence_brief(scene_info))
@@ -1246,7 +1248,7 @@ async def judge_run(
         provenance["judge_model"] = _judge_model_id(harness, judge_harness_id)
         provenance["judge_prompt_hash"] = judge_prompt_hash(judge_prompt)
 
-    args = list(harness["args_template"])
+    args = list(harness.args_template)
     if "-p" in args:
         idx = args.index("-p")
         args.insert(idx + 1, judge_prompt)

@@ -4,7 +4,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from fastapi.responses import FileResponse
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
@@ -20,7 +20,13 @@ from app.schemas import (
     ApproveCriteriaRequest,
     RunMetrics,
 )
-from app.services.orchestrator import run_evaluation, run_rejudge, get_event_queue, get_approval_event
+from app.services.orchestrator import (
+    emit_event,
+    get_approval_event,
+    get_event_queue,
+    run_evaluation,
+    run_rejudge,
+)
 from app.services.executor import cancel_run, continue_harness
 from app.config import HARNESS_PRESETS, settings, validate_generation_parameters
 
@@ -87,21 +93,30 @@ async def _rejudge_in_background(task_id: str):
 
 @router.get("", response_model=list[EvalTaskListItem])
 async def list_evals(db: AsyncSession = Depends(get_db)):
-    tasks = (await db.execute(
-        select(EvalTask).order_by(EvalTask.created_at.desc()).limit(50)
-    )).scalars().all()
+    rows = (await db.execute(
+        select(
+            EvalTask,
+            func.count(ModelRun.id).label("run_count"),
+            func.sum(case((ModelRun.status == "completed", 1), else_=0)).label("completed_count"),
+        )
+        .outerjoin(ModelRun, ModelRun.task_id == EvalTask.id)
+        .group_by(EvalTask.id)
+        .order_by(EvalTask.created_at.desc())
+        .limit(50)
+    )).all()
 
-    result = []
-    for t in tasks:
-        runs = (await db.execute(
-            select(ModelRun).where(ModelRun.task_id == t.id)
-        )).scalars().all()
-        completed = sum(1 for r in runs if r.status == "completed")
-        result.append(EvalTaskListItem(
-            id=t.id, prompt=t.prompt, display_title=t.display_title, status=t.status,
-            created_at=t.created_at, run_count=len(runs), completed_count=completed,
-        ))
-    return result
+    return [
+        EvalTaskListItem(
+            id=task.id,
+            prompt=task.prompt,
+            display_title=task.display_title,
+            status=task.status,
+            created_at=task.created_at,
+            run_count=run_count,
+            completed_count=completed_count or 0,
+        )
+        for task, run_count, completed_count in rows
+    ]
 
 
 @router.get("/{task_id}", response_model=EvalTaskResponse)
@@ -203,13 +218,12 @@ async def _continue_in_background(
     timeout: int | None,
     generation_config: dict | None,
 ):
-    from app.services.orchestrator import _emit
     sandbox_path = settings.sandbox_dir / task_id / run_id
 
     async def on_output(line: str):
-        await _emit(task_id, {"phase": "model_output", "run_id": run_id, "line": line})
+        await emit_event(task_id, {"phase": "model_output", "run_id": run_id, "line": line})
 
-    await _emit(task_id, {"phase": "model_running", "run_id": run_id, "harness": model})
+    await emit_event(task_id, {"phase": "model_running", "run_id": run_id, "harness": model})
 
     # Determine feedback from current state
     has_index = (sandbox_path / "index.html").exists()
@@ -240,14 +254,14 @@ async def _continue_in_background(
                 run.status = "failed"
                 run.error = result.get("error")
             await session.commit()
-        await _emit(task_id, {"phase": "model_done", "run_id": run_id, "status": run.status})
+        await emit_event(task_id, {"phase": "model_done", "run_id": run_id, "status": run.status})
     except Exception as e:
         async with async_session() as session:
             run = await session.get(ModelRun, run_id)
             run.status = "failed"
             run.error = str(e)
             await session.commit()
-        await _emit(task_id, {"phase": "model_done", "run_id": run_id, "status": "failed"})
+        await emit_event(task_id, {"phase": "model_done", "run_id": run_id, "status": "failed"})
 
 
 @router.get("/{task_id}/folder")
@@ -273,15 +287,18 @@ async def _task_to_response(task: EvalTask, db: AsyncSession) -> EvalTaskRespons
         select(ModelRun).where(ModelRun.task_id == task.id)
     )).scalars().all()
 
+    judge_results_by_run: dict[str, list[JudgeResult]] = {run.id: [] for run in runs}
+    if runs:
+        judge_rows = (await db.execute(
+            select(JudgeResult).where(JudgeResult.run_id.in_([run.id for run in runs]))
+        )).scalars().all()
+        for judge_result in judge_rows:
+            judge_results_by_run[judge_result.run_id].append(judge_result)
+
+    criteria_map = {c["id"]: c for c in (task.criteria_json or [])}
     run_results = []
     for run in runs:
-        jrs = (await db.execute(
-            select(JudgeResult).where(JudgeResult.run_id == run.id)
-        )).scalars().all()
-
-        criteria_map = {}
-        if task.criteria_json:
-            criteria_map = {c["id"]: c for c in task.criteria_json}
+        jrs = judge_results_by_run[run.id]
 
         judge_results = []
         for jr in jrs:

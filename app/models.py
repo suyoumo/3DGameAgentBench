@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import String, Text, Integer, Boolean, Float, ForeignKey, JSON, UniqueConstraint
+from sqlalchemy import Boolean, Float, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -17,6 +17,9 @@ def _now() -> datetime:
 
 class EvalTask(Base):
     __tablename__ = "eval_tasks"
+    __table_args__ = (
+        Index("ix_eval_tasks_suite_status_created", "suite_id", "status", "created_at"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     prompt: Mapped[str] = mapped_column(Text, nullable=False)
@@ -37,6 +40,10 @@ class EvalTask(Base):
 
 class ModelRun(Base):
     __tablename__ = "model_runs"
+    __table_args__ = (
+        Index("ix_model_runs_task_status", "task_id", "status"),
+        Index("ix_model_runs_model_status", "model", "status"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     task_id: Mapped[str] = mapped_column(String(36), ForeignKey("eval_tasks.id"), nullable=False)
@@ -65,7 +72,10 @@ class JudgeResult(Base):
     __tablename__ = "judge_results"
     # One row per criterion per run. Duplicate rows previously let a second scoring path
     # inflate denominators (pyramids_giza had 16 rows for 8 criteria).
-    __table_args__ = (UniqueConstraint("run_id", "criterion_id", name="uq_judge_run_criterion"),)
+    __table_args__ = (
+        UniqueConstraint("run_id", "criterion_id", name="uq_judge_run_criterion"),
+        Index("ix_judge_results_run_evidence", "run_id", "evidence_type"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     run_id: Mapped[str] = mapped_column(String(36), ForeignKey("model_runs.id"), nullable=False)

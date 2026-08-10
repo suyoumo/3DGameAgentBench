@@ -1,4 +1,5 @@
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from pydantic_settings import BaseSettings
 
@@ -106,6 +107,32 @@ HARNESS_PRESETS: dict[str, dict] = {
 }
 
 
+@dataclass(frozen=True, slots=True)
+class HarnessSpec:
+    """Typed, read-only view of one CLI integration."""
+
+    id: str
+    display_name: str
+    binary: str
+    args_template: tuple[str, ...]
+    stdin_prompt: bool
+    cwd_arg: str | None = None
+
+
+def get_harness_spec(harness_id: str) -> HarnessSpec | None:
+    raw = HARNESS_PRESETS.get(harness_id)
+    if raw is None:
+        return None
+    return HarnessSpec(
+        id=harness_id,
+        display_name=raw["display_name"],
+        binary=raw["binary"],
+        args_template=tuple(raw["args_template"]),
+        stdin_prompt=bool(raw["stdin_prompt"]),
+        cwd_arg=raw.get("cwd_arg"),
+    )
+
+
 # Per-invocation generation controls supported by each CLI integration.  These
 # are deliberately capability-gated: passing an unknown flag to an agent CLI
 # can either fail the run or, worse, be silently ignored and make two variants
@@ -127,10 +154,10 @@ GENERATION_PARAMETER_SPECS: dict[str, dict[str, dict[str, float | int]]] = {
 
 
 def generation_parameter_specs(harness_id: str) -> dict[str, dict[str, float | int]]:
-    harness = HARNESS_PRESETS.get(harness_id)
-    if not harness:
+    harness = get_harness_spec(harness_id)
+    if harness is None:
         return {}
-    return GENERATION_PARAMETER_SPECS.get(harness["binary"], {})
+    return GENERATION_PARAMETER_SPECS.get(harness.binary, {})
 
 
 def validate_generation_parameters(
@@ -172,6 +199,10 @@ class Settings(BaseSettings):
     # the harness, not the generated code, so the browser must be given a hardware GL path.
     playwright_gpu: bool = True
     server_port: int = 8400
+    preview_host: str = "127.0.0.1"
+    preview_port: int = 8401
+    preview_origin: str | None = None
+    preview_server_enabled: bool = True
 
     model_config = {"env_prefix": "ARENA_"}
 
