@@ -246,7 +246,7 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .draft-round-item { border-top: 1px solid #333; padding: 0.5rem 0; }
 .draft-round-item.selected { border-left: 3px solid #4a9eff; padding-left: 0.5rem; }
 .draft-round-select { width: 100%; text-align: left; background: transparent; padding: 0.25rem; }
-.draft-round-item p, .draft-helper { color: #aaa; font-size: 0.75rem; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.draft-round-item p, .draft-helper, .lane-entry-reason { color: #aaa; font-size: 0.75rem; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .draft-round-actions { display: flex; flex-wrap: wrap; gap: 0.25rem; margin-top: 0.4rem; }
 .draft-round-actions button { font-size: 0.7rem; padding: 0.3rem 0.45rem; }
 .draft-editor { min-width: 0; }
@@ -263,7 +263,7 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .draft-validation-group > ol > li { display: flex; gap: 0.5rem; justify-content: space-between; align-items: start; margin: 0.25rem 0; }
 .draft-history summary { cursor: pointer; font-weight: 600; }
 .draft-history-content { margin-top: 0.75rem; overflow-wrap: anywhere; }
-.draft-round-item p, .draft-helper { max-width: 100%; }
+.draft-round-item p, .draft-helper, .lane-entry-reason { max-width: 100%; }
 .lane-entry { background: #12334d; border: 1px solid #4a9eff; color: #d9efff; }
 .lane-workspace { margin-top: 1rem; }
 .lane-header { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; margin-bottom: 1rem; }

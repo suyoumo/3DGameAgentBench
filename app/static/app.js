@@ -850,7 +850,7 @@ function renderDraftWorkspace(message = '', failed = false) {
     const lanes = document.createElement('button'); lanes.type = 'button'; lanes.className = 'lane-entry'; lanes.textContent = '\u914d\u7f6e\u5bf9\u6bd4 Lane';
     const laneBlocked = draftState.dirty || draft.validation_status !== 'ready' || draft.issues?.length;
     lanes.disabled = laneBlocked; lanes.setAttribute('aria-describedby', 'lane-entry-reason'); lanes.addEventListener('click', enterLaneMode);
-    const laneReason = document.createElement('span'); laneReason.id = 'lane-entry-reason'; laneReason.className = 'draft-helper';
+    const laneReason = document.createElement('span'); laneReason.id = 'lane-entry-reason'; laneReason.className = 'lane-entry-reason';
     laneReason.textContent = laneBlocked ? '\u8bf7\u5148\u4fdd\u5b58\u5e76\u5b8c\u6210\u4efb\u52a1\u8349\u7a3f\u540e\u518d\u914d\u7f6e Lane\u3002' : '\u4e3a\u5df2\u4fdd\u5b58\u7684\u4efb\u52a1\u521d\u59cb\u5316\u5bf9\u6bd4 Lane\u3002';
     const status = document.createElement('p'); status.setAttribute('aria-live', 'polite'); status.textContent = message || draftState.saveMessage || (draft.validation_status !== 'ready' || draft.issues?.length ? `\u5c1a\u6709 ${draft.issues?.length || 1} \u9879\u5f85\u5b8c\u5584\u3002` : '\u5f53\u524d\u8349\u7a3f\u53ef\u8fdb\u5165\u4e0b\u4e00\u9636\u6bb5');
     header.append(back, titleLabel, save, lanes, laneReason, status);

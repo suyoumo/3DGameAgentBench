@@ -137,6 +137,8 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
     def test_lane_mode_scoring_context_is_read_only_and_requests_no_preview(self):
         context, page = self._page()
         try:
+            self.assertEqual(page.locator(".draft-helper").count(), 1)
+            self.assertEqual(page.locator("#lane-entry-reason.lane-entry-reason").count(), 1)
             page.evaluate("window.__laneRequests = []")
             page.get_by_role("button", name="配置对比 Lane").click()
             page.get_by_text("评分上下文（只读）").wait_for()
