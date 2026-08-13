@@ -151,6 +151,101 @@ while not stop.exists():
             self.assertNotEqual(*observed_cwds)
             self.assertTrue(all(path.is_relative_to(sandbox.resolve()) for path in observed_cwds))
 
+    def test_probe_process_tree_primitives_are_fail_closed_per_platform(self):
+        events: list[str] = []
+
+        class Process:
+            returncode = 0
+
+            async def wait(self):
+                return 0
+
+        async def create_subprocess_exec(*args, **kwargs):
+            events.append("launch")
+            self.assertEqual(kwargs["creationflags"], authoring_adapters.CREATE_SUSPENDED)
+            return Process()
+
+        def assign_and_resume(job, process):
+            self.assertEqual(events, ["job", "launch"])
+            events.append("assign-and-resume")
+
+        async def start_windows_probe():
+            with patch.object(authoring_adapters.os, "name", "nt"), patch.object(
+                authoring_adapters,
+                "_new_kill_on_close_job",
+                side_effect=lambda: events.append("job") or "job-handle",
+            ), patch.object(
+                authoring_adapters,
+                "_assign_and_resume_windows_process",
+                side_effect=assign_and_resume,
+            ), patch(
+                "app.services.authoring_adapters.asyncio.create_subprocess_exec",
+                new=create_subprocess_exec,
+            ):
+                return await authoring_adapters._start_owned_probe(
+                    _spec(),
+                    cwd=Path.cwd(),
+                    env={"PATH": "safe"},
+                )
+
+        tree = asyncio.run(start_windows_probe())
+        self.assertEqual(events, ["job", "launch", "assign-and-resume"])
+
+        async def unavailable_ownership(*args, **kwargs):
+            raise RuntimeError("ownership primitive unavailable")
+
+        with tempfile.TemporaryDirectory() as temporary_directory, patch.object(
+            authoring_adapters,
+            "settings",
+            SimpleNamespace(sandbox_dir=Path(temporary_directory) / "sandbox"),
+        ), patch.object(authoring_adapters, "_start_owned_probe", new=unavailable_ownership):
+            probe = asyncio.run(authoring_adapters.probe_authoring_adapter(_spec()))
+        self.assertFalse(probe.available)
+        self.assertEqual(probe.reason, "version_probe_failed")
+
+    def test_exec_probe_output_environment_and_public_error_remain_bounded(self):
+        secret = "fixture-secret-value"
+
+        class Stream:
+            async def read(self, size):
+                return b"x" * size
+
+        class Process:
+            returncode = 0
+            stdout = Stream()
+            stderr = Stream()
+
+            async def wait(self):
+                return 0
+
+        class Tree:
+            process = Process()
+            terminated = False
+
+            async def terminate_and_reap(self):
+                self.terminated = True
+
+        tree = Tree()
+
+        async def start_owned_probe(spec, *, cwd, env):
+            self.assertEqual(set(env), {"PATH"})
+            self.assertFalse(any(value == secret for value in env.values()))
+            return tree
+
+        with tempfile.TemporaryDirectory() as temporary_directory, patch.dict(
+            os.environ,
+            {"PATH": "safe-path", "UNRELATED_SECRET": secret},
+            clear=True,
+        ), patch.object(
+            authoring_adapters,
+            "settings",
+            SimpleNamespace(sandbox_dir=Path(temporary_directory) / "sandbox"),
+        ), patch.object(authoring_adapters, "_start_owned_probe", new=start_owned_probe):
+            probe = asyncio.run(authoring_adapters.probe_authoring_adapter(_spec()))
+        self.assertEqual(probe.reason, "version_probe_output_limited")
+        self.assertTrue(tree.terminated)
+        self.assertNotIn(secret, repr(probe))
+
     def test_registry_status_is_unique_current_and_versioned(self):
         first = _spec(adapter_id="one")
         second = _spec(adapter_id="two")
@@ -211,17 +306,25 @@ while not stop.exists():
             def kill(self):
                 raise AssertionError("successful process must not be killed")
 
-        async def create_subprocess_exec(binary, *argv, **kwargs):
-            self.assertEqual((binary, *argv), (spec.binary, "--version"))
-            self.assertEqual(kwargs["cwd"], str(authoring_adapters.AUTHORING_PROBE_CWD))
-            self.assertEqual(set(kwargs["env"]), {"PATH"})
-            self.assertEqual(kwargs["limit"], authoring_adapters.PROBE_OUTPUT_BYTES)
-            return Process()
+        class Tree:
+            process = Process()
 
-        with patch.dict(os.environ, {"PATH": secret}, clear=True), patch(
-            "app.services.authoring_adapters.asyncio.create_subprocess_exec",
-            new=create_subprocess_exec,
-        ):
+            async def terminate_and_reap(self):
+                return None
+
+        async def start_owned_probe(*args, **kwargs):
+            self.assertEqual(set(kwargs["env"]), {"PATH"})
+            return Tree()
+
+        with tempfile.TemporaryDirectory() as temporary_directory, patch.dict(
+            os.environ,
+            {"PATH": secret},
+            clear=True,
+        ), patch.object(
+            authoring_adapters,
+            "settings",
+            SimpleNamespace(sandbox_dir=Path(temporary_directory) / "sandbox"),
+        ), patch.object(authoring_adapters, "_start_owned_probe", new=start_owned_probe):
             probe = asyncio.run(authoring_adapters.probe_authoring_adapter(spec))
         self.assertTrue(probe.available)
         self.assertNotIn(secret, repr(probe))

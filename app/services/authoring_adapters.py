@@ -230,6 +230,22 @@ if os.name == "nt":
                 await asyncio.to_thread(_close_handle, job)
             await asyncio.wait_for(self.process.wait(), timeout=PROBE_TREE_REAP_SECONDS)
 
+else:
+    def _new_kill_on_close_job():
+        raise OSError("Windows Job Objects are unavailable")
+
+    def _assign_and_resume_windows_process(job, process) -> None:
+        raise OSError("Windows Job Objects are unavailable")
+
+    class _WindowsOwnedProbeTree(_OwnedProbeTree):
+        def __init__(self, process, job):
+            super().__init__(process)
+            self._job = job
+
+        async def terminate_and_reap(self) -> None:
+            self._job = None
+            await asyncio.wait_for(self.process.wait(), timeout=PROBE_TREE_REAP_SECONDS)
+
 
 async def _start_owned_probe(spec: AuthoringAdapterSpec, *, cwd: Path, env: dict[str, str]) -> _OwnedProbeTree:
     kwargs = {
@@ -316,7 +332,9 @@ async def probe_authoring_adapter(spec: AuthoringAdapterSpec) -> AuthoringAdapte
         if returncode != 0 or not version:
             return AuthoringAdapterProbe(available=False, reason="version_probe_failed")
         return AuthoringAdapterProbe(available=True, version=version[0][:300])
-    except (OSError, asyncio.CancelledError):
+    except asyncio.CancelledError:
+        return AuthoringAdapterProbe(available=False, reason="version_probe_failed")
+    except Exception:
         return AuthoringAdapterProbe(available=False, reason="version_probe_failed")
     finally:
         if tree is not None:

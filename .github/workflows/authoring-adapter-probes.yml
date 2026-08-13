@@ -1,0 +1,33 @@
+name: authoring-adapter-probes
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  native-probe-lifecycle:
+    name: native-probe-lifecycle (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the repository
+        run: python -m pip install .
+      - name: Probe lifecycle contracts
+        run: >-
+          python -m unittest -v
+          tests.test_authoring_adapters.AuthoringAdapterTests.test_timed_probe_terminates_complete_descendant_tree
+          tests.test_authoring_adapters.AuthoringAdapterTests.test_probe_relative_write_is_contained_in_owned_sandbox
+          tests.test_authoring_adapters.AuthoringAdapterTests.test_concurrent_probes_own_disjoint_trees_and_directories
+          tests.test_authoring_adapters.AuthoringAdapterTests.test_probe_process_tree_primitives_are_fail_closed_per_platform
+          tests.test_authoring_adapters.AuthoringAdapterTests.test_exec_probe_output_environment_and_public_error_remain_bounded
+          tests.test_authoring_adapters.AuthoringAdapterTests.test_exec_probe_is_bounded_and_redacted
+          tests.test_authoring_adapters.AuthoringAdapterTests.test_registry_status_is_unique_current_and_versioned
+          tests.test_authoring_adapters.AuthoringAdapterTests.test_custom_requires_current_all_six_enforced_controls
