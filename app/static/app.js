@@ -36,10 +36,10 @@ function captureWorkspaceOperation() {
     };
 }
 
-function workspaceOperationIsCurrent(operation) {
+function workspaceOperationIsCurrent(operation, requireEditGeneration = false) {
     return operation.generation === draftState.workspaceGeneration
         && operation.activeId === (draftState.active?.id || null)
-        && operation.editGeneration === draftState.editGeneration;
+        && (!requireEditGeneration || operation.editGeneration === draftState.editGeneration);
 }
 
 async function loadRuntimeConfig() {
@@ -127,13 +127,13 @@ async function createDraft() {
 async function createDraftNow() {
     const operation = captureWorkspaceOperation();
     const response = await fetch(`${API}/api/drafts`, { method: 'POST' });
-    if (!workspaceOperationIsCurrent(operation)) {
+    if (!workspaceOperationIsCurrent(operation, true)) {
         await loadDrafts();
         return null;
     }
     if (!response.ok) throw new Error('无法新建任务草稿');
     const created = await response.json();
-    if (!workspaceOperationIsCurrent(operation)) {
+    if (!workspaceOperationIsCurrent(operation, true)) {
         await loadDrafts();
         return null;
     }
@@ -142,7 +142,7 @@ async function createDraftNow() {
     draftState.editGeneration = 0;
     await loadDrafts();
     const applied = captureWorkspaceOperation();
-    if (!workspaceOperationIsCurrent(applied)) return null;
+    if (!workspaceOperationIsCurrent(applied, true)) return null;
     renderDraftWorkspace();
     scheduleDraftValidation();
     loadDraftHistory();
@@ -866,13 +866,13 @@ async function duplicateDraftNow(draftId) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ base_revision: draft.revision }),
     });
-    if (!workspaceOperationIsCurrent(operation)) {
+    if (!workspaceOperationIsCurrent(operation, true)) {
         await loadDrafts();
         return null;
     }
     if (!response.ok) throw new Error(response.status === 409 ? '\u590d\u5236\u51b2\u7a81' : '\u590d\u5236\u5931\u8d25');
     const copied = await response.json();
-    if (!workspaceOperationIsCurrent(operation)) {
+    if (!workspaceOperationIsCurrent(operation, true)) {
         await loadDrafts();
         return null;
     }
@@ -881,7 +881,7 @@ async function duplicateDraftNow(draftId) {
     draftState.editGeneration = 0;
     await loadDrafts();
     const applied = captureWorkspaceOperation();
-    if (!workspaceOperationIsCurrent(applied)) return null;
+    if (!workspaceOperationIsCurrent(applied, true)) return null;
     renderDraftWorkspace('\u5df2\u590d\u5236\u5e76\u6253\u5f00\u65b0\u8349\u7a3f\u3002');
     return copied;
 }

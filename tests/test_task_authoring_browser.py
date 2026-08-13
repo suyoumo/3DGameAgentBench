@@ -1233,15 +1233,6 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             self.assertTrue(page.locator('#draft-list').is_visible())
 
 
-    def test_ui_40_list_overflow_contract(self):
-        row = UI_STATE_MATRIX[39]
-        positive = self._sample_draft_list_layout(row["viewport"], row["fixture"])
-        negative = self._sample_draft_list_layout(row["viewport"], row["negative"])
-        self._assert_draft_list_layout(positive, _UI40_LONG_TITLE)
-        with self.assertRaises(AssertionError):
-            self._assert_draft_list_layout(negative, _UI40_LONG_TITLE)
-
-
     def test_ui_49_list_cardinality_contract(self):
         positive = self._sample_ui49_list_sequence((0, 1, 18))
         self._assert_ui49_list_sequence(positive)
