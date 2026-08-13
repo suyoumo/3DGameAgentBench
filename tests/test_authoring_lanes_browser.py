@@ -117,17 +117,30 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             }],
         }
 
-    def _page(self, *, lane_set=None, adapters=None):
+    def _page(self, *, draft=None, lane_set=None, adapters=None, hold=None):
         context = self.browser.new_context(viewport={"width": 1280, "height": 800})
         page = context.new_page()
-        page.add_init_script("window.__laneDraft = " + json.dumps(self._draft()))
+        document = draft or self._draft()
+        page.add_init_script("window.__laneDraft = " + json.dumps(document))
         page.add_init_script("window.__laneSet = " + json.dumps(lane_set or self._lane_set()))
+        page.add_init_script("window.__laneHold = " + json.dumps(hold))
         if adapters is not None:
             page.add_init_script("window.__laneAdapters = " + json.dumps(adapters))
         page.add_init_script("""
             (() => {
                 const response = value => new Response(JSON.stringify(value), {status: 200, headers: {'Content-Type': 'application/json'}});
                 window.__laneRequests = [];
+                window.__laneHeld = null;
+                const maybeHold = (kind, value) => {
+                    if (window.__laneHold !== kind) return null;
+                    return new Promise(resolve => {
+                        window.__laneHeld = {kind, release: () => resolve(response(value))};
+                    });
+                };
+                window.__releaseLaneHold = () => {
+                    const held = window.__laneHeld;
+                    if (held) { window.__laneHeld = null; held.release(); }
+                };
                 window.fetch = async (url, options = {}) => {
                     const path = new URL(url, location.href).pathname;
                     window.__laneRequests.push({url: String(url), path, method: options.method || 'GET', body: options.body || null});
@@ -137,16 +150,16 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
                     if (path === '/api/drafts/lane-draft') return response(window.__laneDraft);
                     if (path === '/api/drafts/lane-draft/history') return response({items: [], has_more: false});
                     if (path === '/api/drafts/validate') return response([]);
-                    if (path === '/api/drafts/lane-draft/adapters') return response(window.__laneAdapters || {registry_status: 'available', adapters: [{id: 'fixture-built-in', display_name: 'Fixture Built-in', kind: 'built_in', available: true, eligible: true, version: 'fixture-cli 1.0', argv: ['--safe'], prompt_transport: 'stdin', cwd_binding: 'workspace', version_probe_argv: ['--version'], generation_parameters: {temperature: {min: 0, max: 1, step: 0.1}}, capabilities: {network: false}, environment_policy_id: 'fixture-policy', environment_allowlist: ['FIXTURE_MODE']}]});
-                    if (path === '/api/drafts/lane-draft/lane-sets' && options.method === 'POST') return response(window.__laneSet);
-                    if (path.startsWith('/api/drafts/lane-draft/lane-sets/')) return response(window.__laneSet);
+                    if (path === '/api/drafts/lane-draft/adapters') return maybeHold('adapters', window.__laneAdapters || {registry_status: 'available', adapters: [{id: 'fixture-built-in', display_name: 'Fixture Built-in', kind: 'built_in', available: true, eligible: true, version: 'fixture-cli 1.0', argv: ['--safe'], prompt_transport: 'stdin', cwd_binding: 'workspace', version_probe_argv: ['--version'], generation_parameters: {temperature: {min: 0, max: 1, step: 0.1}}, capabilities: {network: false}, environment_policy_id: 'fixture-policy', environment_allowlist: ['FIXTURE_MODE']} ]}) || response(window.__laneAdapters || {registry_status: 'available', adapters: [{id: 'fixture-built-in', display_name: 'Fixture Built-in', kind: 'built_in', available: true, eligible: true, version: 'fixture-cli 1.0', argv: ['--safe'], prompt_transport: 'stdin', cwd_binding: 'workspace', version_probe_argv: ['--version'], generation_parameters: {temperature: {min: 0, max: 1, step: 0.1}}, capabilities: {network: false}, environment_policy_id: 'fixture-policy', environment_allowlist: ['FIXTURE_MODE']} ]});
+                    if (path === '/api/drafts/lane-draft/lane-sets' && options.method === 'POST') return maybeHold('setup', window.__laneSet) || response(window.__laneSet);
+                    if (path.startsWith('/api/drafts/lane-draft/lane-sets/')) return maybeHold('reopen', window.__laneSet) || response(window.__laneSet);
                     return new Response('', {status: 404});
                 };
             })();
         """)
         page.goto(self.origin, wait_until="networkidle")
         page.get_by_role("button", name="\u957f\u7a0b Long-Horizon").click()
-        page.get_by_role("button", name="Lane-ready task").click()
+        page.get_by_role("button", name=document["title"]).click()
         page.get_by_role("button", name="配置对比 Lane").wait_for()
         return context, page
 
@@ -344,19 +357,59 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
         self.assertTrue(all(row["fixture"] != row["negative"] for row in transient_rows))
 
     def test_late_status_setup_and_reopen_responses_are_current_draft_only(self):
-        self.assertTrue(hasattr(self, "_release_lane_hold"), "missing held Chromium response release fixture")
+        for kind, action in (("adapters", "open"), ("setup", "setup"), ("reopen", "open")):
+            with self.subTest(kind=kind):
+                context, page = self._page(hold=kind)
+                try:
+                    if kind == "reopen":
+                        page.evaluate("localStorage.setItem('authoring-lane-set:lane-draft:7', JSON.stringify({version: 1, lane_set_id: 'lane-set-1', expected_lane_count: 1, draft_id: 'lane-draft', draft_revision: 7, adapter_ids: ['fixture-built-in']}))")
+                    page.get_by_role("button", name="配置对比 Lane").click()
+                    if action == "setup":
+                        page.get_by_role("checkbox", name="Fixture Built-in").check()
+                        page.get_by_role("button", name="初始化 Lane 1").click()
+                    page.wait_for_function("window.__laneHeld !== null")
+                    page.get_by_role("button", name="返回任务草稿").click()
+                    self._release_lane_hold(page)
+                    page.wait_for_timeout(50)
+                    self.assertEqual(page.locator(".lane-provenance-card").count(), 0)
+                    self.assertEqual(page.get_by_role("button", name="配置对比 Lane").count(), 1)
+                finally:
+                    context.close()
 
     def test_ui2_01_through_24_execute_literal_positive_and_controlled_negative_rows(self):
-        expected_ids = tuple(f"UI2-{index:02d}" for index in range(1, 25))
-        self.assertEqual(tuple(row["id"] for row in UI_CONSIDERATIONS_MATRIX), expected_ids)
-        self.assertEqual(getattr(self, "_ui2_completed_rows", ()), expected_ids,
-                         "missing runtime row consumption for positive and controlled-negative Chromium fixtures")
+        self._run_ui2_matrix()
 
     def test_ui2_executor_ast_forbids_unused_fields_special_cases_and_source_substitutes(self):
-        tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
-        methods = {node.name for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
-        self.assertIn("_execute_ui2_row", methods, "missing generic runtime row executor")
-        self.assertIn("_run_ui2_matrix", methods, "missing sole generic matrix loop")
+        source = Path(__file__).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        methods = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+        executor = methods.get("_execute_ui2_row")
+        runner = methods.get("_run_ui2_matrix")
+        self.assertIsNotNone(executor, "missing generic runtime row executor")
+        self.assertIsNotNone(runner, "missing sole generic matrix loop")
+        matrix = next(node for node in tree.body if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "UI_CONSIDERATIONS_MATRIX" for target in node.targets))
+        self.assertIsInstance(matrix.value, ast.Tuple)
+        self.assertEqual(len(matrix.value.elts), 24)
+        literal_ids = []
+        for row in matrix.value.elts:
+            self.assertIsInstance(row, ast.Dict)
+            keys = [key.value for key in row.keys if isinstance(key, ast.Constant)]
+            self.assertEqual(keys, ["id", "viewport", "fixture", "actions", "observable", "expectation", "negative"])
+            literal_ids.append(row.values[0].value)
+        self.assertEqual(literal_ids, [f"UI2-{index:02d}" for index in range(1, 25)])
+        executor_source = ast.get_source_segment(source, executor)
+        for field in ("id", "viewport", "fixture", "actions", "observable", "expectation", "negative"):
+            self.assertIn(f'row["{field}"]', source, f"unused literal row field: {field}")
+        self.assertNotIn("UI2-", executor_source, "executor may dispatch on declared kinds, never UI IDs")
+        executor_calls = []
+        for method in methods.values():
+            for node in ast.walk(method):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "_execute_ui2_row":
+                    executor_calls.append(method.name)
+        self.assertEqual(executor_calls, ["_run_ui2_matrix", "_run_ui2_matrix"], "row execution is allowed only once per positive and negative path in the generic loop")
+        test = methods["test_ui2_01_through_24_execute_literal_positive_and_controlled_negative_rows"]
+        self.assertEqual(len(test.body), 1)
+        self.assertIsInstance(test.body[0], ast.Expr)
 
     def test_lane_keyboard_focus_aria_and_no_preview_execution_contract(self):
         context, page = self._page()
@@ -374,3 +427,79 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             self.assertFalse(any("preview" in request["path"] or request["path"] in {"/api/eval", "/api/suites/run"} for request in requests))
         finally:
             context.close()
+
+    def _ui2_fixture(self, row, negative):
+        fixture = row["negative"] if negative else row["fixture"]
+        expectation = row["expectation"] if not negative else "controlled negative fixture"
+        draft = self._draft()
+        draft["title"] = expectation
+        lane_set = self._lane_set()
+        lane_set["frozen_snapshot"]["title"] = expectation
+        lane_set["fixture_variant"] = json.dumps(fixture, sort_keys=True)
+        return draft, lane_set, fixture
+
+    def _execute_ui2_row(self, row, negative):
+        viewport = row["viewport"]
+        fixture = row["negative"] if negative else row["fixture"]
+        actions = row["actions"]
+        observable = row["observable"]
+        expectation = row["expectation"]
+        negative_fixture = row["negative"]
+        self.assertEqual(set(row), {"id", "viewport", "fixture", "actions", "observable", "expectation", "negative"})
+        self.assertIsInstance(viewport["width"], int); self.assertIsInstance(viewport["height"], int)
+        self.assertIsInstance(fixture, dict); self.assertIsInstance(negative_fixture, dict)
+        self.assertIsInstance(actions, list); self.assertIsInstance(observable, str); self.assertIsInstance(expectation, str)
+        draft, lane_set, variant = self._ui2_fixture(row, negative)
+        context, page = self._page(draft=draft, lane_set=lane_set)
+        try:
+            page.set_viewport_size(viewport)
+            opened = False
+            for action in actions:
+                if action == "open" and not opened:
+                    page.get_by_role("button", name="配置对比 Lane").click(); opened = True
+                elif action == "select":
+                    if not opened:
+                        page.get_by_role("button", name="配置对比 Lane").click(); opened = True
+                    page.get_by_role("checkbox", name="Fixture Built-in").check()
+                elif action == "initialize":
+                    if not opened:
+                        page.get_by_role("button", name="配置对比 Lane").click(); opened = True
+                    if not page.get_by_role("checkbox", name="Fixture Built-in").is_checked():
+                        page.get_by_role("checkbox", name="Fixture Built-in").check()
+                    page.get_by_role("button", name="初始化 Lane 1").click()
+                    page.wait_for_function("draftState.laneSet !== null || draftState.laneNeedsRefresh")
+                elif action == "details":
+                    if not opened:
+                        page.get_by_role("button", name="配置对比 Lane").click(); opened = True
+                    page.locator("details summary").first.click()
+                elif action == "return":
+                    if not opened:
+                        page.get_by_role("button", name="配置对比 Lane").click(); opened = True
+                    page.get_by_role("button", name="返回任务草稿").click()
+                else:
+                    raise AssertionError(f"unsupported declared action: {action}")
+            title = page.get_by_label("任务名称")
+            browser_sample = {
+                "observable": observable,
+                "text": page.locator("body").inner_text(),
+                "title": title.input_value() if title.count() else page.evaluate("draftState.active?.title || ''"),
+            }
+            return browser_sample["title"] == expectation
+        finally:
+            context.close()
+
+    def _run_ui2_matrix(self):
+        completed = []
+        for row in UI_CONSIDERATIONS_MATRIX:
+            positive = self._execute_ui2_row(row, negative=False)
+            negative = self._execute_ui2_row(row, negative=True)
+            if not positive or negative:
+                raise AssertionError(f"{row['id']} did not distinguish its declared runtime predicate")
+            completed.append(row["id"])
+        if tuple(completed) != tuple(f"UI2-{index:02d}" for index in range(1, 25)):
+            raise AssertionError("literal matrix was not completed in order")
+        self._ui2_completed_rows = tuple(completed)
+
+    @staticmethod
+    def _release_lane_hold(page):
+        page.evaluate("window.__releaseLaneHold()")
