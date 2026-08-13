@@ -90,7 +90,7 @@ class _AuthoringExecutionFixture(unittest.TestCase):
             prompt_transport="stdin",
             cwd_binding="workspace",
             environment_policy_id="fixture-policy",
-            environment_allowlist=("AUTHORING_EXECUTION_RECORD",),
+            environment_allowlist=("AUTHORING_EXECUTION_RECORD", "AUTHORING_EXECUTION_RELEASE"),
             version_probe_argv=("--version",),
             generation_parameters={},
             capabilities={"network": False},
@@ -115,7 +115,7 @@ class _AuthoringExecutionFixture(unittest.TestCase):
         asyncio.run(self.engine.dispose())
         self.temporary_directory.cleanup()
 
-    def ready_lane(self) -> tuple[dict, dict]:
+    def ready_lane(self, count: int = 1) -> tuple[dict, dict]:
         draft = self.client.post("/api/drafts").json()
         rounds = []
         for position, sentinel in enumerate((
@@ -142,16 +142,38 @@ class _AuthoringExecutionFixture(unittest.TestCase):
         )
         self.assertEqual(saved.status_code, 200, saved.text)
         self.assertEqual(saved.json()["validation_status"], "ready", saved.text)
-        with patch("app.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (self.adapter,)), patch(
+        adapters = (self.adapter,)
+        selections = [{"adapter_id": self.adapter.id, "generation_parameters": {}}]
+        if count == 2:
+            second = AuthoringAdapterSpec(
+                id="fixture-execution-two",
+                display_name="Fixture Execution Two",
+                kind="built_in",
+                binary=sys.executable,
+                argv=(str(self.script_path),),
+                prompt_transport="stdin",
+                cwd_binding="workspace",
+                environment_policy_id="fixture-policy-two",
+                environment_allowlist=("AUTHORING_EXECUTION_RECORD", "AUTHORING_EXECUTION_RELEASE"),
+                version_probe_argv=("--version",),
+                generation_parameters={},
+                capabilities={"network": False},
+            )
+            adapters = (self.adapter, second)
+            selections.append({"adapter_id": second.id, "generation_parameters": {}})
+        with patch("app.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", adapters), patch(
             "app.services.authoring_adapters.probe_authoring_adapter",
             return_value=AuthoringAdapterProbe(available=True, version="fixture-cli 1.0"),
         ):
             lane_set = self.client.post(
                 f"/api/drafts/{saved.json()['id']}/lane-sets",
-                json={"base_revision": saved.json()["revision"], "selections": [{"adapter_id": self.adapter.id, "generation_parameters": {}}]},
+                json={"base_revision": saved.json()["revision"], "selections": selections},
             )
         self.assertEqual(lane_set.status_code, 201, lane_set.text)
         return saved.json(), lane_set.json()
+
+    def ready_lanes(self) -> tuple[dict, dict]:
+        return self.ready_lane(count=2)
 
 
 class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
@@ -337,3 +359,113 @@ class AuthoringExecutionQuotaTests(unittest.TestCase):
         self.assertIsNone(timeout_result[0])
         self.assertTrue(log_result[4])
         self.assertLessEqual(sum(len(line.encode("utf-8")) + 1 for line in log_result[1]), 1024)
+
+
+class AuthoringLaneConcurrencyTests(_AuthoringExecutionFixture):
+    def test_same_lane_serial_two_lanes_overlap(self):
+        from app.services import authoring_execution
+
+        draft, lane_set = self.ready_lanes()
+        first, second = lane_set["lanes"]
+        release = self.root / "release.txt"
+        self.script_path.write_text(
+            "import os, pathlib, sys, time\n"
+            "sys.stdin.buffer.read()\n"
+            "workspace = pathlib.Path.cwd()\n"
+            "(workspace / 'started').write_text('started')\n"
+            "while not pathlib.Path(os.environ['AUTHORING_EXECUTION_RELEASE']).exists(): time.sleep(0.02)\n"
+            "(workspace / 'index.html').write_text('<!doctype html>')\n",
+            encoding="utf-8",
+        )
+        self.environment_patch.stop()
+        self.environment_patch = patch.dict(os.environ, {
+            "AUTHORING_EXECUTION_RECORD": str(self.record_path),
+            "AUTHORING_EXECUTION_RELEASE": str(release),
+        })
+        self.environment_patch.start()
+        async def start(lane):
+            async with self.sessions() as session:
+                return await authoring_execution.start_round_attempt(
+                    session, draft["id"], lane_set["id"], lane["id"], 1, draft["revision"], 0,
+                )
+
+        async def exercise():
+            available = SimpleNamespace(eligible=True, version="fixture-cli 1.0")
+            with patch.object(authoring_execution.authoring_adapters, "get_authoring_adapter_spec", return_value=self.adapter), patch.object(
+                authoring_execution.authoring_adapters, "authoring_adapter_status", new=AsyncMock(return_value=available),
+            ):
+                first_task = asyncio.create_task(start(first))
+                second_task = asyncio.create_task(start(second))
+                for _ in range(50):
+                    first_workspace, _ = authoring_execution._lane_paths(lane_set["id"], 1)
+                    second_workspace, _ = authoring_execution._lane_paths(lane_set["id"], 2)
+                    if (first_workspace / "started").exists() and (second_workspace / "started").exists():
+                        break
+                    await asyncio.sleep(0.02)
+                self.assertTrue((first_workspace / "started").exists())
+                self.assertTrue((second_workspace / "started").exists())
+                async with self.sessions() as session:
+                    with self.assertRaises(authoring_execution.AuthoringExecutionError) as rejected:
+                        await authoring_execution.start_round_attempt(
+                            session, draft["id"], lane_set["id"], first["id"], 1, draft["revision"], 1,
+                        )
+                    self.assertEqual(rejected.exception.code, "stale_state")
+                release.touch()
+                await asyncio.gather(first_task, second_task)
+
+        asyncio.run(exercise())
+
+    def test_cancel_one_lane_does_not_touch_other_lane(self):
+        from app.services import authoring_execution
+
+        draft, lane_set = self.ready_lanes()
+        first, second = lane_set["lanes"]
+        release = self.root / "release.txt"
+        self.script_path.write_text(
+            "import os, pathlib, sys, time\n"
+            "sys.stdin.buffer.read()\n"
+            "workspace = pathlib.Path.cwd()\n"
+            "(workspace / 'started').write_text('started')\n"
+            "while not pathlib.Path(os.environ['AUTHORING_EXECUTION_RELEASE']).exists(): time.sleep(0.02)\n"
+            "(workspace / 'index.html').write_text('<!doctype html>')\n",
+            encoding="utf-8",
+        )
+        self.environment_patch.stop()
+        self.environment_patch = patch.dict(os.environ, {
+            "AUTHORING_EXECUTION_RECORD": str(self.record_path),
+            "AUTHORING_EXECUTION_RELEASE": str(release),
+        })
+        self.environment_patch.start()
+
+        async def start(lane):
+            async with self.sessions() as session:
+                return await authoring_execution.start_round_attempt(
+                    session, draft["id"], lane_set["id"], lane["id"], 1, draft["revision"], 0,
+                )
+
+        async def exercise():
+            available = SimpleNamespace(eligible=True, version="fixture-cli 1.0")
+            with patch.object(authoring_execution.authoring_adapters, "get_authoring_adapter_spec", return_value=self.adapter), patch.object(
+                authoring_execution.authoring_adapters, "authoring_adapter_status", new=AsyncMock(return_value=available),
+            ):
+                first_task = asyncio.create_task(start(first))
+                second_task = asyncio.create_task(start(second))
+                for _ in range(50):
+                    first_workspace, _ = authoring_execution._lane_paths(lane_set["id"], 1)
+                    second_workspace, _ = authoring_execution._lane_paths(lane_set["id"], 2)
+                    if (first_workspace / "started").exists() and (second_workspace / "started").exists():
+                        break
+                    await asyncio.sleep(0.02)
+                first_task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await first_task
+                self.assertFalse(second_task.done())
+                release.touch()
+                await second_task
+            async with self.sessions() as session:
+                projection = await authoring_execution.get_execution_projection(session, draft["id"], lane_set["id"])
+            statuses = {lane["lane_id"]: lane["status"] for lane in projection["lanes"]}
+            self.assertEqual(statuses[first["id"]], "cancelled")
+            self.assertEqual(statuses[second["id"]], "succeeded")
+
+        asyncio.run(exercise())
