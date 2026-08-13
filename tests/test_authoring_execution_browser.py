@@ -92,7 +92,7 @@ class AuthoringExecutionPublicContractBrowserTests(unittest.TestCase):
                 [f"authoring-lane-set:{draft['id']}:{draft['revision']}", binding],
             )
             page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
-            page.get_by_text("Fixture Built-in").wait_for()
+            page.get_by_text("Fixture Built-in", exact=True).wait_for()
             self.assertEqual(page.locator(".lane-provenance-card").count(), 1)
             self.assertEqual(page.get_by_role("button", name="Start round").count(), 1)
             rendered = page.locator("body").inner_text()
