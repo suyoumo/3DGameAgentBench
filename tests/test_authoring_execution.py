@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -151,3 +151,59 @@ class AuthoringPromptIsolationTests(_AuthoringExecutionFixture):
         self.assertNotIn("ROUND-TWO-MUST-NOT-LEAK", record["stdin"])
         self.assertNotIn("ROUND-THREE-MUST-NOT-LEAK", record["stdin"])
         self.assertNotIn("User request:", record["stdin"])
+
+
+class AuthoringExecutionAPITests(_AuthoringExecutionFixture):
+    def _start_url(self, draft: dict, lane_set: dict) -> str:
+        return f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane_set['lanes'][0]['id']}/rounds/1/attempts"
+
+    def test_start_and_reload_use_id_only_public_contract(self):
+        draft, lane_set = self.ready_lane()
+        response = self.client.post(
+            self._start_url(draft, lane_set),
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+        )
+        self.assertEqual(response.status_code, 202, response.text)
+        self.assertEqual(set(response.json()), {"attempt_id", "state_generation"})
+        reloaded = self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/execution")
+        self.assertEqual(reloaded.status_code, 200, reloaded.text)
+        rendered = json.dumps({"start": response.json(), "projection": reloaded.json()})
+        for private in ("binary", "argv", "cwd", "environment", "owner_token", "workspace", "checkpoint_path", str(self.root)):
+            self.assertNotIn(private, rendered)
+
+    def test_cross_namespace_and_unavailable_adapter_fail_before_launch(self):
+        draft, lane_set = self.ready_lane()
+        other = self.client.post("/api/drafts").json()
+        cross_draft = self.client.post(
+            self._start_url({"id": other["id"]}, lane_set),
+            json={"expected_draft_revision": 1, "expected_state_generation": 0},
+        )
+        self.assertEqual(cross_draft.status_code, 404, cross_draft.text)
+        with patch(
+            "app.services.authoring_adapters.authoring_adapter_status",
+            new=AsyncMock(return_value=type("Status", (), {"eligible": False, "version": None})()),
+        ):
+            unavailable = self.client.post(
+                self._start_url(draft, lane_set),
+                json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+            )
+        self.assertEqual(unavailable.status_code, 503, unavailable.text)
+        self.assertFalse(self.record_path.exists())
+
+    def test_start_rejects_every_private_launch_metadata_family_before_service(self):
+        draft, lane_set = self.ready_lane()
+        payload = {"expected_draft_revision": draft["revision"], "expected_state_generation": 0}
+        private_families = {
+            "binary": "attacker-cli", "argv": ["--unsafe"], "cwd": "C:/secret", "env": {"TOKEN": "secret"},
+            "probe": ["--version"], "probe_argv": ["--version"], "version_probe": "secret",
+            "adapter_config": {"x": 1}, "environment_allowlist": ["TOKEN"], "allowlist": ["TOKEN"],
+            "workspace_path": "C:/secret", "state_path": "C:/secret", "log_path": "C:/secret", "checkpoint_path": "C:/secret",
+            "shell": True, "command": "unsafe", "command_string": "unsafe",
+        }
+        with patch("app.services.authoring_execution.start_round_attempt", new=AsyncMock()) as start:
+            for field, value in private_families.items():
+                with self.subTest(field=field):
+                    response = self.client.post(self._start_url(draft, lane_set), json={**payload, field: value})
+                    self.assertEqual(response.status_code, 422, response.text)
+        start.assert_not_awaited()
+        self.assertFalse(self.record_path.exists())
