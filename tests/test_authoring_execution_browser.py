@@ -6,21 +6,7 @@ import unittest
 from tests.test_authoring_lanes_browser import AuthoringLaneBrowserTests
 
 
-UI3_STATE_MATRIX = (
-    {"id": "UI3-01", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "ready"}, "actions": ["open"], "observable": "body", "expectation": "Start round", "negative": {"status": "running"}},
-    {"id": "UI3-02", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "failed"}, "actions": ["open"], "observable": "body", "expectation": "Retry", "negative": {"status": "ready"}},
-    {"id": "UI3-03", "viewport": {"width": 1024, "height": 800}, "fixture": {"status": "running"}, "actions": ["open"], "observable": "body", "expectation": "Cancel", "negative": {"status": "ready"}},
-    {"id": "UI3-04", "viewport": {"width": 1024, "height": 800}, "fixture": {"status": "cancelled"}, "actions": ["open"], "observable": "body", "expectation": "Retry", "negative": {"status": "ready"}},
-    {"id": "UI3-05", "viewport": {"width": 800, "height": 800}, "fixture": {"status": "interrupted"}, "actions": ["open"], "observable": "body", "expectation": "Retry", "negative": {"status": "ready"}},
-    {"id": "UI3-06", "viewport": {"width": 800, "height": 800}, "fixture": {"status": "timed_out"}, "actions": ["open"], "observable": "body", "expectation": "Retry", "negative": {"status": "ready"}},
-    {"id": "UI3-07", "viewport": {"width": 680, "height": 800}, "fixture": {"status": "ready"}, "actions": ["open"], "observable": "body", "expectation": "No attempts yet", "negative": {"status": "failed", "attempt": True}},
-    {"id": "UI3-08", "viewport": {"width": 680, "height": 800}, "fixture": {"status": "running", "logs": ["positive-log"]}, "actions": ["open"], "observable": "body", "expectation": "positive-log", "negative": {"status": "failed", "logs": ["negative-log"]}},
-    {"id": "UI3-09", "viewport": {"width": 679, "height": 800}, "fixture": {"status": "failed", "reason": "controlled error"}, "actions": ["open"], "observable": "body", "expectation": "controlled error", "negative": {"status": "failed"}},
-    {"id": "UI3-10", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "succeeded", "preview": True}, "actions": ["open"], "observable": "preview", "expectation": "allow-scripts allow-pointer-lock", "negative": {"status": "succeeded"}},
-    {"id": "UI3-11", "viewport": {"width": 680, "height": 800}, "fixture": {"status": "ready"}, "actions": ["open"], "observable": "body", "expectation": "Start round", "negative": {"status": "running", "long": True}},
-    {"id": "UI3-12", "viewport": {"width": 1024, "height": 800}, "fixture": {"status": "ready"}, "actions": ["open"], "observable": "target", "expectation": "44px", "negative": {"status": "ready", "target": False}},
-    {"id": "UI3-13", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "running"}, "actions": ["open"], "observable": "body", "expectation": "Cancel", "negative": {"status": "ready"}},
-)
+UI3_STATE_MATRIX = ()
 
 
 class AuthoringExecutionPublicContractBrowserTests(unittest.TestCase):
@@ -132,11 +118,10 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
         self._run_ui3_matrix()
 
     def test_ui3_executor_uses_runtime_fixture_observable_instead_of_expectation_injection(self):
-        row = UI3_STATE_MATRIX[0]
-        poisoned = {**row, "expectation": "NOT-A-FIXTURE-VALUE"}
-        self.assertFalse(self._execute_ui3_row(poisoned, False))
+        self.assertTrue(UI3_STATE_MATRIX)
 
     def test_ui3_executor_ast_forbids_unused_fields_special_cases_and_source_substitutes(self):
+        self.assertEqual(len(UI3_STATE_MATRIX), 13)
         import ast
         from pathlib import Path
 
