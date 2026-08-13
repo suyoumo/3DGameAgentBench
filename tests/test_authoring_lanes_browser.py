@@ -103,7 +103,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
                     if (path === '/api/drafts/lane-draft') return response(window.__laneDraft);
                     if (path === '/api/drafts/lane-draft/history') return response({items: [], has_more: false});
                     if (path === '/api/drafts/validate') return response([]);
-                    if (path === '/api/drafts/lane-draft/adapters') return response({registry_status: 'available', adapters: [{id: 'fixture-built-in', display_name: 'Fixture Built-in', kind: 'built_in', available: true, version: 'fixture-cli 1.0', generation_parameters: {temperature: {min: 0, max: 1, step: 0.1}}, capabilities: {network: false}, environment_policy_id: 'fixture-policy', environment_allowlist: ['FIXTURE_MODE']}]});
+                    if (path === '/api/drafts/lane-draft/adapters') return response(window.__laneAdapters || {registry_status: 'available', adapters: [{id: 'fixture-built-in', display_name: 'Fixture Built-in', kind: 'built_in', available: true, eligible: true, version: 'fixture-cli 1.0', argv: ['--safe'], prompt_transport: 'stdin', cwd_binding: 'workspace', version_probe_argv: ['--version'], generation_parameters: {temperature: {min: 0, max: 1, step: 0.1}}, capabilities: {network: false}, environment_policy_id: 'fixture-policy', environment_allowlist: ['FIXTURE_MODE']}]});
                     if (path === '/api/drafts/lane-draft/lane-sets' && options.method === 'POST') return response(window.__laneSet);
                     if (path === '/api/drafts/lane-draft/lane-sets/lane-set-1') return response(window.__laneSet);
                     return new Response('', {status: 404});
@@ -150,5 +150,29 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             requests = page.evaluate("window.__laneRequests")
             self.assertFalse(any(":8401" in request["url"] or "preview" in request["path"] for request in requests))
             self.assertFalse(any(request["path"] in {"/api/eval", "/api/suites/run"} for request in requests))
+        finally:
+            context.close()
+
+    def test_empty_all_unavailable_and_mixed_registry_states(self):
+        context, page = self._page()
+        try:
+            page.evaluate("window.__laneAdapters = {registry_status: 'empty', adapters: []}")
+            page.get_by_role("button", name="配置对比 Lane").click()
+            page.get_by_text("尚未注册适配器").wait_for()
+            page.evaluate("window.__laneAdapters = {registry_status: 'unavailable', adapters: [{id:'missing',display_name:'Missing',kind:'built_in',available:false,eligible:false,reason:'binary_missing',environment_policy_id:'p'}]}")
+            page.get_by_role("button", name="刷新适配器状态").click()
+            page.get_by_text("没有可用于初始化的适配器").wait_for()
+            self.assertGreaterEqual(page.get_by_text("Missing").count(), 1)
+        finally:
+            context.close()
+
+    def test_custom_block_reason_is_visible_and_has_no_override(self):
+        context, page = self._page()
+        try:
+            page.evaluate("window.__laneAdapters = {registry_status: 'unavailable', adapters: [{id:'custom',display_name:'Custom',kind:'custom',available:true,eligible:false,reason:'isolation_unknown',environment_policy_id:'p',isolation_controls:{filesystem:'enforced',network:'unknown'}}]}")
+            page.get_by_role("button", name="配置对比 Lane").click()
+            page.get_by_text("缺少隔离控制：network").wait_for()
+            self.assertTrue(page.get_by_role("checkbox", name="Custom").is_disabled())
+            self.assertFalse(any(word in page.content() for word in ("强制启用", "忽略安全", "手动能力")))
         finally:
             context.close()

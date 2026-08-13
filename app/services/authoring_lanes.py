@@ -37,6 +37,14 @@ async def _status(spec: AuthoringAdapterSpec) -> dict:
         "capabilities": spec.capabilities,
         "environment_policy_id": spec.environment_policy_id,
         "environment_allowlist": list(spec.environment_allowlist),
+        "argv": list(spec.argv),
+        "prompt_transport": spec.prompt_transport,
+        "cwd_binding": spec.cwd_binding,
+        "version_probe_argv": list(spec.version_probe_argv),
+        "isolation_controls": {
+            control: getattr(status.isolation_report, control)
+            for control in authoring_adapters.ISOLATION_CONTROLS
+        } if status.isolation_report else {},
     }
 
 

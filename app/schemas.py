@@ -213,12 +213,18 @@ class AuthoringAdapterStatusResponse(BaseModel):
     display_name: str
     kind: str
     available: bool
+    eligible: bool = False
     reason: str | None = None
     version: str | None = None
     generation_parameters: dict[str, dict[str, float | int]] = Field(default_factory=dict)
     capabilities: dict[str, bool] = Field(default_factory=dict)
     environment_policy_id: str
     environment_allowlist: list[str] = Field(default_factory=list)
+    argv: list[str] = Field(default_factory=list)
+    prompt_transport: str | None = None
+    cwd_binding: str | None = None
+    version_probe_argv: list[str] = Field(default_factory=list)
+    isolation_controls: dict[str, str] = Field(default_factory=dict)
 
 
 class AuthoringAdapterDiscoveryResponse(BaseModel):

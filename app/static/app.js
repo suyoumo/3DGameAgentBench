@@ -703,6 +703,7 @@ async function enterLaneMode() {
     draftState.laneTargetId = draft.id;
     draftState.laneSelection = draftState.laneSelection || [];
     draftState.laneSet = null;
+    draftState.laneAdapters = [];
     draftState.laneStatus = '\u6b63\u5728\u68c0\u67e5\u5df2\u6ce8\u518c\u9002\u914d\u5668\u2026';
     renderLaneWorkspace();
     const sequence = ++draftState.laneSequence;
@@ -713,7 +714,7 @@ async function enterLaneMode() {
         const data = await response.json();
         if (!laneOperationIsCurrent(sequence, draft)) return;
         draftState.laneAdapters = data.adapters || [];
-        draftState.laneStatus = data.registry_status === 'empty' ? '\u672a\u6ce8\u518c\u53ef\u7528\u9002\u914d\u5668\u3002' : '';
+        draftState.laneStatus = data.registry_status === 'empty' ? '\u5c1a\u672a\u6ce8\u518c\u9002\u914d\u5668\uff0c\u8bf7\u6ce8\u518c\u540e\u91cd\u8bd5\u3002' : data.registry_status === 'unavailable' ? '\u6ca1\u6709\u53ef\u7528\u4e8e\u521d\u59cb\u5316\u7684\u9002\u914d\u5668\uff0c\u53ef\u5237\u65b0\u67e5\u770b\u539f\u56e0\u3002' : '';
         const laneSetId = localStorage.getItem(laneStorageKey(draft));
         if (laneSetId) await reopenLaneSet(laneSetId, sequence, draft);
     } catch (_) {
@@ -799,26 +800,32 @@ function renderLaneWorkspace() {
     const header = document.createElement('header'); header.className = 'lane-header'; header.append(back, breadcrumb, status); workspace.appendChild(header);
     const body = document.createElement('div'); body.className = 'lane-workspace-body'; body.append(renderLaneScoringContext(draft));
     const selector = document.createElement('section'); selector.className = 'lane-selector';
-    const heading = document.createElement('h3'); heading.textContent = `\u5df2\u9009\u62e9 ${laneSelections().length} / 2 \u4e2a\u9002\u914d\u5668`; selector.appendChild(heading);
+    const heading = document.createElement('h3'); heading.textContent = `\u5df2\u6ce8\u518c\u9002\u914d\u5668 \u00b7 \u5df2\u9009\u62e9 ${laneSelections().length} / 2`; selector.appendChild(heading);
+    const refresh = document.createElement('button'); refresh.type = 'button'; refresh.textContent = '\u5237\u65b0\u9002\u914d\u5668\u72b6\u6001'; refresh.disabled = draftState.lanePending || Boolean(draftState.laneSet); refresh.addEventListener('click', enterLaneMode); selector.appendChild(refresh);
     const helper = document.createElement('p'); helper.textContent = '\u9009\u62e9\u53ef\u7528\u7684\u5df2\u6ce8\u518c\u9002\u914d\u5668\uff1b\u521d\u59cb\u5316\u4e0d\u4f1a\u6267\u884c\u4efb\u4f55\u63d0\u793a\u8bcd\u6216\u751f\u6210\u4efb\u4f55\u68c0\u67e5\u70b9\u3002'; selector.appendChild(helper);
     const choices = document.createElement('fieldset'); choices.disabled = draftState.lanePending || Boolean(draftState.laneSet); const legend = document.createElement('legend'); legend.textContent = '\u5df2\u6ce8\u518c\u9002\u914d\u5668'; choices.appendChild(legend);
     draftState.laneAdapters.forEach(adapter => {
         const label = document.createElement('label'); label.className = 'lane-adapter-card';
-        const box = document.createElement('input'); box.type = 'checkbox'; box.value = adapter.id; box.checked = draftState.laneSelection.includes(adapter.id); box.disabled = !adapter.available || draftState.lanePending || Boolean(draftState.laneSet);
+        const box = document.createElement('input'); box.type = 'checkbox'; box.value = adapter.id; box.checked = draftState.laneSelection.includes(adapter.id); box.disabled = !adapter.eligible || draftState.lanePending || Boolean(draftState.laneSet) || (!box.checked && laneSelections().length >= 2);
         box.addEventListener('change', () => { draftState.laneSelection = box.checked ? [...draftState.laneSelection, adapter.id].slice(0, 2) : draftState.laneSelection.filter(id => id !== adapter.id); renderLaneWorkspace(); });
         const name = document.createElement('strong'); name.textContent = adapter.display_name;
-        const detail = document.createElement('span'); detail.textContent = `${adapter.id} \u00b7 ${adapter.version || adapter.reason || '\u4e0d\u53ef\u7528'}`;
-        label.append(box, name, detail); choices.appendChild(label);
+        const detail = document.createElement('span'); detail.id = `adapter-reason-${adapter.id}`; detail.textContent = `${adapter.id} \u00b7 ${adapter.version || adapter.reason || '\u4e0d\u53ef\u7528'}`;
+        box.setAttribute('aria-describedby', detail.id); label.append(box, name, detail);
+        if (adapter.kind === 'custom' && !adapter.eligible) { const missing = Object.entries(adapter.isolation_controls || {}).filter(([, state]) => state !== 'enforced').map(([control]) => control); const safety = document.createElement('span'); safety.textContent = missing.length ? `\u7f3a\u5c11\u9694\u79bb\u63a7\u5236\uff1a${missing.join(', ')}` : '\u5b89\u5168\u72b6\u6001\u672a\u77e5\uff0c\u65e0\u6cd5\u542f\u7528\u81ea\u5b9a\u4e49\u9002\u914d\u5668\u3002'; label.appendChild(safety); }
+        const disclosure = document.createElement('details'); const summary = document.createElement('summary'); summary.textContent = '\u7ed3\u6784\u5316\u9002\u914d\u5668\u914d\u7f6e'; disclosure.appendChild(summary);
+        [['argv', adapter.argv || []], ['version probe', adapter.version_probe_argv || []]].forEach(([title, argv]) => { const row = document.createElement('p'); row.textContent = `${title}: `; argv.forEach(value => { const chip = document.createElement('code'); chip.textContent = value; row.appendChild(chip); }); disclosure.appendChild(row); });
+        [['prompt transport', adapter.prompt_transport], ['cwd binding', adapter.cwd_binding], ['environment policy', adapter.environment_policy_id], ['allowlist', `${(adapter.environment_allowlist || []).length}: ${(adapter.environment_allowlist || []).join(', ')}`]].forEach(([title, value]) => { const row = document.createElement('p'); row.textContent = `${title}: ${value || '\u65e0'}`; disclosure.appendChild(row); });
+        label.appendChild(disclosure); choices.appendChild(label);
     });
     selector.appendChild(choices);
-    const initialize = document.createElement('button'); initialize.type = 'button'; initialize.className = 'primary'; initialize.textContent = draftState.lanePending ? '\u6b63\u5728\u521b\u5efa\u2026' : '\u521d\u59cb\u5316 Lane 1';
-    initialize.disabled = draftState.lanePending || Boolean(draftState.laneSet) || laneSelections().length !== 1; initialize.addEventListener('click', initializeLaneSet); selector.appendChild(initialize);
+    const initialize = document.createElement('button'); initialize.type = 'button'; initialize.className = 'primary'; initialize.textContent = draftState.lanePending ? '\u6b63\u5728\u521b\u5efa\u2026' : laneSelections().length === 1 ? '\u521d\u59cb\u5316 Lane 1' : `\u521d\u59cb\u5316 ${laneSelections().length} \u4e2a\u5bf9\u6bd4 Lane`;
+    initialize.disabled = draftState.lanePending || Boolean(draftState.laneSet) || laneSelections().length < 1 || laneSelections().length > 2; initialize.addEventListener('click', initializeLaneSet); selector.appendChild(initialize);
     body.append(selector, renderLaneSummary(draft)); workspace.appendChild(body);
 }
 
 async function initializeLaneSet() {
     const draft = draftState.active; const selections = laneSelections();
-    if (!draft || draftState.lanePending || selections.length !== 1) return;
+    if (!draft || draftState.lanePending || selections.length < 1 || selections.length > 2) return;
     const sequence = ++draftState.laneSequence; draftState.lanePending = true; draftState.laneStatus = '\u6b63\u5728\u521b\u5efa Lane 1\u2026'; renderLaneWorkspace();
     try {
         const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/lane-sets`, {

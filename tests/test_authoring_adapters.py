@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from app.config import AuthoringAdapterSpec
+from app.schemas import AuthoringLaneSetupRequest
 from app.services import authoring_adapters
 
 
@@ -104,3 +105,14 @@ class AuthoringAdapterTests(unittest.TestCase):
             probe = asyncio.run(authoring_adapters.probe_authoring_adapter(spec))
         self.assertTrue(probe.available)
         self.assertNotIn(secret, repr(probe))
+
+    def test_status_response_and_setup_request_are_redacted_and_strict(self):
+        with self.assertRaises(Exception):
+            AuthoringLaneSetupRequest.model_validate({
+                "base_revision": 1,
+                "selections": [{"adapter_id": "fixture", "binary": "secret-cli"}],
+            })
+        status = authoring_adapters.AuthoringAdapterAvailability(
+            _spec(), True, True, "fixture 1.0", None,
+        )
+        self.assertNotIn("secret", repr(status))
