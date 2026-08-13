@@ -210,17 +210,18 @@ class DraftSnapshotResponse(DraftSummaryResponse):
 
 
 class AuthoringAdapterStatusResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     id: str
     display_name: str
     kind: str
     available: bool
     eligible: bool = False
+    execution_eligible: bool = False
+    unavailable_reason_code: str | None = None
     reason: str | None = None
     version: str | None = None
-    generation_parameters: dict[str, dict[str, float | int]] = Field(default_factory=dict)
     capabilities: dict[str, bool] = Field(default_factory=dict)
-    environment_policy_id: str
-    isolation_controls: dict[str, str] = Field(default_factory=dict)
 
 
 class AuthoringAdapterDiscoveryResponse(BaseModel):
@@ -253,14 +254,20 @@ class AuthoringLaneSetupRequest(BaseModel):
 
 
 class AuthoringLaneAdapterResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     id: str
     display_name: str
+    kind: str
     version: str
-    generation_parameters: dict[str, dict[str, float | int | str]]
-    environment_policy_id: str
+    capabilities: dict[str, bool] = Field(default_factory=dict)
+    execution_eligible: bool = False
+    unavailable_reason_code: str | None = None
+    unavailable_reason: str | None = None
 
 
 class AuthoringLaneResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     id: str
     ordinal: int
     label: str
@@ -270,6 +277,7 @@ class AuthoringLaneResponse(BaseModel):
 
 
 class AuthoringLaneSetResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     id: str
     draft_id: str
     draft_revision: int
@@ -306,12 +314,14 @@ class AuthoringExecutionEventsQuery(BaseModel):
 
 
 class AuthoringBoundedLogResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     line_count: int
     byte_count: int
     truncated: bool
 
 
 class AuthoringCheckpointResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     id: str
     round_position: int
     prompt_sha256: str
@@ -324,6 +334,7 @@ class AuthoringCheckpointResponse(BaseModel):
 
 
 class AuthoringRoundAttemptResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     id: str
     round_position: int
     attempt_ordinal: int
@@ -338,6 +349,7 @@ class AuthoringRoundAttemptResponse(BaseModel):
 
 
 class AuthoringAttemptEventResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     sequence: int
     event_type: str
     reason_code: str | None = None
@@ -346,6 +358,7 @@ class AuthoringAttemptEventResponse(BaseModel):
 
 
 class AuthoringLaneExecutionResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     lane_id: str
     status: str
     next_round_position: int
@@ -358,6 +371,7 @@ class AuthoringLaneExecutionResponse(BaseModel):
 
 
 class AuthoringExecutionResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     lane_set_id: str
     draft_id: str
     draft_revision: int

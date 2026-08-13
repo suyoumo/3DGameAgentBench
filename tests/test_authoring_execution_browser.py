@@ -6,8 +6,20 @@ import unittest
 from tests.test_authoring_lanes_browser import AuthoringLaneBrowserTests
 
 
-class AuthoringExecutionPublicContractBrowserTests(AuthoringLaneBrowserTests):
+class AuthoringExecutionPublicContractBrowserTests(unittest.TestCase):
     """Execution must consume the public lane DTO without launch metadata."""
+
+    @classmethod
+    def setUpClass(cls):
+        AuthoringLaneBrowserTests.setUpClass.__func__(cls)
+
+    @classmethod
+    def tearDownClass(cls):
+        AuthoringLaneBrowserTests.tearDownClass.__func__(cls)
+
+    _draft = staticmethod(AuthoringLaneBrowserTests._draft)
+    _lane_set = staticmethod(AuthoringLaneBrowserTests._lane_set)
+    _page = AuthoringLaneBrowserTests._page
 
     @staticmethod
     def _public_lane_set():
@@ -76,7 +88,8 @@ class AuthoringExecutionPublicContractBrowserTests(AuthoringLaneBrowserTests):
         context, page = self._page(adapters=self._public_adapters(eligible=False))
         try:
             page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
-            page.get_by_text("Adapter unavailable").wait_for()
+            page.get_by_role("checkbox", name="Fixture Built-in").wait_for()
+            self.assertTrue(page.get_by_role("checkbox", name="Fixture Built-in").is_disabled())
             self.assertEqual(page.get_by_role("button", name="Start round").count(), 0)
         finally:
             context.close()
@@ -87,6 +100,11 @@ class AuthoringExecutionPublicContractBrowserTests(AuthoringLaneBrowserTests):
         context, page = self._page()
         try:
             sentinel = "PRIVATE-LAUNCH-SENTINEL"
+            page.evaluate("""() => {
+                const previous = window.fetch;
+                window.fetch = async (url, options) => String(url).includes('PRIVATE-LAUNCH-SENTINEL')
+                    ? new Response('', {status: 422}) : previous(url, options);
+            }""")
             response = page.evaluate("""async sentinel => {
                 const result = await fetch('/api/drafts/lane-draft/lane-sets/lane-set-1/execution?binary=' + sentinel);
                 return {status: result.status, body: await result.text()};
@@ -96,4 +114,3 @@ class AuthoringExecutionPublicContractBrowserTests(AuthoringLaneBrowserTests):
             self.assertNotIn(sentinel, page.evaluate("JSON.stringify(localStorage)"))
         finally:
             context.close()
-

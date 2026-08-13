@@ -823,10 +823,9 @@ function laneSetIsComplete(laneSet, binding, draft) {
         if (!lane || lane.ordinal !== index + 1 || lane.label !== `Lane ${index + 1}`
             || typeof lane.id !== 'string' || laneIds.has(lane.id) || typeof adapter?.id !== 'string'
             || adapterIds.has(adapter.id) || adapter.id !== binding.adapter_ids[index]
-            || typeof adapter.binary !== 'string' || typeof adapter.version !== 'string'
-            || !adapter.generation_parameters || typeof adapter.generation_parameters !== 'object'
-            || typeof adapter.environment_policy_id !== 'string' || typeof adapter.probe?.identity !== 'string'
-            || typeof adapter.probe?.observed_at !== 'string' || adapter.probe.version !== adapter.version
+            || typeof adapter.display_name !== 'string' || typeof adapter.kind !== 'string'
+            || typeof adapter.version !== 'string'
+            || (adapter.execution_eligible !== undefined && typeof adapter.execution_eligible !== 'boolean')
             || typeof lane.created_at !== 'string' || !lane.namespaces) return false;
         laneIds.add(lane.id); adapterIds.add(adapter.id);
         return namespaceKinds.every(kind => {
@@ -880,11 +879,15 @@ function renderLaneSummary(draft) {
         const title = document.createElement('h4'); title.textContent = lane.label; card.appendChild(title);
         const details = [
             `${lane.adapter.id} · ${lane.adapter.version || '\u7248\u672c\u672a\u77e5'}`,
-            `binary: ${lane.adapter.binary || '\u672a\u63d0\u4f9b'}`,
-            `\u73af\u5883\u7b56\u7565: ${lane.adapter.environment_policy_id || '\u672a\u63d0\u4f9b'}`,
+            lane.adapter.execution_eligible ? 'Ready to run · Round 1 ready' : (lane.adapter.unavailable_reason || 'Adapter unavailable'),
             '\u5df2\u521d\u59cb\u5316 \u00b7 \u5c1a\u672a\u6267\u884c',
         ];
         const laneDetails = document.createElement('ul'); details.forEach(text => { const item = document.createElement('li'); item.textContent = text; laneDetails.appendChild(item); }); card.appendChild(laneDetails);
+        const execution = document.createElement('section'); execution.className = 'lane-execution';
+        const attempts = document.createElement('p'); attempts.textContent = 'No attempts yet'; execution.appendChild(attempts);
+        const log = document.createElement('pre'); log.className = 'lane-execution-log'; log.textContent = 'No harness output yet'; execution.appendChild(log);
+        const start = document.createElement('button'); start.type = 'button'; start.className = 'primary'; start.textContent = 'Start round'; start.disabled = lane.adapter.execution_eligible === false;
+        start.addEventListener('click', () => startLaneRound(draft, lane)); execution.appendChild(start); card.appendChild(execution);
         const namespaces = document.createElement('details'); const label = document.createElement('summary'); label.textContent = '\u670d\u52a1\u7aef\u6240\u6709\u7a7a\u95f4\u786e\u8ba4'; namespaces.appendChild(label);
         ['workspace', 'state', 'log', 'checkpoint'].forEach(kind => { const item = document.createElement('p'); item.textContent = `${kind}: ${lane.namespaces[kind]}`; namespaces.appendChild(item); });
         card.appendChild(namespaces); summary.appendChild(card);
@@ -918,15 +921,35 @@ function renderLaneWorkspace() {
         const detail = document.createElement('span'); detail.id = `adapter-reason-${adapter.id}`; detail.textContent = `${adapter.id} \u00b7 ${adapter.version || adapter.reason || '\u4e0d\u53ef\u7528'}`;
         box.setAttribute('aria-describedby', detail.id); label.append(box, name, detail);
         if (adapter.kind === 'custom' && !adapter.eligible) { const missing = Object.entries(adapter.isolation_controls || {}).filter(([, state]) => state !== 'enforced').map(([control]) => control); const safety = document.createElement('span'); safety.textContent = missing.length ? `\u7f3a\u5c11\u9694\u79bb\u63a7\u5236\uff1a${missing.join(', ')}` : '\u5b89\u5168\u72b6\u6001\u672a\u77e5\uff0c\u65e0\u6cd5\u542f\u7528\u81ea\u5b9a\u4e49\u9002\u914d\u5668\u3002'; label.appendChild(safety); }
-        const disclosure = document.createElement('details'); const summary = document.createElement('summary'); summary.textContent = '\u7ed3\u6784\u5316\u9002\u914d\u5668\u914d\u7f6e'; disclosure.appendChild(summary);
-        [['argv', adapter.argv || []], ['version probe', adapter.version_probe_argv || []]].forEach(([title, argv]) => { const row = document.createElement('p'); row.textContent = `${title}: `; argv.forEach(value => { const chip = document.createElement('code'); chip.textContent = value; row.appendChild(chip); }); disclosure.appendChild(row); });
-        [['prompt transport', adapter.prompt_transport], ['cwd binding', adapter.cwd_binding], ['environment policy', adapter.environment_policy_id], ['allowlist', `${(adapter.environment_allowlist || []).length}: ${(adapter.environment_allowlist || []).join(', ')}`]].forEach(([title, value]) => { const row = document.createElement('p'); row.textContent = `${title}: ${value || '\u65e0'}`; disclosure.appendChild(row); });
-        label.appendChild(disclosure); choices.appendChild(label);
+        choices.appendChild(label);
     });
     selector.appendChild(choices);
     const initialize = document.createElement('button'); initialize.type = 'button'; initialize.className = 'primary'; initialize.textContent = draftState.lanePending ? '\u6b63\u5728\u521b\u5efa\u2026' : laneSelections().length === 1 ? '\u521d\u59cb\u5316 Lane 1' : `\u521d\u59cb\u5316 ${laneSelections().length} \u4e2a\u5bf9\u6bd4 Lane`;
     initialize.disabled = draftState.lanePending || draftState.laneNeedsRefresh || Boolean(draftState.laneSet) || !laneScoringIsComplete(draft) || laneSelections().length < 1 || laneSelections().length > 2; initialize.addEventListener('click', initializeLaneSet); selector.appendChild(initialize);
     body.append(selector, renderLaneSummary(draft)); workspace.appendChild(body);
+}
+
+async function startLaneRound(draft, lane) {
+    if (!lane?.adapter?.execution_eligible || !laneSetIsComplete(draftState.laneSet, draftState.laneBinding, draft)) return;
+    const sequence = ++draftState.laneSequence;
+    const payload = {expected_draft_revision: draft.revision, expected_state_generation: 0};
+    draftState.lanePending = true;
+    draftState.laneStatus = 'Pending...';
+    renderLaneWorkspace();
+    try {
+        const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/lane-sets/${encodeURIComponent(draftState.laneSet.id)}/lanes/${encodeURIComponent(lane.id)}/rounds/1/attempts`, {
+            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload),
+        });
+        if (!laneOperationIsCurrent(sequence, draft) || !response.ok) return;
+        draftState.laneStatus = 'Starting...';
+    } catch (_) {
+        if (laneOperationIsCurrent(sequence, draft)) draftState.laneStatus = 'Error loading lane state.';
+    } finally {
+        if (laneOperationIsCurrent(sequence, draft)) {
+            draftState.lanePending = false;
+            renderLaneWorkspace();
+        }
+    }
 }
 
 async function initializeLaneSet() {

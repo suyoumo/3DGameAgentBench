@@ -39,15 +39,11 @@ async def _status(spec: AuthoringAdapterSpec) -> dict:
         "kind": spec.kind,
         "available": status.available,
         "eligible": status.eligible,
+        "execution_eligible": status.eligible,
+        "unavailable_reason_code": None if status.eligible else (status.reason or "adapter_unavailable"),
         "reason": status.reason,
         "version": status.version,
-        "generation_parameters": spec.generation_parameters,
         "capabilities": spec.capabilities,
-        "environment_policy_id": spec.environment_policy_id,
-        "isolation_controls": {
-            control: getattr(status.isolation_report, control)
-            for control in authoring_adapters.ISOLATION_CONTROLS
-        } if status.isolation_report else {},
     }
 
 
@@ -308,13 +304,10 @@ def _serialize_lane(lane: AuthoringLane) -> dict:
             "display_name": snapshot.get("display_name", lane.adapter_id),
             "kind": snapshot.get("kind", "legacy"),
             "version": lane.adapter_version,
-            "probe": snapshot.get("probe", {
-                "identity": "legacy",
-                "observed_at": _timezone_aware(lane.created_at).isoformat(),
-                "version": lane.adapter_version,
-            }),
-            "generation_parameters": lane.generation_parameters_json,
-            "environment_policy_id": lane.environment_policy_id,
+            "capabilities": snapshot.get("capabilities", {}),
+            "execution_eligible": True,
+            "unavailable_reason_code": None,
+            "unavailable_reason": None,
         },
         "namespaces": {
             "workspace": lane.workspace_namespace,
