@@ -17,7 +17,7 @@ let draftState = {
     openSequence: 0, historySequence: 0, listSequence: 0, longHorizonMode: null,
     blockedDeleteId: null, workspaceGeneration: 0,
     laneMode: false, laneSequence: 0, laneTargetId: null, laneAdapters: [], laneSelection: [],
-    laneSet: null, laneStatus: '', lanePending: false, laneNeedsRefresh: false,
+    laneSet: null, laneBinding: null, laneStatus: '', lanePending: false, laneNeedsRefresh: false,
 };
 
 function replaceActiveDraft(draft) {
@@ -716,8 +716,8 @@ async function enterLaneMode() {
         draftState.laneAdapters = data.adapters || [];
         draftState.laneNeedsRefresh = false;
         draftState.laneStatus = data.registry_status === 'empty' ? '\u5c1a\u672a\u6ce8\u518c\u9002\u914d\u5668\uff0c\u8bf7\u6ce8\u518c\u540e\u91cd\u8bd5\u3002' : data.registry_status === 'unavailable' ? '\u6ca1\u6709\u53ef\u7528\u4e8e\u521d\u59cb\u5316\u7684\u9002\u914d\u5668\uff0c\u53ef\u5237\u65b0\u67e5\u770b\u539f\u56e0\u3002' : '';
-        const laneSetId = localStorage.getItem(laneStorageKey(draft));
-        if (laneSetId) await reopenLaneSet(laneSetId, sequence, draft);
+        const storedBinding = localStorage.getItem(laneStorageKey(draft));
+        if (storedBinding) await reopenLaneSet(storedBinding, sequence, draft);
     } catch (_) {
         if (laneOperationIsCurrent(sequence, draft)) {
             draftState.laneNeedsRefresh = true;
@@ -727,14 +727,45 @@ async function enterLaneMode() {
     if (laneOperationIsCurrent(sequence, draft)) renderLaneWorkspace();
 }
 
-async function reopenLaneSet(laneSetId, sequence = ++draftState.laneSequence, draft = draftState.active) {
+function laneBindingForSelection(laneSet, draft, adapters) {
+    return {
+        version: 1,
+        lane_set_id: laneSet.id,
+        expected_lane_count: adapters.length,
+        draft_id: draft.id,
+        draft_revision: draft.revision,
+        adapter_ids: adapters.map(adapter => adapter.id),
+    };
+}
+
+function storedLaneBinding(value) {
     try {
+        const binding = JSON.parse(value);
+        return binding && typeof binding === 'object' && !Array.isArray(binding) ? binding : null;
+    } catch (_) {
+        return null;
+    }
+}
+
+function responseLaneBinding(laneSet, draft) {
+    return laneBindingForSelection(laneSet, draft, Array.isArray(laneSet?.lanes)
+        ? laneSet.lanes.map(lane => ({id: lane?.adapter?.id})) : []);
+}
+
+async function reopenLaneSet(storedValue, sequence = ++draftState.laneSequence, draft = draftState.active) {
+    try {
+        const persistedBinding = storedLaneBinding(storedValue);
+        const laneSetId = persistedBinding?.lane_set_id || storedValue;
+        if (typeof laneSetId !== 'string' || !laneSetId) throw new Error('invalid lane binding');
         const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/lane-sets/${encodeURIComponent(laneSetId)}`);
         if (!laneOperationIsCurrent(sequence, draft)) return;
         if (!response.ok) throw new Error('lane reopen failed');
         const laneSet = await response.json();
-        if (!laneOperationIsCurrent(sequence, draft) || !laneSetIsComplete(laneSet)) throw new Error('incomplete lane reopen');
+        const binding = persistedBinding || responseLaneBinding(laneSet, draft);
+        if (!laneOperationIsCurrent(sequence, draft) || !laneSetIsComplete(laneSet, binding, draft)) throw new Error('incomplete lane reopen');
+        if (!persistedBinding) localStorage.setItem(laneStorageKey(draft), JSON.stringify(binding));
         draftState.laneSet = laneSet;
+        draftState.laneBinding = binding;
         draftState.laneNeedsRefresh = false;
         draftState.laneStatus = '';
     } catch (_) {
@@ -766,12 +797,37 @@ function laneScoringIsComplete(draft) {
             point.point_id && point.category && point.operation && point.expected_result));
 }
 
-function laneSetIsComplete(laneSet, expectedCount = laneSet?.lanes?.length) {
+function laneSetIsComplete(laneSet, binding, draft) {
     const namespaceKinds = ['workspace', 'state', 'log', 'checkpoint'];
-    return laneSet?.initialization_state === 'ready'
-        && Array.isArray(laneSet.lanes) && laneSet.lanes.length === expectedCount
-        && laneSet.lanes.every((lane, index) => lane.ordinal === index + 1
-            && lane.namespaces && namespaceKinds.every(kind => typeof lane.namespaces[kind] === 'string' && lane.namespaces[kind]));
+    const expectedCount = binding?.expected_lane_count;
+    const opaqueNamespace = value => typeof value === 'string' && value.length > 0
+        && !/[\\/]|^[A-Za-z]:|(^|\\.)\\.($|\\.)/.test(value);
+    const frozen = laneSet?.frozen_snapshot;
+    if (!Number.isInteger(expectedCount) || expectedCount < 1 || expectedCount > 2
+        || binding?.version !== 1 || binding?.draft_id !== draft?.id || binding?.draft_revision !== draft?.revision
+        || binding?.lane_set_id !== laneSet?.id || !Array.isArray(binding?.adapter_ids)
+        || binding.adapter_ids.length !== expectedCount || new Set(binding.adapter_ids).size !== expectedCount
+        || laneSet?.initialization_state !== 'ready' || laneSet?.draft_id !== draft?.id || laneSet?.draft_revision !== draft?.revision
+        || laneSet?.expected_lane_count !== expectedCount || !Array.isArray(laneSet?.lanes) || laneSet.lanes.length !== expectedCount
+        || !frozen || frozen.id !== draft.id || frozen.revision !== draft.revision || typeof frozen.title !== 'string' || !Array.isArray(frozen.rounds)) return false;
+    const laneIds = new Set(); const adapterIds = new Set(); const namespaces = new Set();
+    return laneSet.lanes.every((lane, index) => {
+        const adapter = lane?.adapter;
+        if (!lane || lane.ordinal !== index + 1 || lane.label !== `Lane ${index + 1}`
+            || typeof lane.id !== 'string' || laneIds.has(lane.id) || typeof adapter?.id !== 'string'
+            || adapterIds.has(adapter.id) || adapter.id !== binding.adapter_ids[index]
+            || typeof adapter.binary !== 'string' || typeof adapter.version !== 'string'
+            || !adapter.generation_parameters || typeof adapter.generation_parameters !== 'object'
+            || typeof adapter.environment_policy_id !== 'string' || typeof adapter.probe?.identity !== 'string'
+            || typeof adapter.probe?.observed_at !== 'string' || adapter.probe.version !== adapter.version
+            || typeof lane.created_at !== 'string' || !lane.namespaces) return false;
+        laneIds.add(lane.id); adapterIds.add(adapter.id);
+        return namespaceKinds.every(kind => {
+            const value = lane.namespaces[kind];
+            if (!opaqueNamespace(value) || namespaces.has(value)) return false;
+            namespaces.add(value); return true;
+        });
+    }) && namespaces.size === expectedCount * namespaceKinds.length;
 }
 
 function renderLaneScoringContext(draft) {
@@ -802,7 +858,7 @@ function renderLaneScoringContext(draft) {
 function renderLaneSummary(draft) {
     const summary = document.createElement('aside'); summary.className = 'lane-summary';
     const heading = document.createElement('h3'); heading.textContent = '\u521d\u59cb\u5316\u6458\u8981'; summary.appendChild(heading);
-    if (!laneSetIsComplete(draftState.laneSet)) {
+    if (!laneSetIsComplete(draftState.laneSet, draftState.laneBinding, draft)) {
         const empty = document.createElement('p'); empty.textContent = '\u5c1a\u672a\u521d\u59cb\u5316 Lane\u3002';
         const next = document.createElement('p'); next.textContent = '\u9009\u62e9 1 \u6216 2 \u4e2a\u53ef\u7528\u9002\u914d\u5668\uff0c\u7136\u540e\u521d\u59cb\u5316\u53ef\u6bd4\u8f83\u7684\u72ec\u7acb\u5de5\u4f5c\u533a\u3002';
         summary.append(empty, next); return summary;
@@ -877,8 +933,9 @@ async function initializeLaneSet() {
         });
         if (!response.ok) throw new Error(response.status === 409 ? 'stale lane initialization' : 'lane initialization failed');
         const laneSet = await response.json(); if (!laneOperationIsCurrent(sequence, draft)) return;
-        if (!laneSetIsComplete(laneSet, selections.length)) throw new Error('incomplete lane initialization');
-        draftState.laneSet = laneSet; localStorage.setItem(laneStorageKey(draft), laneSet.id); draftState.laneStatus = '';
+        const binding = laneBindingForSelection(laneSet, draft, selections);
+        if (!laneSetIsComplete(laneSet, binding, draft)) throw new Error('incomplete lane initialization');
+        draftState.laneSet = laneSet; draftState.laneBinding = binding; localStorage.setItem(laneStorageKey(draft), JSON.stringify(binding)); draftState.laneStatus = '';
         draftState.laneNeedsRefresh = false;
     } catch (error) {
         if (laneOperationIsCurrent(sequence, draft)) {

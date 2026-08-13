@@ -107,11 +107,11 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
     def _lane_set():
         return {
             "id": "lane-set-1", "draft_id": "lane-draft", "draft_revision": 7,
-            "frozen_snapshot": {"title": "Lane-ready task"}, "initialization_state": "ready",
+            "frozen_snapshot": {"id": "lane-draft", "title": "Lane-ready task", "revision": 7, "rounds": [{"id": "round-1"}]}, "expected_lane_count": 1, "initialization_state": "ready",
             "created_at": "2026-08-13T00:00:01Z",
             "lanes": [{
                 "id": "lane-1", "ordinal": 1, "label": "Lane 1", "created_at": "2026-08-13T00:00:01Z",
-                "adapter": {"id": "fixture-built-in", "binary": "fixture-cli", "version": "fixture-cli 1.0", "environment_policy_id": "fixture-policy", "generation_parameters": {"temperature": {"source": "adapter_default"}}},
+                "adapter": {"id": "fixture-built-in", "binary": "fixture-cli", "version": "fixture-cli 1.0", "environment_policy_id": "fixture-policy", "generation_parameters": {"temperature": {"source": "adapter_default"}}, "probe": {"identity": "fixture-probe", "observed_at": "2026-08-13T00:00:01Z", "version": "fixture-cli 1.0"}},
                 "namespaces": {"workspace": "opaque-workspace", "state": "opaque-state", "log": "opaque-log", "checkpoint": "opaque-checkpoint"},
             }],
         }
@@ -155,7 +155,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
         lane_set["expected_lane_count"] = 2
         lane_set["lanes"].append({
             "id": "lane-2", "ordinal": 2, "label": "Lane 2", "created_at": "2026-08-13T00:00:01Z",
-            "adapter": {"id": "fixture-second", "binary": "fixture-two", "version": "fixture-two 1.0", "environment_policy_id": "fixture-policy-two", "generation_parameters": {"temperature": {"source": "adapter_default"}}},
+            "adapter": {"id": "fixture-second", "binary": "fixture-two", "version": "fixture-two 1.0", "environment_policy_id": "fixture-policy-two", "generation_parameters": {"temperature": {"source": "adapter_default"}}, "probe": {"identity": "fixture-probe", "observed_at": "2026-08-13T00:00:01Z", "version": "fixture-two 1.0"}},
             "namespaces": {"workspace": "opaque-workspace-2", "state": "opaque-state-2", "log": "opaque-log-2", "checkpoint": "opaque-checkpoint-2"},
         })
         return lane_set
