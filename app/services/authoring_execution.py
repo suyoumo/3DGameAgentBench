@@ -16,7 +16,7 @@ from sqlalchemy.orm import selectinload
 
 from app.models import AuthoringAttemptEvent, AuthoringCheckpoint, AuthoringLane, AuthoringLaneExecution, AuthoringLaneSet, AuthoringRoundAttempt
 from app.config import settings
-from app.services import authoring_adapters, authoring_lanes
+from app.services import authoring_adapters, authoring_checkpoints, authoring_lanes
 from app.services.owned_process import OwnedProcessSpec, run_owned_process
 
 
@@ -80,41 +80,12 @@ async def _run_owned_process(binary: str, argv: list[str], workspace: Path, env:
     return result.exit_code, result.lines, result.line_count, result.byte_count, result.log_truncated
 
 
-def _publish_checkpoint(workspace: Path, checkpoints: Path, attempt: AuthoringRoundAttempt) -> tuple[str, str, str, int]:
-    if not (workspace / "index.html").is_file() or (workspace / "index.html").is_symlink():
-        raise AuthoringExecutionError("index_missing")
-    checkpoints.mkdir(parents=True, exist_ok=True)
-    stage = checkpoints / f".stage-{attempt.id}"
-    final = checkpoints / f"cp-{attempt.round_position}-{attempt.id}"
-    if stage.exists() or final.exists():
-        raise AuthoringExecutionError("checkpoint_collision")
-    stage.mkdir()
-    manifest = []
+def _publish_checkpoint(workspace: Path, checkpoints: Path, attempt: AuthoringRoundAttempt) -> tuple[str, str, str, str, int]:
     try:
-        for source in sorted(workspace.rglob("*")):
-            if source.is_symlink():
-                raise AuthoringExecutionError("checkpoint_symlink")
-            if not source.is_file():
-                continue
-            relative = source.relative_to(workspace)
-            target = stage / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, target)
-            payload = target.read_bytes()
-            manifest.append({"path": relative.as_posix(), "sha256": _hash_bytes(payload), "size": len(payload)})
-        if not (stage / "index.html").is_file():
-            raise AuthoringExecutionError("index_missing")
-        manifest_bytes = json.dumps(manifest, separators=(",", ":"), sort_keys=True).encode("utf-8")
-        (stage / ".manifest.json").write_bytes(manifest_bytes)
-        artifact_bytes = b"".join(f"{item['path']}:{item['sha256']}\n".encode("utf-8") for item in manifest)
-        os.replace(stage, final)
-        if not (final / "index.html").is_file() or (final / "index.html").is_symlink():
-            raise AuthoringExecutionError("checkpoint_invalid")
-        return _hash_bytes(manifest_bytes), _hash_bytes(artifact_bytes), "index.html", len(manifest)
-    except Exception:
-        if stage.exists():
-            shutil.rmtree(stage, ignore_errors=True)
-        raise
+        publication = authoring_checkpoints.publish_checkpoint(workspace, checkpoints, attempt, attempt.lane_id)
+    except authoring_checkpoints.CheckpointPublicationError as error:
+        raise AuthoringExecutionError(error.code) from error
+    return publication.id, publication.manifest_sha256, publication.artifact_sha256, publication.entry_path, publication.file_count
 
 
 def _checkpoint_path(checkpoints: Path, checkpoint: AuthoringCheckpoint) -> Path:
@@ -122,29 +93,7 @@ def _checkpoint_path(checkpoints: Path, checkpoint: AuthoringCheckpoint) -> Path
 
 
 def _verify_checkpoint(checkpoints: Path, checkpoint: AuthoringCheckpoint) -> bool:
-    root = _checkpoint_path(checkpoints, checkpoint)
-    manifest_path = root / ".manifest.json"
-    if root.is_symlink() or not root.is_dir() or not manifest_path.is_file() or manifest_path.is_symlink():
-        return False
-    try:
-        raw = manifest_path.read_bytes()
-        manifest = json.loads(raw)
-        if not isinstance(manifest, list) or _hash_bytes(raw) != checkpoint.manifest_sha256:
-            return False
-        artifact = []
-        for item in manifest:
-            if not isinstance(item, dict) or not isinstance(item.get("path"), str) or not isinstance(item.get("sha256"), str):
-                return False
-            source = (root / item["path"]).resolve()
-            if not source.is_relative_to(root.resolve()) or not source.is_file() or source.is_symlink():
-                return False
-            payload = source.read_bytes()
-            if _hash_bytes(payload) != item["sha256"] or len(payload) != item.get("size"):
-                return False
-            artifact.append(f"{item['path']}:{item['sha256']}\n".encode("utf-8"))
-        return (root / checkpoint.entry_path).is_file() and _hash_bytes(b"".join(artifact)) == checkpoint.artifact_sha256
-    except (OSError, ValueError, json.JSONDecodeError):
-        return False
+    return authoring_checkpoints.verify_checkpoint(checkpoints, checkpoint).valid
 
 
 def _restore_checkpoint(workspace: Path, checkpoints: Path, checkpoint: AuthoringCheckpoint) -> None:
@@ -223,8 +172,8 @@ async def start_round_attempt(db: AsyncSession, draft_id: str, lane_set_id: str,
             raise AuthoringExecutionError("wall_timeout")
         if exit_code != 0:
             raise AuthoringExecutionError("process_failed")
-        manifest_sha, artifact_sha, entry_path, file_count = _publish_checkpoint(workspace, checkpoints, attempt)
-        checkpoint = AuthoringCheckpoint(lane_id=lane.id, round_position=round_position, attempt_id=attempt.id, predecessor_checkpoint_id=attempt.predecessor_checkpoint_id, prompt_sha256=attempt.prompt_sha256, manifest_sha256=manifest_sha, artifact_sha256=artifact_sha, entry_path=entry_path, file_count=file_count)
+        checkpoint_id, manifest_sha, artifact_sha, entry_path, file_count = _publish_checkpoint(workspace, checkpoints, attempt)
+        checkpoint = AuthoringCheckpoint(id=checkpoint_id, lane_id=lane.id, round_position=round_position, attempt_id=attempt.id, predecessor_checkpoint_id=attempt.predecessor_checkpoint_id, prompt_sha256=attempt.prompt_sha256, manifest_sha256=manifest_sha, artifact_sha256=artifact_sha, entry_path=entry_path, file_count=file_count, publish_state="ready")
         db.add(checkpoint)
         attempt.status, attempt.finished_at = "succeeded", _now()
         execution.status, execution.active_attempt_id, execution.next_round_position, execution.state_generation = "succeeded", None, round_position + 1, execution.state_generation + 1
@@ -279,6 +228,10 @@ async def cancel_attempt(db: AsyncSession, draft_id: str, lane_set_id: str, atte
 
 async def recover_authoring_execution(db: AsyncSession) -> None:
     """Rebuild lane truth from durable rows and immutable checkpoint bytes."""
+    await authoring_checkpoints.recover_checkpoint_publications(
+        db,
+        lambda lane_set_id, ordinal: _lane_paths(lane_set_id, ordinal)[1],
+    )
     result = await db.execute(select(AuthoringLane).options(
         selectinload(AuthoringLane.execution),
         selectinload(AuthoringLane.attempts).selectinload(AuthoringRoundAttempt.events),
