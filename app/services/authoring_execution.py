@@ -277,6 +277,38 @@ async def cancel_attempt(db: AsyncSession, draft_id: str, lane_set_id: str, atte
     return {"attempt_id": attempt.id, "state_generation": execution.state_generation}
 
 
+async def recover_authoring_execution(db: AsyncSession) -> None:
+    """Rebuild lane truth from durable rows and immutable checkpoint bytes."""
+    result = await db.execute(select(AuthoringLane).options(
+        selectinload(AuthoringLane.execution),
+        selectinload(AuthoringLane.attempts).selectinload(AuthoringRoundAttempt.events),
+        selectinload(AuthoringLane.checkpoints),
+        selectinload(AuthoringLane.lane_set),
+    ))
+    for lane in result.unique().scalars():
+        execution = lane.execution
+        if execution is None:
+            continue
+        workspace, checkpoints = _lane_paths(lane.lane_set_id, lane.ordinal)
+        required = next((checkpoint for checkpoint in lane.checkpoints if checkpoint.round_position == execution.next_round_position - 1), None)
+        if required is not None and not _verify_checkpoint(checkpoints, required):
+            if execution.status != "blocked" or execution.blocking_reason_code != "checkpoint_invalid":
+                execution.status, execution.active_attempt_id, execution.blocking_reason_code = "blocked", None, "checkpoint_invalid"
+                active = next((item for item in lane.attempts if item.id == execution.active_attempt_id), None)
+                if active is not None:
+                    await _append_event(db, active, "recovery_blocked", execution.state_generation, reason_code="checkpoint_invalid")
+            continue
+        if execution.status in {"starting", "running", "cancelling"}:
+            attempt = next((item for item in lane.attempts if item.id == execution.active_attempt_id), None)
+            if attempt is None:
+                attempt = next((item for item in reversed(lane.attempts) if item.status in {"starting", "running", "cancelling"}), None)
+            if attempt is not None and attempt.status in {"starting", "running", "cancelling"}:
+                attempt.status, attempt.terminal_reason, attempt.finished_at = "interrupted", "interrupted", _now()
+                execution.status, execution.active_attempt_id, execution.state_generation = "interrupted", None, execution.state_generation + 1
+                await _append_event(db, attempt, "recovery_interrupted", execution.state_generation, to_status="interrupted", reason_code="interrupted")
+    await db.commit()
+
+
 def _attempt_projection(item: AuthoringRoundAttempt) -> dict:
     return {"id": item.id, "round_position": item.round_position, "attempt_ordinal": item.attempt_ordinal, "status": item.status, "prompt_sha256": item.prompt_sha256, "exit_code": item.exit_code, "terminal_reason": item.terminal_reason, "bounded_log": {"line_count": item.log_line_count, "byte_count": item.log_byte_count, "truncated": item.log_truncated}, "created_at": item.created_at, "started_at": item.started_at, "finished_at": item.finished_at}
 

@@ -13,6 +13,7 @@ from app.config import settings
 from app.database import async_session, init_db
 from app.routers import authoring_router, eval_router, model_router, leaderboard_router, suite_router, experiment_router
 from app.services.authoring_lanes import recover_authoring_lane_provisioning
+from app.services.authoring_execution import recover_authoring_execution
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
@@ -46,6 +47,7 @@ async def lifespan(app: FastAPI):
     await init_db()
     async with async_session() as db:
         await recover_authoring_lane_provisioning(db, startup=True)
+        await recover_authoring_execution(db)
     preview_server = None
     preview_thread = None
     if settings.preview_server_enabled:
