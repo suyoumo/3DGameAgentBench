@@ -181,6 +181,11 @@ async def start_round_attempt(db: AsyncSession, draft_id: str, lane_set_id: str,
         execution.status, execution.active_attempt_id, execution.state_generation = terminal_status, None, execution.state_generation + 1
         await db.commit()
         raise
+    except asyncio.CancelledError:
+        attempt.status, attempt.terminal_reason, attempt.finished_at = "cancelled", "cancelled", _now()
+        execution.status, execution.active_attempt_id, execution.state_generation = "cancelled", None, execution.state_generation + 1
+        await db.commit()
+        raise
     return {"attempt_id": attempt.id, "state_generation": execution.state_generation}
 
 

@@ -4,18 +4,24 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Exact commit SHA this native matrix must test
+        required: false
+        type: string
 
 jobs:
   native-probe-lifecycle:
     name: native-probe-lifecycle (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.12'
       - name: Install probe test dependencies
@@ -31,3 +37,12 @@ jobs:
           tests.test_authoring_adapters.AuthoringAdapterTests.test_exec_probe_is_bounded_and_redacted
           tests.test_authoring_adapters.AuthoringAdapterTests.test_registry_status_is_unique_current_and_versioned
           tests.test_authoring_adapters.AuthoringAdapterTests.test_custom_requires_current_all_six_enforced_controls
+      - name: Assert requested exact SHA
+        if: ${{ inputs.expected_sha != '' }}
+        shell: bash
+        run: test "$GITHUB_SHA" = "${{ inputs.expected_sha }}"
+      - name: phase3-owned-tree-and-lanes
+        run: >-
+          python -m unittest -v
+          tests.test_authoring_execution.AuthoringOwnedProcessTreeTests
+          tests.test_authoring_execution.AuthoringLaneConcurrencyTests
