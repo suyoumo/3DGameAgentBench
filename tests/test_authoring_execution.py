@@ -64,6 +64,13 @@ class _AuthoringExecutionFixture(unittest.TestCase):
             generation_parameters={},
             capabilities={"network": False},
         )
+        self.adapter_registry_patch = patch("app.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (self.adapter,))
+        self.adapter_probe_patch = patch(
+            "app.services.authoring_adapters.probe_authoring_adapter",
+            return_value=AuthoringAdapterProbe(available=True, version="fixture-cli 1.0"),
+        )
+        self.adapter_registry_patch.start()
+        self.adapter_probe_patch.start()
         self.environment_patch = patch.dict(os.environ, {"AUTHORING_EXECUTION_RECORD": str(self.record_path)})
         self.environment_patch.start()
 
@@ -71,6 +78,8 @@ class _AuthoringExecutionFixture(unittest.TestCase):
         self.client.close()
         app.dependency_overrides.pop(get_db, None)
         self.environment_patch.stop()
+        self.adapter_probe_patch.stop()
+        self.adapter_registry_patch.stop()
         self.sandbox_patch.stop()
         asyncio.run(self.engine.dispose())
         self.temporary_directory.cleanup()

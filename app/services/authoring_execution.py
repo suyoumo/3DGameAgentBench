@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models import AuthoringCheckpoint, AuthoringLane, AuthoringLaneExecution, AuthoringLaneSet, AuthoringRoundAttempt
-from app.services import authoring_lanes
+from app.services import authoring_adapters, authoring_lanes
 
 
 class AuthoringExecutionError(ValueError):
@@ -149,6 +149,12 @@ async def start_round_attempt(db: AsyncSession, draft_id: str, lane_set_id: str,
         raise AuthoringExecutionError("stale_revision")
     if lane_set.initialization_state != "ready" or round_position < 1:
         raise AuthoringExecutionError("lane_unavailable")
+    spec = authoring_adapters.get_authoring_adapter_spec(lane.adapter_id)
+    if spec is None:
+        raise AuthoringExecutionError("adapter_unavailable")
+    availability = await authoring_adapters.authoring_adapter_status(spec)
+    if not availability.eligible or not availability.version:
+        raise AuthoringExecutionError("adapter_unavailable")
     execution = lane.execution or AuthoringLaneExecution(lane_id=lane.id)
     if lane.execution is None:
         db.add(execution)
