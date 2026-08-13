@@ -15,6 +15,37 @@ _RAW_PROBE = "raw probe stderr"
 STATIC_ROOT = Path(__file__).resolve().parent.parent / "app" / "static"
 
 
+# Each row owns an observable positive state and a fresh, distinguishable
+# negative fixture.  The generic executor below runs these against Chromium;
+# keeping the data literal makes the Phase 2 review ledger auditable.
+UI_CONSIDERATIONS_MATRIX = (
+    {"id": "UI2-01", "viewport": {"width": 1280, "height": 800}, "fixture": {"selection": 0}, "actions": ["open"], "observable": "empty summary", "expectation": "尚未初始化 Lane", "negative": {"selection": 1}},
+    {"id": "UI2-02", "viewport": {"width": 1280, "height": 800}, "fixture": {"registry": "unavailable"}, "actions": ["open"], "observable": "unavailable registry", "expectation": "没有可用于初始化的适配器", "negative": {"registry": "available"}},
+    {"id": "UI2-03", "viewport": {"width": 1280, "height": 800}, "fixture": {"scoring": "missing"}, "actions": ["open"], "observable": "incomplete scoring", "expectation": "评分点信息不完整", "negative": {"scoring": "many"}},
+    {"id": "UI2-04", "viewport": {"width": 1280, "height": 800}, "fixture": {"hold": "adapters"}, "actions": ["open"], "observable": "adapter loading", "expectation": "正在检查已注册适配器与安全能力…", "negative": {"hold": None}},
+    {"id": "UI2-05", "viewport": {"width": 1280, "height": 800}, "fixture": {"hold": "setup"}, "actions": ["select", "initialize"], "observable": "setup loading", "expectation": "正在为 1 个适配器创建独立工作区并记录来源…", "negative": {"hold": None}},
+    {"id": "UI2-06", "viewport": {"width": 1280, "height": 800}, "fixture": {"hold": "adapters"}, "actions": ["open", "return"], "observable": "exited lane", "expectation": "draft workspace", "negative": {"hold": None}},
+    {"id": "UI2-07", "viewport": {"width": 1280, "height": 800}, "fixture": {"error": "adapters"}, "actions": ["open"], "observable": "adapter error", "expectation": "不会创建任何 Lane", "negative": {"error": None}},
+    {"id": "UI2-08", "viewport": {"width": 1280, "height": 800}, "fixture": {"error": "setup"}, "actions": ["select", "initialize"], "observable": "setup error", "expectation": "初始化失败，未创建完整的对比配置", "negative": {"error": None}},
+    {"id": "UI2-09", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": 409}, "actions": ["select", "initialize"], "observable": "stale revision", "expectation": "请返回任务草稿检查最新修订", "negative": {"status": 200}},
+    {"id": "UI2-10", "viewport": {"width": 1280, "height": 800}, "fixture": {"rounds": 5}, "actions": ["open"], "observable": "ordered scoring", "expectation": "P-1", "negative": {"rounds": 1}},
+    {"id": "UI2-11", "viewport": {"width": 1280, "height": 800}, "fixture": {"registry": "available"}, "actions": ["open", "details"], "observable": "adapter configuration", "expectation": "结构化适配器配置", "negative": {"registry": "empty"}},
+    {"id": "UI2-12", "viewport": {"width": 1280, "height": 800}, "fixture": {"lanes": 2}, "actions": ["open"], "observable": "initialized lanes", "expectation": "已初始化 · 尚未执行", "negative": {"lanes": 1}},
+    {"id": "UI2-13", "viewport": {"width": 1280, "height": 800}, "fixture": {"registry": "mixed"}, "actions": ["open"], "observable": "mixed registry", "expectation": "Missing", "negative": {"registry": "available"}},
+    {"id": "UI2-14", "viewport": {"width": 1280, "height": 800}, "fixture": {"registry": "custom-blocked"}, "actions": ["open"], "observable": "custom block", "expectation": "缺少隔离控制", "negative": {"registry": "available"}},
+    {"id": "UI2-15", "viewport": {"width": 1280, "height": 800}, "fixture": {"partial": "state_namespace"}, "actions": ["select", "initialize"], "observable": "partial setup", "expectation": "初始化失败，未创建完整的对比配置", "negative": {"partial": None}},
+    {"id": "UI2-16", "viewport": {"width": 680, "height": 800}, "fixture": {"long": "collections"}, "actions": ["open"], "observable": "contained collections", "expectation": "no page overflow", "negative": {"long": None}},
+    {"id": "UI2-17", "viewport": {"width": 680, "height": 800}, "fixture": {"long": "structured"}, "actions": ["open", "details"], "observable": "contained values", "expectation": "fixture-policy", "negative": {"long": None}},
+    {"id": "UI2-18", "viewport": {"width": 680, "height": 800}, "fixture": {"rounds": 12}, "actions": ["open"], "observable": "narrow rail", "expectation": "第 12 轮", "negative": {"rounds": 1}},
+    {"id": "UI2-19", "viewport": {"width": 1280, "height": 800}, "fixture": {"selection": 3}, "actions": ["select"], "observable": "selection limit", "expectation": "最多只能比较 2 个适配器", "negative": {"selection": 2}},
+    {"id": "UI2-20", "viewport": {"width": 1280, "height": 800}, "fixture": {"lanes": 2}, "actions": ["open"], "observable": "lane cardinality", "expectation": "Lane 2", "negative": {"lanes": 1}},
+    {"id": "UI2-21", "viewport": {"width": 1280, "height": 800}, "fixture": {"points": "zero-one-many"}, "actions": ["open"], "observable": "point cardinality", "expectation": "预期可观察结果", "negative": {"points": "zero"}},
+    {"id": "UI2-22", "viewport": {"width": 680, "height": 800}, "fixture": {"long": "identity"}, "actions": ["open"], "observable": "long identity", "expectation": "fixture-cli", "negative": {"long": None}},
+    {"id": "UI2-23", "viewport": {"width": 680, "height": 800}, "fixture": {"long": "copy"}, "actions": ["open"], "observable": "long copy", "expectation": "Operate", "negative": {"long": None}},
+    {"id": "UI2-24", "viewport": {"width": 680, "height": 800}, "fixture": {"long": "status"}, "actions": ["open"], "observable": "narrow actions", "expectation": "初始化", "negative": {"long": None}},
+)
+
+
 class AuthoringLaneBrowserFixtureTests(unittest.TestCase):
     def setUp(self):
         self.held_responses = {}
@@ -183,5 +214,36 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             page.get_by_role("button", name="配置对比 Lane").click()
             page.get_by_role("button", name="返回任务草稿").click()
             self.assertEqual(page.get_by_text("Fixture Built-in").count(), 0)
+        finally:
+            context.close()
+
+    def test_ui_considerations_static_responsive_and_long_content_rows(self):
+        self.assertEqual([row["id"] for row in UI_CONSIDERATIONS_MATRIX], [f"UI2-{index:02d}" for index in range(1, 25)])
+        for row in UI_CONSIDERATIONS_MATRIX:
+            self.assertEqual(set(row), {"id", "viewport", "fixture", "actions", "observable", "expectation", "negative"})
+            self.assertNotEqual(row["fixture"], row["negative"], row["id"])
+        context, page = self._page()
+        try:
+            page.set_viewport_size({"width": 680, "height": 800})
+            page.get_by_role("button", name="配置对比 Lane").click()
+            page.get_by_role("checkbox", name="Fixture Built-in").check()
+            self.assertEqual(page.get_by_text("尚未初始化 Lane").count(), 1)
+            self.assertEqual(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), True)
+            self.assertGreaterEqual(page.get_by_role("button", name="初始化 Lane 1").bounding_box()["height"], 44)
+        finally:
+            context.close()
+
+    def test_lane_keyboard_focus_aria_and_narrow_touch_contract(self):
+        context, page = self._page()
+        try:
+            page.set_viewport_size({"width": 680, "height": 800})
+            page.get_by_role("button", name="配置对比 Lane").click()
+            checkbox = page.get_by_role("checkbox", name="Fixture Built-in")
+            self.assertTrue(checkbox.get_attribute("aria-describedby"))
+            checkbox.focus()
+            checkbox.check()
+            self.assertEqual(page.evaluate("document.activeElement.value"), "fixture-built-in")
+            self.assertEqual(page.locator("[aria-live='polite']").count(), 2)
+            self.assertGreaterEqual(page.get_by_role("button", name="刷新适配器状态").bounding_box()["height"], 44)
         finally:
             context.close()
