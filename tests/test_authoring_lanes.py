@@ -148,6 +148,106 @@ class AuthoringLaneTests(unittest.TestCase):
             return_value=AuthoringAdapterProbe(available=True, version="fixture-cli 1.0"),
         )
 
+    def _second_adapter(self):
+        return AuthoringAdapterSpec(
+            id="fixture-built-in-two",
+            display_name="Fixture Built-in Two",
+            kind="built_in",
+            binary="fixture-cli-two",
+            argv=("--safe",),
+            prompt_transport="stdin",
+            cwd_binding="workspace",
+            environment_policy_id="fixture-policy",
+            environment_allowlist=("FIXTURE_MODE",),
+            version_probe_argv=("--version",),
+            generation_parameters={"temperature": {"min": 0.0, "max": 1.0, "step": 0.1}},
+            capabilities={"network": False},
+        )
+
+    def _lane_setup(self, draft: dict, selections: list[dict]):
+        return self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets",
+            json={"base_revision": draft["revision"], "selections": selections},
+        )
+
+    def test_selection_cardinality_and_duplicate_edges_create_no_namespace_set(self):
+        draft = self.ready_draft()
+        root = Path(lane_settings.sandbox_dir) / "authoring-lanes"
+        second = self._second_adapter()
+        invalid_selections = (
+            [],
+            [{"adapter_id": self.adapter.id, "generation_parameters": {}}] * 2,
+            [{"adapter_id": self.adapter.id, "generation_parameters": {}}] * 3,
+            [{"adapter_id": "unknown", "generation_parameters": {}}],
+        )
+        with patch("app.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (self.adapter, second)), self._eligible_adapter():
+            for selections in invalid_selections:
+                response = self._lane_setup(draft, selections)
+                self.assertEqual(response.status_code, 422, response.text)
+                self.assertFalse(root.exists(), response.text)
+
+    def test_one_lane_has_exact_four_tuple_namespace_inventory(self):
+        draft = self.ready_draft()
+        with self._registered_adapter(), self._eligible_adapter():
+            response = self._lane_setup(draft, [{"adapter_id": self.adapter.id, "generation_parameters": {}}])
+        self.assertEqual(response.status_code, 201, response.text)
+        lane_set = response.json()
+        root = Path(lane_settings.sandbox_dir) / "authoring-lanes" / lane_set["id"]
+        marker = json.loads((root / ".authoring-lane-marker.json").read_text(encoding="utf-8"))
+        self.assertEqual([lane["label"] for lane in lane_set["lanes"]], ["Lane 1"])
+        self.assertEqual(marker["lanes"], [{"ordinal": 1, "namespaces": lane_set["lanes"][0]["namespaces"]}])
+        self.assertEqual(
+            {path.name for path in (root / "lane-1").iterdir()},
+            {"workspace", "state", "logs", "checkpoints"},
+        )
+
+    def test_two_lanes_have_distinct_four_tuple_namespaces(self):
+        draft = self.ready_draft()
+        second = self._second_adapter()
+        selections = [
+            {"adapter_id": second.id, "generation_parameters": {}},
+            {"adapter_id": self.adapter.id, "generation_parameters": {}},
+        ]
+        with patch("app.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (self.adapter, second)), self._eligible_adapter():
+            response = self._lane_setup(draft, selections)
+        self.assertEqual(response.status_code, 201, response.text)
+        lane_set = response.json()
+        self.assertEqual([lane["adapter"]["id"] for lane in lane_set["lanes"]], [second.id, self.adapter.id])
+        namespaces = [value for lane in lane_set["lanes"] for value in lane["namespaces"].values()]
+        self.assertEqual(len(namespaces), 8)
+        self.assertEqual(len(set(namespaces)), 8)
+
+    def test_atomic_four_namespace_provisioning_recovery_and_marker_scoped_compensation(self):
+        draft = self.ready_draft()
+        second = self._second_adapter()
+        selections = [
+            {"adapter_id": self.adapter.id, "generation_parameters": {}},
+            {"adapter_id": second.id, "generation_parameters": {}},
+        ]
+        root = Path(lane_settings.sandbox_dir) / "authoring-lanes"
+        with patch("app.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (self.adapter, second)), self._eligible_adapter(), patch(
+            "app.services.authoring_lanes._create_lane_namespace_directories",
+            side_effect=OSError("injected namespace failure"),
+        ):
+            response = self._lane_setup(draft, selections)
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertFalse(root.exists(), response.text)
+
+    def test_concurrent_and_stale_setup_exposes_no_partial_set(self):
+        draft = self.ready_draft()
+        selections = [{"adapter_id": self.adapter.id, "generation_parameters": {}}]
+        with self._registered_adapter(), self._eligible_adapter():
+            first = self._lane_setup(draft, selections)
+            second = self._lane_setup(draft, selections)
+            stale = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets",
+                json={"base_revision": draft["revision"] - 1, "selections": selections},
+            )
+        self.assertEqual(first.status_code, 201, first.text)
+        self.assertEqual(second.status_code, 201, second.text)
+        self.assertEqual(second.json()["id"], first.json()["id"])
+        self.assertEqual(stale.status_code, 409, stale.text)
+
     def test_one_lane_tracer_initializes_and_reopens(self):
         draft = self.ready_draft()
         with self._registered_adapter(), self._eligible_adapter():
