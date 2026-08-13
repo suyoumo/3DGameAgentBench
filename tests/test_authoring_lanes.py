@@ -15,6 +15,7 @@ from app.database import Base, get_db
 from app.main import app, preview_app
 from app.models import AuthoringLaneSet
 from app.services.authoring_adapters import AuthoringAdapterProbe
+from app.services import authoring_lanes
 from app.services.authoring_lanes import settings as lane_settings
 
 
@@ -250,6 +251,83 @@ class AuthoringLaneTests(unittest.TestCase):
         self.assertEqual(second.status_code, 201, second.text)
         self.assertEqual(second.json()["id"], first.json()["id"])
         self.assertEqual(stale.status_code, 409, stale.text)
+
+    def test_provisioning_state_machine_recovers_every_publish_boundary(self):
+        class BoundaryFault(RuntimeError):
+            pass
+
+        async def lane_set_for(draft_id):
+            async with self.sessions() as session:
+                result = await session.execute(
+                    select(AuthoringLaneSet)
+                    .where(AuthoringLaneSet.draft_id == draft_id)
+                    .options(selectinload(AuthoringLaneSet.lanes))
+                )
+                return result.unique().scalar_one_or_none()
+
+        async def run_with_fault(draft, boundary):
+            def fault_hook(name):
+                if name == boundary:
+                    raise BoundaryFault(boundary)
+
+            with self._registered_adapter(), self._eligible_adapter(), patch.object(
+                authoring_lanes, "_fault_hook", fault_hook, create=True
+            ):
+                async with self.sessions() as session:
+                    with self.assertRaises(BoundaryFault):
+                        await authoring_lanes.initialize_lane_set(
+                            session,
+                            draft["id"],
+                            authoring_lanes.AuthoringLaneSetupRequest(
+                                base_revision=draft["revision"],
+                                selections=[{"adapter_id": self.adapter.id, "generation_parameters": {}}],
+                            ),
+                        )
+
+        for boundary, should_recover_ready in (
+            ("provisioning_committed", False),
+            ("staging_verified", True),
+            ("final_published", True),
+            ("ready_committed", True),
+        ):
+            with self.subTest(boundary=boundary):
+                draft = self.ready_draft()
+                asyncio.run(run_with_fault(draft, boundary))
+                lane_set = asyncio.run(lane_set_for(draft["id"]))
+                self.assertIsNotNone(lane_set)
+                self.assertNotEqual(lane_set.initialization_state, "ready")
+
+                async def recover_and_read():
+                    async with self.sessions() as session:
+                        await authoring_lanes.recover_authoring_lane_provisioning(session)
+                        await session.commit()
+                    async with self.sessions() as session:
+                        return await authoring_lanes.get_lane_set(session, draft["id"], lane_set.id)
+
+                recovered = asyncio.run(recover_and_read())
+                self.assertEqual(recovered is not None, should_recover_ready)
+
+    def test_get_filters_provisioning_and_invalid_ready_rows(self):
+        draft = self.ready_draft()
+        with self._registered_adapter(), self._eligible_adapter():
+            created = self._lane_setup(draft, [{"adapter_id": self.adapter.id, "generation_parameters": {}}])
+        self.assertEqual(created.status_code, 201, created.text)
+        lane_set = created.json()
+        self.assertEqual(lane_set["expected_lane_count"], 1)
+        root = Path(lane_settings.sandbox_dir) / "authoring-lanes" / lane_set["id"]
+        (root / ".authoring-lane-marker.json").unlink()
+        reopened = self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}")
+        self.assertEqual(reopened.status_code, 404, reopened.text)
+
+    def test_existing_ready_schema_and_data_survive_recovery_upgrade(self):
+        draft = self.ready_draft()
+        with self._registered_adapter(), self._eligible_adapter():
+            created = self._lane_setup(draft, [{"adapter_id": self.adapter.id, "generation_parameters": {}}])
+        self.assertEqual(created.status_code, 201, created.text)
+        before = created.json()
+        reopened = self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{before['id']}")
+        self.assertEqual(reopened.status_code, 200, reopened.text)
+        self.assertEqual(reopened.json()["lanes"], before["lanes"])
 
     def test_lane_provenance_survives_reopen_in_submitted_order(self):
         draft = self.ready_draft()
