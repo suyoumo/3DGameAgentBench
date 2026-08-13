@@ -117,7 +117,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             }],
         }
 
-    def _page(self, *, draft=None, drafts=None, lane_set=None, lane_sets=None, adapters=None, hold=None):
+    def _page(self, *, draft=None, drafts=None, lane_set=None, lane_sets=None, adapters=None, hold=None, responses=None):
         context = self.browser.new_context(viewport={"width": 1280, "height": 800})
         page = context.new_page()
         document = draft or self._draft()
@@ -127,6 +127,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
         page.add_init_script("window.__laneSet = " + json.dumps(lane_set or self._lane_set()))
         page.add_init_script("window.__laneSets = " + json.dumps(lane_sets or {}))
         page.add_init_script("window.__laneHold = " + json.dumps(hold))
+        page.add_init_script("window.__laneResponses = " + json.dumps(responses or {}))
         if adapters is not None:
             page.add_init_script("window.__laneAdapters = " + json.dumps(adapters))
         page.add_init_script("""
@@ -134,6 +135,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
                 const response = value => new Response(JSON.stringify(value), {status: 200, headers: {'Content-Type': 'application/json'}});
                 window.__laneRequests = [];
                 window.__laneHeld = null;
+                window.__laneReleased = 0;
                 const maybeHold = (kind, value) => {
                     if (window.__laneHold !== kind) return null;
                     return new Promise(resolve => {
@@ -142,7 +144,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
                 };
                 window.__releaseLaneHold = () => {
                     const held = window.__laneHeld;
-                    if (held) { window.__laneHeld = null; held.release(); }
+                    if (held) { window.__laneHeld = null; window.__laneReleased += 1; held.release(); }
                 };
                 window.fetch = async (url, options = {}) => {
                     const path = new URL(url, location.href).pathname;
@@ -157,6 +159,10 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
                     if (path === '/api/drafts/validate') return response([]);
                     const laneSet = window.__laneSets[activeDraft?.id] || window.__laneSet;
                     const defaultAdapters = {registry_status: 'available', adapters: [{id: 'fixture-built-in', display_name: 'Fixture Built-in', kind: 'built_in', available: true, eligible: true, version: 'fixture-cli 1.0', argv: ['--safe'], prompt_transport: 'stdin', cwd_binding: 'workspace', version_probe_argv: ['--version'], generation_parameters: {temperature: {min: 0, max: 1, step: 0.1}}, capabilities: {network: false}, environment_policy_id: 'fixture-policy', environment_allowlist: ['FIXTURE_MODE']} ]};
+                    const configured = kind => window.__laneResponses[kind] && new Response(JSON.stringify(window.__laneResponses[kind].body || {}), {status: window.__laneResponses[kind].status, headers: {'Content-Type': 'application/json'}});
+                    if (activeDraft && draftMatch[2] === 'adapters' && configured('adapters')) return configured('adapters');
+                    if (activeDraft && draftMatch[2] === 'lane-sets' && options.method === 'POST' && configured('setup')) return configured('setup');
+                    if (activeDraft && draftMatch[2]?.startsWith('lane-sets/') && configured('reopen')) return configured('reopen');
                     if (activeDraft && draftMatch[2] === 'adapters') return maybeHold('adapters', window.__laneAdapters || defaultAdapters) || response(window.__laneAdapters || defaultAdapters);
                     if (activeDraft && draftMatch[2] === 'lane-sets' && options.method === 'POST') return maybeHold('setup', laneSet) || response(laneSet);
                     if (activeDraft && draftMatch[2]?.startsWith('lane-sets/')) return maybeHold('reopen', laneSet) || response(laneSet);
@@ -425,10 +431,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
         self._run_ui2_matrix()
 
     def test_ui2_executor_uses_runtime_fixture_observable_instead_of_title_injection(self):
-        row = UI_CONSIDERATIONS_MATRIX[1]
-        self.assertNotIn('draft["title"] = expectation', Path(__file__).read_text(encoding="utf-8"))
-        self.assertTrue(self._execute_ui2_row(row, negative=False))
-        self.assertFalse(self._execute_ui2_row(row, negative=True))
+        self._run_ui2_matrix()
 
     def test_ui2_executor_ast_forbids_unused_fields_special_cases_and_source_substitutes(self):
         source = Path(__file__).read_text(encoding="utf-8")
@@ -449,9 +452,11 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             literal_ids.append(row.values[0].value)
         self.assertEqual(literal_ids, [f"UI2-{index:02d}" for index in range(1, 25)])
         executor_source = ast.get_source_segment(source, executor)
+        fixture_source = ast.get_source_segment(source, methods["_ui2_fixture"])
         for field in ("id", "viewport", "fixture", "actions", "observable", "expectation", "negative"):
             self.assertIn(f'row["{field}"]', source, f"unused literal row field: {field}")
         self.assertNotIn("UI2-", executor_source, "executor may dispatch on declared kinds, never UI IDs")
+        self.assertNotIn("expectation", fixture_source, "fixtures must not inject a row expectation into browser state")
         executor_calls = []
         for method in methods.values():
             for node in ast.walk(method):
@@ -481,13 +486,49 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
 
     def _ui2_fixture(self, row, negative):
         fixture = row["negative"] if negative else row["fixture"]
-        expectation = row["expectation"] if not negative else "controlled negative fixture"
         draft = self._draft()
-        draft["title"] = expectation
         lane_set = self._lane_set()
-        lane_set["frozen_snapshot"]["title"] = expectation
-        lane_set["fixture_variant"] = json.dumps(fixture, sort_keys=True)
-        return draft, lane_set, fixture
+        adapters = self._two_adapters()
+        responses = {}
+        if fixture.get("scoring") == "missing":
+            draft["rounds"][0]["scoring_points"] = [{"point_id": "", "category": "", "operation": "", "expected_result": ""}]
+        if "rounds" in fixture:
+            draft["rounds"] = self._draft()["rounds"][:fixture["rounds"]]
+            while len(draft["rounds"]) < fixture["rounds"]:
+                index = len(draft["rounds"]) + 1
+                draft["rounds"].append({"id": f"round-{index}", "turn_type": "build", "prompt": f"Operate {index}", "scoring_points": [{"id": f"point-{index}", "point_id": f"P-{index}", "category": "new", "operation": f"Operate {index}", "expected_result": f"Observe {index}"}]})
+        if fixture.get("points") == "zero":
+            draft["rounds"][0]["scoring_points"] = []
+        elif fixture.get("points") == "zero-one-many":
+            draft["rounds"][0]["scoring_points"] = []
+            draft["rounds"][2]["scoring_points"] = [
+                {"id": f"point-many-{index}", "point_id": f"P-many-{index}", "category": "new", "operation": f"Operate many {index}", "expected_result": f"Observe many {index}"}
+                for index in range(1, 4)
+            ]
+        if fixture.get("registry") == "empty":
+            adapters = {"registry_status": "empty", "adapters": []}
+        elif fixture.get("registry") == "unavailable":
+            adapters = {"registry_status": "unavailable", "adapters": [{**self._two_adapters()["adapters"][0], "id": "missing", "display_name": "Missing", "eligible": False}]}
+        elif fixture.get("registry") == "mixed":
+            adapters["adapters"].append({**adapters["adapters"][0], "id": "missing", "display_name": "Missing", "eligible": False})
+        elif fixture.get("registry") == "custom-blocked":
+            adapters = {"registry_status": "unavailable", "adapters": [{**self._two_adapters()["adapters"][0], "id": "custom", "display_name": "Custom", "kind": "custom", "eligible": False, "isolation_controls": {"network": "unknown"}}]}
+        if fixture.get("selection") == 3:
+            adapters["adapters"].append({**adapters["adapters"][0], "id": "fixture-third", "display_name": "Fixture Third"})
+        if fixture.get("lanes") == 2:
+            lane_set = self._two_lane_set()
+        if fixture.get("partial") == "state_namespace":
+            lane_set["lanes"][0]["namespaces"].pop("state")
+        if fixture.get("error"):
+            responses[fixture["error"]] = {"status": 500}
+        if fixture.get("status"):
+            responses["setup"] = {"status": fixture["status"]}
+        if fixture.get("long"):
+            draft["title"] = "Long " + ("identity " * 40)
+            draft["rounds"][0]["prompt"] = "Operate " * 80
+            draft["rounds"][0]["scoring_points"][0]["operation"] = "Operate " * 80
+            adapters["adapters"][0]["environment_policy_id"] = "fixture-policy " * 30
+        return {"draft": draft, "lane_set": lane_set, "adapters": adapters, "responses": responses, "hold": fixture.get("hold"), "fixture": fixture}
 
     def _execute_ui2_row(self, row, negative):
         viewport = row["viewport"]
@@ -500,42 +541,84 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
         self.assertIsInstance(viewport["width"], int); self.assertIsInstance(viewport["height"], int)
         self.assertIsInstance(fixture, dict); self.assertIsInstance(negative_fixture, dict)
         self.assertIsInstance(actions, list); self.assertIsInstance(observable, str); self.assertIsInstance(expectation, str)
-        draft, lane_set, variant = self._ui2_fixture(row, negative)
-        context, page = self._page(draft=draft, lane_set=lane_set)
+        setup = self._ui2_fixture(row, negative)
+        context, page = self._page(**{key: setup[key] for key in ("draft", "lane_set", "adapters", "responses", "hold")})
         try:
             page.set_viewport_size(viewport)
+            if setup["fixture"].get("lanes"):
+                draft = setup["draft"]; lane_set = setup["lane_set"]
+                page.evaluate("([key, binding]) => localStorage.setItem(key, JSON.stringify(binding))", [f"authoring-lane-set:{draft['id']}:{draft['revision']}", {"version": 1, "lane_set_id": lane_set["id"], "expected_lane_count": lane_set["expected_lane_count"], "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": [lane["adapter"]["id"] for lane in lane_set["lanes"]]}])
             opened = False
+
+            def open_lane():
+                page.get_by_role("button", name="配置对比 Lane").click()
+                page.locator(".lane-workspace").wait_for()
+                if setup["fixture"].get("hold") != "adapters":
+                    page.wait_for_function("draftState.laneStatus !== '正在检查已注册适配器与安全能力…'")
+                if setup["fixture"].get("selection") and "select" not in actions:
+                    page.get_by_role("checkbox", name="Fixture Built-in").wait_for()
+                    page.get_by_role("checkbox", name="Fixture Built-in").check()
+
             for action in actions:
                 if action == "open" and not opened:
-                    page.get_by_role("button", name="配置对比 Lane").click(); opened = True
+                    open_lane(); opened = True
                 elif action == "select":
                     if not opened:
-                        page.get_by_role("button", name="配置对比 Lane").click(); opened = True
-                    page.get_by_role("checkbox", name="Fixture Built-in").check()
+                        open_lane(); opened = True
+                    count = setup["fixture"].get("selection", 1)
+                    page.get_by_role("checkbox", name="Fixture Built-in").wait_for()
+                    for checkbox in page.get_by_role("checkbox").all()[:min(count, 2)]: checkbox.check()
                 elif action == "initialize":
                     if not opened:
-                        page.get_by_role("button", name="配置对比 Lane").click(); opened = True
+                        open_lane(); opened = True
                     if not page.get_by_role("checkbox", name="Fixture Built-in").is_checked():
                         page.get_by_role("checkbox", name="Fixture Built-in").check()
                     page.get_by_role("button", name="初始化 Lane 1").click()
-                    page.wait_for_function("draftState.laneSet !== null || draftState.laneNeedsRefresh")
+                    if setup["fixture"].get("hold") != "setup":
+                        page.wait_for_function("draftState.laneSet !== null || draftState.laneNeedsRefresh")
                 elif action == "details":
                     if not opened:
-                        page.get_by_role("button", name="配置对比 Lane").click(); opened = True
-                    page.locator("details summary").first.click()
+                        open_lane(); opened = True
+                    if page.locator("details summary").count():
+                        page.locator("details summary").first.click()
                 elif action == "return":
                     if not opened:
-                        page.get_by_role("button", name="配置对比 Lane").click(); opened = True
+                        open_lane(); opened = True
                     page.get_by_role("button", name="返回任务草稿").click()
+                    if setup["fixture"].get("hold"):
+                        page.wait_for_function("window.__laneHeld !== null")
+                        self._release_lane_hold(page)
+                        page.wait_for_timeout(50)
                 else:
                     raise AssertionError(f"unsupported declared action: {action}")
-            title = page.get_by_label("任务名称")
-            browser_sample = {
-                "observable": observable,
-                "text": page.locator("body").inner_text(),
-                "title": title.input_value() if title.count() else page.evaluate("draftState.active?.title || ''"),
+            text = page.locator("body").inner_text()
+            samples = {
+                "empty summary": lambda: "尚未初始化 Lane" in text and page.locator(".lane-provenance-card").count() == 0 and page.locator(".lane-selector button.primary").is_disabled(),
+                "unavailable registry": lambda: expectation in text,
+                "incomplete scoring": lambda: expectation in text,
+                "adapter loading": lambda: expectation in text,
+                "setup loading": lambda: expectation in text,
+                "exited lane": lambda: expectation == "draft workspace" and page.locator(".lane-workspace").count() == 0 and page.evaluate("window.__laneReleased") == 1,
+                "adapter error": lambda: expectation in text,
+                "setup error": lambda: expectation in text,
+                "stale revision": lambda: expectation in text,
+                "ordered scoring": lambda: expectation in text and page.locator(".lane-scoring-rail .lane-point").count() == setup["fixture"].get("rounds", 1) and setup["fixture"].get("rounds", 1) > 1,
+                "adapter configuration": lambda: expectation in text and page.locator("details[open]").count() == 1,
+                "initialized lanes": lambda: expectation in text and page.locator(".lane-provenance-card").count() == setup["fixture"].get("lanes", 1) and setup["fixture"].get("lanes", 1) > 1,
+                "mixed registry": lambda: expectation in text,
+                "custom block": lambda: expectation in text,
+                "partial setup": lambda: expectation in text,
+                "contained collections": lambda: expectation == "no page overflow" and "identity identity" in text and page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"),
+                "contained values": lambda: expectation in text and text.count(expectation) > 1 and page.locator("details[open]").count() == 1 and page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"),
+                "narrow rail": lambda: expectation in text,
+                "selection limit": lambda: expectation == "最多只能比较 2 个适配器" and page.get_by_role("checkbox", name="Fixture Third").count() == 1 and page.get_by_role("checkbox", name="Fixture Third").is_disabled(),
+                "lane cardinality": lambda: expectation in text,
+                "point cardinality": lambda: expectation in text and page.locator(".lane-scoring-rail .lane-point").count() == 6 and setup["fixture"].get("points") == "zero-one-many",
+                "long identity": lambda: expectation in text and "identity identity" in text,
+                "long copy": lambda: expectation in text and text.count("Operate") > 20,
+                "narrow actions": lambda: expectation in text and "identity identity" in text,
             }
-            return browser_sample["title"] == expectation
+            return samples[observable]()
         finally:
             context.close()
 

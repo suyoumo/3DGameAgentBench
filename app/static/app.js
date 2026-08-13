@@ -700,11 +700,16 @@ function laneOperationIsCurrent(sequence, draft) {
 async function enterLaneMode() {
     const draft = draftState.active;
     if (!draft || draftState.dirty || draft.validation_status !== 'ready' || draft.issues?.length) return;
+    draftState.laneSet = null;
+    draftState.laneBinding = null;
+    draftState.lanePending = false;
+    draftState.laneNeedsRefresh = false;
+    draftState.laneSelection = [];
     draftState.laneMode = true;
     draftState.laneTargetId = draft.id;
     draftState.laneSelection = draftState.laneSelection || [];
     draftState.laneAdapters = [];
-    draftState.laneStatus = '\u6b63\u5728\u68c0\u67e5\u5df2\u6ce8\u518c\u9002\u914d\u5668\u2026';
+    draftState.laneStatus = '\u6b63\u5728\u68c0\u67e5\u5df2\u6ce8\u518c\u9002\u914d\u5668\u4e0e\u5b89\u5168\u80fd\u529b\u2026';
     renderLaneWorkspace();
     const sequence = ++draftState.laneSequence;
     try {
@@ -781,6 +786,8 @@ function leaveLaneMode() {
     draftState.laneSequence += 1;
     draftState.laneMode = false;
     draftState.laneTargetId = null;
+    draftState.laneSet = null;
+    draftState.laneBinding = null;
     draftState.lanePending = false;
     draftState.laneNeedsRefresh = false;
     draftState.laneStatus = '';
