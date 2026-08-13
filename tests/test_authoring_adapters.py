@@ -170,7 +170,7 @@ while not stop.exists():
             events.append("assign-and-resume")
 
         async def start_windows_probe():
-            with patch.object(authoring_adapters.os, "name", "nt"), patch.object(
+            with patch.object(authoring_adapters, "os", SimpleNamespace(name="nt")), patch.object(
                 authoring_adapters,
                 "_new_kill_on_close_job",
                 side_effect=lambda: events.append("job") or "job-handle",
