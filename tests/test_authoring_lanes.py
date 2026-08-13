@@ -374,9 +374,10 @@ class AuthoringLaneTests(unittest.TestCase):
 
     def test_concurrent_same_revision_setup_converges_on_one_ready_set(self):
         draft = self.ready_draft()
-        barrier = threading.Barrier(2)
+        winner_committed = threading.Event()
+        release_winner = threading.Event()
 
-        def setup_in_independent_session():
+        def setup_in_independent_session(wait_for_winner):
             async def setup():
                 async with self.sessions() as session:
                     return await authoring_lanes.initialize_lane_set(
@@ -388,6 +389,8 @@ class AuthoringLaneTests(unittest.TestCase):
                         ),
                     )
 
+            if wait_for_winner:
+                winner_committed.wait(timeout=5)
             try:
                 return asyncio.run(setup())
             except Exception as error:  # the assertion below classifies loser behavior
@@ -395,12 +398,17 @@ class AuthoringLaneTests(unittest.TestCase):
 
         def fault_hook(boundary):
             if boundary == "provisioning_committed":
-                barrier.wait(timeout=5)
+                winner_committed.set()
+                release_winner.wait(timeout=5)
 
         with self._registered_adapter(), self._eligible_adapter(), patch.object(
             authoring_lanes, "_fault_hook", fault_hook
         ), concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-            outcomes = list(executor.map(lambda _item: setup_in_independent_session(), range(2)))
+            winner = executor.submit(setup_in_independent_session, False)
+            loser = executor.submit(setup_in_independent_session, True)
+            self.assertTrue(winner_committed.wait(timeout=5))
+            release_winner.set()
+            outcomes = [winner.result(), loser.result()]
         self.assertTrue(all(isinstance(outcome, dict) for outcome in outcomes), outcomes)
         self.assertEqual({outcome["id"] for outcome in outcomes}, {outcomes[0]["id"]})
 

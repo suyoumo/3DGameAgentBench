@@ -10,8 +10,9 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
-from app.database import init_db
+from app.database import async_session, init_db
 from app.routers import authoring_router, eval_router, model_router, leaderboard_router, suite_router, experiment_router
+from app.services.authoring_lanes import recover_authoring_lane_provisioning
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
@@ -43,6 +44,8 @@ async def lifespan(app: FastAPI):
     settings.sandbox_dir.mkdir(parents=True, exist_ok=True)
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     await init_db()
+    async with async_session() as db:
+        await recover_authoring_lane_provisioning(db, startup=True)
     preview_server = None
     preview_thread = None
     if settings.preview_server_enabled:

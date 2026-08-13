@@ -1,5 +1,6 @@
 """Setup-only authoring lane persistence and owned namespace provisioning."""
 
+import asyncio
 import json
 import os
 import shutil
@@ -67,18 +68,16 @@ async def list_authoring_adapter_statuses(db: AsyncSession, draft_id: str, revis
 
 def _owned_root(lane_set_id: str) -> Path:
     base = _owned_base()
-    root = (base / lane_set_id).resolve()
-    if not root.is_relative_to(base) or root == base:
+    try:
+        uuid.UUID(lane_set_id)
+    except (ValueError, AttributeError):
         raise LaneSetupError("namespace_root_invalid")
-    return root
+    return base / lane_set_id
 
 
 def _owned_base() -> Path:
     sandbox = Path(settings.sandbox_dir).resolve()
-    base = (sandbox / "authoring-lanes").resolve()
-    if not base.is_relative_to(sandbox):
-        raise LaneSetupError("namespace_root_invalid")
-    return base
+    return sandbox / "authoring-lanes"
 
 
 def _staging_root(request_marker: str) -> Path:
@@ -154,12 +153,18 @@ def _verify_inventory(
             raise LaneSetupError("namespace_inventory_incomplete")
 
 
-def _remove_owned_root(root: Path, lane_set_id: str, request_marker: str) -> None:
+def _remove_owned_root(
+    root: Path,
+    lane_set_id: str,
+    request_marker: str,
+    lanes: list[dict[str, object]],
+) -> None:
     inventory = _read_inventory(root)
     owned = bool(
         inventory
         and inventory.get("lane_set_id") == lane_set_id
         and inventory.get("request_marker") == request_marker
+        and inventory.get("lanes") == lanes
     )
     if owned:
         shutil.rmtree(root)
@@ -241,6 +246,22 @@ async def _existing_lane_set(db: AsyncSession, draft_id: str, revision: int) -> 
     )
     lane_set = result.unique().scalar_one_or_none()
     return lane_set if lane_set and _ready_response(lane_set) is not None else None
+
+
+async def _await_existing_lane_set(
+    db: AsyncSession,
+    draft_id: str,
+    revision: int,
+    *,
+    attempts: int = 40,
+) -> dict | None:
+    for _ in range(attempts):
+        existing = await _existing_lane_set(db, draft_id, revision)
+        if existing is not None:
+            return _ready_response(existing)
+        await db.rollback()
+        await asyncio.sleep(0.05)
+    return None
 
 
 def _generation_provenance(spec: AuthoringAdapterSpec, values: dict[str, float | int]) -> dict:
@@ -330,6 +351,8 @@ async def initialize_lane_set(db: AsyncSession, draft_id: str, payload: Authorin
         raise LaneSetupError("selection_cardinality")
     if len({selection.adapter_id for selection in payload.selections}) != len(payload.selections):
         raise LaneSetupError("duplicate_adapter")
+    await recover_authoring_lane_provisioning(db)
+    await db.rollback()
     candidates: list[tuple[AuthoringAdapterSpec, str, dict]] = []
     for selection in payload.selections:
         spec = authoring_adapters.get_authoring_adapter_spec(selection.adapter_id)
@@ -356,8 +379,9 @@ async def initialize_lane_set(db: AsyncSession, draft_id: str, payload: Authorin
     ]
     lane_set: AuthoringLaneSet | None = None
     staging_root: Path | None = None
-    final_root = _owned_root(lane_set_id)
+    final_root: Path | None = None
     interrupted = False
+    provisioning = False
     try:
         async with db.begin():
             draft = await task_authoring._load_draft(db, draft_id)
@@ -385,16 +409,19 @@ async def initialize_lane_set(db: AsyncSession, draft_id: str, payload: Authorin
                     log_namespace=namespaces["log"], checkpoint_namespace=namespaces["checkpoint"],
                 ))
             db.add(lane_set)
+            provisioning = True
         interrupted = True
         _fault_hook("provisioning_committed")
         interrupted = False
 
-        staging_root = _provision_namespaces(lane_set_id, request_marker, lane_inventory)
+        staging_root = _staging_root(request_marker)
+        _provision_namespaces(lane_set_id, request_marker, lane_inventory)
         _verify_inventory(staging_root, lane_set_id, request_marker, lane_inventory)
         interrupted = True
         _fault_hook("staging_verified")
         interrupted = False
 
+        final_root = _owned_root(lane_set_id)
         if final_root.exists():
             raise LaneSetupError("namespace_root_collision")
         os.replace(staging_root, final_root)
@@ -406,6 +433,7 @@ async def initialize_lane_set(db: AsyncSession, draft_id: str, payload: Authorin
 
         async with db.begin():
             lane_set.initialization_state = "ready"
+        provisioning = False
         response = _ready_response(lane_set)
         if response is None:
             raise LaneSetupError("namespace_inventory_incomplete")
@@ -415,14 +443,25 @@ async def initialize_lane_set(db: AsyncSession, draft_id: str, payload: Authorin
         return response
     except IntegrityError:
         await db.rollback()
-        existing = await _existing_lane_set(db, draft_id, payload.base_revision)
-        if existing is not None:
-            return _ready_response(existing)  # type: ignore[return-value]
-        raise LaneSetupError("lane_set_conflict") from None
+        response = await _await_existing_lane_set(db, draft_id, payload.base_revision)
+        if response is not None:
+            return response
+        raise LaneSetupError("lane_set_provisioning") from None
     except OSError as error:
+        await db.rollback()
+        response = await _await_existing_lane_set(db, draft_id, payload.base_revision)
+        if response is not None:
+            return response
         raise LaneSetupError("namespace_provisioning_failed") from error
+    except LaneSetupError as error:
+        if error.code == "namespace_root_collision":
+            await db.rollback()
+            response = await _await_existing_lane_set(db, draft_id, payload.base_revision)
+            if response is not None:
+                return response
+        raise
     finally:
-        if lane_set is not None and not interrupted and lane_set.initialization_state == "provisioning":
+        if lane_set is not None and not interrupted and provisioning:
             await db.rollback()
             async with db.begin():
                 current = await db.get(AuthoringLaneSet, lane_set_id)
@@ -430,9 +469,9 @@ async def initialize_lane_set(db: AsyncSession, draft_id: str, payload: Authorin
                     await db.delete(current)
         if not interrupted:
             if staging_root is not None:
-                _remove_owned_root(staging_root, lane_set_id, request_marker)
-            if final_root.exists() and lane_set is not None and lane_set.initialization_state != "ready":
-                _remove_owned_root(final_root, lane_set_id, request_marker)
+                _remove_owned_root(staging_root, lane_set_id, request_marker, lane_inventory)
+            if final_root is not None and final_root.exists() and lane_set is not None and lane_set.initialization_state != "ready":
+                _remove_owned_root(final_root, lane_set_id, request_marker, lane_inventory)
 
 
 async def recover_authoring_lane_provisioning(
@@ -461,13 +500,19 @@ async def recover_authoring_lane_provisioning(
                     and marker.get("lane_set_id") == lane_set.id
                     and marker.get("lanes") == inventory
                 ):
-                    staging_root = candidate
-                    break
+                    request_marker = marker.get("request_marker")
+                    if isinstance(request_marker, str):
+                        try:
+                            _verify_inventory(candidate, lane_set.id, request_marker, inventory)
+                        except LaneSetupError:
+                            continue
+                        staging_root = candidate
+                        break
         if inventory is not None and _verified_inventory(lane_set, final_root) is not None:
             lane_set.initialization_state = "ready"
             await db.commit()
             continue
-        if staging_root is not None:
+        if staging_root is not None and not final_root.exists():
             marker = _read_inventory(staging_root)
             request_marker = marker.get("request_marker") if marker else None
             if isinstance(request_marker, str) and request_marker:
@@ -482,10 +527,10 @@ async def recover_authoring_lane_provisioning(
             continue
         marker = _read_inventory(staging_root) if staging_root is not None else None
         if marker and isinstance(marker.get("request_marker"), str):
-            _remove_owned_root(staging_root, lane_set.id, marker["request_marker"])
+            _remove_owned_root(staging_root, lane_set.id, marker["request_marker"], inventory or [])
         marker = _read_inventory(final_root)
         if marker and isinstance(marker.get("request_marker"), str):
-            _remove_owned_root(final_root, lane_set.id, marker["request_marker"])
+            _remove_owned_root(final_root, lane_set.id, marker["request_marker"], inventory or [])
         await db.delete(lane_set)
         await db.commit()
 
