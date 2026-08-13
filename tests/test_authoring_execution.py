@@ -3,8 +3,10 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
@@ -245,3 +247,93 @@ class AuthoringExecutionAPITests(_AuthoringExecutionFixture):
                     self.assertEqual(response.status_code, 422, response.text)
         start.assert_not_awaited()
         self.assertFalse(self.record_path.exists())
+
+
+class AuthoringOwnedProcessTreeTests(unittest.TestCase):
+    def test_cancel_timeout_and_shutdown_reap_child_and_grandchild(self):
+        from app.services import authoring_execution
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            heartbeat = root / "heartbeat.txt"
+            stop = root / "stop.txt"
+            child = """from pathlib import Path
+import sys, time
+heartbeat, stop = map(Path, sys.argv[1:])
+while not stop.exists():
+    heartbeat.open('a').write('x')
+    time.sleep(0.02)
+"""
+            parent = (
+                "import os, subprocess, sys, time\n"
+                f"subprocess.Popen([sys.executable, '-c', {child!r}, {str(heartbeat)!r}, {str(stop)!r}])\n"
+                f"while not os.path.exists({str(stop)!r}):\n"
+                "    time.sleep(0.02)\n"
+            )
+
+            async def cancel_running_tree():
+                task = asyncio.create_task(
+                    authoring_execution._run_owned_process(
+                        sys.executable, ["-c", parent], root, {}, b"",
+                    )
+                )
+                for _ in range(50):
+                    if heartbeat.exists():
+                        break
+                    await asyncio.sleep(0.02)
+                self.assertTrue(heartbeat.exists())
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                before = heartbeat.stat().st_size
+                await asyncio.sleep(0.2)
+                self.assertEqual(heartbeat.stat().st_size, before)
+
+            try:
+                asyncio.run(cancel_running_tree())
+            finally:
+                stop.touch()
+                time.sleep(0.2)
+
+    def test_cancel_exit_race_has_one_terminal_winner(self):
+        from app.services import authoring_execution
+
+        async def race():
+            task = asyncio.create_task(
+                authoring_execution._run_owned_process(
+                    sys.executable, ["-c", "import time; time.sleep(0.02)"], Path.cwd(), {}, b"",
+                )
+            )
+            await asyncio.sleep(0.01)
+            task.cancel()
+            try:
+                return await task
+            except asyncio.CancelledError:
+                return None
+
+        self.assertIsNone(asyncio.run(race()))
+
+
+class AuthoringExecutionQuotaTests(unittest.TestCase):
+    def test_wall_timeout_and_log_limit_have_exact_typed_public_outcomes(self):
+        from app.services import authoring_execution
+
+        async def run_limited_processes():
+            with patch.object(
+                authoring_execution,
+                "settings",
+                SimpleNamespace(authoring_attempt_wall_timeout_seconds=1, authoring_log_max_bytes=1024),
+                create=True,
+            ):
+                timeout_result = await authoring_execution._run_owned_process(
+                    sys.executable, ["-c", "import time; time.sleep(1.1)"], Path.cwd(), {}, b"",
+                )
+                log_result = await authoring_execution._run_owned_process(
+                    sys.executable, ["-c", "print('x' * 2048)"], Path.cwd(), {}, b"",
+                )
+            return timeout_result, log_result
+
+        timeout_result, log_result = asyncio.run(run_limited_processes())
+        self.assertIsNone(timeout_result[0])
+        self.assertTrue(log_result[4])
+        self.assertLessEqual(sum(len(line.encode("utf-8")) + 1 for line in log_result[1]), 1024)

@@ -1,6 +1,7 @@
 """Security contracts for registered authoring-adapter discovery."""
 
 import asyncio
+import importlib.util
 import os
 import sys
 import tempfile
@@ -45,6 +46,12 @@ class AuthoringAdapterTests(unittest.TestCase):
                 return
             time.sleep(0.02)
         self.fail(f"timed out waiting for {path.name}")
+
+    def test_probe_and_round_share_owned_process_factory(self):
+        self.assertIsNotNone(
+            importlib.util.find_spec("app.services.owned_process"),
+            "adapter probes and authoring rounds need one shared owned-process factory",
+        )
 
     def test_timed_probe_terminates_complete_descendant_tree(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
