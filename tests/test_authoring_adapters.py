@@ -4,6 +4,7 @@ import asyncio
 import os
 import sys
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
@@ -61,7 +62,7 @@ class AuthoringAdapterTests(unittest.TestCase):
         for control in authoring_adapters.ISOLATION_CONTROLS:
             self.assertFalse(
                 authoring_adapters.custom_adapter_is_eligible(
-                    spec, report.__class__(**{**report.__dict__, control: "unknown"}), now=now,
+                    spec, replace(report, **{control: "unknown"}), now=now,
                 )
             )
         self.assertFalse(authoring_adapters.custom_adapter_is_eligible(spec, None, now=now))
@@ -103,4 +104,3 @@ class AuthoringAdapterTests(unittest.TestCase):
             probe = asyncio.run(authoring_adapters.probe_authoring_adapter(spec))
         self.assertTrue(probe.available)
         self.assertNotIn(secret, repr(probe))
-

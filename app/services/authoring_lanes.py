@@ -23,15 +23,16 @@ class LaneSetupError(ValueError):
         super().__init__(code)
 
 
-def _status(spec: AuthoringAdapterSpec) -> dict:
-    probe = authoring_adapters.probe_authoring_adapter(spec)
+async def _status(spec: AuthoringAdapterSpec) -> dict:
+    status = await authoring_adapters.authoring_adapter_status(spec)
     return {
         "id": spec.id,
         "display_name": spec.display_name,
         "kind": spec.kind,
-        "available": probe.available,
-        "reason": probe.reason,
-        "version": probe.version,
+        "available": status.available,
+        "eligible": status.eligible,
+        "reason": status.reason,
+        "version": status.version,
         "generation_parameters": spec.generation_parameters,
         "capabilities": spec.capabilities,
         "environment_policy_id": spec.environment_policy_id,
@@ -45,8 +46,8 @@ async def list_authoring_adapter_statuses(db: AsyncSession, draft_id: str, revis
         raise LaneSetupError("draft_not_found")
     if draft.revision != revision:
         raise LaneSetupError("stale_revision")
-    statuses = [_status(spec) for spec in authoring_adapters.registered_authoring_adapters()]
-    registry_status = "empty" if not statuses else "available" if any(item["available"] for item in statuses) else "unavailable"
+    statuses = [await _status(spec) for spec in authoring_adapters.registered_authoring_adapters()]
+    registry_status = "empty" if not statuses else "available" if any(item["eligible"] for item in statuses) else "unavailable"
     return {"registry_status": registry_status, "adapters": statuses}
 
 
@@ -136,10 +137,10 @@ async def initialize_lane_set(db: AsyncSession, draft_id: str, payload: Authorin
         spec = authoring_adapters.get_authoring_adapter_spec(selection.adapter_id)
         if spec is None:
             raise LaneSetupError("unknown_adapter")
-        probe = authoring_adapters.probe_authoring_adapter(spec)
-        if not probe.available or not probe.version:
+        status = await authoring_adapters.authoring_adapter_status(spec)
+        if not status.eligible or not status.version:
             raise LaneSetupError("adapter_unavailable")
-        candidates.append((spec, probe.version, _generation_provenance(spec, selection.generation_parameters)))
+        candidates.append((spec, status.version, _generation_provenance(spec, selection.generation_parameters)))
 
     lane_set_id = str(uuid.uuid4())
     root: Path | None = None
