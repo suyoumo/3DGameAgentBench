@@ -159,44 +159,17 @@ while not stop.exists():
             self.assertTrue(all(path.is_relative_to(sandbox.resolve()) for path in observed_cwds))
 
     def test_probe_process_tree_primitives_are_fail_closed_per_platform(self):
-        events: list[str] = []
+        sentinel = object()
 
-        class Process:
-            returncode = 0
+        async def start_shared(spec):
+            self.assertEqual(spec.binary, sys.executable)
+            self.assertEqual(spec.argv, ("--version",))
+            self.assertEqual(spec.env, {"PATH": "safe"})
+            return sentinel
 
-            async def wait(self):
-                return 0
-
-        async def create_subprocess_exec(*args, **kwargs):
-            events.append("launch")
-            self.assertEqual(kwargs["creationflags"], authoring_adapters.CREATE_SUSPENDED)
-            return Process()
-
-        def assign_and_resume(job, process):
-            self.assertEqual(events, ["job", "launch"])
-            events.append("assign-and-resume")
-
-        async def start_windows_probe():
-            with patch.object(authoring_adapters, "os", SimpleNamespace(name="nt")), patch.object(
-                authoring_adapters,
-                "_new_kill_on_close_job",
-                side_effect=lambda: events.append("job") or "job-handle",
-            ), patch.object(
-                authoring_adapters,
-                "_assign_and_resume_windows_process",
-                side_effect=assign_and_resume,
-            ), patch(
-                "app.services.authoring_adapters.asyncio.create_subprocess_exec",
-                new=create_subprocess_exec,
-            ):
-                return await authoring_adapters._start_owned_probe(
-                    _spec(),
-                    cwd=Path.cwd(),
-                    env={"PATH": "safe"},
-                )
-
-        tree = asyncio.run(start_windows_probe())
-        self.assertEqual(events, ["job", "launch", "assign-and-resume"])
+        with patch.object(authoring_adapters, "start_owned_process", new=start_shared):
+            tree = asyncio.run(authoring_adapters._start_owned_probe(_spec(), cwd=Path.cwd(), env={"PATH": "safe"}))
+        self.assertIs(tree, sentinel)
 
         async def unavailable_ownership(*args, **kwargs):
             raise RuntimeError("ownership primitive unavailable")

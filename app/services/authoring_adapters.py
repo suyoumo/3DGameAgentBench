@@ -1,18 +1,23 @@
 """Registered authoring-adapter lookup and bounded version probes."""
 
 import asyncio
-import ctypes
 import inspect
 import os
 import secrets
 import shutil
-import signal
-import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 from app.config import AUTHORING_ADAPTER_SPECS, AuthoringAdapterSpec, settings
+from app.services.owned_process import (
+    CREATE_SUSPENDED,
+    OwnedProcessSpec,
+    OwnedProcessTree,
+    _assign_and_resume_windows_process,
+    _new_kill_on_close_job,
+    start_owned_process,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,7 +38,6 @@ ISOLATION_CONTROLS = (
 PROBE_TIMEOUT_SECONDS = 3
 PROBE_OUTPUT_BYTES = 8 * 1024
 PROBE_TREE_REAP_SECONDS = 1
-CREATE_SUSPENDED = getattr(subprocess, "CREATE_SUSPENDED", 0x00000004)
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,177 +117,17 @@ def _probe_directory() -> Path | None:
         return None
 
 
-class _OwnedProbeTree:
-    def __init__(self, process):
-        self.process = process
-
-    async def terminate_and_reap(self) -> None:
-        raise NotImplementedError
-
-
-class _PosixOwnedProbeTree(_OwnedProbeTree):
-    async def terminate_and_reap(self) -> None:
-        try:
-            os.killpg(self.process.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        await asyncio.sleep(0.1)
-        try:
-            os.killpg(self.process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        await asyncio.wait_for(self.process.wait(), timeout=PROBE_TREE_REAP_SECONDS)
+async def _start_owned_probe(spec: AuthoringAdapterSpec, *, cwd: Path, env: dict[str, str]) -> OwnedProcessTree:
+    return await start_owned_process(OwnedProcessSpec(
+        binary=spec.binary,
+        argv=spec.version_probe_argv,
+        cwd=cwd,
+        env=env,
+        log_max_bytes=PROBE_OUTPUT_BYTES,
+    ))
 
 
-if os.name == "nt":
-    from ctypes import wintypes
-
-    class _IoCounters(ctypes.Structure):
-        _fields_ = [(field, ctypes.c_ulonglong) for field in (
-            "ReadOperationCount",
-            "WriteOperationCount",
-            "OtherOperationCount",
-            "ReadTransferCount",
-            "WriteTransferCount",
-            "OtherTransferCount",
-        )]
-
-    class _JobObjectBasicLimitInformation(ctypes.Structure):
-        _fields_ = [
-            ("PerProcessUserTimeLimit", ctypes.c_longlong),
-            ("PerJobUserTimeLimit", ctypes.c_longlong),
-            ("LimitFlags", wintypes.DWORD),
-            ("MinimumWorkingSetSize", ctypes.c_size_t),
-            ("MaximumWorkingSetSize", ctypes.c_size_t),
-            ("ActiveProcessLimit", wintypes.DWORD),
-            ("Affinity", ctypes.c_size_t),
-            ("PriorityClass", wintypes.DWORD),
-            ("SchedulingClass", wintypes.DWORD),
-        ]
-
-    class _JobObjectExtendedLimitInformation(ctypes.Structure):
-        _fields_ = [
-            ("BasicLimitInformation", _JobObjectBasicLimitInformation),
-            ("IoInfo", _IoCounters),
-            ("ProcessMemoryLimit", ctypes.c_size_t),
-            ("JobMemoryLimit", ctypes.c_size_t),
-            ("PeakProcessMemoryUsed", ctypes.c_size_t),
-            ("PeakJobMemoryUsed", ctypes.c_size_t),
-        ]
-
-    _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
-    _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
-
-    def _close_handle(handle) -> None:
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.CloseHandle(wintypes.HANDLE(handle))
-
-    def _new_kill_on_close_job():
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
-        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
-        kernel32.SetInformationJobObject.argtypes = (
-            wintypes.HANDLE,
-            ctypes.c_int,
-            ctypes.c_void_p,
-            wintypes.DWORD,
-        )
-        job = kernel32.CreateJobObjectW(None, None)
-        if not job:
-            raise OSError(ctypes.get_last_error(), "CreateJobObjectW failed")
-        information = _JobObjectExtendedLimitInformation()
-        information.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        if not kernel32.SetInformationJobObject(
-            job,
-            _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
-            ctypes.byref(information),
-            ctypes.sizeof(information),
-        ):
-            error = ctypes.get_last_error()
-            _close_handle(job)
-            raise OSError(error, "SetInformationJobObject failed")
-        return job
-
-    def _assign_and_resume_windows_process(job, process) -> None:
-        popen = process._transport.get_extra_info("subprocess")
-        process_handle = getattr(popen, "_handle", None)
-        if not process_handle:
-            raise OSError("subprocess handle unavailable")
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
-        if not kernel32.AssignProcessToJobObject(job, process_handle):
-            raise OSError(ctypes.get_last_error(), "AssignProcessToJobObject failed")
-        ntdll = ctypes.WinDLL("ntdll", use_last_error=True)
-        ntdll.NtResumeProcess.argtypes = (wintypes.HANDLE,)
-        ntdll.NtResumeProcess.restype = ctypes.c_long
-        if ntdll.NtResumeProcess(process_handle) != 0:
-            raise OSError("NtResumeProcess failed")
-
-    class _WindowsOwnedProbeTree(_OwnedProbeTree):
-        def __init__(self, process, job):
-            super().__init__(process)
-            self._job = job
-
-        async def terminate_and_reap(self) -> None:
-            if self._job:
-                job, self._job = self._job, None
-                await asyncio.to_thread(_close_handle, job)
-            await asyncio.wait_for(self.process.wait(), timeout=PROBE_TREE_REAP_SECONDS)
-
-else:
-    def _new_kill_on_close_job():
-        raise OSError("Windows Job Objects are unavailable")
-
-    def _assign_and_resume_windows_process(job, process) -> None:
-        raise OSError("Windows Job Objects are unavailable")
-
-    class _WindowsOwnedProbeTree(_OwnedProbeTree):
-        def __init__(self, process, job):
-            super().__init__(process)
-            self._job = job
-
-        async def terminate_and_reap(self) -> None:
-            self._job = None
-            await asyncio.wait_for(self.process.wait(), timeout=PROBE_TREE_REAP_SECONDS)
-
-
-async def _start_owned_probe(spec: AuthoringAdapterSpec, *, cwd: Path, env: dict[str, str]) -> _OwnedProbeTree:
-    kwargs = {
-        "cwd": str(cwd),
-        "env": env,
-        "stdout": asyncio.subprocess.PIPE,
-        "stderr": asyncio.subprocess.PIPE,
-        "limit": PROBE_OUTPUT_BYTES,
-    }
-    if os.name != "nt":
-        process = await asyncio.create_subprocess_exec(
-            spec.binary,
-            *spec.version_probe_argv,
-            start_new_session=True,
-            **kwargs,
-        )
-        return _PosixOwnedProbeTree(process)
-
-    job = _new_kill_on_close_job()
-    process = None
-    try:
-        process = await asyncio.create_subprocess_exec(
-            spec.binary,
-            *spec.version_probe_argv,
-            creationflags=CREATE_SUSPENDED,
-            **kwargs,
-        )
-        _assign_and_resume_windows_process(job, process)
-        return _WindowsOwnedProbeTree(process, job)
-    except Exception:
-        if process is not None and process.returncode is None:
-            process.terminate()
-            await process.wait()
-        _close_handle(job)
-        raise
-
-
-async def _collect_probe_output(tree: _OwnedProbeTree) -> tuple[bytes, bytes, int | None] | None:
+async def _collect_probe_output(tree: OwnedProcessTree) -> tuple[bytes, bytes, int | None] | None:
     readers = [
         asyncio.create_task(_read_limited(tree.process.stdout)),
         asyncio.create_task(_read_limited(tree.process.stderr)),

@@ -6,7 +6,6 @@ import json
 import os
 import secrets
 import shutil
-import signal
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,7 +15,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models import AuthoringCheckpoint, AuthoringLane, AuthoringLaneExecution, AuthoringLaneSet, AuthoringRoundAttempt
+from app.config import settings
 from app.services import authoring_adapters, authoring_lanes
+from app.services.owned_process import OwnedProcessSpec, run_owned_process
 
 
 class AuthoringExecutionError(ValueError):
@@ -66,29 +67,17 @@ def _snapshot_invocation(lane: AuthoringLane, workspace: Path, prompt: str) -> t
     return binary, argv, {key: os.environ[key] for key in allowlist if key in os.environ}, prompt.encode("utf-8")
 
 
-async def _run_owned_process(binary: str, argv: list[str], workspace: Path, env: dict[str, str], stdin: bytes) -> tuple[int, list[str], int, int, bool]:
-    kwargs = {"cwd": str(workspace), "env": env, "stdin": asyncio.subprocess.PIPE, "stdout": asyncio.subprocess.PIPE, "stderr": asyncio.subprocess.PIPE}
-    if os.name != "nt":
-        process = await asyncio.create_subprocess_exec(binary, *argv, start_new_session=True, **kwargs)
-    else:
-        process = await asyncio.create_subprocess_exec(binary, *argv, **kwargs)
-    assert process.stdin is not None
-    process.stdin.write(stdin)
-    await process.stdin.drain()
-    process.stdin.close()
-    stdout, stderr = await process.communicate()
-    lines = (stdout + stderr).decode("utf-8", errors="replace").splitlines()
-    total_lines, total_bytes = len(lines), len(stdout) + len(stderr)
-    retained: list[str] = []
-    retained_bytes = 0
-    for line in reversed(lines):
-        encoded = (line + "\n").encode("utf-8")
-        if len(retained) >= 200 or retained_bytes + len(encoded) > 24 * 1024:
-            break
-        retained.append(line)
-        retained_bytes += len(encoded)
-    retained.reverse()
-    return process.returncode or 0, retained, total_lines, total_bytes, len(retained) != total_lines
+async def _run_owned_process(binary: str, argv: list[str], workspace: Path, env: dict[str, str], stdin: bytes) -> tuple[int | None, list[str], int, int, bool]:
+    result = await run_owned_process(OwnedProcessSpec(
+        binary=binary,
+        argv=tuple(argv),
+        cwd=workspace,
+        env=env,
+        stdin=stdin,
+        wall_timeout_seconds=settings.authoring_attempt_wall_timeout_seconds,
+        log_max_bytes=settings.authoring_log_max_bytes,
+    ))
+    return result.exit_code, result.lines, result.line_count, result.byte_count, result.log_truncated
 
 
 def _publish_checkpoint(workspace: Path, checkpoints: Path, attempt: AuthoringRoundAttempt) -> tuple[str, str, str, int]:
@@ -176,6 +165,8 @@ async def start_round_attempt(db: AsyncSession, draft_id: str, lane_set_id: str,
         exit_code, lines, line_count, byte_count, truncated = await _run_owned_process(binary, argv, workspace, env, stdin)
         attempt.log_tail_json, attempt.log_line_count, attempt.log_byte_count, attempt.log_truncated = lines, line_count, byte_count, truncated
         attempt.exit_code = exit_code
+        if exit_code is None:
+            raise AuthoringExecutionError("wall_timeout")
         if exit_code != 0:
             raise AuthoringExecutionError("process_failed")
         manifest_sha, artifact_sha, entry_path, file_count = _publish_checkpoint(workspace, checkpoints, attempt)
@@ -185,8 +176,9 @@ async def start_round_attempt(db: AsyncSession, draft_id: str, lane_set_id: str,
         execution.status, execution.active_attempt_id, execution.next_round_position, execution.state_generation = "succeeded", None, round_position + 1, execution.state_generation + 1
         await db.commit()
     except AuthoringExecutionError as error:
-        attempt.status, attempt.terminal_reason, attempt.finished_at = "failed", error.code, _now()
-        execution.status, execution.active_attempt_id, execution.state_generation = "failed", None, execution.state_generation + 1
+        terminal_status = "timed_out" if error.code == "wall_timeout" else "failed"
+        attempt.status, attempt.terminal_reason, attempt.finished_at = terminal_status, error.code, _now()
+        execution.status, execution.active_attempt_id, execution.state_generation = terminal_status, None, execution.state_generation + 1
         await db.commit()
         raise
     return {"attempt_id": attempt.id, "state_generation": execution.state_generation}
