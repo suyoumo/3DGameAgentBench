@@ -1,6 +1,7 @@
 from datetime import datetime
+from math import isfinite
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # Older channel names → the vocabulary the judge prompt routes on.
 CHECK_TYPE_ALIASES = {"state_diff": "state_change", "console_errors": "console_error",
@@ -219,11 +220,6 @@ class AuthoringAdapterStatusResponse(BaseModel):
     generation_parameters: dict[str, dict[str, float | int]] = Field(default_factory=dict)
     capabilities: dict[str, bool] = Field(default_factory=dict)
     environment_policy_id: str
-    environment_allowlist: list[str] = Field(default_factory=list)
-    argv: list[str] = Field(default_factory=list)
-    prompt_transport: str | None = None
-    cwd_binding: str | None = None
-    version_probe_argv: list[str] = Field(default_factory=list)
     isolation_controls: dict[str, str] = Field(default_factory=dict)
 
 
@@ -238,6 +234,16 @@ class AuthoringLaneSelection(BaseModel):
     adapter_id: str
     generation_parameters: dict[str, float | int] = Field(default_factory=dict)
 
+    @field_validator("generation_parameters", mode="before")
+    @classmethod
+    def generation_parameters_are_finite_numbers(cls, values: object) -> object:
+        if not isinstance(values, dict) or any(
+            isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value)
+            for value in values.values()
+        ):
+            raise ValueError("generation parameters must be finite numbers")
+        return values
+
 
 class AuthoringLaneSetupRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -248,7 +254,7 @@ class AuthoringLaneSetupRequest(BaseModel):
 
 class AuthoringLaneAdapterResponse(BaseModel):
     id: str
-    binary: str
+    display_name: str
     version: str
     generation_parameters: dict[str, dict[str, float | int | str]]
     environment_policy_id: str

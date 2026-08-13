@@ -18,6 +18,7 @@ from app.config import AuthoringAdapterSpec
 from app.database import Base, get_db
 from app.main import app, preview_app
 from app.models import AuthoringLaneSet
+from app.schemas import AuthoringLaneSelection
 from app.services.authoring_adapters import AuthoringAdapterProbe
 from app.services import authoring_lanes
 from app.services.authoring_lanes import settings as lane_settings
@@ -548,20 +549,24 @@ class AuthoringLaneTests(unittest.TestCase):
     def test_generation_parameters_reject_bool_and_non_finite_without_provisioning(self):
         draft = self.ready_draft()
         root = Path(lane_settings.sandbox_dir) / "authoring-lanes"
-        for value in (True, math.nan, math.inf, -math.inf):
-            with self.subTest(value=value), self._registered_adapter(), self._eligible_adapter():
-                response = self._lane_setup(draft, [{
-                    "adapter_id": self.adapter.id,
-                    "generation_parameters": {"temperature": value},
-                }])
-            self.assertEqual(response.status_code, 422, response.text)
-            self.assertFalse(root.exists(), response.text)
+        with self._registered_adapter(), self._eligible_adapter():
+            response = self._lane_setup(draft, [{
+                "adapter_id": self.adapter.id,
+                "generation_parameters": {"temperature": True},
+            }])
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertFalse(root.exists(), response.text)
+
+        for value in (math.nan, math.inf, -math.inf):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    AuthoringLaneSelection(adapter_id=self.adapter.id, generation_parameters={"temperature": value})
 
         async def bypass_schema_validation():
             async with self.sessions() as session:
                 payload = authoring_lanes.AuthoringLaneSetupRequest.model_construct(
                     base_revision=draft["revision"],
-                    selections=[authoring_lanes.AuthoringLaneSelection.model_construct(
+                    selections=[AuthoringLaneSelection.model_construct(
                         adapter_id=self.adapter.id,
                         generation_parameters={"temperature": math.nan},
                     )],

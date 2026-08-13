@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import math
 import os
 import shutil
 import uuid
@@ -43,11 +44,6 @@ async def _status(spec: AuthoringAdapterSpec) -> dict:
         "generation_parameters": spec.generation_parameters,
         "capabilities": spec.capabilities,
         "environment_policy_id": spec.environment_policy_id,
-        "environment_allowlist": list(spec.environment_allowlist),
-        "argv": list(spec.argv),
-        "prompt_transport": spec.prompt_transport,
-        "cwd_binding": spec.cwd_binding,
-        "version_probe_argv": list(spec.version_probe_argv),
         "isolation_controls": {
             control: getattr(status.isolation_report, control)
             for control in authoring_adapters.ISOLATION_CONTROLS
@@ -273,6 +269,8 @@ def _generation_provenance(spec: AuthoringAdapterSpec, values: dict[str, float |
         if value is None:
             output[name] = {"source": "adapter_default"}
             continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise LaneSetupError("generation_parameter_invalid")
         if value < bounds["min"] or value > bounds["max"]:
             raise LaneSetupError("generation_parameter_out_of_bounds")
         output[name] = {"source": "explicit", "value": value}
@@ -309,7 +307,6 @@ def _serialize_lane(lane: AuthoringLane) -> dict:
             "id": lane.adapter_id,
             "display_name": snapshot.get("display_name", lane.adapter_id),
             "kind": snapshot.get("kind", "legacy"),
-            "binary": snapshot["binary"],
             "version": lane.adapter_version,
             "probe": snapshot.get("probe", {
                 "identity": "legacy",
