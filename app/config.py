@@ -1,6 +1,7 @@
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from pydantic import Field
 from pydantic_settings import BaseSettings
 
 HARNESS_PRESETS: dict[str, dict] = {
@@ -227,6 +228,12 @@ class Settings(BaseSettings):
     judge_timeout: int = 3600
     max_concurrent_runs: int = 3
     cli_timeout: int = 3600
+    # Seconds allowed for one authoring harness attempt.
+    authoring_attempt_wall_timeout_seconds: int = Field(default=3600, ge=1, le=86400)
+    # Bytes retained from authoring harness output; the UI contract caps this at 24 KiB.
+    authoring_log_max_bytes: int = Field(default=24576, ge=1024, le=24576)
+    # Aggregate regular-file bytes eligible for one published authoring checkpoint.
+    authoring_checkpoint_max_bytes: int = Field(default=536870912, ge=1048576, le=4294967296)
     playwright_headless: bool = True
     playwright_viewport_width: int = 1280
     playwright_viewport_height: int = 720
