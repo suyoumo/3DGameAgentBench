@@ -722,6 +722,32 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
         finally:
             context.close()
 
+    def test_same_draft_edit_blocks_stale_create_adoption(self):
+        context, page = self._page()
+        try:
+            page.evaluate("""() => {
+                window.__authoringTest.heldResponse = 'create';
+                window.__heldCreate = createDraftNow();
+            }""")
+            page.wait_for_function("window.__authoringTest.heldRequests.some(request => request.kind === 'create')")
+            page.get_by_label('任务名称').fill('Newest A title')
+            page.locator('[data-draft-field="prompt"]').first.fill('Newest A prompt')
+            page.locator('.scoring-point-card').first.get_by_label('操作').fill('Newest A operation')
+            page.get_by_label('任务名称').focus()
+            request_id = page.evaluate("window.__authoringTest.heldRequests.find(request => request.kind === 'create').id")
+            page.evaluate("requestId => window.__authoringTest.releaseHeldResponse(requestId)", request_id)
+            page.evaluate("() => window.__heldCreate")
+
+            self.assertEqual(page.evaluate('draftState.active.id'), 'draft-a')
+            self.assertTrue(page.evaluate('draftState.dirty'))
+            self.assertEqual(page.get_by_label('任务名称').input_value(), 'Newest A title')
+            self.assertEqual(page.locator('[data-draft-field="prompt"]').first.input_value(), 'Newest A prompt')
+            self.assertEqual(page.locator('.scoring-point-card').first.get_by_label('操作').input_value(), 'Newest A operation')
+            self.assertTrue(page.evaluate("document.activeElement === document.querySelector('[aria-label=\"任务名称\"]')"))
+            self.assertIn('draft-created', page.evaluate('draftState.drafts.map(draft => draft.id)'))
+        finally:
+            context.close()
+
     def test_stale_save_completion_cannot_replace_newer_dirty_draft(self):
         context, page = self._page()
         try:
@@ -774,6 +800,32 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             self.assertEqual(page.locator('[data-draft-field="prompt"]').first.input_value(), 'Newest B prompt')
             self.assertEqual(page.locator('.scoring-point-card').first.get_by_label('操作').input_value(), 'Newest B operation')
             self.assertEqual(page.evaluate('draftState.history[0].action'), 'history-draft-b')
+        finally:
+            context.close()
+
+    def test_same_draft_edit_blocks_stale_duplicate_adoption(self):
+        context, page = self._page()
+        try:
+            page.evaluate("""() => {
+                window.__authoringTest.heldResponse = 'duplicate';
+                window.__heldDuplicate = duplicateDraftNow('draft-a');
+            }""")
+            page.wait_for_function("window.__authoringTest.heldRequests.some(request => request.kind === 'duplicate')")
+            page.get_by_label('任务名称').fill('Newest A title')
+            page.locator('[data-draft-field="prompt"]').first.fill('Newest A prompt')
+            page.locator('.scoring-point-card').first.get_by_label('操作').fill('Newest A operation')
+            page.get_by_label('任务名称').focus()
+            request_id = page.evaluate("window.__authoringTest.heldRequests.find(request => request.kind === 'duplicate').id")
+            page.evaluate("requestId => window.__authoringTest.releaseHeldResponse(requestId)", request_id)
+            page.evaluate("() => window.__heldDuplicate")
+
+            self.assertEqual(page.evaluate('draftState.active.id'), 'draft-a')
+            self.assertTrue(page.evaluate('draftState.dirty'))
+            self.assertEqual(page.get_by_label('任务名称').input_value(), 'Newest A title')
+            self.assertEqual(page.locator('[data-draft-field="prompt"]').first.input_value(), 'Newest A prompt')
+            self.assertEqual(page.locator('.scoring-point-card').first.get_by_label('操作').input_value(), 'Newest A operation')
+            self.assertTrue(page.evaluate("document.activeElement === document.querySelector('[aria-label=\"任务名称\"]')"))
+            self.assertIn('draft-a-copy', page.evaluate('draftState.drafts.map(draft => draft.id)'))
         finally:
             context.close()
 
