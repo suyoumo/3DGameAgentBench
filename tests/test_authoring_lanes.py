@@ -588,8 +588,8 @@ class AuthoringLaneTests(unittest.TestCase):
                 {"adapter_id": second.id, "generation_parameters": {"temperature": 0.4}},
             ])
         self.assertEqual(response.status_code, 201, response.text)
-        parameters = [lane["adapter"]["generation_parameters"]["temperature"] for lane in response.json()["lanes"]]
-        self.assertEqual(parameters, [{"source": "adapter_default"}, {"source": "explicit", "value": 0.4}])
+        for lane in response.json()["lanes"]:
+            self.assertNotIn("generation_parameters", lane["adapter"])
 
     def test_equal_metadata_distinct_ids_never_merge(self):
         draft = self.ready_draft()
@@ -684,7 +684,10 @@ class AuthoringLaneTests(unittest.TestCase):
         lane_code = lane_source[lane_start:lane_end]
         self.assertEqual(self.client.get("/api/drafts").status_code, 200)
         self.assertEqual(TestClient(preview_app).get("/api/drafts/lane-draft/adapters").status_code, 404)
-        for forbidden in ("previewUrl(", "iframe", "EvalTask", "ModelRun", "run_evaluation", "checkpoint artifact", _SECRET, _ENVIRONMENT, _RAW_PROBE):
+        for forbidden in ("previewUrl(", "EvalTask", "ModelRun", "run_evaluation", "checkpoint artifact", _SECRET, _ENVIRONMENT, _RAW_PROBE):
             self.assertNotIn(forbidden, lane_code)
+        self.assertIn("checkpoint?.status === 'ready' && checkpoint.verified", lane_code)
+        self.assertIn("iframe.loading = 'lazy'", lane_code)
+        self.assertIn("allow-scripts allow-pointer-lock", lane_code)
         self.assertIn("laneNeedsRefresh", lane_code)
         self.assertIn("namespaceKinds", lane_code)
