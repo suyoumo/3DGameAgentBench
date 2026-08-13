@@ -18,8 +18,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install the repository
-        run: python -m pip install .
+      - name: Install probe test dependencies
+        run: python -m pip install "pydantic-settings>=2.0"
       - name: Probe lifecycle contracts
         run: >-
           python -m unittest -v
