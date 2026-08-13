@@ -278,3 +278,59 @@ class AuthoringLaneSetResponse(BaseModel):
     expected_lane_count: int
     lanes: list[AuthoringLaneResponse]
     created_at: datetime
+
+
+class AuthoringStartAttemptRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_draft_revision: int = Field(ge=1)
+    expected_state_generation: int = Field(ge=0)
+
+
+class AuthoringBoundedLogResponse(BaseModel):
+    line_count: int
+    byte_count: int
+    truncated: bool
+
+
+class AuthoringCheckpointResponse(BaseModel):
+    id: str
+    round_position: int
+    prompt_sha256: str
+    manifest_sha256: str
+    artifact_sha256: str
+    entry_path: str
+    file_count: int
+    publish_state: str
+    published_at: datetime
+
+
+class AuthoringRoundAttemptResponse(BaseModel):
+    id: str
+    round_position: int
+    attempt_ordinal: int
+    status: str
+    prompt_sha256: str
+    exit_code: int | None = None
+    terminal_reason: str | None = None
+    bounded_log: AuthoringBoundedLogResponse
+    created_at: datetime
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+
+
+class AuthoringLaneExecutionResponse(BaseModel):
+    lane_id: str
+    status: str
+    next_round_position: int
+    state_generation: int
+    attempts: list[AuthoringRoundAttemptResponse]
+    checkpoints: list[AuthoringCheckpointResponse]
+    available_actions: list[str]
+
+
+class AuthoringExecutionResponse(BaseModel):
+    lane_set_id: str
+    draft_id: str
+    draft_revision: int
+    lanes: list[AuthoringLaneExecutionResponse]

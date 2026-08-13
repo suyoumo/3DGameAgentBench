@@ -15,8 +15,10 @@ from app.schemas import (
     AuthoringAdapterDiscoveryResponse,
     AuthoringLaneSetResponse,
     AuthoringLaneSetupRequest,
+    AuthoringExecutionResponse,
+    AuthoringStartAttemptRequest,
 )
-from app.services import authoring_lanes, task_authoring
+from app.services import authoring_execution, authoring_lanes, task_authoring
 
 
 router = APIRouter(prefix="/api/drafts", tags=["drafts"])
@@ -25,6 +27,11 @@ router = APIRouter(prefix="/api/drafts", tags=["drafts"])
 def _lane_error(error: authoring_lanes.LaneSetupError) -> HTTPException:
     statuses = {"draft_not_found": 404, "stale_revision": 409}
     return HTTPException(status_code=statuses.get(error.code, 400), detail={"code": error.code})
+
+
+def _execution_error(error: authoring_execution.AuthoringExecutionError) -> HTTPException:
+    statuses = {"not_found": 404, "stale_revision": 409, "stale_state": 409, "adapter_unavailable": 503}
+    return HTTPException(status_code=statuses.get(error.code, 422), detail={"code": error.code})
 
 
 @router.get("/{draft_id}/adapters", response_model=AuthoringAdapterDiscoveryResponse)
@@ -61,6 +68,22 @@ async def get_authoring_lane_set(
     if lane_set is None:
         raise HTTPException(status_code=404, detail="Lane set not found")
     return lane_set
+
+
+@router.get("/{draft_id}/lane-sets/{lane_set_id}/execution", response_model=AuthoringExecutionResponse)
+async def get_authoring_execution(draft_id: str, lane_set_id: str, db: AsyncSession = Depends(get_db)):
+    try:
+        return await authoring_execution.get_execution_projection(db, draft_id, lane_set_id)
+    except authoring_execution.AuthoringExecutionError as error:
+        raise _execution_error(error) from error
+
+
+@router.post("/{draft_id}/lane-sets/{lane_set_id}/lanes/{lane_id}/rounds/{round_position}/attempts", status_code=status.HTTP_202_ACCEPTED)
+async def start_authoring_attempt(draft_id: str, lane_set_id: str, lane_id: str, round_position: int, payload: AuthoringStartAttemptRequest, db: AsyncSession = Depends(get_db)):
+    try:
+        return await authoring_execution.start_round_attempt(db, draft_id, lane_set_id, lane_id, round_position, payload.expected_draft_revision, payload.expected_state_generation)
+    except authoring_execution.AuthoringExecutionError as error:
+        raise _execution_error(error) from error
 
 
 @router.post("/validate", response_model=list[DraftIssueResponse])

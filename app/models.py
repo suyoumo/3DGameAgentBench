@@ -227,3 +227,85 @@ class AuthoringLane(Base):
     updated_at: Mapped[datetime] = mapped_column(default=_now, onupdate=_now)
 
     lane_set: Mapped["AuthoringLaneSet"] = relationship(back_populates="lanes")
+    execution: Mapped["AuthoringLaneExecution | None"] = relationship(
+        back_populates="lane", cascade="all, delete-orphan", uselist=False,
+    )
+    attempts: Mapped[list["AuthoringRoundAttempt"]] = relationship(
+        back_populates="lane", cascade="all, delete-orphan", order_by="AuthoringRoundAttempt.created_at",
+    )
+    checkpoints: Mapped[list["AuthoringCheckpoint"]] = relationship(
+        back_populates="lane", cascade="all, delete-orphan", order_by="AuthoringCheckpoint.round_position",
+    )
+
+
+class AuthoringLaneExecution(Base):
+    __tablename__ = "authoring_lane_executions"
+    __table_args__ = (UniqueConstraint("lane_id", name="uq_authoring_lane_execution_lane"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    lane_id: Mapped[str] = mapped_column(String(36), ForeignKey("authoring_lanes.id"), nullable=False)
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="ready")
+    next_round_position: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    active_attempt_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    state_generation: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(default=_now)
+    updated_at: Mapped[datetime] = mapped_column(default=_now, onupdate=_now)
+
+    lane: Mapped["AuthoringLane"] = relationship(back_populates="execution")
+
+
+class AuthoringRoundAttempt(Base):
+    __tablename__ = "authoring_round_attempts"
+    __table_args__ = (
+        UniqueConstraint("lane_id", "round_position", "attempt_ordinal", name="uq_authoring_attempt_ordinal"),
+        Index("ix_authoring_attempt_lane_status", "lane_id", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    lane_id: Mapped[str] = mapped_column(String(36), ForeignKey("authoring_lanes.id"), nullable=False)
+    round_position: Mapped[int] = mapped_column(Integer, nullable=False)
+    attempt_ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="queued")
+    predecessor_checkpoint_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    prompt_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    adapter_id: Mapped[str] = mapped_column(String(120), nullable=False)
+    adapter_version: Mapped[str] = mapped_column(String(300), nullable=False)
+    generation_parameters_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    environment_policy_id: Mapped[str] = mapped_column(String(120), nullable=False)
+    owner_token: Mapped[str] = mapped_column(String(64), nullable=False)
+    log_tail_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    log_line_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    log_byte_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    log_truncated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    exit_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    terminal_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(default=_now)
+    started_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(nullable=True)
+
+    lane: Mapped["AuthoringLane"] = relationship(back_populates="attempts")
+    checkpoint: Mapped["AuthoringCheckpoint | None"] = relationship(back_populates="attempt", uselist=False)
+
+
+class AuthoringCheckpoint(Base):
+    __tablename__ = "authoring_checkpoints"
+    __table_args__ = (
+        UniqueConstraint("lane_id", "round_position", name="uq_authoring_checkpoint_round"),
+        UniqueConstraint("attempt_id", name="uq_authoring_checkpoint_attempt"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    lane_id: Mapped[str] = mapped_column(String(36), ForeignKey("authoring_lanes.id"), nullable=False)
+    round_position: Mapped[int] = mapped_column(Integer, nullable=False)
+    attempt_id: Mapped[str] = mapped_column(String(36), ForeignKey("authoring_round_attempts.id"), nullable=False)
+    predecessor_checkpoint_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    prompt_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    manifest_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    artifact_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    entry_path: Mapped[str] = mapped_column(String(300), nullable=False)
+    file_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    publish_state: Mapped[str] = mapped_column(String(30), nullable=False, default="published")
+    published_at: Mapped[datetime] = mapped_column(default=_now)
+
+    lane: Mapped["AuthoringLane"] = relationship(back_populates="checkpoints")
+    attempt: Mapped["AuthoringRoundAttempt"] = relationship(back_populates="checkpoint")
