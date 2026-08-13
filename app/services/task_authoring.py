@@ -7,7 +7,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import DraftEditEvent, DraftRound, DraftScoringPoint, DraftTask
+from app.models import AuthoringLaneSet, DraftEditEvent, DraftRound, DraftScoringPoint, DraftTask
 from app.schemas import DraftDocumentPayload, DraftSnapshotPayload
 
 
@@ -23,6 +23,14 @@ class DraftConflict(Exception):
         self.submitted_revision = submitted_revision
         self.current_revision = current_revision
         super().__init__("stale draft revision")
+
+
+class DraftHasLaneProvenance(DraftConflict):
+    """A draft with immutable lane provenance cannot be deleted."""
+
+    def __init__(self, revision: int):
+        super().__init__(revision, revision)
+        self.args = ("draft has lane provenance",)
 
 
 async def _load_draft(db: AsyncSession, draft_id: str) -> DraftTask | None:
@@ -521,6 +529,11 @@ async def delete_draft(
     base_revision: int,
 ) -> bool | None:
     async with db.begin():
+        lane_set_id = await db.scalar(
+            select(AuthoringLaneSet.id).where(AuthoringLaneSet.draft_id == draft_id)
+        )
+        if lane_set_id is not None:
+            raise DraftHasLaneProvenance(base_revision)
         claim = await db.execute(
             update(DraftTask)
             .where(DraftTask.id == draft_id, DraftTask.revision == base_revision)

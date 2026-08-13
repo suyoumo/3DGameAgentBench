@@ -4,7 +4,7 @@ import json
 import os
 import shutil
 import uuid
-from datetime import timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi.encoders import jsonable_encoder
@@ -184,15 +184,43 @@ def _generation_provenance(spec: AuthoringAdapterSpec, values: dict[str, float |
     return output
 
 
+def _adapter_snapshot(spec: AuthoringAdapterSpec, version: str) -> dict:
+    return {
+        "id": spec.id,
+        "display_name": spec.display_name,
+        "kind": spec.kind,
+        "binary": spec.binary,
+        "argv": list(spec.argv),
+        "prompt_transport": spec.prompt_transport,
+        "cwd_binding": spec.cwd_binding,
+        "environment_allowlist": list(spec.environment_allowlist),
+        "version_probe_argv": list(spec.version_probe_argv),
+        "capabilities": spec.capabilities,
+        "probe": {
+            "identity": "authoring_adapter_status",
+            "observed_at": datetime.now(timezone.utc).isoformat(),
+            "version": version,
+        },
+    }
+
+
 def _serialize_lane(lane: AuthoringLane) -> dict:
+    snapshot = lane.adapter_snapshot_json
     return {
         "id": lane.id,
         "ordinal": lane.ordinal,
         "label": lane.label,
         "adapter": {
             "id": lane.adapter_id,
-            "binary": lane.adapter_snapshot_json["binary"],
+            "display_name": snapshot.get("display_name", lane.adapter_id),
+            "kind": snapshot.get("kind", "legacy"),
+            "binary": snapshot["binary"],
             "version": lane.adapter_version,
+            "probe": snapshot.get("probe", {
+                "identity": "legacy",
+                "observed_at": _timezone_aware(lane.created_at).isoformat(),
+                "version": lane.adapter_version,
+            }),
             "generation_parameters": lane.generation_parameters_json,
             "environment_policy_id": lane.environment_policy_id,
         },
@@ -284,7 +312,7 @@ async def initialize_lane_set(db: AsyncSession, draft_id: str, payload: Authorin
                     label=f"Lane {inventory['ordinal']}",
                     adapter_id=spec.id,
                     adapter_version=version,
-                    adapter_snapshot_json={"binary": spec.binary, "kind": spec.kind},
+                    adapter_snapshot_json=_adapter_snapshot(spec, version),
                     generation_parameters_json=parameters,
                     environment_policy_id=spec.environment_policy_id,
                     workspace_namespace=namespaces["workspace"],
