@@ -36,7 +36,7 @@ UI_CONSIDERATIONS_MATRIX = (
     {"id": "UI2-14", "viewport": {"width": 1280, "height": 800}, "fixture": {"registry": "custom-blocked"}, "actions": ["open"], "observable": "custom block", "expectation": "缺少隔离控制", "negative": {"registry": "available"}},
     {"id": "UI2-15", "viewport": {"width": 1280, "height": 800}, "fixture": {"partial": "state_namespace"}, "actions": ["select", "initialize"], "observable": "partial setup", "expectation": "初始化失败，未创建完整的对比配置", "negative": {"partial": None}},
     {"id": "UI2-16", "viewport": {"width": 680, "height": 800}, "fixture": {"long": "collections"}, "actions": ["open"], "observable": "contained collections", "expectation": "no page overflow", "negative": {"long": None}},
-    {"id": "UI2-17", "viewport": {"width": 680, "height": 800}, "fixture": {"long": "structured"}, "actions": ["open", "details"], "observable": "contained values", "expectation": "fixture-policy", "negative": {"long": None}},
+    {"id": "UI2-17", "viewport": {"width": 680, "height": 800}, "fixture": {"long": "structured"}, "actions": ["open", "details"], "observable": "contained values", "expectation": "Fixture Built-in long", "negative": {"long": None}},
     {"id": "UI2-18", "viewport": {"width": 680, "height": 800}, "fixture": {"rounds": 12}, "actions": ["open"], "observable": "narrow rail", "expectation": "第 12 轮", "negative": {"rounds": 1}},
     {"id": "UI2-19", "viewport": {"width": 1280, "height": 800}, "fixture": {"selection": 3}, "actions": ["select"], "observable": "selection limit", "expectation": "最多只能比较 2 个适配器", "negative": {"selection": 2}},
     {"id": "UI2-20", "viewport": {"width": 1280, "height": 800}, "fixture": {"lanes": 2}, "actions": ["open"], "observable": "lane cardinality", "expectation": "Lane 2", "negative": {"lanes": 1}},
@@ -527,7 +527,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             draft["title"] = "Long " + ("identity " * 40)
             draft["rounds"][0]["prompt"] = "Operate " * 80
             draft["rounds"][0]["scoring_points"][0]["operation"] = "Operate " * 80
-            adapters["adapters"][0]["environment_policy_id"] = "fixture-policy " * 30
+            adapters["adapters"][0]["display_name"] = "Fixture Built-in long " * 30
         return {"draft": draft, "lane_set": lane_set, "adapters": adapters, "responses": responses, "hold": fixture.get("hold"), "fixture": fixture}
 
     def _execute_ui2_row(self, row, negative):

@@ -823,8 +823,8 @@ function laneSetIsComplete(laneSet, binding, draft) {
         if (!lane || lane.ordinal !== index + 1 || lane.label !== `Lane ${index + 1}`
             || typeof lane.id !== 'string' || laneIds.has(lane.id) || typeof adapter?.id !== 'string'
             || adapterIds.has(adapter.id) || adapter.id !== binding.adapter_ids[index]
-            || typeof adapter.display_name !== 'string' || typeof adapter.kind !== 'string'
-            || typeof adapter.version !== 'string'
+            || (adapter.display_name !== undefined && typeof adapter.display_name !== 'string')
+            || (adapter.kind !== undefined && typeof adapter.kind !== 'string') || typeof adapter.version !== 'string'
             || (adapter.execution_eligible !== undefined && typeof adapter.execution_eligible !== 'boolean')
             || typeof lane.created_at !== 'string' || !lane.namespaces) return false;
         laneIds.add(lane.id); adapterIds.add(adapter.id);
@@ -942,7 +942,9 @@ function renderLaneWorkspace() {
         const detail = document.createElement('span'); detail.id = `adapter-reason-${adapter.id}`; detail.textContent = `${adapter.id} \u00b7 ${adapter.version || adapter.reason || '\u4e0d\u53ef\u7528'}`;
         box.setAttribute('aria-describedby', detail.id); label.append(box, name, detail);
         if (adapter.kind === 'custom' && !adapter.eligible) { const missing = Object.entries(adapter.isolation_controls || {}).filter(([, state]) => state !== 'enforced').map(([control]) => control); const safety = document.createElement('span'); safety.textContent = missing.length ? `\u7f3a\u5c11\u9694\u79bb\u63a7\u5236\uff1a${missing.join(', ')}` : '\u5b89\u5168\u72b6\u6001\u672a\u77e5\uff0c\u65e0\u6cd5\u542f\u7528\u81ea\u5b9a\u4e49\u9002\u914d\u5668\u3002'; label.appendChild(safety); }
-        choices.appendChild(label);
+        const disclosure = document.createElement('details'); const summary = document.createElement('summary'); summary.textContent = '\u7ed3\u6784\u5316\u9002\u914d\u5668\u914d\u7f6e'; disclosure.appendChild(summary);
+        [['name', adapter.display_name], ['id', adapter.id], ['version', adapter.version || '\u672a\u77e5'], ['capabilities', Object.keys(adapter.capabilities || {}).join(', ') || '\u65e0']].forEach(([title, value]) => { const row = document.createElement('p'); row.textContent = `${title}: ${value}`; disclosure.appendChild(row); });
+        label.appendChild(disclosure); choices.appendChild(label);
     });
     selector.appendChild(choices);
     const initialize = document.createElement('button'); initialize.type = 'button'; initialize.className = 'primary'; initialize.textContent = draftState.lanePending ? '\u6b63\u5728\u521b\u5efa\u2026' : laneSelections().length === 1 ? '\u521d\u59cb\u5316 Lane 1' : `\u521d\u59cb\u5316 ${laneSelections().length} \u4e2a\u5bf9\u6bd4 Lane`;
