@@ -482,6 +482,53 @@ class AuthoringAttemptLedgerTests(_AuthoringExecutionFixture):
         )
         self.assertEqual(response.status_code, 409, response.text)
 
+
+class AuthoringRecoveryTests(_AuthoringExecutionFixture):
+    def test_restart_marks_orphan_interrupted_and_resumes_last_valid_checkpoint(self):
+        from app.models import AuthoringLaneExecution, AuthoringRoundAttempt
+        from app.services import authoring_execution
+
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+
+        async def seed_and_recover():
+            async with self.sessions() as session:
+                execution = AuthoringLaneExecution(lane_id=lane["id"], status="running", next_round_position=1, active_attempt_id="orphan", state_generation=3)
+                attempt = AuthoringRoundAttempt(lane_id=lane["id"], round_position=1, attempt_ordinal=1, status="running", prompt_sha256="0" * 64, adapter_id=self.adapter.id, adapter_version="fixture", environment_policy_id="fixture", owner_token="owner")
+                session.add_all((execution, attempt))
+                await session.commit()
+            async with self.sessions() as session:
+                await authoring_execution.recover_authoring_execution(session)
+            async with self.sessions() as session:
+                return await authoring_execution.get_execution_projection(session, draft["id"], lane_set["id"])
+
+        projection = asyncio.run(seed_and_recover())
+        self.assertEqual(projection["lanes"][0]["status"], "interrupted")
+        self.assertEqual(projection["lanes"][0]["next_round_position"], 1)
+
+    def test_invalid_required_checkpoint_blocks_cursor_with_typed_reason_and_no_mutation_adoption(self):
+        from app.services import authoring_execution
+
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        started = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+        )
+        self.assertEqual(started.status_code, 202, started.text)
+        _, checkpoints = authoring_execution._lane_paths(lane_set["id"], 1)
+        next(checkpoints.iterdir()).joinpath("index.html").write_text("forged", encoding="utf-8")
+
+        async def recover():
+            async with self.sessions() as session:
+                await authoring_execution.recover_authoring_execution(session)
+                return await authoring_execution.get_execution_projection(session, draft["id"], lane_set["id"])
+
+        projection = asyncio.run(recover())["lanes"][0]
+        self.assertEqual(projection["status"], "blocked")
+        self.assertEqual(projection["blocking_reason"]["code"], "checkpoint_invalid")
+        self.assertEqual(projection["available_actions"], ["refresh_state"])
+
     def test_cancel_one_lane_does_not_touch_other_lane(self):
         from app.services import authoring_execution
 
