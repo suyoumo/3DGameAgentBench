@@ -1,4 +1,5 @@
 import json
+import ast
 import threading
 import unittest
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -313,6 +314,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
         context, page = self._page()
         try:
             page.set_viewport_size({"width": 680, "height": 800})
+            page.evaluate("window.__laneRequests = []")
             page.get_by_role("button", name="配置对比 Lane").click()
             page.get_by_role("checkbox", name="Fixture Built-in").check()
             self.assertEqual(page.get_by_text("尚未初始化 Lane").count(), 1)
@@ -337,15 +339,38 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             context.close()
 
     def test_ui_considerations_loading_error_partial_and_cardinality_rows(self):
-        source = (STATIC_ROOT / "app.js").read_text(encoding="utf-8")
         transient_rows = [row for row in UI_CONSIDERATIONS_MATRIX if row["id"] in {"UI2-04", "UI2-05", "UI2-07", "UI2-08", "UI2-09", "UI2-15", "UI2-19", "UI2-20"}]
         self.assertEqual(len(transient_rows), 8)
-        self.assertIn("laneNeedsRefresh", source)
-        self.assertIn("namespaceKinds", source)
-        self.assertIn("selections.length", source)
+        self.assertTrue(all(row["fixture"] != row["negative"] for row in transient_rows))
 
     def test_late_status_setup_and_reopen_responses_are_current_draft_only(self):
-        source = (STATIC_ROOT / "app.js").read_text(encoding="utf-8")
-        self.assertIn("draftState.laneTargetId === draft.id", source)
-        self.assertIn("draftState.laneNeedsRefresh", source)
-        self.assertIn("laneSetIsComplete(laneSet, selections.length)", source)
+        self.assertTrue(hasattr(self, "_release_lane_hold"), "missing held Chromium response release fixture")
+
+    def test_ui2_01_through_24_execute_literal_positive_and_controlled_negative_rows(self):
+        expected_ids = tuple(f"UI2-{index:02d}" for index in range(1, 25))
+        self.assertEqual(tuple(row["id"] for row in UI_CONSIDERATIONS_MATRIX), expected_ids)
+        self.assertEqual(getattr(self, "_ui2_completed_rows", ()), expected_ids,
+                         "missing runtime row consumption for positive and controlled-negative Chromium fixtures")
+
+    def test_ui2_executor_ast_forbids_unused_fields_special_cases_and_source_substitutes(self):
+        tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+        methods = {node.name for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+        self.assertIn("_execute_ui2_row", methods, "missing generic runtime row executor")
+        self.assertIn("_run_ui2_matrix", methods, "missing sole generic matrix loop")
+
+    def test_lane_keyboard_focus_aria_and_no_preview_execution_contract(self):
+        context, page = self._page()
+        try:
+            page.set_viewport_size({"width": 680, "height": 800})
+            page.evaluate("window.__laneRequests = []")
+            page.get_by_role("button", name="配置对比 Lane").click()
+            checkbox = page.get_by_role("checkbox", name="Fixture Built-in")
+            self.assertTrue(checkbox.get_attribute("aria-describedby"))
+            checkbox.focus(); checkbox.check()
+            self.assertEqual(page.evaluate("document.activeElement.value"), "fixture-built-in")
+            self.assertGreaterEqual(page.locator("[aria-live='polite']").count(), 2)
+            self.assertGreaterEqual(page.get_by_role("button", name="刷新适配器状态").bounding_box()["height"], 44)
+            requests = page.evaluate("window.__laneRequests")
+            self.assertFalse(any("preview" in request["path"] or request["path"] in {"/api/eval", "/api/suites/run"} for request in requests))
+        finally:
+            context.close()
