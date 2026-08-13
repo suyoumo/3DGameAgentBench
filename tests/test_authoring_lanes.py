@@ -386,3 +386,15 @@ class AuthoringLaneTests(unittest.TestCase):
         self.assertEqual(self.client.get(f"/api/drafts/{draft['id']}").status_code, 200)
         self.assertTrue(response.json()["lanes"][0]["namespaces"]["state"])
         self.assertEqual(TestClient(preview_app).get(f"/api/drafts/{draft['id']}/adapters").status_code, 404)
+
+    def test_phase_two_control_preview_evaluator_and_secret_boundaries(self):
+        lane_source = (Path(__file__).resolve().parent.parent / "app" / "static" / "app.js").read_text(encoding="utf-8")
+        lane_start = lane_source.index("function laneStorageKey")
+        lane_end = lane_source.index("function renderDraftWorkspace", lane_start)
+        lane_code = lane_source[lane_start:lane_end]
+        self.assertEqual(self.client.get("/api/drafts").status_code, 200)
+        self.assertEqual(TestClient(preview_app).get("/api/drafts/lane-draft/adapters").status_code, 404)
+        for forbidden in ("previewUrl(", "iframe", "EvalTask", "ModelRun", "run_evaluation", "checkpoint artifact", _SECRET, _ENVIRONMENT, _RAW_PROBE):
+            self.assertNotIn(forbidden, lane_code)
+        self.assertIn("laneNeedsRefresh", lane_code)
+        self.assertIn("namespaceKinds", lane_code)

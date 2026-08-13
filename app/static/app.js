@@ -17,7 +17,7 @@ let draftState = {
     openSequence: 0, historySequence: 0, listSequence: 0, longHorizonMode: null,
     blockedDeleteId: null, workspaceGeneration: 0,
     laneMode: false, laneSequence: 0, laneTargetId: null, laneAdapters: [], laneSelection: [],
-    laneSet: null, laneStatus: '', lanePending: false,
+    laneSet: null, laneStatus: '', lanePending: false, laneNeedsRefresh: false,
 };
 
 function replaceActiveDraft(draft) {
@@ -693,6 +693,7 @@ function laneStorageKey(draft) {
 
 function laneOperationIsCurrent(sequence, draft) {
     return draftState.laneMode && sequence === draftState.laneSequence
+        && draftState.laneTargetId === draft.id
         && draftState.active?.id === draft.id && draftState.active?.revision === draft.revision;
 }
 
@@ -702,7 +703,6 @@ async function enterLaneMode() {
     draftState.laneMode = true;
     draftState.laneTargetId = draft.id;
     draftState.laneSelection = draftState.laneSelection || [];
-    draftState.laneSet = null;
     draftState.laneAdapters = [];
     draftState.laneStatus = '\u6b63\u5728\u68c0\u67e5\u5df2\u6ce8\u518c\u9002\u914d\u5668\u2026';
     renderLaneWorkspace();
@@ -714,11 +714,15 @@ async function enterLaneMode() {
         const data = await response.json();
         if (!laneOperationIsCurrent(sequence, draft)) return;
         draftState.laneAdapters = data.adapters || [];
+        draftState.laneNeedsRefresh = false;
         draftState.laneStatus = data.registry_status === 'empty' ? '\u5c1a\u672a\u6ce8\u518c\u9002\u914d\u5668\uff0c\u8bf7\u6ce8\u518c\u540e\u91cd\u8bd5\u3002' : data.registry_status === 'unavailable' ? '\u6ca1\u6709\u53ef\u7528\u4e8e\u521d\u59cb\u5316\u7684\u9002\u914d\u5668\uff0c\u53ef\u5237\u65b0\u67e5\u770b\u539f\u56e0\u3002' : '';
         const laneSetId = localStorage.getItem(laneStorageKey(draft));
         if (laneSetId) await reopenLaneSet(laneSetId, sequence, draft);
     } catch (_) {
-        if (laneOperationIsCurrent(sequence, draft)) draftState.laneStatus = '\u65e0\u6cd5\u52a0\u8f7d\u9002\u914d\u5668\u72b6\u6001\u3002';
+        if (laneOperationIsCurrent(sequence, draft)) {
+            draftState.laneNeedsRefresh = true;
+            draftState.laneStatus = '\u65e0\u6cd5\u8bfb\u53d6\u9002\u914d\u5668\u72b6\u6001\u3002\u4e0d\u4f1a\u521b\u5efa\u4efb\u4f55 Lane\u3002\u8bf7\u68c0\u67e5\u8fde\u63a5\u540e\u91cd\u8bd5\u3002';
+        }
     }
     if (laneOperationIsCurrent(sequence, draft)) renderLaneWorkspace();
 }
@@ -728,11 +732,15 @@ async function reopenLaneSet(laneSetId, sequence = ++draftState.laneSequence, dr
         const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/lane-sets/${encodeURIComponent(laneSetId)}`);
         if (!laneOperationIsCurrent(sequence, draft)) return;
         if (!response.ok) throw new Error('lane reopen failed');
-        draftState.laneSet = await response.json();
+        const laneSet = await response.json();
+        if (!laneOperationIsCurrent(sequence, draft) || !laneSetIsComplete(laneSet)) throw new Error('incomplete lane reopen');
+        draftState.laneSet = laneSet;
+        draftState.laneNeedsRefresh = false;
         draftState.laneStatus = '';
     } catch (_) {
         if (laneOperationIsCurrent(sequence, draft)) {
             localStorage.removeItem(laneStorageKey(draft));
+            draftState.laneNeedsRefresh = true;
             draftState.laneStatus = '\u65e0\u6cd5\u91cd\u65b0\u6253\u5f00\u5df2\u521d\u59cb\u5316\u7684 Lane\u3002';
         }
     }
@@ -741,7 +749,9 @@ async function reopenLaneSet(laneSetId, sequence = ++draftState.laneSequence, dr
 function leaveLaneMode() {
     draftState.laneSequence += 1;
     draftState.laneMode = false;
+    draftState.laneTargetId = null;
     draftState.lanePending = false;
+    draftState.laneNeedsRefresh = false;
     draftState.laneStatus = '';
     renderDraftWorkspace();
 }
@@ -831,7 +841,7 @@ function renderLaneWorkspace() {
     const selector = document.createElement('section'); selector.className = 'lane-selector';
     const heading = document.createElement('h3'); heading.textContent = '\u5df2\u6ce8\u518c\u9002\u914d\u5668'; selector.appendChild(heading);
     const count = document.createElement('p'); count.className = 'lane-selection-count'; count.setAttribute('aria-live', 'polite'); count.textContent = `\u5df2\u9009\u62e9 ${laneSelections().length} / 2 \u4e2a\u9002\u914d\u5668`; selector.appendChild(count);
-    const refresh = document.createElement('button'); refresh.type = 'button'; refresh.textContent = '\u5237\u65b0\u9002\u914d\u5668\u72b6\u6001'; refresh.disabled = draftState.lanePending || Boolean(draftState.laneSet); refresh.addEventListener('click', enterLaneMode); selector.appendChild(refresh);
+    const refresh = document.createElement('button'); refresh.type = 'button'; refresh.textContent = '\u5237\u65b0\u9002\u914d\u5668\u72b6\u6001'; refresh.disabled = draftState.lanePending; refresh.addEventListener('click', enterLaneMode); selector.appendChild(refresh);
     const helper = document.createElement('p'); helper.textContent = '\u9009\u62e9\u53ef\u7528\u7684\u5df2\u6ce8\u518c\u9002\u914d\u5668\uff1b\u521d\u59cb\u5316\u4e0d\u4f1a\u6267\u884c\u4efb\u4f55\u63d0\u793a\u8bcd\u6216\u751f\u6210\u4efb\u4f55\u68c0\u67e5\u70b9\u3002'; selector.appendChild(helper);
     const choices = document.createElement('fieldset'); choices.disabled = draftState.lanePending || Boolean(draftState.laneSet); const legend = document.createElement('legend'); legend.textContent = '\u5df2\u6ce8\u518c\u9002\u914d\u5668'; choices.appendChild(legend);
     if (!draftState.laneAdapters.length && !draftState.laneStatus) {
@@ -852,24 +862,32 @@ function renderLaneWorkspace() {
     });
     selector.appendChild(choices);
     const initialize = document.createElement('button'); initialize.type = 'button'; initialize.className = 'primary'; initialize.textContent = draftState.lanePending ? '\u6b63\u5728\u521b\u5efa\u2026' : laneSelections().length === 1 ? '\u521d\u59cb\u5316 Lane 1' : `\u521d\u59cb\u5316 ${laneSelections().length} \u4e2a\u5bf9\u6bd4 Lane`;
-    initialize.disabled = draftState.lanePending || Boolean(draftState.laneSet) || !laneScoringIsComplete(draft) || laneSelections().length < 1 || laneSelections().length > 2; initialize.addEventListener('click', initializeLaneSet); selector.appendChild(initialize);
+    initialize.disabled = draftState.lanePending || draftState.laneNeedsRefresh || Boolean(draftState.laneSet) || !laneScoringIsComplete(draft) || laneSelections().length < 1 || laneSelections().length > 2; initialize.addEventListener('click', initializeLaneSet); selector.appendChild(initialize);
     body.append(selector, renderLaneSummary(draft)); workspace.appendChild(body);
 }
 
 async function initializeLaneSet() {
     const draft = draftState.active; const selections = laneSelections();
     if (!draft || draftState.lanePending || selections.length < 1 || selections.length > 2) return;
-    const sequence = ++draftState.laneSequence; draftState.lanePending = true; draftState.laneStatus = '\u6b63\u5728\u521b\u5efa Lane 1\u2026'; renderLaneWorkspace();
+    const sequence = ++draftState.laneSequence; draftState.lanePending = true; draftState.laneStatus = `\u6b63\u5728\u4e3a ${selections.length} \u4e2a\u9002\u914d\u5668\u521b\u5efa\u72ec\u7acb\u5de5\u4f5c\u533a\u5e76\u8bb0\u5f55\u6765\u6e90\u2026`; renderLaneWorkspace();
     try {
         const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/lane-sets`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ base_revision: draft.revision, selections: selections.map(adapter => ({ adapter_id: adapter.id, generation_parameters: {} })) }),
         });
-        if (!response.ok) throw new Error('lane initialization failed');
+        if (!response.ok) throw new Error(response.status === 409 ? 'stale lane initialization' : 'lane initialization failed');
         const laneSet = await response.json(); if (!laneOperationIsCurrent(sequence, draft)) return;
+        if (!laneSetIsComplete(laneSet, selections.length)) throw new Error('incomplete lane initialization');
         draftState.laneSet = laneSet; localStorage.setItem(laneStorageKey(draft), laneSet.id); draftState.laneStatus = '';
-    } catch (_) {
-        if (laneOperationIsCurrent(sequence, draft)) draftState.laneStatus = '\u521d\u59cb\u5316\u5931\u8d25\uff0c\u8bf7\u5237\u65b0\u9002\u914d\u5668\u72b6\u6001\u540e\u91cd\u8bd5\u3002';
+        draftState.laneNeedsRefresh = false;
+    } catch (error) {
+        if (laneOperationIsCurrent(sequence, draft)) {
+            draftState.laneSet = null;
+            draftState.laneNeedsRefresh = true;
+            draftState.laneStatus = error.message === 'stale lane initialization'
+                ? '\u8bf7\u8fd4\u56de\u4efb\u52a1\u8349\u7a3f\u68c0\u67e5\u6700\u65b0\u4fee\u8ba2\u3002\u672a\u521b\u5efa\u4efb\u4f55 Lane\u3002'
+                : '\u521d\u59cb\u5316\u5931\u8d25\uff0c\u672a\u521b\u5efa\u5b8c\u6574\u7684\u5bf9\u6bd4\u914d\u7f6e\u3002\u8bf7\u5237\u65b0\u72b6\u6001\u5e76\u91cd\u8bd5\u3002';
+        }
     } finally {
         if (laneOperationIsCurrent(sequence, draft)) { draftState.lanePending = false; renderLaneWorkspace(); }
     }

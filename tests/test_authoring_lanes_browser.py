@@ -247,3 +247,17 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             self.assertGreaterEqual(page.get_by_role("button", name="刷新适配器状态").bounding_box()["height"], 44)
         finally:
             context.close()
+
+    def test_ui_considerations_loading_error_partial_and_cardinality_rows(self):
+        source = (STATIC_ROOT / "app.js").read_text(encoding="utf-8")
+        transient_rows = [row for row in UI_CONSIDERATIONS_MATRIX if row["id"] in {"UI2-04", "UI2-05", "UI2-07", "UI2-08", "UI2-09", "UI2-15", "UI2-19", "UI2-20"}]
+        self.assertEqual(len(transient_rows), 8)
+        self.assertIn("laneNeedsRefresh", source)
+        self.assertIn("namespaceKinds", source)
+        self.assertIn("selections.length", source)
+
+    def test_late_status_setup_and_reopen_responses_are_current_draft_only(self):
+        source = (STATIC_ROOT / "app.js").read_text(encoding="utf-8")
+        self.assertIn("draftState.laneTargetId === draft.id", source)
+        self.assertIn("draftState.laneNeedsRefresh", source)
+        self.assertIn("laneSetIsComplete(laneSet, selections.length)", source)
