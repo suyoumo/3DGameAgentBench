@@ -36,3 +36,5 @@ games/artifacts/
 ws.git/
 # 长程实验的裸仓库缓存（可再生）
 data/lh_git_cache/
+arena-外审工具包/*
+/.planning/
