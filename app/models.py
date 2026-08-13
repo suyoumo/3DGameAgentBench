@@ -203,6 +203,7 @@ class AuthoringLane(Base):
     __tablename__ = "authoring_lanes"
     __table_args__ = (
         UniqueConstraint("lane_set_id", "ordinal", name="uq_authoring_lane_ordinal"),
+        UniqueConstraint("lane_set_id", "adapter_id", name="uq_authoring_lane_adapter"),
         UniqueConstraint("workspace_namespace", name="uq_authoring_lane_workspace_namespace"),
         UniqueConstraint("state_namespace", name="uq_authoring_lane_state_namespace"),
         UniqueConstraint("log_namespace", name="uq_authoring_lane_log_namespace"),
