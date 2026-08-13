@@ -8,13 +8,42 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.config import AuthoringAdapterSpec
+from app.config import AuthoringAdapterSpec, Settings
 from app.database import Base, get_db
 from app.main import app
 from app.services.authoring_adapters import AuthoringAdapterProbe
 from app.services.authoring_lanes import settings as lane_settings
+
+
+class AuthoringExecutionQuotaSettingsTests(unittest.TestCase):
+    def _settings(self, overrides: dict[str, str] | None = None) -> Settings:
+        with patch.dict(os.environ, overrides or {}, clear=True):
+            return Settings()
+
+    def test_exact_defaults_and_arena_environment_names(self):
+        settings = self._settings()
+        self.assertEqual(settings.authoring_attempt_wall_timeout_seconds, 3600)
+        self.assertEqual(settings.authoring_log_max_bytes, 24576)
+        self.assertEqual(settings.authoring_checkpoint_max_bytes, 536870912)
+
+    def test_inclusive_boundaries_and_invalid_overrides_fail_validation(self):
+        fields = (
+            ("authoring_attempt_wall_timeout_seconds", "ARENA_AUTHORING_ATTEMPT_WALL_TIMEOUT_SECONDS", 1, 86400),
+            ("authoring_log_max_bytes", "ARENA_AUTHORING_LOG_MAX_BYTES", 1024, 24576),
+            ("authoring_checkpoint_max_bytes", "ARENA_AUTHORING_CHECKPOINT_MAX_BYTES", 1048576, 4294967296),
+        )
+        for field, environment_name, minimum, maximum in fields:
+            with self.subTest(field=field, boundary="minimum"):
+                self.assertEqual(getattr(self._settings({environment_name: str(minimum)}), field), minimum)
+            with self.subTest(field=field, boundary="maximum"):
+                self.assertEqual(getattr(self._settings({environment_name: str(maximum)}), field), maximum)
+            for invalid in ("not-an-integer", str(minimum - 1), str(maximum + 1)):
+                with self.subTest(field=field, invalid=invalid):
+                    with self.assertRaises(ValidationError):
+                        self._settings({environment_name: invalid})
 
 
 class _AuthoringExecutionFixture(unittest.TestCase):
