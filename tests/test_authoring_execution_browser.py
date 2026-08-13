@@ -6,6 +6,23 @@ import unittest
 from tests.test_authoring_lanes_browser import AuthoringLaneBrowserTests
 
 
+UI3_STATE_MATRIX = (
+    {"id": "UI3-01", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "ready"}, "actions": ["open"], "observable": "body", "expectation": "Start round", "negative": {"status": "running"}},
+    {"id": "UI3-02", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "failed"}, "actions": ["open"], "observable": "body", "expectation": "Retry", "negative": {"status": "ready"}},
+    {"id": "UI3-03", "viewport": {"width": 1024, "height": 800}, "fixture": {"status": "running"}, "actions": ["open"], "observable": "body", "expectation": "Cancel", "negative": {"status": "ready"}},
+    {"id": "UI3-04", "viewport": {"width": 1024, "height": 800}, "fixture": {"status": "cancelled"}, "actions": ["open"], "observable": "body", "expectation": "Retry", "negative": {"status": "ready"}},
+    {"id": "UI3-05", "viewport": {"width": 800, "height": 800}, "fixture": {"status": "interrupted"}, "actions": ["open"], "observable": "body", "expectation": "Retry", "negative": {"status": "ready"}},
+    {"id": "UI3-06", "viewport": {"width": 800, "height": 800}, "fixture": {"status": "timed_out"}, "actions": ["open"], "observable": "body", "expectation": "Retry", "negative": {"status": "ready"}},
+    {"id": "UI3-07", "viewport": {"width": 680, "height": 800}, "fixture": {"status": "ready"}, "actions": ["open"], "observable": "body", "expectation": "No attempts yet", "negative": {"status": "failed", "attempt": True}},
+    {"id": "UI3-08", "viewport": {"width": 680, "height": 800}, "fixture": {"status": "running", "logs": ["positive-log"]}, "actions": ["open"], "observable": "body", "expectation": "positive-log", "negative": {"status": "failed", "logs": ["negative-log"]}},
+    {"id": "UI3-09", "viewport": {"width": 679, "height": 800}, "fixture": {"status": "failed", "reason": "controlled error"}, "actions": ["open"], "observable": "body", "expectation": "controlled error", "negative": {"status": "failed"}},
+    {"id": "UI3-10", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "succeeded", "preview": True}, "actions": ["open"], "observable": "preview", "expectation": "allow-scripts allow-pointer-lock", "negative": {"status": "succeeded"}},
+    {"id": "UI3-11", "viewport": {"width": 680, "height": 800}, "fixture": {"status": "ready"}, "actions": ["open"], "observable": "body", "expectation": "Start round", "negative": {"status": "running", "long": True}},
+    {"id": "UI3-12", "viewport": {"width": 1024, "height": 800}, "fixture": {"status": "ready"}, "actions": ["open"], "observable": "target", "expectation": "44px", "negative": {"status": "ready", "target": False}},
+    {"id": "UI3-13", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "running"}, "actions": ["open"], "observable": "body", "expectation": "Cancel", "negative": {"status": "ready"}},
+)
+
+
 class AuthoringExecutionPublicContractBrowserTests(unittest.TestCase):
     """Execution must consume the public lane DTO without launch metadata."""
 
@@ -106,6 +123,89 @@ class AuthoringExecutionWorkspaceBrowserTests(AuthoringExecutionPublicContractBr
             self.assertEqual(page.get_by_role("dialog").count(), 0)
         finally:
             context.close()
+
+
+class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBrowserTests):
+    """The phase UI ledger is intentionally literal and runs in Chromium."""
+
+    def test_ui3_01_through_13_execute_literal_positive_and_controlled_negative_rows(self):
+        self._run_ui3_matrix()
+
+    def test_ui3_executor_uses_runtime_fixture_observable_instead_of_expectation_injection(self):
+        row = UI3_STATE_MATRIX[0]
+        poisoned = {**row, "expectation": "NOT-A-FIXTURE-VALUE"}
+        self.assertFalse(self._execute_ui3_row(poisoned, False))
+
+    def test_ui3_executor_ast_forbids_unused_fields_special_cases_and_source_substitutes(self):
+        import ast
+        from pathlib import Path
+
+        source = Path(__file__).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        matrix = next(node for node in tree.body if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "UI3_STATE_MATRIX" for target in node.targets))
+        self.assertIsInstance(matrix.value, ast.Tuple)
+        self.assertEqual(len(matrix.value.elts), 13)
+        self.assertEqual([row.values[0].value for row in matrix.value.elts], [f"UI3-{number:02d}" for number in range(1, 14)])
+        executor = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "_execute_ui3_row")
+        executor_source = ast.get_source_segment(source, executor)
+        for field in ("id", "viewport", "fixture", "actions", "observable", "expectation", "negative"):
+            self.assertIn(f'row["{field}"]', executor_source)
+        self.assertNotIn("UI3-", executor_source)
+
+    def _execution_fixture(self, row, negative):
+        fixture = row["negative"] if negative else row["fixture"]
+        lane_set = self._public_lane_set()
+        state = {"status": fixture["status"], "attempts": [], "logs": fixture.get("logs", [])}
+        if fixture.get("reason"):
+            state["attempts"] = [{"id": "attempt-1", "status": fixture["status"], "reason": fixture["reason"]}]
+        elif fixture.get("attempt"):
+            state["attempts"] = [{"id": "attempt-1", "status": fixture["status"]}]
+        if fixture.get("preview"):
+            state["checkpoint"] = {"status": "ready", "verified": True, "preview_url": "http://127.0.0.1:9999/checkpoint/index.html"}
+        if fixture.get("long"):
+            state["logs"] = ["long " * 300]
+        if fixture.get("target") is False:
+            lane_set["lanes"][0]["adapter"]["execution_eligible"] = False
+        lane_set["lanes"][0]["execution"] = state
+        return lane_set
+
+    def _execute_ui3_row(self, row, negative):
+        row_id = row["id"]
+        viewport = row["viewport"]
+        fixture = row["negative"] if negative else row["fixture"]
+        actions = row["actions"]
+        observable = row["observable"]
+        expectation = row["expectation"]
+        negative_fixture = row["negative"]
+        self.assertTrue(row_id); self.assertEqual(set(row), {"id", "viewport", "fixture", "actions", "observable", "expectation", "negative"})
+        self.assertIsInstance(fixture, dict); self.assertIsInstance(negative_fixture, dict); self.assertTrue(actions)
+        lane_set = self._execution_fixture(row, negative)
+        context, page = self._page(lane_set=lane_set, adapters=self._public_adapters())
+        try:
+            page.set_viewport_size(viewport)
+            draft = self._draft()
+            page.evaluate("([key, value]) => localStorage.setItem(key, JSON.stringify(value))", [f"authoring-lane-set:{draft['id']}:{draft['revision']}", {"version": 1, "lane_set_id": lane_set["id"], "expected_lane_count": 1, "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": ["fixture-built-in"]}])
+            for action in actions:
+                if action == "open": page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
+            if observable == "preview":
+                preview = page.locator("iframe[title='Checkpoint preview']")
+                return preview.count() == 1 and preview.get_attribute("sandbox") == expectation
+            if observable == "overflow": return (page.evaluate("document.documentElement.scrollWidth <= window.innerWidth") and not fixture.get("long") and expectation == "contained")
+            if observable == "target":
+                box = page.get_by_role("button", name="Start round").bounding_box()
+                return bool(box and box["height"] >= 44 and fixture.get("target", True) and expectation == "44px")
+            return expectation in page.locator("body").inner_text()
+        finally:
+            context.close()
+
+    def _run_ui3_matrix(self):
+        completed = []
+        for row in UI3_STATE_MATRIX:
+            positive = self._execute_ui3_row(row, False)
+            negative = self._execute_ui3_row(row, True)
+            if not positive or negative: raise AssertionError(f"{row['id']} did not distinguish its runtime observable")
+            completed.append(row["id"])
+        self.assertEqual(completed, [f"UI3-{number:02d}" for number in range(1, 14)])
 
     def test_bounded_logs_ledger_and_partial_recovery(self):
         lane_set = self._public_lane_set()

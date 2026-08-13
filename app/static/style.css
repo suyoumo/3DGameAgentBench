@@ -284,6 +284,7 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .lane-provenance-card { border-top: 1px solid #333; margin-top: 0.75rem; padding-top: 0.75rem; overflow-wrap: anywhere; }
 .lane-provenance-card ul { padding-left: 1.25rem; }
 .lane-execution { display: grid; gap: 0.6rem; margin-top: 0.75rem; min-width: 0; }
+.lane-execution button { min-height: 44px; }
 .lane-attempt-ledger { max-height: 180px; margin: 0; overflow: auto; padding-left: 1.25rem; }
 .lane-execution-log { max-height: 200px; margin: 0; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 .lane-execution iframe { border: 1px solid #333; min-height: 240px; width: 100%; }
