@@ -11,6 +11,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.config import AuthoringAdapterSpec
 from app.database import Base, get_db
 from app.main import app, preview_app
+from app.services.authoring_adapters import AuthoringAdapterProbe
+from app.services.authoring_lanes import settings as lane_settings
 
 
 _SECRET = "fixture-secret"
@@ -69,6 +71,7 @@ class AuthoringLaneFixtureTests(unittest.TestCase):
         marker.write_text("owned", encoding="utf-8")
         self.assertTrue(marker.is_file())
         self.assertTrue(marker.resolve().is_relative_to(self.root.resolve()))
+        self.assertFalse((marker.parent / "arena-外审工具包").exists())
 
 
 class AuthoringLaneTests(unittest.TestCase):
@@ -103,10 +106,13 @@ class AuthoringLaneTests(unittest.TestCase):
             generation_parameters={"temperature": {"min": 0.0, "max": 1.0, "step": 0.1}},
             capabilities={"network": False},
         )
+        self.sandbox_patch = patch.object(lane_settings, "sandbox_dir", root / "sandbox")
+        self.sandbox_patch.start()
 
     def tearDown(self):
         self.client.close()
         app.dependency_overrides.pop(get_db, None)
+        self.sandbox_patch.stop()
         asyncio.run(self.engine.dispose())
         self.temporary_directory.cleanup()
 
@@ -136,9 +142,15 @@ class AuthoringLaneTests(unittest.TestCase):
     def _registered_adapter(self):
         return patch("app.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (self.adapter,))
 
+    def _eligible_adapter(self):
+        return patch(
+            "app.services.authoring_adapters.probe_authoring_adapter",
+            return_value=AuthoringAdapterProbe(available=True, version="fixture-cli 1.0"),
+        )
+
     def test_one_lane_tracer_initializes_and_reopens(self):
         draft = self.ready_draft()
-        with self._registered_adapter():
+        with self._registered_adapter(), self._eligible_adapter():
             statuses = self.client.get(f"/api/drafts/{draft['id']}/adapters?revision={draft['revision']}")
             self.assertEqual(statuses.status_code, 200, statuses.text)
             self.assertEqual(statuses.json()["adapters"][0]["id"], self.adapter.id)
@@ -156,7 +168,7 @@ class AuthoringLaneTests(unittest.TestCase):
 
     def test_one_lane_has_exact_workspace_state_log_checkpoint_namespaces(self):
         draft = self.ready_draft()
-        with self._registered_adapter():
+        with self._registered_adapter(), self._eligible_adapter():
             response = self.client.post(
                 f"/api/drafts/{draft['id']}/lane-sets",
                 json={"base_revision": draft["revision"], "selections": [{"adapter_id": self.adapter.id, "generation_parameters": {}}]},
@@ -170,7 +182,7 @@ class AuthoringLaneTests(unittest.TestCase):
 
     def test_setup_request_rejects_execution_metadata_and_namespace_paths(self):
         draft = self.ready_draft()
-        with self._registered_adapter():
+        with self._registered_adapter(), self._eligible_adapter():
             response = self.client.post(
                 f"/api/drafts/{draft['id']}/lane-sets",
                 json={
@@ -184,7 +196,7 @@ class AuthoringLaneTests(unittest.TestCase):
 
     def test_init_db_preserves_existing_tables_and_reloads_state_namespace(self):
         draft = self.ready_draft()
-        with self._registered_adapter():
+        with self._registered_adapter(), self._eligible_adapter():
             response = self.client.post(
                 f"/api/drafts/{draft['id']}/lane-sets",
                 json={"base_revision": draft["revision"], "selections": [{"adapter_id": self.adapter.id, "generation_parameters": {}}]},
@@ -193,4 +205,3 @@ class AuthoringLaneTests(unittest.TestCase):
         self.assertEqual(self.client.get(f"/api/drafts/{draft['id']}").status_code, 200)
         self.assertTrue(response.json()["lanes"][0]["namespaces"]["state"])
         self.assertEqual(TestClient(preview_app).get(f"/api/drafts/{draft['id']}/adapters").status_code, 404)
-        self.assertFalse((marker.parent / "arena-外审工具包").exists())

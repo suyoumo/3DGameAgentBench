@@ -12,11 +12,55 @@ from app.schemas import (
     DraftSnapshotResponse,
     DraftSummaryResponse,
     DuplicateDraftRequest,
+    AuthoringAdapterDiscoveryResponse,
+    AuthoringLaneSetResponse,
+    AuthoringLaneSetupRequest,
 )
-from app.services import task_authoring
+from app.services import authoring_lanes, task_authoring
 
 
 router = APIRouter(prefix="/api/drafts", tags=["drafts"])
+
+
+def _lane_error(error: authoring_lanes.LaneSetupError) -> HTTPException:
+    statuses = {"draft_not_found": 404, "stale_revision": 409}
+    return HTTPException(status_code=statuses.get(error.code, 400), detail={"code": error.code})
+
+
+@router.get("/{draft_id}/adapters", response_model=AuthoringAdapterDiscoveryResponse)
+async def list_authoring_adapters(
+    draft_id: str,
+    revision: int = Query(ge=1),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await authoring_lanes.list_authoring_adapter_statuses(db, draft_id, revision)
+    except authoring_lanes.LaneSetupError as error:
+        raise _lane_error(error) from error
+
+
+@router.post("/{draft_id}/lane-sets", response_model=AuthoringLaneSetResponse, status_code=status.HTTP_201_CREATED)
+async def initialize_authoring_lane_set(
+    draft_id: str,
+    payload: AuthoringLaneSetupRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await authoring_lanes.initialize_lane_set(db, draft_id, payload)
+    except authoring_lanes.LaneSetupError as error:
+        raise _lane_error(error) from error
+
+
+@router.get("/{draft_id}/lane-sets/{lane_set_id}", response_model=AuthoringLaneSetResponse)
+async def get_authoring_lane_set(
+    draft_id: str,
+    lane_set_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    lane_set = await authoring_lanes.get_lane_set(db, draft_id, lane_set_id)
+    if lane_set is None:
+        raise HTTPException(status_code=404, detail="Lane set not found")
+    return lane_set
 
 
 @router.post("/validate", response_model=list[DraftIssueResponse])

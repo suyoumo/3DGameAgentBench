@@ -1,6 +1,6 @@
 from datetime import datetime
 from typing import Literal
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 # Older channel names → the vocabulary the judge prompt routes on.
 CHECK_TYPE_ALIASES = {"state_diff": "state_change", "console_errors": "console_error",
@@ -206,3 +206,62 @@ class DraftHistoryPageResponse(BaseModel):
 class DraftSnapshotResponse(DraftSummaryResponse):
     rounds: list[DraftRoundPayload]
     issues: list[DraftIssueResponse]
+
+
+class AuthoringAdapterStatusResponse(BaseModel):
+    id: str
+    display_name: str
+    kind: str
+    available: bool
+    reason: str | None = None
+    version: str | None = None
+    generation_parameters: dict[str, dict[str, float | int]] = Field(default_factory=dict)
+    capabilities: dict[str, bool] = Field(default_factory=dict)
+    environment_policy_id: str
+    environment_allowlist: list[str] = Field(default_factory=list)
+
+
+class AuthoringAdapterDiscoveryResponse(BaseModel):
+    registry_status: Literal["available", "empty", "unavailable"]
+    adapters: list[AuthoringAdapterStatusResponse]
+
+
+class AuthoringLaneSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    adapter_id: str
+    generation_parameters: dict[str, float | int] = Field(default_factory=dict)
+
+
+class AuthoringLaneSetupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    base_revision: int
+    selections: list[AuthoringLaneSelection] = Field(min_length=1, max_length=2)
+
+
+class AuthoringLaneAdapterResponse(BaseModel):
+    id: str
+    binary: str
+    version: str
+    generation_parameters: dict[str, dict[str, float | int | str]]
+    environment_policy_id: str
+
+
+class AuthoringLaneResponse(BaseModel):
+    id: str
+    ordinal: int
+    label: str
+    adapter: AuthoringLaneAdapterResponse
+    namespaces: dict[str, str]
+    created_at: datetime
+
+
+class AuthoringLaneSetResponse(BaseModel):
+    id: str
+    draft_id: str
+    draft_revision: int
+    frozen_snapshot: dict
+    initialization_state: str
+    lanes: list[AuthoringLaneResponse]
+    created_at: datetime

@@ -125,6 +125,11 @@ class DraftTask(Base):
         cascade="all, delete-orphan",
         order_by="DraftEditEvent.created_at",
     )
+    lane_sets: Mapped[list["AuthoringLaneSet"]] = relationship(
+        back_populates="draft",
+        cascade="all, delete-orphan",
+        order_by="AuthoringLaneSet.created_at",
+    )
 
 
 class DraftRound(Base):
@@ -172,3 +177,52 @@ class DraftEditEvent(Base):
     created_at: Mapped[datetime] = mapped_column(default=_now)
 
     draft: Mapped["DraftTask"] = relationship(back_populates="edit_events")
+
+
+class AuthoringLaneSet(Base):
+    __tablename__ = "authoring_lane_sets"
+    __table_args__ = (UniqueConstraint("draft_id", "draft_revision", name="uq_lane_set_draft_revision"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    draft_id: Mapped[str] = mapped_column(String(36), ForeignKey("draft_tasks.id"), nullable=False)
+    draft_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    frozen_snapshot_json: Mapped[dict] = mapped_column(JSON, nullable=False)
+    initialization_state: Mapped[str] = mapped_column(String(30), nullable=False, default="ready")
+    created_at: Mapped[datetime] = mapped_column(default=_now)
+    updated_at: Mapped[datetime] = mapped_column(default=_now, onupdate=_now)
+
+    draft: Mapped["DraftTask"] = relationship(back_populates="lane_sets")
+    lanes: Mapped[list["AuthoringLane"]] = relationship(
+        back_populates="lane_set",
+        cascade="all, delete-orphan",
+        order_by="AuthoringLane.ordinal",
+    )
+
+
+class AuthoringLane(Base):
+    __tablename__ = "authoring_lanes"
+    __table_args__ = (
+        UniqueConstraint("lane_set_id", "ordinal", name="uq_authoring_lane_ordinal"),
+        UniqueConstraint("workspace_namespace", name="uq_authoring_lane_workspace_namespace"),
+        UniqueConstraint("state_namespace", name="uq_authoring_lane_state_namespace"),
+        UniqueConstraint("log_namespace", name="uq_authoring_lane_log_namespace"),
+        UniqueConstraint("checkpoint_namespace", name="uq_authoring_lane_checkpoint_namespace"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    lane_set_id: Mapped[str] = mapped_column(String(36), ForeignKey("authoring_lane_sets.id"), nullable=False)
+    ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
+    label: Mapped[str] = mapped_column(String(40), nullable=False)
+    adapter_id: Mapped[str] = mapped_column(String(120), nullable=False)
+    adapter_version: Mapped[str] = mapped_column(String(300), nullable=False)
+    adapter_snapshot_json: Mapped[dict] = mapped_column(JSON, nullable=False)
+    generation_parameters_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    environment_policy_id: Mapped[str] = mapped_column(String(120), nullable=False)
+    workspace_namespace: Mapped[str] = mapped_column(String(36), nullable=False)
+    state_namespace: Mapped[str] = mapped_column(String(36), nullable=False)
+    log_namespace: Mapped[str] = mapped_column(String(36), nullable=False)
+    checkpoint_namespace: Mapped[str] = mapped_column(String(36), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(default=_now)
+    updated_at: Mapped[datetime] = mapped_column(default=_now, onupdate=_now)
+
+    lane_set: Mapped["AuthoringLaneSet"] = relationship(back_populates="lanes")

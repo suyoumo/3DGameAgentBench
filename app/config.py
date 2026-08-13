@@ -119,6 +119,44 @@ class HarnessSpec:
     cwd_arg: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class AuthoringAdapterSpec:
+    """Server-owned authoring adapter metadata; never derived from client input."""
+
+    id: str
+    display_name: str
+    kind: str
+    binary: str
+    argv: tuple[str, ...]
+    prompt_transport: str
+    cwd_binding: str
+    environment_policy_id: str
+    environment_allowlist: tuple[str, ...]
+    version_probe_argv: tuple[str, ...]
+    generation_parameters: dict[str, dict[str, float | int]]
+    capabilities: dict[str, bool]
+
+
+AUTHORING_ADAPTER_SPECS: tuple[AuthoringAdapterSpec, ...] = (
+    AuthoringAdapterSpec(
+        id="builtin-python",
+        display_name="Built-in Python Probe",
+        kind="built_in",
+        binary=sys.executable,
+        argv=(),
+        prompt_transport="stdin",
+        cwd_binding="workspace",
+        environment_policy_id="builtin-minimal",
+        environment_allowlist=("PATH",),
+        version_probe_argv=("--version",),
+        generation_parameters={
+            "temperature": {"min": 0.0, "max": 1.0, "step": 0.1},
+        },
+        capabilities={"filesystem": True, "network": False},
+    ),
+)
+
+
 def get_harness_spec(harness_id: str) -> HarnessSpec | None:
     raw = HARNESS_PRESETS.get(harness_id)
     if raw is None:
