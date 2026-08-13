@@ -1,13 +1,18 @@
 import asyncio
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import uvicorn
+from playwright.sync_api import sync_playwright
 from sqlalchemy import select
 
+from app.database import get_db
+from app.main import app, preview_app
 from app.models import AuthoringCheckpoint, AuthoringRoundAttempt
 from app.services import authoring_checkpoints, authoring_execution
 from tests.test_authoring_execution import _AuthoringExecutionFixture
@@ -76,3 +81,70 @@ class AuthoringCheckpointRecoveryTests(_AuthoringExecutionFixture):
 
         asyncio.run(recover())
         self.assertFalse(stage.exists())
+
+
+class AuthoringCheckpointPreviewAPITests(_AuthoringExecutionFixture):
+    def setUp(self):
+        super().setUp()
+        preview_app.dependency_overrides[get_db] = app.dependency_overrides[get_db]
+
+    def tearDown(self):
+        preview_app.dependency_overrides.pop(get_db, None)
+        super().tearDown()
+
+    def test_verified_checkpoint_is_preview_only_and_manifest_scoped(self):
+        _, lane_set, _, final = _publish_round_one(self)
+
+        async def checkpoint():
+            async with self.sessions() as session:
+                return await session.scalar(select(AuthoringCheckpoint))
+
+        checkpoint = asyncio.run(checkpoint())
+        path = f"/authoring-checkpoints/{lane_set['id']}/{checkpoint.lane_id}/{checkpoint.id}"
+        preview = self.client.__class__(preview_app)
+        try:
+            entry = preview.get(f"{path}/index.html")
+            sibling = preview.get(f"{path}/assets/game.js")
+            control = self.client.get(f"{path}/index.html")
+            self.assertEqual(entry.status_code, 200)
+            self.assertEqual(entry.content, (final / "index.html").read_bytes())
+            self.assertEqual(sibling.status_code, 200)
+            self.assertEqual(sibling.headers["x-content-type-options"], "nosniff")
+            self.assertEqual(control.status_code, 404)
+        finally:
+            preview.close()
+
+
+class AuthoringCheckpointPreviewBrowserTests(AuthoringCheckpointPreviewAPITests):
+    def test_real_chromium_loads_multifile_checkpoint_on_separate_origin(self):
+        _, lane_set, _, _ = _publish_round_one(self)
+
+        async def checkpoint():
+            async with self.sessions() as session:
+                return await session.scalar(select(AuthoringCheckpoint))
+
+        checkpoint = asyncio.run(checkpoint())
+        server = uvicorn.Server(uvicorn.Config(preview_app, host="127.0.0.1", port=8877, log_level="warning"))
+        thread = threading.Thread(target=server.run, daemon=True)
+        thread.start()
+        for _ in range(50):
+            if server.started:
+                break
+            import time
+            time.sleep(0.05)
+        self.assertTrue(server.started)
+        requests = []
+        playwright = sync_playwright().start()
+        browser = playwright.chromium.launch(headless=True)
+        try:
+            page = browser.new_page()
+            page.on("request", lambda request: requests.append(request.url))
+            response = page.goto(f"http://127.0.0.1:8877/authoring-checkpoints/{lane_set['id']}/{checkpoint.lane_id}/{checkpoint.id}/index.html")
+            self.assertEqual(response.status, 200)
+            self.assertTrue(all(url.startswith("http://127.0.0.1:8877/") for url in requests))
+            self.assertFalse(any("/api/" in url for url in requests))
+        finally:
+            browser.close()
+            playwright.stop()
+            server.should_exit = True
+            thread.join(5)

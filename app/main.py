@@ -4,16 +4,17 @@ import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
-from app.database import async_session, init_db
+from app.database import async_session, get_db, init_db
 from app.routers import authoring_router, eval_router, model_router, leaderboard_router, suite_router, experiment_router
 from app.services.authoring_lanes import recover_authoring_lane_provisioning
 from app.services.authoring_execution import recover_authoring_execution
+from app.services import authoring_checkpoints, authoring_execution
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
@@ -206,6 +207,43 @@ async def serve_games(file_path: str = ""):
 # control/API app deliberately does not register these routes.
 preview_app.add_api_route(
     "/sandbox/{task_id}/{run_id}/{file_path:path}", serve_sandbox, methods=["GET", "HEAD"],
+)
+
+
+async def serve_authoring_checkpoint(
+    lane_set_id: str,
+    lane_id: str,
+    checkpoint_id: str,
+    file_path: str,
+    db=Depends(get_db),
+):
+    target = await authoring_checkpoints.resolve_checkpoint_file(
+        db,
+        lane_set_id,
+        lane_id,
+        checkpoint_id,
+        file_path,
+        lambda set_id, ordinal: authoring_execution._lane_paths(set_id, ordinal)[1],
+    )
+    if target is None:
+        return HTMLResponse("Not found", status_code=404)
+    media_types = {
+        ".html": "text/html", ".js": "application/javascript", ".mjs": "application/javascript",
+        ".css": "text/css", ".json": "application/json", ".png": "image/png", ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg", ".svg": "image/svg+xml", ".glb": "model/gltf-binary",
+        ".gltf": "model/gltf+json", ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".wav": "audio/wav",
+    }
+    return FileResponse(
+        str(target),
+        media_type=media_types.get(target.suffix.lower(), "application/octet-stream"),
+        headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'"},
+    )
+
+
+preview_app.add_api_route(
+    "/authoring-checkpoints/{lane_set_id}/{lane_id}/{checkpoint_id}/{file_path:path}",
+    serve_authoring_checkpoint,
+    methods=["GET", "HEAD"],
 )
 preview_app.include_router(experiment_router.files_router)
 preview_app.add_api_route("/assets/{file_path:path}", serve_assets, methods=["GET", "HEAD"])
