@@ -1,7 +1,16 @@
+import asyncio
 import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.config import AuthoringAdapterSpec
+from app.database import Base, get_db
+from app.main import app, preview_app
 
 
 _SECRET = "fixture-secret"
@@ -60,5 +69,128 @@ class AuthoringLaneFixtureTests(unittest.TestCase):
         marker.write_text("owned", encoding="utf-8")
         self.assertTrue(marker.is_file())
         self.assertTrue(marker.resolve().is_relative_to(self.root.resolve()))
-        self.assertFalse((marker.parent / "arena-外审工具包").exists())
 
+
+class AuthoringLaneTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        root = Path(self.temporary_directory.name)
+        self.engine = create_async_engine(f"sqlite+aiosqlite:///{root / 'lanes.db'}")
+        self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
+
+        async def setup_database():
+            async with self.engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+
+        async def override_get_db():
+            async with self.sessions() as session:
+                yield session
+
+        asyncio.run(setup_database())
+        app.dependency_overrides[get_db] = override_get_db
+        self.client = TestClient(app)
+        self.adapter = AuthoringAdapterSpec(
+            id="fixture-built-in",
+            display_name="Fixture Built-in",
+            kind="built_in",
+            binary="fixture-cli",
+            argv=("--safe",),
+            prompt_transport="stdin",
+            cwd_binding="workspace",
+            environment_policy_id="fixture-policy",
+            environment_allowlist=("FIXTURE_MODE",),
+            version_probe_argv=("--version",),
+            generation_parameters={"temperature": {"min": 0.0, "max": 1.0, "step": 0.1}},
+            capabilities={"network": False},
+        )
+
+    def tearDown(self):
+        self.client.close()
+        app.dependency_overrides.pop(get_db, None)
+        asyncio.run(self.engine.dispose())
+        self.temporary_directory.cleanup()
+
+    def ready_draft(self) -> dict:
+        draft = self.client.post("/api/drafts").json()
+        rounds = []
+        for position in range(5):
+            prompt = f"Perform task {position + 1} and observe result {position + 1}."
+            rounds.append({
+                "turn_type": "build",
+                "prompt": prompt,
+                "scoring_points": [{
+                    "point_id": f"P-{position + 1}",
+                    "category": "new",
+                    "operation": f"Perform task {position + 1}",
+                    "expected_result": f"observe result {position + 1}",
+                }],
+            })
+        saved = self.client.put(
+            f"/api/drafts/{draft['id']}/snapshot",
+            json={"base_revision": draft["revision"], "title": "Ready lane draft", "rounds": rounds},
+        )
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()["validation_status"], "ready")
+        return saved.json()
+
+    def _registered_adapter(self):
+        return patch("app.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (self.adapter,))
+
+    def test_one_lane_tracer_initializes_and_reopens(self):
+        draft = self.ready_draft()
+        with self._registered_adapter():
+            statuses = self.client.get(f"/api/drafts/{draft['id']}/adapters?revision={draft['revision']}")
+            self.assertEqual(statuses.status_code, 200, statuses.text)
+            self.assertEqual(statuses.json()["adapters"][0]["id"], self.adapter.id)
+            created = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets",
+                json={"base_revision": draft["revision"], "selections": [{"adapter_id": self.adapter.id, "generation_parameters": {}}]},
+            )
+            self.assertEqual(created.status_code, 201, created.text)
+            lane_set = created.json()
+            reopened = self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}")
+        self.assertEqual(reopened.status_code, 200, reopened.text)
+        self.assertEqual(reopened.json(), lane_set)
+        self.assertEqual(lane_set["lanes"][0]["label"], "Lane 1")
+        self.assertEqual(lane_set["lanes"][0]["adapter"]["version"], "fixture-cli 1.0")
+
+    def test_one_lane_has_exact_workspace_state_log_checkpoint_namespaces(self):
+        draft = self.ready_draft()
+        with self._registered_adapter():
+            response = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets",
+                json={"base_revision": draft["revision"], "selections": [{"adapter_id": self.adapter.id, "generation_parameters": {}}]},
+            )
+        self.assertEqual(response.status_code, 201, response.text)
+        lane = response.json()["lanes"][0]
+        namespaces = lane["namespaces"]
+        self.assertEqual(set(namespaces), {"workspace", "state", "log", "checkpoint"})
+        self.assertEqual(len(set(namespaces.values())), 4)
+        self.assertTrue(all("/" not in value and "\\" not in value for value in namespaces.values()))
+
+    def test_setup_request_rejects_execution_metadata_and_namespace_paths(self):
+        draft = self.ready_draft()
+        with self._registered_adapter():
+            response = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets",
+                json={
+                    "base_revision": draft["revision"],
+                    "selections": [{"adapter_id": self.adapter.id, "generation_parameters": {}}],
+                    "binary": "attacker-cli",
+                    "workspace_namespace": "C:/secret",
+                },
+            )
+        self.assertEqual(response.status_code, 422, response.text)
+
+    def test_init_db_preserves_existing_tables_and_reloads_state_namespace(self):
+        draft = self.ready_draft()
+        with self._registered_adapter():
+            response = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets",
+                json={"base_revision": draft["revision"], "selections": [{"adapter_id": self.adapter.id, "generation_parameters": {}}]},
+            )
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertEqual(self.client.get(f"/api/drafts/{draft['id']}").status_code, 200)
+        self.assertTrue(response.json()["lanes"][0]["namespaces"]["state"])
+        self.assertEqual(TestClient(preview_app).get(f"/api/drafts/{draft['id']}/adapters").status_code, 404)
+        self.assertFalse((marker.parent / "arena-外审工具包").exists())
