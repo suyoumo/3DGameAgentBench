@@ -1,6 +1,7 @@
 import asyncio
 import concurrent.futures
 import json
+import math
 import tempfile
 import threading
 import unittest
@@ -500,6 +501,78 @@ class AuthoringLaneTests(unittest.TestCase):
         reopened = self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{created.json()['id']}")
         self.assertEqual(reopened.status_code, 200, reopened.text)
         self.assertEqual(reopened.json()["lanes"][0]["namespaces"]["state"], created.json()["lanes"][0]["namespaces"]["state"])
+
+    def test_lane_api_redacts_absolute_launch_metadata_but_persists_it(self):
+        draft = self.ready_draft()
+        absolute_adapter = AuthoringAdapterSpec(
+            id="fixture-absolute",
+            display_name="Absolute Fixture",
+            kind="built_in",
+            binary="C:/private/tools/fixture-cli.exe",
+            argv=("--private-flag",),
+            prompt_transport="stdin",
+            cwd_binding="C:/private/workspace",
+            environment_policy_id="fixture-policy",
+            environment_allowlist=("PRIVATE_TOKEN",),
+            version_probe_argv=("--private-version",),
+            generation_parameters={"temperature": {"min": 0.0, "max": 1.0, "step": 0.1}},
+            capabilities={"network": False},
+        )
+        with patch("app.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (absolute_adapter,)), self._eligible_adapter():
+            discovery = self.client.get(f"/api/drafts/{draft['id']}/adapters?revision={draft['revision']}")
+            created = self._lane_setup(draft, [{"adapter_id": absolute_adapter.id, "generation_parameters": {}}])
+        self.assertEqual(discovery.status_code, 200, discovery.text)
+        self.assertEqual(created.status_code, 201, created.text)
+        public_payload = json.dumps({"discovery": discovery.json(), "lane_set": created.json()})
+        for disallowed in (
+            absolute_adapter.binary,
+            absolute_adapter.argv[0],
+            absolute_adapter.cwd_binding,
+            absolute_adapter.environment_allowlist[0],
+            absolute_adapter.version_probe_argv[0],
+        ):
+            self.assertNotIn(disallowed, public_payload)
+        self.assertEqual(created.json()["lanes"][0]["adapter"]["display_name"], absolute_adapter.display_name)
+
+        async def read_persisted_binary():
+            async with self.sessions() as session:
+                lane_set = (await session.execute(
+                    select(AuthoringLaneSet)
+                    .where(AuthoringLaneSet.id == created.json()["id"])
+                    .options(selectinload(AuthoringLaneSet.lanes))
+                )).unique().scalar_one()
+                return lane_set.lanes[0].adapter_snapshot_json["binary"]
+
+        self.assertEqual(asyncio.run(read_persisted_binary()), absolute_adapter.binary)
+
+    def test_generation_parameters_reject_bool_and_non_finite_without_provisioning(self):
+        draft = self.ready_draft()
+        root = Path(lane_settings.sandbox_dir) / "authoring-lanes"
+        for value in (True, math.nan, math.inf, -math.inf):
+            with self.subTest(value=value), self._registered_adapter(), self._eligible_adapter():
+                response = self._lane_setup(draft, [{
+                    "adapter_id": self.adapter.id,
+                    "generation_parameters": {"temperature": value},
+                }])
+            self.assertEqual(response.status_code, 422, response.text)
+            self.assertFalse(root.exists(), response.text)
+
+        async def bypass_schema_validation():
+            async with self.sessions() as session:
+                payload = authoring_lanes.AuthoringLaneSetupRequest.model_construct(
+                    base_revision=draft["revision"],
+                    selections=[authoring_lanes.AuthoringLaneSelection.model_construct(
+                        adapter_id=self.adapter.id,
+                        generation_parameters={"temperature": math.nan},
+                    )],
+                )
+                with self._registered_adapter(), self._eligible_adapter():
+                    with self.assertRaises(authoring_lanes.LaneSetupError) as raised:
+                        await authoring_lanes.initialize_lane_set(session, draft["id"], payload)
+                return raised.exception.code
+
+        self.assertEqual(asyncio.run(bypass_schema_validation()), "generation_parameter_invalid")
+        self.assertFalse(root.exists())
 
     def test_default_and_explicit_generation_provenance_are_unambiguous(self):
         draft = self.ready_draft()
