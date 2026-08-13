@@ -16,6 +16,8 @@ let draftState = {
     drafts: [], active: null, dirty: false, saving: false, editGeneration: 0,
     openSequence: 0, historySequence: 0, listSequence: 0, longHorizonMode: null,
     blockedDeleteId: null, workspaceGeneration: 0,
+    laneMode: false, laneSequence: 0, laneTargetId: null, laneAdapters: [], laneSelection: [],
+    laneSet: null, laneStatus: '', lanePending: false,
 };
 
 function replaceActiveDraft(draft) {
@@ -685,10 +687,159 @@ async function scheduleDraftValidation() {
     }
 }
 
+function laneStorageKey(draft) {
+    return `authoring-lane-set:${draft.id}:${draft.revision}`;
+}
+
+function laneOperationIsCurrent(sequence, draft) {
+    return draftState.laneMode && sequence === draftState.laneSequence
+        && draftState.active?.id === draft.id && draftState.active?.revision === draft.revision;
+}
+
+async function enterLaneMode() {
+    const draft = draftState.active;
+    if (!draft || draftState.dirty || draft.validation_status !== 'ready' || draft.issues?.length) return;
+    draftState.laneMode = true;
+    draftState.laneTargetId = draft.id;
+    draftState.laneSelection = draftState.laneSelection || [];
+    draftState.laneSet = null;
+    draftState.laneStatus = '\u6b63\u5728\u68c0\u67e5\u5df2\u6ce8\u518c\u9002\u914d\u5668\u2026';
+    renderLaneWorkspace();
+    const sequence = ++draftState.laneSequence;
+    try {
+        const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/adapters?revision=${encodeURIComponent(draft.revision)}`);
+        if (!laneOperationIsCurrent(sequence, draft)) return;
+        if (!response.ok) throw new Error('adapter discovery failed');
+        const data = await response.json();
+        if (!laneOperationIsCurrent(sequence, draft)) return;
+        draftState.laneAdapters = data.adapters || [];
+        draftState.laneStatus = data.registry_status === 'empty' ? '\u672a\u6ce8\u518c\u53ef\u7528\u9002\u914d\u5668\u3002' : '';
+        const laneSetId = localStorage.getItem(laneStorageKey(draft));
+        if (laneSetId) await reopenLaneSet(laneSetId, sequence, draft);
+    } catch (_) {
+        if (laneOperationIsCurrent(sequence, draft)) draftState.laneStatus = '\u65e0\u6cd5\u52a0\u8f7d\u9002\u914d\u5668\u72b6\u6001\u3002';
+    }
+    if (laneOperationIsCurrent(sequence, draft)) renderLaneWorkspace();
+}
+
+async function reopenLaneSet(laneSetId, sequence = ++draftState.laneSequence, draft = draftState.active) {
+    try {
+        const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/lane-sets/${encodeURIComponent(laneSetId)}`);
+        if (!laneOperationIsCurrent(sequence, draft)) return;
+        if (!response.ok) throw new Error('lane reopen failed');
+        draftState.laneSet = await response.json();
+        draftState.laneStatus = '';
+    } catch (_) {
+        if (laneOperationIsCurrent(sequence, draft)) {
+            localStorage.removeItem(laneStorageKey(draft));
+            draftState.laneStatus = '\u65e0\u6cd5\u91cd\u65b0\u6253\u5f00\u5df2\u521d\u59cb\u5316\u7684 Lane\u3002';
+        }
+    }
+}
+
+function leaveLaneMode() {
+    draftState.laneSequence += 1;
+    draftState.laneMode = false;
+    draftState.lanePending = false;
+    draftState.laneStatus = '';
+    renderDraftWorkspace();
+}
+
+function laneSelections() {
+    return draftState.laneAdapters.filter(adapter => draftState.laneSelection.includes(adapter.id));
+}
+
+function renderLaneScoringContext(draft) {
+    const rail = document.createElement('aside'); rail.className = 'lane-scoring-rail';
+    const heading = document.createElement('h3'); heading.textContent = '\u8bc4\u5206\u4e0a\u4e0b\u6587\uff08\u53ea\u8bfb\uff09'; rail.appendChild(heading);
+    draft.rounds.forEach((round, index) => {
+        const section = document.createElement('section');
+        const title = document.createElement('h4'); title.textContent = `\u7b2c ${index + 1} \u8f6e`;
+        section.appendChild(title);
+        round.scoring_points.forEach(point => {
+            const card = document.createElement('article'); card.className = 'lane-point';
+            const id = document.createElement('code'); id.textContent = point.point_id;
+            const category = document.createElement('p'); category.textContent = point.category;
+            const operation = document.createElement('p'); operation.textContent = `\u64cd\u4f5c: ${point.operation}`;
+            const result = document.createElement('p'); result.textContent = `\u9884\u671f\u53ef\u89c2\u5bdf\u7ed3\u679c: ${point.expected_result}`;
+            card.append(id, category, operation, result); section.appendChild(card);
+        });
+        rail.appendChild(section);
+    });
+    return rail;
+}
+
+function renderLaneSummary(draft) {
+    const summary = document.createElement('aside'); summary.className = 'lane-summary';
+    const heading = document.createElement('h3'); heading.textContent = '\u521d\u59cb\u5316\u6458\u8981'; summary.appendChild(heading);
+    if (!draftState.laneSet) {
+        const empty = document.createElement('p'); empty.textContent = '\u5c1a\u672a\u521d\u59cb\u5316 Lane\u3002'; summary.appendChild(empty); return summary;
+    }
+    const lane = draftState.laneSet.lanes[0];
+    const items = [
+        `\u4efb\u52a1: ${draftState.laneSet.frozen_snapshot.title} r${draftState.laneSet.draft_revision}`,
+        `\u8f6e\u6b21 / \u8bc4\u5206\u70b9: ${draft.rounds.length} / ${draft.rounds.reduce((count, round) => count + round.scoring_points.length, 0)}`,
+        `${lane.label}: ${lane.adapter.id} (${lane.adapter.version})`,
+        `\u73af\u5883\u7b56\u7565: ${lane.adapter.environment_policy_id}`,
+        '\u5df2\u521d\u59cb\u5316 \u00b7 \u5c1a\u672a\u6267\u884c',
+    ];
+    const list = document.createElement('ul'); items.forEach(text => { const item = document.createElement('li'); item.textContent = text; list.appendChild(item); }); summary.appendChild(list);
+    const namespaces = document.createElement('details'); const label = document.createElement('summary'); label.textContent = '\u670d\u52a1\u7aef\u6240\u6709\u7a7a\u95f4\u786e\u8ba4'; namespaces.appendChild(label);
+    Object.entries(lane.namespaces).forEach(([kind, id]) => { const item = document.createElement('p'); item.textContent = `${kind}: ${id}`; namespaces.appendChild(item); });
+    summary.appendChild(namespaces); return summary;
+}
+
+function renderLaneWorkspace() {
+    const workspace = document.getElementById('draft-workspace'); const draft = draftState.active;
+    if (!draft || !draftState.laneMode) return;
+    workspace.className = 'draft-workspace lane-workspace'; workspace.replaceChildren();
+    const back = document.createElement('button'); back.type = 'button'; back.textContent = '\u8fd4\u56de\u4efb\u52a1\u8349\u7a3f'; back.addEventListener('click', leaveLaneMode);
+    const breadcrumb = document.createElement('p'); breadcrumb.className = 'lane-breadcrumb'; breadcrumb.textContent = `${draft.title} / \u914d\u7f6e\u5bf9\u6bd4 Lane`;
+    const status = document.createElement('p'); status.className = 'lane-status'; status.setAttribute('aria-live', 'polite'); status.textContent = draftState.laneStatus;
+    const header = document.createElement('header'); header.className = 'lane-header'; header.append(back, breadcrumb, status); workspace.appendChild(header);
+    const body = document.createElement('div'); body.className = 'lane-workspace-body'; body.append(renderLaneScoringContext(draft));
+    const selector = document.createElement('section'); selector.className = 'lane-selector';
+    const heading = document.createElement('h3'); heading.textContent = `\u5df2\u9009\u62e9 ${laneSelections().length} / 2 \u4e2a\u9002\u914d\u5668`; selector.appendChild(heading);
+    const helper = document.createElement('p'); helper.textContent = '\u9009\u62e9\u53ef\u7528\u7684\u5df2\u6ce8\u518c\u9002\u914d\u5668\uff1b\u521d\u59cb\u5316\u4e0d\u4f1a\u6267\u884c\u4efb\u4f55\u63d0\u793a\u8bcd\u6216\u751f\u6210\u4efb\u4f55\u68c0\u67e5\u70b9\u3002'; selector.appendChild(helper);
+    const choices = document.createElement('fieldset'); choices.disabled = draftState.lanePending || Boolean(draftState.laneSet); const legend = document.createElement('legend'); legend.textContent = '\u5df2\u6ce8\u518c\u9002\u914d\u5668'; choices.appendChild(legend);
+    draftState.laneAdapters.forEach(adapter => {
+        const label = document.createElement('label'); label.className = 'lane-adapter-card';
+        const box = document.createElement('input'); box.type = 'checkbox'; box.value = adapter.id; box.checked = draftState.laneSelection.includes(adapter.id); box.disabled = !adapter.available || draftState.lanePending || Boolean(draftState.laneSet);
+        box.addEventListener('change', () => { draftState.laneSelection = box.checked ? [...draftState.laneSelection, adapter.id].slice(0, 2) : draftState.laneSelection.filter(id => id !== adapter.id); renderLaneWorkspace(); });
+        const name = document.createElement('strong'); name.textContent = adapter.display_name;
+        const detail = document.createElement('span'); detail.textContent = `${adapter.id} \u00b7 ${adapter.version || adapter.reason || '\u4e0d\u53ef\u7528'}`;
+        label.append(box, name, detail); choices.appendChild(label);
+    });
+    selector.appendChild(choices);
+    const initialize = document.createElement('button'); initialize.type = 'button'; initialize.className = 'primary'; initialize.textContent = draftState.lanePending ? '\u6b63\u5728\u521b\u5efa\u2026' : '\u521d\u59cb\u5316 Lane 1';
+    initialize.disabled = draftState.lanePending || Boolean(draftState.laneSet) || laneSelections().length !== 1; initialize.addEventListener('click', initializeLaneSet); selector.appendChild(initialize);
+    body.append(selector, renderLaneSummary(draft)); workspace.appendChild(body);
+}
+
+async function initializeLaneSet() {
+    const draft = draftState.active; const selections = laneSelections();
+    if (!draft || draftState.lanePending || selections.length !== 1) return;
+    const sequence = ++draftState.laneSequence; draftState.lanePending = true; draftState.laneStatus = '\u6b63\u5728\u521b\u5efa Lane 1\u2026'; renderLaneWorkspace();
+    try {
+        const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/lane-sets`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ base_revision: draft.revision, selections: selections.map(adapter => ({ adapter_id: adapter.id, generation_parameters: {} })) }),
+        });
+        if (!response.ok) throw new Error('lane initialization failed');
+        const laneSet = await response.json(); if (!laneOperationIsCurrent(sequence, draft)) return;
+        draftState.laneSet = laneSet; localStorage.setItem(laneStorageKey(draft), laneSet.id); draftState.laneStatus = '';
+    } catch (_) {
+        if (laneOperationIsCurrent(sequence, draft)) draftState.laneStatus = '\u521d\u59cb\u5316\u5931\u8d25\uff0c\u8bf7\u5237\u65b0\u9002\u914d\u5668\u72b6\u6001\u540e\u91cd\u8bd5\u3002';
+    } finally {
+        if (laneOperationIsCurrent(sequence, draft)) { draftState.lanePending = false; renderLaneWorkspace(); }
+    }
+}
+
 function renderDraftWorkspace(message = '', failed = false) {
     const workspace = document.getElementById('draft-workspace');
     const draft = draftState.active;
     if (!draft) { workspace.replaceChildren(); workspace.classList.add('hidden'); return; }
+    if (draftState.laneMode) { renderLaneWorkspace(); return; }
     const round = activeRound();
     workspace.classList.remove('hidden'); workspace.replaceChildren(); workspace.className = 'draft-workspace';
     const header = document.createElement('div'); header.className = 'draft-workspace-header';
@@ -696,8 +847,13 @@ function renderDraftWorkspace(message = '', failed = false) {
     const titleLabel = document.createElement('label'); titleLabel.textContent = '\u4efb\u52a1\u540d\u79f0';
     const title = document.createElement('input'); title.value = draft.title; title.addEventListener('input', () => { draft.title = title.value; markDraftDirty(false); }); titleLabel.appendChild(title);
     const save = document.createElement('button'); save.type = 'button'; save.className = 'primary'; save.textContent = draftState.saving ? '\u4fdd\u5b58\u4e2d\u2026' : '\u4fdd\u5b58\u8349\u7a3f'; save.disabled = draftState.saving; save.addEventListener('click', saveDraft);
+    const lanes = document.createElement('button'); lanes.type = 'button'; lanes.className = 'lane-entry'; lanes.textContent = '\u914d\u7f6e\u5bf9\u6bd4 Lane';
+    const laneBlocked = draftState.dirty || draft.validation_status !== 'ready' || draft.issues?.length;
+    lanes.disabled = laneBlocked; lanes.setAttribute('aria-describedby', 'lane-entry-reason'); lanes.addEventListener('click', enterLaneMode);
+    const laneReason = document.createElement('span'); laneReason.id = 'lane-entry-reason'; laneReason.className = 'draft-helper';
+    laneReason.textContent = laneBlocked ? '\u8bf7\u5148\u4fdd\u5b58\u5e76\u5b8c\u6210\u4efb\u52a1\u8349\u7a3f\u540e\u518d\u914d\u7f6e Lane\u3002' : '\u4e3a\u5df2\u4fdd\u5b58\u7684\u4efb\u52a1\u521d\u59cb\u5316\u5bf9\u6bd4 Lane\u3002';
     const status = document.createElement('p'); status.setAttribute('aria-live', 'polite'); status.textContent = message || draftState.saveMessage || (draft.validation_status !== 'ready' || draft.issues?.length ? `\u5c1a\u6709 ${draft.issues?.length || 1} \u9879\u5f85\u5b8c\u5584\u3002` : '\u5f53\u524d\u8349\u7a3f\u53ef\u8fdb\u5165\u4e0b\u4e00\u9636\u6bb5');
-    header.append(back, titleLabel, save, status);
+    header.append(back, titleLabel, save, lanes, laneReason, status);
     const body = document.createElement('div'); body.className = 'draft-workspace-body';
     body.append(renderRoundRail(draft));
     if (round) body.append(renderRoundEditor(round));

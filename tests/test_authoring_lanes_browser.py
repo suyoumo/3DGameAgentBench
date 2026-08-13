@@ -1,10 +1,18 @@
 import json
+import threading
 import unittest
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+from app.services.browser_tool import _gpu_args
 
 
 _SECRET = "fixture-secret"
 _ENVIRONMENT = "fixture-environment"
 _RAW_PROBE = "raw probe stderr"
+STATIC_ROOT = Path(__file__).resolve().parent.parent / "app" / "static"
 
 
 class AuthoringLaneBrowserFixtureTests(unittest.TestCase):
@@ -29,3 +37,116 @@ class AuthoringLaneBrowserFixtureTests(unittest.TestCase):
         for forbidden in (_SECRET, _ENVIRONMENT, _RAW_PROBE):
             self.assertNotIn(forbidden, evidence)
 
+
+class _StaticHandler(SimpleHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+
+
+class AuthoringLaneBrowserTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), lambda *args: _StaticHandler(*args, directory=STATIC_ROOT))
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.origin = f"http://127.0.0.1:{cls.server.server_port}"
+        cls.playwright = sync_playwright().start()
+        cls.browser = cls.playwright.chromium.launch(headless=True, args=_gpu_args())
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close()
+        cls.playwright.stop()
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    @staticmethod
+    def _draft():
+        return {
+            "id": "lane-draft", "title": "Lane-ready task", "revision": 7,
+            "validation_status": "ready", "round_count": 5,
+            "created_at": "2026-08-13T00:00:00Z", "updated_at": "2026-08-13T00:00:00Z", "issues": [],
+            "rounds": [{
+                "id": f"round-{index}", "turn_type": "build", "prompt": f"Operate {index}",
+                "scoring_points": [{"id": f"point-{index}", "point_id": f"P-{index}", "category": "new", "operation": f"Operate {index}", "expected_result": f"Observe {index}"}],
+            } for index in range(1, 6)],
+        }
+
+    @staticmethod
+    def _lane_set():
+        return {
+            "id": "lane-set-1", "draft_id": "lane-draft", "draft_revision": 7,
+            "frozen_snapshot": {"title": "Lane-ready task"}, "initialization_state": "ready",
+            "created_at": "2026-08-13T00:00:01Z",
+            "lanes": [{
+                "id": "lane-1", "ordinal": 1, "label": "Lane 1", "created_at": "2026-08-13T00:00:01Z",
+                "adapter": {"id": "fixture-built-in", "binary": "fixture-cli", "version": "fixture-cli 1.0", "environment_policy_id": "fixture-policy", "generation_parameters": {"temperature": {"source": "adapter_default"}}},
+                "namespaces": {"workspace": "opaque-workspace", "state": "opaque-state", "log": "opaque-log", "checkpoint": "opaque-checkpoint"},
+            }],
+        }
+
+    def _page(self):
+        context = self.browser.new_context(viewport={"width": 1280, "height": 800})
+        page = context.new_page()
+        page.add_init_script("window.__laneDraft = " + json.dumps(self._draft()))
+        page.add_init_script("window.__laneSet = " + json.dumps(self._lane_set()))
+        page.add_init_script("""
+            (() => {
+                const response = value => new Response(JSON.stringify(value), {status: 200, headers: {'Content-Type': 'application/json'}});
+                window.__laneRequests = [];
+                window.fetch = async (url, options = {}) => {
+                    const path = new URL(url, location.href).pathname;
+                    window.__laneRequests.push({url: String(url), path, method: options.method || 'GET', body: options.body || null});
+                    if (path === '/api/runtime-config') return response({});
+                    if (path === '/api/harnesses' || path === '/api/experiments') return response([]);
+                    if (path === '/api/drafts') return response([{id: window.__laneDraft.id, title: window.__laneDraft.title, revision: 7, validation_status: 'ready', round_count: 5, created_at: window.__laneDraft.created_at, updated_at: window.__laneDraft.updated_at}]);
+                    if (path === '/api/drafts/lane-draft') return response(window.__laneDraft);
+                    if (path === '/api/drafts/lane-draft/history') return response({items: [], has_more: false});
+                    if (path === '/api/drafts/validate') return response([]);
+                    if (path === '/api/drafts/lane-draft/adapters') return response({registry_status: 'available', adapters: [{id: 'fixture-built-in', display_name: 'Fixture Built-in', kind: 'built_in', available: true, version: 'fixture-cli 1.0', generation_parameters: {temperature: {min: 0, max: 1, step: 0.1}}, capabilities: {network: false}, environment_policy_id: 'fixture-policy', environment_allowlist: ['FIXTURE_MODE']}]});
+                    if (path === '/api/drafts/lane-draft/lane-sets' && options.method === 'POST') return response(window.__laneSet);
+                    if (path === '/api/drafts/lane-draft/lane-sets/lane-set-1') return response(window.__laneSet);
+                    return new Response('', {status: 404});
+                };
+            })();
+        """)
+        page.goto(self.origin, wait_until="networkidle")
+        page.get_by_role("button", name="\u957f\u7a0b Long-Horizon").click()
+        page.get_by_role("button", name="Lane-ready task").click()
+        page.get_by_role("button", name="配置对比 Lane").wait_for()
+        return context, page
+
+    def test_one_lane_tracer_renders_initializes_and_reopens(self):
+        context, page = self._page()
+        try:
+            page.get_by_role("button", name="配置对比 Lane").click()
+            page.get_by_role("checkbox", name="Fixture Built-in").check()
+            page.get_by_role("button", name="初始化 Lane 1").click()
+            page.get_by_text("已初始化 · 尚未执行").wait_for()
+            self.assertEqual(page.locator("text=Lane 2").count(), 0)
+            self.assertEqual(page.locator("text=opaque-state").count(), 1)
+            page.reload(wait_until="networkidle")
+            page.get_by_role("button", name="\u957f\u7a0b Long-Horizon").click()
+            page.get_by_role("button", name="Lane-ready task").click()
+            page.get_by_role("button", name="配置对比 Lane").click()
+            page.get_by_text("已初始化 · 尚未执行").wait_for()
+            self.assertGreaterEqual(page.locator("text=fixture-cli 1.0").count(), 2)
+        finally:
+            context.close()
+
+    def test_lane_mode_scoring_context_is_read_only_and_requests_no_preview(self):
+        context, page = self._page()
+        try:
+            page.evaluate("window.__laneRequests = []")
+            page.get_by_role("button", name="配置对比 Lane").click()
+            page.get_by_text("评分上下文（只读）").wait_for()
+            self.assertEqual(page.locator("text=操作: Operate 1").count(), 1)
+            self.assertEqual(page.locator("text=预期可观察结果: Observe 1").count(), 1)
+            self.assertEqual(page.locator("iframe").count(), 0)
+            controls = page.locator("button").all_text_contents()
+            self.assertFalse(any(word in " ".join(controls) for word in ("执行", "检查点", "裁决", "导出", "提交")))
+            requests = page.evaluate("window.__laneRequests")
+            self.assertFalse(any(":8401" in request["url"] or "preview" in request["path"] for request in requests))
+            self.assertFalse(any(request["path"] in {"/api/eval", "/api/suites/run"} for request in requests))
+        finally:
+            context.close()

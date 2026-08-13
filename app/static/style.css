@@ -264,6 +264,24 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .draft-history summary { cursor: pointer; font-weight: 600; }
 .draft-history-content { margin-top: 0.75rem; overflow-wrap: anywhere; }
 .draft-round-item p, .draft-helper { max-width: 100%; }
+.lane-entry { background: #12334d; border: 1px solid #4a9eff; color: #d9efff; }
+.lane-workspace { margin-top: 1rem; }
+.lane-header { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; margin-bottom: 1rem; }
+.lane-breadcrumb { flex: 1 1 280px; font-weight: 600; overflow-wrap: anywhere; }
+.lane-status { flex-basis: 100%; color: #ffb74d; min-height: 1.25rem; }
+.lane-workspace-body { display: grid; grid-template-columns: 264px minmax(0, 1fr) 300px; gap: 24px; }
+.lane-scoring-rail, .lane-selector, .lane-summary { min-width: 0; background: #1a1a1a; border: 1px solid #333; border-radius: 8px; padding: 0.75rem; }
+.lane-scoring-rail { max-height: 70vh; overflow-y: auto; }
+.lane-point { border-top: 1px solid #333; margin-top: 0.5rem; padding-top: 0.5rem; overflow-wrap: anywhere; }
+.lane-point p, .lane-adapter-card span, .lane-summary li { color: #aaa; font-size: 0.75rem; line-height: 1.45; }
+.lane-selector { border-color: #4a9eff; }
+.lane-selector fieldset { display: grid; gap: 0.6rem; margin: 0.75rem 0; max-height: 440px; overflow-y: auto; }
+.lane-adapter-card { display: grid; grid-template-columns: auto 1fr; gap: 0.35rem 0.6rem; align-items: start; border: 1px solid #333; border-radius: 6px; padding: 0.65rem; }
+.lane-adapter-card span { grid-column: 2; overflow-wrap: anywhere; }
+.lane-summary { max-height: 70vh; overflow-y: auto; }
+.lane-summary details { margin-top: 0.75rem; overflow-wrap: anywhere; }
+@media (max-width: 1199px) { .lane-workspace-body { grid-template-columns: 264px minmax(0, 1fr); } .lane-summary { grid-column: 1 / -1; } }
+@media (max-width: 899px) { .lane-workspace-body { grid-template-columns: 1fr; } .lane-scoring-rail { max-height: none; } .lane-summary { grid-column: auto; } .lane-entry { min-height: 44px; } }
 @media (max-width: 1199px) { .draft-workspace-body { grid-template-columns: 264px minmax(0, 1fr); } .draft-side-panel { grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
 @media (max-width: 899px) { .draft-workspace-body { grid-template-columns: 1fr; } .draft-round-rail { display: flex; gap: 0.5rem; overflow-x: auto; max-height: none; } .draft-round-rail h3 { min-width: max-content; } .draft-round-item { min-width: 220px; } .draft-side-panel { grid-column: auto; grid-template-columns: 1fr; } }
 
