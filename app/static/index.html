@@ -84,7 +84,14 @@
         <!-- Long-Horizon experiments (multi-round change suites) -->
         <section id="longhorizon-section" class="view hidden">
             <h2>长程实验 <span class="lb-sub">— 多轮需求变更（build → add / modify / remove），每轮产物均可玩</span></h2>
-            <div id="exp-list"></div>
+            <div class="form-row" aria-label="长程实验模式">
+                <button type="button" id="draft-mode-btn" class="primary">任务草稿</button>
+                <button type="button" id="history-mode-btn">实验历史</button>
+            </div>
+            <div id="draft-list" aria-live="polite"></div>
+            <div id="draft-workspace" class="hidden" aria-label="任务草稿编辑器"></div>
+            <div id="draft-dialog" class="draft-dialog-host" aria-live="polite"></div>
+            <div id="exp-list" class="hidden"></div>
         </section>
 
         <!-- Long-Horizon experiment detail: one card per round -->

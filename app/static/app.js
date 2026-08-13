@@ -1,4 +1,10 @@
 const API = '';
+const TURN_TYPE_LABELS = {
+    build: '构建 build',
+    add: '新增 add',
+    modify: '修改 modify',
+    remove: '撤除 remove',
+};
 let previewOrigin = `${window.location.protocol}//${window.location.hostname}:8401`;
 let harnesses = [];
 let currentTaskId = null;
@@ -6,6 +12,33 @@ let currentCriteria = [];
 let eventSource = null;
 let judgeLog = {};
 let modelOutput = {};  // run_id -> array of output lines
+let draftState = {
+    drafts: [], active: null, dirty: false, saving: false, editGeneration: 0,
+    openSequence: 0, historySequence: 0, listSequence: 0, longHorizonMode: null,
+    blockedDeleteId: null, workspaceGeneration: 0,
+};
+
+function replaceActiveDraft(draft) {
+    draftState.workspaceGeneration += 1;
+    draftState.active = draft;
+}
+
+function clearActiveDraft() {
+    draftState.workspaceGeneration += 1;
+    draftState.active = null;
+}
+
+function captureWorkspaceOperation() {
+    return {
+        generation: draftState.workspaceGeneration,
+        activeId: draftState.active?.id || null,
+    };
+}
+
+function workspaceOperationIsCurrent(operation) {
+    return operation.generation === draftState.workspaceGeneration
+        && operation.activeId === (draftState.active?.id || null);
+}
 
 async function loadRuntimeConfig() {
     try {
@@ -27,23 +60,1128 @@ function previewUrl(path) {
 // --- Navigation ---
 document.querySelectorAll('.nav-btn').forEach(btn => {
     btn.addEventListener('click', () => {
-        document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
         showView(btn.dataset.view);
     });
 });
 
 function showView(view) {
+    if (view !== 'longhorizon' && draftState.active && draftState.dirty) {
+        guardDraftNavigation(() => showViewNow(view), document.activeElement);
+        return;
+    }
+    showViewNow(view);
+}
+
+function showViewNow(view) {
+    if (view !== 'longhorizon' && draftState.longHorizonMode === 'drafts') {
+        draftState.longHorizonMode = null;
+        draftState.listSequence += 1;
+    }
     document.querySelectorAll('.view').forEach(s => s.classList.add('hidden'));
     if (eventSource) { eventSource.close(); eventSource = null; }
     if (view === 'create') document.getElementById('create-section').classList.remove('hidden');
     else if (view === 'tasks') { document.getElementById('tasks-section').classList.remove('hidden'); loadTasks(); }
-    else if (view === 'longhorizon') { document.getElementById('longhorizon-section').classList.remove('hidden'); loadExperiments(); }
+    else if (view === 'longhorizon') { document.getElementById('longhorizon-section').classList.remove('hidden'); setLongHorizonMode('drafts'); }
     else if (view === 'expdetail') document.getElementById('exp-detail-section').classList.remove('hidden');
     else if (view === 'leaderboard') { document.getElementById('leaderboard-section').classList.remove('hidden'); loadLeaderboard(); }
     else if (view === 'benchmarks') { document.getElementById('benchmarks-section').classList.remove('hidden'); loadSuites(); }
     else if (view === 'results') document.getElementById('results-section').classList.remove('hidden');
     else if (view === 'criteria') document.getElementById('criteria-section').classList.remove('hidden');
+    const navButton = document.querySelector(`.nav-btn[data-view="${view}"]`);
+    if (navButton) {
+        document.querySelectorAll('.nav-btn').forEach(button => button.classList.toggle('active', button === navButton));
+    }
+}
+
+function setLongHorizonMode(mode) {
+    if (mode !== 'drafts' && draftState.active && draftState.dirty) {
+        guardDraftNavigation(() => setLongHorizonModeNow(mode), document.activeElement);
+        return;
+    }
+    setLongHorizonModeNow(mode);
+}
+
+function setLongHorizonModeNow(mode) {
+    const draftsMode = mode === 'drafts';
+    draftState.longHorizonMode = mode;
+    if (!draftsMode) draftState.listSequence += 1;
+    document.getElementById('draft-mode-btn').classList.toggle('primary', draftsMode);
+    document.getElementById('history-mode-btn').classList.toggle('primary', !draftsMode);
+    document.getElementById('draft-list').classList.toggle('hidden', !draftsMode);
+    document.getElementById('draft-workspace').classList.toggle('hidden', !draftsMode || !draftState.active);
+    document.getElementById('exp-list').classList.toggle('hidden', draftsMode);
+    if (draftsMode) loadDrafts();
+    else loadExperiments();
+}
+
+async function createDraft() {
+    if (draftState.active && draftState.dirty) {
+        guardDraftNavigation(() => createDraftNow(), document.activeElement);
+        return;
+    }
+    return createDraftNow();
+}
+
+async function createDraftNow() {
+    const operation = captureWorkspaceOperation();
+    const response = await fetch(`${API}/api/drafts`, { method: 'POST' });
+    if (!workspaceOperationIsCurrent(operation)) {
+        await loadDrafts();
+        return null;
+    }
+    if (!response.ok) throw new Error('无法新建任务草稿');
+    const created = await response.json();
+    if (!workspaceOperationIsCurrent(operation)) {
+        await loadDrafts();
+        return null;
+    }
+    replaceActiveDraft(created);
+    draftState.dirty = false;
+    draftState.editGeneration = 0;
+    await loadDrafts();
+    const applied = captureWorkspaceOperation();
+    if (!workspaceOperationIsCurrent(applied)) return null;
+    renderDraftWorkspace();
+    scheduleDraftValidation();
+    loadDraftHistory();
+    return created;
+}
+
+async function openDraft(draftId) {
+    if (draftState.active?.id !== draftId && draftState.dirty) {
+        guardDraftNavigation(() => openDraftNow(draftId), document.activeElement);
+        return;
+    }
+    return openDraftNow(draftId);
+}
+
+async function openDraftNow(draftId) {
+    const sequence = draftState.openSequence + 1;
+    draftState.openSequence = sequence;
+    draftState.openTargetId = draftId;
+    const workspace = document.getElementById('draft-workspace');
+    workspace.textContent = '正在加载任务草稿…';
+    workspace.classList.remove('hidden');
+    const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draftId)}`);
+    if (sequence !== draftState.openSequence || draftState.openTargetId !== draftId) return;
+    if (!response.ok) {
+        renderDraftOpenError();
+        return;
+    }
+    const opened = await response.json();
+    if (sequence !== draftState.openSequence || draftState.openTargetId !== draftId) return;
+    replaceActiveDraft(opened);
+    draftState.dirty = false;
+    draftState.editGeneration = 0;
+    draftState.selectedRoundId = opened.rounds[0]?.id || null;
+    draftState.history = [];
+    draftState.historyHasMore = false;
+    draftState.historyError = false;
+    renderDraftWorkspace();
+    scheduleDraftValidation();
+    loadDraftHistory();
+}
+
+function renderDraftOpenError() {
+    clearActiveDraft();
+    draftState.dirty = false;
+    const workspace = document.getElementById('draft-workspace');
+    workspace.className = 'draft-workspace draft-open-error';
+    workspace.replaceChildren();
+    const message = document.createElement('p');
+    message.className = 'draft-error';
+    message.setAttribute('aria-live', 'polite');
+    message.textContent = '无法打开任务草稿。请返回任务列表后重试。';
+    const back = document.createElement('button');
+    back.type = 'button';
+    back.textContent = '返回任务草稿';
+    back.addEventListener('click', () => {
+        workspace.replaceChildren();
+        workspace.classList.add('hidden');
+    });
+    workspace.append(message, back);
+}
+
+async function saveDraft() {
+    if (!draftState.active || draftState.saving) return false;
+    await scheduleDraftValidation();
+    draftState.saving = true;
+    renderDraftWorkspace('保存中…');
+    const snapshot = draftState.active;
+    const sentGeneration = draftState.editGeneration;
+    const sentBindings = draftSnapshotBindings(snapshot);
+    const payload = draftSnapshotPayload(snapshot);
+    const operation = captureWorkspaceOperation();
+    let applied = operation;
+    try {
+        const response = await fetch(`${API}/api/drafts/${encodeURIComponent(snapshot.id)}/snapshot`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+        });
+        if (!workspaceOperationIsCurrent(operation)) return false;
+        if (!response.ok) throw new Error(response.status === 409 ? '保存冲突' : '保存失败');
+        const saved = await response.json();
+        if (!workspaceOperationIsCurrent(operation)) return false;
+        if (draftState.editGeneration === sentGeneration) {
+            replaceActiveDraft(saved);
+            draftState.dirty = false;
+        } else {
+            rebaseDraftAfterSave(snapshot, sentBindings, saved);
+            draftState.dirty = true;
+            scheduleDraftValidation();
+        }
+        applied = captureWorkspaceOperation();
+        await loadDrafts();
+        if (!workspaceOperationIsCurrent(applied)) return false;
+        draftState.saveMessage = draftState.dirty ? '已保存一个版本，后续修改尚未保存。' : '草稿已保存。';
+        renderDraftWorkspace(draftState.saveMessage);
+        loadDraftHistory();
+        return !draftState.dirty;
+    } catch (error) {
+        if (!workspaceOperationIsCurrent(operation)) return false;
+        renderDraftWorkspace(error.message === '保存冲突' ? '保存冲突：未保存的内容仍在此处。' : '保存失败：未保存的内容仍在此处。', true);
+        return false;
+    } finally {
+        draftState.saving = false;
+        if (draftState.active && workspaceOperationIsCurrent(applied)) renderDraftWorkspace();
+    }
+}
+
+
+
+function activeRound() {
+    const draft = draftState.active;
+    if (!draft?.rounds.length) return null;
+    const selected = draft.rounds.find(round => round.id === draftState.selectedRoundId);
+    return selected || draft.rounds[0];
+}
+
+function markDraftDirty(render = true) {
+    draftState.dirty = true;
+    draftState.editGeneration += 1;
+    draftState.saveMessage = '';
+    scheduleDraftValidation();
+    if (render) renderDraftWorkspace();
+}
+
+function insertRound(index) {
+    const draft = draftState.active;
+    if (!draft || draftState.saving) return;
+    const round = { id: null, turn_type: '', prompt: '', scoring_points: [] };
+    draft.rounds.splice(index, 0, round);
+    draftState.selectedRoundId = null;
+    markDraftDirty();
+}
+
+function moveRound(roundId, direction) {
+    const draft = draftState.active;
+    if (draftState.saving) return;
+    const index = draft?.rounds.findIndex(round => round.id === roundId) ?? -1;
+    const target = index + direction;
+    if (index < 0 || target < 0 || target >= draft.rounds.length) return;
+    [draft.rounds[index], draft.rounds[target]] = [draft.rounds[target], draft.rounds[index]];
+    markDraftDirty();
+}
+
+function duplicateRound(roundId) {
+    const draft = draftState.active;
+    if (draftState.saving) return;
+    const index = draft?.rounds.findIndex(round => round.id === roundId) ?? -1;
+    if (index < 0) return;
+    const source = draft.rounds[index];
+    const copy = {
+        id: null,
+        turn_type: source.turn_type,
+        prompt: source.prompt,
+        scoring_points: source.scoring_points.map(point => ({ ...point, id: null })),
+    };
+    draft.rounds.splice(index + 1, 0, copy);
+    draftState.selectedRoundId = null;
+    markDraftDirty();
+}
+
+function deleteRound(roundId, trigger) {
+    const draft = draftState.active;
+    if (draftState.saving) return;
+    const index = draft?.rounds.findIndex(round => round.id === roundId) ?? -1;
+    if (index < 0) return;
+    openConfirmationDialog({
+        title: `\u5220\u9664\u7b2c ${index + 1} \u8f6e\uff1f`,
+        message: '\u8be5\u8f6e\u63d0\u793a\u8bcd\u548c\u5168\u90e8\u8bc4\u5206\u70b9\u90fd\u4f1a\u5220\u9664\u3002\u6b64\u64cd\u4f5c\u65e0\u6cd5\u64a4\u9500\u3002',
+        target: { id: roundId || `new-${index}`, title: `\u7b2c ${index + 1} \u8f6e`, revision: draft.revision },
+        trigger,
+        confirmText: `\u5220\u9664\u7b2c ${index + 1} \u8f6e`,
+        onConfirm: async () => {
+            draft.rounds.splice(index, 1);
+            draftState.selectedRoundId = draft.rounds[0]?.id || null;
+            closeConfirmationDialog();
+            markDraftDirty();
+        },
+    });
+}
+
+function addScoringPoint(roundId) {
+    if (draftState.saving) return;
+    const round = draftState.active?.rounds.find(item => item.id === roundId) || activeRound();
+    if (!round) return;
+    round.scoring_points.push({ id: null, point_id: '', category: '', operation: '', expected_result: '' });
+    markDraftDirty();
+}
+
+function deleteScoringPoint(roundId, pointIndex, trigger) {
+    if (draftState.saving) return;
+    const round = draftState.active?.rounds.find(item => item.id === roundId) || activeRound();
+    const point = round?.scoring_points[pointIndex];
+    if (!round || !point) return;
+    openConfirmationDialog({
+        title: '\u5220\u9664\u8bc4\u5206\u70b9\uff1f',
+        message: `\u5220\u9664\u8bc4\u5206\u70b9\u201c${point.point_id}\u201d\uff1f\u6b64\u64cd\u4f5c\u65e0\u6cd5\u64a4\u9500\u3002`,
+        target: { id: point.id || `new-${pointIndex}`, title: point.point_id || '\u65b0\u8bc4\u5206\u70b9', revision: draftState.active.revision },
+        trigger,
+        confirmText: '\u5220\u9664\u8bc4\u5206\u70b9',
+        onConfirm: async () => {
+            round.scoring_points.splice(pointIndex, 1);
+            closeConfirmationDialog();
+            markDraftDirty();
+        },
+    });
+}
+
+function renderRoundRail(draft) {
+    const rail = document.createElement('aside');
+    rail.className = 'draft-round-rail';
+    const heading = document.createElement('h3');
+    heading.textContent = '\u8f6e\u6b21';
+    rail.appendChild(heading);
+    if (!draft.rounds.length) {
+        const add = document.createElement('button');
+        add.type = 'button';
+        add.textContent = '+ 添加第 1 轮';
+        add.disabled = draftState.saving;
+        add.addEventListener('click', () => insertRound(0));
+        rail.appendChild(add);
+    }
+    draft.rounds.forEach((round, index) => {
+        const item = document.createElement('section');
+        item.className = 'draft-round-item';
+        const selected = round === activeRound();
+        if (selected) item.classList.add('selected');
+        item.setAttribute('aria-current', selected ? 'true' : 'false');
+        const select = document.createElement('button');
+        select.type = 'button';
+        select.className = 'draft-round-select';
+        select.disabled = draftState.saving;
+        select.textContent = `\u7b2c ${index + 1} \u8f6e \u00b7 ${TURN_TYPE_LABELS[round.turn_type] || '\u5f85\u9009\u62e9'} \u00b7 ${round.scoring_points.length} \u8bc4\u5206\u70b9${selected ? ' \u00b7 \u5f53\u524d\u7f16\u8f91' : ''}`;
+        select.addEventListener('click', () => { draftState.selectedRoundId = round.id; renderDraftWorkspace(); });
+        const preview = document.createElement('p');
+        preview.textContent = round.prompt || '\u672a\u7f16\u5199\u672c\u8f6e\u7528\u6237\u9700\u6c42';
+        const actions = document.createElement('div');
+        actions.className = 'draft-round-actions';
+        [['\u4e0a\u79fb', -1], ['\u4e0b\u79fb', 1]].forEach(([label, direction]) => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = label;
+            button.disabled = draftState.saving || (direction < 0 ? index === 0 : index === draft.rounds.length - 1);
+            if (button.disabled) button.title = '\u5df2\u7ecf\u662f\u8fb9\u754c\u8f6e\u6b21';
+            button.addEventListener('click', () => moveRound(round.id, direction));
+            actions.appendChild(button);
+        });
+        const before = document.createElement('button');
+        before.type = 'button'; before.textContent = '\u5728\u524d\u63d2\u5165'; before.disabled = draftState.saving; before.addEventListener('click', () => insertRound(index));
+        const after = document.createElement('button');
+        after.type = 'button'; after.textContent = '\u5728\u540e\u63d2\u5165'; after.disabled = draftState.saving; after.addEventListener('click', () => insertRound(index + 1));
+        const copy = document.createElement('button');
+        copy.type = 'button'; copy.textContent = '\u590d\u5236\u672c\u8f6e'; copy.disabled = draftState.saving; copy.addEventListener('click', () => duplicateRound(round.id));
+        const remove = document.createElement('button');
+        remove.type = 'button'; remove.className = 'destructive'; remove.textContent = '\u5220\u9664\u672c\u8f6e'; remove.disabled = draftState.saving; remove.addEventListener('click', () => deleteRound(round.id, remove));
+        actions.append(before, after, copy, remove);
+        item.append(select, preview, actions);
+        rail.appendChild(item);
+    });
+    return rail;
+}
+
+function renderScoringPoints(round) {
+    const section = document.createElement('section');
+    section.className = 'scoring-points';
+    const heading = document.createElement('h3');
+    heading.textContent = `\u672c\u8f6e\u8bc4\u5206\u70b9 (${round.scoring_points.length})`;
+    const add = document.createElement('button');
+    add.type = 'button'; add.textContent = '+ \u6dfb\u52a0\u8bc4\u5206\u70b9'; add.disabled = draftState.saving; add.addEventListener('click', () => addScoringPoint(round.id));
+    section.append(heading, add);
+    const roundPosition = draftState.active.rounds.indexOf(round) + 1;
+    round.scoring_points.forEach((point, pointIndex) => {
+        const card = document.createElement('article');
+        card.className = 'scoring-point-card';
+        const fields = [
+            ['\u8bc4\u5206\u70b9 ID', 'point_id', 'input'],
+            ['\u64cd\u4f5c', 'operation', 'textarea'],
+            ['\u9884\u671f\u53ef\u89c2\u5bdf\u7ed3\u679c', 'expected_result', 'textarea'],
+        ];
+        fields.forEach(([labelText, field, kind]) => {
+            const label = document.createElement('label');
+            label.textContent = labelText;
+            const control = document.createElement(kind);
+            control.value = point[field];
+            control.dataset.draftField = field;
+            control.dataset.roundPosition = roundPosition;
+            control.dataset.pointPosition = pointIndex + 1;
+            if (kind === 'textarea') control.rows = 3;
+            control.addEventListener('input', () => { point[field] = control.value; markDraftDirty(false); });
+            label.appendChild(control);
+            card.appendChild(label);
+        });
+        const categoryLabel = document.createElement('label');
+        categoryLabel.textContent = '\u7c7b\u522b';
+        const category = document.createElement('select');
+        category.dataset.draftField = 'category';
+        category.dataset.roundPosition = roundPosition;
+        category.dataset.pointPosition = pointIndex + 1;
+        [['', '\u8bf7\u9009\u62e9'], ['new', '\u65b0\u589e\u884c\u4e3a'], ['regression', '\u56de\u5f52\u884c\u4e3a'], ['absence', '\u8981\u6c42\u7f3a\u5e2d']].forEach(([value, label]) => {
+            const option = document.createElement('option'); option.value = value; option.textContent = label; option.selected = value === point.category; category.appendChild(option);
+        });
+        const absenceGuidance = document.createElement('p');
+        absenceGuidance.className = 'absence-guidance';
+        absenceGuidance.textContent = '仅在 remove 轮使用；分别说明如何观察功能已不存在。';
+        const updateAbsenceGuidance = () => { absenceGuidance.hidden = category.value !== 'absence'; };
+        updateAbsenceGuidance();
+        category.addEventListener('change', () => {
+            point.category = category.value;
+            updateAbsenceGuidance();
+            markDraftDirty(false);
+        });
+        categoryLabel.appendChild(category);
+        const remove = document.createElement('button');
+        remove.type = 'button'; remove.className = 'destructive'; remove.textContent = '\u5220\u9664\u8bc4\u5206\u70b9'; remove.disabled = draftState.saving; remove.addEventListener('click', () => deleteScoringPoint(round.id, pointIndex, remove));
+        card.append(categoryLabel, absenceGuidance, remove);
+        section.appendChild(card);
+    });
+    return section;
+}
+
+function renderRoundEditor(round) {
+    const editor = document.createElement('section');
+    editor.className = 'draft-editor';
+    const typeLabel = document.createElement('label'); typeLabel.textContent = '\u8f6e\u6b21\u7c7b\u578b';
+    const type = document.createElement('select');
+    type.dataset.draftField = 'turn_type';
+    type.dataset.roundPosition = draftState.active.rounds.indexOf(round) + 1;
+    [['', '\u8bf7\u9009\u62e9'], ['build', 'build'], ['add', 'add'], ['modify', 'modify'], ['remove', 'remove']].forEach(([value, label]) => {
+        const option = document.createElement('option'); option.value = value; option.textContent = label; option.selected = value === round.turn_type; type.appendChild(option);
+    });
+    type.addEventListener('change', () => { round.turn_type = type.value; markDraftDirty(); });
+    typeLabel.appendChild(type);
+    const promptLabel = document.createElement('label'); promptLabel.textContent = '\u672c\u8f6e\u7528\u6237\u9700\u6c42';
+    const prompt = document.createElement('textarea'); prompt.rows = 6; prompt.value = round.prompt;
+    prompt.dataset.draftField = 'prompt';
+    prompt.dataset.roundPosition = draftState.active.rounds.indexOf(round) + 1;
+    prompt.addEventListener('input', () => { round.prompt = prompt.value; markDraftDirty(false); });
+    promptLabel.appendChild(prompt);
+    const helper = document.createElement('p'); helper.className = 'draft-helper'; helper.textContent = '\u53ea\u63cf\u8ff0\u672c\u8f6e\u8981\u505a\u7684\u4e8b\uff1b\u4e0d\u8981\u63d0\u524d\u900f\u9732\u540e\u7eed\u8f6e\u6b21\u3002';
+    editor.append(typeLabel, promptLabel, helper, renderScoringPoints(round));
+    return editor;
+}
+
+function renderValidation() {
+    const panel = document.createElement('aside');
+    panel.className = 'draft-validation';
+    panel.id = 'draft-validation';
+    panel.setAttribute('aria-live', 'polite');
+    panel.setAttribute('aria-label', '草稿检查');
+    const issues = draftState.active?.issues || [];
+    const summary = document.createElement('p');
+    summary.className = 'draft-validation-summary';
+    summary.textContent = draftState.validationPending
+        ? '正在检查草稿…'
+        : draftState.validationError
+            ? '暂时无法检查草稿。请保存当前内容后重试。'
+            : issues.length
+                ? `发现 ${issues.length} 个需要修复的问题；保存不会自动改写提示词或评分点。`
+                : '当前草稿可进入下一阶段。';
+    panel.appendChild(summary);
+    if (draftState.validationError) {
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.textContent = '重新检查草稿';
+        retry.addEventListener('click', scheduleDraftValidation);
+        panel.appendChild(retry);
+    }
+    const list = document.createElement('ol');
+    list.className = 'draft-validation-list';
+    const groups = new Map();
+    issues.forEach(issue => {
+        const location = issue.location || '未标明位置';
+        if (!groups.has(location)) groups.set(location, []);
+        groups.get(location).push(issue);
+    });
+    groups.forEach((groupedIssues, location) => {
+        const group = document.createElement('li');
+        group.className = 'draft-validation-group';
+        const title = document.createElement('strong');
+        title.textContent = location;
+        const entries = document.createElement('ol');
+        groupedIssues.forEach(issue => {
+            const item = document.createElement('li');
+            const description = document.createElement('span');
+            description.textContent = issue.message;
+            const locate = document.createElement('button');
+            locate.type = 'button';
+            locate.textContent = '定位';
+            locate.addEventListener('click', () => focusDraftIssue(issue));
+            item.append(description, locate);
+            entries.appendChild(item);
+        });
+        group.append(title, entries);
+        list.appendChild(group);
+    });
+    panel.appendChild(list);
+    return panel;
+}
+
+function refreshValidationPanel() {
+    const current = document.getElementById('draft-validation');
+    if (current) current.replaceWith(renderValidation());
+}
+
+function renderDraftHistory() {
+    const panel = document.createElement('details');
+    panel.className = 'draft-history';
+    panel.id = 'draft-history';
+    const summary = document.createElement('summary');
+    summary.textContent = '编辑历史';
+    panel.appendChild(summary);
+    const content = document.createElement('div');
+    content.className = 'draft-history-content';
+    if (draftState.historyLoading) {
+        content.textContent = '正在加载编辑历史…';
+    } else if (draftState.historyError) {
+        const message = document.createElement('p');
+        message.textContent = '无法加载编辑历史。草稿内容不受影响。';
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.textContent = '重新加载编辑历史';
+        retry.addEventListener('click', loadDraftHistory);
+        content.append(message, retry);
+    } else if (!draftState.history?.length) {
+        content.textContent = '还没有编辑记录';
+    } else {
+        const list = document.createElement('ol');
+        draftState.history.forEach(event => {
+            const item = document.createElement('li');
+            item.tabIndex = 0;
+            item.textContent = `${new Date(event.created_at).toLocaleString()} · ${event.action}`;
+            list.appendChild(item);
+        });
+        content.appendChild(list);
+        if (draftState.historyHasMore) {
+            const partial = document.createElement('p');
+            partial.textContent = '仅显示部分编辑记录';
+            const more = document.createElement('button');
+            more.type = 'button';
+            more.textContent = '加载更多';
+            more.addEventListener('click', () => loadDraftHistory(draftState.history.length));
+            content.append(partial, more);
+        }
+    }
+    panel.appendChild(content);
+    return panel;
+}
+
+function renderDraftSidebar() {
+    const side = document.createElement('aside');
+    side.className = 'draft-side-panel';
+    side.append(renderValidation(), renderDraftHistory());
+    return side;
+}
+
+function refreshDraftHistory() {
+    const current = document.getElementById('draft-history');
+    if (current) {
+        const replacement = renderDraftHistory();
+        replacement.open = current.open;
+        current.replaceWith(replacement);
+    }
+}
+
+async function loadDraftHistory(offset = 0) {
+    const draft = draftState.active;
+    if (!draft) return;
+    const sequence = draftState.historySequence + 1;
+    const draftId = draft.id;
+    draftState.historySequence = sequence;
+    draftState.historyLoading = true;
+    draftState.historyError = false;
+    refreshDraftHistory();
+    try {
+        const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/history?limit=20&offset=${offset}`);
+        if (!response.ok) throw new Error('history unavailable');
+        const page = await response.json();
+        if (sequence !== draftState.historySequence || draftState.active?.id !== draftId) return;
+        draftState.history = offset ? [...(draftState.history || []), ...page.items] : page.items;
+        draftState.historyHasMore = page.has_more;
+    } catch (error) {
+        if (sequence !== draftState.historySequence || draftState.active?.id !== draftId) return;
+        draftState.historyError = true;
+    } finally {
+        if (sequence === draftState.historySequence && draftState.active?.id === draftId) {
+            draftState.historyLoading = false;
+            refreshDraftHistory();
+        }
+    }
+}
+
+function focusDraftIssue(issue) {
+    const draft = draftState.active;
+    if (!draft || !issue.round_position) return;
+    const round = draft.rounds[issue.round_position - 1];
+    if (!round) return;
+    draftState.selectedRoundId = round.id;
+    renderDraftWorkspace();
+    const controls = document.querySelectorAll('[data-draft-field]');
+    const control = Array.from(controls).find(candidate => (
+        candidate.dataset.draftField === issue.field
+        && Number(candidate.dataset.roundPosition) === issue.round_position
+        && (!issue.scoring_point_position || Number(candidate.dataset.pointPosition) === issue.scoring_point_position)
+    ));
+    control?.focus();
+}
+
+function draftDocumentPayload(draft) {
+    const snapshot = draftSnapshotPayload(draft);
+    delete snapshot.base_revision;
+    return snapshot;
+}
+
+async function scheduleDraftValidation() {
+    const draft = draftState.active;
+    if (!draft) return;
+    const sequence = (draftState.validationSequence || 0) + 1;
+    draftState.validationSequence = sequence;
+    draftState.validationPending = true;
+    draftState.validationError = false;
+    refreshValidationPanel();
+    try {
+        const response = await fetch(`${API}/api/drafts/validate`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(draftDocumentPayload(draft)),
+        });
+        if (!response.ok) throw new Error('validation unavailable');
+        const issues = await response.json();
+        if (sequence !== draftState.validationSequence) return;
+        draft.issues = issues;
+        draftState.validationError = false;
+    } catch (error) {
+        if (sequence !== draftState.validationSequence) return;
+        draftState.validationError = true;
+    } finally {
+        if (sequence === draftState.validationSequence) {
+            draftState.validationPending = false;
+            refreshValidationPanel();
+        }
+    }
+}
+
+function renderDraftWorkspace(message = '', failed = false) {
+    const workspace = document.getElementById('draft-workspace');
+    const draft = draftState.active;
+    if (!draft) { workspace.replaceChildren(); workspace.classList.add('hidden'); return; }
+    const round = activeRound();
+    workspace.classList.remove('hidden'); workspace.replaceChildren(); workspace.className = 'draft-workspace';
+    const header = document.createElement('div'); header.className = 'draft-workspace-header';
+    const back = document.createElement('button'); back.type = 'button'; back.textContent = '\u8fd4\u56de\u4efb\u52a1\u8349\u7a3f'; back.addEventListener('click', () => guardDraftNavigation(() => { clearActiveDraft(); renderDraftWorkspace(); }, back));
+    const titleLabel = document.createElement('label'); titleLabel.textContent = '\u4efb\u52a1\u540d\u79f0';
+    const title = document.createElement('input'); title.value = draft.title; title.addEventListener('input', () => { draft.title = title.value; markDraftDirty(false); }); titleLabel.appendChild(title);
+    const save = document.createElement('button'); save.type = 'button'; save.className = 'primary'; save.textContent = draftState.saving ? '\u4fdd\u5b58\u4e2d\u2026' : '\u4fdd\u5b58\u8349\u7a3f'; save.disabled = draftState.saving; save.addEventListener('click', saveDraft);
+    const status = document.createElement('p'); status.setAttribute('aria-live', 'polite'); status.textContent = message || draftState.saveMessage || (draft.validation_status !== 'ready' || draft.issues?.length ? `\u5c1a\u6709 ${draft.issues?.length || 1} \u9879\u5f85\u5b8c\u5584\u3002` : '\u5f53\u524d\u8349\u7a3f\u53ef\u8fdb\u5165\u4e0b\u4e00\u9636\u6bb5');
+    header.append(back, titleLabel, save, status);
+    const body = document.createElement('div'); body.className = 'draft-workspace-body';
+    body.append(renderRoundRail(draft));
+    if (round) body.append(renderRoundEditor(round));
+    body.append(renderDraftSidebar());
+    workspace.append(header, body);
+    if (failed) workspace.classList.add('draft-save-failed');
+}
+
+
+
+document.getElementById('draft-mode-btn')?.addEventListener('click', () => setLongHorizonMode('drafts'));
+document.getElementById('history-mode-btn')?.addEventListener('click', () => setLongHorizonMode('history'));
+
+document.addEventListener('input', event => {
+    if (event.target.closest('#draft-workspace')) scheduleDraftValidation();
+});
+document.addEventListener('change', event => {
+    if (event.target.closest('#draft-workspace')) scheduleDraftValidation();
+});
+
+var draftDialogState = null;
+
+function draftSnapshotPayload(draft) {
+    return {
+        base_revision: draft.revision,
+        title: draft.title,
+        rounds: draft.rounds.map(round => ({
+            id: round.id,
+            turn_type: round.turn_type,
+            prompt: round.prompt,
+            scoring_points: round.scoring_points.map(point => ({
+                id: point.id,
+                point_id: point.point_id,
+                category: point.category || null,
+                operation: point.operation,
+                expected_result: point.expected_result,
+            })),
+        })),
+    };
+}
+
+function draftSnapshotBindings(draft) {
+    return draft.rounds.map(round => ({
+        round,
+        scoringPoints: [...round.scoring_points],
+    }));
+}
+
+function rebaseDraftAfterSave(workingDraft, sentBindings, savedDraft) {
+    sentBindings.forEach(({ round: workingRound, scoringPoints }, roundIndex) => {
+        const savedRound = savedDraft.rounds[roundIndex];
+        if (!workingRound || !savedRound) return;
+        if (!workingRound.id) workingRound.id = savedRound.id;
+        scoringPoints.forEach((workingPoint, pointIndex) => {
+            const savedPoint = savedRound.scoring_points[pointIndex];
+            if (workingPoint && savedPoint && !workingPoint.id) workingPoint.id = savedPoint.id;
+        });
+    });
+    workingDraft.revision = savedDraft.revision;
+    workingDraft.validation_status = savedDraft.validation_status;
+    workingDraft.issues = savedDraft.issues;
+}
+
+function guardDraftNavigation(continuation, trigger) {
+    if (!draftState.active || !draftState.dirty) {
+        continuation();
+        return;
+    }
+    openUnsavedChangesDialog(continuation, trigger);
+}
+
+function openUnsavedChangesDialog(continuation, trigger) {
+    draftDialogState = { kind: 'unsaved', continuation, trigger, pending: false };
+    renderConfirmationDialog();
+}
+
+async function loadDrafts() {
+    const sequence = draftState.listSequence + 1;
+    draftState.listSequence = sequence;
+    const container = document.getElementById('draft-list');
+    if (!draftState.drafts.length) container.textContent = '\u6b63\u5728\u52a0\u8f7d\u4efb\u52a1\u8349\u7a3f\u2026';
+    try {
+        const response = await fetch(`${API}/api/drafts`);
+        if (sequence !== draftState.listSequence || draftState.longHorizonMode !== 'drafts') return;
+        if (!response.ok) throw new Error('\u65e0\u6cd5\u52a0\u8f7d\u4efb\u52a1\u8349\u7a3f');
+        const drafts = await response.json();
+        if (sequence !== draftState.listSequence || draftState.longHorizonMode !== 'drafts') return;
+        draftState.drafts = drafts;
+        draftState.listError = '';
+        renderDraftList();
+    } catch (error) {
+        if (sequence !== draftState.listSequence || draftState.longHorizonMode !== 'drafts') return;
+        draftState.listError = '\u65e0\u6cd5\u52a0\u8f7d\u4efb\u52a1\u8349\u7a3f\u3002\u8bf7\u68c0\u67e5\u8fde\u63a5\u540e\u91cd\u8bd5\u3002';
+        renderDraftList();
+    }
+}
+
+function beginRenameDraft(draft) {
+    draftState.renamingId = draft.id;
+    draftState.renameTitle = draft.title;
+    renderDraftList();
+    document.getElementById(`draft-rename-${draft.id}`)?.focus();
+}
+
+function cancelRenameDraft() {
+    draftState.renamingId = null;
+    draftState.renameTitle = '';
+    renderDraftList();
+}
+
+async function saveRenameDraft(draft) {
+    const targetId = draft.id;
+    const title = draftState.renameTitle;
+    if (draftState.active?.id === targetId) {
+        draftState.active.title = title;
+        markDraftDirty(false);
+        const saved = await saveDraft();
+        if (saved) {
+            draftState.renamingId = null;
+            draftState.renameTitle = '';
+        }
+        renderDraftList();
+        return saved;
+    }
+    const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}`);
+    if (!response.ok) throw new Error('\u65e0\u6cd5\u6253\u5f00\u4efb\u52a1\u8349\u7a3f');
+    const snapshot = await response.json();
+    if (snapshot.id !== targetId) return false;
+    snapshot.title = title;
+    const saved = await fetch(`${API}/api/drafts/${encodeURIComponent(snapshot.id)}/snapshot`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(draftSnapshotPayload(snapshot)),
+    });
+    if (!saved.ok) throw new Error(saved.status === 409 ? '\u4fdd\u5b58\u51b2\u7a81' : '\u4fdd\u5b58\u5931\u8d25');
+    const updated = await saved.json();
+    if (updated.id !== targetId) return false;
+    if (draftState.renamingId === targetId) {
+        draftState.renamingId = null;
+        draftState.renameTitle = '';
+    }
+    await loadDrafts();
+    return true;
+}
+
+async function duplicateDraft(draft) {
+    const targetId = draft.id;
+    if (draftState.active && draftState.dirty) {
+        guardDraftNavigation(() => duplicateDraftNow(targetId), document.activeElement);
+        return;
+    }
+    return duplicateDraftNow(targetId);
+}
+
+function currentDraftById(draftId) {
+    if (draftState.active?.id === draftId) return draftState.active;
+    return draftState.drafts.find(draft => draft.id === draftId) || null;
+}
+
+async function duplicateDraftNow(draftId) {
+    const draft = currentDraftById(draftId);
+    if (!draft) throw new Error('draft unavailable');
+    const operation = captureWorkspaceOperation();
+    const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/duplicate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ base_revision: draft.revision }),
+    });
+    if (!workspaceOperationIsCurrent(operation)) {
+        await loadDrafts();
+        return null;
+    }
+    if (!response.ok) throw new Error(response.status === 409 ? '\u590d\u5236\u51b2\u7a81' : '\u590d\u5236\u5931\u8d25');
+    const copied = await response.json();
+    if (!workspaceOperationIsCurrent(operation)) {
+        await loadDrafts();
+        return null;
+    }
+    replaceActiveDraft(copied);
+    draftState.dirty = false;
+    draftState.editGeneration = 0;
+    await loadDrafts();
+    const applied = captureWorkspaceOperation();
+    if (!workspaceOperationIsCurrent(applied)) return null;
+    renderDraftWorkspace('\u5df2\u590d\u5236\u5e76\u6253\u5f00\u65b0\u8349\u7a3f\u3002');
+    return copied;
+}
+
+function openConfirmationDialog({ title, message, target, trigger, onConfirm, confirmText }) {
+    if (!target?.id || !target?.title || target.revision === undefined) {
+        draftState.listError = '\u65e0\u6cd5\u786e\u8ba4\u5220\u9664\uff1a\u76ee\u6807\u4fe1\u606f\u4e0d\u5b8c\u6574\u3002';
+        renderDraftList();
+        return;
+    }
+    draftDialogState = { title, message, target, trigger, onConfirm, confirmText, pending: false, failed: false };
+    renderConfirmationDialog();
+}
+
+function closeConfirmationDialog() {
+    const trigger = draftDialogState?.trigger;
+    draftDialogState = null;
+    document.getElementById('draft-dialog').replaceChildren();
+    trigger?.focus();
+}
+
+function renderConfirmationDialog() {
+    const host = document.getElementById('draft-dialog');
+    host.replaceChildren();
+    if (!draftDialogState) return;
+    const overlay = document.createElement('div');
+    overlay.className = 'draft-dialog-backdrop';
+    const dialog = document.createElement('section');
+    dialog.className = 'draft-dialog';
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.tabIndex = -1;
+    const unsaved = draftDialogState.kind === 'unsaved';
+    dialog.setAttribute('aria-label', unsaved ? '未保存的更改' : draftDialogState.title);
+    const heading = document.createElement('h3');
+    heading.textContent = unsaved ? '未保存的更改' : draftDialogState.title;
+    const consequence = document.createElement('p');
+    consequence.textContent = unsaved
+        ? '保存、放弃或取消当前操作。取消会保留草稿。'
+        : draftDialogState.message;
+    const state = document.createElement('p');
+    state.setAttribute('aria-live', 'polite');
+    state.textContent = draftDialogState.pending
+        ? (unsaved ? '正在保存…' : '\u6b63\u5728\u5220\u9664\u2026')
+        : draftDialogState.failed
+            ? '\u5220\u9664\u5931\u8d25\uff0c\u672a\u5220\u9664\u4efb\u4f55\u5185\u5bb9\u3002\u8bf7\u91cd\u8bd5\u3002'
+            : '';
+    const actions = document.createElement('div');
+    actions.className = 'draft-dialog-actions';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.textContent = unsaved ? '取消' : '\u7ee7\u7eed\u7f16\u8f91\u8349\u7a3f';
+    cancel.disabled = draftDialogState.pending;
+    cancel.addEventListener('click', closeConfirmationDialog);
+    const confirm = document.createElement('button');
+    confirm.type = 'button';
+    confirm.className = unsaved ? '' : 'destructive';
+    confirm.textContent = unsaved ? '放弃更改' : (draftDialogState.confirmText || '\u5220\u9664\u8349\u7a3f');
+    confirm.disabled = draftDialogState.pending;
+    confirm.addEventListener('click', async () => {
+        if (unsaved) {
+            const continuation = draftDialogState.continuation;
+            closeConfirmationDialog();
+            continuation();
+            return;
+        }
+        draftDialogState.pending = true;
+        draftDialogState.failed = false;
+        renderConfirmationDialog();
+        try {
+            await draftDialogState.onConfirm(draftDialogState.target);
+        } catch (error) {
+            draftDialogState.pending = false;
+            draftDialogState.failed = true;
+            renderConfirmationDialog();
+        }
+    });
+    actions.append(cancel, confirm);
+    if (unsaved) {
+        const save = document.createElement('button');
+        save.type = 'button';
+        save.className = 'primary';
+        save.textContent = '保存';
+        save.disabled = draftDialogState.pending;
+        save.addEventListener('click', async () => {
+            draftDialogState.pending = true;
+            renderConfirmationDialog();
+            const saved = await saveDraft();
+            if (saved && draftDialogState?.kind === 'unsaved') {
+                const continuation = draftDialogState.continuation;
+                closeConfirmationDialog();
+                continuation();
+            } else if (draftDialogState?.kind === 'unsaved') {
+                draftDialogState.pending = false;
+                renderConfirmationDialog();
+            }
+        });
+        actions.appendChild(save);
+    }
+    dialog.append(heading, consequence, state, actions);
+    overlay.appendChild(dialog);
+    overlay.addEventListener('keydown', event => {
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            if (draftDialogState.pending) {
+                dialog.focus();
+                return;
+            }
+            closeConfirmationDialog();
+        }
+        if (event.key !== 'Tab') return;
+        if (draftDialogState.pending) {
+            event.preventDefault();
+            dialog.focus();
+            return;
+        }
+        const controls = Array.from(dialog.querySelectorAll('button:not(:disabled)'));
+        if (!controls.length) return;
+        const first = controls[0];
+        const last = controls[controls.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+            event.preventDefault();
+            last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+            event.preventDefault();
+            first.focus();
+        }
+    });
+    host.appendChild(overlay);
+    (draftDialogState.pending ? dialog : cancel).focus();
+}
+
+function requestDeleteDraft(draft, trigger) {
+    const targetId = draft.id;
+    if (draftState.active?.id === targetId && draftState.dirty) {
+        guardDraftNavigation(() => requestDeleteDraftNow(targetId, trigger), trigger);
+        return;
+    }
+    requestDeleteDraftNow(targetId, trigger);
+}
+
+function requestDeleteDraftNow(draftId, trigger) {
+    const draft = currentDraftById(draftId);
+    if (!draft) {
+        draftState.listError = '\u65e0\u6cd5\u786e\u8ba4\u5220\u9664\uff1a\u76ee\u6807\u5df2\u4e0d\u5b58\u5728\u3002';
+        renderDraftList();
+        return;
+    }
+    if (!draft.id || !draft.title || draft.revision === undefined) {
+        draftState.blockedDeleteId = draftId;
+        draftState.listError = '\u65e0\u6cd5\u786e\u8ba4\u5220\u9664\uff1a\u76ee\u6807\u4fe1\u606f\u4e0d\u5b8c\u6574\u3002';
+        renderDraftList();
+        return;
+    }
+    openConfirmationDialog({
+        title: '\u5220\u9664\u8349\u7a3f\uff1f',
+        message: `\u5c06\u6c38\u4e45\u5220\u9664\u201c${draft.title}\u201d\u53ca\u5176\u7f16\u8f91\u5386\u53f2\u3002\u6b64\u64cd\u4f5c\u65e0\u6cd5\u64a4\u9500\u3002`,
+        target: draft,
+        trigger,
+        onConfirm: async target => {
+            const current = currentDraftById(target.id);
+            if (!current) throw new Error('delete target unavailable');
+            const response = await fetch(`${API}/api/drafts/${encodeURIComponent(current.id)}`, {
+                method: 'DELETE',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ base_revision: current.revision }),
+            });
+            if (!response.ok) throw new Error('delete failed');
+            if (draftState.active?.id === current.id) clearActiveDraft();
+            closeConfirmationDialog();
+            await loadDrafts();
+            renderDraftWorkspace();
+        },
+    });
+}
+
+function renderDraftList() {
+    const container = document.getElementById('draft-list');
+    container.replaceChildren();
+    const header = document.createElement('div');
+    header.className = 'draft-list-header';
+    const heading = document.createElement('h3');
+    heading.textContent = '\u4efb\u52a1\u8349\u7a3f';
+    const create = document.createElement('button');
+    create.type = 'button';
+    create.className = 'primary';
+    create.textContent = '+ \u65b0\u5efa\u4efb\u52a1\u8349\u7a3f';
+    create.addEventListener('click', () => createDraft().catch(error => {
+        draftState.listError = error.message;
+        renderDraftList();
+    }));
+    header.append(heading, create);
+    container.appendChild(header);
+    if (draftState.listError) {
+        const error = document.createElement('p');
+        error.className = 'draft-error';
+        error.textContent = draftState.listError;
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.textContent = '\u91cd\u65b0\u52a0\u8f7d\u4efb\u52a1\u8349\u7a3f';
+        retry.addEventListener('click', loadDrafts);
+        container.append(error, retry);
+    }
+    if (!draftState.drafts.length) {
+        const empty = document.createElement('p');
+        empty.className = 'draft-empty-heading';
+        empty.textContent = '\u8fd8\u6ca1\u6709\u4efb\u52a1\u8349\u7a3f';
+        const body = document.createElement('p');
+        body.className = 'draft-empty-body';
+        body.textContent = '\u4ece\u4e00\u4e2a 5\u201312 \u8f6e\u7684\u6e38\u620f\u6539\u52a8\u4efb\u52a1\u5f00\u59cb\u3002\u6bcf\u8f6e\u5199\u4e00\u6761\u5f53\u8f6e\u7528\u6237\u9700\u6c42\uff0c\u518d\u8865\u5145\u4eba\u5de5\u8bc4\u5206\u70b9\u3002';
+        container.append(empty, body);
+        return;
+    }
+    draftState.drafts.forEach(draft => {
+        const card = document.createElement('article');
+        card.className = 'draft-card';
+        const complete = typeof draft.id === 'string' && draft.id
+            && typeof draft.title === 'string' && draft.title.trim()
+            && Number.isInteger(draft.round_count) && typeof draft.updated_at === 'string';
+        if (!complete) card.classList.add('draft-card-incomplete');
+        const open = document.createElement('button');
+        open.type = 'button';
+        open.className = 'draft-card-open';
+        open.title = draft.title || '未命名草稿';
+        open.setAttribute('aria-label', draft.title || '未命名草稿');
+        open.disabled = !complete;
+        const title = document.createElement('strong');
+        title.textContent = draft.title || '未命名草稿';
+        const metadata = document.createElement('span');
+        if (!complete) {
+            metadata.className = 'draft-card-incomplete-label';
+            metadata.textContent = '草稿信息不完整';
+            open.append(title, metadata);
+        } else {
+        const status = draft.validation_status === 'ready'
+            ? '\u5f53\u524d\u8349\u7a3f\u53ef\u8fdb\u5165\u4e0b\u4e00\u9636\u6bb5'
+            : '\u5f85\u5b8c\u5584';
+        const statusText = document.createElement('span');
+        statusText.className = 'draft-card-status';
+        statusText.textContent = status;
+        const roundCount = document.createElement('span');
+        roundCount.className = 'draft-card-round-count';
+        roundCount.textContent = `${draft.round_count} / 12 \u8f6e`;
+        const savedAt = document.createElement('time');
+        savedAt.className = 'draft-card-saved-at';
+        savedAt.dateTime = draft.updated_at;
+        savedAt.textContent = new Date(draft.updated_at).toLocaleString();
+        metadata.append(statusText, document.createTextNode(' \u00b7 '), roundCount, document.createTextNode(' \u00b7 '), savedAt);
+            open.append(title, metadata);
+        }
+        if (complete) open.addEventListener('click', () => openDraft(draft.id));
+        const actions = document.createElement('div');
+        actions.className = 'draft-card-actions';
+        if (draftState.renamingId === draft.id) {
+            const field = document.createElement('input');
+            field.type = 'text';
+            field.id = `draft-rename-${draft.id}`;
+            field.setAttribute('aria-label', '\u4efb\u52a1\u540d\u79f0');
+            field.value = draftState.renameTitle;
+            field.addEventListener('input', () => { draftState.renameTitle = field.value; });
+            field.addEventListener('keydown', event => {
+                if (event.key === 'Enter') saveRenameDraft(draft).catch(error => {
+                    draftState.listError = error.message;
+                    renderDraftList();
+                });
+                if (event.key === 'Escape') cancelRenameDraft();
+            });
+            const save = document.createElement('button');
+            save.type = 'button';
+            save.textContent = '\u4fdd\u5b58\u540d\u79f0';
+            save.addEventListener('click', () => saveRenameDraft(draft).catch(error => {
+                draftState.listError = error.message;
+                renderDraftList();
+            }));
+            const cancel = document.createElement('button');
+            cancel.type = 'button';
+            cancel.textContent = '\u53d6\u6d88\u91cd\u547d\u540d';
+            cancel.addEventListener('click', cancelRenameDraft);
+            actions.append(field, save, cancel);
+        } else {
+            const rename = document.createElement('button');
+            rename.type = 'button';
+            rename.textContent = '\u91cd\u547d\u540d';
+            rename.addEventListener('click', () => beginRenameDraft(draft));
+            const copy = document.createElement('button');
+            copy.type = 'button';
+            copy.textContent = '\u590d\u5236';
+            copy.addEventListener('click', () => duplicateDraft(draft).catch(error => {
+                draftState.listError = error.message;
+                renderDraftList();
+            }));
+            const remove = document.createElement('button');
+            remove.type = 'button';
+            remove.className = 'destructive';
+            remove.textContent = '\u5220\u9664';
+            remove.disabled = draftState.blockedDeleteId === draft.id;
+            remove.addEventListener('click', () => requestDeleteDraft(draft, remove));
+            actions.append(rename, copy, remove);
+        }
+        card.append(open, actions);
+        container.appendChild(card);
+    });
 }
 
 // --- Harnesses ---
@@ -740,7 +1878,15 @@ async function loadExperiments() {
             el.addEventListener('click', () => showExperiment(el.dataset.suite)));
     } catch (e) {
         console.error(e);
-        c.innerHTML = '<p class="loading">Error loading experiments.</p>';
+        c.replaceChildren();
+        const error = document.createElement('p');
+        error.className = 'draft-error';
+        error.textContent = '无法加载“实验历史”。你仍可切换到另一个模式。';
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.textContent = '重新加载当前模式';
+        retry.addEventListener('click', loadExperiments);
+        c.append(error, retry);
     }
 }
 
