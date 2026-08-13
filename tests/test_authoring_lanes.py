@@ -295,7 +295,10 @@ class AuthoringLaneTests(unittest.TestCase):
                 asyncio.run(run_with_fault(draft, boundary))
                 lane_set = asyncio.run(lane_set_for(draft["id"]))
                 self.assertIsNotNone(lane_set)
-                self.assertNotEqual(lane_set.initialization_state, "ready")
+                self.assertEqual(
+                    lane_set.initialization_state,
+                    "ready" if boundary == "ready_committed" else "provisioning",
+                )
 
                 async def recover_and_read():
                     async with self.sessions() as session:

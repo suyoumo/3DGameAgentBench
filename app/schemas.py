@@ -269,5 +269,6 @@ class AuthoringLaneSetResponse(BaseModel):
     draft_revision: int
     frozen_snapshot: dict
     initialization_state: str
+    expected_lane_count: int
     lanes: list[AuthoringLaneResponse]
     created_at: datetime

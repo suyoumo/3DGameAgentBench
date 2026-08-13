@@ -19,6 +19,10 @@ from app.schemas import AuthoringLaneSetupRequest
 from app.services import authoring_adapters, task_authoring
 
 
+def _fault_hook(_boundary: str) -> None:
+    """Test seam for simulating an interruption after a durable boundary."""
+
+
 class LaneSetupError(ValueError):
     def __init__(self, code: str):
         self.code = code
@@ -107,21 +111,37 @@ def _provision_namespaces(
     _marker_path(root).write_text(json.dumps(marker), encoding="utf-8")
     for lane in lanes:
         _create_lane_namespace_directories(root, int(lane["ordinal"]))
-    _verify_inventory(root, request_marker, lanes)
+    _verify_inventory(root, lane_set_id, request_marker, lanes)
     return root
 
 
-def _verify_inventory(root: Path, request_marker: str, lanes: list[dict[str, object]]) -> None:
-    if root.is_symlink() or not root.is_dir():
-        raise LaneSetupError("namespace_inventory_incomplete")
+def _read_inventory(root: Path) -> dict[str, object] | None:
     marker = _marker_path(root)
-    if not marker.is_file() or marker.is_symlink():
-        raise LaneSetupError("namespace_inventory_incomplete")
+    if root.is_symlink() or not root.is_dir() or not marker.is_file() or marker.is_symlink():
+        return None
     try:
         inventory = json.loads(marker.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
-        raise LaneSetupError("namespace_inventory_incomplete") from error
-    if inventory.get("request_marker") != request_marker or inventory.get("lanes") != lanes:
+    except (OSError, json.JSONDecodeError):
+        return None
+    return inventory if isinstance(inventory, dict) else None
+
+
+def _verify_inventory(
+    root: Path,
+    lane_set_id: str,
+    request_marker: str,
+    lanes: list[dict[str, object]],
+) -> None:
+    if root.is_symlink() or not root.is_dir():
+        raise LaneSetupError("namespace_inventory_incomplete")
+    inventory = _read_inventory(root)
+    if inventory is None:
+        raise LaneSetupError("namespace_inventory_incomplete")
+    if (
+        inventory.get("lane_set_id") != lane_set_id
+        or inventory.get("request_marker") != request_marker
+        or inventory.get("lanes") != lanes
+    ):
         raise LaneSetupError("namespace_inventory_incomplete")
     expected_names = {".authoring-lane-marker.json"} | {f"lane-{lane['ordinal']}" for lane in lanes}
     if {entry.name for entry in root.iterdir()} != expected_names:
@@ -134,18 +154,13 @@ def _verify_inventory(root: Path, request_marker: str, lanes: list[dict[str, obj
             raise LaneSetupError("namespace_inventory_incomplete")
 
 
-def _remove_owned_root(root: Path, request_marker: str) -> None:
-    marker = _marker_path(root)
-    try:
-        owned = (
-            root.is_dir()
-            and not root.is_symlink()
-            and marker.is_file()
-            and not marker.is_symlink()
-            and json.loads(marker.read_text(encoding="utf-8")).get("request_marker") == request_marker
-        )
-    except (OSError, json.JSONDecodeError):
-        owned = False
+def _remove_owned_root(root: Path, lane_set_id: str, request_marker: str) -> None:
+    inventory = _read_inventory(root)
+    owned = bool(
+        inventory
+        and inventory.get("lane_set_id") == lane_set_id
+        and inventory.get("request_marker") == request_marker
+    )
     if owned:
         shutil.rmtree(root)
         if root.parent.name == ".staging":
@@ -154,6 +169,64 @@ def _remove_owned_root(root: Path, request_marker: str) -> None:
                 root.parent.parent.rmdir()
             except OSError:
                 pass
+
+
+def _persisted_inventory(lane_set: AuthoringLaneSet) -> list[dict[str, object]] | None:
+    lanes = sorted(lane_set.lanes, key=lambda item: item.ordinal)
+    if not isinstance(lane_set.frozen_snapshot_json, dict) or not lane_set.frozen_snapshot_json:
+        return None
+    if len(lanes) not in {1, 2} or [lane.ordinal for lane in lanes] != list(range(1, len(lanes) + 1)):
+        return None
+    namespaces: set[str] = set()
+    inventory = []
+    for lane in lanes:
+        snapshot = lane.adapter_snapshot_json
+        values = {
+            "workspace": lane.workspace_namespace,
+            "state": lane.state_namespace,
+            "log": lane.log_namespace,
+            "checkpoint": lane.checkpoint_namespace,
+        }
+        if (
+            not lane.adapter_id
+            or not lane.adapter_version
+            or not lane.environment_policy_id
+            or not isinstance(snapshot, dict)
+            or not snapshot.get("binary")
+            or not isinstance(lane.generation_parameters_json, dict)
+            or any(not isinstance(value, str) or not value for value in values.values())
+            or namespaces.intersection(values.values())
+        ):
+            return None
+        namespaces.update(values.values())
+        inventory.append({"ordinal": lane.ordinal, "namespaces": values})
+    return inventory
+
+
+def _verified_inventory(lane_set: AuthoringLaneSet, root: Path | None = None) -> list[dict[str, object]] | None:
+    persisted = _persisted_inventory(lane_set)
+    if persisted is None:
+        return None
+    final_root = root or _owned_root(lane_set.id)
+    marker = _read_inventory(final_root)
+    if (
+        marker is None
+        or marker.get("lane_set_id") != lane_set.id
+        or not isinstance(marker.get("request_marker"), str)
+        or not marker["request_marker"]
+        or marker.get("lanes") != persisted
+    ):
+        return None
+    try:
+        _verify_inventory(final_root, lane_set.id, marker["request_marker"], persisted)
+    except LaneSetupError:
+        return None
+    return persisted
+
+
+def _ready_response(lane_set: AuthoringLaneSet) -> dict | None:
+    inventory = _verified_inventory(lane_set) if lane_set.initialization_state == "ready" else None
+    return _serialize_lane_set(lane_set, len(inventory)) if inventory is not None else None
 
 
 async def _existing_lane_set(db: AsyncSession, draft_id: str, revision: int) -> AuthoringLaneSet | None:
@@ -166,7 +239,8 @@ async def _existing_lane_set(db: AsyncSession, draft_id: str, revision: int) -> 
         )
         .options(selectinload(AuthoringLaneSet.lanes))
     )
-    return result.unique().scalar_one_or_none()
+    lane_set = result.unique().scalar_one_or_none()
+    return lane_set if lane_set and _ready_response(lane_set) is not None else None
 
 
 def _generation_provenance(spec: AuthoringAdapterSpec, values: dict[str, float | int]) -> dict:
@@ -234,13 +308,14 @@ def _serialize_lane(lane: AuthoringLane) -> dict:
     }
 
 
-def _serialize_lane_set(lane_set: AuthoringLaneSet) -> dict:
+def _serialize_lane_set(lane_set: AuthoringLaneSet, expected_lane_count: int) -> dict:
     return {
         "id": lane_set.id,
         "draft_id": lane_set.draft_id,
         "draft_revision": lane_set.draft_revision,
         "frozen_snapshot": lane_set.frozen_snapshot_json,
         "initialization_state": lane_set.initialization_state,
+        "expected_lane_count": expected_lane_count,
         "lanes": [_serialize_lane(lane) for lane in sorted(lane_set.lanes, key=lambda item: item.ordinal)],
         "created_at": _timezone_aware(lane_set.created_at),
     }
@@ -267,29 +342,23 @@ async def initialize_lane_set(db: AsyncSession, draft_id: str, payload: Authorin
 
     existing = await _existing_lane_set(db, draft_id, payload.base_revision)
     if existing is not None:
-        return _serialize_lane_set(existing)
+        return _ready_response(existing)  # type: ignore[return-value]
     await db.rollback()
 
     lane_set_id = str(uuid.uuid4())
     request_marker = uuid.uuid4().hex
-    staging_root: Path | None = None
-    final_root: Path | None = None
-    published = False
     lane_inventory = [
-        {
-            "ordinal": ordinal,
-            "namespaces": {
-                "workspace": str(uuid.uuid4()),
-                "state": str(uuid.uuid4()),
-                "log": str(uuid.uuid4()),
-                "checkpoint": str(uuid.uuid4()),
-            },
-        }
+        {"ordinal": ordinal, "namespaces": {
+            "workspace": str(uuid.uuid4()), "state": str(uuid.uuid4()),
+            "log": str(uuid.uuid4()), "checkpoint": str(uuid.uuid4()),
+        }}
         for ordinal in range(1, len(candidates) + 1)
     ]
+    lane_set: AuthoringLaneSet | None = None
+    staging_root: Path | None = None
+    final_root = _owned_root(lane_set_id)
+    interrupted = False
     try:
-        staging_root = _staging_root(request_marker)
-        _provision_namespaces(lane_set_id, request_marker, lane_inventory)
         async with db.begin():
             draft = await task_authoring._load_draft(db, draft_id)
             if draft is None:
@@ -303,46 +372,122 @@ async def initialize_lane_set(db: AsyncSession, draft_id: str, payload: Authorin
                 draft_id=draft.id,
                 draft_revision=draft.revision,
                 frozen_snapshot_json=jsonable_encoder(task_authoring._snapshot(draft)),
+                initialization_state="provisioning",
             )
-            lane_set.lanes = []
             for inventory, (spec, version, parameters) in zip(lane_inventory, candidates, strict=True):
                 namespaces = inventory["namespaces"]
                 lane_set.lanes.append(AuthoringLane(
-                    ordinal=inventory["ordinal"],
-                    label=f"Lane {inventory['ordinal']}",
-                    adapter_id=spec.id,
-                    adapter_version=version,
+                    ordinal=inventory["ordinal"], label=f"Lane {inventory['ordinal']}",
+                    adapter_id=spec.id, adapter_version=version,
                     adapter_snapshot_json=_adapter_snapshot(spec, version),
-                    generation_parameters_json=parameters,
-                    environment_policy_id=spec.environment_policy_id,
-                    workspace_namespace=namespaces["workspace"],
-                    state_namespace=namespaces["state"],
-                    log_namespace=namespaces["log"],
-                    checkpoint_namespace=namespaces["checkpoint"],
+                    generation_parameters_json=parameters, environment_policy_id=spec.environment_policy_id,
+                    workspace_namespace=namespaces["workspace"], state_namespace=namespaces["state"],
+                    log_namespace=namespaces["log"], checkpoint_namespace=namespaces["checkpoint"],
                 ))
             db.add(lane_set)
-            await db.flush()
-            final_root = _owned_root(lane_set_id)
-            if final_root.exists():
-                raise LaneSetupError("namespace_root_collision")
-            os.replace(staging_root, final_root)
-            _verify_inventory(final_root, request_marker, lane_inventory)
-        published = True
-        return _serialize_lane_set(lane_set)
+        interrupted = True
+        _fault_hook("provisioning_committed")
+        interrupted = False
+
+        staging_root = _provision_namespaces(lane_set_id, request_marker, lane_inventory)
+        _verify_inventory(staging_root, lane_set_id, request_marker, lane_inventory)
+        interrupted = True
+        _fault_hook("staging_verified")
+        interrupted = False
+
+        if final_root.exists():
+            raise LaneSetupError("namespace_root_collision")
+        os.replace(staging_root, final_root)
+        staging_root = None
+        _verify_inventory(final_root, lane_set_id, request_marker, lane_inventory)
+        interrupted = True
+        _fault_hook("final_published")
+        interrupted = False
+
+        async with db.begin():
+            lane_set.initialization_state = "ready"
+        response = _ready_response(lane_set)
+        if response is None:
+            raise LaneSetupError("namespace_inventory_incomplete")
+        interrupted = True
+        _fault_hook("ready_committed")
+        interrupted = False
+        return response
     except IntegrityError:
+        await db.rollback()
         existing = await _existing_lane_set(db, draft_id, payload.base_revision)
         if existing is not None:
-            return _serialize_lane_set(existing)
+            return _ready_response(existing)  # type: ignore[return-value]
         raise LaneSetupError("lane_set_conflict") from None
     except OSError as error:
         raise LaneSetupError("namespace_provisioning_failed") from error
-    except Exception:
-        raise
     finally:
+        if lane_set is not None and not interrupted and lane_set.initialization_state == "provisioning":
+            await db.rollback()
+            async with db.begin():
+                current = await db.get(AuthoringLaneSet, lane_set_id)
+                if current is not None and current.initialization_state == "provisioning":
+                    await db.delete(current)
+        if not interrupted:
+            if staging_root is not None:
+                _remove_owned_root(staging_root, lane_set_id, request_marker)
+            if final_root.exists() and lane_set is not None and lane_set.initialization_state != "ready":
+                _remove_owned_root(final_root, lane_set_id, request_marker)
+
+
+async def recover_authoring_lane_provisioning(
+    db: AsyncSession,
+    *,
+    startup: bool = False,
+    now: datetime | None = None,
+) -> None:
+    """Finish or compensate durable provisioning rows without claiming a cross-resource transaction."""
+    result = await db.execute(
+        select(AuthoringLaneSet)
+        .where(AuthoringLaneSet.initialization_state == "provisioning")
+        .options(selectinload(AuthoringLaneSet.lanes))
+    )
+    lane_sets = list(result.unique().scalars())
+    for lane_set in lane_sets:
+        inventory = _persisted_inventory(lane_set)
+        final_root = _owned_root(lane_set.id)
+        staging_root = None
+        staging_base = _owned_base() / ".staging"
+        if inventory is not None and staging_base.is_dir() and not staging_base.is_symlink():
+            for candidate in staging_base.iterdir():
+                marker = _read_inventory(candidate)
+                if (
+                    candidate.is_dir() and not candidate.is_symlink() and marker
+                    and marker.get("lane_set_id") == lane_set.id
+                    and marker.get("lanes") == inventory
+                ):
+                    staging_root = candidate
+                    break
+        if inventory is not None and _verified_inventory(lane_set, final_root) is not None:
+            lane_set.initialization_state = "ready"
+            await db.commit()
+            continue
         if staging_root is not None:
-            _remove_owned_root(staging_root, request_marker)
-        if final_root is not None and not published:
-            _remove_owned_root(final_root, request_marker)
+            marker = _read_inventory(staging_root)
+            request_marker = marker.get("request_marker") if marker else None
+            if isinstance(request_marker, str) and request_marker:
+                os.replace(staging_root, final_root)
+                if _verified_inventory(lane_set, final_root) is not None:
+                    lane_set.initialization_state = "ready"
+                    await db.commit()
+                    continue
+        reference = now or datetime.now(timezone.utc)
+        updated = _timezone_aware(lane_set.updated_at)
+        if not startup and (reference - updated).total_seconds() < 30:
+            continue
+        marker = _read_inventory(staging_root) if staging_root is not None else None
+        if marker and isinstance(marker.get("request_marker"), str):
+            _remove_owned_root(staging_root, lane_set.id, marker["request_marker"])
+        marker = _read_inventory(final_root)
+        if marker and isinstance(marker.get("request_marker"), str):
+            _remove_owned_root(final_root, lane_set.id, marker["request_marker"])
+        await db.delete(lane_set)
+        await db.commit()
 
 
 async def get_lane_set(db: AsyncSession, draft_id: str, lane_set_id: str) -> dict | None:
@@ -352,4 +497,4 @@ async def get_lane_set(db: AsyncSession, draft_id: str, lane_set_id: str) -> dic
         .options(selectinload(AuthoringLaneSet.lanes))
     )
     lane_set = result.unique().scalar_one_or_none()
-    return _serialize_lane_set(lane_set) if lane_set and lane_set.initialization_state == "ready" else None
+    return _ready_response(lane_set) if lane_set else None
