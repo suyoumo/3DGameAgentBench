@@ -116,11 +116,13 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             }],
         }
 
-    def _page(self):
+    def _page(self, *, lane_set=None, adapters=None):
         context = self.browser.new_context(viewport={"width": 1280, "height": 800})
         page = context.new_page()
         page.add_init_script("window.__laneDraft = " + json.dumps(self._draft()))
-        page.add_init_script("window.__laneSet = " + json.dumps(self._lane_set()))
+        page.add_init_script("window.__laneSet = " + json.dumps(lane_set or self._lane_set()))
+        if adapters is not None:
+            page.add_init_script("window.__laneAdapters = " + json.dumps(adapters))
         page.add_init_script("""
             (() => {
                 const response = value => new Response(JSON.stringify(value), {status: 200, headers: {'Content-Type': 'application/json'}});
@@ -136,7 +138,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
                     if (path === '/api/drafts/validate') return response([]);
                     if (path === '/api/drafts/lane-draft/adapters') return response(window.__laneAdapters || {registry_status: 'available', adapters: [{id: 'fixture-built-in', display_name: 'Fixture Built-in', kind: 'built_in', available: true, eligible: true, version: 'fixture-cli 1.0', argv: ['--safe'], prompt_transport: 'stdin', cwd_binding: 'workspace', version_probe_argv: ['--version'], generation_parameters: {temperature: {min: 0, max: 1, step: 0.1}}, capabilities: {network: false}, environment_policy_id: 'fixture-policy', environment_allowlist: ['FIXTURE_MODE']}]});
                     if (path === '/api/drafts/lane-draft/lane-sets' && options.method === 'POST') return response(window.__laneSet);
-                    if (path === '/api/drafts/lane-draft/lane-sets/lane-set-1') return response(window.__laneSet);
+                    if (path.startsWith('/api/drafts/lane-draft/lane-sets/')) return response(window.__laneSet);
                     return new Response('', {status: 404});
                 };
             })();
@@ -146,6 +148,92 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
         page.get_by_role("button", name="Lane-ready task").click()
         page.get_by_role("button", name="配置对比 Lane").wait_for()
         return context, page
+
+    @staticmethod
+    def _two_lane_set():
+        lane_set = AuthoringLaneBrowserTests._lane_set()
+        lane_set["expected_lane_count"] = 2
+        lane_set["lanes"].append({
+            "id": "lane-2", "ordinal": 2, "label": "Lane 2", "created_at": "2026-08-13T00:00:01Z",
+            "adapter": {"id": "fixture-second", "binary": "fixture-two", "version": "fixture-two 1.0", "environment_policy_id": "fixture-policy-two", "generation_parameters": {"temperature": {"source": "adapter_default"}}},
+            "namespaces": {"workspace": "opaque-workspace-2", "state": "opaque-state-2", "log": "opaque-log-2", "checkpoint": "opaque-checkpoint-2"},
+        })
+        return lane_set
+
+    @staticmethod
+    def _two_adapters():
+        return {"registry_status": "available", "adapters": [
+            {"id": "fixture-built-in", "display_name": "Fixture Built-in", "kind": "built_in", "available": True, "eligible": True, "version": "fixture-cli 1.0", "argv": ["--safe"], "prompt_transport": "stdin", "cwd_binding": "workspace", "version_probe_argv": ["--version"], "environment_policy_id": "fixture-policy", "environment_allowlist": ["FIXTURE_MODE"]},
+            {"id": "fixture-second", "display_name": "Fixture Second", "kind": "built_in", "available": True, "eligible": True, "version": "fixture-two 1.0", "argv": ["--safe-two"], "prompt_transport": "stdin", "cwd_binding": "workspace", "version_probe_argv": ["--version"], "environment_policy_id": "fixture-policy-two", "environment_allowlist": ["FIXTURE_TWO"]},
+        ]}
+
+    def test_two_lane_selection_initializes_reloads_and_server_get_reopens(self):
+        context, page = self._page(lane_set=self._two_lane_set(), adapters=self._two_adapters())
+        try:
+            page.get_by_role("button", name="配置对比 Lane").click()
+            page.get_by_role("checkbox", name="Fixture Built-in").check()
+            page.get_by_role("checkbox", name="Fixture Second").check()
+            page.get_by_role("button", name="初始化 2 个对比 Lane").click()
+            page.get_by_text("Lane 2").wait_for()
+            post = next(request for request in page.evaluate("window.__laneRequests") if request["method"] == "POST" and request["path"].endswith("/lane-sets"))
+            self.assertEqual([item["adapter_id"] for item in json.loads(post["body"])["selections"]], ["fixture-built-in", "fixture-second"])
+            raw_binding = page.evaluate("localStorage.getItem('authoring-lane-set:lane-draft:7')")
+            self.assertTrue(raw_binding.startswith("{"), "setup must persist an explicit versioned binding")
+            binding = json.loads(raw_binding)
+            self.assertEqual(binding["expected_lane_count"], 2)
+            self.assertEqual(binding["adapter_ids"], ["fixture-built-in", "fixture-second"])
+            self.assertEqual(page.locator(".lane-provenance-card").count(), 2)
+            namespaces = page.locator(".lane-provenance-card details").all_text_contents()
+            self.assertEqual(len({value for text in namespaces for value in text.split() if value.startswith("opaque-")}), 8)
+            page.reload(wait_until="networkidle")
+            page.get_by_role("button", name="长程 Long-Horizon").click()
+            page.get_by_role("button", name="Lane-ready task").click()
+            page.get_by_role("button", name="配置对比 Lane").click()
+            page.get_by_text("Lane 2").wait_for()
+            self.assertEqual(page.locator(".lane-provenance-card").count(), 2)
+        finally:
+            context.close()
+
+    def test_reopen_rejects_zero_three_duplicate_ordinal_namespace_and_missing_provenance(self):
+        malformed_sets = []
+        for kind in ("zero", "three", "ordinal", "namespace", "provenance"):
+            lane_set = self._two_lane_set()
+            if kind == "zero":
+                lane_set["lanes"] = []
+            elif kind == "three":
+                lane_set["lanes"].append({**lane_set["lanes"][1], "id": "lane-3", "ordinal": 3, "label": "Lane 3"})
+            elif kind == "ordinal":
+                lane_set["lanes"][1]["ordinal"] = 1
+            elif kind == "namespace":
+                lane_set["lanes"][1]["namespaces"]["state"] = lane_set["lanes"][0]["namespaces"]["workspace"]
+            else:
+                lane_set["frozen_snapshot"] = {"title": "Lane-ready task"}
+                lane_set["lanes"][0]["adapter"].pop("version")
+            malformed_sets.append((kind, lane_set))
+        for kind, lane_set in malformed_sets:
+            with self.subTest(kind=kind):
+                context, page = self._page(lane_set=lane_set, adapters=self._two_adapters())
+                try:
+                    page.evaluate("localStorage.setItem('authoring-lane-set:lane-draft:7', 'lane-set-1')")
+                    page.get_by_role("button", name="配置对比 Lane").click()
+                    page.wait_for_function("draftState.laneSet !== null || draftState.laneNeedsRefresh")
+                    self.assertEqual(page.get_by_text("无法重新打开已初始化的 Lane").count(), 1)
+                    self.assertEqual(page.locator(".lane-provenance-card").count(), 0)
+                finally:
+                    context.close()
+
+    def test_lane_set_validator_uses_persisted_expected_binding_not_response_length(self):
+        lane_set = self._two_lane_set()
+        lane_set["expected_lane_count"] = 1
+        context, page = self._page(lane_set=lane_set, adapters=self._two_adapters())
+        try:
+            page.evaluate("localStorage.setItem('authoring-lane-set:lane-draft:7', JSON.stringify({lane_set_id: 'lane-set-1', expected_lane_count: 1, adapter_ids: ['fixture-built-in'], draft_id: 'lane-draft', draft_revision: 7}))")
+            page.get_by_role("button", name="配置对比 Lane").click()
+            page.wait_for_function("draftState.laneSet !== null || draftState.laneNeedsRefresh")
+            self.assertEqual(page.get_by_text("无法重新打开已初始化的 Lane").count(), 1)
+            self.assertEqual(page.locator(".lane-provenance-card").count(), 0)
+        finally:
+            context.close()
 
     def test_one_lane_tracer_renders_initializes_and_reopens(self):
         context, page = self._page()
