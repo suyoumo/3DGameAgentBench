@@ -172,7 +172,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             self.assertEqual(page.locator("#lane-entry-reason.lane-entry-reason").count(), 1)
             page.evaluate("window.__laneRequests = []")
             page.get_by_role("button", name="配置对比 Lane").click()
-            page.get_by_text("评分上下文（只读）").wait_for()
+            page.get_by_text("评分点总览（5）").wait_for()
             self.assertEqual(page.locator("text=操作: Operate 1").count(), 1)
             self.assertEqual(page.locator("text=预期可观察结果: Observe 1").count(), 1)
             self.assertEqual(page.locator("iframe").count(), 0)
