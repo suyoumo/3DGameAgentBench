@@ -1,7 +1,10 @@
 import asyncio
+import concurrent.futures
 import json
 import tempfile
+import threading
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -331,6 +334,126 @@ class AuthoringLaneTests(unittest.TestCase):
         reopened = self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{before['id']}")
         self.assertEqual(reopened.status_code, 200, reopened.text)
         self.assertEqual(reopened.json()["lanes"], before["lanes"])
+
+    def test_startup_and_next_setup_recover_stale_provisioning(self):
+        draft = self.ready_draft()
+
+        async def interrupt_after_staging():
+            def fault_hook(boundary):
+                if boundary == "staging_verified":
+                    raise RuntimeError("interrupted after staging")
+
+            with self._registered_adapter(), self._eligible_adapter(), patch.object(
+                authoring_lanes, "_fault_hook", fault_hook
+            ):
+                async with self.sessions() as session:
+                    with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                        await authoring_lanes.initialize_lane_set(
+                            session,
+                            draft["id"],
+                            authoring_lanes.AuthoringLaneSetupRequest(
+                                base_revision=draft["revision"],
+                                selections=[{"adapter_id": self.adapter.id, "generation_parameters": {}}],
+                            ),
+                        )
+
+        async def age_provisioning():
+            async with self.sessions() as session:
+                lane_set = (await session.execute(
+                    select(AuthoringLaneSet).where(AuthoringLaneSet.draft_id == draft["id"])
+                )).scalar_one()
+                lane_set.updated_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+                await session.commit()
+
+        asyncio.run(interrupt_after_staging())
+        asyncio.run(age_provisioning())
+        with self._registered_adapter(), self._eligible_adapter():
+            recovered = self._lane_setup(draft, [{"adapter_id": self.adapter.id, "generation_parameters": {}}])
+        self.assertEqual(recovered.status_code, 201, recovered.text)
+        self.assertEqual(recovered.json()["initialization_state"], "ready")
+
+    def test_concurrent_same_revision_setup_converges_on_one_ready_set(self):
+        draft = self.ready_draft()
+        barrier = threading.Barrier(2)
+
+        def setup_in_independent_session():
+            async def setup():
+                async with self.sessions() as session:
+                    return await authoring_lanes.initialize_lane_set(
+                        session,
+                        draft["id"],
+                        authoring_lanes.AuthoringLaneSetupRequest(
+                            base_revision=draft["revision"],
+                            selections=[{"adapter_id": self.adapter.id, "generation_parameters": {}}],
+                        ),
+                    )
+
+            try:
+                return asyncio.run(setup())
+            except Exception as error:  # the assertion below classifies loser behavior
+                return error
+
+        def fault_hook(boundary):
+            if boundary == "provisioning_committed":
+                barrier.wait(timeout=5)
+
+        with self._registered_adapter(), self._eligible_adapter(), patch.object(
+            authoring_lanes, "_fault_hook", fault_hook
+        ), concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+            outcomes = list(executor.map(lambda _item: setup_in_independent_session(), range(2)))
+        self.assertTrue(all(isinstance(outcome, dict) for outcome in outcomes), outcomes)
+        self.assertEqual({outcome["id"] for outcome in outcomes}, {outcomes[0]["id"]})
+
+    def test_recovery_preserves_unrelated_and_malformed_marker_roots(self):
+        root = Path(lane_settings.sandbox_dir) / "authoring-lanes"
+        unrelated = root / "unrelated-sentinel"
+        malformed = root / ".staging" / "not-a-lane-set"
+        unrelated.mkdir(parents=True)
+        malformed.mkdir(parents=True)
+        (unrelated / "keep.txt").write_text("keep", encoding="utf-8")
+        (malformed / ".authoring-lane-marker.json").write_text("not json", encoding="utf-8")
+
+        async def recover():
+            async with self.sessions() as session:
+                await authoring_lanes.recover_authoring_lane_provisioning(session, startup=True)
+
+        asyncio.run(recover())
+        self.assertEqual((unrelated / "keep.txt").read_text(encoding="utf-8"), "keep")
+        self.assertTrue(malformed.exists())
+
+    def test_repeated_recovery_is_idempotent(self):
+        draft = self.ready_draft()
+
+        async def interrupt_and_recover():
+            def fault_hook(boundary):
+                if boundary == "final_published":
+                    raise RuntimeError("interrupted after publish")
+
+            with self._registered_adapter(), self._eligible_adapter(), patch.object(
+                authoring_lanes, "_fault_hook", fault_hook
+            ):
+                async with self.sessions() as session:
+                    with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                        await authoring_lanes.initialize_lane_set(
+                            session,
+                            draft["id"],
+                            authoring_lanes.AuthoringLaneSetupRequest(
+                                base_revision=draft["revision"],
+                                selections=[{"adapter_id": self.adapter.id, "generation_parameters": {}}],
+                            ),
+                        )
+            async with self.sessions() as session:
+                await authoring_lanes.recover_authoring_lane_provisioning(session, startup=True)
+            async with self.sessions() as session:
+                first = (await session.execute(
+                    select(AuthoringLaneSet).where(AuthoringLaneSet.draft_id == draft["id"])
+                )).scalar_one()
+                await authoring_lanes.recover_authoring_lane_provisioning(session, startup=True)
+                return first.id, first.initialization_state
+
+        lane_set_id, state = asyncio.run(interrupt_and_recover())
+        self.assertTrue(lane_set_id)
+        self.assertEqual(state, "ready")
 
     def test_lane_provenance_survives_reopen_in_submitted_order(self):
         draft = self.ready_draft()
