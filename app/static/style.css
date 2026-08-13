@@ -275,11 +275,16 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .lane-point { border-top: 1px solid #333; margin-top: 0.5rem; padding-top: 0.5rem; overflow-wrap: anywhere; }
 .lane-point p, .lane-adapter-card span, .lane-summary li { color: #aaa; font-size: 0.75rem; line-height: 1.45; }
 .lane-selector { border-color: #4a9eff; }
+.lane-selection-count { color: #d9efff; font-weight: 600; margin: 0.4rem 0; }
 .lane-selector fieldset { display: grid; gap: 0.6rem; margin: 0.75rem 0; max-height: 440px; overflow-y: auto; }
 .lane-adapter-card { display: grid; grid-template-columns: auto 1fr; gap: 0.35rem 0.6rem; align-items: start; border: 1px solid #333; border-radius: 6px; padding: 0.65rem; }
 .lane-adapter-card span { grid-column: 2; overflow-wrap: anywhere; }
 .lane-summary { max-height: 70vh; overflow-y: auto; }
 .lane-summary details { margin-top: 0.75rem; overflow-wrap: anywhere; }
+.lane-provenance-card { border-top: 1px solid #333; margin-top: 0.75rem; padding-top: 0.75rem; overflow-wrap: anywhere; }
+.lane-provenance-card ul { padding-left: 1.25rem; }
+.lane-incomplete { color: #ffb74d; overflow-wrap: anywhere; }
+.lane-adapter-card code { display: inline-block; max-width: 100%; margin: 0.15rem 0.25rem 0.15rem 0; overflow-x: auto; vertical-align: middle; white-space: nowrap; }
 @media (max-width: 1199px) { .lane-workspace-body { grid-template-columns: 264px minmax(0, 1fr); } .lane-summary { grid-column: 1 / -1; } }
 @media (max-width: 899px) { .lane-workspace-body { grid-template-columns: 1fr; } .lane-scoring-rail { max-height: none; } .lane-summary { grid-column: auto; } .lane-entry { min-height: 44px; } }
 @media (max-width: 1199px) { .draft-workspace-body { grid-template-columns: 264px minmax(0, 1fr); } .draft-side-panel { grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
@@ -294,6 +299,11 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
     .draft-card-actions button { min-height: 44px; }
     #draft-mode-btn, #history-mode-btn { min-height: 44px; }
     .draft-round-actions button, .draft-validation-list button { min-height: 44px; }
+    .lane-header button, .lane-selector > button, .lane-selector input[type="checkbox"] { min-height: 44px; }
+    .lane-selector > button { width: 100%; overflow-wrap: anywhere; }
+    .lane-scoring-rail { display: flex; gap: 0.5rem; overflow-x: auto; overflow-y: visible; }
+    .lane-scoring-rail > h3 { min-width: max-content; }
+    .lane-scoring-rail > section { min-width: 220px; }
 }
 
 /* ── Long-Horizon experiments ─────────────────────────────────────────── */

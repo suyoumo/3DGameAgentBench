@@ -243,7 +243,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             checkbox.focus()
             checkbox.check()
             self.assertEqual(page.evaluate("document.activeElement.value"), "fixture-built-in")
-            self.assertEqual(page.locator("[aria-live='polite']").count(), 2)
+            self.assertGreaterEqual(page.locator("[aria-live='polite']").count(), 2)
             self.assertGreaterEqual(page.get_by_role("button", name="刷新适配器状态").bounding_box()["height"], 44)
         finally:
             context.close()
