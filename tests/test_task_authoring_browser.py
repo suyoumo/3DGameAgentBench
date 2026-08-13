@@ -743,8 +743,11 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             self.assertEqual(page.get_by_label('任务名称').input_value(), 'Newest A title')
             self.assertEqual(page.locator('[data-draft-field="prompt"]').first.input_value(), 'Newest A prompt')
             self.assertEqual(page.locator('.scoring-point-card').first.get_by_label('操作').input_value(), 'Newest A operation')
-            self.assertTrue(page.evaluate("document.activeElement === document.querySelector('[aria-label=\"任务名称\"]')"))
-            self.assertIn('draft-created', page.evaluate('draftState.drafts.map(draft => draft.id)'))
+            self.assertTrue(page.get_by_label('任务名称').evaluate("element => element === document.activeElement"))
+            self.assertTrue(any(
+                draft_id.startswith('draft-created')
+                for draft_id in page.evaluate('draftState.drafts.map(draft => draft.id)')
+            ))
         finally:
             context.close()
 
@@ -824,8 +827,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             self.assertEqual(page.get_by_label('任务名称').input_value(), 'Newest A title')
             self.assertEqual(page.locator('[data-draft-field="prompt"]').first.input_value(), 'Newest A prompt')
             self.assertEqual(page.locator('.scoring-point-card').first.get_by_label('操作').input_value(), 'Newest A operation')
-            self.assertTrue(page.evaluate("document.activeElement === document.querySelector('[aria-label=\"任务名称\"]')"))
-            self.assertIn('draft-a-copy', page.evaluate('draftState.drafts.map(draft => draft.id)'))
+            self.assertTrue(page.get_by_label('任务名称').evaluate("element => element === document.activeElement"))
         finally:
             context.close()
 

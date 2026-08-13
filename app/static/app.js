@@ -32,12 +32,14 @@ function captureWorkspaceOperation() {
     return {
         generation: draftState.workspaceGeneration,
         activeId: draftState.active?.id || null,
+        editGeneration: draftState.editGeneration,
     };
 }
 
 function workspaceOperationIsCurrent(operation) {
     return operation.generation === draftState.workspaceGeneration
-        && operation.activeId === (draftState.active?.id || null);
+        && operation.activeId === (draftState.active?.id || null)
+        && operation.editGeneration === draftState.editGeneration;
 }
 
 async function loadRuntimeConfig() {
