@@ -6,11 +6,14 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.orm import selectinload
 
 from app.config import AuthoringAdapterSpec
 from app.database import Base, get_db
 from app.main import app, preview_app
+from app.models import AuthoringLaneSet
 from app.services.authoring_adapters import AuthoringAdapterProbe
 from app.services.authoring_lanes import settings as lane_settings
 
@@ -247,6 +250,84 @@ class AuthoringLaneTests(unittest.TestCase):
         self.assertEqual(second.status_code, 201, second.text)
         self.assertEqual(second.json()["id"], first.json()["id"])
         self.assertEqual(stale.status_code, 409, stale.text)
+
+    def test_lane_provenance_survives_reopen_in_submitted_order(self):
+        draft = self.ready_draft()
+        second = self._second_adapter()
+        selections = [
+            {"adapter_id": second.id, "generation_parameters": {}},
+            {"adapter_id": self.adapter.id, "generation_parameters": {"temperature": 0.4}},
+        ]
+        with patch("app.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (self.adapter, second)), self._eligible_adapter():
+            created = self._lane_setup(draft, selections)
+        self.assertEqual(created.status_code, 201, created.text)
+        lane_set = created.json()
+        reopened = self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}")
+        self.assertEqual(reopened.status_code, 200, reopened.text)
+        self.assertEqual(reopened.json(), lane_set)
+
+        async def read_provenance():
+            async with self.sessions() as session:
+                result = await session.execute(
+                    select(AuthoringLaneSet)
+                    .where(AuthoringLaneSet.id == lane_set["id"])
+                    .options(selectinload(AuthoringLaneSet.lanes))
+                )
+                return result.unique().scalar_one()
+
+        persisted = asyncio.run(read_provenance())
+        self.assertEqual([lane.adapter_id for lane in persisted.lanes], [second.id, self.adapter.id])
+        self.assertEqual(persisted.lanes[0].adapter_snapshot_json["display_name"], second.display_name)
+        self.assertEqual(persisted.lanes[0].adapter_snapshot_json["probe"]["identity"], "authoring_adapter_status")
+
+    def test_reopen_preserves_state_namespace_provenance(self):
+        draft = self.ready_draft()
+        with self._registered_adapter(), self._eligible_adapter():
+            created = self._lane_setup(draft, [{"adapter_id": self.adapter.id, "generation_parameters": {}}])
+        self.assertEqual(created.status_code, 201, created.text)
+        reopened = self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{created.json()['id']}")
+        self.assertEqual(reopened.status_code, 200, reopened.text)
+        self.assertEqual(reopened.json()["lanes"][0]["namespaces"]["state"], created.json()["lanes"][0]["namespaces"]["state"])
+
+    def test_default_and_explicit_generation_provenance_are_unambiguous(self):
+        draft = self.ready_draft()
+        second = self._second_adapter()
+        with patch("app.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (self.adapter, second)), self._eligible_adapter():
+            response = self._lane_setup(draft, [
+                {"adapter_id": self.adapter.id, "generation_parameters": {}},
+                {"adapter_id": second.id, "generation_parameters": {"temperature": 0.4}},
+            ])
+        self.assertEqual(response.status_code, 201, response.text)
+        parameters = [lane["adapter"]["generation_parameters"]["temperature"] for lane in response.json()["lanes"]]
+        self.assertEqual(parameters, [{"source": "adapter_default"}, {"source": "explicit", "value": 0.4}])
+
+    def test_equal_metadata_distinct_ids_never_merge(self):
+        draft = self.ready_draft()
+        second = self._second_adapter()
+        with patch("app.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (self.adapter, second)), self._eligible_adapter():
+            response = self._lane_setup(draft, [
+                {"adapter_id": self.adapter.id, "generation_parameters": {}},
+                {"adapter_id": second.id, "generation_parameters": {}},
+            ])
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertEqual([lane["adapter"]["id"] for lane in response.json()["lanes"]], [self.adapter.id, second.id])
+
+    def test_frozen_snapshot_survives_later_edit_and_blocks_delete(self):
+        draft = self.ready_draft()
+        with self._registered_adapter(), self._eligible_adapter():
+            created = self._lane_setup(draft, [{"adapter_id": self.adapter.id, "generation_parameters": {}}])
+        self.assertEqual(created.status_code, 201, created.text)
+        frozen_snapshot = created.json()["frozen_snapshot"]
+        edited = self.client.put(
+            f"/api/drafts/{draft['id']}/snapshot",
+            json={"base_revision": draft["revision"], "title": "Edited after initialization", "rounds": draft["rounds"]},
+        )
+        self.assertEqual(edited.status_code, 200, edited.text)
+        reopened = self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{created.json()['id']}")
+        self.assertEqual(reopened.json()["frozen_snapshot"], frozen_snapshot)
+        deletion = self.client.request("DELETE", f"/api/drafts/{draft['id']}", json={"base_revision": edited.json()["revision"]})
+        self.assertEqual(deletion.status_code, 409, deletion.text)
+        self.assertEqual(self.client.get(f"/api/drafts/{draft['id']}").status_code, 200)
 
     def test_one_lane_tracer_initializes_and_reopens(self):
         draft = self.ready_draft()
