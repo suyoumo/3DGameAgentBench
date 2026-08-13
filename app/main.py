@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.database import init_db
-from app.routers import eval_router, model_router, leaderboard_router, suite_router, experiment_router
+from app.routers import authoring_router, eval_router, model_router, leaderboard_router, suite_router, experiment_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
@@ -86,6 +86,7 @@ app.include_router(model_router.router)
 app.include_router(leaderboard_router.router)
 app.include_router(suite_router.router)
 app.include_router(experiment_router.router)
+app.include_router(authoring_router.router)
 
 
 @app.get("/api/runtime-config")

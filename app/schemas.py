@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 from pydantic import BaseModel, Field, model_validator
 
 # Older channel names → the vocabulary the judge prompt routes on.
@@ -120,3 +121,88 @@ class HarnessInfo(BaseModel):
     binary: str
     available: bool = True
     generation_parameters: dict[str, dict[str, float | int]] = Field(default_factory=dict)
+
+
+class DraftDocumentPayload(BaseModel):
+    title: str = ""
+    rounds: list["DraftRoundPayload"] = Field(default_factory=list)
+
+
+class DraftScoringPointPayload(BaseModel):
+    id: str | None = None
+    point_id: str = ""
+    category: str | None = None
+    operation: str = ""
+    expected_result: str = ""
+
+
+DraftCategory = Literal["new", "regression", "absence"]
+
+
+class DraftSaveScoringPointPayload(DraftScoringPointPayload):
+    category: DraftCategory | None = None
+
+
+class DraftRoundPayload(BaseModel):
+    id: str | None = None
+    turn_type: str = "build"
+    prompt: str = ""
+    scoring_points: list[DraftScoringPointPayload] = Field(default_factory=list)
+
+
+class DraftSaveRoundPayload(DraftRoundPayload):
+    scoring_points: list[DraftSaveScoringPointPayload] = Field(default_factory=list)
+
+
+class DraftSnapshotPayload(DraftDocumentPayload):
+    base_revision: int
+    rounds: list[DraftSaveRoundPayload] = Field(default_factory=list)
+
+
+class DraftRevisionPayload(BaseModel):
+    base_revision: int
+
+
+class DuplicateDraftRequest(DraftRevisionPayload):
+    pass
+
+
+class DraftIssueResponse(BaseModel):
+    code: str
+    message: str
+    location: str
+    field: str
+    round_id: str | None = None
+    round_position: int | None = None
+    scoring_point_id: str | None = None
+    scoring_point_position: int | None = None
+    visible_point_id: str | None = None
+    locations: list[dict] = Field(default_factory=list)
+
+
+class DraftSummaryResponse(BaseModel):
+    id: str
+    title: str
+    revision: int
+    validation_status: str
+    round_count: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class DraftHistoryEventResponse(BaseModel):
+    id: str
+    revision: int
+    action: str
+    detail_json: dict
+    created_at: datetime
+
+
+class DraftHistoryPageResponse(BaseModel):
+    items: list[DraftHistoryEventResponse]
+    has_more: bool
+
+
+class DraftSnapshotResponse(DraftSummaryResponse):
+    rounds: list[DraftRoundPayload]
+    issues: list[DraftIssueResponse]

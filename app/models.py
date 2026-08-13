@@ -102,3 +102,73 @@ class JudgeResult(Base):
     fusion_metadata_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     run: Mapped["ModelRun"] = relationship(back_populates="judge_results")
+
+
+class DraftTask(Base):
+    __tablename__ = "draft_tasks"
+    __table_args__ = (Index("ix_draft_tasks_status_updated", "validation_status", "updated_at"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    validation_status: Mapped[str] = mapped_column(String(30), nullable=False, default="incomplete")
+    created_at: Mapped[datetime] = mapped_column(default=_now)
+    updated_at: Mapped[datetime] = mapped_column(default=_now, onupdate=_now)
+
+    rounds: Mapped[list["DraftRound"]] = relationship(
+        back_populates="draft",
+        cascade="all, delete-orphan",
+        order_by="DraftRound.position",
+    )
+    edit_events: Mapped[list["DraftEditEvent"]] = relationship(
+        back_populates="draft",
+        cascade="all, delete-orphan",
+        order_by="DraftEditEvent.created_at",
+    )
+
+
+class DraftRound(Base):
+    __tablename__ = "draft_rounds"
+    __table_args__ = (Index("ix_draft_rounds_draft_position", "draft_id", "position"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    draft_id: Mapped[str] = mapped_column(String(36), ForeignKey("draft_tasks.id"), nullable=False)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    turn_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    prompt: Mapped[str] = mapped_column(Text, nullable=False, default="")
+
+    draft: Mapped["DraftTask"] = relationship(back_populates="rounds")
+    scoring_points: Mapped[list["DraftScoringPoint"]] = relationship(
+        back_populates="round",
+        cascade="all, delete-orphan",
+        order_by="DraftScoringPoint.position",
+    )
+
+
+class DraftScoringPoint(Base):
+    __tablename__ = "draft_scoring_points"
+    __table_args__ = (Index("ix_draft_points_round_position", "round_id", "position"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    round_id: Mapped[str] = mapped_column(String(36), ForeignKey("draft_rounds.id"), nullable=False)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    point_id: Mapped[str] = mapped_column(String(100), nullable=False, default="")
+    category: Mapped[str] = mapped_column(String(30), nullable=False, default="new")
+    operation: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    expected_result: Mapped[str] = mapped_column(Text, nullable=False, default="")
+
+    round: Mapped["DraftRound"] = relationship(back_populates="scoring_points")
+
+
+class DraftEditEvent(Base):
+    __tablename__ = "draft_edit_events"
+    __table_args__ = (Index("ix_draft_events_draft_revision", "draft_id", "revision"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    draft_id: Mapped[str] = mapped_column(String(36), ForeignKey("draft_tasks.id"), nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    action: Mapped[str] = mapped_column(String(100), nullable=False)
+    detail_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(default=_now)
+
+    draft: Mapped["DraftTask"] = relationship(back_populates="edit_events")
