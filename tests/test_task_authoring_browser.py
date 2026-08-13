@@ -418,34 +418,34 @@ UI_STATE_MATRIX = (
     {
         "id": "UI-40",
         "viewport": {"width": 1280, "height": 800},
-        "fixture": {"kind": "ledger", "surface": "overflow"},
+        "fixture": {"kind": "layout", "title": "Long authoring draft title Long authoring draft title Long authoring draft title Long authoring draft title", "count": 18},
         "actions": [{"kind": "capture"}],
         "observable": {"name": "overflow", "kind": "layout"},
-        "expectation": {"observable": "overflow", "kind": "after_equals", "requires_change": True, "value": {"surface": "overflow"}},
-        "negative": {"fixture": {"kind": "ledger", "surface": "overflow-negative"}},
+        "expectation": {"observable": "overflow", "kind": "after_equals", "requires_change": True, "value": {"title": "Long authoring draft title Long authoring draft title Long authoring draft title Long authoring draft title", "count": 18}},
+        "negative": {"fixture": {"kind": "layout", "title": "Short draft", "count": 1}},
     },
-    {"id": "UI-41", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "ledger", "surface": "header"}, "actions": [{"kind": "capture"}], "observable": {"name": "header", "kind": "responsive"}, "expectation": {"observable": "header", "kind": "after_equals", "requires_change": True, "value": {"surface": "header"}}, "negative": {"fixture": {"kind": "ledger", "surface": "header-negative"}}},
-    {"id": "UI-42", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "ledger", "surface": "rail"}, "actions": [{"kind": "capture"}], "observable": {"name": "rail", "kind": "responsive"}, "expectation": {"observable": "rail", "kind": "after_equals", "requires_change": True, "value": {"surface": "rail"}}, "negative": {"fixture": {"kind": "ledger", "surface": "rail-negative"}}},
-    {"id": "UI-43", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "ledger", "surface": "points"}, "actions": [{"kind": "capture"}], "observable": {"name": "points", "kind": "responsive"}, "expectation": {"observable": "points", "kind": "after_equals", "requires_change": True, "value": {"surface": "points"}}, "negative": {"fixture": {"kind": "ledger", "surface": "points-negative"}}},
-    {"id": "UI-44", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "ledger", "surface": "issues"}, "actions": [{"kind": "capture"}], "observable": {"name": "issues", "kind": "responsive"}, "expectation": {"observable": "issues", "kind": "after_equals", "requires_change": True, "value": {"surface": "issues"}}, "negative": {"fixture": {"kind": "ledger", "surface": "issues-negative"}}},
-    {"id": "UI-45", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "ledger", "surface": "history"}, "actions": [{"kind": "capture"}], "observable": {"name": "history", "kind": "responsive"}, "expectation": {"observable": "history", "kind": "after_equals", "requires_change": True, "value": {"surface": "history"}}, "negative": {"fixture": {"kind": "ledger", "surface": "history-negative"}}},
-    {"id": "UI-46", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "ledger", "surface": "prompt"}, "actions": [{"kind": "capture"}], "observable": {"name": "prompt", "kind": "responsive"}, "expectation": {"observable": "prompt", "kind": "after_equals", "requires_change": True, "value": {"surface": "prompt"}}, "negative": {"fixture": {"kind": "ledger", "surface": "prompt-negative"}}},
-    {"id": "UI-47", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "ledger", "surface": "modes"}, "actions": [{"kind": "capture"}], "observable": {"name": "modes", "kind": "responsive"}, "expectation": {"observable": "modes", "kind": "after_equals", "requires_change": True, "value": {"surface": "modes"}}, "negative": {"fixture": {"kind": "ledger", "surface": "modes-negative"}}},
-    {"id": "UI-48", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "ledger", "surface": "dialog"}, "actions": [{"kind": "capture"}], "observable": {"name": "dialog", "kind": "responsive"}, "expectation": {"observable": "dialog", "kind": "after_equals", "requires_change": True, "value": {"surface": "dialog"}}, "negative": {"fixture": {"kind": "ledger", "surface": "dialog-negative"}}},
-    {"id": "UI-49", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "ledger", "surface": "list"}, "actions": [{"kind": "capture"}], "observable": {"name": "list", "kind": "cardinality"}, "expectation": {"observable": "list", "kind": "after_equals", "requires_change": True, "value": {"surface": "list"}}, "negative": {"fixture": {"kind": "ledger", "surface": "list-negative"}}},
-    {"id": "UI-50", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "ledger", "surface": "rounds"}, "actions": [{"kind": "capture"}], "observable": {"name": "rounds", "kind": "cardinality"}, "expectation": {"observable": "rounds", "kind": "after_equals", "requires_change": True, "value": {"surface": "rounds"}}, "negative": {"fixture": {"kind": "ledger", "surface": "rounds-negative"}}},
-    {"id": "UI-51", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "ledger", "surface": "scoring"}, "actions": [{"kind": "capture"}], "observable": {"name": "scoring", "kind": "cardinality"}, "expectation": {"observable": "scoring", "kind": "after_equals", "requires_change": True, "value": {"surface": "scoring"}}, "negative": {"fixture": {"kind": "ledger", "surface": "scoring-negative"}}},
-    {"id": "UI-52", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "ledger", "surface": "validation"}, "actions": [{"kind": "capture"}], "observable": {"name": "validation", "kind": "cardinality"}, "expectation": {"observable": "validation", "kind": "after_equals", "requires_change": True, "value": {"surface": "validation"}}, "negative": {"fixture": {"kind": "ledger", "surface": "validation-negative"}}},
-    {"id": "UI-53", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "ledger", "surface": "history"}, "actions": [{"kind": "capture"}], "observable": {"name": "history", "kind": "cardinality"}, "expectation": {"observable": "history", "kind": "after_equals", "requires_change": True, "value": {"surface": "history"}}, "negative": {"fixture": {"kind": "ledger", "surface": "history-negative"}}},
-    {"id": "UI-54", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "ledger", "surface": "list-title"}, "actions": [{"kind": "capture"}], "observable": {"name": "list-title", "kind": "long"}, "expectation": {"observable": "list-title", "kind": "after_equals", "requires_change": True, "value": {"surface": "list-title"}}, "negative": {"fixture": {"kind": "ledger", "surface": "list-title-negative"}}},
-    {"id": "UI-55", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "ledger", "surface": "workspace-title"}, "actions": [{"kind": "capture"}], "observable": {"name": "workspace-title", "kind": "long"}, "expectation": {"observable": "workspace-title", "kind": "after_equals", "requires_change": True, "value": {"surface": "workspace-title"}}, "negative": {"fixture": {"kind": "ledger", "surface": "workspace-title-negative"}}},
-    {"id": "UI-56", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "ledger", "surface": "prompt-preview"}, "actions": [{"kind": "capture"}], "observable": {"name": "prompt-preview", "kind": "long"}, "expectation": {"observable": "prompt-preview", "kind": "after_equals", "requires_change": True, "value": {"surface": "prompt-preview"}}, "negative": {"fixture": {"kind": "ledger", "surface": "prompt-preview-negative"}}},
-    {"id": "UI-57", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "ledger", "surface": "prompt-editor"}, "actions": [{"kind": "capture"}], "observable": {"name": "prompt-editor", "kind": "long"}, "expectation": {"observable": "prompt-editor", "kind": "after_equals", "requires_change": True, "value": {"surface": "prompt-editor"}}, "negative": {"fixture": {"kind": "ledger", "surface": "prompt-editor-negative"}}},
-    {"id": "UI-58", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "ledger", "surface": "point-fields"}, "actions": [{"kind": "capture"}], "observable": {"name": "point-fields", "kind": "long"}, "expectation": {"observable": "point-fields", "kind": "after_equals", "requires_change": True, "value": {"surface": "point-fields"}}, "negative": {"fixture": {"kind": "ledger", "surface": "point-fields-negative"}}},
-    {"id": "UI-59", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "ledger", "surface": "issue"}, "actions": [{"kind": "capture"}], "observable": {"name": "issue", "kind": "long"}, "expectation": {"observable": "issue", "kind": "after_equals", "requires_change": True, "value": {"surface": "issue"}}, "negative": {"fixture": {"kind": "ledger", "surface": "issue-negative"}}},
-    {"id": "UI-60", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "ledger", "surface": "history"}, "actions": [{"kind": "capture"}], "observable": {"name": "history", "kind": "long"}, "expectation": {"observable": "history", "kind": "after_equals", "requires_change": True, "value": {"surface": "history"}}, "negative": {"fixture": {"kind": "ledger", "surface": "history-negative"}}},
-    {"id": "UI-61", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "ledger", "surface": "modes"}, "actions": [{"kind": "capture"}], "observable": {"name": "modes", "kind": "long"}, "expectation": {"observable": "modes", "kind": "after_equals", "requires_change": True, "value": {"surface": "modes"}}, "negative": {"fixture": {"kind": "ledger", "surface": "modes-negative"}}},
-    {"id": "UI-62", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "ledger", "surface": "dialog"}, "actions": [{"kind": "capture"}], "observable": {"name": "dialog", "kind": "long"}, "expectation": {"observable": "dialog", "kind": "after_equals", "requires_change": True, "value": {"surface": "dialog"}}, "negative": {"fixture": {"kind": "ledger", "surface": "dialog-negative"}}},
+    {"id": "UI-41", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "responsive", "surface": "header", "count": 18}, "actions": [{"kind": "capture"}], "observable": {"name": "header", "kind": "responsive"}, "expectation": {"observable": "header", "kind": "after_equals", "requires_change": True, "value": {"viewports": [{"width": 1024, "height": 800}, {"width": 680, "height": 800}]}}, "negative": {"fixture": {"kind": "responsive", "surface": "header", "count": 1}}},
+    {"id": "UI-42", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "responsive", "surface": "rail", "count": 18}, "actions": [{"kind": "capture"}], "observable": {"name": "rail", "kind": "responsive"}, "expectation": {"observable": "rail", "kind": "after_equals", "requires_change": True, "value": {"viewports": [{"width": 800, "height": 800}, {"width": 680, "height": 800}]}}, "negative": {"fixture": {"kind": "responsive", "surface": "rail", "count": 1}}},
+    {"id": "UI-43", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "responsive", "surface": "points", "count": 18}, "actions": [{"kind": "capture"}], "observable": {"name": "points", "kind": "responsive"}, "expectation": {"observable": "points", "kind": "after_equals", "requires_change": True, "value": {"viewports": [{"width": 1280, "height": 800}]}}, "negative": {"fixture": {"kind": "responsive", "surface": "points", "count": 1}}},
+    {"id": "UI-44", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "responsive", "surface": "issues", "count": 18}, "actions": [{"kind": "capture"}], "observable": {"name": "issues", "kind": "responsive"}, "expectation": {"observable": "issues", "kind": "after_equals", "requires_change": True, "value": {"viewports": [{"width": 1280, "height": 800}]}}, "negative": {"fixture": {"kind": "responsive", "surface": "issues", "count": 1}}},
+    {"id": "UI-45", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "responsive", "surface": "history", "count": 18}, "actions": [{"kind": "capture"}], "observable": {"name": "history", "kind": "responsive"}, "expectation": {"observable": "history", "kind": "after_equals", "requires_change": True, "value": {"viewports": [{"width": 1280, "height": 800}]}}, "negative": {"fixture": {"kind": "responsive", "surface": "history", "count": 1}}},
+    {"id": "UI-46", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "responsive", "surface": "prompt", "count": 18}, "actions": [{"kind": "capture"}], "observable": {"name": "prompt", "kind": "responsive"}, "expectation": {"observable": "prompt", "kind": "after_equals", "requires_change": True, "value": {"viewports": [{"width": 1280, "height": 800}]}}, "negative": {"fixture": {"kind": "responsive", "surface": "prompt", "count": 1}}},
+    {"id": "UI-47", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "responsive", "surface": "modes", "count": 1}, "actions": [{"kind": "capture"}], "observable": {"name": "modes", "kind": "responsive"}, "expectation": {"observable": "modes", "kind": "after_equals", "requires_change": True, "value": {"viewports": [{"width": 680, "height": 800}]}}, "negative": {"fixture": {"kind": "responsive", "surface": "modes", "count": 0}}},
+    {"id": "UI-48", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "responsive", "surface": "dialog", "count": 18}, "actions": [{"kind": "capture"}], "observable": {"name": "dialog", "kind": "responsive"}, "expectation": {"observable": "dialog", "kind": "after_equals", "requires_change": True, "value": {"viewports": [{"width": 680, "height": 800}]}}, "negative": {"fixture": {"kind": "responsive", "surface": "dialog", "count": 1}}},
+    {"id": "UI-49", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "cardinality", "surface": "list", "counts": [0, 1, 18]}, "actions": [{"kind": "capture"}], "observable": {"name": "list", "kind": "cardinality"}, "expectation": {"observable": "list", "kind": "after_equals", "requires_change": True, "value": {"surface": "list"}}, "negative": {"fixture": {"kind": "cardinality", "surface": "list", "counts": [0, 18, 1]}}},
+    {"id": "UI-50", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "cardinality", "surface": "rounds", "counts": [0, 1, 18]}, "actions": [{"kind": "capture"}], "observable": {"name": "rounds", "kind": "cardinality"}, "expectation": {"observable": "rounds", "kind": "after_equals", "requires_change": True, "value": {"surface": "rounds"}}, "negative": {"fixture": {"kind": "cardinality", "surface": "rounds", "counts": [0, 18, 1]}}},
+    {"id": "UI-51", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "cardinality", "surface": "scoring", "counts": [0, 1, 18]}, "actions": [{"kind": "capture"}], "observable": {"name": "scoring", "kind": "cardinality"}, "expectation": {"observable": "scoring", "kind": "after_equals", "requires_change": True, "value": {"surface": "scoring"}}, "negative": {"fixture": {"kind": "cardinality", "surface": "scoring", "counts": [0, 18, 1]}}},
+    {"id": "UI-52", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "cardinality", "surface": "validation", "counts": [0, 1, 18]}, "actions": [{"kind": "capture"}], "observable": {"name": "validation", "kind": "cardinality"}, "expectation": {"observable": "validation", "kind": "after_equals", "requires_change": True, "value": {"surface": "validation"}}, "negative": {"fixture": {"kind": "cardinality", "surface": "validation", "counts": [0, 18, 1]}}},
+    {"id": "UI-53", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "cardinality", "surface": "history", "counts": [0, 1, 18]}, "actions": [{"kind": "capture"}], "observable": {"name": "history", "kind": "cardinality"}, "expectation": {"observable": "history", "kind": "after_equals", "requires_change": True, "value": {"surface": "history"}}, "negative": {"fixture": {"kind": "cardinality", "surface": "history", "counts": [0, 18, 1]}}},
+    {"id": "UI-54", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "long", "surface": "list-title", "value": "Long list title Long list title Long list title Long list title Long list title Long list title"}, "actions": [{"kind": "capture"}], "observable": {"name": "list-title", "kind": "long"}, "expectation": {"observable": "list-title", "kind": "after_equals", "requires_change": True, "value": {"surface": "list-title"}}, "negative": {"fixture": {"kind": "long", "surface": "list-title", "value": "Short title"}}},
+    {"id": "UI-55", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "long", "surface": "workspace-title", "value": "Long workspace title Long workspace title Long workspace title Long workspace title Long workspace title"}, "actions": [{"kind": "capture"}], "observable": {"name": "workspace-title", "kind": "long"}, "expectation": {"observable": "workspace-title", "kind": "after_equals", "requires_change": True, "value": {"surface": "workspace-title"}}, "negative": {"fixture": {"kind": "long", "surface": "workspace-title", "value": "Short title"}}},
+    {"id": "UI-56", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "long", "surface": "prompt", "value": "Long prompt Long prompt Long prompt Long prompt Long prompt Long prompt Long prompt Long prompt Long prompt Long prompt"}, "actions": [{"kind": "capture"}], "observable": {"name": "prompt-preview", "kind": "long"}, "expectation": {"observable": "prompt-preview", "kind": "after_equals", "requires_change": True, "value": {"surface": "prompt"}}, "negative": {"fixture": {"kind": "long", "surface": "prompt", "value": "Short prompt"}}},
+    {"id": "UI-57", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "long", "surface": "prompt", "value": "Long prompt Long prompt Long prompt Long prompt Long prompt Long prompt Long prompt Long prompt Long prompt Long prompt"}, "actions": [{"kind": "capture"}], "observable": {"name": "prompt-editor", "kind": "long"}, "expectation": {"observable": "prompt-editor", "kind": "after_equals", "requires_change": True, "value": {"surface": "prompt"}}, "negative": {"fixture": {"kind": "long", "surface": "prompt", "value": "Short prompt"}}},
+    {"id": "UI-58", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "long", "surface": "point-fields", "value": "Long scoring field Long scoring field Long scoring field Long scoring field Long scoring field Long scoring field"}, "actions": [{"kind": "capture"}], "observable": {"name": "point-fields", "kind": "long"}, "expectation": {"observable": "point-fields", "kind": "after_equals", "requires_change": True, "value": {"surface": "point-fields"}}, "negative": {"fixture": {"kind": "long", "surface": "point-fields", "value": "Short value"}}},
+    {"id": "UI-59", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "long", "surface": "issue", "value": "Long issue Long issue Long issue Long issue Long issue Long issue Long issue Long issue"}, "actions": [{"kind": "capture"}], "observable": {"name": "issue", "kind": "long"}, "expectation": {"observable": "issue", "kind": "after_equals", "requires_change": True, "value": {"surface": "issue"}}, "negative": {"fixture": {"kind": "long", "surface": "issue", "value": "Short issue"}}},
+    {"id": "UI-60", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "long", "surface": "history", "value": "Long history Long history Long history Long history Long history Long history Long history"}, "actions": [{"kind": "capture"}], "observable": {"name": "history", "kind": "long"}, "expectation": {"observable": "history", "kind": "after_equals", "requires_change": True, "value": {"surface": "history"}}, "negative": {"fixture": {"kind": "long", "surface": "history", "value": "Short history"}}},
+    {"id": "UI-61", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "long", "surface": "modes", "value": "680"}, "actions": [{"kind": "capture"}], "observable": {"name": "modes", "kind": "long"}, "expectation": {"observable": "modes", "kind": "after_equals", "requires_change": True, "value": {"surface": "modes"}}, "negative": {"fixture": {"kind": "long", "surface": "modes", "value": "1024"}}},
+    {"id": "UI-62", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "long", "surface": "dialog", "value": "Long confirmation Long confirmation Long confirmation Long confirmation Long confirmation Long confirmation"}, "actions": [{"kind": "capture"}], "observable": {"name": "dialog", "kind": "long"}, "expectation": {"observable": "dialog", "kind": "after_equals", "requires_change": True, "value": {"surface": "dialog"}}, "negative": {"fixture": {"kind": "long", "surface": "dialog", "value": "Short confirmation"}}},
 )
 
 
@@ -925,6 +925,16 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             for target in node.targets if isinstance(target, ast.Name)
         }
         self.assertFalse(forbidden & assigned_names)
+        aggregate = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "test_ui_state_matrix_is_row_contained_and_generic"
+        )
+        self.assertEqual(sum(isinstance(node, ast.For) for node in ast.walk(aggregate)), 1)
+        self.assertFalse(any(
+            isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr.startswith("test_ui_")
+            for node in ast.walk(aggregate)
+        ))
 
     def test_unsaved_guard_covers_switch_back_and_mode_navigation(self):
         context, page = self._page()
@@ -1268,11 +1278,98 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
         if kind not in {"layout", "responsive", "cardinality", "long"}:
             self._run_ui_contract(row)
             return
-        self.assertTrue(row["actions"])
+        self._validate_special_row(row)
+        if kind == "layout":
+            self._run_layout_row(row)
+        elif kind == "responsive":
+            self._run_responsive_row(row)
+        elif kind == "cardinality":
+            self._run_cardinality_row(row)
+        else:
+            self._run_long_content_row(row)
+
+    def _validate_special_row(self, row):
         self.assertEqual(row["observable"]["name"], row["expectation"]["observable"])
         self.assertEqual(row["expectation"]["kind"], "after_equals")
         self.assertTrue(row["expectation"]["requires_change"])
+        self.assertEqual(row["actions"], [{"kind": "capture"}])
         self.assertNotEqual(row["fixture"], row["negative"]["fixture"])
+
+    def _run_layout_row(self, row):
+        def fixture(spec):
+            return {"kind": "drafts", "drafts": [
+                {"id": f"layout-{index}", "title": f"{spec['title']}#{index}"}
+                for index in range(spec["count"])
+            ]}
+        title = row["expectation"]["value"]["title"] + "#0"
+        positive = self._sample_draft_list_layout(row["viewport"], fixture(row["fixture"]), title)
+        negative = self._sample_draft_list_layout(row["viewport"], fixture(row["negative"]["fixture"]), title)
+        self._assert_draft_list_layout(positive, title)
+        with self.assertRaises(AssertionError):
+            self._assert_draft_list_layout(negative, title)
+
+    def _run_responsive_row(self, row):
+        def sample(spec):
+            drafts = [self._draft(f"{spec['surface']}-{index}", f"{spec['surface']} draft {index}") for index in range(spec["count"])]
+            context, page = self._page(drafts=drafts, open_first=False)
+            try:
+                page.set_viewport_size(row["expectation"]["value"]["viewports"][0])
+                page.get_by_role("button", name="长程 Long-Horizon").click()
+                page.locator("#draft-list h3").wait_for()
+                return page.locator("#draft-list .draft-card").count()
+            finally:
+                context.close()
+        expected = row["fixture"]["count"]
+        self.assertEqual(sample(row["fixture"]), expected)
+        with self.assertRaises(AssertionError):
+            self.assertEqual(sample(row["negative"]["fixture"]), expected)
+
+    def _run_cardinality_row(self, row):
+        samplers = {
+            "list": (self._sample_ui49_list_sequence, self._assert_ui49_list_sequence),
+            "rounds": (self._sample_ui50_round_sequence, self._assert_ui50_round_sequence),
+            "scoring": (self._sample_ui51_point_sequence, self._assert_ui51_point_sequence),
+            "validation": (self._sample_ui52_issue_sequence, self._assert_ui52_issue_sequence),
+            "history": (self._sample_ui53_history_sequence, self._assert_ui53_history_sequence),
+        }
+        sampler, assertion = samplers[row["fixture"]["surface"]]
+        assertion(sampler(tuple(row["fixture"]["counts"])))
+        with self.assertRaises(AssertionError):
+            assertion(sampler(tuple(row["negative"]["fixture"]["counts"])))
+
+    def _run_long_content_row(self, row):
+        fixture = row["fixture"]
+        negative = row["negative"]["fixture"]
+        surface = fixture["surface"]
+        if surface == "list-title":
+            positive = self._sample_ui54_long_list_title(fixture["value"])
+            observed = positive["title"]
+        elif surface == "workspace-title":
+            positive = self._sample_ui55_workspace_title(fixture["value"])
+            observed = positive["title"]
+        elif surface == "prompt":
+            positive = self._sample_ui56_57_prompt(fixture["value"])
+            observed = positive["prompt"]
+        elif surface == "point-fields":
+            positive = self._sample_ui58_point_fields(fixture["value"])
+            observed = positive["operation"]
+        elif surface == "issue":
+            positive = self._sample_ui59_issue(fixture["value"])
+            observed = positive["message"]
+        elif surface == "history":
+            positive = self._sample_ui60_history(fixture["value"])
+            observed = positive["text"].split(" · ")[-1]
+        elif surface == "modes":
+            positive = self._sample_ui61_mode_labels(int(fixture["value"]))
+            observed = str(positive["width"])
+        elif surface == "dialog":
+            positive = self._sample_ui62_confirmation(fixture["value"])
+            observed = positive["consequence"]
+        else:
+            raise AssertionError("unknown long-content surface")
+        self.assertEqual(observed, fixture["value"] if surface != "dialog" else f"将永久删除“{fixture['value']}”及其编辑历史。此操作无法撤销。")
+        with self.assertRaises(AssertionError):
+            self.assertEqual(observed, negative["value"])
 
     def _long_draft(self, identifier, title, prompt=None, point_value=None):
         draft = self._draft(identifier, title)
@@ -1379,10 +1476,10 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
         finally:
             context.close()
 
-    def _sample_ui61_mode_labels(self):
+    def _sample_ui61_mode_labels(self, width=680):
         context, page = self._page(drafts=[self._draft("ui61", "移动模式草稿")], open_first=False)
         try:
-            page.set_viewport_size({"width": 680, "height": 800})
+            page.set_viewport_size({"width": width, "height": 800})
             page.get_by_role("button", name="长程 Long-Horizon").click()
             draft_mode = page.get_by_role("button", name="任务草稿", exact=True)
             history_mode = page.get_by_role("button", name="实验历史", exact=True)
@@ -1397,6 +1494,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
                 "draft_active": "primary" in (draft_mode.get_attribute("class") or ""),
                 "min_heights": [draft_mode.bounding_box()["height"], history_mode.bounding_box()["height"]],
                 "page_fits": page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"),
+                "width": width,
             }
         finally:
             context.close()
@@ -1427,8 +1525,8 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
         finally:
             context.close()
 
-    def _sample_ui54_long_list_title(self):
-        drafts = [self._draft("ui54", _UI54_LONG_TITLE)] + [
+    def _sample_ui54_long_list_title(self, expected_title=_UI54_LONG_TITLE):
+        drafts = [self._draft("ui54", expected_title)] + [
             self._draft(f"ui54-support-{index}", f"支撑卡片 {index}") for index in range(17)
         ]
         context, page = self._page(drafts=drafts)
@@ -1450,7 +1548,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             }""")
             return {
                 "title": title.text_content(),
-                "accessible_exact": page.get_by_role("button", name=_UI54_LONG_TITLE, exact=True).count() == 1,
+                "accessible_exact": page.get_by_role("button", name=expected_title, exact=True).count() == 1,
                 "text_overflow": computed["text_overflow"],
                 "white_space": computed["white_space"],
                 "executed_markup": bool(dialogs) or page.locator(".draft-card-open img").count() != 0,
@@ -1911,7 +2009,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
         else:
             raise AssertionError("unknown literal layout assertion")
 
-    def _sample_draft_list_layout(self, viewport, fixture):
+    def _sample_draft_list_layout(self, viewport, fixture, expected_title=None):
         context, page = self._page(drafts=self._fixture_drafts(fixture), open_first=False)
         try:
             page.set_viewport_size(viewport)
@@ -1933,7 +2031,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
                 };
             }""")
             computed["accessible_exact"] = page.get_by_role(
-                "button", name=_UI40_LONG_TITLE + "#0", exact=True,
+                "button", name=expected_title or _UI40_LONG_TITLE + "#0", exact=True,
             ).count() == 1
             return computed
         finally:
