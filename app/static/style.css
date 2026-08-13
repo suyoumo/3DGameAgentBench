@@ -283,6 +283,10 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .lane-summary details { margin-top: 0.75rem; overflow-wrap: anywhere; }
 .lane-provenance-card { border-top: 1px solid #333; margin-top: 0.75rem; padding-top: 0.75rem; overflow-wrap: anywhere; }
 .lane-provenance-card ul { padding-left: 1.25rem; }
+.lane-execution { display: grid; gap: 0.6rem; margin-top: 0.75rem; min-width: 0; }
+.lane-attempt-ledger { max-height: 180px; margin: 0; overflow: auto; padding-left: 1.25rem; }
+.lane-execution-log { max-height: 200px; margin: 0; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
+.lane-execution iframe { border: 1px solid #333; min-height: 240px; width: 100%; }
 .lane-incomplete { color: #ffb74d; overflow-wrap: anywhere; }
 .lane-adapter-card code { display: inline-block; max-width: 100%; margin: 0.15rem 0.25rem 0.15rem 0; overflow-x: auto; vertical-align: middle; white-space: nowrap; }
 @media (max-width: 1199px) { .lane-workspace-body { grid-template-columns: 264px minmax(0, 1fr); } .lane-summary { grid-column: 1 / -1; } }
@@ -304,6 +308,7 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
     .lane-scoring-rail { display: flex; gap: 0.5rem; overflow-x: auto; overflow-y: visible; }
     .lane-scoring-rail > h3 { min-width: max-content; }
     .lane-scoring-rail > section { min-width: 220px; }
+    .lane-execution-log { max-height: 176px; }
 }
 
 /* ── Long-Horizon experiments ─────────────────────────────────────────── */

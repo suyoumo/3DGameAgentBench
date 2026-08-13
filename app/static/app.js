@@ -884,15 +884,36 @@ function renderLaneSummary(draft) {
         ];
         const laneDetails = document.createElement('ul'); details.forEach(text => { const item = document.createElement('li'); item.textContent = text; laneDetails.appendChild(item); }); card.appendChild(laneDetails);
         const execution = document.createElement('section'); execution.className = 'lane-execution';
-        const attempts = document.createElement('p'); attempts.textContent = 'No attempts yet'; execution.appendChild(attempts);
-        const log = document.createElement('pre'); log.className = 'lane-execution-log'; log.textContent = 'No harness output yet'; execution.appendChild(log);
-        const start = document.createElement('button'); start.type = 'button'; start.className = 'primary'; start.textContent = 'Start round'; start.disabled = lane.adapter.execution_eligible === false;
-        start.addEventListener('click', () => startLaneRound(draft, lane)); execution.appendChild(start); card.appendChild(execution);
+        const state = lane.execution || {status: 'ready', attempts: [], logs: []};
+        const attempts = Array.isArray(state.attempts) ? state.attempts : [];
+        const ledger = document.createElement('ol'); ledger.className = 'lane-attempt-ledger';
+        if (!attempts.length) { const empty = document.createElement('p'); empty.textContent = 'No attempts yet'; execution.appendChild(empty); }
+        attempts.forEach(attempt => { const item = document.createElement('li'); item.textContent = `${attempt.status || 'unknown'}${attempt.reason ? `: ${attempt.reason}` : ''}`; ledger.appendChild(item); });
+        execution.appendChild(ledger);
+        const lines = (Array.isArray(state.logs) ? state.logs : []).join('\n').split('\n');
+        let bounded = lines.slice(-200); while (new TextEncoder().encode(bounded.join('\n')).length > 24 * 1024) bounded = bounded.slice(1);
+        const log = document.createElement('pre'); log.className = 'lane-execution-log'; log.textContent = bounded.length ? bounded.join('\n') : 'No harness output yet'; execution.appendChild(log);
+        if (state.status === 'running') { const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = 'Cancel'; cancel.addEventListener('click', () => showCancelDialog(cancel)); execution.appendChild(cancel); }
+        else if (state.status === 'failed' || state.status === 'cancelled' || state.status === 'timed_out' || state.status === 'interrupted') { const retry = document.createElement('button'); retry.type = 'button'; retry.textContent = 'Retry'; execution.appendChild(retry); }
+        else { const start = document.createElement('button'); start.type = 'button'; start.className = 'primary'; start.textContent = 'Start round'; start.disabled = lane.adapter.execution_eligible === false; start.addEventListener('click', () => startLaneRound(draft, lane)); execution.appendChild(start); }
+        const checkpoint = state.checkpoint;
+        if (checkpoint?.status === 'ready' && checkpoint.verified && typeof checkpoint.preview_url === 'string') { const iframe = document.createElement('iframe'); iframe.title = 'Checkpoint preview'; iframe.src = checkpoint.preview_url; iframe.loading = 'lazy'; iframe.setAttribute('sandbox', 'allow-scripts allow-pointer-lock'); execution.appendChild(iframe); }
+        card.appendChild(execution);
         const namespaces = document.createElement('details'); const label = document.createElement('summary'); label.textContent = '\u670d\u52a1\u7aef\u6240\u6709\u7a7a\u95f4\u786e\u8ba4'; namespaces.appendChild(label);
         ['workspace', 'state', 'log', 'checkpoint'].forEach(kind => { const item = document.createElement('p'); item.textContent = `${kind}: ${lane.namespaces[kind]}`; namespaces.appendChild(item); });
         card.appendChild(namespaces); summary.appendChild(card);
     });
     return summary;
+}
+
+function showCancelDialog(returnFocus) {
+    const host = document.createElement('div'); host.className = 'draft-dialog-backdrop';
+    const dialog = document.createElement('section'); dialog.className = 'draft-dialog'; dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal', 'true'); dialog.setAttribute('aria-label', 'Cancel running round');
+    const title = document.createElement('h3'); title.textContent = 'Cancel running round';
+    const close = document.createElement('button'); close.type = 'button'; close.textContent = 'Close';
+    const dismiss = () => { host.remove(); returnFocus.focus(); };
+    close.addEventListener('click', dismiss); dialog.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); dismiss(); } });
+    dialog.append(title, close); host.appendChild(dialog); document.body.appendChild(host); close.focus();
 }
 
 function renderLaneWorkspace() {
