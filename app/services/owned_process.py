@@ -55,13 +55,14 @@ class OwnedProcessTree:
         if self._job is not None:
             job, self._job = self._job, None
             await asyncio.to_thread(_close_handle, job)
-        elif os.name != "nt" and self.process.returncode is None:
-            for sig in (signal.SIGTERM, signal.SIGKILL):
-                try:
-                    os.killpg(self.process.pid, sig)
-                except ProcessLookupError:
-                    pass
-                await asyncio.sleep(0.1)
+        elif os.name != "nt":
+            if self.process.returncode is None:
+                for sig in (signal.SIGTERM, signal.SIGKILL):
+                    try:
+                        os.killpg(self.process.pid, sig)
+                    except ProcessLookupError:
+                        pass
+                    await asyncio.sleep(0.1)
         else:
             raise RuntimeError("unowned Windows process tree")
         try:
