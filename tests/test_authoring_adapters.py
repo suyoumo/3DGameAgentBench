@@ -53,6 +53,19 @@ class AuthoringAdapterTests(unittest.TestCase):
             "adapter probes and authoring rounds need one shared owned-process factory",
         )
 
+    def test_completed_posix_process_reaps_without_windows_ownership_error(self):
+        from app.services import owned_process
+
+        class CompletedProcess:
+            returncode = 0
+
+            async def wait(self):
+                return self.returncode
+
+        tree = owned_process.OwnedProcessTree(CompletedProcess())
+        with patch.object(owned_process, "os", SimpleNamespace(name="posix")):
+            asyncio.run(tree.terminate_and_reap())
+
     def test_timed_probe_terminates_complete_descendant_tree(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             temporary_root = Path(temporary_directory)
