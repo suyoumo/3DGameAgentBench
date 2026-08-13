@@ -117,12 +117,15 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             }],
         }
 
-    def _page(self, *, draft=None, lane_set=None, adapters=None, hold=None):
+    def _page(self, *, draft=None, drafts=None, lane_set=None, lane_sets=None, adapters=None, hold=None):
         context = self.browser.new_context(viewport={"width": 1280, "height": 800})
         page = context.new_page()
         document = draft or self._draft()
+        documents = drafts or [document]
         page.add_init_script("window.__laneDraft = " + json.dumps(document))
+        page.add_init_script("window.__laneDrafts = " + json.dumps({item["id"]: item for item in documents}))
         page.add_init_script("window.__laneSet = " + json.dumps(lane_set or self._lane_set()))
+        page.add_init_script("window.__laneSets = " + json.dumps(lane_sets or {}))
         page.add_init_script("window.__laneHold = " + json.dumps(hold))
         if adapters is not None:
             page.add_init_script("window.__laneAdapters = " + json.dumps(adapters))
@@ -146,22 +149,39 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
                     window.__laneRequests.push({url: String(url), path, method: options.method || 'GET', body: options.body || null});
                     if (path === '/api/runtime-config') return response({});
                     if (path === '/api/harnesses' || path === '/api/experiments') return response([]);
-                    if (path === '/api/drafts') return response([{id: window.__laneDraft.id, title: window.__laneDraft.title, revision: 7, validation_status: 'ready', round_count: 5, created_at: window.__laneDraft.created_at, updated_at: window.__laneDraft.updated_at}]);
-                    if (path === '/api/drafts/lane-draft') return response(window.__laneDraft);
-                    if (path === '/api/drafts/lane-draft/history') return response({items: [], has_more: false});
+                    if (path === '/api/drafts') return response(Object.values(window.__laneDrafts).map(draft => ({id: draft.id, title: draft.title, revision: draft.revision, validation_status: 'ready', round_count: draft.round_count, created_at: draft.created_at, updated_at: draft.updated_at})));
+                    const draftMatch = path.match(/^\\/api\\/drafts\\/([^/]+)(?:\\/(.*))?$/);
+                    const activeDraft = draftMatch && window.__laneDrafts[draftMatch[1]];
+                    if (activeDraft && !draftMatch[2]) return response(activeDraft);
+                    if (activeDraft && draftMatch[2] === 'history') return response({items: [], has_more: false});
                     if (path === '/api/drafts/validate') return response([]);
-                    if (path === '/api/drafts/lane-draft/adapters') return maybeHold('adapters', window.__laneAdapters || {registry_status: 'available', adapters: [{id: 'fixture-built-in', display_name: 'Fixture Built-in', kind: 'built_in', available: true, eligible: true, version: 'fixture-cli 1.0', argv: ['--safe'], prompt_transport: 'stdin', cwd_binding: 'workspace', version_probe_argv: ['--version'], generation_parameters: {temperature: {min: 0, max: 1, step: 0.1}}, capabilities: {network: false}, environment_policy_id: 'fixture-policy', environment_allowlist: ['FIXTURE_MODE']} ]}) || response(window.__laneAdapters || {registry_status: 'available', adapters: [{id: 'fixture-built-in', display_name: 'Fixture Built-in', kind: 'built_in', available: true, eligible: true, version: 'fixture-cli 1.0', argv: ['--safe'], prompt_transport: 'stdin', cwd_binding: 'workspace', version_probe_argv: ['--version'], generation_parameters: {temperature: {min: 0, max: 1, step: 0.1}}, capabilities: {network: false}, environment_policy_id: 'fixture-policy', environment_allowlist: ['FIXTURE_MODE']} ]});
-                    if (path === '/api/drafts/lane-draft/lane-sets' && options.method === 'POST') return maybeHold('setup', window.__laneSet) || response(window.__laneSet);
-                    if (path.startsWith('/api/drafts/lane-draft/lane-sets/')) return maybeHold('reopen', window.__laneSet) || response(window.__laneSet);
+                    const laneSet = window.__laneSets[activeDraft?.id] || window.__laneSet;
+                    const defaultAdapters = {registry_status: 'available', adapters: [{id: 'fixture-built-in', display_name: 'Fixture Built-in', kind: 'built_in', available: true, eligible: true, version: 'fixture-cli 1.0', argv: ['--safe'], prompt_transport: 'stdin', cwd_binding: 'workspace', version_probe_argv: ['--version'], generation_parameters: {temperature: {min: 0, max: 1, step: 0.1}}, capabilities: {network: false}, environment_policy_id: 'fixture-policy', environment_allowlist: ['FIXTURE_MODE']} ]};
+                    if (activeDraft && draftMatch[2] === 'adapters') return maybeHold('adapters', window.__laneAdapters || defaultAdapters) || response(window.__laneAdapters || defaultAdapters);
+                    if (activeDraft && draftMatch[2] === 'lane-sets' && options.method === 'POST') return maybeHold('setup', laneSet) || response(laneSet);
+                    if (activeDraft && draftMatch[2]?.startsWith('lane-sets/')) return maybeHold('reopen', laneSet) || response(laneSet);
                     return new Response('', {status: 404});
                 };
             })();
         """)
         page.goto(self.origin, wait_until="networkidle")
         page.get_by_role("button", name="\u957f\u7a0b Long-Horizon").click()
-        page.get_by_role("button", name=document["title"]).click()
+        page.get_by_role("button", name=document["title"], exact=True).click()
         page.get_by_role("button", name="配置对比 Lane").wait_for()
         return context, page
+
+    @staticmethod
+    def _saved_ready_draft():
+        draft = AuthoringLaneBrowserTests._draft()
+        draft.update({"id": "lane-draft-b", "title": "Lane-ready task B", "revision": 3})
+        return draft
+
+    @staticmethod
+    def _lane_set_for(draft, lane_set_id):
+        lane_set = AuthoringLaneBrowserTests._lane_set()
+        lane_set.update({"id": lane_set_id, "draft_id": draft["id"], "draft_revision": draft["revision"]})
+        lane_set["frozen_snapshot"].update({"id": draft["id"], "title": draft["title"], "revision": draft["revision"]})
+        return lane_set
 
     @staticmethod
     def _two_lane_set():
@@ -205,6 +225,31 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             page.get_by_role("button", name="配置对比 Lane").click()
             page.get_by_text("Lane 2").wait_for()
             self.assertEqual(page.locator(".lane-provenance-card").count(), 2)
+        finally:
+            context.close()
+
+    def test_switching_saved_ready_drafts_clears_old_lane_state_before_initializing_new_lane_set(self):
+        draft_a = self._draft()
+        draft_b = self._saved_ready_draft()
+        lane_set_a = self._lane_set_for(draft_a, "lane-set-a")
+        lane_set_b = self._lane_set_for(draft_b, "lane-set-b")
+        context, page = self._page(drafts=[draft_a, draft_b], lane_sets={draft_a["id"]: lane_set_a, draft_b["id"]: lane_set_b})
+        try:
+            page.get_by_role("button", name="配置对比 Lane").click()
+            page.get_by_role("checkbox", name="Fixture Built-in").check()
+            self.assertTrue(page.get_by_role("button", name="初始化 Lane 1").is_enabled(), "draft B must not inherit draft A's completed lane state")
+            page.get_by_role("button", name="初始化 Lane 1").click()
+            page.get_by_text("已初始化 · 尚未执行").wait_for()
+            page.get_by_role("button", name="返回任务草稿").click()
+            page.get_by_role("button", name="长程 Long-Horizon").click()
+            page.get_by_role("button", name="Lane-ready task B").click()
+            page.get_by_role("button", name="配置对比 Lane").click()
+            page.get_by_role("checkbox", name="Fixture Built-in").check()
+            self.assertTrue(page.get_by_role("button", name="初始化 Lane 1").is_enabled(), "draft B must not inherit draft A's completed lane state")
+            page.get_by_role("button", name="初始化 Lane 1").click()
+            page.wait_for_function("draftState.laneSet?.id === 'lane-set-b'")
+            self.assertEqual(page.evaluate("draftState.laneBinding.lane_set_id"), "lane-set-b")
+            self.assertTrue(page.evaluate("localStorage.getItem('authoring-lane-set:lane-draft-b:3')") .startswith("{"))
         finally:
             context.close()
 
@@ -378,6 +423,12 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
 
     def test_ui2_01_through_24_execute_literal_positive_and_controlled_negative_rows(self):
         self._run_ui2_matrix()
+
+    def test_ui2_executor_uses_runtime_fixture_observable_instead_of_title_injection(self):
+        row = UI_CONSIDERATIONS_MATRIX[1]
+        self.assertNotIn('draft["title"] = expectation', Path(__file__).read_text(encoding="utf-8"))
+        self.assertTrue(self._execute_ui2_row(row, negative=False))
+        self.assertFalse(self._execute_ui2_row(row, negative=True))
 
     def test_ui2_executor_ast_forbids_unused_fields_special_cases_and_source_substitutes(self):
         source = Path(__file__).read_text(encoding="utf-8")
