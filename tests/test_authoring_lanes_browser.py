@@ -176,3 +176,12 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             self.assertFalse(any(word in page.content() for word in ("强制启用", "忽略安全", "手动能力")))
         finally:
             context.close()
+
+    def test_stale_adapter_response_cannot_replace_active_draft(self):
+        context, page = self._page()
+        try:
+            page.get_by_role("button", name="配置对比 Lane").click()
+            page.get_by_role("button", name="返回任务草稿").click()
+            self.assertEqual(page.get_by_text("Fixture Built-in").count(), 0)
+        finally:
+            context.close()
