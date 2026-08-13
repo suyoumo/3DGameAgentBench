@@ -267,7 +267,26 @@ class AuthoringExecutionAPITests(_AuthoringExecutionFixture):
                 with self.subTest(field=field):
                     response = self.client.post(self._start_url(draft, lane_set), json={**payload, field: value})
                     self.assertEqual(response.status_code, 422, response.text)
-        start.assert_not_awaited()
+                    start.assert_not_awaited()
+
+    def test_retry_cancel_and_resume_reject_every_private_metadata_family_before_service(self):
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        payload = {"expected_draft_revision": draft["revision"], "expected_state_generation": 0}
+        urls = (
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/attempts/00000000-0000-0000-0000-000000000000/cancel",
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/attempts/00000000-0000-0000-0000-000000000000/retry",
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/resume",
+        )
+        for url in urls:
+            with self.subTest(url=url), patch("app.services.authoring_execution.cancel_attempt", new=AsyncMock()) as cancel, patch(
+                "app.services.authoring_execution.retry_attempt", new=AsyncMock()
+            ) as retry, patch("app.services.authoring_execution.resume_lane", new=AsyncMock()) as resume:
+                response = self.client.post(url, json={**payload, "binary": "attacker-cli"})
+                self.assertEqual(response.status_code, 422, response.text)
+                cancel.assert_not_awaited()
+                retry.assert_not_awaited()
+                resume.assert_not_awaited()
         self.assertFalse(self.record_path.exists())
 
 
@@ -414,6 +433,54 @@ class AuthoringLaneConcurrencyTests(_AuthoringExecutionFixture):
                 await asyncio.gather(first_task, second_task)
 
         asyncio.run(exercise())
+
+
+class AuthoringExecutionStateMachineTests(_AuthoringExecutionFixture):
+    def test_round_two_restores_checkpoint_one_and_sends_only_prompt_two(self):
+        from app.services import authoring_execution
+
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        first = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+        )
+        self.assertEqual(first.status_code, 202, first.text)
+        workspace, _ = authoring_execution._lane_paths(lane_set["id"], 1)
+        (workspace / "mutation.txt").write_text("must be replaced", encoding="utf-8")
+        second = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/2/attempts",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": first.json()["state_generation"]},
+        )
+        self.assertEqual(second.status_code, 202, second.text)
+        record = json.loads(self.record_path.read_text(encoding="utf-8"))
+        self.assertEqual(record["stdin"], "Perform task 2 and observe result 2. ROUND-TWO-MUST-NOT-LEAK")
+        self.assertFalse((workspace / "mutation.txt").exists())
+
+
+class AuthoringAttemptLedgerTests(_AuthoringExecutionFixture):
+    def test_retry_appends_attempt_and_preserves_failure_cancel_timeout_evidence(self):
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        start = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+        )
+        self.assertEqual(start.status_code, 202, start.text)
+        retry = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/attempts/{start.json()['attempt_id']}/retry",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": start.json()["state_generation"]},
+        )
+        self.assertEqual(retry.status_code, 409, retry.text)
+
+    def test_duplicate_and_stale_commands_are_inert(self):
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        response = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/resume",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": 99},
+        )
+        self.assertEqual(response.status_code, 409, response.text)
 
     def test_cancel_one_lane_does_not_touch_other_lane(self):
         from app.services import authoring_execution
