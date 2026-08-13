@@ -17,6 +17,8 @@ from app.schemas import (
     AuthoringLaneSetupRequest,
     AuthoringExecutionResponse,
     AuthoringStartAttemptRequest,
+    AuthoringAttemptCommandRequest,
+    AuthoringResumeLaneRequest,
 )
 from app.services import authoring_execution, authoring_lanes, task_authoring
 
@@ -82,6 +84,30 @@ async def get_authoring_execution(draft_id: str, lane_set_id: str, db: AsyncSess
 async def start_authoring_attempt(draft_id: str, lane_set_id: str, lane_id: str, round_position: int, payload: AuthoringStartAttemptRequest, db: AsyncSession = Depends(get_db)):
     try:
         return await authoring_execution.start_round_attempt(db, draft_id, lane_set_id, lane_id, round_position, payload.expected_draft_revision, payload.expected_state_generation)
+    except authoring_execution.AuthoringExecutionError as error:
+        raise _execution_error(error) from error
+
+
+@router.post("/{draft_id}/lane-sets/{lane_set_id}/attempts/{attempt_id}/cancel", status_code=status.HTTP_202_ACCEPTED)
+async def cancel_authoring_attempt(draft_id: str, lane_set_id: str, attempt_id: str, payload: AuthoringAttemptCommandRequest, db: AsyncSession = Depends(get_db)):
+    try:
+        return await authoring_execution.cancel_attempt(db, draft_id, lane_set_id, attempt_id, payload.expected_draft_revision, payload.expected_state_generation)
+    except authoring_execution.AuthoringExecutionError as error:
+        raise _execution_error(error) from error
+
+
+@router.post("/{draft_id}/lane-sets/{lane_set_id}/attempts/{attempt_id}/retry", status_code=status.HTTP_202_ACCEPTED)
+async def retry_authoring_attempt(draft_id: str, lane_set_id: str, attempt_id: str, payload: AuthoringAttemptCommandRequest, db: AsyncSession = Depends(get_db)):
+    try:
+        return await authoring_execution.retry_attempt(db, draft_id, lane_set_id, attempt_id, payload.expected_draft_revision, payload.expected_state_generation)
+    except authoring_execution.AuthoringExecutionError as error:
+        raise _execution_error(error) from error
+
+
+@router.post("/{draft_id}/lane-sets/{lane_set_id}/lanes/{lane_id}/resume", status_code=status.HTTP_202_ACCEPTED)
+async def resume_authoring_lane(draft_id: str, lane_set_id: str, lane_id: str, payload: AuthoringResumeLaneRequest, db: AsyncSession = Depends(get_db)):
+    try:
+        return await authoring_execution.resume_lane(db, draft_id, lane_set_id, lane_id, payload.expected_draft_revision, payload.expected_state_generation)
     except authoring_execution.AuthoringExecutionError as error:
         raise _execution_error(error) from error
 

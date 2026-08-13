@@ -247,6 +247,7 @@ class AuthoringLaneExecution(Base):
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="ready")
     next_round_position: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     active_attempt_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    blocking_reason_code: Mapped[str | None] = mapped_column(String(40), nullable=True)
     state_generation: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(default=_now)
     updated_at: Mapped[datetime] = mapped_column(default=_now, onupdate=_now)
@@ -285,6 +286,31 @@ class AuthoringRoundAttempt(Base):
 
     lane: Mapped["AuthoringLane"] = relationship(back_populates="attempts")
     checkpoint: Mapped["AuthoringCheckpoint | None"] = relationship(back_populates="attempt", uselist=False)
+    events: Mapped[list["AuthoringAttemptEvent"]] = relationship(
+        back_populates="attempt", cascade="all, delete-orphan", order_by="AuthoringAttemptEvent.sequence",
+    )
+
+
+class AuthoringAttemptEvent(Base):
+    __tablename__ = "authoring_attempt_events"
+    __table_args__ = (
+        UniqueConstraint("attempt_id", "sequence", name="uq_authoring_attempt_event_sequence"),
+        Index("ix_authoring_attempt_events_attempt_sequence", "attempt_id", "sequence"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    attempt_id: Mapped[str] = mapped_column(String(36), ForeignKey("authoring_round_attempts.id"), nullable=False)
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    event_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    from_status: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    to_status: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    reason_code: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    message: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    state_generation: Mapped[int] = mapped_column(Integer, nullable=False)
+    metadata_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    occurred_at: Mapped[datetime] = mapped_column(default=_now)
+
+    attempt: Mapped["AuthoringRoundAttempt"] = relationship(back_populates="events")
 
 
 class AuthoringCheckpoint(Base):

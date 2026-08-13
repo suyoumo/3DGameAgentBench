@@ -287,6 +287,24 @@ class AuthoringStartAttemptRequest(BaseModel):
     expected_state_generation: int = Field(ge=0)
 
 
+class AuthoringAttemptCommandRequest(AuthoringStartAttemptRequest):
+    pass
+
+
+class AuthoringResumeLaneRequest(AuthoringStartAttemptRequest):
+    pass
+
+
+class AuthoringExecutionReadQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class AuthoringExecutionEventsQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    after_event_sequence: int | None = Field(default=None, ge=0)
+
+
 class AuthoringBoundedLogResponse(BaseModel):
     line_count: int
     byte_count: int
@@ -319,6 +337,14 @@ class AuthoringRoundAttemptResponse(BaseModel):
     finished_at: datetime | None = None
 
 
+class AuthoringAttemptEventResponse(BaseModel):
+    sequence: int
+    event_type: str
+    reason_code: str | None = None
+    state_generation: int
+    occurred_at: datetime
+
+
 class AuthoringLaneExecutionResponse(BaseModel):
     lane_id: str
     status: str
@@ -327,6 +353,8 @@ class AuthoringLaneExecutionResponse(BaseModel):
     attempts: list[AuthoringRoundAttemptResponse]
     checkpoints: list[AuthoringCheckpointResponse]
     available_actions: list[str]
+    blocking_reason: dict | None = None
+    preview_url: str | None = None
 
 
 class AuthoringExecutionResponse(BaseModel):

@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.models import AuthoringCheckpoint, AuthoringLane, AuthoringLaneExecution, AuthoringLaneSet, AuthoringRoundAttempt
+from app.models import AuthoringAttemptEvent, AuthoringCheckpoint, AuthoringLane, AuthoringLaneExecution, AuthoringLaneSet, AuthoringRoundAttempt
 from app.config import settings
 from app.services import authoring_adapters, authoring_lanes
 from app.services.owned_process import OwnedProcessSpec, run_owned_process
@@ -117,6 +117,52 @@ def _publish_checkpoint(workspace: Path, checkpoints: Path, attempt: AuthoringRo
         raise
 
 
+def _checkpoint_path(checkpoints: Path, checkpoint: AuthoringCheckpoint) -> Path:
+    return checkpoints / f"cp-{checkpoint.round_position}-{checkpoint.attempt_id}"
+
+
+def _verify_checkpoint(checkpoints: Path, checkpoint: AuthoringCheckpoint) -> bool:
+    root = _checkpoint_path(checkpoints, checkpoint)
+    manifest_path = root / ".manifest.json"
+    if root.is_symlink() or not root.is_dir() or not manifest_path.is_file() or manifest_path.is_symlink():
+        return False
+    try:
+        raw = manifest_path.read_bytes()
+        manifest = json.loads(raw)
+        if not isinstance(manifest, list) or _hash_bytes(raw) != checkpoint.manifest_sha256:
+            return False
+        artifact = []
+        for item in manifest:
+            if not isinstance(item, dict) or not isinstance(item.get("path"), str) or not isinstance(item.get("sha256"), str):
+                return False
+            source = (root / item["path"]).resolve()
+            if not source.is_relative_to(root.resolve()) or not source.is_file() or source.is_symlink():
+                return False
+            payload = source.read_bytes()
+            if _hash_bytes(payload) != item["sha256"] or len(payload) != item.get("size"):
+                return False
+            artifact.append(f"{item['path']}:{item['sha256']}\n".encode("utf-8"))
+        return (root / checkpoint.entry_path).is_file() and _hash_bytes(b"".join(artifact)) == checkpoint.artifact_sha256
+    except (OSError, ValueError, json.JSONDecodeError):
+        return False
+
+
+def _restore_checkpoint(workspace: Path, checkpoints: Path, checkpoint: AuthoringCheckpoint) -> None:
+    source = _checkpoint_path(checkpoints, checkpoint)
+    if not _verify_checkpoint(checkpoints, checkpoint):
+        raise AuthoringExecutionError("checkpoint_invalid")
+    replacement = workspace.with_name(f"{workspace.name}.restore-{uuid.uuid4().hex}")
+    shutil.copytree(source, replacement, ignore=shutil.ignore_patterns(".manifest.json"))
+    if workspace.exists():
+        shutil.rmtree(workspace)
+    os.replace(replacement, workspace)
+
+
+async def _append_event(db: AsyncSession, attempt: AuthoringRoundAttempt, event_type: str, generation: int, *, from_status: str | None = None, to_status: str | None = None, reason_code: str | None = None) -> None:
+    sequence = (await db.scalar(select(func.count(AuthoringAttemptEvent.id)).where(AuthoringAttemptEvent.attempt_id == attempt.id))) + 1
+    db.add(AuthoringAttemptEvent(attempt_id=attempt.id, sequence=sequence, event_type=event_type, from_status=from_status, to_status=to_status, reason_code=reason_code, state_generation=generation))
+
+
 async def _load_lane(db: AsyncSession, draft_id: str, lane_set_id: str, lane_id: str) -> tuple[AuthoringLaneSet, AuthoringLane]:
     result = await db.execute(
         select(AuthoringLaneSet)
@@ -148,18 +194,26 @@ async def start_round_attempt(db: AsyncSession, draft_id: str, lane_set_id: str,
     if lane.execution is None:
         db.add(execution)
         await db.flush()
-    if execution.state_generation != expected_state_generation or execution.status not in {"ready", "succeeded"} or execution.next_round_position != round_position:
+    if execution.state_generation != expected_state_generation or execution.status not in {"ready", "succeeded", "failed", "cancelled", "timed_out", "interrupted"} or execution.next_round_position != round_position:
         raise AuthoringExecutionError("stale_state")
     prompt = _round_prompt(lane_set, round_position)
     ordinal = (await db.scalar(select(func.count(AuthoringRoundAttempt.id)).where(AuthoringRoundAttempt.lane_id == lane.id, AuthoringRoundAttempt.round_position == round_position))) + 1
     predecessor = (await db.scalar(select(AuthoringCheckpoint).where(AuthoringCheckpoint.lane_id == lane.id, AuthoringCheckpoint.round_position == round_position - 1))) if round_position > 1 else None
-    if round_position > 1 and predecessor is None:
-        raise AuthoringExecutionError("predecessor_missing")
+    workspace, checkpoints = _lane_paths(lane_set.id, lane.ordinal)
+    if round_position > 1:
+        if predecessor is None:
+            raise AuthoringExecutionError("predecessor_missing")
+        try:
+            _restore_checkpoint(workspace, checkpoints, predecessor)
+        except AuthoringExecutionError:
+            execution.status, execution.active_attempt_id, execution.blocking_reason_code = "blocked", None, "checkpoint_invalid"
+            await db.commit()
+            raise
     attempt = AuthoringRoundAttempt(lane_id=lane.id, round_position=round_position, attempt_ordinal=ordinal, status="starting", predecessor_checkpoint_id=predecessor.id if predecessor else None, prompt_sha256=_hash_bytes(prompt.encode("utf-8")), adapter_id=lane.adapter_id, adapter_version=lane.adapter_version, generation_parameters_json=lane.generation_parameters_json, environment_policy_id=lane.environment_policy_id, owner_token=secrets.token_hex(16), started_at=_now())
     db.add(attempt)
     execution.status, execution.active_attempt_id, execution.state_generation = "starting", attempt.id, execution.state_generation + 1
+    await _append_event(db, attempt, "admitted", execution.state_generation, to_status="starting")
     await db.commit()
-    workspace, checkpoints = _lane_paths(lane_set.id, lane.ordinal)
     try:
         binary, argv, env, stdin = _snapshot_invocation(lane, workspace, prompt)
         exit_code, lines, line_count, byte_count, truncated = await _run_owned_process(binary, argv, workspace, env, stdin)
@@ -174,18 +228,52 @@ async def start_round_attempt(db: AsyncSession, draft_id: str, lane_set_id: str,
         db.add(checkpoint)
         attempt.status, attempt.finished_at = "succeeded", _now()
         execution.status, execution.active_attempt_id, execution.next_round_position, execution.state_generation = "succeeded", None, round_position + 1, execution.state_generation + 1
+        await _append_event(db, attempt, "published", execution.state_generation, from_status="starting", to_status="succeeded")
         await db.commit()
     except AuthoringExecutionError as error:
         terminal_status = "timed_out" if error.code == "wall_timeout" else "failed"
         attempt.status, attempt.terminal_reason, attempt.finished_at = terminal_status, error.code, _now()
         execution.status, execution.active_attempt_id, execution.state_generation = terminal_status, None, execution.state_generation + 1
+        await _append_event(db, attempt, "terminal", execution.state_generation, from_status="starting", to_status=terminal_status, reason_code=error.code)
         await db.commit()
         raise
     except asyncio.CancelledError:
         attempt.status, attempt.terminal_reason, attempt.finished_at = "cancelled", "cancelled", _now()
         execution.status, execution.active_attempt_id, execution.state_generation = "cancelled", None, execution.state_generation + 1
+        await _append_event(db, attempt, "terminal", execution.state_generation, from_status="starting", to_status="cancelled", reason_code="cancelled")
         await db.commit()
         raise
+    return {"attempt_id": attempt.id, "state_generation": execution.state_generation}
+
+
+async def retry_attempt(db: AsyncSession, draft_id: str, lane_set_id: str, attempt_id: str, expected_draft_revision: int, expected_state_generation: int) -> dict:
+    attempt = await db.scalar(select(AuthoringRoundAttempt).where(AuthoringRoundAttempt.id == attempt_id))
+    if attempt is None or attempt.status not in {"failed", "cancelled", "timed_out", "interrupted"}:
+        raise AuthoringExecutionError("stale_state")
+    lane_set, lane = await _load_lane(db, draft_id, lane_set_id, attempt.lane_id)
+    return await start_round_attempt(db, draft_id, lane_set.id, lane.id, attempt.round_position, expected_draft_revision, expected_state_generation)
+
+
+async def resume_lane(db: AsyncSession, draft_id: str, lane_set_id: str, lane_id: str, expected_draft_revision: int, expected_state_generation: int) -> dict:
+    lane_set, lane = await _load_lane(db, draft_id, lane_set_id, lane_id)
+    execution = lane.execution
+    if execution is None:
+        raise AuthoringExecutionError("stale_state")
+    return await start_round_attempt(db, draft_id, lane_set.id, lane.id, execution.next_round_position, expected_draft_revision, expected_state_generation)
+
+
+async def cancel_attempt(db: AsyncSession, draft_id: str, lane_set_id: str, attempt_id: str, expected_draft_revision: int, expected_state_generation: int) -> dict:
+    attempt = await db.scalar(select(AuthoringRoundAttempt).where(AuthoringRoundAttempt.id == attempt_id))
+    if attempt is None:
+        raise AuthoringExecutionError("not_found")
+    lane_set, lane = await _load_lane(db, draft_id, lane_set_id, attempt.lane_id)
+    execution = lane.execution
+    if lane_set.draft_revision != expected_draft_revision or execution is None or execution.state_generation != expected_state_generation or execution.active_attempt_id != attempt.id:
+        raise AuthoringExecutionError("stale_state")
+    attempt.status, attempt.terminal_reason, attempt.finished_at = "cancelled", "cancelled", _now()
+    execution.status, execution.active_attempt_id, execution.state_generation = "cancelled", None, execution.state_generation + 1
+    await _append_event(db, attempt, "cancelled", execution.state_generation, from_status="cancelling", to_status="cancelled", reason_code="cancelled")
+    await db.commit()
     return {"attempt_id": attempt.id, "state_generation": execution.state_generation}
 
 
@@ -198,13 +286,14 @@ def _checkpoint_projection(item: AuthoringCheckpoint) -> dict:
 
 
 async def get_execution_projection(db: AsyncSession, draft_id: str, lane_set_id: str) -> dict:
-    result = await db.execute(select(AuthoringLaneSet).where(AuthoringLaneSet.id == lane_set_id, AuthoringLaneSet.draft_id == draft_id).options(selectinload(AuthoringLaneSet.lanes).selectinload(AuthoringLane.execution), selectinload(AuthoringLaneSet.lanes).selectinload(AuthoringLane.attempts), selectinload(AuthoringLaneSet.lanes).selectinload(AuthoringLane.checkpoints)))
+    result = await db.execute(select(AuthoringLaneSet).where(AuthoringLaneSet.id == lane_set_id, AuthoringLaneSet.draft_id == draft_id).options(selectinload(AuthoringLaneSet.lanes).selectinload(AuthoringLane.execution), selectinload(AuthoringLaneSet.lanes).selectinload(AuthoringLane.attempts).selectinload(AuthoringRoundAttempt.events), selectinload(AuthoringLaneSet.lanes).selectinload(AuthoringLane.checkpoints)))
     lane_set = result.unique().scalar_one_or_none()
     if lane_set is None:
         raise AuthoringExecutionError("not_found")
     lanes = []
     for lane in sorted(lane_set.lanes, key=lambda item: item.ordinal):
         execution = lane.execution or AuthoringLaneExecution(lane_id=lane.id)
-        action = ["start"] if execution.status in {"ready", "succeeded"} else []
-        lanes.append({"lane_id": lane.id, "status": execution.status, "next_round_position": execution.next_round_position, "state_generation": execution.state_generation, "attempts": [_attempt_projection(item) for item in reversed(lane.attempts)], "checkpoints": [_checkpoint_projection(item) for item in lane.checkpoints], "available_actions": action})
+        blocked = execution.blocking_reason_code == "checkpoint_invalid"
+        action = ["refresh_state"] if blocked else ["start"] if execution.status in {"ready", "succeeded", "failed", "cancelled", "timed_out", "interrupted"} else []
+        lanes.append({"lane_id": lane.id, "status": execution.status, "next_round_position": execution.next_round_position, "state_generation": execution.state_generation, "attempts": [_attempt_projection(item) for item in reversed(lane.attempts)], "checkpoints": [_checkpoint_projection(item) for item in lane.checkpoints], "available_actions": action, "blocking_reason": {"code": "checkpoint_invalid", "message": "Checkpoint verification failed. Restore the verified checkpoint before continuing."} if blocked else None, "preview_url": None})
     return {"lane_set_id": lane_set.id, "draft_id": lane_set.draft_id, "draft_revision": lane_set.draft_revision, "lanes": lanes}
