@@ -1254,7 +1254,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
                     assertion(sampler((0, 18, 1)))
 
 
-    def test_ui_state_matrix_01_through_62(self):
+    def test_ui_state_matrix_is_row_contained_and_generic(self):
         actual = [row["id"] for row in UI_STATE_MATRIX]
         self.assertEqual(tuple(actual), tuple(f"UI-{number:02d}" for number in range(1, 63)), "literal ordered UI-01..UI-62 ledger is required")
         recorded = []
