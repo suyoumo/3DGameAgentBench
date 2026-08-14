@@ -1059,7 +1059,7 @@ function showCancelDialog(returnFocus, lane, state, confirm) {
 function reviewState() {
     if (!draftState.authoringReview) draftState.authoringReview = {
         generation: 0, activeKey: null, projection: null, selected: null, previewLoaded: false,
-        forms: {}, pending: {}, stale: {}, status: '', readError: false, loading: null, returnFocus: null,
+        forms: {}, pending: {}, stale: {}, status: '', statusKind: '', readError: false, loading: null, returnFocus: null,
     };
     return draftState.authoringReview;
 }
@@ -1096,10 +1096,12 @@ function reviewSelectionFromExecution() {
 }
 
 function reviewTargetsFromExecution() {
-    return (draftState.laneExecution?.lanes || []).flatMap(lane => (lane.checkpoints || [])
+    return (draftState.laneExecution?.lanes || []).flatMap((lane, index) => (lane.checkpoints || [])
         .filter(checkpoint => checkpoint.publish_state === 'ready' && checkpoint.preview_url)
-        .map(checkpoint => ({lane_id: lane.lane_id, round_position: checkpoint.round_position, checkpoint_id: checkpoint.id})))
-        .sort((left, right) => left.lane_id.localeCompare(right.lane_id) || left.round_position - right.round_position || left.checkpoint_id.localeCompare(right.checkpoint_id));
+        .map(checkpoint => ({lane_id: lane.lane_id, lane_ordinal: lane.ordinal ?? index + 1,
+            round_position: checkpoint.round_position, checkpoint_id: checkpoint.id})))
+        .sort((left, right) => left.round_position - right.round_position
+            || left.lane_ordinal - right.lane_ordinal || left.checkpoint_id.localeCompare(right.checkpoint_id));
 }
 
 function reviewSelectionMatchesActiveKey(selection, activeKey) {
@@ -1117,10 +1119,10 @@ async function loadAuthoringReview(draft = draftState.active) {
         if (!response.ok) throw new Error('review projection failed');
         const projection = await response.json();
         if (!reviewOperationIsCurrent(sequence, draft, projection.active_key) || !reviewSelectionMatchesActiveKey(selected, projection.active_key)) return;
-        review.projection = projection; review.activeKey = projection.active_key; review.status = ''; renderLaneWorkspace();
+        review.projection = projection; review.activeKey = projection.active_key; review.status = ''; review.statusKind = ''; renderLaneWorkspace();
     } catch (_) {
         if (reviewOperationIsCurrent(sequence, draft, review.activeKey || {draft_id: draft.id, lane_set_id: draftState.laneSet?.id, frozen_revision: draft.revision, ...selected})) {
-            review.readError = true; review.status = '无法读取评审投影；请刷新或返回执行。'; renderLaneWorkspace();
+            review.readError = true; review.status = '无法读取复核工作区。不会加载其他 Lane 的文件，也不会覆盖已有人工结论；请检查连接后刷新。'; review.statusKind = 'error'; renderLaneWorkspace();
         }
     } finally {
         if (review.loading === sequence) review.loading = null;
@@ -1164,10 +1166,10 @@ function mountAuthoringReviewPreview(host, checkpoint, url, loadButton) {
 
 function renderBlockedReviewCell(item) {
     const article = document.createElement('section'); article.className = 'manual-verdict-cell blocked-review-cell'; article.dataset.ui = 'blocked-review-cell'; article.dataset.lane = item.lane_id;
-    appendReviewText(article, 'p', `Blocking: ${item.blocking?.code || 'checkpoint_not_ready'}`);
-    appendReviewText(article, 'p', 'This checkpoint is not ready for manual review.');
-    const refresh = document.createElement('button'); refresh.type = 'button'; refresh.textContent = 'Refresh'; refresh.addEventListener('click', () => loadAuthoringReview());
-    const returnToExecution = document.createElement('button'); returnToExecution.type = 'button'; returnToExecution.textContent = 'Return to execution'; returnToExecution.addEventListener('click', () => document.querySelector('[data-ui="execution-lane"]')?.scrollIntoView({block: 'start'}));
+    appendReviewText(article, 'p', `阻断原因：${item.blocking?.code || 'checkpoint_not_ready'}`, 'review-blocking-code');
+    appendReviewText(article, 'p', '此处缺少可追溯的 Lane、评分点版本或制品哈希。请返回运行对比并刷新。');
+    const refresh = document.createElement('button'); refresh.type = 'button'; refresh.textContent = '刷新复核'; refresh.addEventListener('click', () => loadAuthoringReview());
+    const returnToExecution = document.createElement('button'); returnToExecution.type = 'button'; returnToExecution.textContent = '返回运行对比'; returnToExecution.addEventListener('click', () => document.querySelector('[data-ui="execution-lane"]')?.scrollIntoView({block: 'start'}));
     article.append(refresh, returnToExecution); return article;
 }
 
@@ -1178,19 +1180,25 @@ function renderReviewCell(item) {
 function renderManualReviewCell(item) {
     const cell = item.cell; const review = reviewState(); const key = reviewCellKey(cell); const formState = review.forms[key] || (review.forms[key] = {reviewer: '', verdict: cell.latest_revision?.verdict || 'untested', note: cell.latest_revision?.note || '', dirty: false});
     const article = document.createElement('section'); article.className = 'manual-verdict-cell'; article.dataset.ui = 'manual-verdict-cell'; article.dataset.lane = cell.lane_id;
-    const identity = appendReviewText(article, 'p', `Lane ${cell.lane_ordinal} · ${cell.adapter_id} ${cell.adapter_version} · cp${cell.original_round_position} · ${shortHash(cell.artifact_sha256)}`, 'review-cell-identity'); identity.id = `review-cell-${key}`;
-    const status = appendReviewText(article, 'p', cell.latest_revision ? `已保存：${cell.latest_revision.verdict}` : '未保存：untested', 'review-save-status'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite'); status.setAttribute('aria-atomic', 'true');
+    article.classList.toggle('is-dirty', Boolean(formState.dirty)); article.classList.add(`verdict-${formState.verdict}`);
+    const identity = appendReviewText(article, 'p', `Lane ${cell.lane_ordinal} · ${cell.adapter_id} ${cell.adapter_version} · cp${cell.original_round_position} · Checkpoint ${shortHash(cell.checkpoint_id)} · 制品 SHA-256 ${shortHash(cell.artifact_sha256)} · 评分点 SHA-256 ${shortHash(cell.scoring_point_content_sha256)}`, 'review-cell-identity'); identity.id = `review-cell-${key}`; identity.title = `Checkpoint ${cell.checkpoint_id}\n制品 SHA-256 ${cell.artifact_sha256}\n评分点 SHA-256 ${cell.scoring_point_content_sha256}`;
+    const source = appendReviewText(article, 'span', '人工结论', 'review-source-chip'); source.dataset.ui = 'manual-source';
+    const statusText = review.pending[key] ? '正在保存本格人工结论…' : (cell.latest_revision ? `已保存：${cell.latest_revision.verdict}` : '未保存：untested');
+    const status = appendReviewText(article, 'p', statusText, 'review-save-status'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite'); status.setAttribute('aria-atomic', 'true');
+    if (formState.dirty && !review.pending[key]) appendReviewText(article, 'p', '有未保存的人工结论', 'review-dirty-status');
     const stale = review.stale[key];
     if (stale) {
-        appendReviewText(article, 'p', '服务器已有较新的人工结论；请按当前选择重新填写。').setAttribute('role', 'alert');
+        article.classList.add('is-stale'); appendReviewText(article, 'p', '服务器上的人工结论已更新。已显示服务器版本；请明确选择“按当前选择重新填写”后再保存。').setAttribute('role', 'alert');
         const apply = document.createElement('button'); apply.type = 'button'; apply.dataset.ui = 'review-reapply'; apply.textContent = '按当前选择重新填写'; apply.addEventListener('click', () => applyStaleReviewChoice(item)); article.appendChild(apply);
     } else if (item.writable) {
         const fieldset = document.createElement('fieldset'); fieldset.setAttribute('role', 'radiogroup'); fieldset.disabled = Boolean(review.pending[key]);
         const legend = document.createElement('legend'); legend.textContent = `人工结论：${cell.scoring_point_id} / Lane ${cell.lane_ordinal} / cp${cell.original_round_position}`; fieldset.appendChild(legend);
-        ['pass', 'fail', 'untested'].forEach(verdict => { const label = document.createElement('label'); const radio = document.createElement('input'); radio.type = 'radio'; radio.name = `review-${key}`; radio.value = verdict; radio.checked = formState.verdict === verdict; radio.addEventListener('change', () => { formState.verdict = verdict; formState.dirty = true; }); label.append(radio, document.createTextNode(verdict)); fieldset.appendChild(label); });
-        const reviewerLabel = document.createElement('label'); reviewerLabel.textContent = 'Reviewer'; const reviewer = document.createElement('input'); reviewer.value = formState.reviewer; reviewer.addEventListener('input', () => { formState.reviewer = reviewer.value; formState.dirty = true; }); reviewerLabel.appendChild(reviewer);
-        const noteLabel = document.createElement('label'); noteLabel.textContent = 'Observation note'; const note = document.createElement('textarea'); note.value = formState.note; note.addEventListener('input', () => { formState.note = note.value; formState.dirty = true; }); noteLabel.appendChild(note);
-        const save = document.createElement('button'); save.type = 'button'; save.className = 'primary'; save.textContent = review.pending[key] ? '正在保存…' : 'Save'; save.dataset.reviewKey = key; save.setAttribute('aria-describedby', identity.id); save.disabled = review.pending[key]; save.addEventListener('click', () => saveAuthoringReviewCell(item, save)); article.append(fieldset, reviewerLabel, noteLabel, save);
+        const markDirty = () => { formState.dirty = true; article.classList.add('is-dirty'); if (!article.querySelector('.review-dirty-status')) appendReviewText(article, 'p', '有未保存的人工结论', 'review-dirty-status'); };
+        ['pass', 'fail', 'untested'].forEach(verdict => { const label = document.createElement('label'); const radio = document.createElement('input'); radio.type = 'radio'; radio.name = `review-${key}`; radio.value = verdict; radio.checked = formState.verdict === verdict; radio.addEventListener('change', () => { formState.verdict = verdict; markDirty(); }); label.append(radio, document.createTextNode(verdict)); fieldset.appendChild(label); });
+        const reviewerLabel = document.createElement('label'); reviewerLabel.textContent = '复核署名（仅作归属，不代表已验证身份）'; const reviewer = document.createElement('input'); reviewer.dataset.ui = 'reviewer-input'; reviewer.dataset.reviewKey = key; reviewer.placeholder = '输入本次复核显示名'; reviewer.required = true; reviewer.value = formState.reviewer; reviewer.addEventListener('input', () => { formState.reviewer = reviewer.value; formState.reviewerError = ''; markDirty(); }); reviewerLabel.appendChild(reviewer);
+        if (formState.reviewerError) { const error = appendReviewText(article, 'p', formState.reviewerError, 'reviewer-required'); error.dataset.ui = 'reviewer-required'; error.setAttribute('role', 'alert'); reviewer.setAttribute('aria-describedby', error.id = `reviewer-error-${key}`); }
+        const noteLabel = document.createElement('label'); noteLabel.textContent = '观察备注'; const note = document.createElement('textarea'); note.dataset.ui = 'review-note'; note.value = formState.note; note.addEventListener('input', () => { formState.note = note.value; markDirty(); }); noteLabel.appendChild(note);
+        const save = document.createElement('button'); save.type = 'button'; save.className = 'primary'; save.textContent = review.pending[key] ? '正在保存本格人工结论…' : '保存本格人工结论'; save.dataset.reviewKey = key; save.setAttribute('aria-describedby', identity.id); save.disabled = review.pending[key]; save.addEventListener('click', () => saveAuthoringReviewCell(item, save)); article.append(fieldset, reviewerLabel, noteLabel, save);
     } else appendReviewText(article, 'p', '此结论当前不可写；请刷新或返回执行。');
     const history = document.createElement('details'); history.className = 'review-history'; history.dataset.ui = 'manual-history'; const historyTitle = document.createElement('summary'); historyTitle.textContent = '人工结论历史（只读）'; history.appendChild(historyTitle); const list = document.createElement('ol'); if (!cell.history.length) appendReviewText(list, 'li', '暂无人工结论历史。'); cell.history.forEach(entry => appendReviewText(list, 'li', `${entry.generation} · ${entry.reviewer_display_name} · ${entry.verdict} · ${entry.note || '无备注'} · ${entry.server_recorded_at}`)); history.appendChild(list);
     const evidence = document.createElement('details'); evidence.className = 'automated-evidence'; evidence.dataset.ui = 'automated-evidence'; const evidenceTitle = document.createElement('summary'); evidenceTitle.textContent = '确定性证据（只读）'; evidence.appendChild(evidenceTitle); appendReviewText(evidence, 'p', cell.evidence?.items?.length ? '存在只读自动证据。' : '暂无已关联证据'); article.append(history, evidence); return article;
@@ -1206,7 +1214,7 @@ function applyStaleReviewChoice(item) {
 }
 
 async function saveAuthoringReviewCell(item, button) {
-    const cell = item.cell; const review = reviewState(); const key = reviewCellKey(cell); const form = review.forms[key]; if (!form.reviewer.trim()) { button.previousElementSibling?.focus(); return; }
+    const cell = item.cell; const review = reviewState(); const key = reviewCellKey(cell); const form = review.forms[key]; if (!form.reviewer.trim()) { form.reviewerError = '请先填写复核署名，再保存人工结论。'; const workspace = button.closest('[data-ui="authoring-review-workspace"]') || document.querySelector('[data-ui="authoring-review-workspace"]'); if (workspace) workspace.replaceWith(renderAuthoringReviewWorkspace(draftState.active)); else renderLaneWorkspace(); [...document.querySelectorAll('[data-ui="reviewer-input"]')].find(input => input.dataset.reviewKey === key)?.focus(); return; }
     review.pending[key] = true; renderLaneWorkspace(); const draft = draftState.active; const sequence = review.generation; const activeKey = review.activeKey;
     const checkpointRoundPosition = activeKey?.round_position;
     if (!Number.isInteger(checkpointRoundPosition)) { delete review.pending[key]; review.status = '保存失败；当前 Checkpoint 已变化。'; renderLaneWorkspace(); return; }
@@ -1224,8 +1232,8 @@ async function saveAuthoringReviewCell(item, button) {
                 note: current.latest_revision?.note || form.note,
                 dirty: true,
             };
-        } else if (!response.ok) throw new Error('save failed'); else { Object.assign(cell, truth); review.forms[key] = {...form, dirty: false}; }
-    } catch (_) { if (reviewOperationIsCurrent(sequence, draft, activeKey)) review.status = '保存失败；本地修改已保留，可重试。'; }
+        } else if (!response.ok) throw new Error('save failed'); else { Object.assign(cell, truth); review.forms[key] = {...form, dirty: false}; review.status = '人工结论已保存，并保留了本次复核归属与 Checkpoint 证据。'; review.statusKind = 'success'; }
+    } catch (_) { if (reviewOperationIsCurrent(sequence, draft, activeKey)) { review.status = '未能保存人工结论。当前选择和观察备注仍保留在此处；请检查连接后重试。'; review.statusKind = 'error'; } }
     finally {
         if (reviewOperationIsCurrent(sequence, draft, activeKey)) {
             delete review.pending[key];
@@ -1237,16 +1245,16 @@ async function saveAuthoringReviewCell(item, button) {
 }
 
 function renderFinalRegressionReview(projection) {
-    if (!projection.final_regression_rows?.length) return null; const section = document.createElement('section'); section.className = 'final-regression-review'; section.dataset.ui = 'final-regression-review'; appendReviewText(section, 'h3', '最终 Checkpoint 回归检查'); projection.final_regression_rows.forEach(row => { const item = document.createElement('article'); item.className = 'manual-review-row'; appendReviewText(item, 'h4', `${row.point.point_id} · 原第 ${row.point.original_round_position} 轮`); row.cells.forEach(cell => item.appendChild(renderReviewCell(cell))); section.appendChild(item); }); return section;
+    if (!projection.final_regression_rows?.length) return null; const section = document.createElement('section'); section.className = 'final-regression-review'; section.dataset.ui = 'final-regression-review'; appendReviewText(section, 'h3', '最终 Checkpoint 回归清单'); appendReviewText(section, 'p', '在最终 Checkpoint 上重新核对前序轮次的保留要求；这些结论不会改写原轮次结论。'); projection.final_regression_rows.forEach(row => { const item = document.createElement('article'); item.className = 'manual-review-row'; item.classList.toggle('single-lane', row.cells.length === 1); const lead = document.createElement('header'); lead.className = 'manual-review-lead'; appendReviewText(lead, 'h4', `${row.point.point_id} · 原第 ${row.point.original_round_position} 轮保留要求`); appendReviewText(lead, 'p', `评分点 SHA-256 ${shortHash(row.point.content_sha256)}`, 'review-point-hash').title = row.point.content_sha256 || ''; item.appendChild(lead); row.cells.forEach(cell => item.appendChild(renderReviewCell(cell))); section.appendChild(item); }); return section;
 }
 
 function renderReviewTargetSelector(selector, selected) {
     const targets = reviewTargetsFromExecution(); if (!targets.length) return;
-    const label = document.createElement('label'); label.textContent = 'Review checkpoint';
+    const label = document.createElement('label'); label.textContent = '选择 Lane、轮次和已发布 Checkpoint';
     const select = document.createElement('select'); select.dataset.ui = 'review-target-selector';
     targets.forEach(target => {
         const option = document.createElement('option'); option.value = `${target.lane_id}:${target.round_position}:${target.checkpoint_id}`;
-        option.textContent = `Lane ${target.lane_id} · Round ${target.round_position} · ${target.checkpoint_id}`;
+        option.textContent = `Lane ${target.lane_ordinal} · 第 ${target.round_position} 轮 · ${target.checkpoint_id}`;
         option.selected = reviewSelectionMatchesActiveKey(target, selected); select.appendChild(option);
     });
     select.addEventListener('change', () => {
@@ -1257,14 +1265,14 @@ function renderReviewTargetSelector(selector, selected) {
 }
 
 function renderAuthoringReviewWorkspace(draft, projection = reviewState().projection) {
-    const review = reviewState(); const section = document.createElement('section'); section.className = 'authoring-review-workspace'; section.dataset.ui = 'authoring-review-workspace'; appendReviewText(section, 'h2', 'Checkpoint Playtest 与人工评审');
+    const review = reviewState(); const section = document.createElement('section'); section.className = 'authoring-review-workspace'; section.dataset.ui = 'authoring-review-workspace'; appendReviewText(section, 'h2', 'Checkpoint 回放与人工复核');
     const selector = document.createElement('section'); selector.className = 'review-selector'; const selected = review.selected || reviewSelectionFromExecution();
-    if (selected) { const summary = appendReviewText(selector, 'p', `已选 Lane / 第 ${selected.round_position} 轮 / ${selected.checkpoint_id}`); summary.dataset.ui = 'review-selected-key'; renderReviewTargetSelector(selector, selected); const refresh = document.createElement('button'); refresh.type = 'button'; refresh.textContent = '刷新评审'; refresh.addEventListener('click', () => loadAuthoringReview(draft)); selector.appendChild(refresh); }
+    if (selected) { const summary = appendReviewText(selector, 'p', `已选 Lane / 第 ${selected.round_position} 轮 / ${selected.checkpoint_id}`); summary.dataset.ui = 'review-selected-key'; renderReviewTargetSelector(selector, selected); const refresh = document.createElement('button'); refresh.type = 'button'; refresh.textContent = '刷新复核'; refresh.addEventListener('click', () => loadAuthoringReview(draft)); selector.appendChild(refresh); }
     else appendReviewText(selector, 'p', '尚无已验证的 Checkpoint；请返回执行。'); section.appendChild(selector);
-    if (!projection?.active_key || review.readError) { appendReviewText(section, 'p', review.status || '请选择已验证的 Checkpoint。', 'lane-read-error'); const refresh = document.createElement('button'); refresh.type = 'button'; refresh.textContent = '刷新评审'; refresh.addEventListener('click', () => loadAuthoringReview(draft)); section.appendChild(refresh); return section; }
-    review.activeKey = projection.active_key; if (review.status) { const status = appendReviewText(section, 'p', review.status, 'review-operation-status'); status.setAttribute('role', 'alert'); } const preview = document.createElement('section'); preview.className = 'checkpoint-review-preview'; preview.dataset.ui = 'checkpoint-review-preview'; const checkpoint = {id: projection.active_key.checkpoint_id, round_position: projection.active_key.round_position, lane_label: `Lane ${projection.active_key.lane_id}`}; appendReviewText(preview, 'h3', `独立预览 · Lane ${checkpoint.lane_label} · cp${checkpoint.round_position} · ${shortHash(projection.active_key.artifact_sha256)}`); const host = document.createElement('div'); host.className = 'review-preview-host'; preview.appendChild(host);
-    const load = document.createElement('button'); load.type = 'button'; load.textContent = '加载预览'; load.disabled = !reviewPreviewUrlMatchesCheckpoint(projection.selected_preview_url, checkpoint); load.addEventListener('click', () => mountAuthoringReviewPreview(host, checkpoint, projection.selected_preview_url, load)); preview.appendChild(load); if (load.disabled) appendReviewText(preview, 'p', 'Checkpoint 无法验证；未提供预览。'); else { const open = document.createElement('a'); open.href = projection.selected_preview_url; open.target = '_blank'; open.rel = 'noopener'; open.textContent = '在新标签页打开预览'; preview.appendChild(open); if (review.previewLoaded) mountAuthoringReviewPreview(host, checkpoint, projection.selected_preview_url, load); } section.appendChild(preview);
-    const grid = document.createElement('section'); grid.className = 'manual-review-grid'; grid.dataset.ui = 'manual-review-grid'; projection.ordinary_rows.forEach(row => { const item = document.createElement('article'); item.className = 'manual-review-row'; item.dataset.ui = 'manual-review-row'; const lead = document.createElement('header'); lead.className = 'manual-review-lead'; appendReviewText(lead, 'h3', row.point.point_id); appendReviewText(lead, 'p', `${row.point.category} · ${row.point.operation}`); appendReviewText(lead, 'p', row.point.expected_result); item.appendChild(lead); row.cells.forEach(cell => item.appendChild(renderReviewCell(cell))); grid.appendChild(item); }); section.appendChild(grid); const final = renderFinalRegressionReview(projection); if (final) section.appendChild(final); return section;
+    if (!projection?.active_key || review.readError) { appendReviewText(section, 'p', review.status || '请选择已验证的 Checkpoint。', 'lane-read-error'); const refresh = document.createElement('button'); refresh.type = 'button'; refresh.textContent = '刷新复核'; refresh.addEventListener('click', () => loadAuthoringReview(draft)); section.appendChild(refresh); return section; }
+    review.activeKey = projection.active_key; if (review.status) { const status = appendReviewText(section, 'p', review.status, 'review-operation-status'); status.setAttribute('role', review.statusKind === 'error' ? 'alert' : 'status'); status.setAttribute('aria-live', review.statusKind === 'error' ? 'assertive' : 'polite'); } const preview = document.createElement('section'); preview.className = 'checkpoint-review-preview'; preview.dataset.ui = 'checkpoint-review-preview'; const lane = projection.lanes?.find(item => item.id === projection.active_key.lane_id); const checkpoint = {id: projection.active_key.checkpoint_id, round_position: projection.active_key.round_position, lane_label: `Lane ${lane?.ordinal ?? projection.active_key.lane_ordinal ?? projection.active_key.lane_id}`}; appendReviewText(preview, 'h3', `预览：${checkpoint.lane_label} · 第 ${checkpoint.round_position} 轮 · ${shortHash(checkpoint.id)} · ${shortHash(projection.active_key.artifact_sha256)} · 独立预览源`); appendReviewText(preview, 'p', `冻结适配器：${lane?.adapter_id || '未知'} ${lane?.adapter_version || '版本未知'}`, 'review-frozen-adapter'); const host = document.createElement('div'); host.className = 'review-preview-host'; preview.appendChild(host);
+    const load = document.createElement('button'); load.type = 'button'; load.textContent = '加载预览'; load.disabled = !reviewPreviewUrlMatchesCheckpoint(projection.selected_preview_url, checkpoint); load.addEventListener('click', () => mountAuthoringReviewPreview(host, checkpoint, projection.selected_preview_url, load)); preview.appendChild(load); if (load.disabled) appendReviewText(preview, 'p', 'Checkpoint 无法验证；未提供预览或人工复核入口。'); else { if (!review.previewLoaded) appendReviewText(preview, 'p', '尚未加载预览。确认下面的 Lane、轮次和 Checkpoint 后，选择“加载预览”。', 'review-preview-unloaded'); const open = document.createElement('a'); open.href = projection.selected_preview_url; open.target = '_blank'; open.rel = 'noopener'; open.textContent = '在新标签页打开预览'; preview.appendChild(open); if (review.previewLoaded) mountAuthoringReviewPreview(host, checkpoint, projection.selected_preview_url, load); } section.appendChild(preview);
+    const grid = document.createElement('section'); grid.className = 'manual-review-grid'; grid.dataset.ui = 'manual-review-grid'; projection.ordinary_rows.forEach(row => { const item = document.createElement('article'); item.className = 'manual-review-row'; item.dataset.ui = 'manual-review-row'; item.classList.toggle('single-lane', row.cells.length === 1); const lead = document.createElement('header'); lead.className = 'manual-review-lead'; appendReviewText(lead, 'h3', row.point.point_id); appendReviewText(lead, 'p', `${row.point.category} · ${row.point.operation}`); appendReviewText(lead, 'p', row.point.expected_result); appendReviewText(lead, 'p', `原第 ${row.point.original_round_position} 轮 · 评分点 SHA-256 ${shortHash(row.point.content_sha256)}`, 'review-point-hash').title = row.point.content_sha256 || ''; item.appendChild(lead); row.cells.forEach(cell => item.appendChild(renderReviewCell(cell))); grid.appendChild(item); }); if (!projection.ordinary_rows.length) appendReviewText(grid, 'p', '本轮没有可复核的评分点。'); section.appendChild(grid); const final = renderFinalRegressionReview(projection); if (final) section.appendChild(final); return section;
 }
 
 function renderLaneWorkspace() {

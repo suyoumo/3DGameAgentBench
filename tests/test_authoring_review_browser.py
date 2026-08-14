@@ -12,7 +12,7 @@ STATIC_ROOT = Path(__file__).resolve().parents[1] / "app" / "static"
 
 
 UI4_STATE_MATRIX = (
-    {"id": "UI4-01", "fixture": {"lanes": 1}, "actions": ["render"], "observable": "reviewer", "expectation": "Reviewer", "negative": {"writable": False}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-01", "fixture": {"lanes": 1}, "actions": ["render"], "observable": "reviewer", "expectation": "复核署名（仅作归属，不代表已验证身份）", "negative": {"writable": False}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-02", "fixture": {"lanes": 2}, "actions": ["render"], "observable": "lane-count", "expectation": "2", "negative": {"lanes": 2, "blocked": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-03", "fixture": {"lanes": 1}, "actions": ["render"], "observable": "lane-count", "expectation": "1", "negative": {"lanes": 2}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-04", "fixture": {"preview": "ready"}, "actions": ["render"], "observable": "iframe-count", "expectation": "0", "negative": {"preview": "ready", "preloaded": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
@@ -21,12 +21,12 @@ UI4_STATE_MATRIX = (
     {"id": "UI4-07", "fixture": {}, "actions": ["render"], "observable": "text", "expectation": "未保存：untested", "negative": {"saved": "pass"}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-08", "fixture": {"save_status": 200}, "actions": ["render", "save-pass"], "observable": "saved-write", "expectation": "已保存：pass", "negative": {"save_status": 500}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-09", "fixture": {"saved": "untested"}, "actions": ["render"], "observable": "text", "expectation": "已保存：untested", "negative": {}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
-    {"id": "UI4-10", "fixture": {"save_status": 500}, "actions": ["render", "save-fail"], "observable": "save-error", "expectation": "保存失败；本地修改已保留，可重试。", "negative": {"save_status": 200}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-10", "fixture": {"save_status": 500}, "actions": ["render", "save-fail"], "observable": "save-error", "expectation": "未能保存人工结论。当前选择和观察备注仍保留在此处；请检查连接后重试。", "negative": {"save_status": 200}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-11", "fixture": {"stale": True}, "actions": ["render", "save-pass", "reapply"], "observable": "reapply", "expectation": "1", "negative": {"stale": False}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-12", "fixture": {"evidence": "linked"}, "actions": ["render"], "observable": "text", "expectation": "存在只读自动证据。", "negative": {"evidence": "empty"}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-13", "fixture": {"final": True}, "actions": ["render"], "observable": "final", "expectation": "1", "negative": {"final": False}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-14", "fixture": {"invalid": True}, "actions": ["render"], "observable": "error", "expectation": "请选择已验证的 Checkpoint。", "negative": {}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
-    {"id": "UI4-15", "fixture": {"read_error": True}, "actions": ["render"], "observable": "error", "expectation": "无法读取评审投影；请刷新或返回执行。", "negative": {}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-15", "fixture": {"read_error": True}, "actions": ["render"], "observable": "error", "expectation": "无法读取复核工作区。不会加载其他 Lane 的文件，也不会覆盖已有人工结论；请检查连接后刷新。", "negative": {}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-16", "fixture": {"history": "many-long"}, "actions": ["render", "open-history"], "observable": "text-contains", "expectation": "long-review-note", "negative": {"history": "empty"}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-17", "fixture": {"lanes": 2}, "actions": ["render"], "observable": "touch-target", "expectation": "44", "negative": {"lanes": 2, "fault_touch": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-18", "fixture": {"lanes": 2}, "actions": ["render"], "observable": "contained", "expectation": "1", "negative": {"fault_min_width": True}, "viewport": {"width": 1024, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
@@ -122,10 +122,10 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
             frame = page.locator("[data-ui='checkpoint-review-preview'] iframe")
             self.assertEqual(frame.count(), 1)
             self.assertEqual(frame.get_attribute("sandbox"), "allow-scripts allow-pointer-lock")
-            page.get_by_label("Reviewer").fill("Author")
+            page.get_by_label("复核署名（仅作归属，不代表已验证身份）").fill("Author")
             page.get_by_role("radio", name="pass").check()
-            page.get_by_label("Observation note").fill("looks good")
-            self.assertTrue(page.get_by_role("button", name="Save").is_enabled())
+            page.get_by_label("观察备注").fill("looks good")
+            self.assertTrue(page.get_by_role("button", name="保存本格人工结论").is_enabled())
         finally:
             context.close()
 
@@ -137,6 +137,30 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
             self.assertEqual(page.locator("[data-ui='manual-verdict-cell']").count(), 2)
             self.assertEqual(page.locator("[data-ui='manual-verdict-cell']").nth(0).get_attribute("data-lane"), "lane-1")
             self.assertEqual(page.locator("[data-ui='manual-verdict-cell']").nth(1).get_attribute("data-lane"), "lane-2")
+        finally:
+            context.close()
+
+    def test_single_lane_grid_has_no_phantom_second_track(self):
+        context, page = self._page()
+        try:
+            page.evaluate("document.body.appendChild(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection))")
+            columns = page.evaluate("getComputedStyle(document.querySelector('[data-ui=manual-review-row]')).gridTemplateColumns.trim().split(/\\s+/).length")
+            self.assertEqual(columns, 2)
+            page.add_style_tag(content=".manual-review-row.single-lane { grid-template-columns: minmax(260px, .9fr) repeat(2, minmax(320px, 1fr)); }")
+            faulted_columns = page.evaluate("getComputedStyle(document.querySelector('[data-ui=manual-review-row]')).gridTemplateColumns.trim().split(/\\s+/).length")
+            self.assertEqual(faulted_columns, 3)
+        finally:
+            context.close()
+
+    def test_review_identity_keeps_frozen_provenance_and_manual_source_explicit(self):
+        context, page = self._page()
+        try:
+            page.evaluate("document.body.appendChild(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection))")
+            self.assertIn("Checkpoint checkpoint-1", page.locator(".review-cell-identity").inner_text())
+            self.assertIn("评分点 SHA-256", page.locator(".review-cell-identity").inner_text())
+            self.assertIn("冻结适配器：adapter-1 1.0", page.locator(".review-frozen-adapter").inner_text())
+            self.assertEqual(page.locator("[data-ui='manual-source']").inner_text(), "人工结论")
+            self.assertIn("原第 1 轮", page.locator(".manual-review-lead").inner_text())
         finally:
             context.close()
 
@@ -204,10 +228,10 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
                 document.body.appendChild(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection));
             }""")
             final = page.locator("[data-ui='final-regression-review']")
-            final.get_by_label("Reviewer").fill("Author")
+            final.get_by_label("复核署名（仅作归属，不代表已验证身份）").fill("Author")
             final.get_by_role("radio", name="pass").check()
-            final.get_by_label("Observation note").fill("still works")
-            final.get_by_role("button", name="Save").click()
+            final.get_by_label("观察备注").fill("still works")
+            final.get_by_role("button", name="保存本格人工结论").click()
             page.wait_for_timeout(30)
             write = page.evaluate("window.__reviewWrites[0]")
             self.assertIn("/lane-1/2/checkpoint-final/point-1/final_regression", write["path"])
@@ -243,17 +267,18 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
                 };
                 document.body.appendChild(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection));
             }""")
-            page.get_by_label("Reviewer").fill("Author")
+            page.get_by_label("复核署名（仅作归属，不代表已验证身份）").fill("Author")
             page.get_by_role("radio", name="pass").check()
-            page.get_by_role("button", name="Save").click()
+            page.get_by_role("button", name="保存本格人工结论").click()
             page.wait_for_timeout(30)
             self.assertEqual(page.locator("[data-ui='review-reapply']").count(), 1)
+            self.assertGreaterEqual(page.locator("[data-ui='review-reapply']").bounding_box()["height"], 44)
             self.assertIn("已保存：fail", page.locator("[data-ui='manual-verdict-cell']").inner_text())
             self.assertEqual(len(page.evaluate("window.__reviewWrites")), 1)
             page.locator("[data-ui='review-reapply']").click()
-            self.assertEqual(page.get_by_label("Reviewer").input_value(), "Server")
+            self.assertEqual(page.get_by_label("复核署名（仅作归属，不代表已验证身份）").input_value(), "Server")
             self.assertTrue(page.get_by_role("radio", name="fail").is_checked())
-            page.get_by_role("button", name="Save").click()
+            page.get_by_role("button", name="保存本格人工结论").click()
             page.wait_for_timeout(30)
             self.assertEqual(page.evaluate("window.__reviewWrites[1].expected_generation"), 1)
         finally:
@@ -302,11 +327,45 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
                 };
                 document.body.appendChild(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection));
             }""")
-            page.get_by_label("Review checkpoint").select_option("lane-1:2:checkpoint-2")
+            page.get_by_label("选择 Lane、轮次和已发布 Checkpoint").select_option("lane-1:2:checkpoint-2")
             page.wait_for_timeout(30)
             self.assertIn("round_position=2", page.evaluate("window.__reviewRequests[0]"))
             self.assertIn("checkpoint_id=checkpoint-2", page.evaluate("window.__reviewRequests[0]"))
             self.assertEqual(page.evaluate("reviewState().activeKey.checkpoint_id"), "checkpoint-2")
+        finally:
+            context.close()
+
+    def test_checkpoint_selector_uses_task_round_then_server_lane_order(self):
+        context, page = self._page()
+        try:
+            page.evaluate("""() => {
+                draftState.laneExecution = {lanes: [
+                    {lane_id: 'lane-z', checkpoints: [
+                        {id: 'checkpoint-z1', round_position: 1, publish_state: 'ready', preview_url: 'http://127.0.0.1:8401/authoring-checkpoints/review-set/lane-z/checkpoint-z1/index.html'},
+                        {id: 'checkpoint-z2', round_position: 2, publish_state: 'ready', preview_url: 'http://127.0.0.1:8401/authoring-checkpoints/review-set/lane-z/checkpoint-z2/index.html'},
+                    ]},
+                    {lane_id: 'lane-a', checkpoints: [
+                        {id: 'checkpoint-a1', round_position: 1, publish_state: 'ready', preview_url: 'http://127.0.0.1:8401/authoring-checkpoints/review-set/lane-a/checkpoint-a1/index.html'},
+                        {id: 'checkpoint-a2', round_position: 2, publish_state: 'ready', preview_url: 'http://127.0.0.1:8401/authoring-checkpoints/review-set/lane-a/checkpoint-a2/index.html'},
+                    ]},
+                ]};
+                document.body.appendChild(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection));
+            }""")
+            self.assertEqual(page.locator("[data-ui='review-target-selector'] option").all_text_contents(), [
+                "Lane 1 · 第 1 轮 · checkpoint-z1", "Lane 2 · 第 1 轮 · checkpoint-a1",
+                "Lane 1 · 第 2 轮 · checkpoint-z2", "Lane 2 · 第 2 轮 · checkpoint-a2",
+            ])
+        finally:
+            context.close()
+
+    def test_blank_reviewer_announces_requirement_and_returns_focus_to_reviewer(self):
+        context, page = self._page()
+        try:
+            page.evaluate("reviewState().projection = window.__reviewProjection; document.body.appendChild(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection))")
+            page.get_by_role("button", name="保存本格人工结论").click()
+            self.assertEqual(page.get_by_role("alert").filter(has_text="请先填写复核署名，再保存人工结论。").count(), 1)
+            self.assertEqual(page.evaluate("document.activeElement.dataset.ui"), "reviewer-input")
+            self.assertEqual(page.evaluate("window.__reviewWrites || []"), [])
         finally:
             context.close()
 
@@ -356,6 +415,8 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
             self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), page.evaluate("document.documentElement.clientWidth"))
             self.assertEqual(page.locator("[data-ui='manual-verdict-cell'] fieldset[role='radiogroup']").count(), 2)
             self.assertGreaterEqual(min(label.bounding_box()["height"] for label in page.locator(".manual-verdict-cell fieldset label").all()), 44)
+            targets = page.locator("[data-ui='review-target-selector'], [data-ui='reviewer-input'], [data-ui='review-note'], [data-ui='manual-history'] summary, [data-ui='automated-evidence'] summary, [data-ui='checkpoint-review-preview'] button, [data-ui='checkpoint-review-preview'] a, [data-review-key]").all()
+            self.assertGreaterEqual(min(target.bounding_box()["height"] for target in targets), 44)
         finally:
             context.close()
 
@@ -402,7 +463,7 @@ class AuthoringReviewLiteralMatrixBrowserTests(AuthoringReviewBrowserTests):
             projection["selected_preview_url"] = "http://127.0.0.1:8401/not-the-selected-checkpoint/index.html"
         page.evaluate("value => { window.__reviewProjection = value; reviewState().projection = value; reviewState().forms = {}; reviewState().stale = {}; reviewState().previewLoaded = false; }", projection)
         if config.get("read_error"):
-            page.evaluate("() => { reviewState().readError = true; reviewState().status = '无法读取评审投影；请刷新或返回执行。'; }")
+            page.evaluate("() => { reviewState().readError = true; reviewState().status = '无法读取复核工作区。不会加载其他 Lane 的文件，也不会覆盖已有人工结论；请检查连接后刷新。'; }")
         if config.get("fault_min_width"):
             page.add_style_tag(content=".authoring-review-workspace { min-width: 2000px; }")
         if config.get("fault_touch"):
@@ -456,10 +517,10 @@ class AuthoringReviewLiteralMatrixBrowserTests(AuthoringReviewBrowserTests):
                 page.evaluate("reviewState().forms.dirty = {dirty: true}")
             page.evaluate("requestReviewSelectionChange({lane_id: 'lane-1', round_position: 1, checkpoint_id: 'checkpoint-1'}, document.querySelector('[data-ui=checkpoint-review-preview] button'))")
         elif action in {"save-pass", "save-fail"}:
-            page.get_by_label("Reviewer").fill("Author")
+            page.get_by_label("复核署名（仅作归属，不代表已验证身份）").fill("Author")
             page.get_by_role("radio", name="pass" if action == "save-pass" else "fail").check()
-            page.get_by_label("Observation note").fill("visible runtime observation")
-            page.get_by_role("button", name="Save").click()
+            page.get_by_label("观察备注").fill("visible runtime observation")
+            page.get_by_role("button", name="保存本格人工结论").click()
             page.wait_for_timeout(30)
             page.evaluate("""() => {
                 const workspace = document.querySelector('[data-ui="authoring-review-workspace"]');
@@ -483,7 +544,7 @@ class AuthoringReviewLiteralMatrixBrowserTests(AuthoringReviewBrowserTests):
 
     def _observe_ui4(self, page, observable, expectation, samples):
         if observable == "reviewer":
-            return page.get_by_label("Reviewer").count() == 1
+            return page.get_by_label(expectation).count() == 1
         if observable == "lane-count":
             return str(page.locator("[data-ui='manual-verdict-cell']").count()) == expectation
         if observable == "iframe-count":
