@@ -36,6 +36,29 @@ class EvalTask(Base):
     updated_at: Mapped[datetime] = mapped_column(default=_now, onupdate=_now)
 
     runs: Mapped[list["ModelRun"]] = relationship(back_populates="task", cascade="all, delete-orphan")
+    authoring_source: Mapped["EvalTaskAuthoringSource | None"] = relationship(
+        back_populates="eval_task", uselist=False, cascade="all, delete-orphan",
+    )
+
+
+class EvalTaskAuthoringSource(Base):
+    __tablename__ = "eval_task_authoring_sources"
+    __table_args__ = (
+        UniqueConstraint("eval_task_id", name="uq_eval_task_authoring_source"),
+        Index("ix_eval_task_authoring_source_version", "authoring_export_version_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    eval_task_id: Mapped[str] = mapped_column(String(36), ForeignKey("eval_tasks.id"), nullable=False)
+    authoring_export_version_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("authoring_export_versions.id"), nullable=False,
+    )
+    source_fingerprint_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    normalized_contract_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    normalized_contract_json: Mapped[dict] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(default=_now)
+
+    eval_task: Mapped["EvalTask"] = relationship(back_populates="authoring_source")
 
 
 class ModelRun(Base):

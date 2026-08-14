@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
 from app.database import get_db, async_session
-from app.models import EvalTask, ModelRun, JudgeResult
+from app.models import EvalTask, EvalTaskAuthoringSource, ModelRun, JudgeResult
 from app.schemas import (
     CreateEvalRequest,
     EvalTaskResponse,
@@ -28,6 +28,7 @@ from app.services.orchestrator import (
     run_rejudge,
 )
 from app.services.executor import cancel_run, continue_harness
+from app.services import authoring_exports
 from app.config import HARNESS_PRESETS, settings, validate_generation_parameters
 
 router = APIRouter(prefix="/api/eval", tags=["eval"])
@@ -58,12 +59,40 @@ async def create_eval(req: CreateEvalRequest, bg: BackgroundTasks, db: AsyncSess
         if error:
             raise HTTPException(400, error)
 
+    source_version = None
+    source_contract = None
+    if req.authoring_export_version_id:
+        if req.prompt is not None:
+            raise HTTPException(422, "Version-backed evaluations must omit prompt")
+        try:
+            source_version, source_contract = await authoring_exports.resolve_export_evaluation_contract(
+                db,
+                req.authoring_export_version_id,
+            )
+        except authoring_exports.AuthoringExportError as error:
+            status_code = 404 if error.code == "not_found" else 409
+            raise HTTPException(status_code, error.code) from error
+    elif not req.prompt:
+        raise HTTPException(422, "prompt is required without an authoring export version")
+
     task = EvalTask(
-        prompt=req.prompt, judge_model=req.judge_model, judge_harness=req.judge_harness,
+        prompt=source_contract["prompt"] if source_contract else req.prompt,
+        display_title=source_contract["display_title"] if source_contract else None,
+        criteria_json=source_contract["criteria"] if source_contract else None,
+        judge_model=req.judge_model, judge_harness=req.judge_harness,
         cli_timeout=req.cli_timeout, judge_timeout=req.judge_timeout,
     )
     db.add(task)
     await db.flush()
+
+    if source_version and source_contract:
+        db.add(EvalTaskAuthoringSource(
+            eval_task_id=task.id,
+            authoring_export_version_id=source_version.id,
+            source_fingerprint_sha256=source_version.source_fingerprint_sha256,
+            normalized_contract_sha256=authoring_exports._hash(source_contract),
+            normalized_contract_json=source_contract,
+        ))
 
     for index, pair in enumerate(req.harness_pairs):
         run = ModelRun(

@@ -19,7 +19,10 @@ class HarnessPair(BaseModel):
 
 
 class CreateEvalRequest(BaseModel):
-    prompt: str
+    model_config = ConfigDict(extra="forbid")
+
+    prompt: str | None = None
+    authoring_export_version_id: str | None = None
     harness_pairs: list[HarnessPair]
     judge_model: str = "qwen3.7-plus"
     judge_harness: str = "qwencli+qwen3.7-plus"

@@ -608,6 +608,49 @@ async def get_export_handoff(
     return _safe_handoff(version)
 
 
+def _normalized_evaluation_contract(version: AuthoringExportVersion) -> dict:
+    source = version.frozen_source_json
+    task = source["task"]
+    rounds = task["rounds"]
+    prompt_sections = []
+    criteria = []
+    for round_item in rounds:
+        prompt_sections.append(
+            f"Round {round_item['position']}:\n{round_item['prompt']}"
+        )
+        for point in round_item["scoring_points"]:
+            description = " — ".join(
+                value for value in (
+                    point.get("operation", ""),
+                    point.get("expected_result", ""),
+                ) if value
+            )
+            criteria.append({
+                "id": point.get("id") or point.get("point_id", ""),
+                "description": description,
+                "check_type": point.get("category", ""),
+                "verification_hint": point.get("operation", ""),
+            })
+    return {
+        "display_title": task.get("title") or f"Authoring export {version.id}",
+        "prompt": "\n\n".join(prompt_sections),
+        "criteria": criteria,
+    }
+
+
+async def resolve_export_evaluation_contract(
+    db: AsyncSession,
+    version_id: str,
+) -> tuple[AuthoringExportVersion, dict]:
+    """Reverify a ready version and derive the evaluation contract from frozen source only."""
+    version = await db.get(AuthoringExportVersion, version_id)
+    if version is None:
+        raise AuthoringExportError("not_found")
+    await resolve_export_download(db, version.draft_id, version.lane_set_id, version.id)
+    _safe_handoff(version)
+    return version, _normalized_evaluation_contract(version)
+
+
 async def recover_export_publications(session_factory) -> None:
     """Adopt only a reverified final archive and discard only marker-owned stages."""
     async with session_factory() as db:
