@@ -17,6 +17,8 @@ from app.models import (
     Base,
     DraftTask,
 )
+from app.schemas import AuthoringManualVerdictWriteRequest
+from app.services import authoring_review
 
 
 class AuthoringReviewTracerTests(unittest.TestCase):
@@ -207,3 +209,87 @@ class AuthoringReviewIdentityInvariantTests(AuthoringReviewTracerTests):
         self.assertIsNone(first_cell["latest_revision"])
         self.assertEqual(first_cell["review_scope"], "original_round")
         self.assertNotEqual(first_cell["artifact_sha256"], second_cell["artifact_sha256"])
+
+
+class AuthoringManualVerdictTests(AuthoringReviewTracerTests):
+    def _path(self) -> str:
+        return (
+            f"/api/drafts/{self.draft_id}/lane-sets/{self.lane_set_id}/review/cells/"
+            f"{self.lane_id}/1/{self.checkpoint_id}/{self.point_id}/original_round"
+        )
+
+    def test_append_only_cas_single_winner_and_failed_save_preserves_truth(self):
+        async def run_concurrent_writers():
+            original_resolve = authoring_review._resolve_review_target
+            barrier = asyncio.Barrier(2)
+
+            async def held_target(*args, **kwargs):
+                target = await original_resolve(*args, **kwargs)
+                await barrier.wait()
+                return target
+
+            async def writer(reviewer: str):
+                async with self.sessions() as session:
+                    return await authoring_review.save_manual_verdict(
+                        session,
+                        self.draft_id,
+                        self.lane_set_id,
+                        self.lane_id,
+                        1,
+                        self.checkpoint_id,
+                        self.point_id,
+                        "original_round",
+                        AuthoringManualVerdictWriteRequest(
+                            reviewer_display_name=reviewer,
+                            verdict="pass",
+                            note="simultaneous save",
+                            expected_generation=0,
+                        ),
+                    )
+
+            with patch("app.services.authoring_review._resolve_review_target", side_effect=held_target), patch(
+                "app.services.authoring_execution._verify_checkpoint", return_value=True,
+            ):
+                return await asyncio.gather(writer("Writer one"), writer("Writer two"), return_exceptions=True)
+
+        results = asyncio.run(run_concurrent_writers())
+        winners = [item for item in results if isinstance(item, dict)]
+        losers = [item for item in results if isinstance(item, authoring_review.AuthoringReviewError)]
+        self.assertEqual(len(winners), 1, results)
+        self.assertEqual(len(losers), 1, results)
+        self.assertEqual(losers[0].code, "stale_generation")
+
+        with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
+            reopened = self.client.get(f"/api/drafts/{self.draft_id}/lane-sets/{self.lane_set_id}/review")
+        self.assertEqual(reopened.status_code, 200, reopened.text)
+        cell = reopened.json()["lanes"][0]["cells"][0]
+        self.assertEqual(cell["generation"], 1)
+        self.assertEqual([revision["generation"] for revision in cell["history"]], [1])
+
+    def test_history_is_newest_first_and_saved_untested_is_persisted(self):
+        with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
+            before = self.client.get(f"/api/drafts/{self.draft_id}/lane-sets/{self.lane_set_id}/review")
+            self.assertEqual(before.status_code, 200, before.text)
+            self.assertEqual(before.json()["lanes"][0]["cells"][0]["generation"], 0)
+            self.assertIsNone(before.json()["lanes"][0]["cells"][0]["latest_revision"])
+
+            first = self.client.post(self._path(), json={
+                "reviewer_display_name": "Ada",
+                "verdict": "untested",
+                "note": "deliberately reviewed",
+                "expected_generation": 0,
+            })
+            self.assertEqual(first.status_code, 201, first.text)
+            second = self.client.post(self._path(), json={
+                "reviewer_display_name": "Grace",
+                "verdict": "fail",
+                "note": "second immutable verdict",
+                "expected_generation": 1,
+            })
+        self.assertEqual(second.status_code, 201, second.text)
+        self.assertEqual(second.json()["generation"], 2)
+        self.assertEqual(
+            [revision["generation"] for revision in second.json()["history"]],
+            [2, 1],
+        )
+        self.assertEqual(second.json()["history"][1]["verdict"], "untested")
