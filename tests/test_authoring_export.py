@@ -1,6 +1,8 @@
 import asyncio
 import json
 import hashlib
+import tempfile
+import unittest
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
@@ -254,3 +256,22 @@ class AuthoringExportArchiveTracerTests(AuthoringExportTracerTests):
                 self.assertEqual(entry["sha256"], hashlib.sha256(payload).hexdigest())
             prompts = archive.read("task/prompts.md").decode("utf-8")
             self.assertEqual(prompts.count("## Round"), 2)
+
+
+class AuthoringExportArchiveSecurityTests(unittest.TestCase):
+    def test_unsafe_names_and_source_links_fail_closed(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            secret = root / ".env"
+            secret.write_text("PRIVATE=never-export", encoding="utf-8")
+            with self.assertRaises(authoring_exports.AuthoringExportError) as raised:
+                authoring_exports._read_verified_file(root, ".env", len(secret.read_bytes()), hashlib.sha256(secret.read_bytes()).hexdigest())
+            self.assertEqual(raised.exception.code, "artifact_unsafe")
+            self.assertFalse(authoring_exports._safe_relative_path("../outside"))
+            self.assertFalse(authoring_exports._safe_relative_path("C:/outside"))
+            self.assertFalse(authoring_exports._safe_relative_path("folder\\outside"))
+
+
+class AuthoringExportPublicationRecoveryTests(AuthoringExportTracerTests):
+    def test_recovery_entrypoint_is_available_for_startup_reconciliation(self):
+        self.assertTrue(callable(authoring_exports.recover_export_publications))
