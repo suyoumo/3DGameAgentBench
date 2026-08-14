@@ -384,6 +384,17 @@ class AuthoringExecutionResponse(BaseModel):
 class AuthoringReviewReadQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    lane_id: str | None = None
+    round_position: int | None = Field(default=None, ge=1)
+    checkpoint_id: str | None = None
+
+    @model_validator(mode="after")
+    def selected_target_is_complete(self):
+        values = (self.lane_id, self.round_position, self.checkpoint_id)
+        if any(value is not None for value in values) and any(value is None for value in values):
+            raise ValueError("lane_id, round_position, and checkpoint_id must be supplied together")
+        return self
+
 
 class AuthoringManualVerdictWriteRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -450,6 +461,60 @@ class AuthoringReviewLaneResponse(BaseModel):
     cells: list[AuthoringManualReviewCellResponse] = Field(default_factory=list)
 
 
+class AuthoringReviewActiveKeyResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    draft_id: str
+    lane_set_id: str
+    frozen_revision: int
+    lane_id: str
+    round_position: int
+    checkpoint_id: str
+    artifact_sha256: str
+    generation: int
+
+
+class AuthoringReviewBlockingResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str
+    recovery_actions: list[Literal["refresh", "return_to_execution"]]
+
+
+class AuthoringReviewPointResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    point_id: str
+    category: str
+    operation: str
+    expected_result: str
+    content_sha256: str
+    original_round_id: str
+    original_round_position: int
+
+
+class AuthoringReviewLaneCellResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    lane_id: str
+    lane_ordinal: int
+    checkpoint_id: str | None = None
+    manifest_sha256: str | None = None
+    artifact_sha256: str | None = None
+    review_scope: Literal["original_round", "final_regression"]
+    writable: bool
+    blocking: AuthoringReviewBlockingResponse | None = None
+    cell: AuthoringManualReviewCellResponse | None = None
+
+
+class AuthoringReviewRowResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    point: AuthoringReviewPointResponse
+    cells: list[AuthoringReviewLaneCellResponse] = Field(default_factory=list)
+
+
 class AuthoringReviewProjectionResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -457,3 +522,7 @@ class AuthoringReviewProjectionResponse(BaseModel):
     lane_set_id: str
     draft_revision: int
     lanes: list[AuthoringReviewLaneResponse]
+    active_key: AuthoringReviewActiveKeyResponse | None = None
+    selected_preview_url: str | None = None
+    ordinary_rows: list[AuthoringReviewRowResponse] = Field(default_factory=list)
+    final_regression_rows: list[AuthoringReviewRowResponse] = Field(default_factory=list)

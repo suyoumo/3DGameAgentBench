@@ -52,6 +52,8 @@ def _review_error(error: authoring_review.AuthoringReviewError) -> HTTPException
     detail = {"code": error.code}
     if error.current is not None:
         detail["current"] = error.current
+    if error.recovery_actions is not None:
+        detail["recovery_actions"] = error.recovery_actions
     return HTTPException(status_code=statuses.get(error.code, 422), detail=detail)
 
 
@@ -106,8 +108,8 @@ async def get_authoring_execution(draft_id: str, lane_set_id: str, request: Requ
 @router.get("/{draft_id}/lane-sets/{lane_set_id}/review", response_model=AuthoringReviewProjectionResponse)
 async def get_authoring_review(draft_id: str, lane_set_id: str, request: Request, db: AsyncSession = Depends(get_db)):
     try:
-        AuthoringReviewReadQuery.model_validate(dict(request.query_params))
-        return await authoring_review.get_review_projection(db, draft_id, lane_set_id)
+        query = AuthoringReviewReadQuery.model_validate(dict(request.query_params))
+        return await authoring_review.get_review_projection(db, draft_id, lane_set_id, query)
     except ValidationError as error:
         raise HTTPException(status_code=422, detail=error.errors()) from error
     except authoring_review.AuthoringReviewError as error:
