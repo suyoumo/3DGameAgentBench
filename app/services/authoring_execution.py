@@ -1,6 +1,8 @@
 """Durable, ID-only round execution for frozen authoring lanes."""
 
 import asyncio
+import codecs
+from collections import deque
 import hashlib
 import json
 import os
@@ -31,6 +33,76 @@ class _LiveAttempt:
     def __init__(self) -> None:
         self.task = None
         self.tree: OwnedProcessTree | None = None
+
+
+class _BoundedRedactingLogCollector:
+    """Continuously drain untrusted output without retaining secrets or raw bulk."""
+
+    def __init__(self, max_bytes: int, max_lines: int, redactions: list[str]) -> None:
+        self.max_bytes = max_bytes
+        self.max_lines = max_lines
+        self.redactions = tuple(sorted({value for value in redactions if value}, key=len, reverse=True))
+        self._longest_redaction = len(self.redactions[0]) if self.redactions else 0
+        self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        self._redaction_tail = ""
+        self._line_tail = ""
+        self._lines: deque[str] = deque()
+        self.line_count = 0
+        self.byte_count = 0
+        self.truncated = False
+
+    def feed(self, chunk: bytes) -> None:
+        self._accept_redacted(self._decoder.decode(chunk, final=False), final=False)
+
+    def finish(self) -> tuple[list[str], int, int, bool]:
+        self._accept_redacted(self._decoder.decode(b"", final=True), final=True)
+        if self._line_tail:
+            self._append_line(self._line_tail)
+            self._line_tail = ""
+        return list(self._lines), self.line_count, self.byte_count, self.truncated
+
+    def _accept_redacted(self, text: str, *, final: bool) -> None:
+        combined = self._redaction_tail + text
+        if final or not self.redactions:
+            safe_end = len(combined)
+        else:
+            safe_end = max(0, len(combined) - self._longest_redaction + 1)
+            for value in self.redactions:
+                start = combined.find(value)
+                while start >= 0:
+                    end = start + len(value)
+                    if start < safe_end < end:
+                        safe_end = start
+                    start = combined.find(value, start + 1)
+        safe, self._redaction_tail = combined[:safe_end], combined[safe_end:]
+        for value in self.redactions:
+            safe = safe.replace(value, "[redacted]")
+        self._accept_text(safe)
+
+    def _accept_text(self, text: str) -> None:
+        self._line_tail += text
+        while "\n" in self._line_tail:
+            line, self._line_tail = self._line_tail.split("\n", 1)
+            self._append_line(line.removesuffix("\r"))
+        if len(self._line_tail.encode("utf-8")) > self.max_bytes:
+            self._append_line(self._line_tail)
+            self._line_tail = ""
+
+    def _append_line(self, line: str) -> None:
+        self.line_count += 1
+        size = len(line.encode("utf-8")) + 1
+        if size > self.max_bytes:
+            self.truncated = True
+            return
+        while self._lines and (len(self._lines) >= self.max_lines or self.byte_count + size > self.max_bytes):
+            removed = self._lines.popleft()
+            self.byte_count -= len(removed.encode("utf-8")) + 1
+            self.truncated = True
+        if self.byte_count + size > self.max_bytes:
+            self.truncated = True
+            return
+        self._lines.append(line)
+        self.byte_count += size
 
 
 _LIVE_ATTEMPTS: dict[str, _LiveAttempt] = {}
@@ -151,11 +223,15 @@ async def _run_owned_process(
     process.stdin.write(stdin)
     await process.stdin.drain()
     process.stdin.close()
-    chunks: list[bytes] = []
+    collector = _BoundedRedactingLogCollector(
+        spec.log_max_bytes,
+        spec.log_max_lines,
+        [*env.values(), str(workspace.resolve()), binary, *argv, stdin.decode("utf-8", errors="replace")],
+    )
 
     async def drain(stream) -> None:
         while chunk := await stream.read(4096):
-            chunks.append(chunk)
+            collector.feed(chunk)
 
     readers = [asyncio.create_task(drain(process.stdout)), asyncio.create_task(drain(process.stderr))]
     timed_out = False
@@ -178,18 +254,8 @@ async def _run_owned_process(
             await tree.close()
         if on_tree is not None:
             on_tree(None)
-    payload = b"".join(chunks)
-    lines = payload.decode("utf-8", errors="replace").splitlines()
-    retained: list[str] = []
-    retained_bytes = 0
-    for line in reversed(lines):
-        encoded = (line + "\n").encode("utf-8")
-        if len(retained) >= spec.log_max_lines or retained_bytes + len(encoded) > spec.log_max_bytes:
-            continue
-        retained.append(line)
-        retained_bytes += len(encoded)
-    retained.reverse()
-    return (None if timed_out else process.returncode, retained, len(lines), len(payload), len(retained) != len(lines))
+    lines, line_count, byte_count, truncated = collector.finish()
+    return (None if timed_out else process.returncode, lines, line_count, byte_count, truncated)
 
 
 def _publish_checkpoint(workspace: Path, checkpoints: Path, attempt: AuthoringRoundAttempt) -> tuple[str, str, str, str, int]:

@@ -1,4 +1,6 @@
 import asyncio
+import dataclasses
+import inspect
 import json
 import os
 import sys
@@ -12,6 +14,7 @@ from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.config import AuthoringAdapterSpec, Settings
@@ -403,6 +406,86 @@ class AuthoringExecutionQuotaTests(unittest.TestCase):
         self.assertIsNone(timeout_result[0])
         self.assertTrue(log_result[4])
         self.assertLessEqual(sum(len(line.encode("utf-8")) + 1 for line in log_result[1]), 1024)
+
+
+class AuthoringExecutionLogSecurityTests(_AuthoringExecutionFixture):
+    def test_allowlisted_secret_and_server_launch_metadata_never_persist_or_project(self):
+        from app.services import authoring_execution
+
+        secret = "fixture-allowlisted-secret-9f2e"
+        secured_adapter = dataclasses.replace(
+            self.adapter,
+            environment_allowlist=(*self.adapter.environment_allowlist, "AUTHORING_EXECUTION_SECRET"),
+        )
+        self.script_path.write_text(
+            "import os, pathlib, sys\n"
+            "print('GAMEPLAY: sword combo landed')\n"
+            "print(os.environ['AUTHORING_EXECUTION_SECRET'])\n"
+            "print(os.getcwd())\n"
+            "print(sys.executable)\n"
+            "print(sys.argv[0])\n"
+            "pathlib.Path('index.html').write_text('<!doctype html>')\n",
+            encoding="utf-8",
+        )
+        self.environment_patch.stop()
+        self.environment_patch = patch.dict(os.environ, {
+            "AUTHORING_EXECUTION_RECORD": str(self.record_path),
+            "AUTHORING_EXECUTION_SECRET": secret,
+        })
+        self.environment_patch.start()
+        original_adapter, self.adapter = self.adapter, secured_adapter
+        try:
+            draft, lane_set = self.ready_lane()
+        finally:
+            self.adapter = original_adapter
+        lane = lane_set["lanes"][0]
+        started = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+        )
+        self.assertEqual(started.status_code, 202, started.text)
+        projection = self.wait_for_lane_status(draft, lane_set, lane["id"])
+        workspace, _ = authoring_execution._lane_paths(lane_set["id"], lane["ordinal"])
+
+        async def persisted_log():
+            async with self.sessions() as session:
+                attempt = await session.scalar(select(authoring_execution.AuthoringRoundAttempt))
+                return attempt.log_tail_json
+
+        rendered = json.dumps({"projection": projection, "persisted": asyncio.run(persisted_log())})
+        for sensitive in (secret, str(workspace), sys.executable, str(self.script_path)):
+            self.assertNotIn(sensitive, rendered)
+        self.assertIn("GAMEPLAY: sword combo landed", rendered)
+        self.assertIn("[redacted]", rendered)
+
+    def test_dual_stream_output_is_drained_and_retained_within_the_byte_cap(self):
+        from app.services import authoring_execution
+
+        program = (
+            "import sys; "
+            "sys.stdout.write('x' * 1500000 + '\\nKEEP-STDOUT\\n'); "
+            "sys.stderr.write('y' * 1500000 + '\\nKEEP-STDERR\\n')"
+        )
+
+        async def run():
+            with patch.object(
+                authoring_execution,
+                "settings",
+                SimpleNamespace(authoring_attempt_wall_timeout_seconds=5, authoring_log_max_bytes=1024),
+                create=True,
+            ):
+                return await authoring_execution._run_owned_process(
+                    sys.executable, ["-c", program], self.root, {}, b"",
+                )
+
+        result = asyncio.run(run())
+        retained_bytes = sum(len(line.encode("utf-8")) + 1 for line in result[1])
+        self.assertEqual(result[0], 0)
+        self.assertTrue(result[4])
+        self.assertLessEqual(retained_bytes, 1024)
+        self.assertLessEqual(result[3], 1024)
+        self.assertIn("KEEP-STDERR", result[1])
+        self.assertNotIn("chunks: list[bytes]", inspect.getsource(authoring_execution._run_owned_process))
 
 
 class AuthoringLaneConcurrencyTests(_AuthoringExecutionFixture):
