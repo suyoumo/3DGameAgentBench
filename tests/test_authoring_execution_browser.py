@@ -11,15 +11,15 @@ UI3_STATE_MATRIX = (
     {"id": "UI3-02", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "ready", "lane_count": 2}, "actions": ["open"], "observable": "lane-order", "expectation": "lane-1,lane-2", "negative": {"status": "ready", "lane_count": 1}},
     {"id": "UI3-03", "viewport": {"width": 1024, "height": 800}, "fixture": {"status": "ready", "round": 2, "predecessor": True}, "actions": ["open"], "observable": "selector", "expectation": "[data-ui='round-source'][data-round='2']:has-text('cp1')", "negative": {"status": "ready", "round": 2}},
     {"id": "UI3-04", "viewport": {"width": 1024, "height": 800}, "fixture": {"status": "running", "log_count": 201}, "actions": ["open"], "observable": "log-cap", "expectation": "200", "negative": {"status": "running", "logs": ["foreign"]}},
-    {"id": "UI3-05", "viewport": {"width": 800, "height": 800}, "fixture": {"status": "interrupted"}, "actions": ["open"], "observable": "selector", "expectation": "[data-ui='resume-round']", "negative": {"status": "ready"}},
-    {"id": "UI3-06", "viewport": {"width": 800, "height": 800}, "fixture": {"status": "timed_out"}, "actions": ["open"], "observable": "selector", "expectation": "[data-ui='retry-round']", "negative": {"status": "ready"}},
-    {"id": "UI3-07", "viewport": {"width": 680, "height": 800}, "fixture": {"status": "ready"}, "actions": ["open"], "observable": "body", "expectation": "\u5c1a\u672a\u8fd0\u884c\u4efb\u4f55\u8f6e\u6b21", "negative": {"status": "failed", "attempt": True}},
-    {"id": "UI3-08", "viewport": {"width": 680, "height": 800}, "fixture": {"status": "running", "logs": ["positive-log"]}, "actions": ["open"], "observable": "body", "expectation": "positive-log", "negative": {"status": "failed", "logs": ["negative-log"]}},
-    {"id": "UI3-09", "viewport": {"width": 679, "height": 800}, "fixture": {"status": "failed", "reason": "controlled error"}, "actions": ["open"], "observable": "body", "expectation": "controlled error", "negative": {"status": "failed"}},
-    {"id": "UI3-10", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "succeeded", "preview": True}, "actions": ["open"], "observable": "preview", "expectation": "allow-scripts allow-pointer-lock", "negative": {"status": "succeeded"}},
-    {"id": "UI3-11", "viewport": {"width": 680, "height": 800}, "fixture": {"status": "ready"}, "actions": ["open"], "observable": "selector", "expectation": "[data-ui='start-round']", "negative": {"status": "running", "long": True}},
-    {"id": "UI3-12", "viewport": {"width": 1024, "height": 800}, "fixture": {"status": "ready"}, "actions": ["open"], "observable": "target", "expectation": "44px", "negative": {"status": "ready", "target": False}},
-    {"id": "UI3-13", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "running"}, "actions": ["open"], "observable": "body", "expectation": "\u8fd0\u884c\u4e2d", "negative": {"status": "ready"}},
+    {"id": "UI3-05", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "running", "lane_count": 2, "attempt": True, "attempt_ordinal": 3}, "actions": ["open"], "observable": "running-peer", "expectation": "cancel-only-peer-start", "negative": {"status": "ready", "lane_count": 2}},
+    {"id": "UI3-06", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "running", "attempt": True, "attempt_ordinal": 3}, "actions": ["open", "cancel", "escape"], "observable": "cancel-escape", "expectation": "no-request-focus-restored", "negative": {"status": "ready"}},
+    {"id": "UI3-07", "viewport": {"width": 1024, "height": 800}, "fixture": {"status": "failed", "attempt": True, "reason": "failed-first"}, "actions": ["open"], "observable": "retry-ledger", "expectation": "failed-first", "negative": {"status": "succeeded"}},
+    {"id": "UI3-08", "viewport": {"width": 1024, "height": 800}, "fixture": {"status": "interrupted", "attempt": True, "checkpoint": True}, "actions": ["open"], "observable": "resume-recovery", "expectation": "resume-without-running", "negative": {"status": "running", "attempt": True}},
+    {"id": "UI3-09", "viewport": {"width": 1024, "height": 800}, "fixture": {"status": "stale"}, "actions": ["open"], "observable": "refresh-only", "expectation": "stale-refresh", "negative": {"status": "ready"}},
+    {"id": "UI3-10", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "succeeded", "preview": True}, "actions": ["open", "load-preview"], "observable": "checkpoint-preview", "expectation": "allow-scripts allow-pointer-lock", "negative": {"status": "succeeded", "invalid_checkpoint": True}},
+    {"id": "UI3-11", "viewport": {"width": 680, "height": 800}, "fixture": {"status": "ready", "long": True}, "actions": ["open"], "observable": "narrow-containment", "expectation": "contained-44-176", "negative": {"status": "running", "long": True, "width": 679}},
+    {"id": "UI3-12", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "ready", "widths": [1280, 1024, 800, 680]}, "actions": ["open"], "observable": "layouts", "expectation": "four-layouts", "negative": {"status": "ready", "widths": [679]}},
+    {"id": "UI3-13", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "succeeded", "attempt": True}, "actions": ["open"], "observable": "terminal-status", "expectation": "one-status-region", "negative": {"status": "ready"}},
 )
 
 
@@ -390,7 +390,7 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
         if fixture.get("reason"):
             state["attempts"] = [{"id": "attempt-1", "status": fixture["status"], "reason": fixture["reason"]}]
         elif fixture.get("attempt"):
-            state["attempts"] = [{"id": "attempt-1", "status": fixture["status"]}]
+            state["attempts"] = [{"id": "attempt-1", "attempt_ordinal": fixture.get("attempt_ordinal", 1), "status": fixture["status"]}]
         if fixture.get("preview"):
             state["preview"] = True
         if fixture.get("log_count"):
@@ -399,10 +399,16 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
             state["next_round_position"] = fixture["round"]
         if fixture.get("predecessor"):
             state["checkpoints"] = [{"id": "checkpoint-1", "round_position": 1, "publish_state": "ready", "artifact_sha256": "a" * 64, "prompt_sha256": "p" * 64, "file_count": 1, "entry_path": "index.html", "preview_url": "http://127.0.0.1:8401/authoring-checkpoints/lane-set-1/lane-1/checkpoint-1/index.html"}]
+        if fixture.get("checkpoint"):
+            state["checkpoints"] = [{"id": "checkpoint-1", "round_position": 1, "publish_state": "ready", "artifact_sha256": "a" * 64, "prompt_sha256": "p" * 64, "file_count": 1, "entry_path": "index.html", "preview_url": "http://127.0.0.1:8401/authoring-checkpoints/lane-set-1/lane-1/checkpoint-1/index.html"}]
+        if fixture.get("invalid_checkpoint"):
+            state["checkpoints"] = [{"id": "checkpoint-invalid", "round_position": 1, "publish_state": "invalid", "artifact_sha256": "a" * 64, "prompt_sha256": "p" * 64, "file_count": 1, "entry_path": "index.html"}]
         if fixture.get("long"):
             state["logs"] = ["long " * 300]
         if fixture.get("target") is False:
             lane_set["lanes"][0]["adapter"]["execution_eligible"] = False
+        if fixture.get("lane_count") == 2 and fixture["status"] == "running":
+            state["lane_states"] = [state.copy(), {"status": "ready"}]
         return lane_set, state
 
     def _execute_ui3_row(self, row, negative):
@@ -418,11 +424,15 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
         lane_set, execution = self._execution_fixture(row, negative)
         context, page = self._page(lane_set=lane_set, execution=execution, adapters=self._public_adapters())
         try:
-            page.set_viewport_size(viewport)
+            page.set_viewport_size({"width": fixture.get("width", viewport["width"]), "height": viewport["height"]})
             draft = self._draft()
             page.evaluate("([key, value]) => localStorage.setItem(key, JSON.stringify(value))", [f"authoring-lane-set:{draft['id']}:{draft['revision']}", {"version": 1, "lane_set_id": lane_set["id"], "expected_lane_count": len(lane_set["lanes"]), "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": [lane["adapter"]["id"] for lane in lane_set["lanes"]]}])
+            performed_actions = []
             for action in actions:
-                if action == "open": page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
+                if action == "open": page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click(); page.locator("article.execution-lane-card").first.wait_for()
+                if action == "cancel" and page.locator("[data-ui='cancel-round']").count(): page.locator("[data-ui='cancel-round']").click(); performed_actions.append(action)
+                if action == "escape": page.keyboard.press("Escape")
+                if action == "load-preview" and page.locator("[data-ui='load-preview']").count(): page.locator("[data-ui='load-preview']").click()
             page.locator("article.execution-lane-card").first.wait_for()
             if observable == "preview":
                 self.assertEqual(page.locator("iframe").count(), 0)
@@ -434,6 +444,23 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
             if observable == "selector": return page.locator(expectation).count() == 1
             if observable == "lane-order": return ",".join(page.locator("[data-ui='execution-lane']").evaluate_all("nodes => nodes.map(node => node.dataset.lane)")) == expectation
             if observable == "log-cap": return str(page.locator("[data-ui='live-log']").inner_text().count("line ")) == expectation
+            if observable == "running-peer": return expectation == "cancel-only-peer-start" and page.locator("[data-lane='lane-1'] [data-ui='cancel-round']").count() == 1 and page.locator("[data-lane='lane-2'] [data-ui='start-round']").count() == 1
+            if observable == "cancel-escape": return expectation == "no-request-focus-restored" and "cancel" in performed_actions and page.get_by_role("dialog").count() == 0 and page.evaluate("window.__laneRequests.filter(item => item.path.endsWith('/cancel')).length") == 0
+            if observable == "retry-ledger": return expectation in page.locator(".lane-attempt-ledger").inner_text() and page.locator("[data-ui='retry-round']").count() == 1
+            if observable == "resume-recovery": return expectation == "resume-without-running" and page.locator("[data-ui='resume-round']").count() == 1 and "\u8fd0\u884c\u4e2d" not in page.locator("[data-ui='lane-status']").inner_text() and page.locator("[data-ui='checkpoint-card']").count() == 1
+            if observable == "refresh-only": return expectation == "stale-refresh" and page.locator("[data-ui='stale-state']").count() == 1 and page.locator("[data-ui='refresh-lane']").count() == 1 and page.locator("[data-ui='start-round'], [data-ui='retry-round'], [data-ui='cancel-round']").count() == 0
+            if observable == "checkpoint-preview": return expectation == "allow-scripts allow-pointer-lock" and page.locator("iframe").count() == 1 and page.locator("iframe").get_attribute("sandbox") == expectation
+            if observable == "narrow-containment":
+                log = page.locator("[data-ui='live-log']"); button = page.locator("[data-ui='start-round']");
+                if button.count() != 1: return False
+                box = button.bounding_box()
+                return expectation == "contained-44-176" and page.evaluate("document.documentElement.scrollWidth <= window.innerWidth") and bool(box and box["height"] >= 44) and log.evaluate("node => node.clientHeight") <= 176
+            if observable == "layouts":
+                widths = fixture.get("widths", []); observed = []
+                for width in widths:
+                    page.set_viewport_size({"width": width, "height": viewport["height"]}); observed.append(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
+                return expectation == "four-layouts" and len(widths) == 4 and all(observed)
+            if observable == "terminal-status": return expectation == "one-status-region" and page.locator("[data-ui='lane-status'][role='status']").count() == 1 and "\u5df2\u5b8c\u6210" in page.locator("[data-ui='lane-status']").inner_text()
             if observable == "overflow": return (page.evaluate("document.documentElement.scrollWidth <= window.innerWidth") and not fixture.get("long") and expectation == "contained")
             if observable == "target":
                 start = page.locator("[data-ui='start-round']")
