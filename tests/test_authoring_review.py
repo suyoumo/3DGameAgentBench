@@ -214,6 +214,64 @@ class AuthoringReviewIdentityInvariantTests(AuthoringReviewTracerTests):
         self.assertNotEqual(first_cell["artifact_sha256"], second_cell["artifact_sha256"])
 
 
+class AuthoringReviewEligibilityTests(AuthoringReviewTracerTests):
+    def _review_path(self, **query: str | int) -> str:
+        values = {
+            "lane_id": self.lane_id,
+            "round_position": 1,
+            "checkpoint_id": self.checkpoint_id,
+        }
+        values.update(query)
+        return (
+            f"/api/drafts/{self.draft_id}/lane-sets/{self.lane_set_id}/review?"
+            f"lane_id={values['lane_id']}&round_position={values['round_position']}&"
+            f"checkpoint_id={values['checkpoint_id']}"
+        )
+
+    def test_exact_verified_target_projects_only_its_server_issued_preview(self):
+        with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
+            response = self.client.get(self._review_path())
+        self.assertEqual(response.status_code, 200, response.text)
+        projection = response.json()
+        self.assertEqual(projection["active_key"]["lane_id"], self.lane_id)
+        self.assertEqual(projection["active_key"]["round_position"], 1)
+        self.assertEqual(projection["active_key"]["checkpoint_id"], self.checkpoint_id)
+        self.assertEqual(projection["active_key"]["artifact_sha256"], "a" * 64)
+        self.assertTrue(projection["selected_preview_url"].endswith(f"/{self.checkpoint_id}/index.html"))
+        self.assertEqual(len(projection["ordinary_rows"]), 1)
+        self.assertEqual(len(projection["ordinary_rows"][0]["cells"]), 1)
+
+    def test_invalid_selected_checkpoint_returns_only_safe_blocking_recovery(self):
+        with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
+            response = self.client.get(self._review_path(checkpoint_id="00000000-0000-0000-0000-000000000099"))
+        self.assertEqual(response.status_code, 409, response.text)
+        blocked = response.json()["detail"]
+        self.assertEqual(blocked["code"], "checkpoint_not_ready")
+        self.assertEqual(blocked["recovery_actions"], ["refresh", "return_to_execution"])
+        self.assertNotIn("preview_url", blocked)
+
+
+class AuthoringReviewProjectionTests(AuthoringReviewIdentityInvariantTests):
+    def _review_path(self) -> str:
+        return (
+            f"/api/drafts/{self.draft_id}/lane-sets/{self.lane_set_id}/review?"
+            f"lane_id={self.lane_id}&round_position=1&checkpoint_id={self.checkpoint_id}"
+        )
+
+    def test_two_lanes_project_one_ordered_cell_per_frozen_point(self):
+        asyncio.run(self._seed_second_lane())
+        with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
+            response = self.client.get(self._review_path())
+        self.assertEqual(response.status_code, 200, response.text)
+        projection = response.json()
+        self.assertEqual([lane["ordinal"] for lane in projection["lanes"]], [1, 2])
+        row = projection["ordinary_rows"][0]
+        self.assertEqual(row["point"]["id"], self.point_id)
+        self.assertEqual([cell["lane_id"] for cell in row["cells"]], [self.lane_id, self.second_lane_id])
+        self.assertEqual([cell["checkpoint_id"] for cell in row["cells"]], [self.checkpoint_id, self.second_checkpoint_id])
+        self.assertEqual([cell["review_scope"] for cell in row["cells"]], ["original_round", "original_round"])
+
+
 class AuthoringManualVerdictTests(AuthoringReviewTracerTests):
     def _path(self) -> str:
         return (
