@@ -431,3 +431,32 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .exp-shots span { font-size: 0.6rem; color: #777; }
 .exp-pre { font-size: 0.68rem; color: #9a9a9a; white-space: pre-wrap; background: #111; border-radius: 4px;
            padding: 0.4rem 0.6rem; margin-top: 0.3rem; max-height: 160px; overflow-y: auto; }
+
+/* Phase 4 checkpoint playtest and review. */
+.authoring-review-workspace { grid-column: 1 / -1; min-width: 0; display: grid; gap: 16px; }
+.review-selector, .checkpoint-review-preview, .manual-review-grid, .final-regression-review { min-width: 0; border: 1px solid #35414d; background: #151c24; padding: 16px; }
+.review-selector { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.checkpoint-review-preview { display: grid; gap: 12px; }
+.review-preview-host { min-width: 0; }
+.checkpoint-review-preview iframe { width: 100%; min-height: 360px; border: 1px solid #4a9eff; }
+.manual-review-grid, .final-regression-review { display: grid; gap: 14px; overflow-x: auto; }
+.manual-review-row { min-width: 0; display: grid; grid-template-columns: minmax(260px, .9fr) repeat(2, minmax(320px, 1fr)); gap: 12px; align-items: start; }
+.manual-review-lead, .manual-verdict-cell { min-width: 0; border: 1px solid #35414d; padding: 12px; overflow-wrap: anywhere; }
+.manual-verdict-cell { display: grid; gap: 10px; }
+.manual-verdict-cell fieldset { min-width: 0; display: grid; gap: 8px; }
+.manual-verdict-cell label { display: grid; gap: 4px; }
+.manual-verdict-cell input, .manual-verdict-cell textarea { min-width: 0; max-width: 100%; }
+.manual-verdict-cell textarea { min-height: 80px; resize: vertical; }
+.review-save-status { min-height: 1.5em; }
+.review-history, .automated-evidence { max-width: 100%; overflow-wrap: anywhere; }
+.review-history ol { max-height: 160px; overflow: auto; }
+.authoring-review-workspace button, .authoring-review-workspace a { min-height: 44px; }
+.authoring-review-workspace :focus-visible { outline: 2px solid #4a9eff; outline-offset: 2px; }
+@media (max-width: 1023px) { .manual-review-scroll, .manual-review-grid { overflow-x: auto; } }
+@media (max-width: 679px) {
+    .review-selector, .checkpoint-review-preview, .manual-review-grid, .final-regression-review { padding: 12px; }
+    .manual-review-row { grid-template-columns: minmax(0, 1fr); }
+    .authoring-review-workspace button, .authoring-review-workspace a { width: 100%; }
+    .checkpoint-review-preview iframe { min-height: min(300px, calc(100vh - 160px)); }
+}
+@media (prefers-reduced-motion: reduce) { .authoring-review-workspace *, .authoring-review-workspace *::before, .authoring-review-workspace *::after { transition: none !important; animation: none !important; } }

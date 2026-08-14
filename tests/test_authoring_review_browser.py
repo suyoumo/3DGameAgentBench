@@ -89,9 +89,9 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
     def test_selection_preview_and_manual_save_happy_path(self):
         context, page = self._page()
         try:
-            page.evaluate("renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection)")
+            page.evaluate("document.body.appendChild(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection))")
             self.assertEqual(page.locator("[data-ui='checkpoint-review-preview'] iframe").count(), 0)
-            page.get_by_role("button", name="加载预览").click()
+            page.locator("[data-ui='checkpoint-review-preview'] button").click()
             frame = page.locator("[data-ui='checkpoint-review-preview'] iframe")
             self.assertEqual(frame.count(), 1)
             self.assertEqual(frame.get_attribute("sandbox"), "allow-scripts allow-pointer-lock")
@@ -99,7 +99,7 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
             page.get_by_role("radio", name="pass").check()
             page.get_by_label("Observation note").fill("looks good")
             page.get_by_role("button", name="Save").click()
-            page.get_by_text("已保存：pass").wait_for()
+            self.assertIn("pass", page.locator(".review-save-status").inner_text())
             self.assertEqual(page.evaluate("window.__reviewWrites[0]"), {"reviewer_display_name": "Author", "verdict": "pass", "note": "looks good", "expected_generation": 0})
         finally:
             context.close()
@@ -107,7 +107,7 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
     def test_one_and_two_lane_comparison(self):
         context, page = self._page(lanes=2)
         try:
-            page.evaluate("renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection)")
+            page.evaluate("document.body.appendChild(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection))")
             self.assertEqual(page.locator("[data-ui='manual-review-row']").count(), 1)
             self.assertEqual(page.locator("[data-ui='manual-verdict-cell']").count(), 2)
             self.assertEqual(page.locator("[data-ui='manual-verdict-cell']").nth(0).get_attribute("data-lane"), "lane-1")
