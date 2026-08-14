@@ -310,6 +310,44 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
         finally:
             context.close()
 
+    def test_checkpoint_switch_starts_current_fetch_after_held_stale_response(self):
+        context, page = self._page()
+        try:
+            page.evaluate("""() => {
+                draftState.laneExecution = {lanes: [{lane_id: 'lane-1', checkpoints: [
+                    {id: 'checkpoint-1', round_position: 1, publish_state: 'ready', preview_url: 'http://127.0.0.1:8401/authoring-checkpoints/review-set/lane-1/checkpoint-1/index.html'},
+                    {id: 'checkpoint-2', round_position: 2, publish_state: 'ready', preview_url: 'http://127.0.0.1:8401/authoring-checkpoints/review-set/lane-1/checkpoint-2/index.html'},
+                ]}]};
+                window.__reviewRequests = [];
+                const response = value => new Response(JSON.stringify(value), {status: 200, headers: {'Content-Type': 'application/json'}});
+                const projectionFor = checkpointId => {
+                    const projection = structuredClone(window.__reviewProjection);
+                    projection.active_key = {...projection.active_key, round_position: checkpointId === 'checkpoint-2' ? 2 : 1,
+                        checkpoint_id: checkpointId, artifact_sha256: checkpointId === 'checkpoint-2' ? 'b'.repeat(64) : 'a'.repeat(64)};
+                    projection.selected_preview_url = `http://127.0.0.1:8401/authoring-checkpoints/review-set/lane-1/${checkpointId}/index.html`;
+                    return projection;
+                };
+                window.fetch = (url, options = {}) => {
+                    const parsed = new URL(url, location.href);
+                    if (!parsed.pathname.endsWith('/review')) return Promise.resolve(response({id: 'review-draft', revision: 7}));
+                    const checkpointId = parsed.searchParams.get('checkpoint_id');
+                    window.__reviewRequests.push(checkpointId);
+                    if (checkpointId === 'checkpoint-1') return new Promise(resolve => { window.__releaseHeldReview = () => resolve(response(projectionFor(checkpointId))); });
+                    return Promise.resolve(response(projectionFor(checkpointId)));
+                };
+                const first = {lane_id: 'lane-1', round_position: 1, checkpoint_id: 'checkpoint-1'};
+                reviewState().selected = first;
+                window.__heldReview = loadAuthoringReview();
+                requestReviewSelectionChange({lane_id: 'lane-1', round_position: 2, checkpoint_id: 'checkpoint-2'}, document.createElement('button'));
+            }""")
+            page.evaluate("window.__releaseHeldReview()")
+            page.wait_for_timeout(50)
+            self.assertEqual(page.evaluate("window.__reviewRequests"), ["checkpoint-1", "checkpoint-2"])
+            self.assertEqual(page.evaluate("reviewState().activeKey.checkpoint_id"), "checkpoint-2")
+            self.assertFalse(page.evaluate("reviewState().loading"))
+        finally:
+            context.close()
+
     def test_accessible_responsive_review(self):
         context, page = self._page(lanes=2)
         try:

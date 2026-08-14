@@ -1059,7 +1059,7 @@ function showCancelDialog(returnFocus, lane, state, confirm) {
 function reviewState() {
     if (!draftState.authoringReview) draftState.authoringReview = {
         generation: 0, activeKey: null, projection: null, selected: null, previewLoaded: false,
-        forms: {}, pending: {}, stale: {}, status: '', readError: false, loading: false, returnFocus: null,
+        forms: {}, pending: {}, stale: {}, status: '', readError: false, loading: null, returnFocus: null,
     };
     return draftState.authoringReview;
 }
@@ -1110,19 +1110,20 @@ function reviewSelectionMatchesActiveKey(selection, activeKey) {
 async function loadAuthoringReview(draft = draftState.active) {
     const review = reviewState(); const selected = review.selected || reviewSelectionFromExecution();
     if (!draft || !selected || !draftState.laneSet) { review.readError = true; renderLaneWorkspace(); return; }
-    if (review.loading) return;
-    review.selected = selected; review.readError = false; review.loading = true; const sequence = ++review.generation;
+    review.selected = selected; review.readError = false; const sequence = ++review.generation; review.loading = sequence;
     const query = new URLSearchParams({lane_id: selected.lane_id, round_position: String(selected.round_position), checkpoint_id: selected.checkpoint_id});
     try {
         const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/lane-sets/${encodeURIComponent(draftState.laneSet.id)}/review?${query}`);
         if (!response.ok) throw new Error('review projection failed');
         const projection = await response.json();
         if (!reviewOperationIsCurrent(sequence, draft, projection.active_key) || !reviewSelectionMatchesActiveKey(selected, projection.active_key)) return;
-        review.projection = projection; review.activeKey = projection.active_key; review.status = ''; review.loading = false; renderLaneWorkspace();
+        review.projection = projection; review.activeKey = projection.active_key; review.status = ''; renderLaneWorkspace();
     } catch (_) {
         if (reviewOperationIsCurrent(sequence, draft, review.activeKey || {draft_id: draft.id, lane_set_id: draftState.laneSet?.id, frozen_revision: draft.revision, ...selected})) {
-            review.readError = true; review.status = '无法读取评审投影；请刷新或返回执行。'; review.loading = false; renderLaneWorkspace();
+            review.readError = true; review.status = '无法读取评审投影；请刷新或返回执行。'; renderLaneWorkspace();
         }
+    } finally {
+        if (review.loading === sequence) review.loading = null;
     }
 }
 
