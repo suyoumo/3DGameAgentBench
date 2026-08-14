@@ -7,10 +7,10 @@ from tests.test_authoring_lanes_browser import AuthoringLaneBrowserTests
 
 
 UI3_STATE_MATRIX = (
-    {"id": "UI3-01", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "ready"}, "actions": ["open"], "observable": "selector", "expectation": "[data-ui='start-round']", "negative": {"status": "running"}},
-    {"id": "UI3-02", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "failed"}, "actions": ["open"], "observable": "selector", "expectation": "[data-ui='retry-round']", "negative": {"status": "ready"}},
-    {"id": "UI3-03", "viewport": {"width": 1024, "height": 800}, "fixture": {"status": "running"}, "actions": ["open"], "observable": "selector", "expectation": "[data-ui='cancel-round']", "negative": {"status": "ready"}},
-    {"id": "UI3-04", "viewport": {"width": 1024, "height": 800}, "fixture": {"status": "cancelled"}, "actions": ["open"], "observable": "selector", "expectation": "[data-ui='retry-round']", "negative": {"status": "ready"}},
+    {"id": "UI3-01", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "ready"}, "actions": ["open"], "observable": "selector", "expectation": "[data-ui='execution-lane'][data-lane='lane-1'] [data-ui='empty-attempts']", "negative": {"status": "running", "attempt": True}},
+    {"id": "UI3-02", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "ready", "lane_count": 2}, "actions": ["open"], "observable": "lane-order", "expectation": "lane-1,lane-2", "negative": {"status": "ready", "lane_count": 1}},
+    {"id": "UI3-03", "viewport": {"width": 1024, "height": 800}, "fixture": {"status": "ready", "round": 2, "predecessor": True}, "actions": ["open"], "observable": "selector", "expectation": "[data-ui='round-source'][data-round='2']:has-text('cp1')", "negative": {"status": "ready", "round": 2}},
+    {"id": "UI3-04", "viewport": {"width": 1024, "height": 800}, "fixture": {"status": "running", "log_count": 201}, "actions": ["open"], "observable": "log-cap", "expectation": "200", "negative": {"status": "running", "logs": ["foreign"]}},
     {"id": "UI3-05", "viewport": {"width": 800, "height": 800}, "fixture": {"status": "interrupted"}, "actions": ["open"], "observable": "selector", "expectation": "[data-ui='resume-round']", "negative": {"status": "ready"}},
     {"id": "UI3-06", "viewport": {"width": 800, "height": 800}, "fixture": {"status": "timed_out"}, "actions": ["open"], "observable": "selector", "expectation": "[data-ui='retry-round']", "negative": {"status": "ready"}},
     {"id": "UI3-07", "viewport": {"width": 680, "height": 800}, "fixture": {"status": "ready"}, "actions": ["open"], "observable": "body", "expectation": "\u5c1a\u672a\u8fd0\u884c\u4efb\u4f55\u8f6e\u6b21", "negative": {"status": "failed", "attempt": True}},
@@ -50,7 +50,7 @@ class AuthoringExecutionPublicContractBrowserTests(unittest.TestCase):
                 attempts = [{**(attempts[0] if attempts else {"id": "attempt-1", "status": lane_state["status"]}), "log_tail": lane_state["logs"]}, *attempts[1:]]
             checkpoints = lane_state.get("checkpoints", [])
             if lane_state.get("preview"):
-                checkpoints = [{"id": "checkpoint-1", "round_position": 1, "publish_state": "ready", "artifact_sha256": "a" * 64, "prompt_sha256": "p" * 64, "file_count": 1, "entry_path": "index.html"}]
+                checkpoints = [{"id": "checkpoint-1", "round_position": 1, "publish_state": "ready", "artifact_sha256": "a" * 64, "prompt_sha256": "p" * 64, "file_count": 1, "entry_path": "index.html", "preview_url": "http://127.0.0.1:8401/authoring-checkpoints/lane-set-1/lane-1/checkpoint-1/index.html"}]
             lanes.append({"lane_id": lane["id"], "status": lane_state["status"], "next_round_position": lane_state.get("next_round_position", 1), "state_generation": lane_state.get("state_generation", 0), "active_attempt_id": lane_state.get("active_attempt_id", "attempt-1" if lane_state["status"] in {"starting", "running", "publishing"} else None), "attempts": attempts, "checkpoints": checkpoints, "available_actions": lane_state.get("available_actions", ["cancel"] if lane_state["status"] in {"starting", "running"} else ["refresh_state"] if lane_state["status"] in {"publishing", "blocked", "stale"} else ["retry"] if lane_state["status"] in {"failed", "cancelled", "timed_out", "interrupted"} else ["start"]), "blocking_reason": lane_state.get("blocking_reason"), "preview_url": "http://127.0.0.1:8401/checkpoint/index.html" if lane_state.get("preview") else None})
         return {
             "lane_set_id": lane_set["id"], "draft_id": lane_set["draft_id"], "draft_revision": lane_set["draft_revision"],
@@ -165,6 +165,61 @@ class AuthoringExecutionWorkspaceBrowserTests(AuthoringExecutionPublicContractBr
             frame = card.locator("iframe")
             frame.wait_for()
             self.assertEqual(frame.get_attribute("sandbox"), "allow-scripts allow-pointer-lock")
+        finally:
+            context.close()
+
+    def test_literal_lane_round_attempt_and_checkpoint_identities_bind_each_preview(self):
+        checkpoints = [
+            {"id": "checkpoint-1", "round_position": 1, "publish_state": "ready", "artifact_sha256": "a" * 64, "prompt_sha256": "p" * 64, "file_count": 1, "entry_path": "index.html", "preview_url": "http://127.0.0.1:8401/authoring-checkpoints/lane-set-1/lane-1/checkpoint-1/index.html"},
+            {"id": "checkpoint-2", "round_position": 2, "publish_state": "ready", "artifact_sha256": "b" * 64, "prompt_sha256": "q" * 64, "file_count": 2, "entry_path": "index.html", "preview_url": "http://127.0.0.1:8401/authoring-checkpoints/lane-set-1/lane-1/checkpoint-2/index.html"},
+        ]
+        context, page = self._page(execution={"status": "succeeded", "next_round_position": 3, "attempts": [{"id": "attempt-2", "attempt_ordinal": 2, "status": "succeeded"}], "checkpoints": checkpoints}, adapters=self._public_adapters())
+        try:
+            draft = self._draft()
+            page.evaluate("([key, value]) => localStorage.setItem(key, JSON.stringify(value))", [f"authoring-lane-set:{draft['id']}:{draft['revision']}", {"version": 1, "lane_set_id": "lane-set-1", "expected_lane_count": 1, "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": ["fixture-built-in"]}])
+            page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
+            lane = page.locator("article.execution-lane-card[data-lane='lane-1'][data-round='3'][data-attempt='attempt-2']")
+            lane.wait_for()
+            cards = lane.locator("[data-ui='checkpoint-card']")
+            self.assertEqual(cards.count(), 2)
+            self.assertEqual(cards.nth(0).get_attribute("data-checkpoint"), "checkpoint-1")
+            self.assertEqual(cards.nth(1).get_attribute("data-checkpoint"), "checkpoint-2")
+            self.assertTrue(cards.nth(1).locator("a.preview-open").get_attribute("href").endswith("/checkpoint-2/index.html"))
+            cards.nth(1).locator("[data-ui='load-preview']").click()
+            self.assertTrue(lane.locator("iframe").get_attribute("src").endswith("/checkpoint-2/index.html"))
+        finally:
+            context.close()
+
+    def test_held_mismatched_execution_projection_and_sse_event_are_inert(self):
+        context, page = self._page(execution={"status": "running", "attempts": [{"id": "attempt-1", "status": "running"}]}, adapters=self._public_adapters())
+        try:
+            page.evaluate("""() => {
+                window.__executionReads = 0;
+                const previous = window.fetch;
+                window.fetch = async (url, options = {}) => {
+                    if (new URL(url, location.href).pathname.endsWith('/execution')) {
+                        window.__executionReads += 1;
+                        if (window.__executionReads > 1) return new Response(JSON.stringify({lane_set_id: 'foreign-set', draft_id: 'foreign-draft', draft_revision: 99, lanes: []}), {status: 200, headers: {'Content-Type': 'application/json'}});
+                    }
+                    return previous(url, options);
+                };
+            }""")
+            draft = self._draft()
+            page.evaluate("([key, value]) => localStorage.setItem(key, JSON.stringify(value))", [f"authoring-lane-set:{draft['id']}:{draft['revision']}", {"version": 1, "lane_set_id": "lane-set-1", "expected_lane_count": 1, "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": ["fixture-built-in"]}])
+            page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
+            page.locator("article.execution-lane-card[data-lane='lane-1'] [data-ui='cancel-round']").wait_for()
+            page.evaluate("loadLaneExecution(draftState.active)")
+            page.wait_for_timeout(50)
+            self.assertEqual(page.locator("article.execution-lane-card[data-lane='lane-1'] [data-ui='cancel-round']").count(), 1)
+            reads_before = page.evaluate("window.__executionReads")
+            page.evaluate("""() => {
+                const source = {close() {}, onmessage: null, onerror: null};
+                window.EventSource = function() { window.__testSource = source; return source; };
+                subscribeLaneExecution(draftState.active, draftState.laneExecution);
+                window.__testSource.onmessage({data: JSON.stringify({draft_id: 'foreign-draft', draft_revision: 99, lane_set_id: 'foreign-set'})});
+            }""")
+            page.wait_for_timeout(50)
+            self.assertEqual(page.evaluate("window.__executionReads"), reads_before)
         finally:
             context.close()
 
@@ -325,6 +380,12 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
     def _execution_fixture(self, row, negative):
         fixture = row["negative"] if negative else row["fixture"]
         lane_set = self._public_lane_set()
+        if fixture.get("lane_count") == 2:
+            second = json.loads(json.dumps(lane_set["lanes"][0]))
+            second.update({"id": "lane-2", "ordinal": 2, "label": "Lane 2"})
+            second["adapter"]["id"] = "fixture-built-in-2"
+            second["namespaces"] = {key: f"{value}-two" for key, value in second["namespaces"].items()}
+            lane_set["lanes"].append(second); lane_set["expected_lane_count"] = 2
         state = {"status": fixture["status"], "attempts": [], "logs": fixture.get("logs", [])}
         if fixture.get("reason"):
             state["attempts"] = [{"id": "attempt-1", "status": fixture["status"], "reason": fixture["reason"]}]
@@ -332,6 +393,12 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
             state["attempts"] = [{"id": "attempt-1", "status": fixture["status"]}]
         if fixture.get("preview"):
             state["preview"] = True
+        if fixture.get("log_count"):
+            state["logs"] = [f"line {index}" for index in range(fixture["log_count"])]
+        if fixture.get("round"):
+            state["next_round_position"] = fixture["round"]
+        if fixture.get("predecessor"):
+            state["checkpoints"] = [{"id": "checkpoint-1", "round_position": 1, "publish_state": "ready", "artifact_sha256": "a" * 64, "prompt_sha256": "p" * 64, "file_count": 1, "entry_path": "index.html", "preview_url": "http://127.0.0.1:8401/authoring-checkpoints/lane-set-1/lane-1/checkpoint-1/index.html"}]
         if fixture.get("long"):
             state["logs"] = ["long " * 300]
         if fixture.get("target") is False:
@@ -353,7 +420,7 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
         try:
             page.set_viewport_size(viewport)
             draft = self._draft()
-            page.evaluate("([key, value]) => localStorage.setItem(key, JSON.stringify(value))", [f"authoring-lane-set:{draft['id']}:{draft['revision']}", {"version": 1, "lane_set_id": lane_set["id"], "expected_lane_count": 1, "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": ["fixture-built-in"]}])
+            page.evaluate("([key, value]) => localStorage.setItem(key, JSON.stringify(value))", [f"authoring-lane-set:{draft['id']}:{draft['revision']}", {"version": 1, "lane_set_id": lane_set["id"], "expected_lane_count": len(lane_set["lanes"]), "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": [lane["adapter"]["id"] for lane in lane_set["lanes"]]}])
             for action in actions:
                 if action == "open": page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
             page.locator("article.execution-lane-card").first.wait_for()
@@ -365,6 +432,8 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
                 preview = page.locator("iframe")
                 return preview.count() == 1 and preview.get_attribute("sandbox") == expectation
             if observable == "selector": return page.locator(expectation).count() == 1
+            if observable == "lane-order": return ",".join(page.locator("[data-ui='execution-lane']").evaluate_all("nodes => nodes.map(node => node.dataset.lane)")) == expectation
+            if observable == "log-cap": return str(page.locator("[data-ui='live-log']").inner_text().count("line ")) == expectation
             if observable == "overflow": return (page.evaluate("document.documentElement.scrollWidth <= window.innerWidth") and not fixture.get("long") and expectation == "contained")
             if observable == "target":
                 start = page.locator("[data-ui='start-round']")

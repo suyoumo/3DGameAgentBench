@@ -331,6 +331,7 @@ class AuthoringCheckpointResponse(BaseModel):
     file_count: int
     publish_state: str
     published_at: datetime
+    preview_url: str | None = None
 
 
 class AuthoringRoundAttemptResponse(BaseModel):

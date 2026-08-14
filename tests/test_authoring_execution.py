@@ -210,6 +210,8 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
         self.assertEqual(body["lanes"][0]["status"], "succeeded")
         self.assertEqual(body["lanes"][0]["checkpoints"][0]["entry_path"], "index.html")
         self.assertEqual(body["lanes"][0]["checkpoints"][0]["file_count"], 2)
+        checkpoint = body["lanes"][0]["checkpoints"][0]
+        self.assertTrue(checkpoint["preview_url"].endswith(f"/{checkpoint['id']}/index.html"))
         stale = self.client.post(
             f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
             json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},

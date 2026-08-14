@@ -97,7 +97,7 @@ async def authoring_execution_events(draft_id: str, lane_set_id: str, request: R
     except ValidationError as error:
         raise HTTPException(status_code=422, detail=error.errors()) from error
     projection = await authoring_execution.get_execution_projection(db, draft_id, lane_set_id)
-    payload = {"event": "refresh", "data": json.dumps({"after_event_sequence": query.after_event_sequence, "state_generation": max((lane["state_generation"] for lane in projection["lanes"]), default=0)})}
+    payload = {"event": "refresh", "data": json.dumps({"draft_id": projection["draft_id"], "draft_revision": projection["draft_revision"], "lane_set_id": projection["lane_set_id"], "after_event_sequence": query.after_event_sequence, "state_generation": max((lane["state_generation"] for lane in projection["lanes"]), default=0)})}
     async def stream():
         yield payload
     return EventSourceResponse(stream())

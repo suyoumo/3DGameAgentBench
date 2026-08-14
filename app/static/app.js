@@ -888,6 +888,18 @@ function previewUrlIsSafe(value) {
     try { return new URL(value).origin === previewOrigin; } catch (_) { return false; }
 }
 
+function previewUrlMatchesCheckpoint(value, checkpoint) {
+    try {
+        const url = new URL(value);
+        return url.origin === previewOrigin && url.pathname.endsWith(`/${encodeURIComponent(checkpoint.id)}/index.html`);
+    } catch (_) { return false; }
+}
+
+function executionProjectionIsCurrent(projection, draft) {
+    return projection?.draft_id === draft.id && projection?.draft_revision === draft.revision
+        && projection?.lane_set_id === draftState.laneSet?.id && laneOperationIsCurrent(draftState.laneSequence, draft);
+}
+
 function appendLaneAction(row, label, ui, describedBy, onClick, destructive = false) {
     const button = document.createElement('button'); button.type = 'button'; button.textContent = label;
     button.dataset.ui = ui; button.setAttribute('aria-describedby', describedBy);
@@ -900,17 +912,18 @@ function renderExecutionLaneCard(draft, lane) {
     const total = draft.rounds.length; const attempts = Array.isArray(state.attempts) ? state.attempts : [];
     const checkpoints = Array.isArray(state.checkpoints) ? state.checkpoints : [];
     const pending = Boolean(draftState.lanePendingById[lane.id]);
-    const card = document.createElement('article'); card.className = 'execution-lane-card'; card.dataset.ui = 'execution-lane'; card.dataset.laneId = lane.id;
+    const card = document.createElement('article'); card.className = 'execution-lane-card'; card.dataset.ui = 'execution-lane'; card.dataset.lane = lane.id; card.dataset.laneId = lane.id; card.dataset.round = String(round); card.dataset.attempt = attempts[0]?.id || '';
     const header = document.createElement('header'); header.className = 'execution-lane-heading';
     const title = document.createElement('h3'); title.textContent = `${lane.label} \u00b7 ${lane.adapter.display_name || lane.adapter.id}`;
     const meta = document.createElement('p'); meta.className = 'lane-meta'; meta.textContent = `${lane.adapter.id} \u00b7 ${lane.adapter.version || '\u7248\u672c\u672a\u77e5'} \u00b7 \u7b2c ${round} / ${total} \u8f6e${attempts[0] ? ` \u00b7 Attempt ${attempts[0].attempt_ordinal || attempts.length}` : ''}`;
     const status = document.createElement('p'); status.className = `lane-state-chip state-${state.status}`; status.dataset.ui = 'lane-status'; status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite'); status.setAttribute('aria-atomic', 'true');
     status.textContent = chineseLaneStatus(state.status, round); status.setAttribute('aria-label', `${lane.label}\uff1a${status.textContent}`);
     header.append(title, meta, status); card.appendChild(header);
-    const source = document.createElement('p'); source.className = 'lane-source'; source.id = `lane-source-${lane.id}`;
-    source.textContent = round <= 1 ? '\u5df2\u521d\u59cb\u5316\u5de5\u4f5c\u533a' : `\u4ece cp${round - 1} \u7ee7\u7eed`;
+    const predecessorReady = round <= 1 || checkpoints.some(checkpoint => checkpoint.round_position === round - 1 && checkpoint.publish_state === 'ready' && checkpoint.preview_url);
+    const source = document.createElement('p'); source.className = 'lane-source'; source.id = `lane-source-${lane.id}`; source.dataset.ui = 'round-source'; source.dataset.lane = lane.id; source.dataset.round = String(round);
+    source.textContent = round <= 1 ? '\u5df2\u521d\u59cb\u5316\u5de5\u4f5c\u533a' : predecessorReady ? `\u4ece cp${round - 1} \u7ee7\u7eed` : '\u7f3a\u5c11\u5df2\u9a8c\u8bc1\u7684\u4e0a\u4e00\u8f6e Checkpoint';
     card.appendChild(source);
-    if (state.status === 'blocked' || state.blocking_reason?.code === 'checkpoint_invalid') {
+    if (state.status === 'blocked' || state.blocking_reason?.code === 'checkpoint_invalid' || !predecessorReady) {
         const blocked = document.createElement('p'); blocked.className = 'lane-read-error'; blocked.dataset.ui = 'blocked-round'; blocked.textContent = '\u65e0\u6cd5\u9a8c\u8bc1 Checkpoint\uff1b\u672a\u63d0\u4f9b\u9884\u89c8\u3002'; card.appendChild(blocked);
         const invalid = document.createElement('span'); invalid.dataset.ui = 'checkpoint-invalid'; invalid.textContent = '\u65e0\u6cd5\u9a8c\u8bc1 Checkpoint'; blocked.appendChild(invalid);
     } else if (state.status === 'stale') {
@@ -918,7 +931,7 @@ function renderExecutionLaneCard(draft, lane) {
     }
     if (draftState.laneReadError) { const readError = document.createElement('p'); readError.className = 'lane-read-error'; readError.dataset.ui = 'lane-read-error'; readError.textContent = '\u65e0\u6cd5\u8bfb\u53d6 Lane \u6267\u884c\u72b6\u6001\u3002\u4e0d\u4f1a\u542f\u52a8\u6216\u8986\u76d6\u4efb\u4f55\u8f6e\u6b21\uff1b\u8bf7\u68c0\u67e5\u8fde\u63a5\u540e\u5237\u65b0\u3002'; card.appendChild(readError); }
     const actions = document.createElement('div'); actions.className = 'execution-lane-actions';
-    const refreshOnly = draftState.laneReadError || ['publishing', 'blocked', 'stale'].includes(state.status) || state.blocking_reason?.code === 'checkpoint_invalid';
+    const refreshOnly = draftState.laneReadError || ['publishing', 'blocked', 'stale'].includes(state.status) || state.blocking_reason?.code === 'checkpoint_invalid' || !predecessorReady;
     const busy = ['starting', 'running', 'cancelling'].includes(state.status);
     if (refreshOnly || state.available_actions?.includes('refresh_state')) appendLaneAction(actions, '\u5237\u65b0 Lane \u72b6\u6001', 'refresh-lane', source.id, () => loadLaneExecution(draft));
     if (!refreshOnly && !pending && state.status !== 'cancelling' && state.available_actions?.includes('cancel')) appendLaneAction(actions, `\u53d6\u6d88\u7b2c ${round} \u8f6e`, 'cancel-round', source.id, trigger => showCancelDialog(trigger.currentTarget, lane, state, () => laneCommand(draft, lane, state, 'cancel')), true);
@@ -936,20 +949,20 @@ function renderExecutionLaneCard(draft, lane) {
     const log = document.createElement('pre'); log.className = 'lane-execution-log'; log.dataset.ui = 'live-log'; log.tabIndex = 0; log.setAttribute('role', 'log'); log.setAttribute('aria-live', 'off'); log.setAttribute('aria-label', `${lane.label} \u7b2c ${round} \u8f6e\u7684\u5b9e\u65f6\u8f93\u51fa`); log.textContent = lines.length ? lines.join('\n') : '\u6b63\u5728\u7b49\u5f85\u7b2c 1 \u8f6e\u8f93\u51fa\u2026'; card.appendChild(log);
     const ledgerTitle = document.createElement('h4'); ledgerTitle.textContent = '\u5c1d\u8bd5\u8bb0\u5f55'; card.appendChild(ledgerTitle);
     const ledger = document.createElement('ol'); ledger.className = 'lane-attempt-ledger';
-    if (!attempts.length) { const empty = document.createElement('li'); empty.textContent = '\u5c1a\u672a\u8fd0\u884c\u4efb\u4f55\u8f6e\u6b21\uff1b\u4ece\u7b2c 1 \u8f6e\u5f00\u59cb\u3002'; ledger.appendChild(empty); }
-    attempts.forEach((attempt, index) => { const item = document.createElement('li'); const time = attempt.finished_at || attempt.started_at || attempt.created_at || ''; item.textContent = `Attempt ${attempt.attempt_ordinal || attempts.length - index}\uff1a${chineseLaneStatus(attempt.status, attempt.round_position || round)}${time ? ` \u00b7 ${time}` : ''}${attempt.terminal_reason ? ` \u00b7 ${attempt.terminal_reason}` : ''}`; ledger.appendChild(item); }); card.appendChild(ledger);
+    if (!attempts.length) { const empty = document.createElement('li'); empty.dataset.ui = 'empty-attempts'; empty.textContent = '\u5c1a\u672a\u8fd0\u884c\u4efb\u4f55\u8f6e\u6b21\uff1b\u4ece\u7b2c 1 \u8f6e\u5f00\u59cb\u3002'; ledger.appendChild(empty); }
+    attempts.forEach((attempt, index) => { const item = document.createElement('li'); item.dataset.attempt = attempt.id; item.dataset.round = String(attempt.round_position || round); const time = attempt.finished_at || attempt.started_at || attempt.created_at || ''; item.textContent = `Attempt ${attempt.attempt_ordinal || attempts.length - index}\uff1a${chineseLaneStatus(attempt.status, attempt.round_position || round)}${time ? ` \u00b7 ${time}` : ''}${attempt.terminal_reason ? ` \u00b7 ${attempt.terminal_reason}` : ''}`; ledger.appendChild(item); }); card.appendChild(ledger);
     const checkpointTitle = document.createElement('h4'); checkpointTitle.textContent = 'Checkpoint'; card.appendChild(checkpointTitle);
     const checkpointList = document.createElement('ol'); checkpointList.className = 'checkpoint-list';
     if (!checkpoints.length) { const empty = document.createElement('li'); empty.textContent = '\u5c1a\u65e0\u53ef\u9884\u89c8\u7684 Checkpoint\u3002'; checkpointList.appendChild(empty); }
     checkpoints.forEach(checkpoint => {
-        const item = document.createElement('li'); item.className = 'checkpoint-card'; item.dataset.ui = checkpoint.publish_state === 'ready' ? 'checkpoint-card' : 'checkpoint-invalid';
+        const item = document.createElement('li'); item.className = 'checkpoint-card'; item.dataset.ui = checkpoint.publish_state === 'ready' ? 'checkpoint-card' : 'checkpoint-invalid'; item.dataset.lane = lane.id; item.dataset.round = String(checkpoint.round_position || round); item.dataset.checkpoint = checkpoint.id;
         const cpRound = checkpoint.round_position || round; const checkpointName = document.createElement('strong'); checkpointName.textContent = `cp${cpRound} \u00b7 ${checkpoint.publish_state === 'ready' ? '\u5df2\u53d1\u5e03' : '\u65e0\u6cd5\u9a8c\u8bc1'}`; item.appendChild(checkpointName);
         const metadata = document.createElement('p'); metadata.textContent = `SHA-256 ${shortHash(checkpoint.artifact_sha256)} \u00b7 ${checkpoint.file_count ?? 0} \u4e2a\u6587\u4ef6 \u00b7 ${checkpoint.entry_path || 'index.html'}`; metadata.title = `prompt SHA-256: ${checkpoint.prompt_sha256 || ''}\nartifact SHA-256: ${checkpoint.artifact_sha256 || ''}`; item.appendChild(metadata);
-        const canPreview = checkpoint.publish_state === 'ready' && state.preview_url && previewUrlIsSafe(state.preview_url);
+        const canPreview = checkpoint.publish_state === 'ready' && checkpoint.preview_url && previewUrlMatchesCheckpoint(checkpoint.preview_url, checkpoint);
         if (canPreview) {
             const previewActions = document.createElement('div'); previewActions.className = 'checkpoint-actions';
-            appendLaneAction(previewActions, `\u52a0\u8f7d cp${cpRound} \u9884\u89c8`, 'load-preview', source.id, () => mountCheckpointPreview(item, lane, checkpoint, state.preview_url));
-            const open = document.createElement('a'); open.href = state.preview_url; open.target = '_blank'; open.rel = 'noopener'; open.textContent = `\u5728\u65b0\u6807\u7b7e\u9875\u6253\u5f00 cp${cpRound}`; open.className = 'preview-open'; previewActions.appendChild(open); item.appendChild(previewActions);
+            appendLaneAction(previewActions, `\u52a0\u8f7d cp${cpRound} \u9884\u89c8`, 'load-preview', source.id, () => mountCheckpointPreview(item, lane, checkpoint, checkpoint.preview_url));
+            const open = document.createElement('a'); open.href = checkpoint.preview_url; open.target = '_blank'; open.rel = 'noopener'; open.textContent = `\u5728\u65b0\u6807\u7b7e\u9875\u6253\u5f00 cp${cpRound}`; open.className = 'preview-open'; previewActions.appendChild(open); item.appendChild(previewActions);
         } else if (checkpoint.publish_state !== 'ready') { const invalid = document.createElement('p'); invalid.textContent = 'Checkpoint \u65e0\u6cd5\u9a8c\u8bc1\uff1b\u672a\u63d0\u4f9b\u9884\u89c8\u3002'; item.appendChild(invalid); }
         checkpointList.appendChild(item);
     }); card.appendChild(checkpointList);
@@ -957,7 +970,7 @@ function renderExecutionLaneCard(draft, lane) {
 }
 
 function mountCheckpointPreview(checkpointCard, lane, checkpoint, url) {
-    if (!previewUrlIsSafe(url)) return;
+    if (!previewUrlMatchesCheckpoint(url, checkpoint)) return;
     checkpointCard.closest('.execution-lane-card')?.querySelectorAll('.checkpoint-preview').forEach(item => item.remove());
     const preview = document.createElement('section'); preview.className = 'checkpoint-preview';
     const identity = document.createElement('p'); identity.textContent = `\u9884\u89c8\uff1a${lane.label} \u00b7 cp${checkpoint.round_position} \u00b7 ${shortHash(checkpoint.artifact_sha256)}`;
@@ -1090,7 +1103,7 @@ async function loadLaneExecution(draft = draftState.active, sequence = draftStat
         const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/lane-sets/${encodeURIComponent(draftState.laneSet.id)}/execution`);
         if (!response.ok) throw new Error('execution projection failed');
         const projection = await response.json();
-        if (!laneOperationIsCurrent(sequence, draft)) return;
+        if (!laneOperationIsCurrent(sequence, draft) || !executionProjectionIsCurrent(projection, draft)) return;
         draftState.laneExecution = projection;
         draftState.laneReadError = false;
         renderLaneWorkspace();
@@ -1101,9 +1114,15 @@ async function loadLaneExecution(draft = draftState.active, sequence = draftStat
 }
 
 function subscribeLaneExecution(draft, projection) {
-    if (!projection?.lanes?.some(lane => ['starting', 'running', 'publishing'].includes(lane.status))) return;
+    if (!executionProjectionIsCurrent(projection, draft) || !projection?.lanes?.some(lane => ['starting', 'running', 'publishing'].includes(lane.status))) return;
     const source = new EventSource(`${API}/api/drafts/${encodeURIComponent(draft.id)}/lane-sets/${encodeURIComponent(projection.lane_set_id)}/execution/events?after_event_sequence=0`);
-    source.onmessage = () => { source.close(); loadLaneExecution(draft); };
+    source.onmessage = event => {
+        try {
+            const payload = JSON.parse(event.data);
+            if (payload.draft_id !== draft.id || payload.draft_revision !== draft.revision || payload.lane_set_id !== draftState.laneSet?.id || !laneOperationIsCurrent(draftState.laneSequence, draft)) return;
+            source.close(); loadLaneExecution(draft);
+        } catch (_) { return; }
+    };
     source.onerror = () => source.close();
 }
 

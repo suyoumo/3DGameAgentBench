@@ -727,8 +727,14 @@ async def get_execution_projection(db: AsyncSession, draft_id: str, lane_set_id:
             else ["retry"] if execution.status in {"failed", "cancelled", "timed_out", "interrupted"}
             else ["start"]
         )
-        ready = next((item for item in reversed(lane.checkpoints) if item.publish_state == "ready" and _verify_checkpoint(_lane_paths(lane_set.id, lane.ordinal)[1], item)), None)
         origin = settings.preview_origin or f"http://{settings.preview_host}:{settings.preview_port}"
-        preview_url = f"{origin}/authoring-checkpoints/{lane_set.id}/{lane.id}/{ready.id}/index.html" if ready else None
-        lanes.append({"lane_id": lane.id, "status": execution.status, "next_round_position": execution.next_round_position, "state_generation": execution.state_generation, "active_attempt_id": execution.active_attempt_id, "attempts": [_attempt_projection(item) for item in reversed(lane.attempts)], "checkpoints": [_checkpoint_projection(item) for item in lane.checkpoints], "available_actions": action, "blocking_reason": {"code": "checkpoint_invalid", "message": "Checkpoint verification failed. Restore the verified checkpoint before continuing."} if blocked else None, "preview_url": preview_url})
+        checkpoints_root = _lane_paths(lane_set.id, lane.ordinal)[1]
+        checkpoints = []
+        for checkpoint in lane.checkpoints:
+            projection = _checkpoint_projection(checkpoint)
+            if checkpoint.publish_state == "ready" and _verify_checkpoint(checkpoints_root, checkpoint):
+                projection["preview_url"] = f"{origin}/authoring-checkpoints/{lane_set.id}/{lane.id}/{checkpoint.id}/index.html"
+            checkpoints.append(projection)
+        ready = next((item for item in reversed(checkpoints) if item.get("preview_url")), None)
+        lanes.append({"lane_id": lane.id, "status": execution.status, "next_round_position": execution.next_round_position, "state_generation": execution.state_generation, "active_attempt_id": execution.active_attempt_id, "attempts": [_attempt_projection(item) for item in reversed(lane.attempts)], "checkpoints": checkpoints, "available_actions": action, "blocking_reason": {"code": "checkpoint_invalid", "message": "Checkpoint verification failed. Restore the verified checkpoint before continuing."} if blocked else None, "preview_url": ready["preview_url"] if ready else None})
     return {"lane_set_id": lane_set.id, "draft_id": lane_set.draft_id, "draft_revision": lane_set.draft_revision, "lanes": lanes}
