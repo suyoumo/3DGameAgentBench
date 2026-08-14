@@ -148,5 +148,61 @@ class AuthoringReviewTracerTests(unittest.TestCase):
             self.assertEqual(cell["review_scope"], "original_round")
 
 
-class AuthoringReviewIdentityInvariantTests(unittest.TestCase):
-    pass
+class AuthoringReviewIdentityInvariantTests(AuthoringReviewTracerTests):
+    second_lane_id = "00000000-0000-0000-0000-000000000008"
+    second_attempt_id = "00000000-0000-0000-0000-000000000009"
+    second_checkpoint_id = "00000000-0000-0000-0000-000000000010"
+
+    async def _seed_second_lane(self):
+        async with self.sessions.begin() as session:
+            session.add(AuthoringLane(
+                id=self.second_lane_id,
+                lane_set_id=self.lane_set_id,
+                ordinal=2,
+                label="Lane 2",
+                adapter_id="fixture-adapter-two",
+                adapter_version="fixture 2.0",
+                adapter_snapshot_json={},
+                environment_policy_id="fixture-policy",
+                workspace_namespace="workspace-2",
+                state_namespace="state-2",
+                log_namespace="log-2",
+                checkpoint_namespace="checkpoint-namespace-2",
+            ))
+            session.add(AuthoringRoundAttempt(
+                id=self.second_attempt_id,
+                lane_id=self.second_lane_id,
+                round_position=1,
+                attempt_ordinal=1,
+                prompt_sha256="q" * 64,
+                adapter_id="fixture-adapter-two",
+                adapter_version="fixture 2.0",
+                environment_policy_id="fixture-policy",
+                owner_token="owner-token-two",
+            ))
+            session.add(AuthoringCheckpoint(
+                id=self.second_checkpoint_id,
+                lane_id=self.second_lane_id,
+                round_position=1,
+                attempt_id=self.second_attempt_id,
+                prompt_sha256="q" * 64,
+                manifest_sha256="n" * 64,
+                artifact_sha256="b" * 64,
+                entry_path="index.html",
+                file_count=1,
+                publish_state="ready",
+            ))
+
+    def test_one_and_two_lane_projection_retains_unsaved_cell_identity_dimensions(self):
+        asyncio.run(self._seed_second_lane())
+        response = self.client.get(f"/api/drafts/{self.draft_id}/lane-sets/{self.lane_set_id}/review")
+        self.assertEqual(response.status_code, 200, response.text)
+        lanes = response.json()["lanes"]
+        self.assertEqual([lane["ordinal"] for lane in lanes], [1, 2])
+        self.assertEqual([len(lane["cells"]) for lane in lanes], [1, 1])
+        first_cell, second_cell = (lane["cells"][0] for lane in lanes)
+        self.assertIsNone(first_cell["id"])
+        self.assertEqual(first_cell["generation"], 0)
+        self.assertIsNone(first_cell["latest_revision"])
+        self.assertEqual(first_cell["review_scope"], "original_round")
+        self.assertNotEqual(first_cell["artifact_sha256"], second_cell["artifact_sha256"])
