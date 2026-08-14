@@ -13,7 +13,7 @@ STATIC_ROOT = Path(__file__).resolve().parents[1] / "app" / "static"
 
 UI4_STATE_MATRIX = (
     {"id": "UI4-01", "fixture": {"lanes": 1}, "actions": ["render"], "observable": "reviewer", "expectation": "Reviewer", "negative": {"writable": False}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
-    {"id": "UI4-02", "fixture": {"lanes": 2}, "actions": ["render"], "observable": "lane-count", "expectation": "2", "negative": {"lanes": 1}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-02", "fixture": {"lanes": 2}, "actions": ["render"], "observable": "lane-count", "expectation": "2", "negative": {"lanes": 2, "blocked": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-03", "fixture": {"lanes": 1}, "actions": ["render"], "observable": "lane-count", "expectation": "1", "negative": {"lanes": 2}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-04", "fixture": {"preview": "ready"}, "actions": ["render"], "observable": "iframe-count", "expectation": "0", "negative": {"preview": "ready", "preloaded": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-05", "fixture": {"preview": "ready"}, "actions": ["render", "load-preview"], "observable": "sandboxed-preview", "expectation": "1", "negative": {"preview": "invalid"}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
@@ -22,7 +22,7 @@ UI4_STATE_MATRIX = (
     {"id": "UI4-08", "fixture": {"save_status": 200}, "actions": ["render", "save-pass"], "observable": "saved-write", "expectation": "已保存：pass", "negative": {"save_status": 500}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-09", "fixture": {"saved": "untested"}, "actions": ["render"], "observable": "text", "expectation": "已保存：untested", "negative": {}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-10", "fixture": {"save_status": 500}, "actions": ["render", "save-fail"], "observable": "save-error", "expectation": "保存失败；本地修改已保留，可重试。", "negative": {"save_status": 200}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
-    {"id": "UI4-11", "fixture": {"stale": True}, "actions": ["render", "reapply"], "observable": "reapply", "expectation": "1", "negative": {"stale": False}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-11", "fixture": {"stale": True}, "actions": ["render", "save-pass", "reapply"], "observable": "reapply", "expectation": "1", "negative": {"stale": False}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-12", "fixture": {"evidence": "linked"}, "actions": ["render"], "observable": "text", "expectation": "存在只读自动证据。", "negative": {"evidence": "empty"}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-13", "fixture": {"final": True}, "actions": ["render"], "observable": "final", "expectation": "1", "negative": {"final": False}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-14", "fixture": {"invalid": True}, "actions": ["render"], "observable": "error", "expectation": "请选择已验证的 Checkpoint。", "negative": {}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
@@ -170,6 +170,146 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
         finally:
             context.close()
 
+    def test_final_regression_save_targets_final_checkpoint_and_retains_original_point_scope(self):
+        context, page = self._page()
+        try:
+            page.evaluate("""() => {
+                const response = (value, status = 200) => new Response(JSON.stringify(value), {status, headers: {'Content-Type': 'application/json'}});
+                const original = window.__reviewProjection.ordinary_rows[0].cells[0].cell;
+                const regression = structuredClone(original);
+                regression.checkpoint_id = 'checkpoint-final';
+                regression.artifact_sha256 = 'f'.repeat(64);
+                regression.review_scope = 'final_regression';
+                const item = {...window.__reviewProjection.ordinary_rows[0].cells[0], checkpoint_id: regression.checkpoint_id,
+                    artifact_sha256: regression.artifact_sha256, review_scope: regression.review_scope, cell: regression};
+                window.__reviewProjection.active_key = {...window.__reviewProjection.active_key, round_position: 2,
+                    checkpoint_id: regression.checkpoint_id, artifact_sha256: regression.artifact_sha256};
+                window.__reviewProjection.selected_preview_url = 'http://127.0.0.1:8401/authoring-checkpoints/review-set/lane-1/checkpoint-final/index.html';
+                window.__reviewProjection.final_regression_rows = [{point: {...window.__reviewProjection.ordinary_rows[0].point,
+                    original_round_position: 1}, cells: [item]}];
+                window.__reviewWrites = [];
+                reviewState().projection = window.__reviewProjection;
+                window.fetch = async (url, options = {}) => {
+                    const path = new URL(url, location.href).pathname;
+                    if (path.includes('/review/cells/')) {
+                        window.__reviewWrites.push({path, body: JSON.parse(options.body)});
+                        regression.id = 'regression-cell'; regression.generation = 1;
+                        regression.latest_revision = {id: 'revision-1', generation: 1, reviewer_display_name: 'Author', verdict: 'pass', note: 'still works', server_recorded_at: '2026-08-14T00:00:00Z'};
+                        regression.history = [regression.latest_revision];
+                        return response(regression, 201);
+                    }
+                    if (path.endsWith('/review')) return response(window.__reviewProjection);
+                    return response({id: 'review-draft', revision: 7});
+                };
+                document.body.appendChild(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection));
+            }""")
+            final = page.locator("[data-ui='final-regression-review']")
+            final.get_by_label("Reviewer").fill("Author")
+            final.get_by_role("radio", name="pass").check()
+            final.get_by_label("Observation note").fill("still works")
+            final.get_by_role("button", name="Save").click()
+            page.wait_for_timeout(30)
+            write = page.evaluate("window.__reviewWrites[0]")
+            self.assertIn("/lane-1/2/checkpoint-final/point-1/final_regression", write["path"])
+            self.assertEqual(write["body"]["expected_generation"], 0)
+            self.assertEqual(page.locator("[data-ui='final-regression-review'] [data-ui='manual-verdict-cell']").count(), 1)
+        finally:
+            context.close()
+
+    def test_stale_generation_envelope_adopts_current_then_requires_explicit_reapply(self):
+        context, page = self._page()
+        try:
+            page.evaluate("""() => {
+                const response = (value, status = 200) => new Response(JSON.stringify(value), {status, headers: {'Content-Type': 'application/json'}});
+                const cell = window.__reviewProjection.ordinary_rows[0].cells[0].cell;
+                const current = structuredClone(cell);
+                current.id = 'server-cell'; current.generation = 1;
+                current.latest_revision = {id: 'server-revision', generation: 1, reviewer_display_name: 'Server', verdict: 'fail', note: 'server truth', server_recorded_at: '2026-08-14T00:00:00Z'};
+                current.history = [current.latest_revision];
+                window.__reviewWrites = [];
+                reviewState().projection = window.__reviewProjection;
+                window.fetch = async (url, options = {}) => {
+                    const path = new URL(url, location.href).pathname;
+                    if (path.includes('/review/cells/')) {
+                        const body = JSON.parse(options.body); window.__reviewWrites.push(body);
+                        if (window.__reviewWrites.length === 1) return response({detail: {code: 'stale_generation', current}}, 409);
+                        current.generation += 1;
+                        current.latest_revision = {id: 'retry-revision', generation: current.generation, reviewer_display_name: body.reviewer_display_name, verdict: body.verdict, note: body.note, server_recorded_at: '2026-08-14T00:00:01Z'};
+                        current.history = [current.latest_revision, ...current.history];
+                        return response(current, 201);
+                    }
+                    if (path.endsWith('/review')) return response(window.__reviewProjection);
+                    return response({id: 'review-draft', revision: 7});
+                };
+                document.body.appendChild(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection));
+            }""")
+            page.get_by_label("Reviewer").fill("Author")
+            page.get_by_role("radio", name="pass").check()
+            page.get_by_role("button", name="Save").click()
+            page.wait_for_timeout(30)
+            self.assertEqual(page.locator("[data-ui='review-reapply']").count(), 1)
+            self.assertIn("已保存：fail", page.locator("[data-ui='manual-verdict-cell']").inner_text())
+            self.assertEqual(len(page.evaluate("window.__reviewWrites")), 1)
+            page.locator("[data-ui='review-reapply']").click()
+            self.assertEqual(page.get_by_label("Reviewer").input_value(), "Server")
+            self.assertTrue(page.get_by_role("radio", name="fail").is_checked())
+            page.get_by_role("button", name="Save").click()
+            page.wait_for_timeout(30)
+            self.assertEqual(page.evaluate("window.__reviewWrites[1].expected_generation"), 1)
+        finally:
+            context.close()
+
+    def test_blocked_lane_renders_recovery_without_preview_or_write(self):
+        context, page = self._page(lanes=2)
+        try:
+            page.evaluate("""() => {
+                const blocked = window.__reviewProjection.ordinary_rows[0].cells[1];
+                blocked.writable = false;
+                blocked.blocking = {code: 'checkpoint_not_ready', recovery_actions: ['refresh', 'return_to_execution']};
+                blocked.cell = null;
+                window.__reviewWrites = [];
+                document.body.appendChild(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection));
+            }""")
+            self.assertEqual(page.locator("[data-ui='blocked-review-cell']").count(), 1)
+            self.assertIn("checkpoint_not_ready", page.locator("[data-ui='blocked-review-cell']").inner_text())
+            self.assertEqual(page.locator("[data-ui='manual-verdict-cell']").count(), 1)
+            self.assertEqual(page.locator("[data-ui='checkpoint-review-preview'] iframe").count(), 0)
+            self.assertEqual(page.evaluate("window.__reviewWrites"), [])
+        finally:
+            context.close()
+
+    def test_checkpoint_selector_fetches_and_activates_a_non_first_checkpoint(self):
+        context, page = self._page()
+        try:
+            page.evaluate("""() => {
+                draftState.laneExecution = {lanes: [{lane_id: 'lane-1', checkpoints: [
+                    {id: 'checkpoint-1', round_position: 1, publish_state: 'ready', preview_url: 'http://127.0.0.1:8401/authoring-checkpoints/review-set/lane-1/checkpoint-1/index.html'},
+                    {id: 'checkpoint-2', round_position: 2, publish_state: 'ready', preview_url: 'http://127.0.0.1:8401/authoring-checkpoints/review-set/lane-1/checkpoint-2/index.html'},
+                ]}]};
+                window.__reviewRequests = [];
+                const response = value => new Response(JSON.stringify(value), {status: 200, headers: {'Content-Type': 'application/json'}});
+                window.fetch = async (url, options = {}) => {
+                    const parsed = new URL(url, location.href);
+                    if (parsed.pathname.endsWith('/review')) {
+                        window.__reviewRequests.push(parsed.search);
+                        const projection = structuredClone(window.__reviewProjection);
+                        projection.active_key = {...projection.active_key, round_position: Number(parsed.searchParams.get('round_position')),
+                            checkpoint_id: parsed.searchParams.get('checkpoint_id'), artifact_sha256: 'b'.repeat(64)};
+                        projection.selected_preview_url = `http://127.0.0.1:8401/authoring-checkpoints/review-set/lane-1/${projection.active_key.checkpoint_id}/index.html`;
+                        return response(projection);
+                    }
+                    return response({id: 'review-draft', revision: 7});
+                };
+                document.body.appendChild(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection));
+            }""")
+            page.get_by_label("Review checkpoint").select_option("lane-1:2:checkpoint-2")
+            page.wait_for_timeout(30)
+            self.assertIn("round_position=2", page.evaluate("window.__reviewRequests[0]"))
+            self.assertIn("checkpoint_id=checkpoint-2", page.evaluate("window.__reviewRequests[0]"))
+            self.assertEqual(page.evaluate("reviewState().activeKey.checkpoint_id"), "checkpoint-2")
+        finally:
+            context.close()
+
     def test_accessible_responsive_review(self):
         context, page = self._page(lanes=2)
         try:
@@ -177,6 +317,7 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
             page.evaluate("document.body.appendChild(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection))")
             self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), page.evaluate("document.documentElement.clientWidth"))
             self.assertEqual(page.locator("[data-ui='manual-verdict-cell'] fieldset[role='radiogroup']").count(), 2)
+            self.assertGreaterEqual(min(label.bounding_box()["height"] for label in page.locator(".manual-verdict-cell fieldset label").all()), 44)
         finally:
             context.close()
 
@@ -195,6 +336,9 @@ class AuthoringReviewLiteralMatrixBrowserTests(AuthoringReviewBrowserTests):
                 cell = item["cell"]
                 if config.get("writable") is False:
                     item["writable"] = False
+                if config.get("blocked") and item["lane_id"] == "lane-2":
+                    item.update({"writable": False, "blocking": {"code": "checkpoint_not_ready", "recovery_actions": ["refresh", "return_to_execution"]}, "cell": None})
+                    continue
                 if config.get("saved"):
                     cell["latest_revision"] = {
                         "id": "saved-revision", "generation": 1, "reviewer_display_name": "Author",
@@ -209,7 +353,11 @@ class AuthoringReviewLiteralMatrixBrowserTests(AuthoringReviewBrowserTests):
                 if config.get("evidence") == "linked":
                     cell["evidence"] = {"source": "automated_evidence", "status": "linked", "items": [{"kind": "deterministic"}]}
         if config.get("final"):
-            projection["final_regression_rows"] = projection["ordinary_rows"]
+            regression_rows = json.loads(json.dumps(projection["ordinary_rows"]))
+            regression_cell = regression_rows[0]["cells"][0]["cell"]
+            regression_cell.update({"checkpoint_id": "checkpoint-final", "artifact_sha256": "f" * 64, "review_scope": "final_regression"})
+            regression_rows[0]["cells"][0].update({"checkpoint_id": "checkpoint-final", "artifact_sha256": "f" * 64, "review_scope": "final_regression"})
+            projection["final_regression_rows"] = regression_rows
         if config.get("invalid"):
             projection["active_key"] = None
         if config.get("preview") == "invalid":
@@ -220,19 +368,29 @@ class AuthoringReviewLiteralMatrixBrowserTests(AuthoringReviewBrowserTests):
         if config.get("fault_min_width"):
             page.add_style_tag(content=".authoring-review-workspace { min-width: 2000px; }")
         if config.get("fault_touch"):
-            page.add_style_tag(content=".manual-verdict-cell button { min-height: 0; height: 20px; }")
+            page.add_style_tag(content=".manual-verdict-cell fieldset label { min-height: 0 !important; height: 20px; }")
         if config.get("preloaded"):
             page.evaluate("() => { reviewState().previewLoaded = true; }")
-        page.evaluate("""status => {
+        page.evaluate("""config => {
             const response = (value, code = 200) => new Response(JSON.stringify(value), {status: code, headers: {'Content-Type': 'application/json'}});
             window.__ui4_requests = [];
+            let staleDelivered = false;
             window.fetch = async (url, options = {}) => {
                 const path = new URL(url, location.href).pathname;
                 if (path === '/api/runtime-config') return response({});
                 if (path.includes('/review/cells/')) {
                     window.__ui4_requests.push({url, method: options.method || 'GET'});
-                    if (status !== 200) return response({detail: 'fixture save failure'}, status);
-                    const request = JSON.parse(options.body); const cell = window.__reviewProjection.ordinary_rows[0].cells[0].cell;
+                    const cells = [...window.__reviewProjection.ordinary_rows, ...window.__reviewProjection.final_regression_rows]
+                        .flatMap(row => row.cells).filter(item => item.cell).map(item => item.cell);
+                    const cell = cells.find(item => path.includes(`/${item.lane_id}/`) && path.includes(`/${item.checkpoint_id}/`) && path.endsWith(`/${item.scoring_point_id}/${item.review_scope}`));
+                    if (config.stale && !staleDelivered) {
+                        staleDelivered = true;
+                        const current = structuredClone(cell); current.id = 'stale-cell'; current.generation = 1;
+                        current.latest_revision = {id: 'stale-revision', generation: 1, reviewer_display_name: 'Server', verdict: 'fail', note: 'server truth', server_recorded_at: '2026-08-14T00:00:00Z'};
+                        current.history = [current.latest_revision]; return response({detail: {code: 'stale_generation', current}}, 409);
+                    }
+                    if (config.save_status && config.save_status !== 200) return response({detail: 'fixture save failure'}, config.save_status);
+                    const request = JSON.parse(options.body);
                     cell.id = 'manual-1'; cell.generation += 1;
                     cell.latest_revision = {id: `revision-${cell.generation}`, generation: cell.generation, reviewer_display_name: request.reviewer_display_name, verdict: request.verdict, note: request.note, server_recorded_at: '2026-08-14T00:00:00Z'};
                     cell.history = [cell.latest_revision, ...cell.history]; return response(cell);
@@ -240,7 +398,7 @@ class AuthoringReviewLiteralMatrixBrowserTests(AuthoringReviewBrowserTests):
                 if (path.endsWith('/review')) return response(window.__reviewProjection);
                 return response({id: 'review-draft', revision: 7});
             };
-        }""", config.get("save_status", 200))
+        }""", config)
         return context, page
 
     @staticmethod
@@ -270,13 +428,6 @@ class AuthoringReviewLiteralMatrixBrowserTests(AuthoringReviewBrowserTests):
                 if (workspace) workspace.replaceWith(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection));
             }""")
         elif action == "reapply":
-            if samples["config"].get("stale"):
-                page.evaluate("""() => {
-                    const item = window.__reviewProjection.ordinary_rows[0].cells[0];
-                    reviewState().stale[reviewCellKey(item.cell)] = {reviewer: 'Author', verdict: 'fail', note: 'retry', dirty: true};
-                    const workspace = document.querySelector('[data-ui="authoring-review-workspace"]');
-                    workspace.replaceWith(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection));
-                }""")
             samples["reapply_seen"] = page.locator("[data-ui='review-reapply']").count()
             if samples["reapply_seen"]:
                 page.locator("[data-ui='review-reapply']").click()
@@ -319,8 +470,8 @@ class AuthoringReviewLiteralMatrixBrowserTests(AuthoringReviewBrowserTests):
         if observable == "error":
             return page.get_by_text(expectation, exact=True).count() == 1
         if observable == "touch-target":
-            buttons = page.get_by_role("button", name="Save").all()
-            return str(int(min(button.bounding_box()["height"] for button in buttons))) == expectation if buttons else False
+            labels = page.locator(".manual-verdict-cell fieldset label").all()
+            return str(int(min(label.bounding_box()["height"] for label in labels))) == expectation if labels else False
         if observable == "contained":
             return str(int(page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"))) == expectation
         if observable == "ordered-lanes":

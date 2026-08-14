@@ -445,6 +445,7 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .manual-verdict-cell { display: grid; gap: 10px; }
 .manual-verdict-cell fieldset { min-width: 0; display: grid; gap: 8px; }
 .manual-verdict-cell label { display: grid; gap: 4px; }
+.manual-verdict-cell fieldset label { min-height: 44px; display: flex; align-items: center; gap: 8px; padding: 0 8px; }
 .manual-verdict-cell input, .manual-verdict-cell textarea { min-width: 0; max-width: 100%; }
 .manual-verdict-cell textarea { min-height: 80px; resize: vertical; }
 .review-save-status { min-height: 1.5em; }
