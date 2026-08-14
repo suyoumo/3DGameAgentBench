@@ -686,7 +686,9 @@ class AuthoringLaneTests(unittest.TestCase):
         self.assertEqual(TestClient(preview_app).get("/api/drafts/lane-draft/adapters").status_code, 404)
         for forbidden in ("previewUrl(", "EvalTask", "ModelRun", "run_evaluation", "checkpoint artifact", _SECRET, _ENVIRONMENT, _RAW_PROBE):
             self.assertNotIn(forbidden, lane_code)
-        self.assertIn("checkpoint?.status === 'ready' && checkpoint.verified", lane_code)
+        self.assertIn("state.checkpoints", lane_code)
+        self.assertIn("checkpoint && typeof state.preview_url === 'string'", lane_code)
+        self.assertNotIn("lane.execution", lane_code)
         self.assertIn("iframe.loading = 'lazy'", lane_code)
         self.assertIn("allow-scripts allow-pointer-lock", lane_code)
         self.assertIn("laneNeedsRefresh", lane_code)
