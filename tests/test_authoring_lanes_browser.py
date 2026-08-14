@@ -31,7 +31,7 @@ UI_CONSIDERATIONS_MATRIX = (
     {"id": "UI2-09", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": 409}, "actions": ["select", "initialize"], "observable": "stale revision", "expectation": "请返回任务草稿检查最新修订", "negative": {"status": 200}},
     {"id": "UI2-10", "viewport": {"width": 1280, "height": 800}, "fixture": {"rounds": 5}, "actions": ["open"], "observable": "ordered scoring", "expectation": "P-1", "negative": {"rounds": 1}},
     {"id": "UI2-11", "viewport": {"width": 1280, "height": 800}, "fixture": {"registry": "available"}, "actions": ["open", "details"], "observable": "adapter configuration", "expectation": "结构化适配器配置", "negative": {"registry": "empty"}},
-    {"id": "UI2-12", "viewport": {"width": 1280, "height": 800}, "fixture": {"lanes": 2}, "actions": ["open"], "observable": "initialized lanes", "expectation": "已初始化 · 尚未执行", "negative": {"lanes": 1}},
+    {"id": "UI2-12", "viewport": {"width": 1280, "height": 800}, "fixture": {"lanes": 2}, "actions": ["open"], "observable": "initialized lanes", "expectation": "第 1 轮：就绪", "negative": {"lanes": 1}},
     {"id": "UI2-13", "viewport": {"width": 1280, "height": 800}, "fixture": {"registry": "mixed"}, "actions": ["open"], "observable": "mixed registry", "expectation": "Missing", "negative": {"registry": "available"}},
     {"id": "UI2-14", "viewport": {"width": 1280, "height": 800}, "fixture": {"registry": "custom-blocked"}, "actions": ["open"], "observable": "custom block", "expectation": "缺少隔离控制", "negative": {"registry": "available"}},
     {"id": "UI2-15", "viewport": {"width": 1280, "height": 800}, "fixture": {"partial": "state_namespace"}, "actions": ["select", "initialize"], "observable": "partial setup", "expectation": "初始化失败，未创建完整的对比配置", "negative": {"partial": None}},
@@ -243,7 +243,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             page.get_by_role("checkbox", name="Fixture Built-in").check()
             self.assertTrue(page.get_by_role("button", name="初始化 Lane 1").is_enabled(), "draft B must not inherit draft A's completed lane state")
             page.get_by_role("button", name="初始化 Lane 1").click()
-            page.get_by_text("已初始化 · 尚未执行").wait_for()
+            page.locator("article.execution-lane-card [data-ui='lane-status']").filter(has_text="第 1 轮：就绪").wait_for()
             page.get_by_role("button", name="返回任务草稿").click()
             page.get_by_role("button", name="长程 Long-Horizon").click()
             page.get_by_role("button", name="Lane-ready task B").click()
@@ -304,14 +304,14 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             page.get_by_role("button", name="配置对比 Lane").click()
             page.get_by_role("checkbox", name="Fixture Built-in").check()
             page.get_by_role("button", name="初始化 Lane 1").click()
-            page.get_by_text("已初始化 · 尚未执行").wait_for()
+            page.locator("article.execution-lane-card [data-ui='lane-status']").filter(has_text="第 1 轮：就绪").wait_for()
             self.assertEqual(page.locator("text=Lane 2").count(), 0)
             self.assertEqual(page.locator("text=opaque-state").count(), 1)
             page.reload(wait_until="networkidle")
             page.get_by_role("button", name="\u957f\u7a0b Long-Horizon").click()
             page.get_by_role("button", name="Lane-ready task").click()
             page.get_by_role("button", name="配置对比 Lane").click()
-            page.get_by_text("已初始化 · 尚未执行").wait_for()
+            page.locator("article.execution-lane-card [data-ui='lane-status']").filter(has_text="第 1 轮：就绪").wait_for()
             self.assertGreaterEqual(page.locator("text=fixture-cli 1.0").count(), 2)
         finally:
             context.close()

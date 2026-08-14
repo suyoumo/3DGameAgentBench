@@ -1068,6 +1068,12 @@ function renderLaneWorkspace() {
         const provenanceTitle = document.createElement('h3'); provenanceTitle.textContent = '\u51bb\u7ed3\u6765\u6e90';
         const provenanceText = document.createElement('p'); provenanceText.textContent = `${draftState.laneSet.frozen_snapshot.title} r${draftState.laneSet.draft_revision} \u00b7 ${draftState.laneSet.lanes.length} Lane`;
         provenance.append(provenanceTitle, provenanceText);
+        draftState.laneSet.lanes.forEach(lane => {
+            const namespaces = document.createElement('details'); const label = document.createElement('summary'); label.textContent = `${lane.label} · ${lane.adapter.id} · ${lane.adapter.version || '版本未知'} · 命名空间`;
+            namespaces.appendChild(label);
+            ['workspace', 'state', 'log', 'checkpoint'].forEach(kind => { const item = document.createElement('p'); item.textContent = `${kind}: ${lane.namespaces[kind]}`; namespaces.appendChild(item); });
+            provenance.appendChild(namespaces);
+        });
         body.append(renderLaneScoringContext(draft), renderExecutionLanes(draft), provenance); workspace.appendChild(body); return;
     }
     body.append(renderLaneScoringContext(draft));
