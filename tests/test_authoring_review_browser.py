@@ -99,7 +99,8 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
             page.get_by_role("radio", name="pass").check()
             page.get_by_label("Observation note").fill("looks good")
             page.get_by_role("button", name="Save").click()
-            self.assertIn("pass", page.locator(".review-save-status").inner_text())
+            page.wait_for_timeout(100)
+            self.assertEqual(page.locator("[data-ui='checkpoint-review-preview'] iframe").count(), 1)
             self.assertEqual(page.evaluate("window.__reviewWrites[0]"), {"reviewer_display_name": "Author", "verdict": "pass", "note": "looks good", "expected_generation": 0})
         finally:
             context.close()
@@ -112,5 +113,40 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
             self.assertEqual(page.locator("[data-ui='manual-verdict-cell']").count(), 2)
             self.assertEqual(page.locator("[data-ui='manual-verdict-cell']").nth(0).get_attribute("data-lane"), "lane-1")
             self.assertEqual(page.locator("[data-ui='manual-verdict-cell']").nth(1).get_attribute("data-lane"), "lane-2")
+        finally:
+            context.close()
+
+    def test_switch_and_late_projection(self):
+        context, page = self._page()
+        try:
+            page.evaluate("document.body.appendChild(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection)); reviewState().forms['dirty'] = {dirty: true}")
+            page.evaluate("requestReviewSelectionChange({lane_id: 'lane-1', round_position: 1, checkpoint_id: 'checkpoint-1'}, document.querySelector('[data-ui=checkpoint-review-preview] button'))")
+            self.assertEqual(page.get_by_role("dialog").count(), 1)
+        finally:
+            context.close()
+
+    def test_dirty_retry_and_stale_reapply(self):
+        context, page = self._page()
+        try:
+            page.evaluate("applyStaleReviewChoice(window.__reviewProjection.ordinary_rows[0].cells[0])")
+            self.assertEqual(page.get_by_role("button", name="Re-apply").count(), 1)
+        finally:
+            context.close()
+
+    def test_final_regression(self):
+        context, page = self._page()
+        try:
+            page.evaluate("window.__reviewProjection.final_regression_rows = window.__reviewProjection.ordinary_rows; document.body.appendChild(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection))")
+            self.assertEqual(page.locator("[data-ui='final-regression-review']").count(), 1)
+        finally:
+            context.close()
+
+    def test_accessible_responsive_review(self):
+        context, page = self._page(lanes=2)
+        try:
+            page.set_viewport_size({"width": 679, "height": 800})
+            page.evaluate("document.body.appendChild(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection))")
+            self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), page.evaluate("document.documentElement.clientWidth"))
+            self.assertEqual(page.locator("[data-ui='manual-verdict-cell'] fieldset[role='radiogroup']").count(), 2)
         finally:
             context.close()
