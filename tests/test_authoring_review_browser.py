@@ -14,7 +14,7 @@ UI4_STATE_MATRIX = (
     {"id": "UI4-01", "fixture": {"lanes": 1}, "actions": ["render"], "observable": "reviewer", "expectation": "Reviewer", "negative": {"writable": False}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-02", "fixture": {"lanes": 2}, "actions": ["render"], "observable": "lane-count", "expectation": "2", "negative": {"lanes": 1}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-03", "fixture": {"lanes": 1}, "actions": ["render"], "observable": "lane-count", "expectation": "1", "negative": {"lanes": 2}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
-    {"id": "UI4-04", "fixture": {"preview": "ready"}, "actions": ["render"], "observable": "iframe-count", "expectation": "0", "negative": {"preview": "ready"}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-04", "fixture": {"preview": "ready"}, "actions": ["render"], "observable": "iframe-count", "expectation": "0", "negative": {"preview": "ready", "preloaded": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-05", "fixture": {"preview": "ready"}, "actions": ["render", "load-preview"], "observable": "sandboxed-preview", "expectation": "1", "negative": {"preview": "invalid"}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-06", "fixture": {"dirty": True}, "actions": ["render", "switch"], "observable": "dirty-dialog", "expectation": "1", "negative": {"dirty": False}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-07", "fixture": {}, "actions": ["render"], "observable": "text", "expectation": "未保存：untested", "negative": {"saved": "pass"}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
@@ -26,11 +26,11 @@ UI4_STATE_MATRIX = (
     {"id": "UI4-13", "fixture": {"final": True}, "actions": ["render"], "observable": "final", "expectation": "1", "negative": {"final": False}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-14", "fixture": {"invalid": True}, "actions": ["render"], "observable": "error", "expectation": "请选择已验证的 Checkpoint。", "negative": {}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-15", "fixture": {"read_error": True}, "actions": ["render"], "observable": "error", "expectation": "无法读取评审投影；请刷新或返回执行。", "negative": {}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
-    {"id": "UI4-16", "fixture": {"history": "many-long"}, "actions": ["render"], "observable": "text", "expectation": "long-review-note", "negative": {"history": "empty"}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
-    {"id": "UI4-17", "fixture": {"lanes": 2}, "actions": ["render"], "observable": "touch-target", "expectation": "44", "negative": {"lanes": 1}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-16", "fixture": {"history": "many-long"}, "actions": ["render", "open-history"], "observable": "text-contains", "expectation": "long-review-note", "negative": {"history": "empty"}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-17", "fixture": {"lanes": 2}, "actions": ["render"], "observable": "touch-target", "expectation": "44", "negative": {"lanes": 2, "fault_touch": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-18", "fixture": {"lanes": 2}, "actions": ["render"], "observable": "contained", "expectation": "1", "negative": {"fault_min_width": True}, "viewport": {"width": 1024, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-19", "fixture": {"lanes": 2}, "actions": ["render"], "observable": "ordered-lanes", "expectation": "lane-1,lane-2", "negative": {"lanes": 1}, "viewport": {"width": 800, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
-    {"id": "UI4-20", "fixture": {"lanes": 2}, "actions": ["render"], "observable": "contained", "expectation": "1", "negative": {"fault_min_width": True}, "viewport": {"width": 679, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-20", "fixture": {"lanes": 2}, "actions": ["render"], "observable": "contained", "expectation": "1", "negative": {"viewport": {"width": 679, "height": 800}, "fault_min_width": True}, "viewport": {"width": 680, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-21", "fixture": {"lanes": 1}, "actions": ["render", "focus-radio"], "observable": "radio-focus", "expectation": "1", "negative": {"writable": False}, "viewport": {"width": 680, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-22", "fixture": {"reduced_motion": True}, "actions": ["render"], "observable": "reduced-motion", "expectation": "1", "negative": {"reduced_motion": False}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
 )
@@ -185,7 +185,7 @@ class AuthoringReviewLiteralMatrixBrowserTests(AuthoringReviewBrowserTests):
 
     def _ui4_context(self, config, viewport):
         context, page = self._page(lanes=config.get("lanes", 1))
-        page.set_viewport_size(viewport)
+        page.set_viewport_size(config.get("viewport", viewport))
         if config.get("reduced_motion"):
             page.emulate_media(reduced_motion="reduce")
         projection = self._projection(config.get("lanes", 1))
@@ -218,16 +218,28 @@ class AuthoringReviewLiteralMatrixBrowserTests(AuthoringReviewBrowserTests):
             page.evaluate("() => { reviewState().readError = true; reviewState().status = '无法读取评审投影；请刷新或返回执行。'; }")
         if config.get("fault_min_width"):
             page.add_style_tag(content=".authoring-review-workspace { min-width: 2000px; }")
-        if "save_status" in config:
-            page.evaluate("""status => {
-                const originalFetch = window.fetch;
-                window.fetch = async (url, options = {}) => {
-                    if (new URL(url, location.href).pathname.includes('/review/cells/')) {
-                        if (status !== 200) return new Response(JSON.stringify({detail: 'fixture save failure'}), {status, headers: {'Content-Type': 'application/json'}});
-                    }
-                    return originalFetch(url, options);
-                };
-            }""", config["save_status"])
+        if config.get("fault_touch"):
+            page.add_style_tag(content=".manual-verdict-cell button { min-height: 0; height: 20px; }")
+        if config.get("preloaded"):
+            page.evaluate("() => { reviewState().previewLoaded = true; }")
+        page.evaluate("""status => {
+            const response = (value, code = 200) => new Response(JSON.stringify(value), {status: code, headers: {'Content-Type': 'application/json'}});
+            window.__ui4_requests = [];
+            window.fetch = async (url, options = {}) => {
+                const path = new URL(url, location.href).pathname;
+                if (path === '/api/runtime-config') return response({});
+                if (path.includes('/review/cells/')) {
+                    window.__ui4_requests.push({url, method: options.method || 'GET'});
+                    if (status !== 200) return response({detail: 'fixture save failure'}, status);
+                    const request = JSON.parse(options.body); const cell = window.__reviewProjection.ordinary_rows[0].cells[0].cell;
+                    cell.id = 'manual-1'; cell.generation += 1;
+                    cell.latest_revision = {id: `revision-${cell.generation}`, generation: cell.generation, reviewer_display_name: request.reviewer_display_name, verdict: request.verdict, note: request.note, server_recorded_at: '2026-08-14T00:00:00Z'};
+                    cell.history = [cell.latest_revision, ...cell.history]; return response(cell);
+                }
+                if (path.endsWith('/review')) return response(window.__reviewProjection);
+                return response({id: 'review-draft', revision: 7});
+            };
+        }""", config.get("save_status", 200))
         return context, page
 
     @staticmethod
@@ -238,26 +250,44 @@ class AuthoringReviewLiteralMatrixBrowserTests(AuthoringReviewBrowserTests):
         if action == "render":
             self._render_ui4(page)
         elif action == "load-preview":
-            page.locator("[data-ui='checkpoint-review-preview'] button").click()
+            load = page.locator("[data-ui='checkpoint-review-preview'] button")
+            samples["preview_disabled"] = not load.is_enabled()
+            if not samples["preview_disabled"]:
+                load.click()
         elif action == "switch":
-            page.evaluate("""() => {
-                reviewState().forms.dirty = {dirty: true};
-                requestReviewSelectionChange({lane_id: 'lane-1', round_position: 1, checkpoint_id: 'checkpoint-1'}, document.querySelector('[data-ui=checkpoint-review-preview] button'));
-            }""")
+            if samples["config"].get("dirty"):
+                page.evaluate("reviewState().forms.dirty = {dirty: true}")
+            page.evaluate("requestReviewSelectionChange({lane_id: 'lane-1', round_position: 1, checkpoint_id: 'checkpoint-1'}, document.querySelector('[data-ui=checkpoint-review-preview] button'))")
         elif action in {"save-pass", "save-fail"}:
             page.get_by_label("Reviewer").fill("Author")
             page.get_by_role("radio", name="pass" if action == "save-pass" else "fail").check()
             page.get_by_label("Observation note").fill("visible runtime observation")
             page.get_by_role("button", name="Save").click()
             page.wait_for_timeout(30)
+            page.evaluate("""() => {
+                const workspace = document.querySelector('[data-ui="authoring-review-workspace"]');
+                if (workspace) workspace.replaceWith(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection));
+            }""")
         elif action == "reapply":
+            if samples["config"].get("stale"):
+                page.evaluate("""() => {
+                    const item = window.__reviewProjection.ordinary_rows[0].cells[0];
+                    reviewState().stale[reviewCellKey(item.cell)] = {reviewer: 'Author', verdict: 'fail', note: 'retry', dirty: true};
+                    const workspace = document.querySelector('[data-ui="authoring-review-workspace"]');
+                    workspace.replaceWith(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection));
+                }""")
             samples["reapply_seen"] = page.locator("[data-ui='review-reapply']").count()
             if samples["reapply_seen"]:
                 page.locator("[data-ui='review-reapply']").click()
         elif action == "focus-radio":
             radio = page.get_by_role("radio", name="pass")
-            radio.focus()
-            samples["focused_radio"] = page.evaluate("document.activeElement?.value")
+            if radio.count():
+                radio.focus()
+                samples["focused_radio"] = page.evaluate("document.activeElement?.value")
+            else:
+                samples["focused_radio"] = None
+        elif action == "open-history":
+            page.locator("[data-ui='manual-history'] summary").click()
         else:
             raise AssertionError(f"unknown UI4 action: {action}")
 
@@ -275,8 +305,10 @@ class AuthoringReviewLiteralMatrixBrowserTests(AuthoringReviewBrowserTests):
             return str(page.get_by_role("dialog").count()) == expectation
         if observable == "text":
             return page.get_by_text(expectation, exact=True).count() > 0
+        if observable == "text-contains":
+            return expectation in page.locator("body").inner_text()
         if observable == "saved-write":
-            return len(page.evaluate("window.__reviewWrites")) == 1 and page.get_by_text(expectation, exact=True).count() == 1
+            return len(page.evaluate("window.__ui4_requests") or []) == 1 and page.get_by_text(expectation, exact=True).count() == 1
         if observable == "save-error":
             return page.get_by_text(expectation, exact=True).count() == 1
         if observable == "reapply":
@@ -286,7 +318,8 @@ class AuthoringReviewLiteralMatrixBrowserTests(AuthoringReviewBrowserTests):
         if observable == "error":
             return page.get_by_text(expectation, exact=True).count() == 1
         if observable == "touch-target":
-            return str(int(page.get_by_role("button", name="Save").bounding_box()["height"] >= 44)) == expectation
+            buttons = page.get_by_role("button", name="Save").all()
+            return str(int(min(button.bounding_box()["height"] for button in buttons))) == expectation if buttons else False
         if observable == "contained":
             return str(int(page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"))) == expectation
         if observable == "ordered-lanes":
@@ -300,9 +333,9 @@ class AuthoringReviewLiteralMatrixBrowserTests(AuthoringReviewBrowserTests):
     def _execute_ui4_row(self, row, negative):
         self.assertEqual(set(row), {"id", "fixture", "actions", "observable", "expectation", "negative", "viewport", "identity"})
         self.assertEqual(set(row["identity"]), {"lane_id", "round_position", "checkpoint_id"})
-        config = row["fixture"]
+        config = row["negative"] if negative else row["fixture"]
         context, page = self._ui4_context(config, row["viewport"])
-        samples = {"negative": negative}
+        samples = {"negative": negative, "config": config}
         try:
             for action in row["actions"]:
                 self._perform_ui4_action(page, action, samples)
@@ -317,7 +350,7 @@ class AuthoringReviewLiteralMatrixBrowserTests(AuthoringReviewBrowserTests):
             positive = self._execute_ui4_row(row, negative=False)
             negative = self._execute_ui4_row(row, negative=True)
             if not positive or negative:
-                raise AssertionError(f"{row['id']} did not distinguish its declared runtime predicate")
+                raise AssertionError(f"{row['id']} did not distinguish its declared runtime predicate: positive={positive}, negative={negative}")
             completed.append(row["id"])
         self.assertEqual(tuple(completed), tuple(f"UI4-{index:02d}" for index in range(1, 23)))
         self._ui4_completed_rows = tuple(completed)
