@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.database import get_db
@@ -16,6 +17,8 @@ from app.models import (
     AuthoringRoundAttempt,
     Base,
     DraftTask,
+    JudgeResult,
+    ModelRun,
 )
 from app.schemas import AuthoringManualVerdictWriteRequest
 from app.services import authoring_review
@@ -326,3 +329,105 @@ class AuthoringManualVerdictTests(AuthoringReviewTracerTests):
         self.assertEqual(cell["generation"], 0)
         self.assertIsNone(cell["latest_revision"])
         self.assertEqual(cell["history"], [])
+
+
+class AuthoringReviewProvenanceTests(AuthoringReviewTracerTests):
+    def _path(self, **replacements: str) -> str:
+        values = {
+            "draft_id": self.draft_id,
+            "lane_set_id": self.lane_set_id,
+            "lane_id": self.lane_id,
+            "checkpoint_id": self.checkpoint_id,
+            "point_id": self.point_id,
+            "scope": "original_round",
+        }
+        values.update(replacements)
+        return (
+            f"/api/drafts/{values['draft_id']}/lane-sets/{values['lane_set_id']}/review/cells/"
+            f"{values['lane_id']}/1/{values['checkpoint_id']}/{values['point_id']}/{values['scope']}"
+        )
+
+    def test_forged_provenance_and_cross_product_paths_do_not_create_a_cell(self):
+        payload = {
+            "reviewer_display_name": "Ada",
+            "verdict": "pass",
+            "note": "safe plain text",
+            "expected_generation": 0,
+            "artifact_sha256": "forged",
+        }
+        with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
+            forged = self.client.post(self._path(), json=payload)
+            wrong_lane = self.client.post(self._path(lane_id="00000000-0000-0000-0000-000000000099"), json={
+                key: value for key, value in payload.items() if key != "artifact_sha256"
+            })
+            projection = self.client.get(f"/api/drafts/{self.draft_id}/lane-sets/{self.lane_set_id}/review")
+        self.assertEqual(forged.status_code, 422, forged.text)
+        self.assertIn(wrong_lane.status_code, {404, 409, 422}, wrong_lane.text)
+        cell = projection.json()["lanes"][0]["cells"][0]
+        self.assertEqual(cell["generation"], 0)
+        self.assertIsNone(cell["latest_revision"])
+
+    def test_saved_provenance_comes_from_the_frozen_lane_set_snapshot(self):
+        async def mutate_live_draft():
+            async with self.sessions.begin() as session:
+                draft = await session.get(DraftTask, self.draft_id)
+                draft.title = "Mutated live draft <script>alert(1)</script>"
+
+        asyncio.run(mutate_live_draft())
+        with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
+            saved = self.client.post(self._path(), json={
+                "reviewer_display_name": "Ada",
+                "verdict": "pass",
+                "note": "frozen source only",
+                "expected_generation": 0,
+            })
+        self.assertEqual(saved.status_code, 201, saved.text)
+        self.assertEqual(saved.json()["original_round_id"], self.round_id)
+        self.assertEqual(saved.json()["artifact_sha256"], "a" * 64)
+        self.assertTrue(saved.json()["scoring_point_content_sha256"])
+
+
+class AuthoringReviewAdversarialBoundaryTests(AuthoringReviewProvenanceTests):
+    def test_unicode_boundaries_and_hostile_text_are_validated_before_mutation(self):
+        cases = [
+            ({"reviewer_display_name": " ", "verdict": "pass", "note": "", "expected_generation": 0}, 422),
+            ({"reviewer_display_name": "a" * 121, "verdict": "pass", "note": "", "expected_generation": 0}, 422),
+            ({"reviewer_display_name": "a" * 120, "verdict": "pass", "note": "<img src=x onerror=alert(1)>", "expected_generation": 0}, 201),
+            ({"reviewer_display_name": "Ada", "verdict": "pass", "note": "n" * 2001, "expected_generation": 1}, 422),
+            ({"reviewer_display_name": "Ada", "verdict": "judge", "note": "", "expected_generation": 1}, 422),
+        ]
+        with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
+            for payload, expected_status in cases:
+                response = self.client.post(self._path(), json=payload)
+                self.assertEqual(response.status_code, expected_status, response.text)
+        self.assertEqual(response.json()["detail"][0]["type"], "literal_error")
+
+
+class AuthoringEvidenceSeparationTests(AuthoringReviewTracerTests):
+    async def _legacy_counts(self) -> tuple[int, int]:
+        async with self.sessions() as session:
+            return (
+                await session.scalar(select(func.count()).select_from(ModelRun)),
+                await session.scalar(select(func.count()).select_from(JudgeResult)),
+            )
+
+    def test_manual_writes_leave_legacy_tables_unchanged_and_project_empty_evidence(self):
+        before = asyncio.run(self._legacy_counts())
+        path = (
+            f"/api/drafts/{self.draft_id}/lane-sets/{self.lane_set_id}/review/cells/"
+            f"{self.lane_id}/1/{self.checkpoint_id}/{self.point_id}/original_round"
+        )
+        with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
+            saved = self.client.post(path, json={
+                "reviewer_display_name": "Ada",
+                "verdict": "untested",
+                "note": "manual evidence stays separate",
+                "expected_generation": 0,
+            })
+        self.assertEqual(saved.status_code, 201, saved.text)
+        self.assertEqual(asyncio.run(self._legacy_counts()), before)
+        self.assertEqual(saved.json().get("evidence"), {
+            "source": "automated_evidence",
+            "status": "暂无已关联证据",
+            "items": [],
+        })
