@@ -234,6 +234,10 @@ class Settings(BaseSettings):
     authoring_log_max_bytes: int = Field(default=24576, ge=1024, le=24576)
     # Aggregate regular-file bytes eligible for one published authoring checkpoint.
     authoring_checkpoint_max_bytes: int = Field(default=536870912, ge=1048576, le=4294967296)
+    # Deterministic author-kit export limits; source files are counted before ZIP publication.
+    authoring_export_max_files: int = Field(default=20000, ge=1, le=50000)
+    authoring_export_max_bytes: int = Field(default=2147483648, ge=1048576, le=4294967296)
+    authoring_export_build_timeout_seconds: int = Field(default=300, ge=10, le=3600)
     playwright_headless: bool = True
     playwright_viewport_width: int = 1280
     playwright_viewport_height: int = 720

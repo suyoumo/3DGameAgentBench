@@ -1,5 +1,7 @@
 import asyncio
 import json
+import hashlib
+import zipfile
 from unittest.mock import patch
 
 from sqlalchemy import func, select
@@ -185,3 +187,48 @@ class AuthoringExportTwoLaneTests(AuthoringReviewIdentityInvariantTests):
         self.assertEqual(frozen.status_code, 201, frozen.text)
         self.assertEqual(frozen.json()["selected_lane_ids"], [self.lane_id, self.second_lane_id])
         self.assertEqual([lane["id"] for lane in frozen.json()["frozen_source"]["lanes"]], [self.lane_id, self.second_lane_id])
+
+
+class AuthoringExportArchiveTracerTests(AuthoringExportTracerTests):
+    def test_frozen_version_builds_byte_identical_complete_verified_zip(self):
+        asyncio.run(self._seed_final_round())
+        with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
+            self._save_complete_review()
+            preflight = self.client.post(self._export_path("/preflight"), json={"selected_lane_ids": [self.lane_id]})
+        self.assertEqual(preflight.status_code, 200, preflight.text)
+        frozen = self.client.post(self._export_path("/freeze"), json={
+            "selected_lane_ids": [self.lane_id],
+            "expected_source_fingerprint": preflight.json()["source_fingerprint_sha256"],
+        })
+        self.assertEqual(frozen.status_code, 201, frozen.text)
+
+        built = self.client.post(self._export_path(f"/{frozen.json()['id']}/build"))
+        self.assertEqual(built.status_code, 200, built.text)
+        first_download = self.client.get(self._export_path(f"/{frozen.json()['id']}/download"))
+        self.assertEqual(first_download.status_code, 200, first_download.text)
+        self.assertIn("author-kit-", first_download.headers["content-disposition"])
+
+        rebuilt = self.client.post(self._export_path(f"/{frozen.json()['id']}/build"))
+        self.assertEqual(rebuilt.status_code, 200, rebuilt.text)
+        second_download = self.client.get(self._export_path(f"/{frozen.json()['id']}/download"))
+        self.assertEqual(first_download.content, second_download.content)
+
+        with zipfile.ZipFile(__import__("io").BytesIO(first_download.content)) as archive:
+            names = archive.namelist()
+            self.assertEqual(names, sorted(names))
+            self.assertIn("task/task.json", names)
+            self.assertIn("task/prompts.md", names)
+            self.assertIn("task/scoring-points.json", names)
+            self.assertIn("comparison/merged-comparison.md", names)
+            self.assertIn("comparison/automated-evidence.json", names)
+            self.assertIn("lanes/lane-1/cp1/manifest.json", names)
+            self.assertIn("lanes/lane-1/cp2/manifest.json", names)
+            manifest = json.loads(archive.read("manifest.json"))
+            self.assertEqual(manifest["version"], 1)
+            for entry in manifest["files"]:
+                payload = archive.read(entry["path"])
+                self.assertEqual(entry["size"], len(payload))
+                self.assertEqual(entry["sha256"], hashlib.sha256(payload).hexdigest())
+            prompts = archive.read("task/prompts.md").decode("utf-8")
+            self.assertEqual(prompts.count("ROUND-ONE-EXACT-PROMPT"), 1)
+            self.assertEqual(prompts.count("ROUND-TWO-MUST-NOT-LEAK"), 1)
