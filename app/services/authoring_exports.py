@@ -93,6 +93,8 @@ async def _source(db: AsyncSession, draft_id: str, lane_set_id: str, selected_la
     elif any(lane is None for lane in selected):
         blockers.append(_issue("lane_not_found", {"lane_ids": selected_lane_ids}, "select_ready_lanes"))
         selected = []
+    else:
+        selected.sort(key=lambda lane: lane.ordinal)
 
     task = _public_task(lane_set.frozen_snapshot_json)
     if not task["rounds"]:
@@ -195,7 +197,7 @@ async def freeze_export(db: AsyncSession, draft_id: str, lane_set_id: str, selec
             lane_set_id=lane_set_id,
             draft_revision=source["draft_revision"],
             source_fingerprint_sha256=fingerprint,
-            selected_lane_ids_json=list(selected_lane_ids),
+            selected_lane_ids_json=[lane["id"] for lane in source["lanes"]],
             frozen_source_json=source,
         )
         db.add(version)
