@@ -4,6 +4,7 @@ import hashlib
 import json
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -83,8 +84,14 @@ async def _source(db: AsyncSession, draft_id: str, lane_set_id: str, selected_la
     selected = [next((lane for lane in lanes if lane.id == lane_id), None) for lane_id in selected_lane_ids]
     blockers: list[dict] = []
     warnings: list[dict] = []
-    if len(selected_lane_ids) not in {1, 2} or len(set(selected_lane_ids)) != len(selected_lane_ids) or any(lane is None for lane in selected):
-        blockers.append(_issue("invalid_lane_selection", {"lane_ids": selected_lane_ids}, "select_ready_lanes"))
+    if len(selected_lane_ids) not in {1, 2}:
+        blockers.append(_issue("lane_count_invalid", {"lane_ids": selected_lane_ids}, "select_ready_lanes"))
+        selected = []
+    elif len(set(selected_lane_ids)) != len(selected_lane_ids):
+        blockers.append(_issue("lane_selection_duplicate", {"lane_ids": selected_lane_ids}, "select_ready_lanes"))
+        selected = []
+    elif any(lane is None for lane in selected):
+        blockers.append(_issue("lane_not_found", {"lane_ids": selected_lane_ids}, "select_ready_lanes"))
         selected = []
 
     task = _public_task(lane_set.frozen_snapshot_json)
@@ -202,6 +209,15 @@ async def freeze_export(db: AsyncSession, draft_id: str, lane_set_id: str, selec
             metadata_json={"source_fingerprint_sha256": fingerprint},
         ))
         await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        winner = await db.scalar(select(AuthoringExportVersion).where(
+            AuthoringExportVersion.lane_set_id == lane_set_id,
+            AuthoringExportVersion.source_fingerprint_sha256 == fingerprint,
+        ))
+        if winner is not None:
+            return _serialize(winner)
+        raise AuthoringExportError("freeze_conflict") from None
     except Exception:
         await db.rollback()
         raise

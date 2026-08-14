@@ -531,13 +531,7 @@ class AuthoringReviewProjectionResponse(BaseModel):
 class AuthoringExportPreflightRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    selected_lane_ids: list[str] = Field(min_length=1, max_length=2)
-
-    @model_validator(mode="after")
-    def selected_lanes_are_distinct(self):
-        if len(set(self.selected_lane_ids)) != len(self.selected_lane_ids):
-            raise ValueError("selected lanes must be distinct")
-        return self
+    selected_lane_ids: list[str]
 
 
 class AuthoringExportFreezeRequest(AuthoringExportPreflightRequest):
