@@ -200,7 +200,7 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
             projection = self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/execution")
             self.assertEqual(projection.status_code, 200, projection.text)
             body = projection.json()
-            if body["lanes"][0]["status"] == "succeeded":
+            if body["lanes"][0]["status"] == "succeeded" and body["lanes"][0]["checkpoints"]:
                 break
             time.sleep(0.02)
         self.assertEqual(body["lanes"][0]["status"], "succeeded")
