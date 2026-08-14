@@ -18,7 +18,7 @@ let draftState = {
     blockedDeleteId: null, workspaceGeneration: 0,
     laneMode: false, laneSequence: 0, laneTargetId: null, laneAdapters: [], laneSelection: [],
     laneSet: null, laneBinding: null, laneExecution: null, laneEventGeneration: 0, laneStatus: '', lanePending: false, lanePendingById: {}, laneReadError: false, laneNeedsRefresh: false,
-    authoringReview: null,
+    authoringReview: null, authoringExport: null,
 };
 
 function replaceActiveDraft(draft) {
@@ -1064,6 +1064,85 @@ function reviewState() {
     return draftState.authoringReview;
 }
 
+function exportState() {
+    if (!draftState.authoringExport) draftState.authoringExport = {generation: 0, selectedLaneIds: [], preflight: null, version: null, pending: {}, status: '', error: ''};
+    return draftState.authoringExport;
+}
+
+function exportOperation() {
+    const draft = draftState.active; const state = exportState();
+    return {generation: state.generation, draftId: draft?.id, revision: draft?.revision, laneSetId: draftState.laneSet?.id, laneSetRevision: draftState.laneSet?.draft_revision};
+}
+
+function exportIsCurrent(operation) {
+    const state = exportState(); const draft = draftState.active;
+    return draftState.laneMode && draftState.longHorizonMode !== 'history' && operation.generation === state.generation
+        && operation.draftId === draft?.id && operation.revision === draft?.revision && operation.laneSetId === draftState.laneSet?.id
+        && operation.laneSetRevision === draftState.laneSet?.draft_revision;
+}
+
+function exportUrl(suffix = '') {
+    return `${API}/api/drafts/${encodeURIComponent(draftState.active.id)}/lane-sets/${encodeURIComponent(draftState.laneSet.id)}/export${suffix}`;
+}
+
+function exportText(parent, tag, text, className = '') {
+    const node = document.createElement(tag); if (className) node.className = className; node.textContent = text; parent.appendChild(node); return node;
+}
+
+function changeExportSelection(laneId, checked, input) {
+    const state = exportState(); const selected = state.selectedLaneIds.filter(id => id !== laneId);
+    if (checked && selected.length >= 2) state.status = '\u6700\u591a\u9009\u62e9 2 \u4e2a\u6f14\u793a Lane\u3002';
+    else { state.selectedLaneIds = checked ? [...selected, laneId] : selected; state.generation += 1; state.preflight = null; state.status = '\u5df2\u66f4\u6539\u6f14\u793a Lane\uff1b\u8bf7\u91cd\u65b0\u68c0\u67e5\u5bfc\u51fa\u6761\u4ef6\u3002'; }
+    renderLaneWorkspace(); document.getElementById(input.id)?.focus();
+}
+
+async function preflightAuthoringExport() {
+    const state = exportState(); if (!state.selectedLaneIds.length || state.pending.preflight) return;
+    const operation = exportOperation(); const key = `preflight:${operation.generation}`; state.pending.preflight = key; state.preflight = {state: 'validating'}; state.error = ''; state.status = '\u6b63\u5728\u6838\u5bf9\u5df2\u51bb\u7ed3\u7684\u6765\u6e90\u3001Checkpoint \u548c\u4eba\u5de5\u590d\u6838\u2026'; renderLaneWorkspace();
+    try {
+        const response = await fetch(exportUrl('/preflight'), {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({selected_lane_ids: state.selectedLaneIds})});
+        const payload = await response.json(); if (!response.ok) throw new Error('preflight');
+        if (!exportIsCurrent(operation)) return;
+        state.preflight = {...payload, selected_lane_ids: [...state.selectedLaneIds]}; state.status = payload.state === 'ready_to_freeze' ? '\u5bfc\u51fa\u6761\u4ef6\u5df2\u6ee1\u8db3\u3002\u53ef\u4ee5\u51bb\u7ed3\u4e3a\u4e0d\u53ef\u53d8\u7248\u672c\u3002' : '\u5bfc\u51fa\u6761\u4ef6\u5c1a\u672a\u6ee1\u8db3';
+    } catch (_) { if (exportIsCurrent(operation)) { state.preflight = null; state.error = '\u65e0\u6cd5\u8bfb\u53d6\u5bfc\u51fa\u5de5\u4f5c\u533a\u3002\u4e0d\u4f1a\u731c\u6d4b\u6765\u6e90\u3001\u590d\u7528\u65e7 ZIP \u6216\u63d0\u4ea4\u4efb\u4f55\u8def\u5f84\uff1b\u8bf7\u68c0\u67e5\u8fde\u63a5\u540e\u5237\u65b0\u3002'; } }
+    finally { if (state.pending.preflight === key) delete state.pending.preflight; if (exportIsCurrent(operation)) renderLaneWorkspace(); }
+}
+
+async function freezeAuthoringExport() {
+    const state = exportState(); const operation = exportOperation(); const preflight = state.preflight;
+    if (preflight?.state !== 'ready_to_freeze' || preflight.selected_lane_ids?.join('|') !== state.selectedLaneIds.join('|') || state.pending.freeze) return;
+    const key = `freeze:${operation.generation}`; state.pending.freeze = key; state.status = '\u6b63\u5728\u51bb\u7ed3\u5f53\u524d\u6765\u6e90\u6307\u7eb9\u2026'; renderLaneWorkspace();
+    try {
+        const response = await fetch(exportUrl('/freeze'), {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({selected_lane_ids: state.selectedLaneIds, expected_source_fingerprint: preflight.source_fingerprint_sha256})});
+        const payload = await response.json(); if (!response.ok) throw new Error('freeze'); if (!exportIsCurrent(operation)) return; state.version = payload; state.status = `\u5df2\u51bb\u7ed3\u4e0d\u53ef\u53d8\u4efb\u52a1\u7248\u672c\uff1a${shortHash(payload.id)}`;
+    } catch (_) { if (exportIsCurrent(operation)) state.error = '\u51bb\u7ed3\u5931\u8d25\uff1b\u8bf7\u91cd\u65b0\u68c0\u67e5\u5bfc\u51fa\u6761\u4ef6\u3002'; }
+    finally { if (state.pending.freeze === key) delete state.pending.freeze; if (exportIsCurrent(operation)) renderLaneWorkspace(); }
+}
+
+async function buildAuthoringExport() {
+    const state = exportState(); const version = state.version; const operation = exportOperation(); if (!version?.id || state.pending.build) return;
+    const key = `build:${operation.generation}:${version.id}`; state.pending.build = key; state.version = {...version, state: 'building'}; state.status = '\u6b63\u5728\u4f9d\u636e\u5df2\u9a8c\u8bc1 manifest \u6784\u5efa ZIP\u2026'; renderLaneWorkspace();
+    try {
+        const response = await fetch(exportUrl(`/${encodeURIComponent(version.id)}/build`), {method: 'POST'}); const payload = await response.json(); if (!response.ok) throw new Error('build');
+        if (!exportIsCurrent(operation) || state.version?.id !== version.id) return; state.version = payload; state.status = '\u5df2\u9a8c\u8bc1\u7684 Author-Kit ZIP \u5df2\u5c31\u7eea\u3002';
+    } catch (_) { if (exportIsCurrent(operation) && state.version?.id === version.id) { state.version = {...version, state: 'failed'}; state.error = 'ZIP \u5c1a\u672a\u751f\u6210\u3002\u4e0d\u53ef\u53d8\u7248\u672c\u4ecd\u7136\u4fdd\u7559\uff1b\u8bf7\u68c0\u67e5\u8fde\u63a5\u540e\u91cd\u8bd5\u6784\u5efa\u3002'; } }
+    finally { if (state.pending.build === key) delete state.pending.build; if (exportIsCurrent(operation)) renderLaneWorkspace(); }
+}
+
+function renderAuthoringExportWorkspace(draft) {
+    const state = exportState(); const lanes = (draftState.laneSet?.lanes || []).slice().sort((a, b) => a.ordinal - b.ordinal);
+    const section = document.createElement('section'); section.className = 'authoring-export-workspace'; section.dataset.ui = 'authoring-export-workspace'; section.dataset.draft = draft.id; section.dataset.laneSet = draftState.laneSet?.id || ''; section.dataset.exportGeneration = String(state.generation);
+    exportText(section, 'h2', '\u5bfc\u51fa\u53ef\u590d\u6838 Author-Kit'); exportText(section, 'p', `\u4efb\u52a1\u8349\u7a3f / ${draft.title} / \u5bfc\u51fa\u53ef\u590d\u6838 Author-Kit`, 'export-breadcrumb'); const live = exportText(section, 'p', state.error || state.status, 'export-operation-status'); live.setAttribute('role', state.error ? 'alert' : 'status'); live.setAttribute('aria-live', state.error ? 'assertive' : 'polite');
+    const select = document.createElement('fieldset'); select.className = 'export-card export-lane-selection'; select.dataset.ui = 'export-lane-selection'; const legend = document.createElement('legend'); legend.textContent = '\u9009\u62e9\u5df2\u590d\u6838\u7684\u6f14\u793a Lane'; select.appendChild(legend); exportText(select, 'p', `\u5df2\u9009\u62e9 ${state.selectedLaneIds.length} \u4e2a\u6f14\u793a Lane\uff08\u53ea\u80fd\u9009\u62e9 1 \u6216 2 \u4e2a\uff09`, 'export-selection-count');
+    lanes.forEach(lane => { const label = document.createElement('label'); label.className = 'export-lane-card'; const input = document.createElement('input'); input.type = 'checkbox'; input.id = `export-lane-${lane.id}`; input.checked = state.selectedLaneIds.includes(lane.id); input.disabled = !input.checked && state.selectedLaneIds.length >= 2; input.addEventListener('change', () => changeExportSelection(lane.id, input.checked, input)); const text = document.createElement('span'); text.textContent = `${lane.label} · ${lane.adapter.display_name || lane.adapter.id} · ${lane.adapter.id} · ${lane.adapter.version || '\u7248\u672c\u672a\u77e5'} · cp1–cp${draft.rounds.length}`; label.append(input, text); select.appendChild(label); });
+    const validate = document.createElement('button'); validate.type = 'button'; validate.className = 'primary'; validate.textContent = state.pending.preflight ? '\u6b63\u5728\u68c0\u67e5\u5bfc\u51fa\u6761\u4ef6\u2026' : '\u68c0\u67e5\u5bfc\u51fa\u6761\u4ef6'; validate.disabled = !state.selectedLaneIds.length || Boolean(state.pending.preflight); validate.addEventListener('click', preflightAuthoringExport); select.appendChild(validate); section.appendChild(select);
+    const preflight = state.preflight; const preflightCard = document.createElement('section'); preflightCard.className = 'export-card'; preflightCard.dataset.ui = 'export-preflight'; exportText(preflightCard, 'h3', '\u5bfc\u51fa\u6761\u4ef6'); exportText(preflightCard, 'p', preflight?.state || '\u5c1a\u672a\u68c0\u67e5\u5bfc\u51fa\u6761\u4ef6', 'export-state-chip'); if (preflight?.source_fingerprint_sha256) { const id = exportText(preflightCard, 'p', `\u6765\u6e90\u6307\u7eb9 SHA-256 ${shortHash(preflight.source_fingerprint_sha256)}`, 'export-identity'); id.title = preflight.source_fingerprint_sha256; } exportText(preflightCard, 'p', `\u963b\u585e\u9879\uff1a${preflight?.blockers?.length || 0}\uff1b\u8b66\u544a\uff1a${preflight?.warnings?.length || 0}`); section.appendChild(preflightCard);
+    const versionCard = document.createElement('section'); versionCard.className = 'export-card'; versionCard.dataset.ui = 'export-version'; exportText(versionCard, 'h3', '\u4e0d\u53ef\u53d8\u7248\u672c'); const freeze = document.createElement('button'); freeze.type = 'button'; freeze.className = 'primary'; freeze.textContent = state.pending.freeze ? '\u6b63\u5728\u51bb\u7ed3\u2026' : '\u51bb\u7ed3\u4e3a\u4e0d\u53ef\u53d8\u7248\u672c'; freeze.disabled = preflight?.state !== 'ready_to_freeze' || preflight.selected_lane_ids?.join('|') !== state.selectedLaneIds.join('|') || Boolean(state.pending.freeze); freeze.addEventListener('click', freezeAuthoringExport); versionCard.appendChild(freeze); if (state.version) { const id = exportText(versionCard, 'p', `\u4e0d\u53ef\u53d8\u4efb\u52a1\u7248\u672c\uff1a${shortHash(state.version.id)}`, 'export-identity'); id.title = state.version.id; } section.appendChild(versionCard);
+    const packageCard = document.createElement('section'); packageCard.className = 'export-card'; packageCard.dataset.ui = 'author-kit-package'; exportText(packageCard, 'h3', 'Author-Kit \u5185\u5bb9\uff08\u7531\u51bb\u7ed3\u7248\u672c\u548c manifest \u51b3\u5b9a\uff09'); exportText(packageCard, 'p', '\u4efb\u52a1\u5143\u6570\u636e\u3001\u8f6e\u6b21\u63d0\u793a\u8bcd\u3001\u8bc4\u5206\u70b9\u3001\u516c\u5f00\u9002\u914d\u5668\u6765\u6e90\u3001\u5b8c\u6574 cp1–cpN\u3001\u5408\u5e76\u4eba\u5de5\u590d\u6838\u548c\u6839 manifest\u3002'); const build = document.createElement('button'); build.type = 'button'; build.className = 'primary'; build.textContent = state.version?.state === 'failed' ? '\u91cd\u8bd5\u6784\u5efa ZIP' : (state.pending.build ? '\u6b63\u5728\u6784\u5efa Author-Kit ZIP\u2026' : '\u6784\u5efa Author-Kit ZIP'); build.disabled = !state.version?.id || state.version.state === 'ready' || Boolean(state.pending.build); build.addEventListener('click', buildAuthoringExport); packageCard.appendChild(build); if (state.version?.state === 'ready') { const link = document.createElement('a'); link.className = 'primary export-download'; link.dataset.ui = 'export-download'; link.href = exportUrl(`/${encodeURIComponent(state.version.id)}/download`); link.download = ''; link.textContent = '\u4e0b\u8f7d\u5df2\u9a8c\u8bc1\u7684 Author-Kit ZIP'; packageCard.appendChild(link); } section.appendChild(packageCard);
+    const handoff = document.createElement('section'); handoff.className = 'export-card'; handoff.dataset.ui = 'author-kit-handoff'; exportText(handoff, 'h3', 'New Eval'); exportText(handoff, 'p', '\u5c06\u53ea\u628a\u4e0d\u53ef\u53d8\u4efb\u52a1\u7248\u672c\u4ea4\u7ed9 New Eval\u3002\u8bf7\u9009\u62e9\u65b0\u7684\u6a21\u578b/\u9002\u914d\u5668\u540e\uff0c\u518d\u660e\u786e\u5f00\u59cb\u8bc4\u6d4b\uff1b\u6f14\u793a Lane \u548c\u4eba\u5de5\u7ed3\u8bba\u4e0d\u4f1a\u6210\u4e3a\u65b0\u6a21\u578b\u7ed3\u679c\u3002'); const open = document.createElement('button'); open.type = 'button'; open.textContent = '\u5728 New Eval \u4e2d\u4f7f\u7528\u6b64\u7248\u672c'; open.disabled = !state.version?.id; handoff.append(open); exportText(handoff, 'p', '\u4e0d\u4f1a\u81ea\u52a8\u5f00\u59cb\u8bc4\u6d4b\u3002'); section.appendChild(handoff);
+    return section;
+}
+
 function reviewActiveKeyEquals(left, right) {
     return Boolean(left && right) && ['draft_id', 'lane_set_id', 'frozen_revision', 'lane_id', 'round_position', 'checkpoint_id', 'artifact_sha256']
         .every(key => left[key] === right[key]);
@@ -1327,7 +1406,8 @@ function renderLaneWorkspace() {
             ['workspace', 'state', 'log', 'checkpoint'].forEach(kind => { const item = document.createElement('p'); item.textContent = `${kind}: ${lane.namespaces[kind]}`; namespaces.appendChild(item); });
             provenance.appendChild(namespaces);
         });
-        body.append(renderLaneScoringContext(draft), renderExecutionLanes(draft), renderAuthoringReviewWorkspace(draft), provenance); workspace.appendChild(body);
+        provenance.querySelectorAll('details').forEach(item => item.remove());
+        body.append(renderLaneScoringContext(draft), renderExecutionLanes(draft), renderAuthoringReviewWorkspace(draft), renderAuthoringExportWorkspace(draft), provenance); workspace.appendChild(body);
         const review = reviewState();
         if (!review.projection && !review.loading && !review.readError && reviewSelectionFromExecution()) queueMicrotask(() => loadAuthoringReview(draft));
         return;

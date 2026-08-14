@@ -480,3 +480,22 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
     .checkpoint-review-preview iframe { min-height: min(300px, calc(100vh - 160px)); }
 }
 @media (prefers-reduced-motion: reduce) { .authoring-review-workspace *, .authoring-review-workspace *::before, .authoring-review-workspace *::after { transition: none !important; animation: none !important; } }
+
+/* Phase 5 author-kit export stays within the initialized lane workspace. */
+.authoring-export-workspace { grid-column: 1 / -1; min-width: 0; display: grid; gap: 24px; }
+.authoring-export-workspace h2 { margin: 0; font-size: 20px; font-weight: 600; line-height: 1.2; }
+.authoring-export-workspace h3 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.2; }
+.authoring-export-workspace p, .authoring-export-workspace label { font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+.export-operation-status { min-height: 1.5em; margin: 0; }
+.export-card { min-width: 0; display: grid; gap: 8px; padding: 16px; border: 1px solid #333; border-radius: 8px; background: #1a1a1a; }
+.export-lane-selection { margin: 0; }
+.export-lane-card { min-height: 44px; display: flex; align-items: center; gap: 8px; padding: 8px; border: 1px solid #333; border-radius: 6px; }
+.export-lane-card:has(input:checked) { border-color: #4a9eff; }
+.export-lane-card input { min-width: 20px; min-height: 20px; }
+.export-selection-count, .export-identity, .export-state-chip { font-size: 12px !important; color: #aaa; }
+.export-state-chip { width: max-content; max-width: 100%; border: 1px solid #888; border-radius: 999px; padding: 4px 8px; }
+.authoring-export-workspace button, .authoring-export-workspace .export-download { min-height: 44px; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; }
+.authoring-export-workspace .export-download { color: #4a9eff; border: 1px solid #4a9eff; padding: 0 12px; text-decoration: none; }
+.authoring-export-workspace :focus-visible { outline: 2px solid #4a9eff; outline-offset: 2px; }
+@media (max-width: 679px) { .export-card { padding: 16px; } .authoring-export-workspace button, .authoring-export-workspace .export-download { width: 100%; } }
+@media (prefers-reduced-motion: reduce) { .authoring-export-workspace *, .authoring-export-workspace *::before, .authoring-export-workspace *::after { transition: none !important; animation: none !important; } }
