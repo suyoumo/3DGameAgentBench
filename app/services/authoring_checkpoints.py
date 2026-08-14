@@ -92,7 +92,7 @@ def _relative_path(root: Path, path: Path) -> str:
     return relative.as_posix()
 
 
-def _walk_regular_files(root: Path) -> list[tuple[str, Path]]:
+def _walk_regular_files(root: Path, *, excluded: set[str] | None = None) -> list[tuple[str, Path]]:
     if root.is_symlink() or not root.is_dir():
         raise CheckpointPublicationError("checkpoint_invalid")
     output: list[tuple[str, Path]] = []
@@ -107,6 +107,8 @@ def _walk_regular_files(root: Path) -> list[tuple[str, Path]]:
             if _is_unsafe(source):
                 raise CheckpointPublicationError("checkpoint_invalid")
             relative = _relative_path(root, source)
+            if excluded and relative in excluded:
+                continue
             folded = relative.casefold()
             if folded in seen_folded:
                 raise CheckpointPublicationError("checkpoint_invalid")
@@ -127,7 +129,7 @@ def build_manifest(
     attempt: AuthoringRoundAttempt,
 ) -> tuple[dict[str, object], bytes, str]:
     files = []
-    for relative, source in _walk_regular_files(root):
+    for relative, source in _walk_regular_files(root, excluded={STAGE_MARKER}):
         payload = source.read_bytes()
         files.append({"path": relative, "size": len(payload), "sha256": _hash(payload)})
     if not files or "index.html" not in {item["path"] for item in files}:
@@ -201,7 +203,7 @@ def _verify_root(root: Path, checkpoint: AuthoringCheckpoint) -> CheckpointVerif
             return CheckpointVerification(False)
         observed = []
         for relative, source in _walk_regular_files(root):
-            if relative == MANIFEST_NAME:
+            if relative in {MANIFEST_NAME, STAGE_MARKER}:
                 continue
             payload = source.read_bytes()
             observed.append({"path": relative, "size": len(payload), "sha256": _hash(payload)})
@@ -245,13 +247,14 @@ def publish_checkpoint(workspace: Path, checkpoints: Path, attempt: AuthoringRou
                 writer.flush()
                 os.fsync(writer.fileno())
         _fault_hook("copied")
-        marker = stage / STAGE_MARKER
-        marker.unlink()
         manifest, raw, artifact_sha = build_manifest(stage, checkpoint_id=checkpoint_id, lane_id=lane_id, attempt=attempt)
         manifest_path = stage / MANIFEST_NAME
         manifest_path.write_bytes(raw)
         _fsync_file(manifest_path)
         _fault_hook("manifest_written")
+        # Retain the marker through every pre-rename failure so restart cleanup
+        # can prove this stage belongs to the recorded attempt.
+        (stage / STAGE_MARKER).unlink()
         provisional = AuthoringCheckpoint(
             id=checkpoint_id, lane_id=lane_id, round_position=attempt.round_position, attempt_id=attempt.id,
             predecessor_checkpoint_id=attempt.predecessor_checkpoint_id, prompt_sha256=attempt.prompt_sha256,
@@ -274,22 +277,63 @@ def publish_checkpoint(workspace: Path, checkpoints: Path, attempt: AuthoringRou
 
 
 async def recover_checkpoint_publications(db: AsyncSession, checkpoints_for_lane) -> None:
-    """Remove only marker-owned stages; execution recovery verifies final DB rows."""
-    result = await db.execute(select(AuthoringLane).options(selectinload(AuthoringLane.attempts)))
+    """Clean marker-owned stages and adopt an exactly matching post-rename final."""
+    result = await db.execute(select(AuthoringLane).options(
+        selectinload(AuthoringLane.attempts).selectinload(AuthoringRoundAttempt.checkpoint),
+    ))
     for lane in result.unique().scalars():
         checkpoints = checkpoints_for_lane(lane.lane_set_id, lane.ordinal)
         for attempt in lane.attempts:
             stage = checkpoints / f".stage-{attempt.id}"
-            if not stage.exists():
+            if stage.exists():
+                marker = stage / STAGE_MARKER
+                try:
+                    marker_data = json.loads(marker.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    marker_data = json.loads((stage / MANIFEST_NAME).read_text(encoding="utf-8")) if (stage / MANIFEST_NAME).is_file() else {}
+                checkpoint_id = marker_data.get("checkpoint_id") if isinstance(marker_data, dict) else None
+                if isinstance(checkpoint_id, str):
+                    _remove_owned_stage(stage, attempt, checkpoint_id)
+            if attempt.checkpoint is not None:
                 continue
-            marker = stage / STAGE_MARKER
+            final = checkpoints / f"cp-{attempt.round_position}-{attempt.id}"
+            manifest_path = final / MANIFEST_NAME
             try:
-                marker_data = json.loads(marker.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                marker_data = json.loads((stage / MANIFEST_NAME).read_text(encoding="utf-8")) if (stage / MANIFEST_NAME).is_file() else {}
-            checkpoint_id = marker_data.get("checkpoint_id") if isinstance(marker_data, dict) else None
-            if isinstance(checkpoint_id, str):
-                _remove_owned_stage(stage, attempt, checkpoint_id)
+                raw = manifest_path.read_bytes()
+                manifest = json.loads(raw)
+                if not isinstance(manifest, dict) or _canonical_json(manifest) != raw:
+                    continue
+                checkpoint_id = manifest.get("checkpoint_id")
+                files = manifest.get("files")
+                if not isinstance(checkpoint_id, str) or not isinstance(files, list):
+                    continue
+                if any(manifest.get(key) != value for key, value in {
+                    "version": MANIFEST_VERSION,
+                    "attempt_id": attempt.id,
+                    "lane_id": lane.id,
+                    "round_position": attempt.round_position,
+                    "predecessor_checkpoint_id": attempt.predecessor_checkpoint_id,
+                    "prompt_sha256": attempt.prompt_sha256,
+                    "entry_path": "index.html",
+                }.items()):
+                    continue
+                checkpoint = AuthoringCheckpoint(
+                    id=checkpoint_id,
+                    lane_id=lane.id,
+                    round_position=attempt.round_position,
+                    attempt_id=attempt.id,
+                    predecessor_checkpoint_id=attempt.predecessor_checkpoint_id,
+                    prompt_sha256=attempt.prompt_sha256,
+                    manifest_sha256=_hash(raw),
+                    artifact_sha256=_artifact_sha256(files),
+                    entry_path="index.html",
+                    file_count=len(files),
+                    publish_state="ready",
+                )
+                if _verify_root(final, checkpoint).valid:
+                    db.add(checkpoint)
+            except (OSError, TypeError, ValueError, json.JSONDecodeError, CheckpointPublicationError):
+                continue
 
 
 async def resolve_checkpoint_file(

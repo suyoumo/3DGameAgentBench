@@ -13,7 +13,7 @@ from sqlalchemy import select
 
 from app.database import get_db
 from app.main import app, preview_app
-from app.models import AuthoringCheckpoint, AuthoringRoundAttempt
+from app.models import AuthoringCheckpoint, AuthoringLaneExecution, AuthoringRoundAttempt
 from app.services import authoring_checkpoints, authoring_execution
 from tests.test_authoring_execution import _AuthoringExecutionFixture
 
@@ -26,6 +26,7 @@ def _publish_round_one(fixture):
         json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
     )
     fixture.assertEqual(response.status_code, 202, response.text)
+    fixture.wait_for_lane_status(draft, lane_set, lane["id"])
     _, checkpoints = authoring_execution._lane_paths(lane_set["id"], 1)
     return draft, lane_set, checkpoints, next(checkpoints.iterdir())
 
@@ -66,6 +67,41 @@ class AuthoringCheckpointContractTests(_AuthoringExecutionFixture):
 
 
 class AuthoringCheckpointRecoveryTests(_AuthoringExecutionFixture):
+    def test_manifest_failure_leaves_a_marker_owned_stage_for_safe_cleanup(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            workspace = root / "workspace"
+            checkpoints = root / "checkpoints"
+            workspace.mkdir()
+            (workspace / "asset.js").write_text("console.log('no entry')", encoding="utf-8")
+            attempt = AuthoringRoundAttempt(id="22222222-2222-2222-2222-222222222222", round_position=1, prompt_sha256="0" * 64)
+            with self.assertRaises(authoring_checkpoints.CheckpointPublicationError) as raised:
+                authoring_checkpoints.publish_checkpoint(workspace, checkpoints, attempt, "lane-1")
+            self.assertEqual(raised.exception.code, "index_missing")
+            self.assertFalse((checkpoints / f".stage-{attempt.id}").exists())
+
+    def test_recovery_adopts_final_checkpoint_after_rename_before_db_link(self):
+        draft, lane_set, _, _ = _publish_round_one(self)
+        lane = lane_set["lanes"][0]
+
+        async def simulate_crash_then_recover():
+            async with self.sessions() as session:
+                checkpoint = await session.scalar(select(AuthoringCheckpoint))
+                attempt = await session.scalar(select(AuthoringRoundAttempt))
+                execution = await session.scalar(select(AuthoringLaneExecution))
+                await session.delete(checkpoint)
+                attempt.status, attempt.finished_at = "running", None
+                execution.status, execution.active_attempt_id = "running", attempt.id
+                await session.commit()
+            async with self.sessions() as session:
+                await authoring_execution.recover_authoring_execution(session)
+                return await authoring_execution.get_execution_projection(session, draft["id"], lane_set["id"])
+
+        projection = asyncio.run(simulate_crash_then_recover())["lanes"][0]
+        self.assertEqual(projection["status"], "succeeded")
+        self.assertEqual(projection["next_round_position"], 2)
+        self.assertEqual(len(projection["checkpoints"]), 1)
+
     def test_every_publication_boundary_recovers_atomically(self):
         _, lane_set, checkpoints, final = _publish_round_one(self)
         attempt_id = final.name.removeprefix("cp-1-")
