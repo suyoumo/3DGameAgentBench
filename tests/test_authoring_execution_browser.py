@@ -17,8 +17,8 @@ UI3_STATE_MATRIX = (
     {"id": "UI3-08", "viewport": {"width": 1024, "height": 800}, "fixture": {"status": "interrupted", "attempt": True, "checkpoint": True}, "actions": ["open"], "observable": "resume-recovery", "expectation": "resume-without-running", "negative": {"status": "running", "attempt": True}},
     {"id": "UI3-09", "viewport": {"width": 1024, "height": 800}, "fixture": {"status": "stale"}, "actions": ["open"], "observable": "refresh-only", "expectation": "stale-refresh", "negative": {"status": "ready"}},
     {"id": "UI3-10", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "succeeded", "preview": True}, "actions": ["open", "load-preview"], "observable": "checkpoint-preview", "expectation": "allow-scripts allow-pointer-lock", "negative": {"status": "succeeded", "invalid_checkpoint": True}},
-    {"id": "UI3-11", "viewport": {"width": 680, "height": 800}, "fixture": {"status": "ready", "long": True}, "actions": ["open"], "observable": "narrow-containment", "expectation": "contained-44-176", "negative": {"status": "running", "long": True, "width": 679}},
-    {"id": "UI3-12", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "ready", "widths": [1280, 1024, 800, 680]}, "actions": ["open"], "observable": "layouts", "expectation": "four-layouts", "negative": {"status": "ready", "widths": [679]}},
+    {"id": "UI3-11", "viewport": {"width": 680, "height": 800}, "fixture": {"status": "ready", "long": True}, "actions": ["open"], "observable": "narrow-containment", "expectation": "contained-44-176", "negative": {"status": "ready", "long": True, "width": 679, "layout_fault": "horizontal-overflow"}},
+    {"id": "UI3-12", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "ready", "widths": [1280, 1024, 800, 680]}, "actions": ["open"], "observable": "layouts", "expectation": "four-layouts", "negative": {"status": "ready", "widths": [1280, 1024, 800, 680], "layout_fault": "horizontal-overflow"}},
     {"id": "UI3-13", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "running", "attempt": True, "terminal_sequence": "winning"}, "actions": ["open", "focus-cancel", "terminal-event", "duplicate-event"], "observable": "terminal-event", "expectation": "one-announcement-focus", "negative": {"status": "running", "attempt": True, "terminal_sequence": "late"}},
 )
 
@@ -426,6 +426,8 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
         lane_set, execution = self._execution_fixture(row, negative)
         context, page = self._page(lane_set=lane_set, execution=execution, adapters=self._public_adapters())
         try:
+            if fixture.get("layout_fault") == "horizontal-overflow":
+                page.add_style_tag(content="body { min-width: 900px !important; }")
             if fixture.get("staged_retry"):
                 retry_projection = self._execution_projection(lane_set, {
                     "status": "running", "state_generation": 2,
@@ -512,11 +514,17 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
                 log = page.locator("[data-ui='live-log']"); button = page.locator("[data-ui='start-round']");
                 if button.count() != 1: return False
                 box = button.bounding_box()
-                return expectation == "contained-44-176" and page.evaluate("document.documentElement.scrollWidth <= window.innerWidth") and bool(box and box["height"] >= 44) and log.evaluate("node => node.clientHeight") <= 176
+                contained = page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+                target = bool(box and box["height"] >= 44); bounded_log = log.evaluate("node => node.clientHeight") <= 176
+                if fixture.get("layout_fault") == "horizontal-overflow":
+                    self.assertTrue(target); self.assertTrue(bounded_log); self.assertFalse(contained)
+                return expectation == "contained-44-176" and contained and target and bounded_log
             if observable == "layouts":
                 widths = fixture.get("widths", []); observed = []
                 for width in widths:
                     page.set_viewport_size({"width": width, "height": viewport["height"]}); observed.append(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
+                if fixture.get("layout_fault") == "horizontal-overflow":
+                    self.assertEqual(len(widths), 4); self.assertTrue(any(observed)); self.assertFalse(all(observed))
                 return expectation == "four-layouts" and len(widths) == 4 and all(observed)
             if observable == "terminal-event":
                 if fixture["terminal_sequence"] == "late":
