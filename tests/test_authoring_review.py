@@ -272,6 +272,110 @@ class AuthoringReviewProjectionTests(AuthoringReviewIdentityInvariantTests):
         self.assertEqual([cell["review_scope"] for cell in row["cells"]], ["original_round", "original_round"])
 
 
+class AuthoringRegressionChecklistTests(AuthoringReviewTracerTests):
+    final_round_id = "00000000-0000-0000-0000-000000000011"
+    final_point_id = "00000000-0000-0000-0000-000000000012"
+    final_attempt_id = "00000000-0000-0000-0000-000000000013"
+    final_checkpoint_id = "00000000-0000-0000-0000-000000000014"
+
+    async def _seed_final_round(self):
+        async with self.sessions.begin() as session:
+            lane_set = await session.get(AuthoringLaneSet, self.lane_set_id)
+            lane_set.frozen_snapshot_json = {
+                **lane_set.frozen_snapshot_json,
+                "rounds": [*lane_set.frozen_snapshot_json["rounds"], {
+                    "id": self.final_round_id,
+                    "position": 1,
+                    "scoring_points": [{
+                        "id": self.final_point_id,
+                        "point_id": "P-2",
+                        "category": "new",
+                        "operation": "Open the gate",
+                        "expected_result": "The gate opens.",
+                    }],
+                }],
+            }
+            session.add(AuthoringRoundAttempt(
+                id=self.final_attempt_id,
+                lane_id=self.lane_id,
+                round_position=2,
+                attempt_ordinal=1,
+                prompt_sha256="r" * 64,
+                adapter_id="fixture-adapter",
+                adapter_version="fixture 1.0",
+                environment_policy_id="fixture-policy",
+                owner_token="owner-token-final",
+            ))
+            session.add(AuthoringCheckpoint(
+                id=self.final_checkpoint_id,
+                lane_id=self.lane_id,
+                round_position=2,
+                attempt_id=self.final_attempt_id,
+                prompt_sha256="r" * 64,
+                manifest_sha256="o" * 64,
+                artifact_sha256="c" * 64,
+                entry_path="index.html",
+                file_count=1,
+                publish_state="ready",
+            ))
+
+    def _review_path(self) -> str:
+        return (
+            f"/api/drafts/{self.draft_id}/lane-sets/{self.lane_set_id}/review?"
+            f"lane_id={self.lane_id}&round_position=2&checkpoint_id={self.final_checkpoint_id}"
+        )
+
+    def _cell_path(self, round_position: int, checkpoint_id: str, point_id: str, scope: str) -> str:
+        return (
+            f"/api/drafts/{self.draft_id}/lane-sets/{self.lane_set_id}/review/cells/"
+            f"{self.lane_id}/{round_position}/{checkpoint_id}/{point_id}/{scope}"
+        )
+
+    def test_final_round_appends_each_prior_point_against_its_exact_final_checkpoint(self):
+        asyncio.run(self._seed_final_round())
+        with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
+            response = self.client.get(self._review_path())
+        self.assertEqual(response.status_code, 200, response.text)
+        projection = response.json()
+        self.assertEqual([row["point"]["id"] for row in projection["ordinary_rows"]], [self.final_point_id])
+        self.assertEqual([row["point"]["id"] for row in projection["final_regression_rows"]], [self.point_id])
+        regression_cell = projection["final_regression_rows"][0]["cells"][0]
+        self.assertEqual(regression_cell["checkpoint_id"], self.final_checkpoint_id)
+        self.assertEqual(regression_cell["review_scope"], "final_regression")
+
+    def test_regression_save_keeps_original_round_head_and_history_separate(self):
+        asyncio.run(self._seed_final_round())
+        with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
+            original = self.client.post(self._cell_path(1, self.checkpoint_id, self.point_id, "original_round"), json={
+                "reviewer_display_name": "Ada",
+                "verdict": "pass",
+                "note": "works at original checkpoint",
+                "expected_generation": 0,
+            })
+            regression = self.client.post(self._cell_path(2, self.final_checkpoint_id, self.point_id, "final_regression"), json={
+                "reviewer_display_name": "Ada",
+                "verdict": "fail",
+                "note": "regressed at final checkpoint",
+                "expected_generation": 0,
+            })
+        self.assertEqual(original.status_code, 201, original.text)
+        self.assertEqual(regression.status_code, 201, regression.text)
+        self.assertNotEqual(original.json()["id"], regression.json()["id"])
+        self.assertEqual(original.json()["latest_revision"]["verdict"], "pass")
+        self.assertEqual(regression.json()["latest_revision"]["verdict"], "fail")
+
+    def test_non_final_checkpoint_cannot_save_final_regression_scope(self):
+        asyncio.run(self._seed_final_round())
+        with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
+            response = self.client.post(self._cell_path(1, self.checkpoint_id, self.point_id, "final_regression"), json={
+                "reviewer_display_name": "Ada",
+                "verdict": "fail",
+                "note": "must be rejected",
+                "expected_generation": 0,
+            })
+        self.assertEqual(response.status_code, 422, response.text)
+
+
 class AuthoringManualVerdictTests(AuthoringReviewTracerTests):
     def _path(self) -> str:
         return (
