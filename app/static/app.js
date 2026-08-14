@@ -17,7 +17,7 @@ let draftState = {
     openSequence: 0, historySequence: 0, listSequence: 0, longHorizonMode: null,
     blockedDeleteId: null, workspaceGeneration: 0,
     laneMode: false, laneSequence: 0, laneTargetId: null, laneAdapters: [], laneSelection: [],
-    laneSet: null, laneBinding: null, laneExecution: null, laneStatus: '', lanePending: false, laneNeedsRefresh: false,
+    laneSet: null, laneBinding: null, laneExecution: null, laneStatus: '', lanePending: false, lanePendingById: {}, laneReadError: false, laneNeedsRefresh: false,
 };
 
 function replaceActiveDraft(draft) {
@@ -704,6 +704,8 @@ async function enterLaneMode() {
     draftState.laneBinding = null;
     draftState.laneExecution = null;
     draftState.lanePending = false;
+    draftState.lanePendingById = {};
+    draftState.laneReadError = false;
     draftState.laneNeedsRefresh = false;
     draftState.laneSelection = [];
     draftState.laneMode = true;
@@ -864,6 +866,112 @@ function renderLaneScoringContext(draft) {
     return rail;
 }
 
+function laneStateFor(lane) {
+    return draftState.laneExecution?.lanes?.find(item => item.lane_id === lane.id)
+        || {lane_id: lane.id, status: 'ready', attempts: [], checkpoints: [], available_actions: ['start'], next_round_position: 1, state_generation: 0};
+}
+
+function chineseLaneStatus(status, round) {
+    const names = {ready: '\u5c31\u7eea', starting: '\u6b63\u5728\u542f\u52a8', running: '\u8fd0\u884c\u4e2d', cancelling: '\u6b63\u5728\u53d6\u6d88', publishing: '\u6b63\u5728\u53d1\u5e03', succeeded: '\u5df2\u5b8c\u6210', failed: '\u672a\u5b8c\u6210', cancelled: '\u5df2\u53d6\u6d88', timed_out: '\u8d85\u65f6', interrupted: '\u5df2\u4e2d\u65ad', blocked: '\u5df2\u963b\u6b62', stale: '\u72b6\u6001\u8fc7\u671f'};
+    return `\u7b2c ${round} \u8f6e\uff1a${names[status] || '\u72b6\u6001\u672a\u77e5'}`;
+}
+
+function shortHash(value) {
+    return typeof value === 'string' && value.length > 12 ? `${value.slice(0, 12)}\u2026` : (value || '\u672a\u77e5');
+}
+
+function setLanePending(laneId, pending) {
+    draftState.lanePendingById = {...draftState.lanePendingById, [laneId]: pending};
+}
+
+function previewUrlIsSafe(value) {
+    try { return new URL(value).origin === previewOrigin; } catch (_) { return false; }
+}
+
+function appendLaneAction(row, label, ui, describedBy, onClick, destructive = false) {
+    const button = document.createElement('button'); button.type = 'button'; button.textContent = label;
+    button.dataset.ui = ui; button.setAttribute('aria-describedby', describedBy);
+    if (destructive) button.className = 'destructive'; else button.className = 'primary';
+    button.addEventListener('click', onClick); row.appendChild(button); return button;
+}
+
+function renderExecutionLaneCard(draft, lane) {
+    const state = laneStateFor(lane); const round = Math.max(1, state.next_round_position || 1);
+    const total = draft.rounds.length; const attempts = Array.isArray(state.attempts) ? state.attempts : [];
+    const checkpoints = Array.isArray(state.checkpoints) ? state.checkpoints : [];
+    const pending = Boolean(draftState.lanePendingById[lane.id]);
+    const card = document.createElement('article'); card.className = 'execution-lane-card'; card.dataset.ui = 'execution-lane'; card.dataset.laneId = lane.id;
+    const header = document.createElement('header'); header.className = 'execution-lane-heading';
+    const title = document.createElement('h3'); title.textContent = `${lane.label} \u00b7 ${lane.adapter.display_name || lane.adapter.id}`;
+    const meta = document.createElement('p'); meta.className = 'lane-meta'; meta.textContent = `${lane.adapter.id} \u00b7 ${lane.adapter.version || '\u7248\u672c\u672a\u77e5'} \u00b7 \u7b2c ${round} / ${total} \u8f6e${attempts[0] ? ` \u00b7 Attempt ${attempts[0].attempt_ordinal || attempts.length}` : ''}`;
+    const status = document.createElement('p'); status.className = `lane-state-chip state-${state.status}`; status.dataset.ui = 'lane-status'; status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite'); status.setAttribute('aria-atomic', 'true');
+    status.textContent = chineseLaneStatus(state.status, round); status.setAttribute('aria-label', `${lane.label}\uff1a${status.textContent}`);
+    header.append(title, meta, status); card.appendChild(header);
+    const source = document.createElement('p'); source.className = 'lane-source'; source.id = `lane-source-${lane.id}`;
+    source.textContent = round <= 1 ? '\u5df2\u521d\u59cb\u5316\u5de5\u4f5c\u533a' : `\u4ece cp${round - 1} \u7ee7\u7eed`;
+    card.appendChild(source);
+    if (state.status === 'blocked' || state.blocking_reason?.code === 'checkpoint_invalid') {
+        const blocked = document.createElement('p'); blocked.className = 'lane-read-error'; blocked.dataset.ui = 'blocked-round'; blocked.textContent = '\u65e0\u6cd5\u9a8c\u8bc1 Checkpoint\uff1b\u672a\u63d0\u4f9b\u9884\u89c8\u3002'; card.appendChild(blocked);
+        const invalid = document.createElement('span'); invalid.dataset.ui = 'checkpoint-invalid'; invalid.textContent = '\u65e0\u6cd5\u9a8c\u8bc1 Checkpoint'; blocked.appendChild(invalid);
+    } else if (state.status === 'stale') {
+        const stale = document.createElement('p'); stale.className = 'lane-read-error'; stale.dataset.ui = 'stale-state'; stale.textContent = 'Lane \u72b6\u6001\u5df2\u53d8\u5316\u3002\u8bf7\u5237\u65b0\u540e\u518d\u6267\u884c\u64cd\u4f5c\u3002'; card.appendChild(stale);
+    }
+    if (draftState.laneReadError) { const readError = document.createElement('p'); readError.className = 'lane-read-error'; readError.dataset.ui = 'lane-read-error'; readError.textContent = '\u65e0\u6cd5\u8bfb\u53d6 Lane \u6267\u884c\u72b6\u6001\u3002\u4e0d\u4f1a\u542f\u52a8\u6216\u8986\u76d6\u4efb\u4f55\u8f6e\u6b21\uff1b\u8bf7\u68c0\u67e5\u8fde\u63a5\u540e\u5237\u65b0\u3002'; card.appendChild(readError); }
+    const actions = document.createElement('div'); actions.className = 'execution-lane-actions';
+    const refreshOnly = draftState.laneReadError || ['publishing', 'blocked', 'stale'].includes(state.status) || state.blocking_reason?.code === 'checkpoint_invalid';
+    const busy = ['starting', 'running', 'cancelling'].includes(state.status);
+    if (refreshOnly || state.available_actions?.includes('refresh_state')) appendLaneAction(actions, '\u5237\u65b0 Lane \u72b6\u6001', 'refresh-lane', source.id, () => loadLaneExecution(draft));
+    if (!refreshOnly && !pending && state.status !== 'cancelling' && state.available_actions?.includes('cancel')) appendLaneAction(actions, `\u53d6\u6d88\u7b2c ${round} \u8f6e`, 'cancel-round', source.id, trigger => showCancelDialog(trigger.currentTarget, lane, state, () => laneCommand(draft, lane, state, 'cancel')), true);
+    if (!refreshOnly && !pending && state.status === 'interrupted') appendLaneAction(actions, `\u6062\u590d\u7b2c ${round} \u8f6e`, 'resume-round', source.id, () => laneCommand(draft, lane, state, 'resume'));
+    else if (!refreshOnly && !pending && state.available_actions?.includes('retry')) appendLaneAction(actions, `\u91cd\u8bd5\u7b2c ${round} \u8f6e`, 'retry-round', source.id, () => laneCommand(draft, lane, state, 'retry'));
+    else if (!refreshOnly && !busy && !pending && state.available_actions?.includes('start') && lane.adapter.execution_eligible !== false) appendLaneAction(actions, `\u8fd0\u884c\u7b2c ${round} \u8f6e`, 'start-round', source.id, () => startLaneRound(draft, lane, state));
+    if (pending) { const pendingText = document.createElement('p'); pendingText.className = 'lane-pending'; pendingText.textContent = state.status === 'running' ? `\u6b63\u5728\u7ec8\u6b62\u7b2c ${round} \u8f6e\u7684\u5b8c\u6574\u8fdb\u7a0b\u6811\u2026` : `\u6b63\u5728\u542f\u52a8\u7b2c ${round} \u8f6e\u2026`; actions.appendChild(pendingText); }
+    card.appendChild(actions);
+    const prompt = document.createElement('details'); prompt.className = 'lane-prompt'; const promptSummary = document.createElement('summary');
+    promptSummary.textContent = `\u7b2c ${round} \u8f6e\u63d0\u793a\u8bcd`; const promptText = document.createElement('p'); promptText.textContent = draft.rounds[round - 1]?.prompt || '\u6682\u65e0\u53ef\u663e\u793a\u7684\u63d0\u793a\u8bcd'; prompt.append(promptSummary, promptText); card.appendChild(prompt);
+    const logHeading = document.createElement('h4'); logHeading.textContent = '\u5b9e\u65f6\u8f93\u51fa\uff08\u4ec5\u4fdd\u7559\u672b\u5c3e\uff09'; card.appendChild(logHeading);
+    let lines = (attempts[0]?.log_tail || []).slice(-200); let omitted = Boolean(attempts[0]?.bounded_log?.truncated);
+    while (new TextEncoder().encode(lines.join('\n')).length > 24 * 1024) { lines = lines.slice(1); omitted = true; }
+    if (omitted) { const notice = document.createElement('p'); notice.className = 'lane-log-truncated'; notice.textContent = `\u8f83\u65e9\u8f93\u51fa\u5df2\u7701\u7565\uff1b\u5f53\u524d\u4ec5\u663e\u793a\u6700\u540e ${lines.length} \u884c\u6216 24 KiB\u3002`; card.appendChild(notice); }
+    const log = document.createElement('pre'); log.className = 'lane-execution-log'; log.dataset.ui = 'live-log'; log.tabIndex = 0; log.setAttribute('role', 'log'); log.setAttribute('aria-live', 'off'); log.setAttribute('aria-label', `${lane.label} \u7b2c ${round} \u8f6e\u7684\u5b9e\u65f6\u8f93\u51fa`); log.textContent = lines.length ? lines.join('\n') : '\u6b63\u5728\u7b49\u5f85\u7b2c 1 \u8f6e\u8f93\u51fa\u2026'; card.appendChild(log);
+    const ledgerTitle = document.createElement('h4'); ledgerTitle.textContent = '\u5c1d\u8bd5\u8bb0\u5f55'; card.appendChild(ledgerTitle);
+    const ledger = document.createElement('ol'); ledger.className = 'lane-attempt-ledger';
+    if (!attempts.length) { const empty = document.createElement('li'); empty.textContent = '\u5c1a\u672a\u8fd0\u884c\u4efb\u4f55\u8f6e\u6b21\uff1b\u4ece\u7b2c 1 \u8f6e\u5f00\u59cb\u3002'; ledger.appendChild(empty); }
+    attempts.forEach((attempt, index) => { const item = document.createElement('li'); const time = attempt.finished_at || attempt.started_at || attempt.created_at || ''; item.textContent = `Attempt ${attempt.attempt_ordinal || attempts.length - index}\uff1a${chineseLaneStatus(attempt.status, attempt.round_position || round)}${time ? ` \u00b7 ${time}` : ''}${attempt.terminal_reason ? ` \u00b7 ${attempt.terminal_reason}` : ''}`; ledger.appendChild(item); }); card.appendChild(ledger);
+    const checkpointTitle = document.createElement('h4'); checkpointTitle.textContent = 'Checkpoint'; card.appendChild(checkpointTitle);
+    const checkpointList = document.createElement('ol'); checkpointList.className = 'checkpoint-list';
+    if (!checkpoints.length) { const empty = document.createElement('li'); empty.textContent = '\u5c1a\u65e0\u53ef\u9884\u89c8\u7684 Checkpoint\u3002'; checkpointList.appendChild(empty); }
+    checkpoints.forEach(checkpoint => {
+        const item = document.createElement('li'); item.className = 'checkpoint-card'; item.dataset.ui = checkpoint.publish_state === 'ready' ? 'checkpoint-card' : 'checkpoint-invalid';
+        const cpRound = checkpoint.round_position || round; const checkpointName = document.createElement('strong'); checkpointName.textContent = `cp${cpRound} \u00b7 ${checkpoint.publish_state === 'ready' ? '\u5df2\u53d1\u5e03' : '\u65e0\u6cd5\u9a8c\u8bc1'}`; item.appendChild(checkpointName);
+        const metadata = document.createElement('p'); metadata.textContent = `SHA-256 ${shortHash(checkpoint.artifact_sha256)} \u00b7 ${checkpoint.file_count ?? 0} \u4e2a\u6587\u4ef6 \u00b7 ${checkpoint.entry_path || 'index.html'}`; metadata.title = `prompt SHA-256: ${checkpoint.prompt_sha256 || ''}\nartifact SHA-256: ${checkpoint.artifact_sha256 || ''}`; item.appendChild(metadata);
+        const canPreview = checkpoint.publish_state === 'ready' && state.preview_url && previewUrlIsSafe(state.preview_url);
+        if (canPreview) {
+            const previewActions = document.createElement('div'); previewActions.className = 'checkpoint-actions';
+            appendLaneAction(previewActions, `\u52a0\u8f7d cp${cpRound} \u9884\u89c8`, 'load-preview', source.id, () => mountCheckpointPreview(item, lane, checkpoint, state.preview_url));
+            const open = document.createElement('a'); open.href = state.preview_url; open.target = '_blank'; open.rel = 'noopener'; open.textContent = `\u5728\u65b0\u6807\u7b7e\u9875\u6253\u5f00 cp${cpRound}`; open.className = 'preview-open'; previewActions.appendChild(open); item.appendChild(previewActions);
+        } else if (checkpoint.publish_state !== 'ready') { const invalid = document.createElement('p'); invalid.textContent = 'Checkpoint \u65e0\u6cd5\u9a8c\u8bc1\uff1b\u672a\u63d0\u4f9b\u9884\u89c8\u3002'; item.appendChild(invalid); }
+        checkpointList.appendChild(item);
+    }); card.appendChild(checkpointList);
+    return card;
+}
+
+function mountCheckpointPreview(checkpointCard, lane, checkpoint, url) {
+    if (!previewUrlIsSafe(url)) return;
+    checkpointCard.closest('.execution-lane-card')?.querySelectorAll('.checkpoint-preview').forEach(item => item.remove());
+    const preview = document.createElement('section'); preview.className = 'checkpoint-preview';
+    const identity = document.createElement('p'); identity.textContent = `\u9884\u89c8\uff1a${lane.label} \u00b7 cp${checkpoint.round_position} \u00b7 ${shortHash(checkpoint.artifact_sha256)}`;
+    const frame = document.createElement('iframe'); frame.title = `${lane.label} cp${checkpoint.round_position} \u9884\u89c8`; frame.loading = 'lazy'; frame.setAttribute('sandbox', 'allow-scripts allow-pointer-lock'); frame.src = url;
+    const overlay = document.createElement('button'); overlay.type = 'button'; overlay.className = 'iframe-overlay'; overlay.textContent = '\u70b9\u51fb\u540e\u805a\u7126\u6e38\u620f\u4ee5\u4f7f\u7528\u952e\u76d8\u8f93\u5165'; overlay.addEventListener('click', () => { frame.focus(); overlay.remove(); });
+    preview.append(identity, frame, overlay); checkpointCard.appendChild(preview);
+}
+
+function renderExecutionLanes(draft) {
+    const section = document.createElement('section'); section.className = 'execution-lanes';
+    draftState.laneSet.lanes.slice().sort((left, right) => left.ordinal - right.ordinal).forEach(lane => section.appendChild(renderExecutionLaneCard(draft, lane)));
+    return section;
+}
+
 function renderLaneSummary(draft) {
     const summary = document.createElement('aside'); summary.className = 'lane-summary';
     const heading = document.createElement('h3'); heading.textContent = '\u521d\u59cb\u5316\u6458\u8981'; summary.appendChild(heading);
@@ -914,15 +1022,22 @@ function renderLaneSummary(draft) {
     return summary;
 }
 
-function showCancelDialog(returnFocus, confirm) {
+function showCancelDialog(returnFocus, lane, state, confirm) {
     const host = document.createElement('div'); host.className = 'draft-dialog-backdrop';
-    const dialog = document.createElement('section'); dialog.className = 'draft-dialog'; dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal', 'true'); dialog.setAttribute('aria-label', 'Cancel running round');
-    const title = document.createElement('h3'); title.textContent = 'Cancel running round';
-    const close = document.createElement('button'); close.type = 'button'; close.textContent = 'Close';
-    const confirmButton = document.createElement('button'); confirmButton.type = 'button'; confirmButton.className = 'primary'; confirmButton.textContent = 'Confirm cancel';
-    const dismiss = () => { host.remove(); returnFocus.focus(); };
-    close.addEventListener('click', dismiss); confirmButton.addEventListener('click', async () => { confirmButton.disabled = true; await confirm(); dismiss(); }); dialog.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); dismiss(); } });
-    dialog.append(title, close, confirmButton); host.appendChild(dialog); document.body.appendChild(host); confirmButton.focus();
+    const dialog = document.createElement('section'); dialog.className = 'draft-dialog'; dialog.dataset.ui = 'cancel-dialog'; dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal', 'true');
+    const round = state.next_round_position || state.attempts?.[0]?.round_position || 1;
+    const title = document.createElement('h3'); title.id = 'cancel-dialog-title'; title.textContent = `\u53d6\u6d88\u7b2c ${round} \u8f6e\uff1f`;
+    const body = document.createElement('p'); body.id = 'cancel-dialog-body'; body.textContent = `\u8fd9\u4f1a\u7ec8\u6b62 ${lane.label} \u5f53\u524d Attempt \u7684\u5b8c\u6574\u8fdb\u7a0b\u6811\u3002\u672a\u5b8c\u6210\u6587\u4ef6\u4e0d\u4f1a\u6210\u4e3a Checkpoint\uff0c\u5df2\u6709 Attempt \u548c Checkpoint \u4f1a\u4fdd\u7559\u3002`;
+    dialog.setAttribute('aria-labelledby', title.id); dialog.setAttribute('aria-describedby', body.id);
+    const close = document.createElement('button'); close.type = 'button'; close.textContent = '\u5173\u95ed';
+    const confirmButton = document.createElement('button'); confirmButton.type = 'button'; confirmButton.className = 'destructive'; confirmButton.textContent = `\u786e\u8ba4\u53d6\u6d88\u7b2c ${round} \u8f6e`;
+    const dismiss = () => { host.remove(); returnFocus?.focus(); };
+    close.addEventListener('click', dismiss); confirmButton.addEventListener('click', async () => { confirmButton.disabled = true; await confirm(); dismiss(); });
+    dialog.addEventListener('keydown', event => {
+        if (event.key === 'Escape') { event.preventDefault(); dismiss(); return; }
+        if (event.key === 'Tab') { event.preventDefault(); (document.activeElement === close ? confirmButton : close).focus(); }
+    });
+    dialog.append(title, body, close, confirmButton); host.appendChild(dialog); document.body.appendChild(host); close.focus();
 }
 
 function renderLaneWorkspace() {
@@ -930,10 +1045,18 @@ function renderLaneWorkspace() {
     if (!draft || !draftState.laneMode) return;
     workspace.className = 'draft-workspace lane-workspace'; workspace.replaceChildren();
     const back = document.createElement('button'); back.type = 'button'; back.textContent = '\u8fd4\u56de\u4efb\u52a1\u8349\u7a3f'; back.addEventListener('click', leaveLaneMode);
-    const breadcrumb = document.createElement('p'); breadcrumb.className = 'lane-breadcrumb'; breadcrumb.textContent = `${draft.title} / \u914d\u7f6e\u5bf9\u6bd4 Lane`;
+    const breadcrumb = document.createElement('p'); breadcrumb.className = 'lane-breadcrumb'; breadcrumb.textContent = `\u4efb\u52a1\u8349\u7a3f / ${draft.title} / \u8fd0\u884c\u5bf9\u6bd4 Lane`;
     const status = document.createElement('p'); status.className = 'lane-status'; status.setAttribute('aria-live', 'polite'); status.textContent = draftState.laneStatus;
     const header = document.createElement('header'); header.className = 'lane-header'; header.append(back, breadcrumb, status); workspace.appendChild(header);
-    const body = document.createElement('div'); body.className = 'lane-workspace-body'; body.append(renderLaneScoringContext(draft));
+    const body = document.createElement('div'); body.className = 'lane-workspace-body';
+    if (laneSetIsComplete(draftState.laneSet, draftState.laneBinding, draft)) {
+        const provenance = document.createElement('aside'); provenance.className = 'lane-summary';
+        const provenanceTitle = document.createElement('h3'); provenanceTitle.textContent = '\u51bb\u7ed3\u6765\u6e90';
+        const provenanceText = document.createElement('p'); provenanceText.textContent = `${draftState.laneSet.frozen_snapshot.title} r${draftState.laneSet.draft_revision} \u00b7 ${draftState.laneSet.lanes.length} Lane`;
+        provenance.append(provenanceTitle, provenanceText);
+        body.append(renderLaneScoringContext(draft), renderExecutionLanes(draft), provenance); workspace.appendChild(body); return;
+    }
+    body.append(renderLaneScoringContext(draft));
     const selector = document.createElement('section'); selector.className = 'lane-selector';
     const heading = document.createElement('h3'); heading.textContent = '\u5df2\u6ce8\u518c\u9002\u914d\u5668'; selector.appendChild(heading);
     const count = document.createElement('p'); count.className = 'lane-selection-count'; count.setAttribute('aria-live', 'polite'); count.textContent = `\u5df2\u9009\u62e9 ${laneSelections().length} / 2 \u4e2a\u9002\u914d\u5668`; selector.appendChild(count);
@@ -969,10 +1092,11 @@ async function loadLaneExecution(draft = draftState.active, sequence = draftStat
         const projection = await response.json();
         if (!laneOperationIsCurrent(sequence, draft)) return;
         draftState.laneExecution = projection;
+        draftState.laneReadError = false;
         renderLaneWorkspace();
         subscribeLaneExecution(draft, projection);
     } catch (_) {
-        if (laneOperationIsCurrent(sequence, draft)) draftState.laneStatus = 'Error loading lane execution state.';
+        if (laneOperationIsCurrent(sequence, draft)) { draftState.laneReadError = true; draftState.laneStatus = '\u65e0\u6cd5\u8bfb\u53d6 Lane \u6267\u884c\u72b6\u6001\u3002\u8bf7\u68c0\u67e5\u8fde\u63a5\u540e\u5237\u65b0\u3002'; renderLaneWorkspace(); }
     }
 }
 
@@ -983,13 +1107,15 @@ function subscribeLaneExecution(draft, projection) {
     source.onerror = () => source.close();
 }
 
-async function laneCommand(draft, state, command) {
+async function laneCommand(draft, lane, state, command) {
     const sequence = ++draftState.laneSequence;
     const attempt = state.attempts?.[0] || {id: state.active_attempt_id};
-    const path = command === 'cancel'
+    const path = command === 'resume'
+        ? `/lanes/${encodeURIComponent(lane.id)}/resume`
+        : command === 'cancel'
         ? `/attempts/${encodeURIComponent(state.active_attempt_id || attempt.id)}/cancel`
         : `/attempts/${encodeURIComponent(attempt.id)}/retry`;
-    draftState.lanePending = true; draftState.laneStatus = command === 'cancel' ? 'Cancelling...' : 'Retrying...'; renderLaneWorkspace();
+    setLanePending(lane.id, true); draftState.laneStatus = command === 'cancel' ? `\u6b63\u5728\u7ec8\u6b62\u7b2c ${state.next_round_position || 1} \u8f6e\u7684\u5b8c\u6574\u8fdb\u7a0b\u6811\u2026` : `\u6b63\u5728\u542f\u52a8\u7b2c ${state.next_round_position || 1} \u8f6e\u2026`; renderLaneWorkspace();
     try {
         const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/lane-sets/${encodeURIComponent(draftState.laneSet.id)}${path}`, {
             method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -998,9 +1124,9 @@ async function laneCommand(draft, state, command) {
         if (!response.ok) throw new Error('lane command failed');
         await loadLaneExecution(draft, sequence);
     } catch (_) {
-        if (laneOperationIsCurrent(sequence, draft)) draftState.laneStatus = 'Lane command failed; refresh state and retry.';
+        if (laneOperationIsCurrent(sequence, draft)) draftState.laneStatus = '\u64cd\u4f5c\u672a\u5b8c\u6210\u3002\u73b0\u6709 Attempt \u548c Checkpoint \u4fdd\u6301\u4e0d\u53d8\uff1b\u8bf7\u5237\u65b0 Lane \u72b6\u6001\u540e\u91cd\u8bd5\u3002';
     } finally {
-        if (laneOperationIsCurrent(sequence, draft)) { draftState.lanePending = false; renderLaneWorkspace(); }
+        if (laneOperationIsCurrent(sequence, draft)) { setLanePending(lane.id, false); renderLaneWorkspace(); }
     }
 }
 
@@ -1008,21 +1134,21 @@ async function startLaneRound(draft, lane, state) {
     if (!lane?.adapter?.execution_eligible || !laneSetIsComplete(draftState.laneSet, draftState.laneBinding, draft)) return;
     const sequence = ++draftState.laneSequence;
     const payload = {expected_draft_revision: draft.revision, expected_state_generation: state.state_generation};
-    draftState.lanePending = true;
-    draftState.laneStatus = 'Pending...';
+    setLanePending(lane.id, true);
+    draftState.laneStatus = `\u6b63\u5728\u542f\u52a8\u7b2c ${state.next_round_position} \u8f6e\u2026`;
     renderLaneWorkspace();
     try {
         const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/lane-sets/${encodeURIComponent(draftState.laneSet.id)}/lanes/${encodeURIComponent(lane.id)}/rounds/${encodeURIComponent(state.next_round_position)}/attempts`, {
             method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload),
         });
         if (!laneOperationIsCurrent(sequence, draft) || !response.ok) return;
-        draftState.laneStatus = 'Starting...';
+        draftState.laneStatus = `\u6b63\u5728\u542f\u52a8\u7b2c ${state.next_round_position} \u8f6e\u2026`;
         await loadLaneExecution(draft, sequence);
     } catch (_) {
-        if (laneOperationIsCurrent(sequence, draft)) draftState.laneStatus = 'Error loading lane state.';
+        if (laneOperationIsCurrent(sequence, draft)) draftState.laneStatus = '\u65e0\u6cd5\u8bfb\u53d6 Lane \u6267\u884c\u72b6\u6001\u3002\u4e0d\u4f1a\u542f\u52a8\u6216\u8986\u76d6\u4efb\u4f55\u8f6e\u6b21\uff1b\u8bf7\u68c0\u67e5\u8fde\u63a5\u540e\u5237\u65b0\u3002';
     } finally {
         if (laneOperationIsCurrent(sequence, draft)) {
-            draftState.lanePending = false;
+            setLanePending(lane.id, false);
             renderLaneWorkspace();
         }
     }

@@ -7,19 +7,19 @@ from tests.test_authoring_lanes_browser import AuthoringLaneBrowserTests
 
 
 UI3_STATE_MATRIX = (
-    {"id": "UI3-01", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "ready"}, "actions": ["open"], "observable": "body", "expectation": "Start round", "negative": {"status": "running"}},
-    {"id": "UI3-02", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "failed"}, "actions": ["open"], "observable": "body", "expectation": "Retry", "negative": {"status": "ready"}},
-    {"id": "UI3-03", "viewport": {"width": 1024, "height": 800}, "fixture": {"status": "running"}, "actions": ["open"], "observable": "body", "expectation": "Cancel", "negative": {"status": "ready"}},
-    {"id": "UI3-04", "viewport": {"width": 1024, "height": 800}, "fixture": {"status": "cancelled"}, "actions": ["open"], "observable": "body", "expectation": "Retry", "negative": {"status": "ready"}},
-    {"id": "UI3-05", "viewport": {"width": 800, "height": 800}, "fixture": {"status": "interrupted"}, "actions": ["open"], "observable": "body", "expectation": "Retry", "negative": {"status": "ready"}},
-    {"id": "UI3-06", "viewport": {"width": 800, "height": 800}, "fixture": {"status": "timed_out"}, "actions": ["open"], "observable": "body", "expectation": "Retry", "negative": {"status": "ready"}},
-    {"id": "UI3-07", "viewport": {"width": 680, "height": 800}, "fixture": {"status": "ready"}, "actions": ["open"], "observable": "body", "expectation": "No attempts yet", "negative": {"status": "failed", "attempt": True}},
+    {"id": "UI3-01", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "ready"}, "actions": ["open"], "observable": "selector", "expectation": "[data-ui='start-round']", "negative": {"status": "running"}},
+    {"id": "UI3-02", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "failed"}, "actions": ["open"], "observable": "selector", "expectation": "[data-ui='retry-round']", "negative": {"status": "ready"}},
+    {"id": "UI3-03", "viewport": {"width": 1024, "height": 800}, "fixture": {"status": "running"}, "actions": ["open"], "observable": "selector", "expectation": "[data-ui='cancel-round']", "negative": {"status": "ready"}},
+    {"id": "UI3-04", "viewport": {"width": 1024, "height": 800}, "fixture": {"status": "cancelled"}, "actions": ["open"], "observable": "selector", "expectation": "[data-ui='retry-round']", "negative": {"status": "ready"}},
+    {"id": "UI3-05", "viewport": {"width": 800, "height": 800}, "fixture": {"status": "interrupted"}, "actions": ["open"], "observable": "selector", "expectation": "[data-ui='resume-round']", "negative": {"status": "ready"}},
+    {"id": "UI3-06", "viewport": {"width": 800, "height": 800}, "fixture": {"status": "timed_out"}, "actions": ["open"], "observable": "selector", "expectation": "[data-ui='retry-round']", "negative": {"status": "ready"}},
+    {"id": "UI3-07", "viewport": {"width": 680, "height": 800}, "fixture": {"status": "ready"}, "actions": ["open"], "observable": "body", "expectation": "\u5c1a\u672a\u8fd0\u884c\u4efb\u4f55\u8f6e\u6b21", "negative": {"status": "failed", "attempt": True}},
     {"id": "UI3-08", "viewport": {"width": 680, "height": 800}, "fixture": {"status": "running", "logs": ["positive-log"]}, "actions": ["open"], "observable": "body", "expectation": "positive-log", "negative": {"status": "failed", "logs": ["negative-log"]}},
     {"id": "UI3-09", "viewport": {"width": 679, "height": 800}, "fixture": {"status": "failed", "reason": "controlled error"}, "actions": ["open"], "observable": "body", "expectation": "controlled error", "negative": {"status": "failed"}},
     {"id": "UI3-10", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "succeeded", "preview": True}, "actions": ["open"], "observable": "preview", "expectation": "allow-scripts allow-pointer-lock", "negative": {"status": "succeeded"}},
-    {"id": "UI3-11", "viewport": {"width": 680, "height": 800}, "fixture": {"status": "ready"}, "actions": ["open"], "observable": "body", "expectation": "Start round", "negative": {"status": "running", "long": True}},
+    {"id": "UI3-11", "viewport": {"width": 680, "height": 800}, "fixture": {"status": "ready"}, "actions": ["open"], "observable": "selector", "expectation": "[data-ui='start-round']", "negative": {"status": "running", "long": True}},
     {"id": "UI3-12", "viewport": {"width": 1024, "height": 800}, "fixture": {"status": "ready"}, "actions": ["open"], "observable": "target", "expectation": "44px", "negative": {"status": "ready", "target": False}},
-    {"id": "UI3-13", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "running"}, "actions": ["open"], "observable": "body", "expectation": "Cancel", "negative": {"status": "ready"}},
+    {"id": "UI3-13", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": "running"}, "actions": ["open"], "observable": "body", "expectation": "\u8fd0\u884c\u4e2d", "negative": {"status": "ready"}},
 )
 
 
@@ -41,21 +41,26 @@ class AuthoringExecutionPublicContractBrowserTests(unittest.TestCase):
     @staticmethod
     def _execution_projection(lane_set, state=None):
         state = state or {"status": "ready"}
-        attempts = state.get("attempts", [])
-        attempts = [{**attempt, "terminal_reason": attempt.get("terminal_reason", attempt.get("reason"))} for attempt in attempts]
-        if state.get("logs"):
-            attempts = [{**(attempts[0] if attempts else {"id": "attempt-1", "status": state["status"]}), "log_tail": state["logs"]}, *attempts[1:]]
-        checkpoints = state.get("checkpoints", [])
-        if state.get("preview"):
-            checkpoints = [{"id": "checkpoint-1", "publish_state": "ready"}]
+        states = state.get("lane_states", [state] * len(lane_set["lanes"]))
+        lanes = []
+        for lane, lane_state in zip(lane_set["lanes"], states):
+            attempts = lane_state.get("attempts", [])
+            attempts = [{**attempt, "terminal_reason": attempt.get("terminal_reason", attempt.get("reason"))} for attempt in attempts]
+            if lane_state.get("logs"):
+                attempts = [{**(attempts[0] if attempts else {"id": "attempt-1", "status": lane_state["status"]}), "log_tail": lane_state["logs"]}, *attempts[1:]]
+            checkpoints = lane_state.get("checkpoints", [])
+            if lane_state.get("preview"):
+                checkpoints = [{"id": "checkpoint-1", "round_position": 1, "publish_state": "ready", "artifact_sha256": "a" * 64, "prompt_sha256": "p" * 64, "file_count": 1, "entry_path": "index.html"}]
+            lanes.append({"lane_id": lane["id"], "status": lane_state["status"], "next_round_position": lane_state.get("next_round_position", 1), "state_generation": lane_state.get("state_generation", 0), "active_attempt_id": lane_state.get("active_attempt_id", "attempt-1" if lane_state["status"] in {"starting", "running", "publishing"} else None), "attempts": attempts, "checkpoints": checkpoints, "available_actions": lane_state.get("available_actions", ["cancel"] if lane_state["status"] in {"starting", "running"} else ["refresh_state"] if lane_state["status"] in {"publishing", "blocked", "stale"} else ["retry"] if lane_state["status"] in {"failed", "cancelled", "timed_out", "interrupted"} else ["start"]), "blocking_reason": lane_state.get("blocking_reason"), "preview_url": "http://127.0.0.1:8401/checkpoint/index.html" if lane_state.get("preview") else None})
         return {
             "lane_set_id": lane_set["id"], "draft_id": lane_set["draft_id"], "draft_revision": lane_set["draft_revision"],
-            "lanes": [{"lane_id": lane_set["lanes"][0]["id"], "status": state["status"], "next_round_position": state.get("next_round_position", 1), "state_generation": state.get("state_generation", 0), "active_attempt_id": state.get("active_attempt_id", "attempt-1" if state["status"] in {"starting", "running", "publishing"} else None), "attempts": attempts, "checkpoints": checkpoints, "available_actions": state.get("available_actions", ["cancel"] if state["status"] in {"starting", "running"} else ["refresh_state"] if state["status"] == "publishing" else ["retry"] if state["status"] in {"failed", "cancelled", "timed_out", "interrupted"} else ["start"]), "blocking_reason": None, "preview_url": "http://127.0.0.1:9999/checkpoint/index.html" if state.get("preview") else None}],
+            "lanes": lanes,
         }
 
     def _page(self, *, lane_set=None, execution=None, **kwargs):
         lane_set = lane_set or self._public_lane_set()
         context, page = AuthoringLaneBrowserTests._page(self, lane_set=lane_set, **kwargs)
+        page.route("http://127.0.0.1:8401/**", lambda route: route.fulfill(status=200, content_type="text/html", body="<!doctype html><title>checkpoint</title>"))
         projection = self._execution_projection(lane_set, execution)
         page.evaluate("""projection => {
             const previous = window.fetch;
@@ -70,7 +75,7 @@ class AuthoringExecutionPublicContractBrowserTests(unittest.TestCase):
 
     @staticmethod
     def _public_lane_set():
-        lane_set = AuthoringLaneBrowserTests._lane_set()
+        lane_set = json.loads(json.dumps(AuthoringLaneBrowserTests._lane_set()))
         adapter = lane_set["lanes"][0]["adapter"]
         lane_set["lanes"][0]["adapter"] = {
             "id": adapter["id"],
@@ -123,8 +128,8 @@ class AuthoringExecutionPublicContractBrowserTests(unittest.TestCase):
             )
             page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
             page.get_by_text("Fixture Built-in", exact=True).wait_for()
-            self.assertEqual(page.locator(".lane-provenance-card").count(), 1)
-            self.assertEqual(page.get_by_role("button", name="Start round").count(), 1)
+            self.assertEqual(page.locator("article.execution-lane-card").count(), 1)
+            self.assertEqual(page.locator("[data-ui='start-round']").count(), 1)
             rendered = page.locator("body").inner_text()
             for private in ("binary", "argv", "probe", "cwd", "allowlist"):
                 self.assertNotIn(private, rendered)
@@ -134,6 +139,116 @@ class AuthoringExecutionPublicContractBrowserTests(unittest.TestCase):
 
 class AuthoringExecutionWorkspaceBrowserTests(AuthoringExecutionPublicContractBrowserTests):
     """Visible execution evidence is contextual and never speculative."""
+
+    def test_lane_card_contract_is_chinese_first_accessible_and_preview_is_lazy(self):
+        lane_set = self._public_lane_set()
+        context, page = self._page(
+            lane_set=lane_set,
+            execution={"status": "succeeded", "preview": True},
+            adapters=self._public_adapters(),
+        )
+        try:
+            draft = self._draft()
+            page.evaluate("([key, value]) => localStorage.setItem(key, JSON.stringify(value))", [
+                f"authoring-lane-set:{draft['id']}:{draft['revision']}",
+                {"version": 1, "lane_set_id": lane_set["id"], "expected_lane_count": 1, "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": ["fixture-built-in"]},
+            ])
+            page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
+            card = page.locator("article.execution-lane-card[data-ui='execution-lane']")
+            self.assertEqual(card.count(), 1)
+            self.assertEqual(card.locator("[data-ui='lane-status'][role='status']").count(), 1)
+            self.assertEqual(card.locator("[data-ui='live-log'][role='log']").count(), 1)
+            self.assertIn("\u8fd0\u884c\u5bf9\u6bd4 Lane", page.locator("body").inner_text())
+            self.assertEqual(card.locator("iframe").count(), 0)
+            load = card.get_by_role("button", name="\u52a0\u8f7d cp1 \u9884\u89c8")
+            load.click()
+            frame = card.locator("iframe")
+            frame.wait_for()
+            self.assertEqual(frame.get_attribute("sandbox"), "allow-scripts allow-pointer-lock")
+        finally:
+            context.close()
+
+    def test_two_lanes_keep_peer_actions_available_and_escape_sends_no_cancel(self):
+        lane_set = self._public_lane_set()
+        lane_set = json.loads(json.dumps(lane_set))
+        second = json.loads(json.dumps(lane_set["lanes"][0]))
+        second.update({"id": "lane-2", "ordinal": 2, "label": "Lane 2"})
+        second["adapter"].update({"id": "fixture-built-in-2", "display_name": "Fixture Built-in 2"})
+        second["namespaces"] = {key: f"{value}-two" for key, value in second["namespaces"].items()}
+        lane_set["lanes"].append(second)
+        lane_set["expected_lane_count"] = 2
+        context, page = self._page(
+            lane_set=lane_set,
+            execution={"status": "running", "lane_states": [
+                {"status": "running", "attempts": [{"id": "attempt-1", "status": "running", "round_position": 1}]},
+                {"status": "ready"},
+            ]},
+            adapters=self._public_adapters(),
+        )
+        try:
+            draft = self._draft()
+            page.evaluate("([key, value]) => localStorage.setItem(key, JSON.stringify(value))", [
+                f"authoring-lane-set:{draft['id']}:{draft['revision']}",
+                {"version": 1, "lane_set_id": lane_set["id"], "expected_lane_count": 2, "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": ["fixture-built-in", "fixture-built-in-2"]},
+            ])
+            page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
+            page.locator("article.execution-lane-card").first.wait_for()
+            self.assertEqual(page.locator("article.execution-lane-card").count(), 2)
+            lane_two_start = page.locator("article[data-lane-id='lane-2'] [data-ui='start-round']")
+            self.assertTrue(lane_two_start.is_enabled())
+            page.locator("article[data-lane-id='lane-1'] [data-ui='cancel-round']").click()
+            page.keyboard.press("Escape")
+            self.assertEqual(page.get_by_role("dialog").count(), 0)
+            self.assertTrue(lane_two_start.is_enabled())
+            requests = page.evaluate("window.__laneRequests.filter(item => item.method === 'POST' && item.path.endsWith('/cancel'))")
+            self.assertEqual(requests, [])
+        finally:
+            context.close()
+
+    def test_lifecycle_states_render_literal_status_and_contextual_actions(self):
+        cases = {
+            "starting": "cancel-round", "running": "cancel-round", "cancelling": None,
+            "publishing": "refresh-lane", "failed": "retry-round", "interrupted": "resume-round",
+            "blocked": "refresh-lane", "stale": "refresh-lane",
+        }
+        for status, action in cases.items():
+            context, page = self._page(execution={"status": status, "blocking_reason": {"code": "checkpoint_invalid"} if status == "blocked" else None}, adapters=self._public_adapters())
+            try:
+                draft = self._draft()
+                page.evaluate("([key, value]) => localStorage.setItem(key, JSON.stringify(value))", [
+                    f"authoring-lane-set:{draft['id']}:{draft['revision']}",
+                    {"version": 1, "lane_set_id": "lane-set-1", "expected_lane_count": 1, "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": ["fixture-built-in"]},
+                ])
+                page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
+                card = page.locator("article.execution-lane-card")
+                card.wait_for()
+                self.assertEqual(card.locator("[data-ui='lane-status'][role='status']").count(), 1)
+                self.assertEqual(card.locator(f"[data-ui='{action}']").count(), 1 if action else 0)
+                if status == "blocked":
+                    self.assertEqual(card.locator("[data-ui='blocked-round'] [data-ui='checkpoint-invalid']").count(), 1)
+                if status == "stale": self.assertEqual(card.locator("[data-ui='stale-state']").count(), 1)
+            finally:
+                context.close()
+
+    def test_read_error_keeps_last_known_lane_and_only_allows_refresh(self):
+        context, page = self._page(adapters=self._public_adapters())
+        try:
+            page.evaluate("""() => {
+                const previous = window.fetch;
+                window.fetch = async (url, options = {}) => new URL(url, location.href).pathname.endsWith('/execution')
+                    ? new Response('', {status: 503}) : previous(url, options);
+            }""")
+            draft = self._draft()
+            page.evaluate("([key, value]) => localStorage.setItem(key, JSON.stringify(value))", [
+                f"authoring-lane-set:{draft['id']}:{draft['revision']}",
+                {"version": 1, "lane_set_id": "lane-set-1", "expected_lane_count": 1, "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": ["fixture-built-in"]},
+            ])
+            page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
+            page.locator("[data-ui='lane-read-error']").wait_for()
+            self.assertEqual(page.locator("[data-ui='refresh-lane']").count(), 1)
+            self.assertEqual(page.locator("[data-ui='start-round']").count(), 0)
+        finally:
+            context.close()
 
     def test_publishing_only_offers_refresh(self):
         lane_set = self._public_lane_set()
@@ -145,11 +260,11 @@ class AuthoringExecutionWorkspaceBrowserTests(AuthoringExecutionPublicContractBr
                 {"version": 1, "lane_set_id": lane_set["id"], "expected_lane_count": 1, "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": ["fixture-built-in"]},
             ])
             page.get_by_role("button", name="配置对比 Lane").click()
-            page.get_by_role("button", name="Refresh state").wait_for()
+            page.get_by_role("button", name="\u5237\u65b0 Lane \u72b6\u6001").wait_for()
             body = page.locator("body").inner_text()
-            self.assertIn("Refresh state", body)
-            self.assertNotIn("Cancel", body)
-            self.assertNotIn("Start round", body)
+            self.assertIn("\u5237\u65b0 Lane \u72b6\u6001", body)
+            self.assertEqual(page.locator("[data-ui='cancel-round']").count(), 0)
+            self.assertEqual(page.locator("[data-ui='start-round']").count(), 0)
         finally:
             context.close()
 
@@ -163,9 +278,9 @@ class AuthoringExecutionWorkspaceBrowserTests(AuthoringExecutionPublicContractBr
                 {"version": 1, "lane_set_id": lane_set["id"], "expected_lane_count": 1, "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": ["fixture-built-in"]},
             ])
             page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
-            page.get_by_role("button", name="Cancel").wait_for()
-            page.get_by_role("button", name="Cancel").click()
-            page.get_by_role("dialog", name="Cancel running round").wait_for()
+            page.locator("[data-ui='cancel-round']").wait_for()
+            page.locator("[data-ui='cancel-round']").click()
+            page.get_by_role("dialog").wait_for()
             page.keyboard.press("Escape")
             self.assertEqual(page.get_by_role("dialog").count(), 0)
         finally:
@@ -241,12 +356,20 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
             page.evaluate("([key, value]) => localStorage.setItem(key, JSON.stringify(value))", [f"authoring-lane-set:{draft['id']}:{draft['revision']}", {"version": 1, "lane_set_id": lane_set["id"], "expected_lane_count": 1, "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": ["fixture-built-in"]}])
             for action in actions:
                 if action == "open": page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
+            page.locator("article.execution-lane-card").first.wait_for()
             if observable == "preview":
-                preview = page.locator("iframe[title='Checkpoint preview']")
+                self.assertEqual(page.locator("iframe").count(), 0)
+                load = page.locator("[data-ui='load-preview']")
+                if load.count() != 1: return False
+                load.click()
+                preview = page.locator("iframe")
                 return preview.count() == 1 and preview.get_attribute("sandbox") == expectation
+            if observable == "selector": return page.locator(expectation).count() == 1
             if observable == "overflow": return (page.evaluate("document.documentElement.scrollWidth <= window.innerWidth") and not fixture.get("long") and expectation == "contained")
             if observable == "target":
-                box = page.get_by_role("button", name="Start round").bounding_box()
+                start = page.locator("[data-ui='start-round']")
+                if start.count() != 1: return False
+                box = start.bounding_box()
                 return bool(box and box["height"] >= 44 and fixture.get("target", True) and expectation == "44px")
             return expectation in page.locator("body").inner_text()
         finally:
@@ -278,7 +401,7 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
             page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
             page.get_by_text("controlled failure").wait_for()
             self.assertLessEqual(page.locator(".lane-execution-log").inner_text().count("line "), 200)
-            self.assertEqual(page.get_by_role("button", name="Retry").count(), 1)
+            self.assertEqual(page.locator("[data-ui='retry-round']").count(), 1)
         finally:
             context.close()
 
@@ -296,7 +419,9 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
                 {"version": 1, "lane_set_id": lane_set["id"], "expected_lane_count": 1, "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": ["fixture-built-in"]},
             ])
             page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
-            frame = page.locator("iframe[title='Checkpoint preview']")
+            self.assertEqual(page.locator("iframe").count(), 0)
+            page.locator("[data-ui='load-preview']").click()
+            frame = page.locator("iframe")
             frame.wait_for()
             self.assertEqual(frame.get_attribute("sandbox"), "allow-scripts allow-pointer-lock")
         finally:
@@ -308,7 +433,7 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
             page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
             page.get_by_role("checkbox", name="Fixture Built-in").wait_for()
             self.assertTrue(page.get_by_role("checkbox", name="Fixture Built-in").is_disabled())
-            self.assertEqual(page.get_by_role("button", name="Start round").count(), 0)
+            self.assertEqual(page.locator("[data-ui='start-round']").count(), 0)
         finally:
             context.close()
 

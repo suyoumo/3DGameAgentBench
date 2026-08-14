@@ -222,15 +222,13 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             binding = json.loads(raw_binding)
             self.assertEqual(binding["expected_lane_count"], 2)
             self.assertEqual(binding["adapter_ids"], ["fixture-built-in", "fixture-second"])
-            self.assertEqual(page.locator(".lane-provenance-card").count(), 2)
-            namespaces = page.locator(".lane-provenance-card details").all_text_contents()
-            self.assertEqual(len({value for text in namespaces for value in text.split() if value.startswith("opaque-")}), 8)
+            self.assertEqual(page.locator("article.execution-lane-card").count(), 2)
             page.reload(wait_until="networkidle")
             page.get_by_role("button", name="长程 Long-Horizon").click()
             page.get_by_role("button", name="Lane-ready task").click()
             page.get_by_role("button", name="配置对比 Lane").click()
             page.get_by_text("Lane 2").wait_for()
-            self.assertEqual(page.locator(".lane-provenance-card").count(), 2)
+            self.assertEqual(page.locator("article.execution-lane-card").count(), 2)
         finally:
             context.close()
 
@@ -604,7 +602,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
                 "stale revision": lambda: expectation in text,
                 "ordered scoring": lambda: expectation in text and page.locator(".lane-scoring-rail .lane-point").count() == setup["fixture"].get("rounds", 1) and setup["fixture"].get("rounds", 1) > 1,
                 "adapter configuration": lambda: expectation in text and page.locator("details[open]").count() == 1,
-                "initialized lanes": lambda: expectation in text and page.locator(".lane-provenance-card").count() == setup["fixture"].get("lanes", 1) and setup["fixture"].get("lanes", 1) > 1,
+                "initialized lanes": lambda: expectation in text and page.locator("article.execution-lane-card").count() == setup["fixture"].get("lanes", 1) and setup["fixture"].get("lanes", 1) > 1,
                 "mixed registry": lambda: expectation in text,
                 "custom block": lambda: expectation in text,
                 "partial setup": lambda: expectation in text,

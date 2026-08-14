@@ -312,6 +312,46 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
     .lane-execution-log { max-height: 176px; }
 }
 
+/* Phase 3 lane execution: lane-first, bounded, and keyboard-safe. */
+.lane-workspace { overflow-x: hidden; }
+.lane-header { align-items: baseline; }
+.lane-breadcrumb { font-size: 20px; font-weight: 600; line-height: 1.2; }
+.lane-status { font-size: 14px; line-height: 1.5; }
+.execution-lanes { min-width: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 24px; align-content: start; }
+.execution-lane-card { min-width: 0; background: #1a1a1a; border: 1px solid #333; border-radius: 8px; padding: 16px; display: grid; gap: 8px; }
+.execution-lane-card:has(.state-running), .execution-lane-card:has(.state-starting) { border-color: #4a9eff; }
+.execution-lane-heading { display: grid; gap: 4px; }
+.execution-lane-heading h3, .execution-lane-card h4 { font-size: 16px; font-weight: 600; line-height: 1.2; }
+.lane-meta, .lane-source, .lane-log-truncated, .checkpoint-card p { font-size: 12px; font-weight: 400; line-height: 1.5; color: #aaa; overflow-wrap: anywhere; }
+.lane-source { margin: 0; }
+.lane-state-chip { width: max-content; max-width: 100%; border: 1px solid #555; border-radius: 999px; padding: 4px 8px; font-size: 12px; line-height: 1.5; color: #ddd; }
+.state-running, .state-starting { color: #d9efff; border-color: #4a9eff; }
+.state-failed, .state-cancelled { color: #f44336; border-color: #f44336; }
+.state-succeeded { color: #4caf50; border-color: #4caf50; }
+.state-interrupted, .state-stale, .state-blocked { color: #ffb74d; border-color: #ffb74d; }
+.execution-lane-actions, .checkpoint-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.execution-lane-actions button, .checkpoint-actions button, .preview-open, .lane-prompt summary { min-height: 44px; box-sizing: border-box; }
+.execution-lane-actions button, .checkpoint-actions button { background: #1a2a3a; color: #4a9eff; border: 1px solid #4a9eff; }
+.execution-lane-actions button.destructive { background: #3c1a1a; color: #f44336; border-color: #f44336; }
+.lane-pending, .lane-read-error { margin: 0; color: #ffb74d; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+.lane-prompt { border: 1px solid #333; border-radius: 6px; padding: 8px; min-width: 0; }
+.lane-prompt summary { cursor: pointer; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+.lane-prompt p { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.5; }
+.lane-execution-log { height: 200px; max-height: 200px; border: 1px solid #333; border-radius: 6px; background: #0f0f0f; padding: 8px; font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; }
+.lane-attempt-ledger, .checkpoint-list { margin: 0; padding-left: 20px; display: grid; gap: 8px; min-width: 0; }
+.lane-attempt-ledger li { overflow-wrap: anywhere; font-size: 14px; line-height: 1.5; }
+.checkpoint-card { list-style: none; border: 1px solid #333; border-radius: 6px; padding: 8px; display: grid; gap: 8px; min-width: 0; }
+.checkpoint-card[data-ui='checkpoint-card'] { border-color: #4caf50; }
+.checkpoint-preview { position: relative; display: grid; gap: 8px; }
+.checkpoint-preview iframe { width: 100%; height: 300px; border: 1px solid #333; }
+.preview-open { display: inline-flex; align-items: center; color: #4a9eff; overflow-wrap: anywhere; }
+.draft-dialog:focus, .lane-execution-log:focus, .execution-lane-card button:focus-visible, .checkpoint-card a:focus-visible, .lane-prompt summary:focus-visible { outline: 2px solid #4a9eff; outline-offset: 2px; }
+@media (max-width: 1279px) { .lane-workspace-body { grid-template-columns: 264px minmax(0, 1fr); } .lane-summary { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; } }
+@media (max-width: 1023px) { .lane-workspace-body { grid-template-columns: 1fr; } .lane-scoring-rail { max-height: none; display: flex; gap: 8px; overflow-x: auto; overflow-y: visible; } .lane-scoring-rail > h3, .lane-scoring-rail > section { min-width: 220px; } .lane-summary { grid-column: auto; } .execution-lanes { grid-template-columns: 1fr; } }
+@media (max-width: 799px) { .lane-workspace { padding-left: 16px; padding-right: 16px; } .lane-execution-log { height: 176px; max-height: 176px; } }
+@media (max-width: 679px) { .lane-workspace { padding-left: 12px; padding-right: 12px; } .lane-header { gap: 8px; } .execution-lane-card { padding: 12px; } .execution-lane-actions, .checkpoint-actions { display: grid; } .execution-lane-actions button, .checkpoint-actions button, .preview-open { width: 100%; min-height: 44px; } .checkpoint-preview iframe { height: min(300px, calc(100vh - 160px)); } .lane-summary { grid-template-columns: 1fr; } }
+@media (prefers-reduced-motion: reduce) { .pulse-dot { animation: none; } *, *::before, *::after { scroll-behavior: auto !important; } }
+
 /* ── Long-Horizon experiments ─────────────────────────────────────────── */
 #exp-list { display: flex; flex-direction: column; gap: 0.6rem; }
 .exp-card { display: flex; align-items: center; gap: 1.25rem; background: #1a1a1a; border: 1px solid #333;
