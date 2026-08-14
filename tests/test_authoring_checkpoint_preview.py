@@ -90,8 +90,8 @@ class AuthoringCheckpointRecoveryTests(_AuthoringExecutionFixture):
                 attempt = await session.scalar(select(AuthoringRoundAttempt))
                 execution = await session.scalar(select(AuthoringLaneExecution))
                 await session.delete(checkpoint)
-                attempt.status, attempt.finished_at = "running", None
-                execution.status, execution.active_attempt_id = "running", attempt.id
+                attempt.status, attempt.finished_at = "publishing", None
+                execution.status, execution.active_attempt_id = "publishing", attempt.id
                 await session.commit()
             async with self.sessions() as session:
                 await authoring_execution.recover_authoring_execution(session)
@@ -101,6 +101,28 @@ class AuthoringCheckpointRecoveryTests(_AuthoringExecutionFixture):
         self.assertEqual(projection["status"], "succeeded")
         self.assertEqual(projection["next_round_position"], 2)
         self.assertEqual(len(projection["checkpoints"]), 1)
+
+    def test_cancelled_publication_final_is_never_adopted_or_previewed(self):
+        draft, lane_set, _, final = _publish_round_one(self)
+        lane = lane_set["lanes"][0]
+
+        async def simulate_cancel_after_final_rename_then_recover():
+            async with self.sessions() as session:
+                checkpoint = await session.scalar(select(AuthoringCheckpoint))
+                attempt = await session.scalar(select(AuthoringRoundAttempt))
+                execution = await session.scalar(select(AuthoringLaneExecution))
+                await session.delete(checkpoint)
+                attempt.status, attempt.terminal_reason = "cancelled", "cancelled"
+                execution.status, execution.active_attempt_id = "cancelled", None
+                await session.commit()
+            async with self.sessions() as session:
+                await authoring_execution.recover_authoring_execution(session)
+                return await authoring_execution.get_execution_projection(session, draft["id"], lane_set["id"])
+
+        projection = asyncio.run(simulate_cancel_after_final_rename_then_recover())["lanes"][0]
+        self.assertFalse(final.exists())
+        self.assertEqual(projection["checkpoints"], [])
+        self.assertIsNone(projection["preview_url"])
 
     def test_every_publication_boundary_recovers_atomically(self):
         _, lane_set, checkpoints, final = _publish_round_one(self)

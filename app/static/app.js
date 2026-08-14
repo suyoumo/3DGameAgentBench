@@ -897,7 +897,7 @@ function renderLaneSummary(draft) {
         while (new TextEncoder().encode(lines.join('\n')).length > 24 * 1024) lines = lines.slice(1);
         const log = document.createElement('pre'); log.className = 'lane-execution-log'; log.textContent = lines.length ? lines.join('\n') : 'No harness output yet'; execution.appendChild(log);
         const refresh = document.createElement('button'); refresh.type = 'button'; refresh.textContent = 'Refresh state'; refresh.addEventListener('click', () => loadLaneExecution(draft)); execution.appendChild(refresh);
-        if (state.status === 'starting' || state.status === 'running' || state.status === 'publishing') {
+        if (state.available_actions?.includes('cancel')) {
             const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = 'Cancel'; cancel.addEventListener('click', () => showCancelDialog(cancel, () => laneCommand(draft, state, 'cancel'))); execution.appendChild(cancel);
         } else if (state.available_actions?.includes('start')) {
             const start = document.createElement('button'); start.type = 'button'; start.className = 'primary'; start.textContent = `Start round ${state.next_round_position}`; start.disabled = lane.adapter.execution_eligible === false; start.addEventListener('click', () => startLaneRound(draft, lane, state)); execution.appendChild(start);

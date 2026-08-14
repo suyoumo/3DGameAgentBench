@@ -177,6 +177,24 @@ def _remove_owned_stage(stage: Path, attempt: AuthoringRoundAttempt, checkpoint_
         shutil.rmtree(stage, ignore_errors=True)
 
 
+def _remove_ineligible_final(final: Path, attempt: AuthoringRoundAttempt) -> None:
+    """Remove only a canonical final directory tied to a non-publishable attempt."""
+    if final.is_symlink():
+        return
+    try:
+        raw = (final / MANIFEST_NAME).read_bytes()
+        manifest = json.loads(raw)
+        if (
+            isinstance(manifest, dict)
+            and _canonical_json(manifest) == raw
+            and manifest.get("attempt_id") == attempt.id
+            and manifest.get("round_position") == attempt.round_position
+        ):
+            shutil.rmtree(final, ignore_errors=True)
+    except (OSError, TypeError, ValueError, json.JSONDecodeError):
+        return
+
+
 def _checkpoint_path(checkpoints: Path, checkpoint: AuthoringCheckpoint) -> Path:
     return checkpoints / f"cp-{checkpoint.round_position}-{checkpoint.attempt_id}"
 
@@ -297,6 +315,9 @@ async def recover_checkpoint_publications(db: AsyncSession, checkpoints_for_lane
             if attempt.checkpoint is not None:
                 continue
             final = checkpoints / f"cp-{attempt.round_position}-{attempt.id}"
+            if attempt.status != "publishing":
+                _remove_ineligible_final(final, attempt)
+                continue
             manifest_path = final / MANIFEST_NAME
             try:
                 raw = manifest_path.read_bytes()

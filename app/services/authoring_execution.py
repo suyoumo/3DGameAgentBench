@@ -562,7 +562,7 @@ async def cancel_attempt(db: AsyncSession, draft_id: str, lane_set_id: str, atte
             AuthoringLaneExecution.lane_id == lane.id,
             AuthoringLaneExecution.active_attempt_id == attempt.id,
             AuthoringLaneExecution.state_generation == expected_state_generation,
-            AuthoringLaneExecution.status.in_(("starting", "running", "publishing")),
+            AuthoringLaneExecution.status.in_(("starting", "running")),
         )
         .values(status="cancelled", active_attempt_id=None, state_generation=AuthoringLaneExecution.state_generation + 1)
     )
@@ -571,7 +571,7 @@ async def cancel_attempt(db: AsyncSession, draft_id: str, lane_set_id: str, atte
         .where(
             AuthoringRoundAttempt.id == attempt.id,
             AuthoringRoundAttempt.owner_token == attempt.owner_token,
-            AuthoringRoundAttempt.status.in_(("starting", "running", "publishing")),
+            AuthoringRoundAttempt.status.in_(("starting", "running")),
         )
         .values(status="cancelled", terminal_reason="cancelled", finished_at=_now())
     )
@@ -620,17 +620,17 @@ async def recover_authoring_execution(db: AsyncSession) -> None:
                 if active is not None:
                     await _append_event(db, active, "recovery_blocked", execution.state_generation, reason_code="checkpoint_invalid")
             continue
-        if execution.status in {"starting", "running", "cancelling"}:
+        if execution.status in {"starting", "running", "publishing", "cancelling"}:
             attempt = next((item for item in lane.attempts if item.id == execution.active_attempt_id), None)
             if attempt is None:
-                attempt = next((item for item in reversed(lane.attempts) if item.status in {"starting", "running", "cancelling"}), None)
+                attempt = next((item for item in reversed(lane.attempts) if item.status in {"starting", "running", "publishing", "cancelling"}), None)
             adopted = next((item for item in lane.checkpoints if attempt is not None and item.attempt_id == attempt.id), None)
             if attempt is not None and adopted is not None and _verify_checkpoint(checkpoints, adopted):
                 attempt.status, attempt.finished_at = "succeeded", _now()
                 execution.status, execution.active_attempt_id, execution.next_round_position, execution.state_generation = "succeeded", None, adopted.round_position + 1, execution.state_generation + 1
                 await _append_event(db, attempt, "recovery_published", execution.state_generation, to_status="succeeded")
                 continue
-            if attempt is not None and attempt.status in {"starting", "running", "cancelling"}:
+            if attempt is not None and attempt.status in {"starting", "running", "publishing", "cancelling"}:
                 attempt.status, attempt.terminal_reason, attempt.finished_at = "interrupted", "interrupted", _now()
                 execution.status, execution.active_attempt_id, execution.state_generation = "interrupted", None, execution.state_generation + 1
                 await _append_event(db, attempt, "recovery_interrupted", execution.state_generation, to_status="interrupted", reason_code="interrupted")
@@ -656,7 +656,8 @@ async def get_execution_projection(db: AsyncSession, draft_id: str, lane_set_id:
         blocked = execution.blocking_reason_code == "checkpoint_invalid"
         action = (
             ["refresh_state"] if blocked
-            else ["cancel"] if execution.status in {"starting", "running", "publishing"}
+            else ["cancel"] if execution.status in {"starting", "running"}
+            else ["refresh_state"] if execution.status == "publishing"
             else ["retry"] if execution.status in {"failed", "cancelled", "timed_out", "interrupted"}
             else ["start"]
         )

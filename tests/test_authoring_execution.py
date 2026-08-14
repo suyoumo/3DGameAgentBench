@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -464,6 +465,43 @@ class AuthoringLaneConcurrencyTests(_AuthoringExecutionFixture):
 
 
 class AuthoringExecutionStateMachineTests(_AuthoringExecutionFixture):
+    def test_publishing_is_irreversible_and_cancel_keeps_current_projection(self):
+        from app.services import authoring_execution
+
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        entered, release = threading.Event(), threading.Event()
+        publish_checkpoint = authoring_execution._publish_checkpoint
+
+        def hold_publication(*args):
+            entered.set()
+            if not release.wait(timeout=2):
+                raise RuntimeError("test publication barrier timed out")
+            return publish_checkpoint(*args)
+
+        with patch.object(authoring_execution, "_publish_checkpoint", side_effect=hold_publication):
+            started = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+                json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+            )
+            self.assertEqual(started.status_code, 202, started.text)
+            self.assertTrue(entered.wait(timeout=2))
+            try:
+                publishing = self.client.get(
+                    f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/execution"
+                ).json()["lanes"][0]
+                self.assertEqual(publishing["status"], "publishing")
+                self.assertEqual(publishing["available_actions"], ["refresh_state"])
+                cancelled = self.client.post(
+                    f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/attempts/{started.json()['attempt_id']}/cancel",
+                    json={"expected_draft_revision": draft["revision"], "expected_state_generation": started.json()["state_generation"]},
+                )
+                self.assertEqual(cancelled.status_code, 409, cancelled.text)
+            finally:
+                release.set()
+        completed = self.wait_for_lane_status(draft, lane_set, lane["id"])
+        self.assertEqual(completed["status"], "succeeded", completed)
+
     def test_round_two_restores_checkpoint_one_and_sends_only_prompt_two(self):
         from app.services import authoring_execution
 

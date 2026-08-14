@@ -50,7 +50,7 @@ class AuthoringExecutionPublicContractBrowserTests(unittest.TestCase):
             checkpoints = [{"id": "checkpoint-1", "publish_state": "ready"}]
         return {
             "lane_set_id": lane_set["id"], "draft_id": lane_set["draft_id"], "draft_revision": lane_set["draft_revision"],
-            "lanes": [{"lane_id": lane_set["lanes"][0]["id"], "status": state["status"], "next_round_position": state.get("next_round_position", 1), "state_generation": state.get("state_generation", 0), "active_attempt_id": state.get("active_attempt_id", "attempt-1" if state["status"] in {"starting", "running", "publishing"} else None), "attempts": attempts, "checkpoints": checkpoints, "available_actions": state.get("available_actions", ["cancel"] if state["status"] in {"starting", "running", "publishing"} else ["retry"] if state["status"] in {"failed", "cancelled", "timed_out", "interrupted"} else ["start"]), "blocking_reason": None, "preview_url": "http://127.0.0.1:9999/checkpoint/index.html" if state.get("preview") else None}],
+            "lanes": [{"lane_id": lane_set["lanes"][0]["id"], "status": state["status"], "next_round_position": state.get("next_round_position", 1), "state_generation": state.get("state_generation", 0), "active_attempt_id": state.get("active_attempt_id", "attempt-1" if state["status"] in {"starting", "running", "publishing"} else None), "attempts": attempts, "checkpoints": checkpoints, "available_actions": state.get("available_actions", ["cancel"] if state["status"] in {"starting", "running"} else ["refresh_state"] if state["status"] == "publishing" else ["retry"] if state["status"] in {"failed", "cancelled", "timed_out", "interrupted"} else ["start"]), "blocking_reason": None, "preview_url": "http://127.0.0.1:9999/checkpoint/index.html" if state.get("preview") else None}],
         }
 
     def _page(self, *, lane_set=None, execution=None, **kwargs):
@@ -134,6 +134,24 @@ class AuthoringExecutionPublicContractBrowserTests(unittest.TestCase):
 
 class AuthoringExecutionWorkspaceBrowserTests(AuthoringExecutionPublicContractBrowserTests):
     """Visible execution evidence is contextual and never speculative."""
+
+    def test_publishing_only_offers_refresh(self):
+        lane_set = self._public_lane_set()
+        context, page = self._page(lane_set=lane_set, execution={"status": "publishing"}, adapters=self._public_adapters())
+        try:
+            draft = self._draft()
+            page.evaluate("([key, value]) => localStorage.setItem(key, JSON.stringify(value))", [
+                f"authoring-lane-set:{draft['id']}:{draft['revision']}",
+                {"version": 1, "lane_set_id": lane_set["id"], "expected_lane_count": 1, "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": ["fixture-built-in"]},
+            ])
+            page.get_by_role("button", name="配置对比 Lane").click()
+            page.get_by_role("button", name="Refresh state").wait_for()
+            body = page.locator("body").inner_text()
+            self.assertIn("Refresh state", body)
+            self.assertNotIn("Cancel", body)
+            self.assertNotIn("Start round", body)
+        finally:
+            context.close()
 
     def test_contextual_actions_cancel_modal_and_focus_contract(self):
         lane_set = self._public_lane_set()
