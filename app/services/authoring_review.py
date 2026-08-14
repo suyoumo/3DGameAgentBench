@@ -2,9 +2,11 @@
 
 import hashlib
 import json
-from datetime import timezone
+from datetime import datetime, timezone
+from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -19,8 +21,9 @@ from app.services import authoring_execution
 
 
 class AuthoringReviewError(ValueError):
-    def __init__(self, code: str):
+    def __init__(self, code: str, current: dict | None = None):
         self.code = code
+        self.current = current
         super().__init__(code)
 
 
@@ -89,6 +92,45 @@ def _empty_cell_projection(lane_set: AuthoringLaneSet, lane: AuthoringLane, chec
     }
 
 
+async def _after_manual_review_claim() -> None:
+    """Test seam for proving that a claimed generation rolls back with its revision."""
+
+
+def _review_cell_identity(
+    draft_id: str,
+    lane_set_id: str,
+    frozen_revision: int,
+    lane_id: str,
+    original_round_id: str,
+    checkpoint_id: str,
+    artifact_sha256: str,
+    scoring_point_id: str,
+    scoring_point_content_sha256: str,
+    review_scope: str,
+) -> tuple:
+    return (
+        AuthoringManualReviewCell.draft_id == draft_id,
+        AuthoringManualReviewCell.lane_set_id == lane_set_id,
+        AuthoringManualReviewCell.frozen_revision == frozen_revision,
+        AuthoringManualReviewCell.lane_id == lane_id,
+        AuthoringManualReviewCell.original_round_id == original_round_id,
+        AuthoringManualReviewCell.checkpoint_id == checkpoint_id,
+        AuthoringManualReviewCell.artifact_sha256 == artifact_sha256,
+        AuthoringManualReviewCell.scoring_point_id == scoring_point_id,
+        AuthoringManualReviewCell.scoring_point_content_sha256 == scoring_point_content_sha256,
+        AuthoringManualReviewCell.review_scope == review_scope,
+    )
+
+
+async def _read_review_cell(db: AsyncSession, identity: tuple) -> AuthoringManualReviewCell | None:
+    result = await db.execute(
+        select(AuthoringManualReviewCell)
+        .where(*identity)
+        .options(selectinload(AuthoringManualReviewCell.revisions))
+    )
+    return result.unique().scalar_one_or_none()
+
+
 async def _resolve_review_target(
     db: AsyncSession,
     draft_id: str,
@@ -144,45 +186,67 @@ async def save_manual_verdict(
     )
     point = target["point"]
     content_sha256 = _scoring_point_content_sha256(point)
-    result = await db.execute(
-        select(AuthoringManualReviewCell)
-        .where(
-            AuthoringManualReviewCell.draft_id == draft_id,
-            AuthoringManualReviewCell.lane_set_id == lane_set_id,
-            AuthoringManualReviewCell.frozen_revision == lane_set.draft_revision,
-            AuthoringManualReviewCell.lane_id == lane_id,
-            AuthoringManualReviewCell.original_round_id == round_item["id"],
-            AuthoringManualReviewCell.checkpoint_id == checkpoint_id,
-            AuthoringManualReviewCell.artifact_sha256 == target["artifact_sha256"],
-            AuthoringManualReviewCell.scoring_point_id == scoring_point_id,
-            AuthoringManualReviewCell.scoring_point_content_sha256 == content_sha256,
-            AuthoringManualReviewCell.review_scope == review_scope,
-        )
-        .options(selectinload(AuthoringManualReviewCell.revisions))
+    frozen_revision = lane_set.draft_revision
+    identity = _review_cell_identity(
+        draft_id, lane_set_id, frozen_revision, lane_id, round_item["id"], checkpoint_id,
+        target["artifact_sha256"], scoring_point_id, content_sha256, review_scope,
     )
-    cell = result.unique().scalar_one_or_none()
-    if cell is None:
-        if payload.expected_generation != 0:
-            raise AuthoringReviewError("stale_generation")
-        cell = AuthoringManualReviewCell(
-            draft_id=draft_id, lane_set_id=lane_set_id, frozen_revision=lane_set.draft_revision,
-            lane_id=lane_id, original_round_id=round_item["id"], original_round_position=round_position,
-            checkpoint_id=checkpoint_id, manifest_sha256=target["manifest_sha256"], artifact_sha256=target["artifact_sha256"],
-            scoring_point_id=scoring_point_id, scoring_point_content_sha256=content_sha256, review_scope=review_scope,
-            generation=0,
+    cell_id = str(uuid4())
+    await db.rollback()
+    async with db.begin():
+        insert_result = await db.execute(
+            sqlite_insert(AuthoringManualReviewCell)
+            .values(
+                id=cell_id,
+                draft_id=draft_id,
+                lane_set_id=lane_set_id,
+                frozen_revision=frozen_revision,
+                lane_id=lane_id,
+                original_round_id=round_item["id"],
+                original_round_position=round_position,
+                checkpoint_id=checkpoint_id,
+                manifest_sha256=target["manifest_sha256"],
+                artifact_sha256=target["artifact_sha256"],
+                scoring_point_id=scoring_point_id,
+                scoring_point_content_sha256=content_sha256,
+                review_scope=review_scope,
+                generation=0,
+                created_at=datetime.now(timezone.utc),
+                updated_at=datetime.now(timezone.utc),
+            )
+            .on_conflict_do_nothing(index_elements=[
+                "draft_id", "lane_set_id", "frozen_revision", "lane_id", "original_round_id",
+                "checkpoint_id", "artifact_sha256", "scoring_point_id", "scoring_point_content_sha256", "review_scope",
+            ])
         )
-        db.add(cell)
+        if insert_result.rowcount == 0:
+            cell_id = await db.scalar(select(AuthoringManualReviewCell.id).where(*identity))
+        claim = await db.execute(
+            update(AuthoringManualReviewCell)
+            .where(AuthoringManualReviewCell.id == cell_id, AuthoringManualReviewCell.generation == payload.expected_generation)
+            .values(generation=AuthoringManualReviewCell.generation + 1, updated_at=datetime.now(timezone.utc))
+        )
+        if claim.rowcount == 0:
+            current = await _read_review_cell(db, identity)
+            current_lane = await db.get(AuthoringLane, lane_id)
+            raise AuthoringReviewError(
+                "stale_generation",
+                _serialize_review_cell(current, current_lane) if current and current_lane else None,
+            )
+        await _after_manual_review_claim()
+        db.add(AuthoringManualReviewRevision(
+            cell_id=cell_id,
+            generation=payload.expected_generation + 1,
+            reviewer_display_name=reviewer,
+            verdict=payload.verdict,
+            note=payload.note,
+        ))
         await db.flush()
-    if cell.generation != payload.expected_generation:
-        raise AuthoringReviewError("stale_generation")
-    cell.generation += 1
-    revision = AuthoringManualReviewRevision(
-        cell_id=cell.id, generation=cell.generation, reviewer_display_name=reviewer, verdict=payload.verdict, note=payload.note,
-    )
-    db.add(revision)
-    await db.commit()
-    await db.refresh(cell, attribute_names=["revisions"])
-    return _serialize_review_cell(cell, lane)
+    cell = await _read_review_cell(db, identity)
+    saved_lane = await db.get(AuthoringLane, lane_id)
+    if cell is None or saved_lane is None:
+        raise AuthoringReviewError("not_found")
+    return _serialize_review_cell(cell, saved_lane)
 
 
 async def get_review_projection(db: AsyncSession, draft_id: str, lane_set_id: str) -> dict:

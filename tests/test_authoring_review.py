@@ -293,3 +293,36 @@ class AuthoringManualVerdictTests(AuthoringReviewTracerTests):
             [2, 1],
         )
         self.assertEqual(second.json()["history"][1]["verdict"], "untested")
+
+    def test_forced_post_claim_failure_rolls_back_before_retry(self):
+        async def failed_save():
+            async with self.sessions() as session:
+                with patch("app.services.authoring_review._after_manual_review_claim", side_effect=RuntimeError("forced failure")), patch(
+                    "app.services.authoring_execution._verify_checkpoint", return_value=True,
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "forced failure"):
+                        await authoring_review.save_manual_verdict(
+                            session,
+                            self.draft_id,
+                            self.lane_set_id,
+                            self.lane_id,
+                            1,
+                            self.checkpoint_id,
+                            self.point_id,
+                            "original_round",
+                            AuthoringManualVerdictWriteRequest(
+                                reviewer_display_name="Ada",
+                                verdict="pass",
+                                note="must not persist",
+                                expected_generation=0,
+                            ),
+                        )
+
+        asyncio.run(failed_save())
+        with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
+            reopened = self.client.get(f"/api/drafts/{self.draft_id}/lane-sets/{self.lane_set_id}/review")
+        self.assertEqual(reopened.status_code, 200, reopened.text)
+        cell = reopened.json()["lanes"][0]["cells"][0]
+        self.assertEqual(cell["generation"], 0)
+        self.assertIsNone(cell["latest_revision"])
+        self.assertEqual(cell["history"], [])
