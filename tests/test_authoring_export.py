@@ -1,6 +1,10 @@
 import asyncio
+import json
 from unittest.mock import patch
 
+from sqlalchemy import func, select
+
+from app.models import AuthoringExportVersion, JudgeResult, ModelRun
 from tests.test_authoring_review import AuthoringRegressionChecklistTests
 
 
@@ -55,3 +59,94 @@ class AuthoringExportTracerTests(AuthoringRegressionChecklistTests):
         self.assertEqual(reopened.status_code, 200, reopened.text)
         self.assertEqual(reopened.json()["id"], frozen.json()["id"])
         self.assertEqual(reopened.json()["source_fingerprint_sha256"], fingerprint)
+
+
+class AuthoringExportPreflightInvariantTests(AuthoringExportTracerTests):
+    def _preflight(self, lane_ids=None):
+        return self.client.post(self._export_path("/preflight"), json={
+            "selected_lane_ids": lane_ids if lane_ids is not None else [self.lane_id],
+        })
+
+    def _freeze(self, fingerprint: str):
+        return self.client.post(self._export_path("/freeze"), json={
+            "selected_lane_ids": [self.lane_id],
+            "expected_source_fingerprint": fingerprint,
+        })
+
+    def test_preflight_reports_typed_lane_count_blocker_without_freezing(self):
+        asyncio.run(self._seed_final_round())
+        response = self._preflight([])
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["state"], "blocked")
+        self.assertEqual(response.json()["blockers"][0]["code"], "lane_count_invalid")
+
+    def test_same_fingerprint_reopens_once_and_changed_review_preserves_old_source(self):
+        asyncio.run(self._seed_final_round())
+        with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
+            self._save_complete_review()
+            preflight = self._preflight()
+        self.assertEqual(preflight.status_code, 200, preflight.text)
+        first = self._freeze(preflight.json()["source_fingerprint_sha256"])
+        second = self._freeze(preflight.json()["source_fingerprint_sha256"])
+        self.assertEqual(first.status_code, 201, first.text)
+        self.assertEqual(second.status_code, 201, second.text)
+        self.assertEqual(first.json()["id"], second.json()["id"])
+        old_source = first.json()["frozen_source"]
+
+        with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
+            changed = self.client.post(self._cell_path(1, self.checkpoint_id, self.point_id, "original_round"), json={
+                "reviewer_display_name": "Grace",
+                "verdict": "fail",
+                "note": "changed head",
+                "expected_generation": 1,
+            })
+            drifted = self._preflight()
+        self.assertEqual(changed.status_code, 201, changed.text)
+        self.assertEqual(drifted.status_code, 200, drifted.text)
+        self.assertNotEqual(drifted.json()["source_fingerprint_sha256"], first.json()["source_fingerprint_sha256"])
+        reopened = self.client.get(self._export_path(f"/{first.json()['id']}"))
+        self.assertEqual(reopened.status_code, 200, reopened.text)
+        self.assertEqual(reopened.json()["frozen_source"], old_source)
+
+    def test_saved_untested_warns_but_is_freezable_and_evaluator_rows_are_unchanged(self):
+        asyncio.run(self._seed_final_round())
+
+        async def legacy_counts():
+            async with self.sessions() as session:
+                return (
+                    await session.scalar(select(func.count()).select_from(ModelRun)),
+                    await session.scalar(select(func.count()).select_from(JudgeResult)),
+                )
+
+        before = asyncio.run(legacy_counts())
+        with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
+            self._save_complete_review()
+            saved_untested = self.client.post(self._cell_path(1, self.checkpoint_id, self.point_id, "original_round"), json={
+                "reviewer_display_name": "Ada",
+                "verdict": "untested",
+                "note": "deliberately reviewed",
+                "expected_generation": 1,
+            })
+            preflight = self._preflight()
+        self.assertEqual(saved_untested.status_code, 201, saved_untested.text)
+        self.assertEqual(preflight.json()["state"], "ready_to_freeze")
+        self.assertEqual([item["code"] for item in preflight.json()["warnings"]], ["review_untested"])
+        frozen = self._freeze(preflight.json()["source_fingerprint_sha256"])
+        self.assertEqual(frozen.status_code, 201, frozen.text)
+        self.assertEqual(asyncio.run(legacy_counts()), before)
+        self.assertNotIn("owner-token", json.dumps(frozen.json(), ensure_ascii=False))
+
+    def test_same_fingerprint_has_exactly_one_durable_version(self):
+        asyncio.run(self._seed_final_round())
+        with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
+            self._save_complete_review()
+            preflight = self._preflight()
+        fingerprint = preflight.json()["source_fingerprint_sha256"]
+        self.assertEqual(self._freeze(fingerprint).status_code, 201)
+        self.assertEqual(self._freeze(fingerprint).status_code, 201)
+
+        async def count_versions():
+            async with self.sessions() as session:
+                return await session.scalar(select(func.count()).select_from(AuthoringExportVersion))
+
+        self.assertEqual(asyncio.run(count_versions()), 1)
