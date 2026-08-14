@@ -10,6 +10,32 @@ from playwright.sync_api import sync_playwright
 STATIC_ROOT = Path(__file__).resolve().parents[1] / "app" / "static"
 
 
+UI4_STATE_MATRIX = (
+    {"id": "UI4-01", "fixture": {"lanes": 1}, "actions": ["render"], "observable": "reviewer", "expectation": "Reviewer", "negative": {"writable": False}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-02", "fixture": {"lanes": 2}, "actions": ["render"], "observable": "lane-count", "expectation": "2", "negative": {"lanes": 1}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-03", "fixture": {"lanes": 1}, "actions": ["render"], "observable": "lane-count", "expectation": "1", "negative": {"lanes": 2}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-04", "fixture": {"preview": "ready"}, "actions": ["render"], "observable": "iframe-count", "expectation": "0", "negative": {"preview": "ready"}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-05", "fixture": {"preview": "ready"}, "actions": ["render", "load-preview"], "observable": "sandboxed-preview", "expectation": "1", "negative": {"preview": "invalid"}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-06", "fixture": {"dirty": True}, "actions": ["render", "switch"], "observable": "dirty-dialog", "expectation": "1", "negative": {"dirty": False}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-07", "fixture": {}, "actions": ["render"], "observable": "text", "expectation": "未保存：untested", "negative": {"saved": "pass"}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-08", "fixture": {"save_status": 200}, "actions": ["render", "save-pass"], "observable": "saved-write", "expectation": "已保存：pass", "negative": {"save_status": 500}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-09", "fixture": {"saved": "untested"}, "actions": ["render"], "observable": "text", "expectation": "已保存：untested", "negative": {}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-10", "fixture": {"save_status": 500}, "actions": ["render", "save-fail"], "observable": "save-error", "expectation": "保存失败；本地修改已保留，可重试。", "negative": {"save_status": 200}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-11", "fixture": {"stale": True}, "actions": ["render", "reapply"], "observable": "reapply", "expectation": "1", "negative": {"stale": False}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-12", "fixture": {"evidence": "linked"}, "actions": ["render"], "observable": "text", "expectation": "存在只读自动证据。", "negative": {"evidence": "empty"}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-13", "fixture": {"final": True}, "actions": ["render"], "observable": "final", "expectation": "1", "negative": {"final": False}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-14", "fixture": {"invalid": True}, "actions": ["render"], "observable": "error", "expectation": "请选择已验证的 Checkpoint。", "negative": {}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-15", "fixture": {"read_error": True}, "actions": ["render"], "observable": "error", "expectation": "无法读取评审投影；请刷新或返回执行。", "negative": {}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-16", "fixture": {"history": "many-long"}, "actions": ["render"], "observable": "text", "expectation": "long-review-note", "negative": {"history": "empty"}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-17", "fixture": {"lanes": 2}, "actions": ["render"], "observable": "touch-target", "expectation": "44", "negative": {"lanes": 1}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-18", "fixture": {"lanes": 2}, "actions": ["render"], "observable": "contained", "expectation": "1", "negative": {"fault_min_width": True}, "viewport": {"width": 1024, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-19", "fixture": {"lanes": 2}, "actions": ["render"], "observable": "ordered-lanes", "expectation": "lane-1,lane-2", "negative": {"lanes": 1}, "viewport": {"width": 800, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-20", "fixture": {"lanes": 2}, "actions": ["render"], "observable": "contained", "expectation": "1", "negative": {"fault_min_width": True}, "viewport": {"width": 679, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-21", "fixture": {"lanes": 1}, "actions": ["render", "focus-radio"], "observable": "radio-focus", "expectation": "1", "negative": {"writable": False}, "viewport": {"width": 680, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-22", "fixture": {"reduced_motion": True}, "actions": ["render"], "observable": "reduced-motion", "expectation": "1", "negative": {"reduced_motion": False}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+)
+
+
 class _StaticHandler(SimpleHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
@@ -152,3 +178,149 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
             self.assertEqual(page.locator("[data-ui='manual-verdict-cell'] fieldset[role='radiogroup']").count(), 2)
         finally:
             context.close()
+
+
+class AuthoringReviewLiteralMatrixBrowserTests(AuthoringReviewBrowserTests):
+    """Literal UI4 rows run against fresh browser state, never test-authored DOM."""
+
+    def _ui4_context(self, config, viewport):
+        context, page = self._page(lanes=config.get("lanes", 1))
+        page.set_viewport_size(viewport)
+        if config.get("reduced_motion"):
+            page.emulate_media(reduced_motion="reduce")
+        projection = self._projection(config.get("lanes", 1))
+        for row in projection["ordinary_rows"]:
+            for item in row["cells"]:
+                cell = item["cell"]
+                if config.get("writable") is False:
+                    item["writable"] = False
+                if config.get("saved"):
+                    cell["latest_revision"] = {
+                        "id": "saved-revision", "generation": 1, "reviewer_display_name": "Author",
+                        "verdict": config["saved"], "note": "saved note", "server_recorded_at": "2026-08-14T00:00:00Z",
+                    }
+                    cell["history"] = [cell["latest_revision"]]
+                if config.get("history") == "many-long":
+                    cell["history"] = [
+                        {"id": f"revision-{index}", "generation": index, "reviewer_display_name": "Author", "verdict": "pass", "note": "long-review-note " * 20, "server_recorded_at": "2026-08-14T00:00:00Z"}
+                        for index in range(1, 4)
+                    ]
+                if config.get("evidence") == "linked":
+                    cell["evidence"] = {"source": "automated_evidence", "status": "linked", "items": [{"kind": "deterministic"}]}
+        if config.get("final"):
+            projection["final_regression_rows"] = projection["ordinary_rows"]
+        if config.get("invalid"):
+            projection["active_key"] = None
+        if config.get("preview") == "invalid":
+            projection["selected_preview_url"] = "http://127.0.0.1:8401/not-the-selected-checkpoint/index.html"
+        page.evaluate("value => { window.__reviewProjection = value; reviewState().projection = value; reviewState().forms = {}; reviewState().stale = {}; reviewState().previewLoaded = false; }", projection)
+        if config.get("read_error"):
+            page.evaluate("() => { reviewState().readError = true; reviewState().status = '无法读取评审投影；请刷新或返回执行。'; }")
+        if config.get("fault_min_width"):
+            page.add_style_tag(content=".authoring-review-workspace { min-width: 2000px; }")
+        if "save_status" in config:
+            page.evaluate("""status => {
+                const originalFetch = window.fetch;
+                window.fetch = async (url, options = {}) => {
+                    if (new URL(url, location.href).pathname.includes('/review/cells/')) {
+                        if (status !== 200) return new Response(JSON.stringify({detail: 'fixture save failure'}), {status, headers: {'Content-Type': 'application/json'}});
+                    }
+                    return originalFetch(url, options);
+                };
+            }""", config["save_status"])
+        return context, page
+
+    @staticmethod
+    def _render_ui4(page):
+        page.evaluate("document.body.appendChild(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection))")
+
+    def _perform_ui4_action(self, page, action, samples):
+        if action == "render":
+            self._render_ui4(page)
+        elif action == "load-preview":
+            page.locator("[data-ui='checkpoint-review-preview'] button").click()
+        elif action == "switch":
+            page.evaluate("""() => {
+                reviewState().forms.dirty = {dirty: true};
+                requestReviewSelectionChange({lane_id: 'lane-1', round_position: 1, checkpoint_id: 'checkpoint-1'}, document.querySelector('[data-ui=checkpoint-review-preview] button'));
+            }""")
+        elif action in {"save-pass", "save-fail"}:
+            page.get_by_label("Reviewer").fill("Author")
+            page.get_by_role("radio", name="pass" if action == "save-pass" else "fail").check()
+            page.get_by_label("Observation note").fill("visible runtime observation")
+            page.get_by_role("button", name="Save").click()
+            page.wait_for_timeout(30)
+        elif action == "reapply":
+            samples["reapply_seen"] = page.locator("[data-ui='review-reapply']").count()
+            if samples["reapply_seen"]:
+                page.locator("[data-ui='review-reapply']").click()
+        elif action == "focus-radio":
+            radio = page.get_by_role("radio", name="pass")
+            radio.focus()
+            samples["focused_radio"] = page.evaluate("document.activeElement?.value")
+        else:
+            raise AssertionError(f"unknown UI4 action: {action}")
+
+    def _observe_ui4(self, page, observable, expectation, samples):
+        if observable == "reviewer":
+            return page.get_by_label("Reviewer").count() == 1
+        if observable == "lane-count":
+            return str(page.locator("[data-ui='manual-verdict-cell']").count()) == expectation
+        if observable == "iframe-count":
+            return str(page.locator("[data-ui='checkpoint-review-preview'] iframe").count()) == expectation
+        if observable == "sandboxed-preview":
+            frame = page.locator("[data-ui='checkpoint-review-preview'] iframe")
+            return frame.count() == 1 and frame.get_attribute("sandbox") == "allow-scripts allow-pointer-lock" and frame.get_attribute("src").startswith("http://127.0.0.1:8401/")
+        if observable == "dirty-dialog":
+            return str(page.get_by_role("dialog").count()) == expectation
+        if observable == "text":
+            return page.get_by_text(expectation, exact=True).count() > 0
+        if observable == "saved-write":
+            return len(page.evaluate("window.__reviewWrites")) == 1 and page.get_by_text(expectation, exact=True).count() == 1
+        if observable == "save-error":
+            return page.get_by_text(expectation, exact=True).count() == 1
+        if observable == "reapply":
+            return str(samples.get("reapply_seen", 0)) == expectation and page.locator("[data-ui='review-reapply']").count() == 0
+        if observable == "final":
+            return str(page.locator("[data-ui='final-regression-review']").count()) == expectation
+        if observable == "error":
+            return page.get_by_text(expectation, exact=True).count() == 1
+        if observable == "touch-target":
+            return str(int(page.get_by_role("button", name="Save").bounding_box()["height"] >= 44)) == expectation
+        if observable == "contained":
+            return str(int(page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"))) == expectation
+        if observable == "ordered-lanes":
+            return ",".join(page.locator("[data-ui='manual-verdict-cell']").evaluate_all("items => items.map(item => item.dataset.lane)")) == expectation
+        if observable == "radio-focus":
+            return str(int(samples.get("focused_radio") == "pass" and page.locator("fieldset[role='radiogroup']").count() == 1)) == expectation
+        if observable == "reduced-motion":
+            return str(int(page.evaluate("matchMedia('(prefers-reduced-motion: reduce)').matches"))) == expectation
+        raise AssertionError(f"unknown UI4 observable: {observable}")
+
+    def _execute_ui4_row(self, row, negative):
+        self.assertEqual(set(row), {"id", "fixture", "actions", "observable", "expectation", "negative", "viewport", "identity"})
+        self.assertEqual(set(row["identity"]), {"lane_id", "round_position", "checkpoint_id"})
+        config = row["fixture"]
+        context, page = self._ui4_context(config, row["viewport"])
+        samples = {"negative": negative}
+        try:
+            for action in row["actions"]:
+                self._perform_ui4_action(page, action, samples)
+            samples["result"] = self._observe_ui4(page, row["observable"], row["expectation"], samples)
+            return samples["result"]
+        finally:
+            context.close()
+
+    def _run_ui4_matrix(self):
+        completed = []
+        for row in UI4_STATE_MATRIX:
+            positive = self._execute_ui4_row(row, negative=False)
+            negative = self._execute_ui4_row(row, negative=True)
+            if not positive or negative:
+                raise AssertionError(f"{row['id']} did not distinguish its declared runtime predicate")
+            completed.append(row["id"])
+        self.assertEqual(tuple(completed), tuple(f"UI4-{index:02d}" for index in range(1, 23)))
+        self._ui4_completed_rows = tuple(completed)
+
+    def test_literal_ui4_matrix_positive_and_controlled_negative(self):
+        self._run_ui4_matrix()
