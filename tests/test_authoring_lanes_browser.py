@@ -214,7 +214,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             page.get_by_role("checkbox", name="Fixture Built-in").check()
             page.get_by_role("checkbox", name="Fixture Second").check()
             page.get_by_role("button", name="初始化 2 个对比 Lane").click()
-            page.get_by_text("Lane 2").wait_for()
+            page.locator("article.execution-lane-card[data-lane='lane-2']").wait_for()
             post = next(request for request in page.evaluate("window.__laneRequests") if request["method"] == "POST" and request["path"].endswith("/lane-sets"))
             self.assertEqual([item["adapter_id"] for item in json.loads(post["body"])["selections"]], ["fixture-built-in", "fixture-second"])
             raw_binding = page.evaluate("localStorage.getItem('authoring-lane-set:lane-draft:7')")
@@ -227,7 +227,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             page.get_by_role("button", name="长程 Long-Horizon").click()
             page.get_by_role("button", name="Lane-ready task").click()
             page.get_by_role("button", name="配置对比 Lane").click()
-            page.get_by_text("Lane 2").wait_for()
+            page.locator("article.execution-lane-card[data-lane='lane-2']").wait_for()
             self.assertEqual(page.locator("article.execution-lane-card").count(), 2)
         finally:
             context.close()

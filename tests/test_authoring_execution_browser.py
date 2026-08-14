@@ -127,7 +127,8 @@ class AuthoringExecutionPublicContractBrowserTests(unittest.TestCase):
                 [f"authoring-lane-set:{draft['id']}:{draft['revision']}", binding],
             )
             page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
-            page.get_by_text("Fixture Built-in", exact=True).wait_for()
+            page.locator("article.execution-lane-card[data-lane='lane-1']").wait_for()
+            page.get_by_role("heading", name="Lane 1 · Fixture Built-in").wait_for()
             self.assertEqual(page.locator("article.execution-lane-card").count(), 1)
             self.assertEqual(page.locator("[data-ui='start-round']").count(), 1)
             rendered = page.locator("body").inner_text()
@@ -155,6 +156,7 @@ class AuthoringExecutionWorkspaceBrowserTests(AuthoringExecutionPublicContractBr
             ])
             page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
             card = page.locator("article.execution-lane-card[data-ui='execution-lane']")
+            card.wait_for()
             self.assertEqual(card.count(), 1)
             self.assertEqual(card.locator("[data-ui='lane-status'][role='status']").count(), 1)
             self.assertEqual(card.locator("[data-ui='live-log'][role='log']").count(), 1)
