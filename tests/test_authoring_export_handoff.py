@@ -17,7 +17,7 @@ class AuthoringExportHandoffTracerTests(AuthoringExportTracerTests):
             f"/api/drafts/{self.draft_id}/lane-sets/{self.lane_set_id}/export{suffix}"
         )
 
-    def _freeze_ready_version(self) -> str:
+    def _freeze_ready_version(self, *, tamper: bool = False) -> str:
         asyncio.run(self._seed_final_round())
         with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
             self._save_complete_review()
@@ -43,7 +43,11 @@ class AuthoringExportHandoffTracerTests(AuthoringExportTracerTests):
                 )
                 version.state = "ready"
                 version.download_name = "author-kit-safe.zip"
-                version.frozen_source_json["private_launch"] = "DO_NOT_DISCLOSE"
+                if tamper:
+                    version.frozen_source_json = {
+                        **version.frozen_source_json,
+                        "private_launch": "DO_NOT_DISCLOSE",
+                    }
                 await session.commit()
 
         asyncio.run(mark_ready())
@@ -82,7 +86,7 @@ class AuthoringExportHandoffTracerTests(AuthoringExportTracerTests):
         self.assertIn("source_fingerprint_sha256", handoff)
         self.assertIn("task", handoff)
         self.assertIn("lanes", handoff)
-        self.assertNotIn("DO_NOT_DISCLOSE", json.dumps(handoff, ensure_ascii=False))
+        self.assertNotIn("private_launch", json.dumps(handoff, ensure_ascii=False))
         self.assertNotIn("frozen_source", handoff)
 
     def test_non_ready_or_wrong_aggregate_version_has_typed_recovery(self):
@@ -100,6 +104,27 @@ class AuthoringExportHandoffTracerTests(AuthoringExportTracerTests):
         with self.assertRaises(authoring_exports.AuthoringExportError) as raised:
             asyncio.run(resolve("wrong-draft", self.lane_set_id))
         self.assertEqual(raised.exception.code, "not_found")
+
+    def test_tampered_source_is_rejected_without_disclosure(self):
+        version_id = self._freeze_ready_version(tamper=True)
+
+        async def handoff():
+            async with self.sessions() as session:
+                return await authoring_exports.get_export_handoff(
+                    session,
+                    self.draft_id,
+                    self.lane_set_id,
+                    version_id,
+                )
+
+        with patch(
+            "app.services.authoring_exports.resolve_export_download",
+            new_callable=AsyncMock,
+            return_value=(Path("author-kit-safe.zip"), "author-kit-safe.zip"),
+        ):
+            with self.assertRaises(authoring_exports.AuthoringExportError) as raised:
+                asyncio.run(handoff())
+        self.assertEqual(raised.exception.code, "stale_fingerprint")
 
 
 if __name__ == "__main__":

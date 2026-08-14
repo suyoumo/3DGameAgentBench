@@ -567,3 +567,36 @@ class AuthoringExportVersionResponse(BaseModel):
     frozen_source: dict
     state: Literal["frozen", "building", "ready", "failed"]
     state_generation: int
+
+
+class AuthoringExportHandoffRoundResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    position: int
+    prompt: str
+    scoring_point_count: int
+
+
+class AuthoringExportHandoffTaskResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str
+    rounds: list[AuthoringExportHandoffRoundResponse]
+
+
+class AuthoringExportHandoffLaneResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ordinal: int
+    adapter_id: str
+    adapter_version: str
+    generation_parameters: dict
+
+
+class AuthoringExportHandoffResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version_id: str
+    source_fingerprint_sha256: str
+    task: AuthoringExportHandoffTaskResponse
+    lanes: list[AuthoringExportHandoffLaneResponse]

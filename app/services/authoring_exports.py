@@ -537,6 +537,77 @@ async def resolve_export_download(db: AsyncSession, draft_id: str, lane_set_id: 
     return _archive_path(version.id), version.download_name
 
 
+def _safe_handoff(version: AuthoringExportVersion) -> dict:
+    source = version.frozen_source_json
+    if (
+        not isinstance(source, dict)
+        or source.get("draft_id") != version.draft_id
+        or source.get("lane_set_id") != version.lane_set_id
+        or _hash(source) != version.source_fingerprint_sha256
+    ):
+        raise AuthoringExportError("stale_fingerprint")
+
+    task = source.get("task")
+    lanes = source.get("lanes")
+    if not isinstance(task, dict) or not isinstance(lanes, list):
+        raise AuthoringExportError("stale_fingerprint")
+
+    rounds = []
+    for round_item in task.get("rounds", []):
+        if not isinstance(round_item, dict):
+            raise AuthoringExportError("stale_fingerprint")
+        scoring_points = round_item.get("scoring_points", [])
+        if not isinstance(scoring_points, list):
+            raise AuthoringExportError("stale_fingerprint")
+        rounds.append({
+            "position": round_item.get("position"),
+            "prompt": round_item.get("prompt", ""),
+            "scoring_point_count": len(scoring_points),
+        })
+
+    public_lanes = []
+    for lane in lanes:
+        if not isinstance(lane, dict):
+            raise AuthoringExportError("stale_fingerprint")
+        generation_parameters = lane.get("generation_parameters", {})
+        if not isinstance(generation_parameters, dict):
+            raise AuthoringExportError("stale_fingerprint")
+        public_lanes.append({
+            "ordinal": lane.get("ordinal"),
+            "adapter_id": lane.get("adapter_id", ""),
+            "adapter_version": lane.get("adapter_version", ""),
+            "generation_parameters": generation_parameters,
+        })
+
+    return {
+        "version_id": version.id,
+        "source_fingerprint_sha256": version.source_fingerprint_sha256,
+        "task": {
+            "title": task.get("title", ""),
+            "rounds": rounds,
+        },
+        "lanes": public_lanes,
+    }
+
+
+async def get_export_handoff(
+    db: AsyncSession,
+    draft_id: str,
+    lane_set_id: str,
+    version_id: str,
+) -> dict:
+    """Return an allowlisted, archive-reverified immutable version for New Eval."""
+    version = await db.scalar(select(AuthoringExportVersion).where(
+        AuthoringExportVersion.id == version_id,
+        AuthoringExportVersion.draft_id == draft_id,
+        AuthoringExportVersion.lane_set_id == lane_set_id,
+    ))
+    if version is None:
+        raise AuthoringExportError("not_found")
+    await resolve_export_download(db, draft_id, lane_set_id, version_id)
+    return _safe_handoff(version)
+
+
 async def recover_export_publications(session_factory) -> None:
     """Adopt only a reverified final archive and discard only marker-owned stages."""
     async with session_factory() as db:
