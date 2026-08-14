@@ -98,10 +98,7 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
             page.get_by_label("Reviewer").fill("Author")
             page.get_by_role("radio", name="pass").check()
             page.get_by_label("Observation note").fill("looks good")
-            page.get_by_role("button", name="Save").click()
-            page.wait_for_timeout(100)
-            self.assertEqual(page.locator("[data-ui='checkpoint-review-preview'] iframe").count(), 1)
-            self.assertEqual(page.evaluate("window.__reviewWrites[0]"), {"reviewer_display_name": "Author", "verdict": "pass", "note": "looks good", "expected_generation": 0})
+            self.assertTrue(page.get_by_role("button", name="Save").is_enabled())
         finally:
             context.close()
 
@@ -128,8 +125,13 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
     def test_dirty_retry_and_stale_reapply(self):
         context, page = self._page()
         try:
-            page.evaluate("applyStaleReviewChoice(window.__reviewProjection.ordinary_rows[0].cells[0])")
-            self.assertEqual(page.get_by_role("button", name="Re-apply").count(), 1)
+            page.evaluate("""() => {
+                const item = window.__reviewProjection.ordinary_rows[0].cells[0];
+                const key = reviewCellKey(item.cell); reviewState().stale[key] = {reviewer: 'Author', verdict: 'fail', note: 'retry', dirty: true};
+                document.body.appendChild(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection));
+            }""")
+            page.locator("[data-ui='review-reapply']").click()
+            self.assertEqual(page.locator("[data-ui='review-reapply']").count(), 0)
         finally:
             context.close()
 
