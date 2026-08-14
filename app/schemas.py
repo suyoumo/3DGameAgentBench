@@ -388,9 +388,9 @@ class AuthoringReviewReadQuery(BaseModel):
 class AuthoringManualVerdictWriteRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    reviewer_display_name: str
+    reviewer_display_name: str = Field(max_length=120)
     verdict: Literal["pass", "fail", "untested"]
-    note: str = ""
+    note: str = Field(default="", max_length=2000)
     expected_generation: int = Field(ge=0)
 
 
@@ -403,6 +403,16 @@ class AuthoringManualReviewRevisionResponse(BaseModel):
     verdict: Literal["pass", "fail", "untested"]
     note: str
     server_recorded_at: datetime
+
+
+class AuthoringAutomatedEvidenceResponse(BaseModel):
+    """Read-only automated evidence, deliberately separate from author verdicts."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: Literal["automated_evidence"]
+    status: Literal["暂无已关联证据"]
+    items: list[dict] = Field(default_factory=list)
 
 
 class AuthoringManualReviewCellResponse(BaseModel):
@@ -425,6 +435,7 @@ class AuthoringManualReviewCellResponse(BaseModel):
     review_scope: Literal["original_round", "final_regression"]
     adapter_id: str
     adapter_version: str
+    evidence: AuthoringAutomatedEvidenceResponse
     latest_revision: AuthoringManualReviewRevisionResponse | None
     history: list[AuthoringManualReviewRevisionResponse] = Field(default_factory=list)
 

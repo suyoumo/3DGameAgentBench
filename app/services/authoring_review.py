@@ -75,6 +75,7 @@ def _serialize_review_cell(cell: AuthoringManualReviewCell, lane: AuthoringLane)
         "review_scope": cell.review_scope,
         "adapter_id": lane.adapter_id,
         "adapter_version": lane.adapter_version,
+        "evidence": _empty_evidence_projection(),
         "latest_revision": history[0],
         "history": history,
     }
@@ -88,7 +89,18 @@ def _empty_cell_projection(lane_set: AuthoringLaneSet, lane: AuthoringLane, chec
         "checkpoint_id": checkpoint["id"], "manifest_sha256": checkpoint["manifest_sha256"],
         "artifact_sha256": checkpoint["artifact_sha256"], "scoring_point_id": point["id"],
         "scoring_point_content_sha256": _scoring_point_content_sha256(point), "review_scope": "original_round",
-        "adapter_id": lane.adapter_id, "adapter_version": lane.adapter_version, "latest_revision": None, "history": [],
+        "adapter_id": lane.adapter_id, "adapter_version": lane.adapter_version,
+        "evidence": _empty_evidence_projection(), "latest_revision": None, "history": [],
+    }
+
+
+def _empty_evidence_projection() -> dict:
+    """Expose no automated evidence until an exact authoring artifact hash join exists."""
+
+    return {
+        "source": "automated_evidence",
+        "status": "暂无已关联证据",
+        "items": [],
     }
 
 

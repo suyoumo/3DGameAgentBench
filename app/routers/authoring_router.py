@@ -1,4 +1,5 @@
 import json
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sse_starlette.sse import EventSourceResponse
@@ -48,7 +49,10 @@ def _execution_error(error: authoring_execution.AuthoringExecutionError) -> HTTP
 
 def _review_error(error: authoring_review.AuthoringReviewError) -> HTTPException:
     statuses = {"not_found": 404, "checkpoint_not_ready": 409, "stale_generation": 409}
-    return HTTPException(status_code=statuses.get(error.code, 422), detail={"code": error.code})
+    detail = {"code": error.code}
+    if error.current is not None:
+        detail["current"] = error.current
+    return HTTPException(status_code=statuses.get(error.code, 422), detail=detail)
 
 
 @router.get("/{draft_id}/adapters", response_model=AuthoringAdapterDiscoveryResponse)
@@ -122,7 +126,7 @@ async def save_authoring_manual_verdict(
     round_position: int,
     checkpoint_id: str,
     scoring_point_id: str,
-    review_scope: str,
+    review_scope: Literal["original_round", "final_regression"],
     payload: AuthoringManualVerdictWriteRequest,
     db: AsyncSession = Depends(get_db),
 ):
