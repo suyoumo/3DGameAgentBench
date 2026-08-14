@@ -4,9 +4,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+from fastapi import BackgroundTasks, HTTPException
 from sqlalchemy import func, select
 
 from app.models import EvalTask, JudgeResult, ModelRun
+from app.routers.eval_router import create_eval
+from app.schemas import CreateEvalRequest
 from app.services import authoring_exports
 from tests.test_authoring_export import AuthoringExportTracerTests
 
@@ -125,6 +128,77 @@ class AuthoringExportHandoffTracerTests(AuthoringExportTracerTests):
             with self.assertRaises(authoring_exports.AuthoringExportError) as raised:
                 asyncio.run(handoff())
         self.assertEqual(raised.exception.code, "stale_fingerprint")
+
+
+class AuthoringExportEvalAdmissionTests(AuthoringExportHandoffTracerTests):
+    def test_version_backed_eval_uses_frozen_contract_and_fresh_runs(self):
+        version_id = self._freeze_ready_version()
+
+        async def admit():
+            async with self.sessions() as session:
+                request = CreateEvalRequest(
+                    authoring_export_version_id=version_id,
+                    harness_pairs=[{
+                        "harness_id": "kimi+kimi-k3",
+                        "display_name": "Fresh Kimi",
+                        "temperature": 0.2,
+                        "max_tokens": 4096,
+                    }],
+                )
+                background = BackgroundTasks()
+                response = await create_eval(request, background, session)
+                source_model = getattr(__import__("app.models", fromlist=["EvalTaskAuthoringSource"]), "EvalTaskAuthoringSource")
+                source = (await session.execute(select(source_model))).scalar_one()
+                run = (await session.execute(select(ModelRun))).scalar_one()
+                return response, background.tasks, source, run
+
+        with patch(
+            "app.services.authoring_exports.resolve_export_download",
+            new_callable=AsyncMock,
+            return_value=(Path("author-kit-safe.zip"), "author-kit-safe.zip"),
+        ):
+            response, background_tasks, source, run = asyncio.run(admit())
+        self.assertEqual(len(background_tasks), 1)
+        self.assertNotIn("private", response.prompt.lower())
+        self.assertTrue(response.criteria)
+        self.assertEqual(source.eval_task_id, response.id)
+        self.assertEqual(source.authoring_export_version_id, version_id)
+        self.assertEqual(source.source_fingerprint_sha256, self._frozen_fingerprint(version_id))
+        self.assertEqual(run.status, "pending")
+        self.assertIsNone(run.score)
+        self.assertIsNone(run.generated_html_path)
+        self.assertIsNone(run.files_created)
+
+    def test_version_backed_eval_rejects_client_prompt_before_mutation(self):
+        version_id = self._freeze_ready_version()
+
+        async def admit_conflict():
+            async with self.sessions() as session:
+                before = await session.scalar(select(func.count()).select_from(EvalTask))
+                request = CreateEvalRequest(
+                    prompt="client override",
+                    authoring_export_version_id=version_id,
+                    harness_pairs=[{
+                        "harness_id": "kimi+kimi-k3",
+                        "display_name": "Fresh Kimi",
+                    }],
+                )
+                with self.assertRaises(HTTPException) as raised:
+                    await create_eval(request, BackgroundTasks(), session)
+                after = await session.scalar(select(func.count()).select_from(EvalTask))
+                return raised.exception.status_code, before, after
+
+        status_code, before, after = asyncio.run(admit_conflict())
+        self.assertEqual(status_code, 422)
+        self.assertEqual(after, before)
+
+    def _frozen_fingerprint(self, version_id: str) -> str:
+        async def load() -> str:
+            async with self.sessions() as session:
+                version = await session.get(authoring_exports.AuthoringExportVersion, version_id)
+                return version.source_fingerprint_sha256
+
+        return asyncio.run(load())
 
 
 if __name__ == "__main__":
