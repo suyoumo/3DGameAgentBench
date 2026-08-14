@@ -343,6 +343,7 @@ class AuthoringRoundAttemptResponse(BaseModel):
     exit_code: int | None = None
     terminal_reason: str | None = None
     bounded_log: AuthoringBoundedLogResponse
+    log_tail: list[str] = Field(default_factory=list)
     created_at: datetime
     started_at: datetime | None = None
     finished_at: datetime | None = None
@@ -363,6 +364,7 @@ class AuthoringLaneExecutionResponse(BaseModel):
     status: str
     next_round_position: int
     state_generation: int
+    active_attempt_id: str | None = None
     attempts: list[AuthoringRoundAttemptResponse]
     checkpoints: list[AuthoringCheckpointResponse]
     available_actions: list[str]

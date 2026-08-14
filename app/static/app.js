@@ -17,7 +17,7 @@ let draftState = {
     openSequence: 0, historySequence: 0, listSequence: 0, longHorizonMode: null,
     blockedDeleteId: null, workspaceGeneration: 0,
     laneMode: false, laneSequence: 0, laneTargetId: null, laneAdapters: [], laneSelection: [],
-    laneSet: null, laneBinding: null, laneStatus: '', lanePending: false, laneNeedsRefresh: false,
+    laneSet: null, laneBinding: null, laneExecution: null, laneStatus: '', lanePending: false, laneNeedsRefresh: false,
 };
 
 function replaceActiveDraft(draft) {
@@ -702,6 +702,7 @@ async function enterLaneMode() {
     if (!draft || draftState.dirty || draft.validation_status !== 'ready' || draft.issues?.length) return;
     draftState.laneSet = null;
     draftState.laneBinding = null;
+    draftState.laneExecution = null;
     draftState.lanePending = false;
     draftState.laneNeedsRefresh = false;
     draftState.laneSelection = [];
@@ -771,6 +772,7 @@ async function reopenLaneSet(storedValue, sequence = ++draftState.laneSequence, 
         if (!persistedBinding) localStorage.setItem(laneStorageKey(draft), JSON.stringify(binding));
         draftState.laneSet = laneSet;
         draftState.laneBinding = binding;
+        await loadLaneExecution(draft, sequence);
         draftState.laneNeedsRefresh = false;
         draftState.laneStatus = '';
     } catch (_) {
@@ -788,6 +790,7 @@ function leaveLaneMode() {
     draftState.laneTargetId = null;
     draftState.laneSet = null;
     draftState.laneBinding = null;
+    draftState.laneExecution = null;
     draftState.lanePending = false;
     draftState.laneNeedsRefresh = false;
     draftState.laneStatus = '';
@@ -884,20 +887,25 @@ function renderLaneSummary(draft) {
         ];
         const laneDetails = document.createElement('ul'); details.forEach(text => { const item = document.createElement('li'); item.textContent = text; laneDetails.appendChild(item); }); card.appendChild(laneDetails);
         const execution = document.createElement('section'); execution.className = 'lane-execution';
-        const state = lane.execution || {status: 'ready', attempts: [], logs: []};
+        const state = draftState.laneExecution?.lanes?.find(item => item.lane_id === lane.id) || {status: 'ready', attempts: [], checkpoints: [], available_actions: ['start'], next_round_position: 1, state_generation: 0};
         const attempts = Array.isArray(state.attempts) ? state.attempts : [];
         const ledger = document.createElement('ol'); ledger.className = 'lane-attempt-ledger';
         if (!attempts.length) { const empty = document.createElement('p'); empty.textContent = 'No attempts yet'; execution.appendChild(empty); }
-        attempts.forEach(attempt => { const item = document.createElement('li'); item.textContent = `${attempt.status || 'unknown'}${attempt.reason ? `: ${attempt.reason}` : ''}`; ledger.appendChild(item); });
+        attempts.forEach(attempt => { const item = document.createElement('li'); item.textContent = `${attempt.status || 'unknown'}${attempt.terminal_reason ? `: ${attempt.terminal_reason}` : ''}`; ledger.appendChild(item); });
         execution.appendChild(ledger);
-        const lines = (Array.isArray(state.logs) ? state.logs : []).join('\n').split('\n');
-        let bounded = lines.slice(-200); while (new TextEncoder().encode(bounded.join('\n')).length > 24 * 1024) bounded = bounded.slice(1);
-        const log = document.createElement('pre'); log.className = 'lane-execution-log'; log.textContent = bounded.length ? bounded.join('\n') : 'No harness output yet'; execution.appendChild(log);
-        if (state.status === 'running') { const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = 'Cancel'; cancel.addEventListener('click', () => showCancelDialog(cancel)); execution.appendChild(cancel); }
-        else if (state.status === 'failed' || state.status === 'cancelled' || state.status === 'timed_out' || state.status === 'interrupted') { const retry = document.createElement('button'); retry.type = 'button'; retry.textContent = 'Retry'; execution.appendChild(retry); }
-        else { const start = document.createElement('button'); start.type = 'button'; start.className = 'primary'; start.textContent = 'Start round'; start.disabled = lane.adapter.execution_eligible === false; start.addEventListener('click', () => startLaneRound(draft, lane)); execution.appendChild(start); }
-        const checkpoint = state.checkpoint;
-        if (checkpoint?.status === 'ready' && checkpoint.verified && typeof checkpoint.preview_url === 'string') { const iframe = document.createElement('iframe'); iframe.title = 'Checkpoint preview'; iframe.src = checkpoint.preview_url; iframe.loading = 'lazy'; iframe.setAttribute('sandbox', 'allow-scripts allow-pointer-lock'); execution.appendChild(iframe); }
+        let lines = (attempts[0]?.log_tail || []).slice(-200);
+        while (new TextEncoder().encode(lines.join('\n')).length > 24 * 1024) lines = lines.slice(1);
+        const log = document.createElement('pre'); log.className = 'lane-execution-log'; log.textContent = lines.length ? lines.join('\n') : 'No harness output yet'; execution.appendChild(log);
+        const refresh = document.createElement('button'); refresh.type = 'button'; refresh.textContent = 'Refresh state'; refresh.addEventListener('click', () => loadLaneExecution(draft)); execution.appendChild(refresh);
+        if (state.status === 'starting' || state.status === 'running' || state.status === 'publishing') {
+            const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = 'Cancel'; cancel.addEventListener('click', () => showCancelDialog(cancel, () => laneCommand(draft, state, 'cancel'))); execution.appendChild(cancel);
+        } else if (state.available_actions?.includes('start')) {
+            const start = document.createElement('button'); start.type = 'button'; start.className = 'primary'; start.textContent = `Start round ${state.next_round_position}`; start.disabled = lane.adapter.execution_eligible === false; start.addEventListener('click', () => startLaneRound(draft, lane, state)); execution.appendChild(start);
+        } else if (state.status === 'failed' || state.status === 'cancelled' || state.status === 'timed_out' || state.status === 'interrupted') {
+            const retry = document.createElement('button'); retry.type = 'button'; retry.textContent = 'Retry'; retry.addEventListener('click', () => laneCommand(draft, state, 'retry')); execution.appendChild(retry);
+        }
+        const checkpoint = Array.isArray(state.checkpoints) ? state.checkpoints.find(item => item.publish_state === 'ready') : null;
+        if (checkpoint && typeof state.preview_url === 'string') { const iframe = document.createElement('iframe'); iframe.title = 'Checkpoint preview'; iframe.src = state.preview_url; iframe.loading = 'lazy'; iframe.setAttribute('sandbox', 'allow-scripts allow-pointer-lock'); execution.appendChild(iframe); }
         card.appendChild(execution);
         const namespaces = document.createElement('details'); const label = document.createElement('summary'); label.textContent = '\u670d\u52a1\u7aef\u6240\u6709\u7a7a\u95f4\u786e\u8ba4'; namespaces.appendChild(label);
         ['workspace', 'state', 'log', 'checkpoint'].forEach(kind => { const item = document.createElement('p'); item.textContent = `${kind}: ${lane.namespaces[kind]}`; namespaces.appendChild(item); });
@@ -906,14 +914,15 @@ function renderLaneSummary(draft) {
     return summary;
 }
 
-function showCancelDialog(returnFocus) {
+function showCancelDialog(returnFocus, confirm) {
     const host = document.createElement('div'); host.className = 'draft-dialog-backdrop';
     const dialog = document.createElement('section'); dialog.className = 'draft-dialog'; dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal', 'true'); dialog.setAttribute('aria-label', 'Cancel running round');
     const title = document.createElement('h3'); title.textContent = 'Cancel running round';
     const close = document.createElement('button'); close.type = 'button'; close.textContent = 'Close';
+    const confirmButton = document.createElement('button'); confirmButton.type = 'button'; confirmButton.className = 'primary'; confirmButton.textContent = 'Confirm cancel';
     const dismiss = () => { host.remove(); returnFocus.focus(); };
-    close.addEventListener('click', dismiss); dialog.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); dismiss(); } });
-    dialog.append(title, close); host.appendChild(dialog); document.body.appendChild(host); close.focus();
+    close.addEventListener('click', dismiss); confirmButton.addEventListener('click', async () => { confirmButton.disabled = true; await confirm(); dismiss(); }); dialog.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); dismiss(); } });
+    dialog.append(title, close, confirmButton); host.appendChild(dialog); document.body.appendChild(host); confirmButton.focus();
 }
 
 function renderLaneWorkspace() {
@@ -952,19 +961,63 @@ function renderLaneWorkspace() {
     body.append(selector, renderLaneSummary(draft)); workspace.appendChild(body);
 }
 
-async function startLaneRound(draft, lane) {
+async function loadLaneExecution(draft = draftState.active, sequence = draftState.laneSequence) {
+    if (!draft || !draftState.laneSet || !laneOperationIsCurrent(sequence, draft)) return;
+    try {
+        const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/lane-sets/${encodeURIComponent(draftState.laneSet.id)}/execution`);
+        if (!response.ok) throw new Error('execution projection failed');
+        const projection = await response.json();
+        if (!laneOperationIsCurrent(sequence, draft)) return;
+        draftState.laneExecution = projection;
+        renderLaneWorkspace();
+        subscribeLaneExecution(draft, projection);
+    } catch (_) {
+        if (laneOperationIsCurrent(sequence, draft)) draftState.laneStatus = 'Error loading lane execution state.';
+    }
+}
+
+function subscribeLaneExecution(draft, projection) {
+    if (!projection?.lanes?.some(lane => ['starting', 'running', 'publishing'].includes(lane.status))) return;
+    const source = new EventSource(`${API}/api/drafts/${encodeURIComponent(draft.id)}/lane-sets/${encodeURIComponent(projection.lane_set_id)}/execution/events?after_event_sequence=0`);
+    source.onmessage = () => { source.close(); loadLaneExecution(draft); };
+    source.onerror = () => source.close();
+}
+
+async function laneCommand(draft, state, command) {
+    const sequence = ++draftState.laneSequence;
+    const attempt = state.attempts?.[0] || {id: state.active_attempt_id};
+    const path = command === 'cancel'
+        ? `/attempts/${encodeURIComponent(state.active_attempt_id || attempt.id)}/cancel`
+        : `/attempts/${encodeURIComponent(attempt.id)}/retry`;
+    draftState.lanePending = true; draftState.laneStatus = command === 'cancel' ? 'Cancelling...' : 'Retrying...'; renderLaneWorkspace();
+    try {
+        const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/lane-sets/${encodeURIComponent(draftState.laneSet.id)}${path}`, {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({expected_draft_revision: draft.revision, expected_state_generation: state.state_generation}),
+        });
+        if (!response.ok) throw new Error('lane command failed');
+        await loadLaneExecution(draft, sequence);
+    } catch (_) {
+        if (laneOperationIsCurrent(sequence, draft)) draftState.laneStatus = 'Lane command failed; refresh state and retry.';
+    } finally {
+        if (laneOperationIsCurrent(sequence, draft)) { draftState.lanePending = false; renderLaneWorkspace(); }
+    }
+}
+
+async function startLaneRound(draft, lane, state) {
     if (!lane?.adapter?.execution_eligible || !laneSetIsComplete(draftState.laneSet, draftState.laneBinding, draft)) return;
     const sequence = ++draftState.laneSequence;
-    const payload = {expected_draft_revision: draft.revision, expected_state_generation: 0};
+    const payload = {expected_draft_revision: draft.revision, expected_state_generation: state.state_generation};
     draftState.lanePending = true;
     draftState.laneStatus = 'Pending...';
     renderLaneWorkspace();
     try {
-        const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/lane-sets/${encodeURIComponent(draftState.laneSet.id)}/lanes/${encodeURIComponent(lane.id)}/rounds/1/attempts`, {
+        const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/lane-sets/${encodeURIComponent(draftState.laneSet.id)}/lanes/${encodeURIComponent(lane.id)}/rounds/${encodeURIComponent(state.next_round_position)}/attempts`, {
             method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload),
         });
         if (!laneOperationIsCurrent(sequence, draft) || !response.ok) return;
         draftState.laneStatus = 'Starting...';
+        await loadLaneExecution(draft, sequence);
     } catch (_) {
         if (laneOperationIsCurrent(sequence, draft)) draftState.laneStatus = 'Error loading lane state.';
     } finally {
@@ -988,7 +1041,7 @@ async function initializeLaneSet() {
         const laneSet = await response.json(); if (!laneOperationIsCurrent(sequence, draft)) return;
         const binding = laneBindingForSelection(laneSet, draft, selections);
         if (!laneSetIsComplete(laneSet, binding, draft)) throw new Error('incomplete lane initialization');
-        draftState.laneSet = laneSet; draftState.laneBinding = binding; localStorage.setItem(laneStorageKey(draft), JSON.stringify(binding)); draftState.laneStatus = '';
+        draftState.laneSet = laneSet; draftState.laneBinding = binding; localStorage.setItem(laneStorageKey(draft), JSON.stringify(binding)); await loadLaneExecution(draft, sequence); draftState.laneStatus = '';
         draftState.laneNeedsRefresh = false;
     } catch (error) {
         if (laneOperationIsCurrent(sequence, draft)) {

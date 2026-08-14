@@ -39,6 +39,36 @@ class AuthoringExecutionPublicContractBrowserTests(unittest.TestCase):
     _page = AuthoringLaneBrowserTests._page
 
     @staticmethod
+    def _execution_projection(lane_set, state=None):
+        state = state or {"status": "ready"}
+        attempts = state.get("attempts", [])
+        attempts = [{**attempt, "terminal_reason": attempt.get("terminal_reason", attempt.get("reason"))} for attempt in attempts]
+        if state.get("logs"):
+            attempts = [{**(attempts[0] if attempts else {"id": "attempt-1", "status": state["status"]}), "log_tail": state["logs"]}, *attempts[1:]]
+        checkpoints = state.get("checkpoints", [])
+        if state.get("preview"):
+            checkpoints = [{"id": "checkpoint-1", "publish_state": "ready"}]
+        return {
+            "lane_set_id": lane_set["id"], "draft_id": lane_set["draft_id"], "draft_revision": lane_set["draft_revision"],
+            "lanes": [{"lane_id": lane_set["lanes"][0]["id"], "status": state["status"], "next_round_position": state.get("next_round_position", 1), "state_generation": state.get("state_generation", 0), "active_attempt_id": state.get("active_attempt_id", "attempt-1" if state["status"] in {"starting", "running", "publishing"} else None), "attempts": attempts, "checkpoints": checkpoints, "available_actions": state.get("available_actions", ["cancel"] if state["status"] in {"starting", "running", "publishing"} else ["retry"] if state["status"] in {"failed", "cancelled", "timed_out", "interrupted"} else ["start"]), "blocking_reason": None, "preview_url": "http://127.0.0.1:9999/checkpoint/index.html" if state.get("preview") else None}],
+        }
+
+    def _page(self, *, lane_set=None, execution=None, **kwargs):
+        lane_set = lane_set or self._public_lane_set()
+        context, page = AuthoringLaneBrowserTests._page(self, lane_set=lane_set, **kwargs)
+        projection = self._execution_projection(lane_set, execution)
+        page.evaluate("""projection => {
+            const previous = window.fetch;
+            window.fetch = async (url, options = {}) => {
+                const path = new URL(url, location.href).pathname;
+                if (path.endsWith('/execution')) return new Response(JSON.stringify(projection), {status: 200, headers: {'Content-Type': 'application/json'}});
+                if (/\\/attempts(?:\\/|$)/.test(path) || path.endsWith('/resume')) return new Response(JSON.stringify({attempt_id: 'attempt-1', state_generation: 1}), {status: 202, headers: {'Content-Type': 'application/json'}});
+                return previous(url, options);
+            };
+        }""", projection)
+        return context, page
+
+    @staticmethod
     def _public_lane_set():
         lane_set = AuthoringLaneBrowserTests._lane_set()
         adapter = lane_set["lanes"][0]["adapter"]
@@ -107,8 +137,7 @@ class AuthoringExecutionWorkspaceBrowserTests(AuthoringExecutionPublicContractBr
 
     def test_contextual_actions_cancel_modal_and_focus_contract(self):
         lane_set = self._public_lane_set()
-        lane_set["lanes"][0]["execution"] = {"status": "running", "attempts": [{"id": "attempt-1", "status": "running"}]}
-        context, page = self._page(lane_set=lane_set, adapters=self._public_adapters())
+        context, page = self._page(lane_set=lane_set, execution={"status": "running", "attempts": [{"id": "attempt-1", "status": "running"}]}, adapters=self._public_adapters())
         try:
             draft = self._draft()
             page.evaluate("([key, value]) => localStorage.setItem(key, JSON.stringify(value))", [
@@ -151,6 +180,14 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
         for field in ("id", "viewport", "fixture", "actions", "observable", "expectation", "negative"):
             self.assertIn(f'row["{field}"]', executor_source)
         self.assertNotIn("UI3-", executor_source)
+        self.assertFalse(any(
+            isinstance(node, ast.If) and "row_id" in ast.get_source_segment(source, node.test)
+            for node in ast.walk(executor)
+        ))
+        self.assertFalse(any(
+            isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice)
+            for node in ast.walk(executor)
+        ))
 
     def _execution_fixture(self, row, negative):
         fixture = row["negative"] if negative else row["fixture"]
@@ -161,13 +198,12 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
         elif fixture.get("attempt"):
             state["attempts"] = [{"id": "attempt-1", "status": fixture["status"]}]
         if fixture.get("preview"):
-            state["checkpoint"] = {"status": "ready", "verified": True, "preview_url": "http://127.0.0.1:9999/checkpoint/index.html"}
+            state["preview"] = True
         if fixture.get("long"):
             state["logs"] = ["long " * 300]
         if fixture.get("target") is False:
             lane_set["lanes"][0]["adapter"]["execution_eligible"] = False
-        lane_set["lanes"][0]["execution"] = state
-        return lane_set
+        return lane_set, state
 
     def _execute_ui3_row(self, row, negative):
         row_id = row["id"]
@@ -179,8 +215,8 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
         negative_fixture = row["negative"]
         self.assertTrue(row_id); self.assertEqual(set(row), {"id", "viewport", "fixture", "actions", "observable", "expectation", "negative"})
         self.assertIsInstance(fixture, dict); self.assertIsInstance(negative_fixture, dict); self.assertTrue(actions)
-        lane_set = self._execution_fixture(row, negative)
-        context, page = self._page(lane_set=lane_set, adapters=self._public_adapters())
+        lane_set, execution = self._execution_fixture(row, negative)
+        context, page = self._page(lane_set=lane_set, execution=execution, adapters=self._public_adapters())
         try:
             page.set_viewport_size(viewport)
             draft = self._draft()
@@ -209,12 +245,12 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
 
     def test_bounded_logs_ledger_and_partial_recovery(self):
         lane_set = self._public_lane_set()
-        lane_set["lanes"][0]["execution"] = {
+        execution = {
             "status": "failed",
             "attempts": [{"id": "attempt-2", "status": "failed", "reason": "controlled failure"}, {"id": "attempt-1", "status": "succeeded"}],
             "logs": [f"line {index}" for index in range(250)],
         }
-        context, page = self._page(lane_set=lane_set, adapters=self._public_adapters())
+        context, page = self._page(lane_set=lane_set, execution=execution, adapters=self._public_adapters())
         try:
             draft = self._draft()
             page.evaluate("([key, value]) => localStorage.setItem(key, JSON.stringify(value))", [
@@ -230,11 +266,11 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
 
     def test_preview_exists_only_for_verified_ready_checkpoint(self):
         lane_set = self._public_lane_set()
-        lane_set["lanes"][0]["execution"] = {
+        execution = {
             "status": "succeeded",
-            "checkpoint": {"status": "ready", "verified": True, "preview_url": "http://127.0.0.1:9999/checkpoint/index.html"},
+            "preview": True,
         }
-        context, page = self._page(lane_set=lane_set, adapters=self._public_adapters())
+        context, page = self._page(lane_set=lane_set, execution=execution, adapters=self._public_adapters())
         try:
             draft = self._draft()
             page.evaluate("([key, value]) => localStorage.setItem(key, JSON.stringify(value))", [
