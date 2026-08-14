@@ -457,7 +457,7 @@ def _build_archive_sync(version: AuthoringExportVersion, checkpoints: list[tuple
         _remove_owned_stage(stage, version)
 
 
-async def build_export(db: AsyncSession, draft_id: str, lane_set_id: str, version_id: str) -> dict:
+async def _build_export_locked(db: AsyncSession, draft_id: str, lane_set_id: str, version_id: str) -> dict:
     version = await db.scalar(select(AuthoringExportVersion).where(
         AuthoringExportVersion.id == version_id, AuthoringExportVersion.draft_id == draft_id,
         AuthoringExportVersion.lane_set_id == lane_set_id,
@@ -514,6 +514,16 @@ async def build_export(db: AsyncSession, draft_id: str, lane_set_id: str, versio
     return _serialize(version)
 
 
+_BUILD_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+async def build_export(db: AsyncSession, draft_id: str, lane_set_id: str, version_id: str) -> dict:
+    """Serialize same-version publication so concurrent callers adopt one final archive."""
+    lock = _BUILD_LOCKS.setdefault(version_id, asyncio.Lock())
+    async with lock:
+        return await _build_export_locked(db, draft_id, lane_set_id, version_id)
+
+
 async def resolve_export_download(db: AsyncSession, draft_id: str, lane_set_id: str, version_id: str) -> tuple[Path, str]:
     version = await db.scalar(select(AuthoringExportVersion).where(
         AuthoringExportVersion.id == version_id, AuthoringExportVersion.draft_id == draft_id,
@@ -525,3 +535,38 @@ async def resolve_export_download(db: AsyncSession, draft_id: str, lane_set_id: 
         raise AuthoringExportError("handoff_not_ready")
     _verify_archive(_archive_path(version.id), version)
     return _archive_path(version.id), version.download_name
+
+
+async def recover_export_publications(session_factory) -> None:
+    """Adopt only a reverified final archive and discard only marker-owned stages."""
+    async with session_factory() as db:
+        versions = list((await db.execute(select(AuthoringExportVersion))).scalars())
+        for version in versions:
+            final, stage = _archive_path(version.id), _stage_path(version)
+            if version.state == "ready":
+                try:
+                    _verify_archive(final, version)
+                except AuthoringExportError:
+                    version.state, version.failure_code = "failed", "archive_verification_failed"
+                    version.state_generation += 1
+                continue
+            if version.state != "building":
+                continue
+            if final.is_file():
+                try:
+                    archive_sha256, archive_size, manifest_sha256 = _verify_archive(final, version)
+                except AuthoringExportError:
+                    version.state, version.failure_code = "failed", "archive_verification_failed"
+                    version.state_generation += 1
+                else:
+                    version.state, version.failure_code = "ready", None
+                    version.archive_sha256, version.archive_size_bytes = archive_sha256, archive_size
+                    version.manifest_sha256 = manifest_sha256
+                    version.download_name = f"author-kit-{version.id[:12]}.zip"
+                    version.ready_at = datetime.now(UTC)
+                    version.state_generation += 1
+            elif _owned_stage(stage, version):
+                _remove_owned_stage(stage, version)
+                version.state, version.failure_code = "frozen", "archive_interrupted"
+                version.state_generation += 1
+        await db.commit()

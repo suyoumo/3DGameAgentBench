@@ -273,5 +273,33 @@ class AuthoringExportArchiveSecurityTests(unittest.TestCase):
 
 
 class AuthoringExportPublicationRecoveryTests(AuthoringExportTracerTests):
-    def test_recovery_entrypoint_is_available_for_startup_reconciliation(self):
-        self.assertTrue(callable(authoring_exports.recover_export_publications))
+    def test_recovery_adopts_a_verified_post_rename_archive(self):
+        async def seed_building_version():
+            async with self.sessions() as session:
+                version = AuthoringExportVersion(
+                    draft_id=self.draft_id,
+                    lane_set_id=self.lane_set_id,
+                    draft_revision=3,
+                    source_fingerprint_sha256="f" * 64,
+                    selected_lane_ids_json=[],
+                    frozen_source_json={"task": {"id": self.draft_id, "revision": 3, "rounds": []}, "lanes": [], "review_heads": []},
+                    state="building",
+                    state_generation=1,
+                )
+                session.add(version)
+                await session.commit()
+                return version
+
+        version = asyncio.run(seed_building_version())
+        export_root = Path(self.temporary_directory.name) / "recovery-exports"
+        with patch.object(authoring_exports.settings, "sandbox_dir", export_root):
+            authoring_exports._build_archive_sync(version, [])
+            asyncio.run(authoring_exports.recover_export_publications(self.sessions))
+
+            async def recovered_state():
+                async with self.sessions() as session:
+                    return await session.get(AuthoringExportVersion, version.id)
+
+            recovered = asyncio.run(recovered_state())
+        self.assertEqual(recovered.state, "ready")
+        self.assertTrue(recovered.download_name.startswith("author-kit-"))
