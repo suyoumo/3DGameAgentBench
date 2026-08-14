@@ -1,7 +1,14 @@
 """Immutable authoring-only export source preflight and freeze operations."""
 
+import asyncio
 import hashlib
 import json
+import os
+import shutil
+import stat
+import zipfile
+from datetime import UTC, datetime
+from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -15,6 +22,8 @@ from app.models import (
     AuthoringLaneSet,
     AuthoringManualReviewCell,
 )
+from app.config import settings
+from app.services import authoring_checkpoints, authoring_execution
 
 
 class AuthoringExportError(ValueError):
@@ -22,6 +31,15 @@ class AuthoringExportError(ValueError):
         self.code = code
         self.issues = issues or []
         super().__init__(code)
+
+
+ARCHIVE_MANIFEST_NAME = "manifest.json"
+ARCHIVE_STAGE_MARKER = ".authoring-export-stage.json"
+ARCHIVE_FORMAT_VERSION = 1
+EXCLUDED_NAMES = {
+    ".git", ".env", "__pycache__", "cache", "credentials", "data", "database",
+    "logs", "runtime", "sandbox", "state", "temp", "tmp",
+}
 
 
 def _canonical_json(value: object) -> bytes:
@@ -136,7 +154,13 @@ async def _source(db: AsyncSession, draft_id: str, lane_set_id: str, selected_la
                 revision = max(cell.revisions, key=lambda item: item.generation)
                 if revision.verdict == "untested":
                     warnings.append(_issue("review_untested", {"lane_id": lane.id, "scoring_point_id": point["id"]}, "return_to_review"))
-                review_heads.append({"cell_id": cell.id, "generation": cell.generation, "verdict": revision.verdict, "note": revision.note, "reviewer": revision.reviewer_display_name})
+                review_heads.append({
+                    "cell_id": cell.id, "generation": cell.generation, "lane_id": lane.id,
+                    "checkpoint_id": checkpoint.id, "round_position": position,
+                    "scoring_point_id": point["id"], "scope": "original_round",
+                    "verdict": revision.verdict, "note": revision.note,
+                    "reviewer": revision.reviewer_display_name,
+                })
         if final_position > 1:
             final_checkpoint = checkpoint_index.get((lane.id, final_position))
             if final_checkpoint is not None and final_checkpoint.publish_state == "ready":
@@ -147,7 +171,13 @@ async def _source(db: AsyncSession, draft_id: str, lane_set_id: str, selected_la
                             blockers.append(_issue("final_regression_unsaved", {"lane_id": lane.id, "scoring_point_id": point["id"], "scope": "final_regression"}, "return_to_review"))
                             continue
                         revision = max(cell.revisions, key=lambda item: item.generation)
-                        review_heads.append({"cell_id": cell.id, "generation": cell.generation, "verdict": revision.verdict, "note": revision.note, "reviewer": revision.reviewer_display_name})
+                        review_heads.append({
+                            "cell_id": cell.id, "generation": cell.generation, "lane_id": lane.id,
+                            "checkpoint_id": final_checkpoint.id, "round_position": final_position,
+                            "scoring_point_id": point["id"], "scope": "final_regression",
+                            "verdict": revision.verdict, "note": revision.note,
+                            "reviewer": revision.reviewer_display_name,
+                        })
         lane_sources.append({
             "id": lane.id,
             "ordinal": lane.ordinal,
@@ -235,3 +265,263 @@ async def get_export_version(db: AsyncSession, draft_id: str, lane_set_id: str, 
     if version is None:
         raise AuthoringExportError("not_found")
     return _serialize(version)
+
+
+def _archive_directory() -> Path:
+    return settings.sandbox_dir / "authoring-exports"
+
+
+def _archive_path(version_id: str) -> Path:
+    return _archive_directory() / f"{version_id}.zip"
+
+
+def _stage_path(version: AuthoringExportVersion) -> Path:
+    return _archive_directory() / f".stage-{version.id}-{version.state_generation}"
+
+
+def _stage_identity(version: AuthoringExportVersion) -> dict:
+    return {"export_version_id": version.id, "source_fingerprint_sha256": version.source_fingerprint_sha256,
+            "state_generation": version.state_generation, "format_version": ARCHIVE_FORMAT_VERSION}
+
+
+def _owned_stage(stage: Path, version: AuthoringExportVersion) -> bool:
+    marker = stage / ARCHIVE_STAGE_MARKER
+    if stage.is_symlink() or not stage.is_dir() or marker.is_symlink() or not marker.is_file():
+        return False
+    try:
+        return json.loads(marker.read_text(encoding="utf-8")) == _stage_identity(version)
+    except (OSError, TypeError, ValueError, json.JSONDecodeError):
+        return False
+
+
+def _remove_owned_stage(stage: Path, version: AuthoringExportVersion) -> None:
+    if _owned_stage(stage, version):
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def _safe_component(value: str) -> bool:
+    return bool(value) and value not in {".", ".."} and not any(char in value for char in "\\/:\x00\r\n\t") and value.casefold() not in EXCLUDED_NAMES
+
+
+def _safe_relative_path(value: str) -> bool:
+    return bool(value) and not value.startswith("/") and all(_safe_component(part) for part in value.split("/"))
+
+
+def _read_verified_file(root: Path, relative: str, expected_size: int, expected_sha256: str) -> bytes:
+    if not _safe_relative_path(relative):
+        raise AuthoringExportError("artifact_unsafe")
+    source = root / relative
+    try:
+        details = source.lstat()
+        if source.is_symlink() or not stat.S_ISREG(details.st_mode) or details.st_nlink != 1:
+            raise AuthoringExportError("artifact_unsafe")
+        payload = source.read_bytes()
+        after = source.lstat()
+    except OSError as error:
+        raise AuthoringExportError("artifact_unsafe") from error
+    if (
+        (details.st_dev, details.st_ino, details.st_mode, details.st_nlink, details.st_size)
+        != (after.st_dev, after.st_ino, after.st_mode, after.st_nlink, after.st_size)
+        or len(payload) != expected_size
+        or hashlib.sha256(payload).hexdigest() != expected_sha256
+    ):
+        raise AuthoringExportError("artifact_unsafe")
+    return payload
+
+
+def _markdown_cell(value: object) -> str:
+    return str(value or "").replace("|", "\\|").replace("\r", "").replace("\n", "<br>")
+
+
+def _documents(source: dict) -> dict[str, bytes]:
+    task, rounds, lanes = source["task"], source["task"]["rounds"], source["lanes"]
+    prompts = ["# Prompts", ""]
+    for round_item in rounds:
+        prompts.extend([f"## Round {round_item['position']}", str(round_item["prompt"]), ""])
+    scoring = [{"round_id": item["id"], "round_position": item["position"], "scoring_points": item["scoring_points"]} for item in rounds]
+    reviews = {(item["lane_id"], item["checkpoint_id"], item["scoring_point_id"], item["scope"]): item for item in source["review_heads"]}
+    comparison = ["# Merged comparison", ""]
+    for round_item in rounds:
+        comparison.extend([f"## Round {round_item['position']}", str(round_item["prompt"]), ""])
+        header = ["Scoring point"] + [f"Lane {lane['ordinal']}" for lane in lanes]
+        comparison.extend(["| " + " | ".join(header) + " |", "| " + " | ".join(["---"] * len(header)) + " |"])
+        for point in round_item["scoring_points"]:
+            row = [_markdown_cell(point.get("expected_result") or point.get("operation") or point.get("id"))]
+            for lane in lanes:
+                checkpoint = next(item for item in lane["checkpoints"] if item["round_position"] == round_item["position"])
+                review = reviews.get((lane["id"], checkpoint["id"], point["id"], "original_round"), {})
+                row.append(_markdown_cell(f"{review.get('verdict', 'untested')}; {review.get('note', '')}; {review.get('reviewer', '')}; checkpoint {checkpoint['id'][:12]}"))
+            comparison.append("| " + " | ".join(row) + " |")
+        comparison.append("")
+    return {
+        "task/task.json": _canonical_json(task),
+        "task/prompts.md": ("\n".join(prompts).rstrip() + "\n").encode("utf-8"),
+        "task/scoring-points.json": _canonical_json(scoring),
+        "comparison/merged-comparison.md": ("\n".join(comparison).rstrip() + "\n").encode("utf-8"),
+        "comparison/automated-evidence.json": _canonical_json({"source": "automated_evidence", "items": []}),
+    }
+
+
+def _zip_info(name: str) -> zipfile.ZipInfo:
+    info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+    info.create_system, info.external_attr, info.compress_type = 3, 0o100644 << 16, zipfile.ZIP_DEFLATED
+    return info
+
+
+def _verify_archive(path: Path, version: AuthoringExportVersion) -> tuple[str, int, str]:
+    try:
+        archive_bytes = path.read_bytes()
+        with zipfile.ZipFile(path) as archive:
+            names = archive.namelist()
+            if names != sorted(names) or len(names) != len(set(names)) or ARCHIVE_MANIFEST_NAME not in names:
+                raise ValueError("names")
+            raw_manifest = archive.read(ARCHIVE_MANIFEST_NAME)
+            manifest = json.loads(raw_manifest)
+            if not isinstance(manifest, dict) or _canonical_json(manifest) != raw_manifest:
+                raise ValueError("manifest")
+            if manifest.get("version") != ARCHIVE_FORMAT_VERSION or manifest.get("export_version_id") != version.id:
+                raise ValueError("identity")
+            files = manifest.get("files")
+            if not isinstance(files, list) or [item.get("path") for item in files] != sorted(item.get("path") for item in files):
+                raise ValueError("files")
+            if {item["path"] for item in files} | {ARCHIVE_MANIFEST_NAME} != set(names):
+                raise ValueError("membership")
+            for item in files:
+                name = item.get("path")
+                if not isinstance(name, str) or not _safe_relative_path(name):
+                    raise ValueError("path")
+                payload = archive.read(name)
+                if item.get("size") != len(payload) or item.get("sha256") != hashlib.sha256(payload).hexdigest():
+                    raise ValueError("hash")
+        return hashlib.sha256(archive_bytes).hexdigest(), len(archive_bytes), hashlib.sha256(raw_manifest).hexdigest()
+    except (OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile, json.JSONDecodeError) as error:
+        raise AuthoringExportError("archive_verification_failed") from error
+
+
+def _build_archive_sync(version: AuthoringExportVersion, checkpoints: list[tuple[dict, AuthoringCheckpoint]]) -> tuple[str, int, str]:
+    directory = _archive_directory()
+    directory.mkdir(parents=True, exist_ok=True)
+    stage, final = _stage_path(version), _archive_path(version.id)
+    if stage.exists():
+        _remove_owned_stage(stage, version)
+    if stage.exists() or final.exists():
+        raise AuthoringExportError("archive_collision")
+    stage.mkdir(mode=0o700)
+    try:
+        (stage / ARCHIVE_STAGE_MARKER).write_bytes(_canonical_json(_stage_identity(version)))
+        entries = _documents(version.frozen_source_json)
+        for lane_source, checkpoint in checkpoints:
+            _, checkpoints_root = authoring_execution._lane_paths(version.lane_set_id, lane_source["ordinal"])
+            verified = authoring_checkpoints.verify_checkpoint(checkpoints_root, checkpoint)
+            if not verified.valid or verified.root is None:
+                raise AuthoringExportError("artifact_unsafe")
+            raw = (verified.root / authoring_checkpoints.MANIFEST_NAME).read_bytes()
+            manifest = json.loads(raw)
+            if not isinstance(manifest, dict) or not isinstance(manifest.get("files"), list):
+                raise AuthoringExportError("artifact_unsafe")
+            prefix = f"lanes/lane-{lane_source['ordinal']}/cp{checkpoint.round_position}"
+            entries[f"{prefix}/manifest.json"] = raw
+            for item in manifest["files"]:
+                relative = item.get("path")
+                if not isinstance(relative, str):
+                    raise AuthoringExportError("artifact_unsafe")
+                entries[f"{prefix}/game/{relative}"] = _read_verified_file(
+                    verified.root, relative, item.get("size"), item.get("sha256"),
+                )
+            entries[f"lanes/lane-{lane_source['ordinal']}/provenance.json"] = _canonical_json({
+                "lane_ordinal": lane_source["ordinal"], "adapter_id": lane_source["adapter_id"],
+                "adapter_version": lane_source["adapter_version"], "generation_parameters": lane_source["generation_parameters"],
+            })
+        if len(entries) > settings.authoring_export_max_files or sum(len(value) for value in entries.values()) > settings.authoring_export_max_bytes:
+            raise AuthoringExportError("archive_quota")
+        files = [{"path": name, "size": len(entries[name]), "sha256": hashlib.sha256(entries[name]).hexdigest()} for name in sorted(entries)]
+        entries[ARCHIVE_MANIFEST_NAME] = _canonical_json({
+            "version": ARCHIVE_FORMAT_VERSION, "export_version_id": version.id,
+            "source_fingerprint_sha256": version.source_fingerprint_sha256, "files": files,
+        })
+        archive_path = stage / "archive.zip"
+        with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9, strict_timestamps=True) as archive:
+            for name in sorted(entries):
+                if not _safe_relative_path(name):
+                    raise AuthoringExportError("artifact_unsafe")
+                archive.writestr(_zip_info(name), entries[name], compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+        with archive_path.open("r+b") as handle:
+            handle.flush()
+            os.fsync(handle.fileno())
+        result = _verify_archive(archive_path, version)
+        os.replace(archive_path, final)
+        if _verify_archive(final, version) != result:
+            raise AuthoringExportError("archive_verification_failed")
+        return result
+    finally:
+        _remove_owned_stage(stage, version)
+
+
+async def build_export(db: AsyncSession, draft_id: str, lane_set_id: str, version_id: str) -> dict:
+    version = await db.scalar(select(AuthoringExportVersion).where(
+        AuthoringExportVersion.id == version_id, AuthoringExportVersion.draft_id == draft_id,
+        AuthoringExportVersion.lane_set_id == lane_set_id,
+    ))
+    if version is None:
+        raise AuthoringExportError("not_found")
+    final = _archive_path(version.id)
+    if version.state == "ready":
+        try:
+            _verify_archive(final, version)
+        except AuthoringExportError:
+            version.state, version.failure_code = "failed", "archive_verification_failed"
+            version.state_generation += 1
+            await db.commit()
+            raise
+        return _serialize(version)
+    if version.state not in {"frozen", "failed"}:
+        raise AuthoringExportError("stale_state")
+    checkpoint_ids = [item["id"] for lane in version.frozen_source_json["lanes"] for item in lane["checkpoints"]]
+    rows = list((await db.execute(select(AuthoringCheckpoint).where(AuthoringCheckpoint.id.in_(checkpoint_ids)))).scalars())
+    by_id = {item.id: item for item in rows}
+    checkpoints = []
+    for lane in version.frozen_source_json["lanes"]:
+        for source_checkpoint in lane["checkpoints"]:
+            checkpoint = by_id.get(source_checkpoint["id"])
+            if checkpoint is None or checkpoint.publish_state != "ready":
+                raise AuthoringExportError("artifact_unsafe")
+            checkpoints.append((lane, checkpoint))
+    version.state, version.failure_code = "building", None
+    version.state_generation += 1
+    await db.commit()
+    try:
+        archive_sha256, archive_size, manifest_sha256 = await asyncio.wait_for(
+            asyncio.to_thread(_build_archive_sync, version, checkpoints),
+            timeout=settings.authoring_export_build_timeout_seconds,
+        )
+    except TimeoutError as error:
+        _remove_owned_stage(_stage_path(version), version)
+        version.state, version.failure_code = "failed", "archive_timeout"
+        version.state_generation += 1
+        await db.commit()
+        raise AuthoringExportError("archive_timeout") from error
+    except AuthoringExportError as error:
+        version.state, version.failure_code = "failed", error.code
+        version.state_generation += 1
+        await db.commit()
+        raise
+    version.state = "ready"
+    version.archive_sha256, version.archive_size_bytes, version.manifest_sha256 = archive_sha256, archive_size, manifest_sha256
+    version.download_name = f"author-kit-{version.id[:12]}.zip"
+    version.ready_at = datetime.now(UTC)
+    version.state_generation += 1
+    await db.commit()
+    return _serialize(version)
+
+
+async def resolve_export_download(db: AsyncSession, draft_id: str, lane_set_id: str, version_id: str) -> tuple[Path, str]:
+    version = await db.scalar(select(AuthoringExportVersion).where(
+        AuthoringExportVersion.id == version_id, AuthoringExportVersion.draft_id == draft_id,
+        AuthoringExportVersion.lane_set_id == lane_set_id,
+    ))
+    if version is None:
+        raise AuthoringExportError("not_found")
+    if version.state != "ready" or not version.download_name:
+        raise AuthoringExportError("handoff_not_ready")
+    _verify_archive(_archive_path(version.id), version)
+    return _archive_path(version.id), version.download_name

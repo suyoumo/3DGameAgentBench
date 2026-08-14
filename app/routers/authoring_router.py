@@ -2,6 +2,7 @@ import json
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import FileResponse
 from sse_starlette.sse import EventSourceResponse
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -62,7 +63,7 @@ def _review_error(error: authoring_review.AuthoringReviewError) -> HTTPException
 
 
 def _export_error(error: authoring_exports.AuthoringExportError) -> HTTPException:
-    statuses = {"not_found": 404, "stale_fingerprint": 409}
+    statuses = {"not_found": 404, "stale_fingerprint": 409, "stale_state": 409, "handoff_not_ready": 409}
     detail = {"code": error.code}
     if error.issues:
         detail["issues"] = error.issues
@@ -154,6 +155,23 @@ async def get_authoring_export(
 ):
     try:
         return await authoring_exports.get_export_version(db, draft_id, lane_set_id, version_id)
+    except authoring_exports.AuthoringExportError as error:
+        raise _export_error(error) from error
+
+
+@router.post("/{draft_id}/lane-sets/{lane_set_id}/export/{version_id}/build")
+async def build_authoring_export(draft_id: str, lane_set_id: str, version_id: str, db: AsyncSession = Depends(get_db)):
+    try:
+        return await authoring_exports.build_export(db, draft_id, lane_set_id, version_id)
+    except authoring_exports.AuthoringExportError as error:
+        raise _export_error(error) from error
+
+
+@router.get("/{draft_id}/lane-sets/{lane_set_id}/export/{version_id}/download")
+async def download_authoring_export(draft_id: str, lane_set_id: str, version_id: str, db: AsyncSession = Depends(get_db)):
+    try:
+        path, download_name = await authoring_exports.resolve_export_download(db, draft_id, lane_set_id, version_id)
+        return FileResponse(path, media_type="application/zip", filename=download_name)
     except authoring_exports.AuthoringExportError as error:
         raise _export_error(error) from error
 

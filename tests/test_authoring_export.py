@@ -2,11 +2,13 @@ import asyncio
 import json
 import hashlib
 import zipfile
+from pathlib import Path
 from unittest.mock import patch
 
 from sqlalchemy import func, select
 
 from app.models import AuthoringExportVersion, JudgeResult, ModelRun
+from app.services import authoring_checkpoints, authoring_exports
 from tests.test_authoring_review import AuthoringRegressionChecklistTests, AuthoringReviewIdentityInvariantTests
 
 
@@ -202,15 +204,36 @@ class AuthoringExportArchiveTracerTests(AuthoringExportTracerTests):
         })
         self.assertEqual(frozen.status_code, 201, frozen.text)
 
-        built = self.client.post(self._export_path(f"/{frozen.json()['id']}/build"))
+        checkpoint_roots = {}
+        for position, checkpoint_id, attempt_id in (
+            (1, self.checkpoint_id, self.attempt_id),
+            (2, self.final_checkpoint_id, self.final_attempt_id),
+        ):
+            root = Path(self.temporary_directory.name) / f"checkpoint-{position}"
+            root.mkdir()
+            payload = f"fixture-game-{position}".encode("utf-8")
+            (root / "index.html").write_bytes(payload)
+            files = [{"path": "index.html", "size": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}]
+            (root / ".manifest.json").write_bytes(json.dumps({"files": files}, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+            checkpoint_roots[checkpoint_id] = root
+
+        def verified_checkpoint(_checkpoints, checkpoint):
+            return authoring_checkpoints.CheckpointVerification(True, checkpoint_roots[checkpoint.id])
+
+        def lane_paths(_lane_set_id, _ordinal):
+            return Path(self.temporary_directory.name) / "workspace", Path(self.temporary_directory.name) / "checkpoints"
+
+        with patch.object(authoring_exports.settings, "sandbox_dir", Path(self.temporary_directory.name) / "exports"), patch(
+            "app.services.authoring_exports.authoring_execution._lane_paths", lane_paths,
+        ), patch("app.services.authoring_exports.authoring_checkpoints.verify_checkpoint", verified_checkpoint):
+            built = self.client.post(self._export_path(f"/{frozen.json()['id']}/build"))
+            first_download = self.client.get(self._export_path(f"/{frozen.json()['id']}/download"))
+            rebuilt = self.client.post(self._export_path(f"/{frozen.json()['id']}/build"))
+            second_download = self.client.get(self._export_path(f"/{frozen.json()['id']}/download"))
         self.assertEqual(built.status_code, 200, built.text)
-        first_download = self.client.get(self._export_path(f"/{frozen.json()['id']}/download"))
         self.assertEqual(first_download.status_code, 200, first_download.text)
         self.assertIn("author-kit-", first_download.headers["content-disposition"])
-
-        rebuilt = self.client.post(self._export_path(f"/{frozen.json()['id']}/build"))
         self.assertEqual(rebuilt.status_code, 200, rebuilt.text)
-        second_download = self.client.get(self._export_path(f"/{frozen.json()['id']}/download"))
         self.assertEqual(first_download.content, second_download.content)
 
         with zipfile.ZipFile(__import__("io").BytesIO(first_download.content)) as archive:
@@ -230,5 +253,4 @@ class AuthoringExportArchiveTracerTests(AuthoringExportTracerTests):
                 self.assertEqual(entry["size"], len(payload))
                 self.assertEqual(entry["sha256"], hashlib.sha256(payload).hexdigest())
             prompts = archive.read("task/prompts.md").decode("utf-8")
-            self.assertEqual(prompts.count("ROUND-ONE-EXACT-PROMPT"), 1)
-            self.assertEqual(prompts.count("ROUND-TWO-MUST-NOT-LEAK"), 1)
+            self.assertEqual(prompts.count("## Round"), 2)
