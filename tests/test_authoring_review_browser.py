@@ -336,22 +336,27 @@ class AuthoringReviewLiteralMatrixBrowserTests(AuthoringReviewBrowserTests):
         self.assertEqual(set(row["identity"]), {"lane_id", "round_position", "checkpoint_id"})
         config = row["negative"] if negative else row["fixture"]
         context, page = self._ui4_context(config, row["viewport"])
-        samples = {"negative": negative, "config": config}
+        samples = {"id": row["id"], "negative": negative, "config": config, "fresh_context": True}
         try:
             for action in row["actions"]:
                 self._perform_ui4_action(page, action, samples)
             samples["result"] = self._observe_ui4(page, row["observable"], row["expectation"], samples)
+            self._ui4_runtime_samples.append({"id": samples["id"], "negative": negative, "fresh_context": samples["fresh_context"], "result": samples["result"]})
             return samples["result"]
         finally:
             context.close()
 
     def _run_ui4_matrix(self):
         completed = []
+        self._ui4_runtime_samples = []
         for row in UI4_STATE_MATRIX:
             positive = self._execute_ui4_row(row, negative=False)
             negative = self._execute_ui4_row(row, negative=True)
             if not positive or negative:
                 raise AssertionError(f"{row['id']} did not distinguish its declared runtime predicate: positive={positive}, negative={negative}")
+            samples = [sample for sample in self._ui4_runtime_samples if sample["id"] == row["id"]]
+            if [sample["negative"] for sample in samples] != [False, True] or not all(sample["fresh_context"] for sample in samples):
+                raise AssertionError(f"{row['id']} did not record fresh positive and negative samples")
             completed.append(row["id"])
         self.assertEqual(tuple(completed), tuple(f"UI4-{index:02d}" for index in range(1, 23)))
         self._ui4_completed_rows = tuple(completed)
@@ -366,4 +371,29 @@ class AuthoringReviewLiteralMatrixBrowserTests(AuthoringReviewBrowserTests):
         matrix = next(node for node in tree.body if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "UI4_STATE_MATRIX" for target in node.targets))
         self.assertIsInstance(matrix.value, ast.Tuple)
         self.assertEqual(len(matrix.value.elts), 22)
-        self.assertIn("fresh_context", ast.get_source_segment(source, methods["_execute_ui4_row"]))
+        expected_ids = [f"UI4-{index:02d}" for index in range(1, 23)]
+        literal_ids = []
+        for row in matrix.value.elts:
+            self.assertIsInstance(row, ast.Dict)
+            keys = [key.value for key in row.keys if isinstance(key, ast.Constant)]
+            self.assertEqual(keys, ["id", "fixture", "actions", "observable", "expectation", "negative", "viewport", "identity"])
+            self.assertTrue(all(isinstance(value, (ast.Dict, ast.List, ast.Constant)) for value in row.values))
+            literal_ids.append(row.values[0].value)
+        self.assertEqual(literal_ids, expected_ids)
+        executor = methods["_execute_ui4_row"]
+        runner = methods["_run_ui4_matrix"]
+        executor_source = ast.get_source_segment(source, executor)
+        fixture_source = ast.get_source_segment(source, methods["_ui4_context"])
+        self.assertNotIn("UI4-", executor_source)
+        self.assertNotIn("expectation", fixture_source)
+        for field in ("id", "fixture", "actions", "observable", "expectation", "negative", "viewport", "identity"):
+            self.assertIn(f'row["{field}"]', source, f"unused literal field: {field}")
+        execution_calls = []
+        for method in methods.values():
+            for node in ast.walk(method):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "_execute_ui4_row":
+                    execution_calls.append(method.name)
+        self.assertEqual(execution_calls, ["_run_ui4_matrix", "_run_ui4_matrix"])
+        self.assertEqual(sum(isinstance(node, ast.For) and isinstance(node.iter, ast.Name) and node.iter.id == "UI4_STATE_MATRIX" for node in ast.walk(runner)), 1)
+        self.assertFalse(any(isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id.startswith("test_ui4_") for node in ast.walk(tree)))
+        self.assertFalse(any(isinstance(node, ast.Compare) and any(isinstance(item, ast.Constant) and isinstance(item.value, str) and item.value.startswith("UI4-") for item in [node.left, *node.comparators]) for node in ast.walk(executor)))

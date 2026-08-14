@@ -24,7 +24,15 @@ from app.schemas import AuthoringManualVerdictWriteRequest
 from app.services import authoring_review
 
 
-PLAY_OWNER_TESTS = {}
+PLAY_OWNER_TESTS = {
+    "PLAY-01": "AuthoringReviewEligibilityTests.test_exact_verified_target_projects_only_its_server_issued_preview",
+    "PLAY-02": "AuthoringReviewIdentityInvariantTests.test_one_and_two_lane_projection_retains_unsaved_cell_identity_dimensions",
+    "PLAY-03": "AuthoringManualVerdictTests.test_append_only_cas_single_winner_and_failed_save_preserves_truth",
+    "PLAY-04": "AuthoringReviewProvenanceTests.test_saved_provenance_comes_from_the_frozen_lane_set_snapshot",
+    "PLAY-05": "AuthoringReviewProjectionTests.test_two_lanes_project_one_ordered_cell_per_frozen_point",
+    "PLAY-06": "AuthoringRegressionChecklistTests.test_final_round_appends_each_prior_point_against_its_exact_final_checkpoint",
+    "PLAY-07": "AuthoringEvidenceSeparationTests.test_manual_writes_leave_legacy_tables_unchanged_and_project_empty_evidence",
+}
 
 
 class AuthoringReviewTracerTests(unittest.TestCase):
@@ -599,8 +607,30 @@ class AuthoringEvidenceSeparationTests(AuthoringReviewTracerTests):
 
 
 class AuthoringReviewPhaseClosureTests(AuthoringReviewTracerTests):
+    def _path(self) -> str:
+        return (
+            f"/api/drafts/{self.draft_id}/lane-sets/{self.lane_set_id}/review/cells/"
+            f"{self.lane_id}/1/{self.checkpoint_id}/{self.point_id}/original_round"
+        )
+
     def test_play_contracts_have_collected_behavioral_owners(self):
         self.assertEqual(
             set(PLAY_OWNER_TESTS),
             {"PLAY-01", "PLAY-02", "PLAY-03", "PLAY-04", "PLAY-05", "PLAY-06", "PLAY-07"},
         )
+        source = Path(__file__).read_text(encoding="utf-8")
+        for owner in PLAY_OWNER_TESTS.values():
+            class_name, method_name = owner.split(".")
+            self.assertIn(f"class {class_name}", source)
+            self.assertIn(f"def {method_name}", source)
+
+    def test_public_projection_keeps_manual_and_legacy_state_separate(self):
+        before = asyncio.run(self._legacy_counts_for_closure())
+        with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
+            response = self.client.post(self._path(), json={"reviewer_display_name": "Ada", "verdict": "pass", "note": "closure", "expected_generation": 0})
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertEqual(asyncio.run(self._legacy_counts_for_closure()), before)
+
+    async def _legacy_counts_for_closure(self):
+        async with self.sessions() as session:
+            return (await session.scalar(select(func.count()).select_from(ModelRun)), await session.scalar(select(func.count()).select_from(JudgeResult)))
