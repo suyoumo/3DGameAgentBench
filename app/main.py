@@ -80,6 +80,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        await authoring_execution.shutdown_authoring_execution()
         if preview_server and preview_thread:
             preview_server.should_exit = True
             await asyncio.to_thread(preview_thread.join, 5)

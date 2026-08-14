@@ -106,6 +106,8 @@ class _AuthoringExecutionFixture(unittest.TestCase):
         self.environment_patch.start()
 
     def tearDown(self):
+        from app.services import authoring_execution
+        asyncio.run(authoring_execution.shutdown_authoring_execution())
         self.client.close()
         app.dependency_overrides.pop(get_db, None)
         self.environment_patch.stop()
@@ -175,6 +177,15 @@ class _AuthoringExecutionFixture(unittest.TestCase):
     def ready_lanes(self) -> tuple[dict, dict]:
         return self.ready_lane(count=2)
 
+    def wait_for_lane_status(self, draft: dict, lane_set: dict, lane_id: str, statuses={"succeeded", "failed", "cancelled", "timed_out", "interrupted"}) -> dict:
+        for _ in range(100):
+            projection = self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/execution").json()
+            lane = next(item for item in projection["lanes"] if item["lane_id"] == lane_id)
+            if lane["status"] in statuses:
+                return lane
+            time.sleep(0.02)
+        self.fail("lane did not reach a terminal state")
+
 
 class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
     def test_round_one_api_tracer_persists_attempt_and_checkpoint(self):
@@ -185,9 +196,13 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
             json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
         )
         self.assertEqual(response.status_code, 202, response.text)
-        projection = self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/execution")
-        self.assertEqual(projection.status_code, 200, projection.text)
-        body = projection.json()
+        for _ in range(50):
+            projection = self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/execution")
+            self.assertEqual(projection.status_code, 200, projection.text)
+            body = projection.json()
+            if body["lanes"][0]["status"] == "succeeded":
+                break
+            time.sleep(0.02)
         self.assertEqual(body["lanes"][0]["status"], "succeeded")
         self.assertEqual(body["lanes"][0]["checkpoints"][0]["entry_path"], "index.html")
         self.assertEqual(body["lanes"][0]["checkpoints"][0]["file_count"], 2)
@@ -208,7 +223,16 @@ class AuthoringPromptIsolationTests(_AuthoringExecutionFixture):
             json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
         )
         self.assertEqual(response.status_code, 202, response.text)
+        for _ in range(50):
+            if self.record_path.exists():
+                break
+            time.sleep(0.02)
         record = json.loads(self.record_path.read_text(encoding="utf-8"))
+        for _ in range(50):
+            status = self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/execution").json()["lanes"][0]["status"]
+            if status in {"succeeded", "failed", "cancelled", "timed_out"}:
+                break
+            time.sleep(0.02)
         self.assertEqual(record["stdin"], "Perform task 1 and observe result 1. ROUND-ONE-EXACT-PROMPT")
         self.assertNotIn("ROUND-TWO-MUST-NOT-LEAK", record["stdin"])
         self.assertNotIn("ROUND-THREE-MUST-NOT-LEAK", record["stdin"])
@@ -415,6 +439,7 @@ class AuthoringLaneConcurrencyTests(_AuthoringExecutionFixture):
             ):
                 first_task = asyncio.create_task(start(first))
                 second_task = asyncio.create_task(start(second))
+                first_result, second_result = await asyncio.gather(first_task, second_task)
                 for _ in range(50):
                     first_workspace, _ = authoring_execution._lane_paths(lane_set["id"], 1)
                     second_workspace, _ = authoring_execution._lane_paths(lane_set["id"], 2)
@@ -429,8 +454,11 @@ class AuthoringLaneConcurrencyTests(_AuthoringExecutionFixture):
                             session, draft["id"], lane_set["id"], first["id"], 1, draft["revision"], 1,
                         )
                     self.assertEqual(rejected.exception.code, "stale_state")
-                release.touch()
-                await asyncio.gather(first_task, second_task)
+            release.touch()
+            for result in (first_result, second_result):
+                future = authoring_execution._LIVE_ATTEMPTS.get(result["attempt_id"])
+                if future and future.task:
+                    await asyncio.wrap_future(future.task)
 
         asyncio.run(exercise())
 
@@ -446,13 +474,15 @@ class AuthoringExecutionStateMachineTests(_AuthoringExecutionFixture):
             json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
         )
         self.assertEqual(first.status_code, 202, first.text)
+        first_state = self.wait_for_lane_status(draft, lane_set, lane["id"])
         workspace, _ = authoring_execution._lane_paths(lane_set["id"], 1)
         (workspace / "mutation.txt").write_text("must be replaced", encoding="utf-8")
         second = self.client.post(
             f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/2/attempts",
-            json={"expected_draft_revision": draft["revision"], "expected_state_generation": first.json()["state_generation"]},
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": first_state["state_generation"]},
         )
         self.assertEqual(second.status_code, 202, second.text)
+        self.wait_for_lane_status(draft, lane_set, lane["id"])
         record = json.loads(self.record_path.read_text(encoding="utf-8"))
         self.assertEqual(record["stdin"], "Perform task 2 and observe result 2. ROUND-TWO-MUST-NOT-LEAK")
         self.assertFalse((workspace / "mutation.txt").exists())
@@ -467,9 +497,10 @@ class AuthoringAttemptLedgerTests(_AuthoringExecutionFixture):
             json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
         )
         self.assertEqual(start.status_code, 202, start.text)
+        terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
         retry = self.client.post(
             f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/attempts/{start.json()['attempt_id']}/retry",
-            json={"expected_draft_revision": draft["revision"], "expected_state_generation": start.json()["state_generation"]},
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": terminal["state_generation"]},
         )
         self.assertEqual(retry.status_code, 409, retry.text)
 
@@ -516,6 +547,7 @@ class AuthoringRecoveryTests(_AuthoringExecutionFixture):
             json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
         )
         self.assertEqual(started.status_code, 202, started.text)
+        self.wait_for_lane_status(draft, lane_set, lane["id"])
         _, checkpoints = authoring_execution._lane_paths(lane_set["id"], 1)
         next(checkpoints.iterdir()).joinpath("index.html").write_text("forged", encoding="utf-8")
 
@@ -564,18 +596,19 @@ class AuthoringRecoveryTests(_AuthoringExecutionFixture):
             ):
                 first_task = asyncio.create_task(start(first))
                 second_task = asyncio.create_task(start(second))
+                first_result, second_result = await asyncio.gather(first_task, second_task)
                 for _ in range(50):
                     first_workspace, _ = authoring_execution._lane_paths(lane_set["id"], 1)
                     second_workspace, _ = authoring_execution._lane_paths(lane_set["id"], 2)
                     if (first_workspace / "started").exists() and (second_workspace / "started").exists():
                         break
                     await asyncio.sleep(0.02)
-                first_task.cancel()
-                with self.assertRaises(asyncio.CancelledError):
-                    await first_task
-                self.assertFalse(second_task.done())
+                async with self.sessions() as session:
+                    await authoring_execution.cancel_attempt(session, draft["id"], lane_set["id"], first_result["attempt_id"], draft["revision"], first_result["state_generation"])
                 release.touch()
-                await second_task
+                second_live = authoring_execution._LIVE_ATTEMPTS.get(second_result["attempt_id"])
+                if second_live and second_live.task:
+                    await asyncio.wrap_future(second_live.task)
             async with self.sessions() as session:
                 projection = await authoring_execution.get_execution_projection(session, draft["id"], lane_set["id"])
             statuses = {lane["lane_id"]: lane["status"] for lane in projection["lanes"]}
