@@ -45,6 +45,17 @@ def _review_round(snapshot: dict, round_position: int) -> dict:
     raise AuthoringReviewError("round_not_found")
 
 
+def _round_position(round_item: dict, fallback: int) -> int:
+    return round_item.get("position", fallback - 1) + 1
+
+
+def _final_round_position(snapshot: dict) -> int:
+    rounds = snapshot.get("rounds", [])
+    if not rounds:
+        raise AuthoringReviewError("round_not_found")
+    return max(_round_position(item, index) for index, item in enumerate(rounds, start=1))
+
+
 def _serialize_review_revision(revision: AuthoringManualReviewRevision) -> dict:
     return {
         "id": revision.id,
@@ -82,14 +93,21 @@ def _serialize_review_cell(cell: AuthoringManualReviewCell, lane: AuthoringLane)
     }
 
 
-def _empty_cell_projection(lane_set: AuthoringLaneSet, lane: AuthoringLane, checkpoint: dict, round_item: dict, point: dict) -> dict:
+def _empty_cell_projection(
+    lane_set: AuthoringLaneSet,
+    lane: AuthoringLane,
+    checkpoint: dict,
+    round_item: dict,
+    point: dict,
+    review_scope: str = "original_round",
+) -> dict:
     return {
         "id": None, "generation": 0, "draft_id": lane_set.draft_id, "lane_set_id": lane_set.id,
         "frozen_revision": lane_set.draft_revision, "lane_id": lane.id, "lane_ordinal": lane.ordinal,
-        "original_round_id": round_item["id"], "original_round_position": checkpoint["round_position"],
+        "original_round_id": round_item["id"], "original_round_position": _round_position(round_item, checkpoint["round_position"]),
         "checkpoint_id": checkpoint["id"], "manifest_sha256": checkpoint["manifest_sha256"],
         "artifact_sha256": checkpoint["artifact_sha256"], "scoring_point_id": point["id"],
-        "scoring_point_content_sha256": _scoring_point_content_sha256(point), "review_scope": "original_round",
+        "scoring_point_content_sha256": _scoring_point_content_sha256(point), "review_scope": review_scope,
         "adapter_id": lane.adapter_id, "adapter_version": lane.adapter_version,
         "evidence": _empty_evidence_projection(), "latest_revision": None, "history": [],
     }
@@ -173,7 +191,22 @@ async def _resolve_review_target(
     lane = next((item for item in (lane_set.lanes if lane_set else []) if item.id == lane_id), None)
     if lane_set is None or lane is None:
         raise AuthoringReviewError("not_found")
-    round_item = _review_round(lane_set.frozen_snapshot_json, round_position)
+    selected_round = _review_round(lane_set.frozen_snapshot_json, round_position)
+    if review_scope == "final_regression":
+        if round_position != _final_round_position(lane_set.frozen_snapshot_json):
+            raise AuthoringReviewError("invalid_review_scope")
+        prior_rounds = [
+            item for index, item in enumerate(lane_set.frozen_snapshot_json.get("rounds", []), start=1)
+            if _round_position(item, index) < round_position
+        ]
+        round_item = next(
+            (item for item in prior_rounds if any(point.get("id") == scoring_point_id for point in item.get("scoring_points", []))),
+            None,
+        )
+        if round_item is None:
+            raise AuthoringReviewError("scoring_point_not_found")
+    else:
+        round_item = selected_round
     point = next((item for item in round_item.get("scoring_points", []) if item.get("id") == scoring_point_id), None)
     if point is None:
         raise AuthoringReviewError("scoring_point_not_found")
@@ -216,7 +249,7 @@ async def save_manual_verdict(
                 frozen_revision=frozen_revision,
                 lane_id=lane_id,
                 original_round_id=round_item["id"],
-                original_round_position=round_position,
+                original_round_position=_round_position(round_item, round_position),
                 checkpoint_id=checkpoint_id,
                 manifest_sha256=target["manifest_sha256"],
                 artifact_sha256=target["artifact_sha256"],
@@ -355,6 +388,44 @@ async def _project_original_round_rows(
     return rows
 
 
+async def _project_final_regression_rows(
+    lane_set: AuthoringLaneSet,
+    lanes: list[AuthoringLane],
+    ready_checkpoints: dict[str, dict[int, dict]],
+    cells_by_identity: dict[tuple[str, str, str, str], AuthoringManualReviewCell],
+    final_round_position: int,
+) -> list[dict]:
+    rows = []
+    for index, round_item in enumerate(lane_set.frozen_snapshot_json.get("rounds", []), start=1):
+        original_position = _round_position(round_item, index)
+        if original_position >= final_round_position:
+            continue
+        for point in round_item.get("scoring_points", []):
+            cells = []
+            for lane in lanes:
+                checkpoint = ready_checkpoints.get(lane.id, {}).get(final_round_position)
+                if checkpoint is None:
+                    cells.append(_blocking_cell(lane, "final_regression"))
+                    continue
+                persisted = cells_by_identity.get((lane.id, checkpoint["id"], point["id"], "final_regression"))
+                review_cell = _serialize_review_cell(persisted, lane) if persisted else _empty_cell_projection(
+                    lane_set, lane, checkpoint, round_item, point, "final_regression",
+                )
+                cells.append({
+                    "lane_id": lane.id,
+                    "lane_ordinal": lane.ordinal,
+                    "checkpoint_id": checkpoint["id"],
+                    "manifest_sha256": checkpoint["manifest_sha256"],
+                    "artifact_sha256": checkpoint["artifact_sha256"],
+                    "review_scope": "final_regression",
+                    "writable": True,
+                    "blocking": None,
+                    "cell": review_cell,
+                })
+            rows.append({"point": _point_projection(round_item, original_position, point), "cells": cells})
+    return rows
+
+
 async def _get_review_projection(
     db: AsyncSession,
     draft_id: str,
@@ -414,7 +485,13 @@ async def _get_review_projection(
             "ordinary_rows": await _project_original_round_rows(
                 db, lane_set, lanes, ready_checkpoints, cells_by_identity, round_position,
             ),
-            "final_regression_rows": [],
+            "final_regression_rows": await _project_final_regression_rows(
+                lane_set,
+                lanes,
+                ready_checkpoints,
+                cells_by_identity,
+                round_position,
+            ) if round_position == _final_round_position(lane_set.frozen_snapshot_json) else [],
         }
     legacy_lanes = []
     for lane in lanes:
