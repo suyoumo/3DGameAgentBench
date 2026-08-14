@@ -458,6 +458,8 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .authoring-review-workspace h3, .authoring-review-workspace h4 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.2; }
 .authoring-review-workspace p, .authoring-review-workspace label, .authoring-review-workspace summary { font-size: 14px; font-weight: 400; line-height: 1.5; }
 .review-selector label { font-size: 12px; }
+.review-note-label { font-size: 12px !important; font-weight: 400; line-height: 1.5; }
+.review-note-label textarea { font-size: 14px; font-weight: 400; line-height: 1.5; }
 .review-cell-identity, .review-point-hash, .review-save-status, .review-source-chip, .review-dirty-status, .review-frozen-adapter, .review-history li { font-size: 12px !important; font-weight: 400; line-height: 1.5; }
 .review-source-chip { width: max-content; border: 1px solid #888; border-radius: 8px; padding: 4px 8px; color: #aaa; }
 .manual-verdict-cell.verdict-pass { border-color: #4caf50; }

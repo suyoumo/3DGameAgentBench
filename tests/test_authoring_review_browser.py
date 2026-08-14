@@ -25,7 +25,7 @@ UI4_STATE_MATRIX = (
     {"id": "UI4-11", "fixture": {"stale": True}, "actions": ["render", "save-pass", "reapply"], "observable": "reapply", "expectation": "1", "negative": {"stale": False}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-12", "fixture": {"evidence": "linked"}, "actions": ["render"], "observable": "evidence-items", "expectation": "1", "negative": {"evidence": "empty"}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-13", "fixture": {"final": True}, "actions": ["render"], "observable": "final", "expectation": "1", "negative": {"final": False}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
-    {"id": "UI4-14", "fixture": {"invalid": True}, "actions": ["render"], "observable": "error", "expectation": "请选择已验证的 Checkpoint。", "negative": {}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-14", "fixture": {"invalid": True}, "actions": ["render"], "observable": "error", "expectation": "Checkpoint 无法验证；未提供预览或人工复核入口。", "negative": {}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-15", "fixture": {"read_error": True}, "actions": ["render"], "observable": "error", "expectation": "无法读取复核工作区。不会加载其他 Lane 的文件，也不会覆盖已有人工结论；请检查连接后刷新。", "negative": {}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-16", "fixture": {"history": "many-long"}, "actions": ["render", "open-history"], "observable": "text-contains", "expectation": "long-review-note", "negative": {"history": "empty"}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-17", "fixture": {"lanes": 2}, "actions": ["render"], "observable": "touch-target", "expectation": "44", "negative": {"lanes": 2, "fault_touch": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
@@ -404,6 +404,43 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
         finally:
             context.close()
 
+    def test_workspace_header_and_exact_checkpoint_recovery_copy(self):
+        context, page = self._page()
+        try:
+            header = page.evaluate("""() => {
+                const workspace = renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection);
+                document.body.appendChild(workspace);
+                return {html: workspace.outerHTML, text: workspace.innerText,
+                    noteSize: getComputedStyle(workspace.querySelector('.review-note-label')).fontSize};
+            }""")
+            self.assertIn('data-ui="review-workspace-header"', header["html"])
+            self.assertIn('class="review-lane-count"', header["html"])
+            self.assertIn('class="review-workspace-status"', header["html"])
+            self.assertIn("长程 Long-Horizon / 任务模式 / Checkpoint 回放与人工复核", header["text"])
+            self.assertIn("冻结任务：Review task · 修订版 7", header["text"])
+            self.assertIn("1 Lane", header["text"])
+            self.assertIn('aria-live="polite"', header["html"])
+            self.assertEqual(header["noteSize"], "12px")
+            copies = page.evaluate("""() => {
+                draftState.laneExecution = {lanes: [{lane_id: 'lane-1', checkpoints: []}]};
+                reviewState().selected = null; reviewState().projection = null;
+                const workspace = renderAuthoringReviewWorkspace(draftState.active);
+                document.body.appendChild(workspace);
+                return {empty: [...workspace.querySelectorAll('p')].filter(item => item.textContent === '该 Lane 的第 1 轮没有已验证的 Checkpoint，不能加载预览或保存人工结论。').length,
+                    unsafe: workspace.querySelectorAll('[data-ui=manual-verdict-cell], [data-ui="checkpoint-review-preview"] iframe').length};
+            }""")
+            self.assertEqual(copies["empty"], 2)
+            self.assertEqual(copies["unsafe"], 0)
+            invalid = page.evaluate("""() => {
+                reviewState().selected = {lane_id: 'lane-1', round_position: 1, checkpoint_id: 'checkpoint-1'};
+                const workspace = renderAuthoringReviewWorkspace(draftState.active, {...window.__reviewProjection, active_key: null});
+                document.body.appendChild(workspace);
+                return [...workspace.querySelectorAll('p')].filter(item => item.textContent === 'Checkpoint 无法验证；未提供预览或人工复核入口。').length;
+            }""")
+            self.assertEqual(invalid, 1)
+        finally:
+            context.close()
+
     def test_blank_reviewer_announces_requirement_and_returns_focus_to_reviewer(self):
         context, page = self._page()
         try:
@@ -450,6 +487,79 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
             self.assertEqual(page.evaluate("window.__reviewRequests"), ["checkpoint-1", "checkpoint-2"])
             self.assertEqual(page.evaluate("reviewState().activeKey.checkpoint_id"), "checkpoint-2")
             self.assertFalse(page.evaluate("reviewState().loading"))
+        finally:
+            context.close()
+
+    def test_stale_save_completion_clears_its_pending_key_after_checkpoint_switch(self):
+        context, page = self._page()
+        try:
+            page.evaluate("""() => {
+                draftState.laneExecution = {lanes: [{lane_id: 'lane-1', checkpoints: [
+                    {id: 'checkpoint-1', round_position: 1, publish_state: 'ready', preview_url: 'http://127.0.0.1:8401/authoring-checkpoints/review-set/lane-1/checkpoint-1/index.html'},
+                    {id: 'checkpoint-2', round_position: 2, publish_state: 'ready', preview_url: 'http://127.0.0.1:8401/authoring-checkpoints/review-set/lane-1/checkpoint-2/index.html'},
+                ]}]};
+                const response = (value, status = 200) => new Response(JSON.stringify(value), {status, headers: {'Content-Type': 'application/json'}});
+                const projectionFor = checkpointId => {
+                    const projection = structuredClone(window.__reviewProjection);
+                    const round = checkpointId === 'checkpoint-2' ? 2 : 1;
+                    const hash = checkpointId === 'checkpoint-2' ? 'b'.repeat(64) : 'a'.repeat(64);
+                    projection.active_key = {...projection.active_key, round_position: round, checkpoint_id: checkpointId, artifact_sha256: hash};
+                    projection.selected_preview_url = `http://127.0.0.1:8401/authoring-checkpoints/review-set/lane-1/${checkpointId}/index.html`;
+                    const item = projection.ordinary_rows[0].cells[0];
+                    item.checkpoint_id = checkpointId; item.artifact_sha256 = hash;
+                    item.cell.checkpoint_id = checkpointId; item.cell.artifact_sha256 = hash;
+                    return projection;
+                };
+                window.__reviewWrites = [];
+                window.fetch = (url, options = {}) => {
+                    const parsed = new URL(url, location.href);
+                    if (parsed.pathname.includes('/review/cells/')) {
+                        const checkpointId = parsed.pathname.includes('/checkpoint-2/') ? 'checkpoint-2' : 'checkpoint-1';
+                        window.__reviewWrites.push(checkpointId);
+                        const saved = projectionFor(checkpointId).ordinary_rows[0].cells[0].cell;
+                        saved.id = `saved-${checkpointId}`; saved.generation = 1;
+                        saved.latest_revision = {id: `revision-${checkpointId}`, generation: 1, reviewer_display_name: 'Author', verdict: 'pass', note: 'saved', server_recorded_at: '2026-08-14T00:00:00Z'};
+                        saved.history = [saved.latest_revision];
+                        if (checkpointId === 'checkpoint-1' && window.__reviewWrites.length === 1) return new Promise(resolve => { window.__releaseHeldSave = () => resolve(response(saved, 201)); });
+                        return Promise.resolve(response(saved, 201));
+                    }
+                    if (parsed.pathname.endsWith('/review')) return Promise.resolve(response(projectionFor(parsed.searchParams.get('checkpoint_id'))));
+                    return Promise.resolve(response({id: 'review-draft', revision: 7}));
+                };
+                reviewState().projection = window.__reviewProjection;
+                window.__staleSaveWorkspace = renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection);
+                document.body.appendChild(window.__staleSaveWorkspace);
+            }""")
+            page.evaluate("""() => {
+                const workspace = window.__staleSaveWorkspace;
+                reviewState().reviewerName = 'Author';
+                const radio = workspace.querySelector('input[type=radio][value=pass]');
+                radio.checked = true; radio.dispatchEvent(new Event('change', {bubbles: true}));
+                workspace.querySelector('[data-review-key]').click();
+            }""")
+            self.assertEqual(page.evaluate("Object.keys(reviewState().pending).length"), 1)
+            page.evaluate("Object.values(reviewState().forms).forEach(form => { form.dirty = true; })")
+            page.evaluate("requestReviewSelectionChange({lane_id: 'lane-1', round_position: 2, checkpoint_id: 'checkpoint-2'}, document.createElement('button'))")
+            page.get_by_role("button", name="丢弃并切换").click()
+            self.assertEqual(page.evaluate("reviewState().selected.checkpoint_id"), "checkpoint-2")
+            page.evaluate("window.__releaseHeldSave()")
+            page.wait_for_timeout(10)
+            self.assertEqual(page.evaluate("reviewState().selected.checkpoint_id"), "checkpoint-2")
+            self.assertEqual(page.evaluate("Object.keys(reviewState().pending).length"), 0)
+            restored = page.evaluate("""async () => {
+                reviewState().selected = {lane_id: 'lane-1', round_position: 1, checkpoint_id: 'checkpoint-1'};
+                reviewState().activeKey = null; reviewState().projection = null;
+                await loadAuthoringReview();
+                const workspace = renderAuthoringReviewWorkspace(draftState.active, reviewState().projection);
+                document.body.appendChild(workspace);
+                const save = workspace.querySelector('[data-review-key]');
+                return {active: reviewState().activeKey?.checkpoint_id, enabled: Boolean(save && !save.disabled)};
+            }""")
+            self.assertEqual(restored["active"], "checkpoint-1")
+            self.assertTrue(restored["enabled"])
+            page.evaluate("document.querySelector('[data-review-key]:not([disabled])').click()")
+            page.wait_for_timeout(30)
+            self.assertEqual(page.evaluate("window.__reviewWrites"), ["checkpoint-1", "checkpoint-1"])
         finally:
             context.close()
 
@@ -508,6 +618,8 @@ class AuthoringReviewLiteralMatrixBrowserTests(AuthoringReviewBrowserTests):
         if config.get("preview") == "invalid":
             projection["selected_preview_url"] = "http://127.0.0.1:8401/not-the-selected-checkpoint/index.html"
         page.evaluate("value => { window.__reviewProjection = value; reviewState().projection = value; reviewState().forms = {}; reviewState().stale = {}; reviewState().previewLoaded = false; }", projection)
+        if config.get("invalid"):
+            page.evaluate("() => { reviewState().selected = {lane_id: 'lane-1', round_position: 1, checkpoint_id: 'checkpoint-1'}; }")
         if config.get("read_error"):
             page.evaluate("() => { reviewState().readError = true; reviewState().status = '无法读取复核工作区。不会加载其他 Lane 的文件，也不会覆盖已有人工结论；请检查连接后刷新。'; }")
         if config.get("fault_min_width"):
