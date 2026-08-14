@@ -5,7 +5,7 @@ from unittest.mock import patch
 from sqlalchemy import func, select
 
 from app.models import AuthoringExportVersion, JudgeResult, ModelRun
-from tests.test_authoring_review import AuthoringRegressionChecklistTests
+from tests.test_authoring_review import AuthoringRegressionChecklistTests, AuthoringReviewIdentityInvariantTests
 
 
 class AuthoringExportTracerTests(AuthoringRegressionChecklistTests):
@@ -150,3 +150,38 @@ class AuthoringExportPreflightInvariantTests(AuthoringExportTracerTests):
                 return await session.scalar(select(func.count()).select_from(AuthoringExportVersion))
 
         self.assertEqual(asyncio.run(count_versions()), 1)
+
+
+class AuthoringExportTwoLaneTests(AuthoringReviewIdentityInvariantTests):
+    def _export_path(self, suffix: str = "") -> str:
+        return f"/api/drafts/{self.draft_id}/lane-sets/{self.lane_set_id}/export{suffix}"
+
+    def _review_path(self, lane_id: str, checkpoint_id: str) -> str:
+        return (
+            f"/api/drafts/{self.draft_id}/lane-sets/{self.lane_set_id}/review/cells/"
+            f"{lane_id}/1/{checkpoint_id}/{self.point_id}/original_round"
+        )
+
+    def test_two_lane_freeze_uses_server_ordinal_order_not_request_order(self):
+        asyncio.run(self._seed_second_lane())
+        with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
+            for lane_id, checkpoint_id in ((self.lane_id, self.checkpoint_id), (self.second_lane_id, self.second_checkpoint_id)):
+                saved = self.client.post(self._review_path(lane_id, checkpoint_id), json={
+                    "reviewer_display_name": "Ada",
+                    "verdict": "pass",
+                    "note": "reviewed",
+                    "expected_generation": 0,
+                })
+                self.assertEqual(saved.status_code, 201, saved.text)
+            preflight = self.client.post(self._export_path("/preflight"), json={
+                "selected_lane_ids": [self.second_lane_id, self.lane_id],
+            })
+        self.assertEqual(preflight.status_code, 200, preflight.text)
+        self.assertEqual(preflight.json()["state"], "ready_to_freeze")
+        frozen = self.client.post(self._export_path("/freeze"), json={
+            "selected_lane_ids": [self.second_lane_id, self.lane_id],
+            "expected_source_fingerprint": preflight.json()["source_fingerprint_sha256"],
+        })
+        self.assertEqual(frozen.status_code, 201, frozen.text)
+        self.assertEqual(frozen.json()["selected_lane_ids"], [self.lane_id, self.second_lane_id])
+        self.assertEqual([lane["id"] for lane in frozen.json()["frozen_source"]["lanes"]], [self.lane_id, self.second_lane_id])
