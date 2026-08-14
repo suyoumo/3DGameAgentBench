@@ -1,3 +1,4 @@
+import ast
 import json
 import threading
 import unittest
@@ -357,3 +358,12 @@ class AuthoringReviewLiteralMatrixBrowserTests(AuthoringReviewBrowserTests):
 
     def test_literal_ui4_matrix_positive_and_controlled_negative(self):
         self._run_ui4_matrix()
+
+    def test_matrix_is_literal_generic_complete_and_unsubstituted(self):
+        source = Path(__file__).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        methods = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+        matrix = next(node for node in tree.body if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "UI4_STATE_MATRIX" for target in node.targets))
+        self.assertIsInstance(matrix.value, ast.Tuple)
+        self.assertEqual(len(matrix.value.elts), 22)
+        self.assertIn("fresh_context", ast.get_source_segment(source, methods["_execute_ui4_row"]))

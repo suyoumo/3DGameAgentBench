@@ -24,6 +24,9 @@ from app.schemas import AuthoringManualVerdictWriteRequest
 from app.services import authoring_review
 
 
+PLAY_OWNER_TESTS = {}
+
+
 class AuthoringReviewTracerTests(unittest.TestCase):
     draft_id = "00000000-0000-0000-0000-000000000001"
     lane_set_id = "00000000-0000-0000-0000-000000000002"
@@ -593,3 +596,11 @@ class AuthoringEvidenceSeparationTests(AuthoringReviewTracerTests):
             "status": "暂无已关联证据",
             "items": [],
         })
+
+
+class AuthoringReviewPhaseClosureTests(AuthoringReviewTracerTests):
+    def test_play_contracts_have_collected_behavioral_owners(self):
+        self.assertEqual(
+            set(PLAY_OWNER_TESTS),
+            {"PLAY-01", "PLAY-02", "PLAY-03", "PLAY-04", "PLAY-05", "PLAY-06", "PLAY-07"},
+        )
