@@ -172,10 +172,10 @@ Use labelled fieldset/legend and native radios, persistent note label, explicit 
 | A3 | Reviewer/note bounds should follow existing text-length conventions; exact numbers remain discretionary. | DTO | Tests need final bounds. |
 | A4 | Authoring checkpoint-compatible automated evidence may initially be empty. | Drawer | UI must truthfully render empty read-only state, not manufacture evidence. |
 
-## Open Questions
+## Resolved Planning Decisions
 
-1. **Automated evidence join:** JudgeResult is linked to ModelRun, while inspected authoring checkpoint rows do not expose an evaluator-evidence foreign key. Implement manual ledger and truthful empty typed drawer first; only add a join proven by the same artifact hash. [VERIFIED: app/models.py:58-104,202-337; 04-CONTEXT.md D-01/D-16]
-2. **Exact text limits:** choose reviewer/note max lengths during plan Wave 0 and cover boundaries. [ASSUMED]
+1. **Automated evidence join:** JudgeResult is linked to ModelRun, while inspected authoring checkpoint rows do not expose an evaluator-evidence foreign key. Phase 4 implements the typed read-only drawer with a truthful empty state (`暂无已关联证据`) unless evidence can be joined by the exact checkpoint `artifact_sha256`; it never guesses, cross-run joins, preselects, or mutates a manual verdict. [VERIFIED: app/models.py:58-104,202-337; 04-CONTEXT.md D-01/D-16]
+2. **Exact text limits:** `reviewer_display_name` is trimmed, nonblank, and limited to 120 Unicode code points; `note` is plain text limited to 2000 Unicode code points and may be empty. The database uses text columns while Pydantic and the service enforce the same boundaries. Boundary tests cover 0/1/120/121 for reviewer attribution and 0/2000/2001 for notes. [RESOLVED: repository naming sizes plus Phase 4's bounded-input requirement]
 
 ## Environment Availability
 
