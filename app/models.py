@@ -197,6 +197,9 @@ class AuthoringLaneSet(Base):
         cascade="all, delete-orphan",
         order_by="AuthoringLane.ordinal",
     )
+    export_versions: Mapped[list["AuthoringExportVersion"]] = relationship(
+        back_populates="lane_set", cascade="all, delete-orphan", order_by="AuthoringExportVersion.created_at",
+    )
 
 
 class AuthoringLane(Base):
@@ -390,3 +393,49 @@ class AuthoringManualReviewRevision(Base):
     server_recorded_at: Mapped[datetime] = mapped_column(default=_now)
 
     cell: Mapped["AuthoringManualReviewCell"] = relationship(back_populates="revisions")
+
+
+class AuthoringExportVersion(Base):
+    __tablename__ = "authoring_export_versions"
+    __table_args__ = (UniqueConstraint("lane_set_id", "source_fingerprint_sha256", name="uq_authoring_export_fingerprint"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    draft_id: Mapped[str] = mapped_column(String(36), ForeignKey("draft_tasks.id"), nullable=False)
+    lane_set_id: Mapped[str] = mapped_column(String(36), ForeignKey("authoring_lane_sets.id"), nullable=False)
+    draft_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_fingerprint_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    selected_lane_ids_json: Mapped[list] = mapped_column(JSON, nullable=False)
+    frozen_source_json: Mapped[dict] = mapped_column(JSON, nullable=False)
+    state: Mapped[str] = mapped_column(String(20), nullable=False, default="frozen")
+    state_generation: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    archive_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    archive_size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    manifest_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    download_name: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    failure_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(default=_now)
+    updated_at: Mapped[datetime] = mapped_column(default=_now, onupdate=_now)
+    ready_at: Mapped[datetime | None] = mapped_column(nullable=True)
+
+    lane_set: Mapped["AuthoringLaneSet"] = relationship(back_populates="export_versions")
+    events: Mapped[list["AuthoringExportEvent"]] = relationship(
+        back_populates="export_version", cascade="all, delete-orphan", order_by="AuthoringExportEvent.sequence",
+    )
+
+
+class AuthoringExportEvent(Base):
+    __tablename__ = "authoring_export_events"
+    __table_args__ = (UniqueConstraint("export_version_id", "sequence", name="uq_authoring_export_event_sequence"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    export_version_id: Mapped[str] = mapped_column(String(36), ForeignKey("authoring_export_versions.id"), nullable=False)
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    event_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    from_state: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    to_state: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    reason_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    state_generation: Mapped[int] = mapped_column(Integer, nullable=False)
+    metadata_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    occurred_at: Mapped[datetime] = mapped_column(default=_now)
+
+    export_version: Mapped["AuthoringExportVersion"] = relationship(back_populates="events")

@@ -30,8 +30,12 @@ from app.schemas import (
     AuthoringManualVerdictWriteRequest,
     AuthoringReviewProjectionResponse,
     AuthoringReviewReadQuery,
+    AuthoringExportFreezeRequest,
+    AuthoringExportPreflightRequest,
+    AuthoringExportPreflightResponse,
+    AuthoringExportVersionResponse,
 )
-from app.services import authoring_execution, authoring_lanes, authoring_review, task_authoring
+from app.services import authoring_execution, authoring_exports, authoring_lanes, authoring_review, task_authoring
 
 
 router = APIRouter(prefix="/api/drafts", tags=["drafts"])
@@ -54,6 +58,14 @@ def _review_error(error: authoring_review.AuthoringReviewError) -> HTTPException
         detail["current"] = error.current
     if error.recovery_actions is not None:
         detail["recovery_actions"] = error.recovery_actions
+    return HTTPException(status_code=statuses.get(error.code, 422), detail=detail)
+
+
+def _export_error(error: authoring_exports.AuthoringExportError) -> HTTPException:
+    statuses = {"not_found": 404, "stale_fingerprint": 409}
+    detail = {"code": error.code}
+    if error.issues:
+        detail["issues"] = error.issues
     return HTTPException(status_code=statuses.get(error.code, 422), detail=detail)
 
 
@@ -103,6 +115,47 @@ async def get_authoring_execution(draft_id: str, lane_set_id: str, request: Requ
         return await authoring_execution.get_execution_projection(db, draft_id, lane_set_id)
     except authoring_execution.AuthoringExecutionError as error:
         raise _execution_error(error) from error
+
+
+@router.post("/{draft_id}/lane-sets/{lane_set_id}/export/preflight", response_model=AuthoringExportPreflightResponse)
+async def preflight_authoring_export(
+    draft_id: str,
+    lane_set_id: str,
+    payload: AuthoringExportPreflightRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await authoring_exports.preflight_export(db, draft_id, lane_set_id, payload.selected_lane_ids)
+    except authoring_exports.AuthoringExportError as error:
+        raise _export_error(error) from error
+
+
+@router.post("/{draft_id}/lane-sets/{lane_set_id}/export/freeze", response_model=AuthoringExportVersionResponse, status_code=status.HTTP_201_CREATED)
+async def freeze_authoring_export(
+    draft_id: str,
+    lane_set_id: str,
+    payload: AuthoringExportFreezeRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await authoring_exports.freeze_export(
+            db, draft_id, lane_set_id, payload.selected_lane_ids, payload.expected_source_fingerprint,
+        )
+    except authoring_exports.AuthoringExportError as error:
+        raise _export_error(error) from error
+
+
+@router.get("/{draft_id}/lane-sets/{lane_set_id}/export/{version_id}", response_model=AuthoringExportVersionResponse)
+async def get_authoring_export(
+    draft_id: str,
+    lane_set_id: str,
+    version_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await authoring_exports.get_export_version(db, draft_id, lane_set_id, version_id)
+    except authoring_exports.AuthoringExportError as error:
+        raise _export_error(error) from error
 
 
 @router.get("/{draft_id}/lane-sets/{lane_set_id}/review", response_model=AuthoringReviewProjectionResponse)

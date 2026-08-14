@@ -526,3 +526,50 @@ class AuthoringReviewProjectionResponse(BaseModel):
     selected_preview_url: str | None = None
     ordinary_rows: list[AuthoringReviewRowResponse] = Field(default_factory=list)
     final_regression_rows: list[AuthoringReviewRowResponse] = Field(default_factory=list)
+
+
+class AuthoringExportPreflightRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    selected_lane_ids: list[str] = Field(min_length=1, max_length=2)
+
+    @model_validator(mode="after")
+    def selected_lanes_are_distinct(self):
+        if len(set(self.selected_lane_ids)) != len(self.selected_lane_ids):
+            raise ValueError("selected lanes must be distinct")
+        return self
+
+
+class AuthoringExportFreezeRequest(AuthoringExportPreflightRequest):
+    expected_source_fingerprint: str = Field(min_length=64, max_length=64)
+
+
+class AuthoringExportIssueResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str
+    location: dict
+    recovery_actions: list[str]
+
+
+class AuthoringExportPreflightResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    state: Literal["blocked", "ready_to_freeze"]
+    source_fingerprint_sha256: str
+    blockers: list[AuthoringExportIssueResponse] = Field(default_factory=list)
+    warnings: list[AuthoringExportIssueResponse] = Field(default_factory=list)
+
+
+class AuthoringExportVersionResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    draft_id: str
+    lane_set_id: str
+    draft_revision: int
+    source_fingerprint_sha256: str
+    selected_lane_ids: list[str]
+    frozen_source: dict
+    state: Literal["frozen", "building", "ready", "failed"]
+    state_generation: int
