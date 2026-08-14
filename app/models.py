@@ -236,6 +236,9 @@ class AuthoringLane(Base):
     checkpoints: Mapped[list["AuthoringCheckpoint"]] = relationship(
         back_populates="lane", cascade="all, delete-orphan", order_by="AuthoringCheckpoint.round_position",
     )
+    manual_review_cells: Mapped[list["AuthoringManualReviewCell"]] = relationship(
+        back_populates="lane", cascade="all, delete-orphan",
+    )
 
 
 class AuthoringLaneExecution(Base):
@@ -335,3 +338,55 @@ class AuthoringCheckpoint(Base):
 
     lane: Mapped["AuthoringLane"] = relationship(back_populates="checkpoints")
     attempt: Mapped["AuthoringRoundAttempt"] = relationship(back_populates="checkpoint")
+    manual_review_cells: Mapped[list["AuthoringManualReviewCell"]] = relationship(
+        back_populates="checkpoint", cascade="all, delete-orphan",
+    )
+
+
+class AuthoringManualReviewCell(Base):
+    __tablename__ = "authoring_manual_review_cells"
+    __table_args__ = (
+        UniqueConstraint(
+            "draft_id", "lane_set_id", "frozen_revision", "lane_id", "original_round_id",
+            "checkpoint_id", "artifact_sha256", "scoring_point_id", "scoring_point_content_sha256",
+            "review_scope", name="uq_authoring_manual_review_cell_identity",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    draft_id: Mapped[str] = mapped_column(String(36), ForeignKey("draft_tasks.id"), nullable=False)
+    lane_set_id: Mapped[str] = mapped_column(String(36), ForeignKey("authoring_lane_sets.id"), nullable=False)
+    frozen_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    lane_id: Mapped[str] = mapped_column(String(36), ForeignKey("authoring_lanes.id"), nullable=False)
+    original_round_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    original_round_position: Mapped[int] = mapped_column(Integer, nullable=False)
+    checkpoint_id: Mapped[str] = mapped_column(String(36), ForeignKey("authoring_checkpoints.id"), nullable=False)
+    manifest_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    artifact_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    scoring_point_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    scoring_point_content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    review_scope: Mapped[str] = mapped_column(String(30), nullable=False)
+    generation: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(default=_now)
+    updated_at: Mapped[datetime] = mapped_column(default=_now, onupdate=_now)
+
+    lane: Mapped["AuthoringLane"] = relationship(back_populates="manual_review_cells")
+    checkpoint: Mapped["AuthoringCheckpoint"] = relationship(back_populates="manual_review_cells")
+    revisions: Mapped[list["AuthoringManualReviewRevision"]] = relationship(
+        back_populates="cell", cascade="all, delete-orphan", order_by="AuthoringManualReviewRevision.generation",
+    )
+
+
+class AuthoringManualReviewRevision(Base):
+    __tablename__ = "authoring_manual_review_revisions"
+    __table_args__ = (UniqueConstraint("cell_id", "generation", name="uq_authoring_manual_review_revision_generation"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    cell_id: Mapped[str] = mapped_column(String(36), ForeignKey("authoring_manual_review_cells.id"), nullable=False)
+    generation: Mapped[int] = mapped_column(Integer, nullable=False)
+    reviewer_display_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    verdict: Mapped[str] = mapped_column(String(20), nullable=False)
+    note: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    server_recorded_at: Mapped[datetime] = mapped_column(default=_now)
+
+    cell: Mapped["AuthoringManualReviewCell"] = relationship(back_populates="revisions")

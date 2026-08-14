@@ -2,6 +2,7 @@ import asyncio
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -19,6 +20,14 @@ from app.models import (
 
 
 class AuthoringReviewTracerTests(unittest.TestCase):
+    draft_id = "00000000-0000-0000-0000-000000000001"
+    lane_set_id = "00000000-0000-0000-0000-000000000002"
+    lane_id = "00000000-0000-0000-0000-000000000003"
+    checkpoint_id = "00000000-0000-0000-0000-000000000004"
+    attempt_id = "00000000-0000-0000-0000-000000000005"
+    round_id = "00000000-0000-0000-0000-000000000006"
+    point_id = "00000000-0000-0000-0000-000000000007"
+
     def setUp(self):
         self.temporary_directory = tempfile.TemporaryDirectory()
         database_path = Path(self.temporary_directory.name) / "review.db"
@@ -46,13 +55,13 @@ class AuthoringReviewTracerTests(unittest.TestCase):
 
     async def _seed_review_target(self):
         frozen_snapshot = {
-            "id": "draft-1",
+            "id": self.draft_id,
             "revision": 3,
             "rounds": [{
-                "id": "round-1",
+                "id": self.round_id,
                 "position": 0,
                 "scoring_points": [{
-                    "id": "point-1",
+                    "id": self.point_id,
                     "point_id": "P-1",
                     "category": "new",
                     "operation": "Move the avatar",
@@ -61,16 +70,16 @@ class AuthoringReviewTracerTests(unittest.TestCase):
             }],
         }
         async with self.sessions.begin() as session:
-            session.add(DraftTask(id="draft-1", title="Frozen review draft", revision=3, validation_status="ready"))
+            session.add(DraftTask(id=self.draft_id, title="Frozen review draft", revision=3, validation_status="ready"))
             session.add(AuthoringLaneSet(
-                id="lane-set-1",
-                draft_id="draft-1",
+                id=self.lane_set_id,
+                draft_id=self.draft_id,
                 draft_revision=3,
                 frozen_snapshot_json=frozen_snapshot,
             ))
             session.add(AuthoringLane(
-                id="lane-1",
-                lane_set_id="lane-set-1",
+                id=self.lane_id,
+                lane_set_id=self.lane_set_id,
                 ordinal=1,
                 label="Lane 1",
                 adapter_id="fixture-adapter",
@@ -83,8 +92,8 @@ class AuthoringReviewTracerTests(unittest.TestCase):
                 checkpoint_namespace="checkpoint-namespace-1",
             ))
             session.add(AuthoringRoundAttempt(
-                id="attempt-1",
-                lane_id="lane-1",
+                id=self.attempt_id,
+                lane_id=self.lane_id,
                 round_position=1,
                 attempt_ordinal=1,
                 prompt_sha256="p" * 64,
@@ -94,10 +103,10 @@ class AuthoringReviewTracerTests(unittest.TestCase):
                 owner_token="owner-token",
             ))
             session.add(AuthoringCheckpoint(
-                id="checkpoint-1",
-                lane_id="lane-1",
+                id=self.checkpoint_id,
+                lane_id=self.lane_id,
                 round_position=1,
-                attempt_id="attempt-1",
+                attempt_id=self.attempt_id,
                 prompt_sha256="p" * 64,
                 manifest_sha256="m" * 64,
                 artifact_sha256="a" * 64,
@@ -108,34 +117,35 @@ class AuthoringReviewTracerTests(unittest.TestCase):
 
     def test_save_one_original_round_cell_and_reload_provenance(self):
         path = (
-            "/api/drafts/draft-1/lane-sets/lane-set-1/review/cells/"
-            "lane-1/1/checkpoint-1/point-1/original_round"
+            f"/api/drafts/{self.draft_id}/lane-sets/{self.lane_set_id}/review/cells/"
+            f"{self.lane_id}/1/{self.checkpoint_id}/{self.point_id}/original_round"
         )
-        response = self.client.post(path, json={
-            "reviewer_display_name": "  Ada Lovelace  ",
-            "verdict": "untested",
-            "note": "Checkpoint loads after the fixture run.",
-            "expected_generation": 0,
-        })
-        self.assertEqual(response.status_code, 201, response.text)
-        saved = response.json()
-        self.assertEqual(saved["generation"], 1)
-        self.assertEqual(saved["latest_revision"]["reviewer_display_name"], "Ada Lovelace")
-        self.assertEqual(saved["latest_revision"]["verdict"], "untested")
-        self.assertEqual(saved["original_round_id"], "round-1")
-        self.assertEqual(saved["artifact_sha256"], "a" * 64)
-        self.assertEqual(saved["manifest_sha256"], "m" * 64)
-        self.assertEqual(saved["adapter_id"], "fixture-adapter")
-        self.assertEqual(saved["adapter_version"], "fixture 1.0")
-        self.assertTrue(saved["scoring_point_content_sha256"])
+        with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
+            response = self.client.post(path, json={
+                "reviewer_display_name": "  Ada Lovelace  ",
+                "verdict": "untested",
+                "note": "Checkpoint loads after the fixture run.",
+                "expected_generation": 0,
+            })
+            self.assertEqual(response.status_code, 201, response.text)
+            saved = response.json()
+            self.assertEqual(saved["generation"], 1)
+            self.assertEqual(saved["latest_revision"]["reviewer_display_name"], "Ada Lovelace")
+            self.assertEqual(saved["latest_revision"]["verdict"], "untested")
+            self.assertEqual(saved["original_round_id"], self.round_id)
+            self.assertEqual(saved["artifact_sha256"], "a" * 64)
+            self.assertEqual(saved["manifest_sha256"], "m" * 64)
+            self.assertEqual(saved["adapter_id"], "fixture-adapter")
+            self.assertEqual(saved["adapter_version"], "fixture 1.0")
+            self.assertTrue(saved["scoring_point_content_sha256"])
 
-        reopened = self.client.get("/api/drafts/draft-1/lane-sets/lane-set-1/review")
-        self.assertEqual(reopened.status_code, 200, reopened.text)
-        cell = reopened.json()["lanes"][0]["cells"][0]
-        self.assertEqual(cell["id"], saved["id"])
-        self.assertEqual(cell["generation"], 1)
-        self.assertEqual(cell["latest_revision"], saved["latest_revision"])
-        self.assertEqual(cell["review_scope"], "original_round")
+            reopened = self.client.get(f"/api/drafts/{self.draft_id}/lane-sets/{self.lane_set_id}/review")
+            self.assertEqual(reopened.status_code, 200, reopened.text)
+            cell = reopened.json()["lanes"][0]["cells"][0]
+            self.assertEqual(cell["id"], saved["id"])
+            self.assertEqual(cell["generation"], 1)
+            self.assertEqual(cell["latest_revision"], saved["latest_revision"])
+            self.assertEqual(cell["review_scope"], "original_round")
 
 
 class AuthoringReviewIdentityInvariantTests(unittest.TestCase):

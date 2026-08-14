@@ -1,0 +1,202 @@
+"""Manual authoring-review cells kept separate from evaluator scoring records."""
+
+import hashlib
+import json
+from datetime import timezone
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.models import (
+    AuthoringLane,
+    AuthoringLaneSet,
+    AuthoringManualReviewCell,
+    AuthoringManualReviewRevision,
+)
+from app.schemas import AuthoringManualVerdictWriteRequest
+from app.services import authoring_execution
+
+
+class AuthoringReviewError(ValueError):
+    def __init__(self, code: str):
+        self.code = code
+        super().__init__(code)
+
+
+def _scoring_point_content_sha256(point: dict) -> str:
+    payload = {
+        "point_id": point["point_id"],
+        "category": point["category"],
+        "operation": point["operation"],
+        "expected_result": point["expected_result"],
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def _review_round(snapshot: dict, round_position: int) -> dict:
+    for index, round_item in enumerate(snapshot.get("rounds", []), start=1):
+        if round_item.get("position", index - 1) + 1 == round_position:
+            return round_item
+    raise AuthoringReviewError("round_not_found")
+
+
+def _serialize_review_revision(revision: AuthoringManualReviewRevision) -> dict:
+    return {
+        "id": revision.id,
+        "generation": revision.generation,
+        "reviewer_display_name": revision.reviewer_display_name,
+        "verdict": revision.verdict,
+        "note": revision.note,
+        "server_recorded_at": revision.server_recorded_at if revision.server_recorded_at.tzinfo else revision.server_recorded_at.replace(tzinfo=timezone.utc),
+    }
+
+
+def _serialize_review_cell(cell: AuthoringManualReviewCell, lane: AuthoringLane) -> dict:
+    history = [_serialize_review_revision(item) for item in sorted(cell.revisions, key=lambda item: item.generation, reverse=True)]
+    return {
+        "id": cell.id,
+        "generation": cell.generation,
+        "draft_id": cell.draft_id,
+        "lane_set_id": cell.lane_set_id,
+        "frozen_revision": cell.frozen_revision,
+        "lane_id": cell.lane_id,
+        "lane_ordinal": lane.ordinal,
+        "original_round_id": cell.original_round_id,
+        "original_round_position": cell.original_round_position,
+        "checkpoint_id": cell.checkpoint_id,
+        "manifest_sha256": cell.manifest_sha256,
+        "artifact_sha256": cell.artifact_sha256,
+        "scoring_point_id": cell.scoring_point_id,
+        "scoring_point_content_sha256": cell.scoring_point_content_sha256,
+        "review_scope": cell.review_scope,
+        "adapter_id": lane.adapter_id,
+        "adapter_version": lane.adapter_version,
+        "latest_revision": history[0],
+        "history": history,
+    }
+
+
+async def _resolve_review_target(
+    db: AsyncSession,
+    draft_id: str,
+    lane_set_id: str,
+    lane_id: str,
+    round_position: int,
+    checkpoint_id: str,
+    scoring_point_id: str,
+    review_scope: str,
+) -> tuple[AuthoringLaneSet, AuthoringLane, dict, dict]:
+    if review_scope not in {"original_round", "final_regression"}:
+        raise AuthoringReviewError("invalid_review_scope")
+    execution = await authoring_execution.get_execution_projection(db, draft_id, lane_set_id)
+    lane_projection = next((item for item in execution["lanes"] if item["lane_id"] == lane_id), None)
+    checkpoint_projection = next(
+        (item for item in (lane_projection or {}).get("checkpoints", []) if item["id"] == checkpoint_id and item["round_position"] == round_position and item.get("preview_url")),
+        None,
+    )
+    if checkpoint_projection is None:
+        raise AuthoringReviewError("checkpoint_not_ready")
+    result = await db.execute(
+        select(AuthoringLaneSet)
+        .where(AuthoringLaneSet.id == lane_set_id, AuthoringLaneSet.draft_id == draft_id)
+        .options(selectinload(AuthoringLaneSet.lanes))
+    )
+    lane_set = result.unique().scalar_one_or_none()
+    lane = next((item for item in (lane_set.lanes if lane_set else []) if item.id == lane_id), None)
+    if lane_set is None or lane is None:
+        raise AuthoringReviewError("not_found")
+    round_item = _review_round(lane_set.frozen_snapshot_json, round_position)
+    point = next((item for item in round_item.get("scoring_points", []) if item.get("id") == scoring_point_id), None)
+    if point is None:
+        raise AuthoringReviewError("scoring_point_not_found")
+    return lane_set, lane, round_item, {**checkpoint_projection, "point": point}
+
+
+async def save_manual_verdict(
+    db: AsyncSession,
+    draft_id: str,
+    lane_set_id: str,
+    lane_id: str,
+    round_position: int,
+    checkpoint_id: str,
+    scoring_point_id: str,
+    review_scope: str,
+    payload: AuthoringManualVerdictWriteRequest,
+) -> dict:
+    reviewer = payload.reviewer_display_name.strip()
+    if not 1 <= len(reviewer) <= 120 or len(payload.note) > 2000:
+        raise AuthoringReviewError("invalid_manual_verdict")
+    lane_set, lane, round_item, target = await _resolve_review_target(
+        db, draft_id, lane_set_id, lane_id, round_position, checkpoint_id, scoring_point_id, review_scope,
+    )
+    point = target["point"]
+    content_sha256 = _scoring_point_content_sha256(point)
+    result = await db.execute(
+        select(AuthoringManualReviewCell)
+        .where(
+            AuthoringManualReviewCell.draft_id == draft_id,
+            AuthoringManualReviewCell.lane_set_id == lane_set_id,
+            AuthoringManualReviewCell.frozen_revision == lane_set.draft_revision,
+            AuthoringManualReviewCell.lane_id == lane_id,
+            AuthoringManualReviewCell.original_round_id == round_item["id"],
+            AuthoringManualReviewCell.checkpoint_id == checkpoint_id,
+            AuthoringManualReviewCell.artifact_sha256 == target["artifact_sha256"],
+            AuthoringManualReviewCell.scoring_point_id == scoring_point_id,
+            AuthoringManualReviewCell.scoring_point_content_sha256 == content_sha256,
+            AuthoringManualReviewCell.review_scope == review_scope,
+        )
+        .options(selectinload(AuthoringManualReviewCell.revisions))
+    )
+    cell = result.unique().scalar_one_or_none()
+    if cell is None:
+        if payload.expected_generation != 0:
+            raise AuthoringReviewError("stale_generation")
+        cell = AuthoringManualReviewCell(
+            draft_id=draft_id, lane_set_id=lane_set_id, frozen_revision=lane_set.draft_revision,
+            lane_id=lane_id, original_round_id=round_item["id"], original_round_position=round_position,
+            checkpoint_id=checkpoint_id, manifest_sha256=target["manifest_sha256"], artifact_sha256=target["artifact_sha256"],
+            scoring_point_id=scoring_point_id, scoring_point_content_sha256=content_sha256, review_scope=review_scope,
+            generation=0,
+        )
+        db.add(cell)
+        await db.flush()
+    if cell.generation != payload.expected_generation:
+        raise AuthoringReviewError("stale_generation")
+    cell.generation += 1
+    revision = AuthoringManualReviewRevision(
+        cell_id=cell.id, generation=cell.generation, reviewer_display_name=reviewer, verdict=payload.verdict, note=payload.note,
+    )
+    db.add(revision)
+    await db.commit()
+    await db.refresh(cell, attribute_names=["revisions"])
+    return _serialize_review_cell(cell, lane)
+
+
+async def get_review_projection(db: AsyncSession, draft_id: str, lane_set_id: str) -> dict:
+    result = await db.execute(
+        select(AuthoringLaneSet)
+        .where(AuthoringLaneSet.id == lane_set_id, AuthoringLaneSet.draft_id == draft_id)
+        .options(selectinload(AuthoringLaneSet.lanes))
+    )
+    lane_set = result.unique().scalar_one_or_none()
+    if lane_set is None:
+        raise AuthoringReviewError("not_found")
+    cells_result = await db.execute(
+        select(AuthoringManualReviewCell)
+        .where(AuthoringManualReviewCell.lane_set_id == lane_set_id)
+        .options(selectinload(AuthoringManualReviewCell.revisions))
+    )
+    cells_by_lane: dict[str, list[AuthoringManualReviewCell]] = {}
+    for cell in cells_result.unique().scalars():
+        cells_by_lane.setdefault(cell.lane_id, []).append(cell)
+    lanes = []
+    for lane in sorted(lane_set.lanes, key=lambda item: item.ordinal):
+        lanes.append({
+            "id": lane.id,
+            "ordinal": lane.ordinal,
+            "adapter_id": lane.adapter_id,
+            "adapter_version": lane.adapter_version,
+            "cells": [_serialize_review_cell(cell, lane) for cell in cells_by_lane.get(lane.id, [])],
+        })
+    return {"draft_id": draft_id, "lane_set_id": lane_set_id, "draft_revision": lane_set.draft_revision, "lanes": lanes}

@@ -25,8 +25,12 @@ from app.schemas import (
     AuthoringResumeLaneRequest,
     AuthoringExecutionEventsQuery,
     AuthoringExecutionReadQuery,
+    AuthoringManualReviewCellResponse,
+    AuthoringManualVerdictWriteRequest,
+    AuthoringReviewProjectionResponse,
+    AuthoringReviewReadQuery,
 )
-from app.services import authoring_execution, authoring_lanes, task_authoring
+from app.services import authoring_execution, authoring_lanes, authoring_review, task_authoring
 
 
 router = APIRouter(prefix="/api/drafts", tags=["drafts"])
@@ -39,6 +43,11 @@ def _lane_error(error: authoring_lanes.LaneSetupError) -> HTTPException:
 
 def _execution_error(error: authoring_execution.AuthoringExecutionError) -> HTTPException:
     statuses = {"not_found": 404, "stale_revision": 409, "stale_state": 409, "adapter_unavailable": 503}
+    return HTTPException(status_code=statuses.get(error.code, 422), detail={"code": error.code})
+
+
+def _review_error(error: authoring_review.AuthoringReviewError) -> HTTPException:
+    statuses = {"not_found": 404, "checkpoint_not_ready": 409, "stale_generation": 409}
     return HTTPException(status_code=statuses.get(error.code, 422), detail={"code": error.code})
 
 
@@ -88,6 +97,41 @@ async def get_authoring_execution(draft_id: str, lane_set_id: str, request: Requ
         return await authoring_execution.get_execution_projection(db, draft_id, lane_set_id)
     except authoring_execution.AuthoringExecutionError as error:
         raise _execution_error(error) from error
+
+
+@router.get("/{draft_id}/lane-sets/{lane_set_id}/review", response_model=AuthoringReviewProjectionResponse)
+async def get_authoring_review(draft_id: str, lane_set_id: str, request: Request, db: AsyncSession = Depends(get_db)):
+    try:
+        AuthoringReviewReadQuery.model_validate(dict(request.query_params))
+        return await authoring_review.get_review_projection(db, draft_id, lane_set_id)
+    except ValidationError as error:
+        raise HTTPException(status_code=422, detail=error.errors()) from error
+    except authoring_review.AuthoringReviewError as error:
+        raise _review_error(error) from error
+
+
+@router.post(
+    "/{draft_id}/lane-sets/{lane_set_id}/review/cells/{lane_id}/{round_position}/{checkpoint_id}/{scoring_point_id}/{review_scope}",
+    response_model=AuthoringManualReviewCellResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def save_authoring_manual_verdict(
+    draft_id: str,
+    lane_set_id: str,
+    lane_id: str,
+    round_position: int,
+    checkpoint_id: str,
+    scoring_point_id: str,
+    review_scope: str,
+    payload: AuthoringManualVerdictWriteRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await authoring_review.save_manual_verdict(
+            db, draft_id, lane_set_id, lane_id, round_position, checkpoint_id, scoring_point_id, review_scope, payload,
+        )
+    except authoring_review.AuthoringReviewError as error:
+        raise _review_error(error) from error
 
 
 @router.get("/{draft_id}/lane-sets/{lane_set_id}/execution/events")

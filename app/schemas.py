@@ -379,3 +379,70 @@ class AuthoringExecutionResponse(BaseModel):
     draft_id: str
     draft_revision: int
     lanes: list[AuthoringLaneExecutionResponse]
+
+
+class AuthoringReviewReadQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class AuthoringManualVerdictWriteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reviewer_display_name: str
+    verdict: Literal["pass", "fail", "untested"]
+    note: str = ""
+    expected_generation: int = Field(ge=0)
+
+
+class AuthoringManualReviewRevisionResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    generation: int
+    reviewer_display_name: str
+    verdict: Literal["pass", "fail", "untested"]
+    note: str
+    server_recorded_at: datetime
+
+
+class AuthoringManualReviewCellResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    generation: int
+    draft_id: str
+    lane_set_id: str
+    frozen_revision: int
+    lane_id: str
+    lane_ordinal: int
+    original_round_id: str
+    original_round_position: int
+    checkpoint_id: str
+    manifest_sha256: str
+    artifact_sha256: str
+    scoring_point_id: str
+    scoring_point_content_sha256: str
+    review_scope: Literal["original_round", "final_regression"]
+    adapter_id: str
+    adapter_version: str
+    latest_revision: AuthoringManualReviewRevisionResponse
+    history: list[AuthoringManualReviewRevisionResponse] = Field(default_factory=list)
+
+
+class AuthoringReviewLaneResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    ordinal: int
+    adapter_id: str
+    adapter_version: str
+    cells: list[AuthoringManualReviewCellResponse] = Field(default_factory=list)
+
+
+class AuthoringReviewProjectionResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    draft_id: str
+    lane_set_id: str
+    draft_revision: int
+    lanes: list[AuthoringReviewLaneResponse]
