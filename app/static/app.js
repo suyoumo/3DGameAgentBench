@@ -17,7 +17,7 @@ let draftState = {
     openSequence: 0, historySequence: 0, listSequence: 0, longHorizonMode: null,
     blockedDeleteId: null, workspaceGeneration: 0,
     laneMode: false, laneSequence: 0, laneTargetId: null, laneAdapters: [], laneSelection: [],
-    laneSet: null, laneBinding: null, laneExecution: null, laneStatus: '', lanePending: false, lanePendingById: {}, laneReadError: false, laneNeedsRefresh: false,
+    laneSet: null, laneBinding: null, laneExecution: null, laneEventGeneration: 0, laneStatus: '', lanePending: false, lanePendingById: {}, laneReadError: false, laneNeedsRefresh: false,
 };
 
 function replaceActiveDraft(draft) {
@@ -703,6 +703,7 @@ async function enterLaneMode() {
     draftState.laneSet = null;
     draftState.laneBinding = null;
     draftState.laneExecution = null;
+    draftState.laneEventGeneration = 0;
     draftState.lanePending = false;
     draftState.lanePendingById = {};
     draftState.laneReadError = false;
@@ -1104,9 +1105,19 @@ async function loadLaneExecution(draft = draftState.active, sequence = draftStat
         if (!response.ok) throw new Error('execution projection failed');
         const projection = await response.json();
         if (!laneOperationIsCurrent(sequence, draft) || !executionProjectionIsCurrent(projection, draft)) return;
+        const focusedLane = document.activeElement?.closest?.('[data-ui="execution-lane"]')?.dataset.lane;
+        const previous = draftState.laneExecution;
+        const terminalFocusLane = focusedLane && previous?.lanes?.some(lane => lane.lane_id === focusedLane && ['starting', 'running', 'publishing', 'cancelling'].includes(lane.status))
+            && projection.lanes?.some(lane => lane.lane_id === focusedLane && !['starting', 'running', 'publishing', 'cancelling'].includes(lane.status)) ? focusedLane : null;
         draftState.laneExecution = projection;
+        draftState.laneEventGeneration = Math.max(draftState.laneEventGeneration || 0, ...projection.lanes.map(lane => lane.state_generation || 0));
         draftState.laneReadError = false;
         renderLaneWorkspace();
+        if (terminalFocusLane) {
+            const status = [...document.querySelectorAll('[data-ui="execution-lane"]')]
+                .find(card => card.dataset.lane === terminalFocusLane)?.querySelector('[data-ui="lane-status"]');
+            if (status) { status.tabIndex = -1; status.focus(); }
+        }
         subscribeLaneExecution(draft, projection);
     } catch (_) {
         if (laneOperationIsCurrent(sequence, draft)) { draftState.laneReadError = true; draftState.laneStatus = '\u65e0\u6cd5\u8bfb\u53d6 Lane \u6267\u884c\u72b6\u6001\u3002\u8bf7\u68c0\u67e5\u8fde\u63a5\u540e\u5237\u65b0\u3002'; renderLaneWorkspace(); }
@@ -1119,7 +1130,8 @@ function subscribeLaneExecution(draft, projection) {
     source.onmessage = event => {
         try {
             const payload = JSON.parse(event.data);
-            if (payload.draft_id !== draft.id || payload.draft_revision !== draft.revision || payload.lane_set_id !== draftState.laneSet?.id || !laneOperationIsCurrent(draftState.laneSequence, draft)) return;
+            if (payload.draft_id !== draft.id || payload.draft_revision !== draft.revision || payload.lane_set_id !== draftState.laneSet?.id || !laneOperationIsCurrent(draftState.laneSequence, draft) || !Number.isInteger(payload.state_generation) || payload.state_generation <= (draftState.laneEventGeneration || 0)) return;
+            draftState.laneEventGeneration = payload.state_generation;
             source.close(); loadLaneExecution(draft);
         } catch (_) { return; }
     };
