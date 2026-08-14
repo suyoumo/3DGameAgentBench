@@ -77,6 +77,18 @@ def _serialize_review_cell(cell: AuthoringManualReviewCell, lane: AuthoringLane)
     }
 
 
+def _empty_cell_projection(lane_set: AuthoringLaneSet, lane: AuthoringLane, checkpoint: dict, round_item: dict, point: dict) -> dict:
+    return {
+        "id": None, "generation": 0, "draft_id": lane_set.draft_id, "lane_set_id": lane_set.id,
+        "frozen_revision": lane_set.draft_revision, "lane_id": lane.id, "lane_ordinal": lane.ordinal,
+        "original_round_id": round_item["id"], "original_round_position": checkpoint["round_position"],
+        "checkpoint_id": checkpoint["id"], "manifest_sha256": checkpoint["manifest_sha256"],
+        "artifact_sha256": checkpoint["artifact_sha256"], "scoring_point_id": point["id"],
+        "scoring_point_content_sha256": _scoring_point_content_sha256(point), "review_scope": "original_round",
+        "adapter_id": lane.adapter_id, "adapter_version": lane.adapter_version, "latest_revision": None, "history": [],
+    }
+
+
 async def _resolve_review_target(
     db: AsyncSession,
     draft_id: str,
@@ -174,6 +186,7 @@ async def save_manual_verdict(
 
 
 async def get_review_projection(db: AsyncSession, draft_id: str, lane_set_id: str) -> dict:
+    execution = await authoring_execution.get_execution_projection(db, draft_id, lane_set_id)
     result = await db.execute(
         select(AuthoringLaneSet)
         .where(AuthoringLaneSet.id == lane_set_id, AuthoringLaneSet.draft_id == draft_id)
@@ -187,16 +200,25 @@ async def get_review_projection(db: AsyncSession, draft_id: str, lane_set_id: st
         .where(AuthoringManualReviewCell.lane_set_id == lane_set_id)
         .options(selectinload(AuthoringManualReviewCell.revisions))
     )
-    cells_by_lane: dict[str, list[AuthoringManualReviewCell]] = {}
+    cells_by_identity: dict[tuple[str, str, str, str], AuthoringManualReviewCell] = {}
     for cell in cells_result.unique().scalars():
-        cells_by_lane.setdefault(cell.lane_id, []).append(cell)
+        cells_by_identity[(cell.lane_id, cell.checkpoint_id, cell.scoring_point_id, cell.review_scope)] = cell
     lanes = []
     for lane in sorted(lane_set.lanes, key=lambda item: item.ordinal):
+        lane_execution = next((item for item in execution["lanes"] if item["lane_id"] == lane.id), {"checkpoints": []})
+        cells = []
+        for checkpoint in lane_execution["checkpoints"]:
+            if not checkpoint.get("preview_url"):
+                continue
+            round_item = _review_round(lane_set.frozen_snapshot_json, checkpoint["round_position"])
+            for point in round_item.get("scoring_points", []):
+                cell = cells_by_identity.get((lane.id, checkpoint["id"], point["id"], "original_round"))
+                cells.append(_serialize_review_cell(cell, lane) if cell else _empty_cell_projection(lane_set, lane, checkpoint, round_item, point))
         lanes.append({
             "id": lane.id,
             "ordinal": lane.ordinal,
             "adapter_id": lane.adapter_id,
             "adapter_version": lane.adapter_version,
-            "cells": [_serialize_review_cell(cell, lane) for cell in cells_by_lane.get(lane.id, [])],
+            "cells": cells,
         })
     return {"draft_id": draft_id, "lane_set_id": lane_set_id, "draft_revision": lane_set.draft_revision, "lanes": lanes}

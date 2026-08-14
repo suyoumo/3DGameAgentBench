@@ -408,7 +408,7 @@ class AuthoringManualReviewRevisionResponse(BaseModel):
 class AuthoringManualReviewCellResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    id: str
+    id: str | None
     generation: int
     draft_id: str
     lane_set_id: str
@@ -425,7 +425,7 @@ class AuthoringManualReviewCellResponse(BaseModel):
     review_scope: Literal["original_round", "final_regression"]
     adapter_id: str
     adapter_version: str
-    latest_revision: AuthoringManualReviewRevisionResponse
+    latest_revision: AuthoringManualReviewRevisionResponse | None
     history: list[AuthoringManualReviewRevisionResponse] = Field(default_factory=list)
 
 

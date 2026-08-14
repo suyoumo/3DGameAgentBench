@@ -195,7 +195,8 @@ class AuthoringReviewIdentityInvariantTests(AuthoringReviewTracerTests):
 
     def test_one_and_two_lane_projection_retains_unsaved_cell_identity_dimensions(self):
         asyncio.run(self._seed_second_lane())
-        response = self.client.get(f"/api/drafts/{self.draft_id}/lane-sets/{self.lane_set_id}/review")
+        with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
+            response = self.client.get(f"/api/drafts/{self.draft_id}/lane-sets/{self.lane_set_id}/review")
         self.assertEqual(response.status_code, 200, response.text)
         lanes = response.json()["lanes"]
         self.assertEqual([lane["ordinal"] for lane in lanes], [1, 2])
