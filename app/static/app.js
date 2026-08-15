@@ -84,7 +84,7 @@ function showViewNow(view) {
     }
     document.querySelectorAll('.view').forEach(s => s.classList.add('hidden'));
     if (eventSource) { eventSource.close(); eventSource = null; }
-    if (view === 'create') document.getElementById('create-section').classList.remove('hidden');
+    if (view === 'create') { document.getElementById('create-section').classList.remove('hidden'); renderNewEvalVersionContext(); }
     else if (view === 'tasks') { document.getElementById('tasks-section').classList.remove('hidden'); loadTasks(); }
     else if (view === 'longhorizon') { document.getElementById('longhorizon-section').classList.remove('hidden'); setLongHorizonMode('drafts'); }
     else if (view === 'expdetail') document.getElementById('exp-detail-section').classList.remove('hidden');
@@ -1065,7 +1065,7 @@ function reviewState() {
 }
 
 function exportState() {
-    if (!draftState.authoringExport) draftState.authoringExport = {generation: 0, selectedLaneIds: [], preflight: null, version: null, pending: {}, status: '', error: ''};
+    if (!draftState.authoringExport) draftState.authoringExport = {generation: 0, selectedLaneIds: [], preflight: null, version: null, pending: {}, status: '', error: '', handoffSeed: null};
     return draftState.authoringExport;
 }
 
@@ -1129,6 +1129,26 @@ async function buildAuthoringExport() {
     finally { if (state.pending.build === key) delete state.pending.build; if (exportIsCurrent(operation)) renderLaneWorkspace(); }
 }
 
+function openAuthoringExportHandoff() {
+    // Carry only the immutable version identity; New Eval must stay an explicit, separate submission.
+    const state = exportState(); if (!state.version?.id) return;
+    state.handoffSeed = {versionId: state.version.id}; showView('create');
+}
+
+function renderNewEvalVersionContext() {
+    const seed = exportState().handoffSeed; const prompt = document.getElementById('prompt');
+    document.querySelector('[data-ui="new-eval-version"]')?.remove();
+    if (prompt) prompt.disabled = Boolean(seed);
+    if (!seed) return;
+    const card = document.createElement('section'); card.className = 'new-eval-version'; card.dataset.ui = 'new-eval-version';
+    const identity = exportText(card, 'p', `\u4e0d\u53ef\u53d8\u4efb\u52a1\u7248\u672c\uff1a${shortHash(seed.versionId)}`, 'export-identity'); identity.title = seed.versionId;
+    exportText(card, 'p', '\u63d0\u793a\u8bcd\u4e0e\u8bc4\u5206\u70b9\u6765\u81ea\u51bb\u7ed3\u6765\u6e90\uff0c\u4e0d\u53ef\u5728\u6b64\u7f16\u8f91\u3002\u8bf7\u9009\u62e9\u65b0\u7684\u6a21\u578b/\u9002\u914d\u5668\u540e\u518d\u5f00\u59cb\u8bc4\u6d4b\u3002');
+    const clear = document.createElement('button'); clear.type = 'button'; clear.dataset.ui = 'new-eval-version-clear'; clear.textContent = '\u6539\u7528\u81ea\u7531\u63d0\u793a\u8bcd';
+    clear.addEventListener('click', () => { exportState().handoffSeed = null; renderNewEvalVersionContext(); });
+    card.appendChild(clear);
+    const section = document.getElementById('create-section'); section.insertBefore(card, document.getElementById('eval-form'));
+}
+
 function renderAuthoringExportWorkspace(draft) {
     const state = exportState(); const lanes = (draftState.laneSet?.lanes || []).slice().sort((a, b) => a.ordinal - b.ordinal);
     const section = document.createElement('section'); section.className = 'authoring-export-workspace'; section.dataset.ui = 'authoring-export-workspace'; section.dataset.draft = draft.id; section.dataset.laneSet = draftState.laneSet?.id || ''; section.dataset.exportGeneration = String(state.generation);
@@ -1139,7 +1159,7 @@ function renderAuthoringExportWorkspace(draft) {
     const preflight = state.preflight; const preflightCard = document.createElement('section'); preflightCard.className = 'export-card'; preflightCard.dataset.ui = 'export-preflight'; exportText(preflightCard, 'h3', '\u5bfc\u51fa\u6761\u4ef6'); exportText(preflightCard, 'p', preflight?.state || '\u5c1a\u672a\u68c0\u67e5\u5bfc\u51fa\u6761\u4ef6', 'export-state-chip'); if (preflight?.source_fingerprint_sha256) { const id = exportText(preflightCard, 'p', `\u6765\u6e90\u6307\u7eb9 SHA-256 ${shortHash(preflight.source_fingerprint_sha256)}`, 'export-identity'); id.title = preflight.source_fingerprint_sha256; } exportText(preflightCard, 'p', `\u963b\u585e\u9879\uff1a${preflight?.blockers?.length || 0}\uff1b\u8b66\u544a\uff1a${preflight?.warnings?.length || 0}`); section.appendChild(preflightCard);
     const versionCard = document.createElement('section'); versionCard.className = 'export-card'; versionCard.dataset.ui = 'export-version'; exportText(versionCard, 'h3', '\u4e0d\u53ef\u53d8\u7248\u672c'); const freeze = document.createElement('button'); freeze.type = 'button'; freeze.className = 'primary'; freeze.textContent = state.pending.freeze ? '\u6b63\u5728\u51bb\u7ed3\u2026' : '\u51bb\u7ed3\u4e3a\u4e0d\u53ef\u53d8\u7248\u672c'; freeze.disabled = preflight?.state !== 'ready_to_freeze' || preflight.selected_lane_ids?.join('|') !== state.selectedLaneIds.join('|') || Boolean(state.pending.freeze); freeze.addEventListener('click', freezeAuthoringExport); versionCard.appendChild(freeze); if (state.version) { const id = exportText(versionCard, 'p', `\u4e0d\u53ef\u53d8\u4efb\u52a1\u7248\u672c\uff1a${shortHash(state.version.id)}`, 'export-identity'); id.title = state.version.id; } section.appendChild(versionCard);
     const packageCard = document.createElement('section'); packageCard.className = 'export-card'; packageCard.dataset.ui = 'author-kit-package'; exportText(packageCard, 'h3', 'Author-Kit \u5185\u5bb9\uff08\u7531\u51bb\u7ed3\u7248\u672c\u548c manifest \u51b3\u5b9a\uff09'); exportText(packageCard, 'p', '\u4efb\u52a1\u5143\u6570\u636e\u3001\u8f6e\u6b21\u63d0\u793a\u8bcd\u3001\u8bc4\u5206\u70b9\u3001\u516c\u5f00\u9002\u914d\u5668\u6765\u6e90\u3001\u5b8c\u6574 cp1–cpN\u3001\u5408\u5e76\u4eba\u5de5\u590d\u6838\u548c\u6839 manifest\u3002'); const build = document.createElement('button'); build.type = 'button'; build.className = 'primary'; build.textContent = state.version?.state === 'failed' ? '\u91cd\u8bd5\u6784\u5efa ZIP' : (state.pending.build ? '\u6b63\u5728\u6784\u5efa Author-Kit ZIP\u2026' : '\u6784\u5efa Author-Kit ZIP'); build.disabled = !state.version?.id || state.version.state === 'ready' || Boolean(state.pending.build); build.addEventListener('click', buildAuthoringExport); packageCard.appendChild(build); if (state.version?.state === 'ready') { const link = document.createElement('a'); link.className = 'primary export-download'; link.dataset.ui = 'export-download'; link.href = exportUrl(`/${encodeURIComponent(state.version.id)}/download`); link.download = ''; link.textContent = '\u4e0b\u8f7d\u5df2\u9a8c\u8bc1\u7684 Author-Kit ZIP'; packageCard.appendChild(link); } section.appendChild(packageCard);
-    const handoff = document.createElement('section'); handoff.className = 'export-card'; handoff.dataset.ui = 'author-kit-handoff'; exportText(handoff, 'h3', 'New Eval'); exportText(handoff, 'p', '\u5c06\u53ea\u628a\u4e0d\u53ef\u53d8\u4efb\u52a1\u7248\u672c\u4ea4\u7ed9 New Eval\u3002\u8bf7\u9009\u62e9\u65b0\u7684\u6a21\u578b/\u9002\u914d\u5668\u540e\uff0c\u518d\u660e\u786e\u5f00\u59cb\u8bc4\u6d4b\uff1b\u6f14\u793a Lane \u548c\u4eba\u5de5\u7ed3\u8bba\u4e0d\u4f1a\u6210\u4e3a\u65b0\u6a21\u578b\u7ed3\u679c\u3002'); const open = document.createElement('button'); open.type = 'button'; open.textContent = '\u5728 New Eval \u4e2d\u4f7f\u7528\u6b64\u7248\u672c'; open.disabled = !state.version?.id; handoff.append(open); exportText(handoff, 'p', '\u4e0d\u4f1a\u81ea\u52a8\u5f00\u59cb\u8bc4\u6d4b\u3002'); section.appendChild(handoff);
+    const handoff = document.createElement('section'); handoff.className = 'export-card'; handoff.dataset.ui = 'author-kit-handoff'; exportText(handoff, 'h3', 'New Eval'); exportText(handoff, 'p', '\u5c06\u53ea\u628a\u4e0d\u53ef\u53d8\u4efb\u52a1\u7248\u672c\u4ea4\u7ed9 New Eval\u3002\u8bf7\u9009\u62e9\u65b0\u7684\u6a21\u578b/\u9002\u914d\u5668\u540e\uff0c\u518d\u660e\u786e\u5f00\u59cb\u8bc4\u6d4b\uff1b\u6f14\u793a Lane \u548c\u4eba\u5de5\u7ed3\u8bba\u4e0d\u4f1a\u6210\u4e3a\u65b0\u6a21\u578b\u7ed3\u679c\u3002'); const open = document.createElement('button'); open.type = 'button'; open.dataset.ui = 'export-handoff'; open.textContent = '\u5728 New Eval \u4e2d\u4f7f\u7528\u6b64\u7248\u672c'; open.disabled = !state.version?.id; open.addEventListener('click', openAuthoringExportHandoff); handoff.append(open); exportText(handoff, 'p', '\u4e0d\u4f1a\u81ea\u52a8\u5f00\u59cb\u8bc4\u6d4b\u3002'); section.appendChild(handoff);
     return section;
 }
 
@@ -2653,8 +2673,9 @@ function subscribeStream(taskId) {
 // --- Form ---
 document.getElementById('eval-form').addEventListener('submit', async (e) => {
     e.preventDefault();
+    const seed = exportState().handoffSeed;
     const prompt = document.getElementById('prompt').value.trim();
-    if (!prompt) return;
+    if (!seed && !prompt) return;
     // Read from multi-row picker
     const rowEls = document.querySelectorAll('#harness-rows .harness-row');
     const pairs = Array.from(rowEls).map(row => {
@@ -2669,7 +2690,9 @@ document.getElementById('eval-form').addEventListener('submit', async (e) => {
     });
     if (!pairs.length) { alert('Add at least one model'); return; }
     const body = {
-        prompt, harness_pairs: pairs,
+        // A version-backed evaluation is defined by its frozen source; the server rejects a prompt alongside it.
+        ...(seed ? {authoring_export_version_id: seed.versionId} : {prompt}),
+        harness_pairs: pairs,
         judge_model: document.getElementById('judge-model').value,
         judge_harness: document.getElementById('judge-harness').value,
         cli_timeout: parseInt(document.getElementById('cli-timeout').value) || null,
@@ -2680,6 +2703,7 @@ document.getElementById('eval-form').addEventListener('submit', async (e) => {
         const resp = await fetch(`${API}/api/eval`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
         if (!resp.ok) { const err = await resp.json(); throw new Error(err.detail || 'Failed'); }
         const task = await resp.json();
+        if (seed) { exportState().handoffSeed = null; renderNewEvalVersionContext(); }
         judgeLog = {}; modelOutput = {};
         showResults(task.id);
         subscribeStream(task.id);
