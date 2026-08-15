@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from sqlalchemy import func, select
 
-from app.models import AuthoringExportVersion, JudgeResult, ModelRun
+from app.models import AuthoringCheckpoint, AuthoringExportVersion, JudgeResult, ModelRun
 from app.services import authoring_checkpoints, authoring_exports
 from tests.test_authoring_review import AuthoringRegressionChecklistTests, AuthoringReviewIdentityInvariantTests
 
@@ -65,6 +65,69 @@ class AuthoringExportTracerTests(AuthoringRegressionChecklistTests):
         self.assertEqual(reopened.status_code, 200, reopened.text)
         self.assertEqual(reopened.json()["id"], frozen.json()["id"])
         self.assertEqual(reopened.json()["source_fingerprint_sha256"], fingerprint)
+
+
+class AuthoringExportCandidateTests(AuthoringExportTracerTests):
+    """The lane inventory shown before selection is server-authoritative."""
+
+    def _candidates(self):
+        return self.client.get(self._export_path("/candidates"))
+
+    async def _invalidate_final_checkpoint(self):
+        async with self.sessions.begin() as session:
+            checkpoint = await session.get(AuthoringCheckpoint, self.final_checkpoint_id)
+            checkpoint.publish_state = "invalid"
+
+    def test_complete_lane_is_selectable_with_public_identity_and_full_coverage(self):
+        asyncio.run(self._seed_final_round())
+        with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
+            self._save_complete_review()
+            response = self._candidates()
+        self.assertEqual(response.status_code, 200, response.text)
+        candidates = response.json()["candidates"]
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(set(candidates[0]), {
+            "lane_id", "ordinal", "adapter_id", "adapter_version",
+            "ready_round_positions", "total_rounds", "selectable", "reason", "return_action",
+        })
+        self.assertEqual(candidates[0]["lane_id"], self.lane_id)
+        self.assertEqual(candidates[0]["ordinal"], 1)
+        self.assertTrue(candidates[0]["selectable"])
+        self.assertIsNone(candidates[0]["reason"])
+        self.assertIsNone(candidates[0]["return_action"])
+        self.assertEqual(candidates[0]["ready_round_positions"], [1, 2])
+        self.assertEqual(candidates[0]["total_rounds"], 2)
+
+    def test_unsaved_review_disables_the_lane_with_a_review_return_action(self):
+        asyncio.run(self._seed_final_round())
+        with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
+            response = self._candidates()
+        self.assertEqual(response.status_code, 200, response.text)
+        candidate = response.json()["candidates"][0]
+        self.assertFalse(candidate["selectable"])
+        self.assertEqual(candidate["reason"], "review_unsaved")
+        self.assertEqual(candidate["return_action"], "return_to_review")
+        self.assertEqual(candidate["ready_round_positions"], [1, 2])
+
+    def test_missing_checkpoint_disables_the_lane_with_an_execution_return_action(self):
+        asyncio.run(self._seed_final_round())
+        asyncio.run(self._invalidate_final_checkpoint())
+        with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
+            response = self._candidates()
+        self.assertEqual(response.status_code, 200, response.text)
+        candidate = response.json()["candidates"][0]
+        self.assertFalse(candidate["selectable"])
+        self.assertEqual(candidate["reason"], "checkpoint_not_ready")
+        self.assertEqual(candidate["return_action"], "return_to_execution")
+        self.assertEqual(candidate["ready_round_positions"], [1])
+
+    def test_projection_never_exposes_lane_namespaces_or_paths(self):
+        asyncio.run(self._seed_final_round())
+        with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
+            response = self._candidates()
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertNotIn("namespace", response.text)
+        self.assertNotIn("workspace", response.text)
 
 
 class AuthoringExportPreflightInvariantTests(AuthoringExportTracerTests):

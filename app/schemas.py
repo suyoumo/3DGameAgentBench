@@ -549,6 +549,26 @@ class AuthoringExportIssueResponse(BaseModel):
     recovery_actions: list[str]
 
 
+class AuthoringExportCandidateResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    lane_id: str
+    ordinal: int
+    adapter_id: str
+    adapter_version: str | None = None
+    ready_round_positions: list[int] = Field(default_factory=list)
+    total_rounds: int
+    selectable: bool
+    reason: str | None = None
+    return_action: str | None = None
+
+
+class AuthoringExportCandidatesResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    candidates: list[AuthoringExportCandidateResponse] = Field(default_factory=list)
+
+
 class AuthoringExportPreflightResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

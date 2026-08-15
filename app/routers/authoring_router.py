@@ -31,6 +31,7 @@ from app.schemas import (
     AuthoringManualVerdictWriteRequest,
     AuthoringReviewProjectionResponse,
     AuthoringReviewReadQuery,
+    AuthoringExportCandidatesResponse,
     AuthoringExportFreezeRequest,
     AuthoringExportPreflightRequest,
     AuthoringExportPreflightResponse,
@@ -116,6 +117,18 @@ async def get_authoring_execution(draft_id: str, lane_set_id: str, request: Requ
         return await authoring_execution.get_execution_projection(db, draft_id, lane_set_id)
     except authoring_execution.AuthoringExecutionError as error:
         raise _execution_error(error) from error
+
+
+@router.get("/{draft_id}/lane-sets/{lane_set_id}/export/candidates", response_model=AuthoringExportCandidatesResponse)
+async def list_authoring_export_candidates(
+    draft_id: str,
+    lane_set_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await authoring_exports.export_candidates(db, draft_id, lane_set_id)
+    except authoring_exports.AuthoringExportError as error:
+        raise _export_error(error) from error
 
 
 @router.post("/{draft_id}/lane-sets/{lane_set_id}/export/preflight", response_model=AuthoringExportPreflightResponse)

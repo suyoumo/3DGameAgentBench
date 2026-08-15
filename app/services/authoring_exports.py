@@ -198,6 +198,47 @@ async def _source(db: AsyncSession, draft_id: str, lane_set_id: str, selected_la
     return source, blockers, warnings
 
 
+_CANDIDATE_RETURN_ACTIONS = {
+    "checkpoint_not_ready": "return_to_execution",
+    "review_unsaved": "return_to_review",
+    "final_regression_unsaved": "return_to_review",
+}
+
+# A missing checkpoint is reported ahead of review gaps: there is nothing to review yet.
+_CANDIDATE_REASON_PRIORITY = ("checkpoint_not_ready", "review_unsaved", "final_regression_unsaved")
+
+
+async def export_candidates(db: AsyncSession, draft_id: str, lane_set_id: str) -> dict:
+    """Server-authoritative lane inventory: which lanes may be exported, and why not."""
+    result = await db.execute(
+        select(AuthoringLaneSet)
+        .where(AuthoringLaneSet.id == lane_set_id, AuthoringLaneSet.draft_id == draft_id)
+        .options(selectinload(AuthoringLaneSet.lanes))
+    )
+    lane_set = result.unique().scalar_one_or_none()
+    if lane_set is None:
+        raise AuthoringExportError("not_found")
+    candidates = []
+    for lane in sorted(lane_set.lanes, key=lambda item: item.ordinal):
+        # Reusing the preflight source keeps candidate eligibility from drifting away from freeze.
+        source, blockers, _warnings = await _source(db, draft_id, lane_set_id, [lane.id])
+        lane_source = next((item for item in source["lanes"] if item["id"] == lane.id), {})
+        codes = {issue["code"] for issue in blockers}
+        reason = next((code for code in _CANDIDATE_REASON_PRIORITY if code in codes), blockers[0]["code"] if blockers else None)
+        candidates.append({
+            "lane_id": lane.id,
+            "ordinal": lane.ordinal,
+            "adapter_id": lane.adapter_id,
+            "adapter_version": lane.adapter_version,
+            "ready_round_positions": [checkpoint["round_position"] for checkpoint in lane_source.get("checkpoints", [])],
+            "total_rounds": len(source["task"]["rounds"]),
+            "selectable": not blockers,
+            "reason": reason,
+            "return_action": _CANDIDATE_RETURN_ACTIONS.get(reason) if reason else None,
+        })
+    return {"candidates": candidates}
+
+
 async def preflight_export(db: AsyncSession, draft_id: str, lane_set_id: str, selected_lane_ids: list[str]) -> dict:
     source, blockers, warnings = await _source(db, draft_id, lane_set_id, selected_lane_ids)
     return {
