@@ -1,3 +1,4 @@
+import ast
 import json
 import io
 import zipfile
@@ -10,6 +11,13 @@ from playwright.sync_api import sync_playwright
 
 
 STATIC_ROOT = Path(__file__).resolve().parents[1] / "app" / "static"
+
+UI5_ROW_COUNT = 30
+
+UI5_STATE_MATRIX = (
+    {"id": "UI5-01", "fixture": {"lanes": 1, "complete": False}, "actions": ["render"], "observable": "export-empty-entry", "expectation": "还没有可导出的演示 Lane", "negative": {"lanes": 1}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-02", "fixture": {"lanes": 2}, "actions": ["render"], "observable": "safe-provenance", "expectation": "Lane 1,Lane 2", "negative": {"lanes": 2, "leak": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+)
 
 
 class _StaticHandler(SimpleHTTPRequestHandler):
@@ -190,3 +198,157 @@ class AuthoringExportHandoffBrowserTests(AuthoringExportWorkspaceTracerTests):
             self.assertFalse(page.locator("#prompt").is_disabled())
         finally:
             context.close()
+
+
+UI5_HARNESS = """(() => {
+    const config = window.__ui5Config || {};
+    const response = (value, status = 200) => new Response(JSON.stringify(value), {status, headers: {'Content-Type': 'application/json'}});
+    window.__ui5Requests = [];
+    const rounds = [1, 2].map(position => ({id: `round-${position}`, position, prompt: `Round ${position} prompt`, scoring_points: [{id: `point-${position}`, point_id: `P-${position}`, category: 'new', operation: `operate ${position}`, expected_result: `observe ${position}`}]}));
+    const draft = {id: 'export-draft', title: 'Export task', revision: 7, rounds};
+    window.fetch = async (url, options = {}) => {
+        const path = new URL(url, location.href).pathname;
+        window.__ui5Requests.push({path, method: options.method || 'GET', body: options.body || null});
+        if (path === '/api/runtime-config') return response({});
+        return response(draft);
+    };
+    window.__ui5Apply = () => {
+        const laneCount = config.lanes || 1;
+        const complete = config.complete !== false;
+        const lanes = Array.from({length: laneCount}, (_, index) => index + 1).map(ordinal => ({
+            id: `lane-${ordinal}`, ordinal, label: `Lane ${ordinal}`, created_at: '2026-08-14T00:00:00Z',
+            adapter: {id: `safe-adapter-${ordinal}`, display_name: config.leak ? 'PRIVATE_WORKSPACE_SENTINEL' : `Safe Adapter ${ordinal}`, version: '1.0', execution_eligible: true},
+            namespaces: {workspace: `PRIVATE_WORKSPACE_SENTINEL_${ordinal}`, state: `PRIVATE_STATE_SENTINEL_${ordinal}`, log: `PRIVATE_LOG_SENTINEL_${ordinal}`, checkpoint: `PRIVATE_CHECKPOINT_SENTINEL_${ordinal}`},
+        }));
+        draftState.active = draft; draftState.laneMode = true; draftState.laneTargetId = draft.id; draftState.laneSequence += 1;
+        draftState.laneSet = {id: 'export-set', draft_id: draft.id, draft_revision: 7, expected_lane_count: laneCount, initialization_state: 'ready', frozen_snapshot: {id: draft.id, revision: 7, title: draft.title, rounds: []}, lanes};
+        draftState.laneBinding = {version: 1, expected_lane_count: laneCount, adapter_ids: lanes.map(lane => lane.adapter.id), draft_id: draft.id, draft_revision: 7, lane_set_id: 'export-set'};
+        draftState.laneExecution = {draft_id: draft.id, draft_revision: 7, lane_set_id: 'export-set', lanes: lanes.map(lane => ({
+            lane_id: lane.id, status: complete ? 'succeeded' : 'idle', next_round_position: complete ? rounds.length + 1 : 1, attempts: [],
+            checkpoints: complete ? rounds.map(round => ({id: `checkpoint-${lane.ordinal}-${round.position}`, round_position: round.position, publish_state: 'ready', manifest_sha256: 'm'.repeat(64), artifact_sha256: `${lane.ordinal}`.repeat(64)})) : [],
+        }))};
+        document.getElementById('longhorizon-section').classList.remove('hidden');
+        renderLaneWorkspace();
+        lanes.slice(0, config.selected || 0).forEach(lane => {
+            const input = document.querySelector(`#export-lane-${lane.id}`);
+            if (input) { input.checked = true; changeExportSelection(lane.id, true, input); }
+        });
+    };
+})()"""
+
+
+class AuthoringExportLiteralMatrixTests(AuthoringExportWorkspaceTracerTests):
+    """Literal UI5 browser state ledger executed against production DOM in fresh contexts."""
+
+    test_one_lane_preflight_freeze_build_and_download_stays_in_workspace = None
+
+    def _ui5_context(self, config, viewport):
+        context = self.browser.new_context(
+            accept_downloads=True,
+            viewport=viewport,
+            reduced_motion="reduce" if config.get("reduced_motion") else "no-preference",
+        )
+        page = context.new_page()
+        page.add_init_script("window.__ui5Config = " + json.dumps(config))
+        page.add_init_script(UI5_HARNESS)
+        page.goto(self.origin, wait_until="networkidle")
+        return context, page
+
+    def _perform_ui5_action(self, page, action, samples):
+        if action == "render":
+            page.evaluate("() => window.__ui5Apply()")
+            return
+        raise AssertionError(f"unknown UI5 action: {action}")
+
+    def _observe_ui5(self, page, observable, expectation, samples):
+        workspace = page.locator("[data-ui='authoring-export-workspace']")
+        if observable == "export-empty-entry":
+            heading = workspace.locator(".export-empty-heading")
+            return (
+                workspace.count() == 1
+                and page.locator(".nav-btn").filter(has_text="Export").count() == 0
+                and heading.count() == 1
+                and heading.inner_text() == expectation
+                and workspace.locator(".export-empty-body").count() == 1
+                and workspace.get_by_role("button", name="检查导出条件").is_disabled()
+                and workspace.locator("label.export-lane-card").count() == 0
+            )
+        if observable == "safe-provenance":
+            summary = page.locator("[data-ui='export-safe-provenance']")
+            cards = workspace.locator("label.export-lane-card span").all_inner_texts()
+            if summary.count() != 1 or ",".join(text.split(" · ")[0] for text in cards) != expectation:
+                return False
+            # text_content also reaches collapsed disclosures, so a hidden namespace leak still fails.
+            provenance = summary.text_content()
+            return (
+                "PRIVATE_" not in f"{provenance}{workspace.text_content()}"
+                and all(field in provenance for field in ("safe-adapter-1", "safe-adapter-2", "1.0", "cp1:", "cp2:"))
+            )
+        raise AssertionError(f"unknown UI5 observable: {observable}")
+
+    def _execute_ui5_row(self, row, negative):
+        self.assertEqual(set(row), {"id", "fixture", "actions", "observable", "expectation", "negative", "viewport", "identity"})
+        self.assertEqual(set(row["identity"]), {"draft_id", "lane_set_id", "version_id"})
+        config = row["negative"] if negative else row["fixture"]
+        context, page = self._ui5_context(config, row["viewport"])
+        samples = {"id": row["id"], "negative": negative, "config": config, "fresh_context": True}
+        try:
+            for action in row["actions"]:
+                self._perform_ui5_action(page, action, samples)
+            samples["result"] = self._observe_ui5(page, row["observable"], row["expectation"], samples)
+            self._ui5_runtime_samples.append({"id": samples["id"], "negative": negative, "fresh_context": samples["fresh_context"], "result": samples["result"]})
+            return samples["result"]
+        finally:
+            context.close()
+
+    def _run_ui5_matrix(self):
+        completed = []
+        self._ui5_runtime_samples = []
+        for row in UI5_STATE_MATRIX:
+            positive = self._execute_ui5_row(row, negative=False)
+            negative = self._execute_ui5_row(row, negative=True)
+            if not positive or negative:
+                raise AssertionError(f"{row['id']} did not distinguish its declared runtime predicate: positive={positive}, negative={negative}")
+            samples = [sample for sample in self._ui5_runtime_samples if sample["id"] == row["id"]]
+            if [sample["negative"] for sample in samples] != [False, True] or not all(sample["fresh_context"] for sample in samples):
+                raise AssertionError(f"{row['id']} did not record fresh positive and negative samples")
+            completed.append(row["id"])
+        self.assertEqual(tuple(completed), tuple(row["id"] for row in UI5_STATE_MATRIX))
+        self._ui5_completed_rows = tuple(completed)
+
+    def test_literal_ui5_matrix_positive_and_controlled_negative(self):
+        self._run_ui5_matrix()
+
+    def test_ui5_matrix_is_literal_generic_complete_and_unsubstituted(self):
+        source = Path(__file__).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        methods = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+        matrix = next(node for node in tree.body if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "UI5_STATE_MATRIX" for target in node.targets))
+        self.assertIsInstance(matrix.value, ast.Tuple)
+        self.assertEqual(len(matrix.value.elts), UI5_ROW_COUNT)
+        expected_ids = [f"UI5-{index:02d}" for index in range(1, UI5_ROW_COUNT + 1)]
+        literal_ids = []
+        for row in matrix.value.elts:
+            self.assertIsInstance(row, ast.Dict)
+            keys = [key.value for key in row.keys if isinstance(key, ast.Constant)]
+            self.assertEqual(keys, ["id", "fixture", "actions", "observable", "expectation", "negative", "viewport", "identity"])
+            self.assertTrue(all(isinstance(value, (ast.Dict, ast.List, ast.Constant)) for value in row.values))
+            literal_ids.append(row.values[0].value)
+        self.assertEqual(literal_ids, expected_ids)
+        executor = methods["_execute_ui5_row"]
+        runner = methods["_run_ui5_matrix"]
+        executor_source = ast.get_source_segment(source, executor)
+        fixture_source = ast.get_source_segment(source, methods["_ui5_context"])
+        self.assertNotIn("UI5-", executor_source)
+        self.assertNotIn("expectation", fixture_source)
+        for field in ("id", "fixture", "actions", "observable", "expectation", "negative", "viewport", "identity"):
+            self.assertIn(f'row["{field}"]', source, f"unused literal field: {field}")
+        execution_calls = []
+        for method in methods.values():
+            for node in ast.walk(method):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "_execute_ui5_row":
+                    execution_calls.append(method.name)
+        self.assertEqual(execution_calls, ["_run_ui5_matrix", "_run_ui5_matrix"])
+        self.assertEqual(sum(isinstance(node, ast.For) and isinstance(node.iter, ast.Name) and node.iter.id == "UI5_STATE_MATRIX" for node in ast.walk(runner)), 1)
+        self.assertFalse(any(isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id.startswith("test_ui5_") for node in ast.walk(tree)))
+        self.assertFalse(any(isinstance(node, ast.Compare) and any(isinstance(item, ast.Constant) and isinstance(item.value, str) and item.value.startswith("UI5-") for item in [node.left, *node.comparators]) for node in ast.walk(executor)))
