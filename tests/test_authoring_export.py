@@ -130,6 +130,26 @@ class AuthoringExportCandidateTests(AuthoringExportTracerTests):
         self.assertNotIn("workspace", response.text)
 
 
+class AuthoringExportVersionIdentityTests(AuthoringExportTracerTests):
+    """A frozen version carries the identity the workspace has to display."""
+
+    def test_frozen_version_reports_its_freeze_timestamp_and_no_archive_yet(self):
+        asyncio.run(self._seed_final_round())
+        with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
+            self._save_complete_review()
+            preflight = self.client.post(self._export_path("/preflight"), json={"selected_lane_ids": [self.lane_id]})
+            frozen = self.client.post(self._export_path("/freeze"), json={
+                "selected_lane_ids": [self.lane_id],
+                "expected_source_fingerprint": preflight.json()["source_fingerprint_sha256"],
+            })
+        self.assertEqual(frozen.status_code, 201, frozen.text)
+        payload = frozen.json()
+        self.assertTrue(payload["frozen_at"])
+        self.assertIsNone(payload["ready_at"])
+        self.assertIsNone(payload["archive_sha256"])
+        self.assertIsNone(payload["download_name"])
+
+
 class AuthoringExportPreflightInvariantTests(AuthoringExportTracerTests):
     def _preflight(self, lane_ids=None):
         return self.client.post(self._export_path("/preflight"), json={

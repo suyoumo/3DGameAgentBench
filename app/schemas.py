@@ -590,6 +590,12 @@ class AuthoringExportVersionResponse(BaseModel):
     frozen_source: dict
     state: Literal["frozen", "building", "ready", "failed"]
     state_generation: int
+    frozen_at: str
+    ready_at: str | None = None
+    archive_sha256: str | None = None
+    archive_size_bytes: int | None = None
+    manifest_sha256: str | None = None
+    download_name: str | None = None
 
 
 class AuthoringExportHandoffRoundResponse(BaseModel):

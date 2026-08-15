@@ -85,6 +85,12 @@ def _serialize(version: AuthoringExportVersion) -> dict:
         "frozen_source": version.frozen_source_json,
         "state": version.state,
         "state_generation": version.state_generation,
+        "frozen_at": version.created_at.isoformat(),
+        "ready_at": version.ready_at.isoformat() if version.ready_at else None,
+        "archive_sha256": version.archive_sha256,
+        "archive_size_bytes": version.archive_size_bytes,
+        "manifest_sha256": version.manifest_sha256,
+        "download_name": version.download_name,
     }
 
 

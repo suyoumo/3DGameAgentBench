@@ -1065,7 +1065,7 @@ function reviewState() {
 }
 
 function exportState() {
-    if (!draftState.authoringExport) draftState.authoringExport = {generation: 0, selectedLaneIds: [], candidates: null, preflight: null, version: null, pending: {}, status: '', error: '', handoffSeed: null};
+    if (!draftState.authoringExport) draftState.authoringExport = {generation: 0, selectedLaneIds: [], candidates: null, preflight: null, version: null, versionSourceKey: undefined, pending: {}, status: '', error: '', handoffSeed: null};
     return draftState.authoringExport;
 }
 
@@ -1192,7 +1192,14 @@ async function freezeAuthoringExport() {
         const payload = await response.json();
         // The server owns the last word on currentness: a fingerprint it rejects makes this report stale.
         if (response.status === 409 && payload?.detail?.code === 'stale_fingerprint') throw new AuthoringExportStaleError();
-        if (!response.ok) throw new Error('freeze'); if (!exportIsCurrent(operation)) return; state.version = payload; state.status = `\u5df2\u51bb\u7ed3\u4e0d\u53ef\u53d8\u4efb\u52a1\u7248\u672c\uff1a${shortHash(payload.id)}`;
+        if (!response.ok) throw new Error('freeze'); if (!exportIsCurrent(operation)) return;
+        // A version for a fingerprint we did not ask to freeze describes another source; it is never current.
+        if (payload.source_fingerprint_sha256 !== preflight.source_fingerprint_sha256) throw new AuthoringExportStaleError();
+        const repeated = state.version?.id === payload.id;
+        state.version = payload; state.versionSourceKey = exportSourceKey();
+        state.status = repeated
+            ? `\u5f53\u524d\u6765\u6e90\u5df2\u5bf9\u5e94\u4e0d\u53ef\u53d8\u7248\u672c ${shortHash(payload.id)}\u3002`
+            : `\u5df2\u51bb\u7ed3\u4e0d\u53ef\u53d8\u4efb\u52a1\u7248\u672c\uff1a${shortHash(payload.id)}`;
     } catch (error) {
         if (!exportIsCurrent(operation)) { /* discarded */ }
         else if (error instanceof AuthoringExportStaleError) { state.preflight = {...state.preflight, stale: true}; state.error = '\u6765\u6e90\u5df2\u53d8\u5316\uff0c\u5f53\u524d\u68c0\u67e5\u7ed3\u679c\u4e0d\u80fd\u518d\u7528\u4e8e\u51bb\u7ed3\u3002\u8bf7\u91cd\u65b0\u68c0\u67e5\u5bfc\u51fa\u6761\u4ef6\u3002'; }
@@ -1283,6 +1290,29 @@ function renderExportPreflightCard(state, laneById) {
     return card;
 }
 
+function exportVersionIsOld(state) {
+    return Boolean(state.version) && state.versionSourceKey !== undefined && state.versionSourceKey !== exportSourceKey();
+}
+
+function renderExportVersionCard(state) {
+    const version = state.version; const old = exportVersionIsOld(state);
+    const card = document.createElement('section'); card.className = 'export-card'; card.dataset.ui = 'export-version'; if (version) card.dataset.version = version.id;
+    exportText(card, 'h3', old ? '\u65e7\u7248\u672c\uff08\u6765\u6e90\u5df2\u53d8\u5316\uff09' : '\u4e0d\u53ef\u53d8\u7248\u672c');
+    const freeze = document.createElement('button'); freeze.type = 'button'; freeze.className = 'primary'; freeze.dataset.ui = 'export-freeze';
+    freeze.textContent = state.pending.freeze ? '\u6b63\u5728\u51bb\u7ed3\u2026' : '\u51bb\u7ed3\u4e3a\u4e0d\u53ef\u53d8\u7248\u672c';
+    freeze.disabled = !exportFreezeIsAllowed(state); freeze.addEventListener('click', freezeAuthoringExport); card.appendChild(freeze);
+    if (!version) { exportText(card, 'p', '\u5148\u901a\u8fc7\u5bfc\u51fa\u6761\u4ef6\u68c0\u67e5\uff0c\u624d\u80fd\u51bb\u7ed3\u4e3a\u4e0d\u53ef\u53d8\u7248\u672c\u3002', 'export-version-prerequisite'); return card; }
+    const id = exportText(card, 'p', `\u4e0d\u53ef\u53d8\u4efb\u52a1\u7248\u672c\uff1a${shortHash(version.id)}`, 'export-identity'); id.title = version.id;
+    if (version.source_fingerprint_sha256) { const fingerprint = exportText(card, 'p', `\u6765\u6e90\u6307\u7eb9 SHA-256 ${shortHash(version.source_fingerprint_sha256)}`, 'export-version-fingerprint'); fingerprint.title = version.source_fingerprint_sha256; }
+    if (version.frozen_at) exportText(card, 'p', `\u51bb\u7ed3\u65f6\u95f4\uff1a${version.frozen_at}`, 'export-version-frozen-at');
+    const laneIds = version.selected_lane_ids || [];
+    exportText(card, 'p', `\u6f14\u793a Lane\uff1a${laneIds.length} \u4e2a \u00b7 ${laneIds.map((laneId, index) => `Lane ${index + 1} ${shortHash(laneId)}`).join(' \u00b7 ')}`, 'export-version-lanes');
+    exportText(card, 'p', old
+        ? '\u5f53\u524d\u6765\u6e90\u4e0e\u6b64\u7248\u672c\u4e0d\u540c\u3002\u8bf7\u5148\u91cd\u65b0\u68c0\u67e5\uff0c\u518d\u201c\u51bb\u7ed3\u4e3a\u65b0\u7248\u672c\u201d\u3002\u65e7\u7248\u672c\u4e0d\u4f1a\u88ab\u6539\u5199\u3002'
+        : '\u5df2\u51bb\u7ed3\uff1a\u6b64\u7248\u672c\u4e0d\u4f1a\u968f\u8349\u7a3f\u3001Lane\u3001Checkpoint \u6216\u590d\u6838\u53d8\u5316\u800c\u53d8\u5316\u3002', old ? 'export-new-version-prompt' : 'export-version-immutable');
+    return card;
+}
+
 function exportWorkspaceIsCapable(draft) {
     // Any lane with a ready checkpoint for every round makes this an export-capable workspace, which is
     // what turns the frozen-provenance summary into its export-safe public form. The selectable inventory
@@ -1311,7 +1341,7 @@ function renderAuthoringExportWorkspace(draft) {
     });
     const validate = document.createElement('button'); validate.type = 'button'; validate.className = 'primary'; validate.textContent = state.pending.preflight ? '\u6b63\u5728\u68c0\u67e5\u5bfc\u51fa\u6761\u4ef6\u2026' : '\u68c0\u67e5\u5bfc\u51fa\u6761\u4ef6'; validate.disabled = !state.selectedLaneIds.length || Boolean(state.pending.preflight); validate.addEventListener('click', preflightAuthoringExport); select.appendChild(validate); section.appendChild(select);
     section.appendChild(renderExportPreflightCard(state, laneById));
-    const versionCard = document.createElement('section'); versionCard.className = 'export-card'; versionCard.dataset.ui = 'export-version'; exportText(versionCard, 'h3', '\u4e0d\u53ef\u53d8\u7248\u672c'); const freeze = document.createElement('button'); freeze.type = 'button'; freeze.className = 'primary'; freeze.textContent = state.pending.freeze ? '\u6b63\u5728\u51bb\u7ed3\u2026' : '\u51bb\u7ed3\u4e3a\u4e0d\u53ef\u53d8\u7248\u672c'; freeze.disabled = !exportFreezeIsAllowed(state); freeze.addEventListener('click', freezeAuthoringExport); versionCard.appendChild(freeze); if (state.version) { const id = exportText(versionCard, 'p', `\u4e0d\u53ef\u53d8\u4efb\u52a1\u7248\u672c\uff1a${shortHash(state.version.id)}`, 'export-identity'); id.title = state.version.id; } section.appendChild(versionCard);
+    section.appendChild(renderExportVersionCard(state));
     const packageCard = document.createElement('section'); packageCard.className = 'export-card'; packageCard.dataset.ui = 'author-kit-package'; exportText(packageCard, 'h3', 'Author-Kit \u5185\u5bb9\uff08\u7531\u51bb\u7ed3\u7248\u672c\u548c manifest \u51b3\u5b9a\uff09'); exportText(packageCard, 'p', '\u4efb\u52a1\u5143\u6570\u636e\u3001\u8f6e\u6b21\u63d0\u793a\u8bcd\u3001\u8bc4\u5206\u70b9\u3001\u516c\u5f00\u9002\u914d\u5668\u6765\u6e90\u3001\u5b8c\u6574 cp1–cpN\u3001\u5408\u5e76\u4eba\u5de5\u590d\u6838\u548c\u6839 manifest\u3002'); const build = document.createElement('button'); build.type = 'button'; build.className = 'primary'; build.textContent = state.version?.state === 'failed' ? '\u91cd\u8bd5\u6784\u5efa ZIP' : (state.pending.build ? '\u6b63\u5728\u6784\u5efa Author-Kit ZIP\u2026' : '\u6784\u5efa Author-Kit ZIP'); build.disabled = !state.version?.id || state.version.state === 'ready' || Boolean(state.pending.build); build.addEventListener('click', buildAuthoringExport); packageCard.appendChild(build); if (state.version?.state === 'ready') { const link = document.createElement('a'); link.className = 'primary export-download'; link.dataset.ui = 'export-download'; link.href = exportUrl(`/${encodeURIComponent(state.version.id)}/download`); link.download = ''; link.textContent = '\u4e0b\u8f7d\u5df2\u9a8c\u8bc1\u7684 Author-Kit ZIP'; packageCard.appendChild(link); } section.appendChild(packageCard);
     const handoff = document.createElement('section'); handoff.className = 'export-card'; handoff.dataset.ui = 'author-kit-handoff'; exportText(handoff, 'h3', 'New Eval'); exportText(handoff, 'p', '\u5c06\u53ea\u628a\u4e0d\u53ef\u53d8\u4efb\u52a1\u7248\u672c\u4ea4\u7ed9 New Eval\u3002\u8bf7\u9009\u62e9\u65b0\u7684\u6a21\u578b/\u9002\u914d\u5668\u540e\uff0c\u518d\u660e\u786e\u5f00\u59cb\u8bc4\u6d4b\uff1b\u6f14\u793a Lane \u548c\u4eba\u5de5\u7ed3\u8bba\u4e0d\u4f1a\u6210\u4e3a\u65b0\u6a21\u578b\u7ed3\u679c\u3002'); const open = document.createElement('button'); open.type = 'button'; open.dataset.ui = 'export-handoff'; open.textContent = '\u5728 New Eval \u4e2d\u4f7f\u7528\u6b64\u7248\u672c'; open.disabled = !state.version?.id; open.addEventListener('click', openAuthoringExportHandoff); handoff.append(open); exportText(handoff, 'p', '\u4e0d\u4f1a\u81ea\u52a8\u5f00\u59cb\u8bc4\u6d4b\u3002'); section.appendChild(handoff);
     return section;

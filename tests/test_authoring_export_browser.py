@@ -28,6 +28,9 @@ UI5_STATE_MATRIX = (
     {"id": "UI5-11", "fixture": {"lanes": 1, "selected": 1}, "actions": ["render", "validate"], "observable": "ready-to-freeze", "expectation": "ready_to_freeze", "negative": {"lanes": 1, "selected": 1, "no_fingerprint": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
     {"id": "UI5-12", "fixture": {"lanes": 2, "selected": 1, "hold_preflight": True}, "actions": ["render", "validate-held", "change-selection", "release"], "observable": "late-response-ignored", "expectation": "已更改演示 Lane；请重新检查导出条件。", "negative": {"lanes": 2, "selected": 1, "hold_preflight": True, "fault_adopt_late": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
     {"id": "UI5-13", "fixture": {"lanes": 1, "selected": 1}, "actions": ["render", "validate", "mutate-source"], "observable": "stale-refresh-required", "expectation": "来源已变化，当前检查结果不能再用于冻结。请重新检查导出条件。", "negative": {"lanes": 1, "selected": 1, "fault_ignore_source_key": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-14", "fixture": {"lanes": 1, "selected": 1}, "actions": ["render", "validate", "freeze"], "observable": "frozen-identity", "expectation": "已冻结：此版本不会随草稿、Lane、Checkpoint 或复核变化而变化。", "negative": {"lanes": 1, "selected": 1, "freeze_other_source": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-15", "fixture": {"lanes": 1, "selected": 1}, "actions": ["render", "validate", "freeze", "validate", "freeze"], "observable": "idempotent-version", "expectation": "当前来源已对应不可变版本 version-1。", "negative": {"lanes": 1, "selected": 1, "second_version": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-16", "fixture": {"lanes": 1, "selected": 1}, "actions": ["render", "validate", "freeze", "mutate-source"], "observable": "old-version", "expectation": "当前来源与此版本不同。请先重新检查，再“冻结为新版本”。旧版本不会被改写。", "negative": {"lanes": 1, "selected": 1, "fault_ignore_source_key": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
 )
 
 
@@ -222,6 +225,7 @@ UI5_HARNESS = """(() => {
     const laneCount = config.lanes || 1;
     const complete = config.complete !== false;
     const laneId = ordinal => (config.path_lane && ordinal === 1 ? '../../etc/passwd' : `lane-${ordinal}`);
+    let freezeCalls = 0;
     const blockedReason = complete ? (config.blocked || null) : 'checkpoint_not_ready';
     const readyPositions = blockedReason === 'checkpoint_not_ready' ? (complete ? [1] : []) : rounds.map(round => round.position);
     const candidates = Array.from({length: laneCount}, (_, index) => index + 1).map(ordinal => ({
@@ -234,6 +238,18 @@ UI5_HARNESS = """(() => {
         window.__ui5Requests.push({path, method: options.method || 'GET', body: options.body || null});
         if (path === '/api/runtime-config') return response({});
         if (path.endsWith('/export/candidates')) return response({candidates});
+        if (path.endsWith('/export/freeze')) {
+            freezeCalls += 1;
+            return response({
+                id: config.second_version && freezeCalls > 1 ? 'version-2' : 'version-1',
+                draft_id: 'export-draft', lane_set_id: 'export-set', draft_revision: 7,
+                source_fingerprint_sha256: config.freeze_other_source ? 'e'.repeat(64) : 'f'.repeat(64),
+                selected_lane_ids: Array.from({length: config.selected || 1}, (_, index) => laneId(index + 1)),
+                frozen_source: {task: {title: 'Export task', rounds: []}, lanes: []},
+                state: 'frozen', state_generation: 1, frozen_at: '2026-08-16T00:00:00Z',
+                ready_at: null, archive_sha256: null, archive_size_bytes: null, manifest_sha256: null, download_name: null,
+            }, 201);
+        }
         if (path.endsWith('/export/preflight')) {
             const payload = preflightPayload();
             if (!config.hold_preflight) return response(payload);
@@ -328,6 +344,13 @@ class AuthoringExportLiteralMatrixTests(AuthoringExportWorkspaceTracerTests):
             if button.count() == 1 and button.is_enabled():
                 button.click()
             page.wait_for_timeout(100)
+            return
+        if action == "freeze":
+            button = page.locator("[data-ui='export-freeze']")
+            if button.count() == 1 and button.is_enabled():
+                button.click()
+                page.wait_for_function("!exportState().pending.freeze")
+                page.wait_for_timeout(50)
             return
         if action == "change-selection":
             page.locator("#export-lane-lane-2").check()
@@ -440,6 +463,35 @@ class AuthoringExportLiteralMatrixTests(AuthoringExportWorkspaceTracerTests):
                 and stale.inner_text() == expectation
                 and card.locator(".export-state-chip").inner_text() == "stale/refresh_required"
                 and workspace.get_by_role("button", name="冻结为不可变版本").is_disabled()
+            )
+        if observable == "frozen-identity":
+            card = workspace.locator("[data-ui='export-version']")
+            identity = card.locator(".export-identity")
+            if identity.count() != 1:
+                return False
+            return (
+                identity.get_attribute("title") == "version-1"
+                and card.locator(".export-version-fingerprint").get_attribute("title") == "f" * 64
+                and card.locator(".export-version-frozen-at").count() == 1
+                and card.locator(".export-version-immutable").inner_text() == expectation
+            )
+        if observable == "idempotent-version":
+            return (
+                workspace.locator(".export-operation-status").inner_text() == expectation
+                and workspace.locator("[data-ui='export-version']").count() == 1
+                and workspace.locator("[data-ui='export-version'] .export-identity").count() == 1
+                and page.evaluate("exportState().version.id") == "version-1"
+            )
+        if observable == "old-version":
+            card = workspace.locator("[data-ui='export-version']")
+            prompt = card.locator(".export-new-version-prompt")
+            if prompt.count() != 1:
+                return False
+            return (
+                prompt.inner_text() == expectation
+                and card.locator("h3").inner_text() == "旧版本（来源已变化）"
+                and card.locator(".export-identity").get_attribute("title") == "version-1"
+                and card.locator(".export-version-immutable").count() == 0
             )
         if observable == "blocked-candidate":
             blocked = workspace.locator("[data-ui='export-lane-blocked']")
