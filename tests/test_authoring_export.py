@@ -339,6 +339,13 @@ class AuthoringExportArchiveTracerTests(AuthoringExportTracerTests):
                 self.assertEqual(entry["sha256"], hashlib.sha256(payload).hexdigest())
             prompts = archive.read("task/prompts.md").decode("utf-8")
             self.assertEqual(prompts.count("## Round"), 2)
+            entry_count = len(manifest["files"])
+        for response in (built, rebuilt):
+            payload = response.json()
+            self.assertEqual(payload["manifest_entry_count"], entry_count)
+            self.assertEqual(payload["download_name"], f"author-kit-{payload['id'][:12]}.zip")
+            self.assertTrue(payload["ready_at"])
+            self.assertIsNone(payload["failure_code"])
 
 
 class AuthoringExportArchiveSecurityTests(unittest.TestCase):

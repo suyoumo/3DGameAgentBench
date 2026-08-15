@@ -595,7 +595,9 @@ class AuthoringExportVersionResponse(BaseModel):
     archive_sha256: str | None = None
     archive_size_bytes: int | None = None
     manifest_sha256: str | None = None
+    manifest_entry_count: int | None = None
     download_name: str | None = None
+    failure_code: str | None = None
 
 
 class AuthoringExportHandoffRoundResponse(BaseModel):

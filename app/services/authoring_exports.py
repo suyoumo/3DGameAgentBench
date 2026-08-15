@@ -74,7 +74,8 @@ def _issue(code: str, location: dict, recovery: str = "refresh_state") -> dict:
     return {"code": code, "location": location, "recovery_actions": [recovery]}
 
 
-def _serialize(version: AuthoringExportVersion) -> dict:
+def _serialize(version: AuthoringExportVersion, manifest_entry_count: int | None = None) -> dict:
+    # The entry count belongs to the archive we just verified, so it travels with that read instead of the row.
     return {
         "id": version.id,
         "draft_id": version.draft_id,
@@ -90,7 +91,9 @@ def _serialize(version: AuthoringExportVersion) -> dict:
         "archive_sha256": version.archive_sha256,
         "archive_size_bytes": version.archive_size_bytes,
         "manifest_sha256": version.manifest_sha256,
+        "manifest_entry_count": manifest_entry_count,
         "download_name": version.download_name,
+        "failure_code": version.failure_code,
     }
 
 
@@ -415,7 +418,7 @@ def _zip_info(name: str) -> zipfile.ZipInfo:
     return info
 
 
-def _verify_archive(path: Path, version: AuthoringExportVersion) -> tuple[str, int, str]:
+def _verify_archive(path: Path, version: AuthoringExportVersion) -> tuple[str, int, str, int]:
     try:
         archive_bytes = path.read_bytes()
         with zipfile.ZipFile(path) as archive:
@@ -440,12 +443,12 @@ def _verify_archive(path: Path, version: AuthoringExportVersion) -> tuple[str, i
                 payload = archive.read(name)
                 if item.get("size") != len(payload) or item.get("sha256") != hashlib.sha256(payload).hexdigest():
                     raise ValueError("hash")
-        return hashlib.sha256(archive_bytes).hexdigest(), len(archive_bytes), hashlib.sha256(raw_manifest).hexdigest()
+        return hashlib.sha256(archive_bytes).hexdigest(), len(archive_bytes), hashlib.sha256(raw_manifest).hexdigest(), len(files)
     except (OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile, json.JSONDecodeError) as error:
         raise AuthoringExportError("archive_verification_failed") from error
 
 
-def _build_archive_sync(version: AuthoringExportVersion, checkpoints: list[tuple[dict, AuthoringCheckpoint]]) -> tuple[str, int, str]:
+def _build_archive_sync(version: AuthoringExportVersion, checkpoints: list[tuple[dict, AuthoringCheckpoint]]) -> tuple[str, int, str, int]:
     directory = _archive_directory()
     directory.mkdir(parents=True, exist_ok=True)
     stage, final = _stage_path(version), _archive_path(version.id)
@@ -514,13 +517,13 @@ async def _build_export_locked(db: AsyncSession, draft_id: str, lane_set_id: str
     final = _archive_path(version.id)
     if version.state == "ready":
         try:
-            _verify_archive(final, version)
+            verified = _verify_archive(final, version)
         except AuthoringExportError:
             version.state, version.failure_code = "failed", "archive_verification_failed"
             version.state_generation += 1
             await db.commit()
             raise
-        return _serialize(version)
+        return _serialize(version, manifest_entry_count=verified[3])
     if version.state not in {"frozen", "failed"}:
         raise AuthoringExportError("stale_state")
     checkpoint_ids = [item["id"] for lane in version.frozen_source_json["lanes"] for item in lane["checkpoints"]]
@@ -537,7 +540,7 @@ async def _build_export_locked(db: AsyncSession, draft_id: str, lane_set_id: str
     version.state_generation += 1
     await db.commit()
     try:
-        archive_sha256, archive_size, manifest_sha256 = await asyncio.wait_for(
+        archive_sha256, archive_size, manifest_sha256, manifest_entry_count = await asyncio.wait_for(
             asyncio.to_thread(_build_archive_sync, version, checkpoints),
             timeout=settings.authoring_export_build_timeout_seconds,
         )
@@ -558,7 +561,7 @@ async def _build_export_locked(db: AsyncSession, draft_id: str, lane_set_id: str
     version.ready_at = datetime.now(UTC)
     version.state_generation += 1
     await db.commit()
-    return _serialize(version)
+    return _serialize(version, manifest_entry_count=manifest_entry_count)
 
 
 _BUILD_LOCKS: dict[str, asyncio.Lock] = {}
@@ -715,7 +718,7 @@ async def recover_export_publications(session_factory) -> None:
                 continue
             if final.is_file():
                 try:
-                    archive_sha256, archive_size, manifest_sha256 = _verify_archive(final, version)
+                    archive_sha256, archive_size, manifest_sha256, _ = _verify_archive(final, version)
                 except AuthoringExportError:
                     version.state, version.failure_code = "failed", "archive_verification_failed"
                     version.state_generation += 1

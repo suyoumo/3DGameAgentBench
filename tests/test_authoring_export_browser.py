@@ -7,7 +7,7 @@ import unittest
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, sync_playwright
 
 
 STATIC_ROOT = Path(__file__).resolve().parents[1] / "app" / "static"
@@ -34,6 +34,11 @@ UI5_STATE_MATRIX = (
     {"id": "UI5-17", "fixture": {"lanes": 1, "selected": 1}, "actions": ["render", "validate", "freeze"], "observable": "package-inventory", "expectation": "Lane 1 的完整 cp1…cp2 manifest 树", "negative": {"lanes": 1, "selected": 1, "freeze_other_source": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
     {"id": "UI5-18", "fixture": {"lanes": 2, "selected": 2, "long_note": True}, "actions": ["render", "validate", "freeze"], "observable": "merged-comparison", "expectation": "Lane 1 · safe-adapter-1 1.0,Lane 2 · safe-adapter-2 1.0", "negative": {"lanes": 2, "selected": 1, "long_note": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
     {"id": "UI5-19", "fixture": {"lanes": 1, "selected": 1, "final_regression": True, "evidence": True}, "actions": ["render", "validate", "freeze"], "observable": "evidence-separation", "expectation": "自动化证据附录（只读，不作为人工结论或新评测结果）", "negative": {"lanes": 1, "selected": 1, "final_regression": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-20", "fixture": {"lanes": 1, "selected": 1, "hold_build": True}, "actions": ["render", "validate", "freeze", "build"], "observable": "building-progress", "expectation": "正在构建 Author-Kit ZIP…（不会离开本页面）", "negative": {"lanes": 1, "selected": 1}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-21", "fixture": {"lanes": 1, "selected": 1, "build_failure": "archive_quota"}, "actions": ["render", "validate", "freeze", "build"], "observable": "build-failure", "expectation": "构建失败：内容超出导出配额上限。不会提供部分或过期的 ZIP 链接。", "negative": {"lanes": 1, "selected": 1}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-22", "fixture": {"lanes": 1, "selected": 1}, "actions": ["render", "validate", "freeze", "build"], "observable": "archive-identity", "expectation": "author-kit-version-1.zip", "negative": {"lanes": 1, "selected": 1, "build_failure": "archive_timeout"}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-23", "fixture": {"lanes": 1, "selected": 1}, "actions": ["render", "validate", "freeze", "build", "download"], "observable": "in-page-download", "expectation": "author-kit-version-1.zip", "negative": {"lanes": 1, "selected": 1, "fault_download_origin": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-24", "fixture": {"lanes": 1, "selected": 1}, "actions": ["render", "validate", "freeze", "build", "handoff"], "observable": "seeded-new-eval", "expectation": "不可变任务版本：version-1", "negative": {"lanes": 1, "selected": 1, "freeze_other_source": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
 )
 
 
@@ -241,17 +246,17 @@ UI5_HARNESS = """(() => {
         window.__ui5Requests.push({path, method: options.method || 'GET', body: options.body || null});
         if (path === '/api/runtime-config') return response({});
         if (path.endsWith('/export/candidates')) return response({candidates});
+        if (path.endsWith('/build')) {
+            if (config.build_failure) return response({detail: {code: config.build_failure}}, 422);
+            const ready = {...frozenVersion(), state: 'ready', state_generation: 2, ready_at: '2026-08-16T00:05:00Z',
+                archive_sha256: 'a'.repeat(64), archive_size_bytes: 4096, manifest_sha256: 'b'.repeat(64),
+                manifest_entry_count: 12, download_name: 'author-kit-version-1.zip'};
+            if (!config.hold_build) return response(ready);
+            return new Promise(resolve => { window.__ui5Release = () => resolve(response(ready)); });
+        }
         if (path.endsWith('/export/freeze')) {
             freezeCalls += 1;
-            return response({
-                id: config.second_version && freezeCalls > 1 ? 'version-2' : 'version-1',
-                draft_id: 'export-draft', lane_set_id: 'export-set', draft_revision: 7,
-                source_fingerprint_sha256: config.freeze_other_source ? 'e'.repeat(64) : 'f'.repeat(64),
-                selected_lane_ids: Array.from({length: config.selected || 1}, (_, index) => laneId(index + 1)),
-                frozen_source: frozenSource(),
-                state: 'frozen', state_generation: 1, frozen_at: '2026-08-16T00:00:00Z',
-                ready_at: null, archive_sha256: null, archive_size_bytes: null, manifest_sha256: null, download_name: null,
-            }, 201);
+            return response({...frozenVersion(), id: config.second_version && freezeCalls > 1 ? 'version-2' : 'version-1'}, 201);
         }
         if (path.endsWith('/export/preflight')) {
             const payload = preflightPayload();
@@ -289,6 +294,14 @@ UI5_HARNESS = """(() => {
             evidence: config.evidence ? [{id: 'evidence-1', kind: '确定性检查', artifact_sha256: '1'.repeat(64), summary: '确定性检查已通过'}] : [],
         };
     };
+    const frozenVersion = () => ({
+        id: 'version-1', draft_id: 'export-draft', lane_set_id: 'export-set', draft_revision: 7,
+        source_fingerprint_sha256: config.freeze_other_source ? 'e'.repeat(64) : 'f'.repeat(64),
+        selected_lane_ids: Array.from({length: config.selected || 1}, (_, index) => laneId(index + 1)),
+        frozen_source: frozenSource(), state: 'frozen', state_generation: 1, frozen_at: '2026-08-16T00:00:00Z',
+        ready_at: null, archive_sha256: null, archive_size_bytes: null, manifest_sha256: null,
+        manifest_entry_count: null, download_name: null, failure_code: null,
+    });
     const issue = (code, location, recovery) => ({code, location, recovery_actions: [recovery]});
     const preflightPayload = () => {
         if (config.preflight_blockers) return {state: 'blocked', source_fingerprint_sha256: 'f'.repeat(64), warnings: [], blockers: [
@@ -313,6 +326,7 @@ UI5_HARNESS = """(() => {
         // Deliberate faults remove one production guard so a negative proves the assertion detects its absence.
         if (config.fault_adopt_late) window.exportIsCurrent = () => true;
         if (config.fault_ignore_source_key) window.exportSourceKey = () => 'fault-constant-source-key';
+        if (config.fault_download_origin) { const original = window.exportUrl; window.exportUrl = path => (String(path).endsWith('/download') ? `http://127.0.0.1:65535/preview${original(path)}` : original(path)); }
         const lanes = Array.from({length: laneCount}, (_, index) => index + 1).map(ordinal => ({
             id: laneId(ordinal), ordinal, label: `Lane ${ordinal}`, created_at: '2026-08-14T00:00:00Z',
             adapter: {id: `safe-adapter-${ordinal}`, display_name: config.leak ? 'PRIVATE_WORKSPACE_SENTINEL' : `Safe Adapter ${ordinal}`, version: '1.0', execution_eligible: true},
@@ -350,6 +364,11 @@ class AuthoringExportLiteralMatrixTests(AuthoringExportWorkspaceTracerTests):
             reduced_motion="reduce" if config.get("reduced_motion") else "no-preference",
         )
         page = context.new_page()
+        page.route("**/export/*/download", lambda route: route.fulfill(
+            status=200,
+            body=b"PK\x05\x06" + bytes(18),
+            headers={"content-type": "application/zip", "content-disposition": 'attachment; filename="author-kit-version-1.zip"'},
+        ))
         page.add_init_script("window.__ui5Config = " + json.dumps(config))
         page.add_init_script(UI5_HARNESS)
         page.goto(self.origin, wait_until="networkidle")
@@ -383,6 +402,29 @@ class AuthoringExportLiteralMatrixTests(AuthoringExportWorkspaceTracerTests):
                 button.click()
                 page.wait_for_function("!exportState().pending.freeze")
                 page.wait_for_timeout(50)
+            return
+        if action == "build":
+            button = page.locator("[data-ui='author-kit-package']").get_by_role("button", name="构建 Author-Kit ZIP")
+            if button.count() == 1 and button.is_enabled():
+                button.click()
+                page.wait_for_timeout(100)
+            return
+        if action == "download":
+            samples["start_url"] = page.url
+            link = page.locator("[data-ui='export-download']")
+            if link.count() != 1:
+                return
+            try:
+                with page.expect_download(timeout=3000) as download:
+                    link.click()
+                samples["download"] = download.value
+            except PlaywrightTimeoutError:
+                samples["download"] = None
+            return
+        if action == "handoff":
+            button = page.locator("[data-ui='export-handoff']")
+            if button.count() == 1 and button.is_enabled():
+                button.click()
             return
         if action == "change-selection":
             page.locator("#export-lane-lane-2").check()
@@ -495,6 +537,61 @@ class AuthoringExportLiteralMatrixTests(AuthoringExportWorkspaceTracerTests):
                 and stale.inner_text() == expectation
                 and card.locator(".export-state-chip").inner_text() == "stale/refresh_required"
                 and workspace.get_by_role("button", name="冻结为不可变版本").is_disabled()
+            )
+        if observable == "building-progress":
+            card = workspace.locator("[data-ui='author-kit-package']")
+            progress = card.locator("[data-ui='export-build-progress']")
+            if progress.count() != 1:
+                return False
+            return (
+                progress.inner_text() == expectation
+                and card.locator("[data-ui='export-download']").count() == 0
+                and card.get_by_role("button", name="构建 Author-Kit ZIP").is_disabled()
+                and page.evaluate("exportState().version.id") == "version-1"
+            )
+        if observable == "build-failure":
+            card = workspace.locator("[data-ui='author-kit-package']")
+            failure = card.locator("[data-ui='export-build-failure']")
+            if failure.count() != 1:
+                return False
+            return (
+                failure.inner_text() == expectation
+                and card.locator("[data-ui='export-download']").count() == 0
+                and card.get_by_role("button", name="重试构建 ZIP").is_enabled()
+                and page.evaluate("exportState().version.id") == "version-1"
+            )
+        if observable == "archive-identity":
+            archive = workspace.locator("[data-ui='export-archive-identity']")
+            if archive.count() != 1:
+                return False
+            return (
+                archive.locator(".export-archive-name").inner_text().endswith(expectation)
+                and archive.locator(".export-archive-sha").get_attribute("title") == "a" * 64
+                and archive.locator(".export-archive-entries").inner_text().endswith("12")
+                and archive.locator(".export-archive-ready-at").count() == 1
+                and workspace.locator("[data-ui='export-download']").is_enabled()
+            )
+        if observable == "in-page-download":
+            download = samples.get("download")
+            if download is None:
+                return False
+            return (
+                download.suggested_filename == expectation
+                and download.url.startswith(f"{self.origin}/")
+                and page.url == samples["start_url"]
+                and workspace.count() == 1
+            )
+        if observable == "seeded-new-eval":
+            card = page.locator("[data-ui='new-eval-version']")
+            if card.count() != 1:
+                return False
+            started = [item for item in page.evaluate("window.__ui5Requests") if item["method"] == "POST" and item["path"].startswith("/api/eval")]
+            return (
+                card.locator(".export-identity").inner_text() == expectation
+                and card.locator(".export-identity").get_attribute("title") == "version-1"
+                and page.locator("#create-section").is_visible()
+                and page.locator("#prompt").is_disabled()
+                and not started
             )
         if observable == "package-inventory":
             card = workspace.locator("[data-ui='author-kit-package']")

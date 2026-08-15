@@ -1212,9 +1212,10 @@ async function buildAuthoringExport() {
     const state = exportState(); const version = state.version; const operation = exportOperation(); if (!version?.id || state.pending.build) return;
     const key = `build:${operation.generation}:${version.id}`; state.pending.build = key; state.version = {...version, state: 'building'}; state.status = '\u6b63\u5728\u4f9d\u636e\u5df2\u9a8c\u8bc1 manifest \u6784\u5efa ZIP\u2026'; renderLaneWorkspace();
     try {
-        const response = await fetch(exportUrl(`/${encodeURIComponent(version.id)}/build`), {method: 'POST'}); const payload = await response.json(); if (!response.ok) throw new Error('build');
+        const response = await fetch(exportUrl(`/${encodeURIComponent(version.id)}/build`), {method: 'POST'}); const payload = await response.json();
+        if (!response.ok) { const failure = new Error('build'); failure.failureCode = payload?.detail?.code || null; throw failure; }
         if (!exportIsCurrent(operation) || state.version?.id !== version.id) return; state.version = payload; state.status = '\u5df2\u9a8c\u8bc1\u7684 Author-Kit ZIP \u5df2\u5c31\u7eea\u3002';
-    } catch (_) { if (exportIsCurrent(operation) && state.version?.id === version.id) { state.version = {...version, state: 'failed'}; state.error = 'ZIP \u5c1a\u672a\u751f\u6210\u3002\u4e0d\u53ef\u53d8\u7248\u672c\u4ecd\u7136\u4fdd\u7559\uff1b\u8bf7\u68c0\u67e5\u8fde\u63a5\u540e\u91cd\u8bd5\u6784\u5efa\u3002'; } }
+    } catch (error) { if (exportIsCurrent(operation) && state.version?.id === version.id) { state.version = {...version, state: 'failed', failure_code: error?.failureCode || null}; state.error = 'ZIP \u5c1a\u672a\u751f\u6210\u3002\u4e0d\u53ef\u53d8\u7248\u672c\u4ecd\u7136\u4fdd\u7559\uff1b\u8bf7\u68c0\u67e5\u8fde\u63a5\u540e\u91cd\u8bd5\u6784\u5efa\u3002'; } }
     finally { if (state.pending.build === key) delete state.pending.build; if (exportIsCurrent(operation)) renderLaneWorkspace(); }
 }
 
@@ -1392,6 +1393,31 @@ function renderExportComparison(parent, version) {
     parent.appendChild(section); return section;
 }
 
+const EXPORT_BUILD_FAILURES = {
+    archive_quota: '\u5185\u5bb9\u8d85\u51fa\u5bfc\u51fa\u914d\u989d\u4e0a\u9650\u3002',
+    archive_timeout: '\u6784\u5efa\u8d85\u65f6\u3002',
+    artifact_unsafe: '\u6709\u5236\u54c1\u672a\u901a\u8fc7\u5b89\u5168\u6821\u9a8c\u3002',
+    archive_collision: '\u5df2\u6709\u540c\u540d\u5f52\u6863\u6b63\u5728\u6784\u5efa\u3002',
+    archive_verification_failed: '\u5f52\u6863\u6821\u9a8c\u672a\u901a\u8fc7\u3002',
+    stale_state: '\u7248\u672c\u72b6\u6001\u5df2\u53d8\u5316\u3002',
+};
+
+function renderExportArchiveState(parent, state) {
+    const version = state.version; if (!version) return;
+    if (version.state === 'building') { const progress = exportText(parent, 'p', '\u6b63\u5728\u6784\u5efa Author-Kit ZIP\u2026\uff08\u4e0d\u4f1a\u79bb\u5f00\u672c\u9875\u9762\uff09', 'export-build-progress'); progress.dataset.ui = 'export-build-progress'; progress.setAttribute('role', 'status'); return; }
+    if (version.state === 'failed') {
+        const failure = exportText(parent, 'p', `\u6784\u5efa\u5931\u8d25\uff1a${EXPORT_BUILD_FAILURES[version.failure_code] || '\u6784\u5efa\u672a\u5b8c\u6210\u3002'}\u4e0d\u4f1a\u63d0\u4f9b\u90e8\u5206\u6216\u8fc7\u671f\u7684 ZIP \u94fe\u63a5\u3002`, 'export-build-failure');
+        failure.dataset.ui = 'export-build-failure'; failure.setAttribute('role', 'alert'); return;
+    }
+    if (version.state !== 'ready') return;
+    const archive = document.createElement('div'); archive.className = 'export-archive-identity'; archive.dataset.ui = 'export-archive-identity';
+    if (version.archive_sha256) { const sha = exportText(archive, 'p', `\u5f52\u6863 SHA-256 ${shortHash(version.archive_sha256)}`, 'export-archive-sha'); sha.title = version.archive_sha256; }
+    if (version.download_name) exportText(archive, 'p', `\u6587\u4ef6\u540d\uff1a${version.download_name}`, 'export-archive-name');
+    if (typeof version.manifest_entry_count === 'number') exportText(archive, 'p', `manifest \u6761\u76ee\uff1a${version.manifest_entry_count}`, 'export-archive-entries');
+    if (version.ready_at) exportText(archive, 'p', `\u5c31\u7eea\u65f6\u95f4\uff1a${version.ready_at}`, 'export-archive-ready-at');
+    parent.appendChild(archive);
+}
+
 function exportVersionIsOld(state) {
     return Boolean(state.version) && state.versionSourceKey !== undefined && state.versionSourceKey !== exportSourceKey();
 }
@@ -1444,7 +1470,7 @@ function renderAuthoringExportWorkspace(draft) {
     const validate = document.createElement('button'); validate.type = 'button'; validate.className = 'primary'; validate.textContent = state.pending.preflight ? '\u6b63\u5728\u68c0\u67e5\u5bfc\u51fa\u6761\u4ef6\u2026' : '\u68c0\u67e5\u5bfc\u51fa\u6761\u4ef6'; validate.disabled = !state.selectedLaneIds.length || Boolean(state.pending.preflight); validate.addEventListener('click', preflightAuthoringExport); select.appendChild(validate); section.appendChild(select);
     section.appendChild(renderExportPreflightCard(state, laneById));
     section.appendChild(renderExportVersionCard(state));
-    const packageCard = document.createElement('section'); packageCard.className = 'export-card'; packageCard.dataset.ui = 'author-kit-package'; exportText(packageCard, 'h3', 'Author-Kit \u5185\u5bb9\uff08\u7531\u51bb\u7ed3\u7248\u672c\u548c manifest \u51b3\u5b9a\uff09'); if (state.version) { renderExportPackageInventory(packageCard, state.version); renderExportComparison(packageCard, state.version); } else exportText(packageCard, 'p', '\u5c1a\u672a\u6784\u5efa ZIP\u3002\u51bb\u7ed3\u7248\u672c\u5df2\u5c31\u7eea\u540e\u53ef\u5f00\u59cb\u6784\u5efa\u3002', 'export-package-prerequisite'); const build = document.createElement('button'); build.type = 'button'; build.className = 'primary'; build.textContent = state.version?.state === 'failed' ? '\u91cd\u8bd5\u6784\u5efa ZIP' : (state.pending.build ? '\u6b63\u5728\u6784\u5efa Author-Kit ZIP\u2026' : '\u6784\u5efa Author-Kit ZIP'); build.disabled = !state.version?.id || state.version.state === 'ready' || Boolean(state.pending.build); build.addEventListener('click', buildAuthoringExport); packageCard.appendChild(build); if (state.version?.state === 'ready') { const link = document.createElement('a'); link.className = 'primary export-download'; link.dataset.ui = 'export-download'; link.href = exportUrl(`/${encodeURIComponent(state.version.id)}/download`); link.download = ''; link.textContent = '\u4e0b\u8f7d\u5df2\u9a8c\u8bc1\u7684 Author-Kit ZIP'; packageCard.appendChild(link); } section.appendChild(packageCard);
+    const packageCard = document.createElement('section'); packageCard.className = 'export-card'; packageCard.dataset.ui = 'author-kit-package'; exportText(packageCard, 'h3', 'Author-Kit \u5185\u5bb9\uff08\u7531\u51bb\u7ed3\u7248\u672c\u548c manifest \u51b3\u5b9a\uff09'); if (state.version) { renderExportPackageInventory(packageCard, state.version); renderExportComparison(packageCard, state.version); } else exportText(packageCard, 'p', '\u5c1a\u672a\u6784\u5efa ZIP\u3002\u51bb\u7ed3\u7248\u672c\u5df2\u5c31\u7eea\u540e\u53ef\u5f00\u59cb\u6784\u5efa\u3002', 'export-package-prerequisite'); const build = document.createElement('button'); build.type = 'button'; build.className = 'primary'; build.textContent = state.version?.state === 'failed' ? '\u91cd\u8bd5\u6784\u5efa ZIP' : (state.pending.build ? '\u6b63\u5728\u6784\u5efa Author-Kit ZIP\u2026' : '\u6784\u5efa Author-Kit ZIP'); build.disabled = !state.version?.id || state.version.state === 'ready' || Boolean(state.pending.build); build.addEventListener('click', buildAuthoringExport); packageCard.appendChild(build); renderExportArchiveState(packageCard, state); if (state.version?.state === 'ready') { const link = document.createElement('a'); link.className = 'primary export-download'; link.dataset.ui = 'export-download'; link.href = exportUrl(`/${encodeURIComponent(state.version.id)}/download`); link.download = ''; link.textContent = '\u4e0b\u8f7d\u5df2\u9a8c\u8bc1\u7684 Author-Kit ZIP'; packageCard.appendChild(link); } section.appendChild(packageCard);
     const handoff = document.createElement('section'); handoff.className = 'export-card'; handoff.dataset.ui = 'author-kit-handoff'; exportText(handoff, 'h3', 'New Eval'); exportText(handoff, 'p', '\u5c06\u53ea\u628a\u4e0d\u53ef\u53d8\u4efb\u52a1\u7248\u672c\u4ea4\u7ed9 New Eval\u3002\u8bf7\u9009\u62e9\u65b0\u7684\u6a21\u578b/\u9002\u914d\u5668\u540e\uff0c\u518d\u660e\u786e\u5f00\u59cb\u8bc4\u6d4b\uff1b\u6f14\u793a Lane \u548c\u4eba\u5de5\u7ed3\u8bba\u4e0d\u4f1a\u6210\u4e3a\u65b0\u6a21\u578b\u7ed3\u679c\u3002'); const open = document.createElement('button'); open.type = 'button'; open.dataset.ui = 'export-handoff'; open.textContent = '\u5728 New Eval \u4e2d\u4f7f\u7528\u6b64\u7248\u672c'; open.disabled = !state.version?.id; open.addEventListener('click', openAuthoringExportHandoff); handoff.append(open); exportText(handoff, 'p', '\u4e0d\u4f1a\u81ea\u52a8\u5f00\u59cb\u8bc4\u6d4b\u3002'); section.appendChild(handoff);
     return section;
 }
