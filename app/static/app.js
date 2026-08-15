@@ -1406,7 +1406,6 @@ function renderLaneWorkspace() {
             ['workspace', 'state', 'log', 'checkpoint'].forEach(kind => { const item = document.createElement('p'); item.textContent = `${kind}: ${lane.namespaces[kind]}`; namespaces.appendChild(item); });
             provenance.appendChild(namespaces);
         });
-        provenance.querySelectorAll('details').forEach(item => item.remove());
         body.append(renderLaneScoringContext(draft), renderExecutionLanes(draft), renderAuthoringReviewWorkspace(draft), renderAuthoringExportWorkspace(draft), provenance); workspace.appendChild(body);
         const review = reviewState();
         if (!review.projection && !review.loading && !review.readError && reviewSelectionFromExecution()) queueMicrotask(() => loadAuthoringReview(draft));
