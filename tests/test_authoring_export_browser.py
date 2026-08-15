@@ -17,6 +17,9 @@ UI5_ROW_COUNT = 30
 UI5_STATE_MATRIX = (
     {"id": "UI5-01", "fixture": {"lanes": 1, "complete": False}, "actions": ["render"], "observable": "export-empty-entry", "expectation": "还没有可导出的演示 Lane", "negative": {"lanes": 1}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
     {"id": "UI5-02", "fixture": {"lanes": 2}, "actions": ["render"], "observable": "safe-provenance", "expectation": "Lane 1,Lane 2", "negative": {"lanes": 2, "leak": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-03", "fixture": {"lanes": 1, "selected": 1}, "actions": ["render", "validate"], "observable": "validated-selection", "expectation": "lane-1", "negative": {"lanes": 1, "selected": 1, "path_lane": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-04", "fixture": {"lanes": 2, "selected": 2}, "actions": ["render", "validate"], "observable": "validated-selection", "expectation": "lane-1,lane-2", "negative": {"lanes": 2, "selected": 2, "duplicate": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-05", "fixture": {"lanes": 2, "selected": 2}, "actions": ["render", "select-third"], "observable": "selection-cap", "expectation": "最多选择 2 个演示 Lane。", "negative": {"lanes": 2, "selected": 1}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
 )
 
 
@@ -210,16 +213,19 @@ UI5_HARNESS = """(() => {
         const path = new URL(url, location.href).pathname;
         window.__ui5Requests.push({path, method: options.method || 'GET', body: options.body || null});
         if (path === '/api/runtime-config') return response({});
+        if (path.endsWith('/export/preflight')) return response(config.preflight || {state: 'ready_to_freeze', source_fingerprint_sha256: 'f'.repeat(64), blockers: [], warnings: []});
         return response(draft);
     };
     window.__ui5Apply = () => {
         const laneCount = config.lanes || 1;
         const complete = config.complete !== false;
+        const laneId = ordinal => (config.path_lane && ordinal === 1 ? '../../etc/passwd' : `lane-${ordinal}`);
         const lanes = Array.from({length: laneCount}, (_, index) => index + 1).map(ordinal => ({
-            id: `lane-${ordinal}`, ordinal, label: `Lane ${ordinal}`, created_at: '2026-08-14T00:00:00Z',
+            id: laneId(ordinal), ordinal, label: `Lane ${ordinal}`, created_at: '2026-08-14T00:00:00Z',
             adapter: {id: `safe-adapter-${ordinal}`, display_name: config.leak ? 'PRIVATE_WORKSPACE_SENTINEL' : `Safe Adapter ${ordinal}`, version: '1.0', execution_eligible: true},
             namespaces: {workspace: `PRIVATE_WORKSPACE_SENTINEL_${ordinal}`, state: `PRIVATE_STATE_SENTINEL_${ordinal}`, log: `PRIVATE_LOG_SENTINEL_${ordinal}`, checkpoint: `PRIVATE_CHECKPOINT_SENTINEL_${ordinal}`},
         }));
+        if (config.duplicate) lanes[lanes.length - 1] = {...lanes[0]};
         draftState.active = draft; draftState.laneMode = true; draftState.laneTargetId = draft.id; draftState.laneSequence += 1;
         draftState.laneSet = {id: 'export-set', draft_id: draft.id, draft_revision: 7, expected_lane_count: laneCount, initialization_state: 'ready', frozen_snapshot: {id: draft.id, revision: 7, title: draft.title, rounds: []}, lanes};
         draftState.laneBinding = {version: 1, expected_lane_count: laneCount, adapter_ids: lanes.map(lane => lane.adapter.id), draft_id: draft.id, draft_revision: 7, lane_set_id: 'export-set'};
@@ -230,7 +236,7 @@ UI5_HARNESS = """(() => {
         document.getElementById('longhorizon-section').classList.remove('hidden');
         renderLaneWorkspace();
         lanes.slice(0, config.selected || 0).forEach(lane => {
-            const input = document.querySelector(`#export-lane-${lane.id}`);
+            const input = document.getElementById(`export-lane-${lane.id}`);
             if (input) { input.checked = true; changeExportSelection(lane.id, true, input); }
         });
     };
@@ -258,6 +264,18 @@ class AuthoringExportLiteralMatrixTests(AuthoringExportWorkspaceTracerTests):
         if action == "render":
             page.evaluate("() => window.__ui5Apply()")
             return
+        if action == "validate":
+            button = page.locator("[data-ui='authoring-export-workspace']").get_by_role("button", name="检查导出条件")
+            if button.count() == 1 and button.is_enabled():
+                button.click()
+                page.wait_for_function("(window.__ui5Requests || []).some(item => item.path.endsWith('/export/preflight'))")
+            return
+        if action == "select-third":
+            page.evaluate("""() => {
+                const input = document.createElement('input'); input.type = 'checkbox'; input.id = 'export-lane-lane-3';
+                document.body.appendChild(input); input.checked = true; changeExportSelection('lane-3', true, input);
+            }""")
+            return
         raise AssertionError(f"unknown UI5 action: {action}")
 
     def _observe_ui5(self, page, observable, expectation, samples):
@@ -283,6 +301,25 @@ class AuthoringExportLiteralMatrixTests(AuthoringExportWorkspaceTracerTests):
             return (
                 "PRIVATE_" not in f"{provenance}{workspace.text_content()}"
                 and all(field in provenance for field in ("safe-adapter-1", "safe-adapter-2", "1.0", "cp1:", "cp2:"))
+            )
+        if observable == "validated-selection":
+            submitted = [item for item in page.evaluate("window.__ui5Requests") if item["path"].endswith("/export/preflight")]
+            if len(submitted) != 1:
+                return False
+            body = json.loads(submitted[0]["body"])
+            return (
+                set(body) == {"selected_lane_ids"}
+                and ",".join(body["selected_lane_ids"]) == expectation
+                and not any(token in submitted[0]["body"] for token in ("/", "\\", ".."))
+                and str(len(body["selected_lane_ids"])) in workspace.locator(".export-selection-count").inner_text()
+            )
+        if observable == "selection-cap":
+            status = workspace.locator(".export-operation-status")
+            return (
+                status.count() == 1
+                and status.inner_text() == expectation
+                and len(page.evaluate("exportState().selectedLaneIds")) == 2
+                and "lane-3" not in json.dumps(page.evaluate("window.__ui5Requests"))
             )
         raise AssertionError(f"unknown UI5 observable: {observable}")
 
