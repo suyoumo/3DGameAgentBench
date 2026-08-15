@@ -497,7 +497,20 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .authoring-export-workspace button, .authoring-export-workspace .export-download { min-height: 44px; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; }
 .authoring-export-workspace .export-download { color: #4a9eff; border: 1px solid #4a9eff; padding: 0 12px; text-decoration: none; }
 .authoring-export-workspace :focus-visible { outline: 2px solid #4a9eff; outline-offset: 2px; }
-@media (max-width: 679px) { .export-card { padding: 16px; } .authoring-export-workspace button, .authoring-export-workspace .export-download { width: 100%; } }
+.export-comparison, .export-comparison-round, .export-final-regression, .export-evidence-appendix { min-width: 0; display: grid; gap: 8px; }
+.export-comparison h4, .export-comparison h5 { margin: 0; font-size: 14px; font-weight: 600; line-height: 1.2; }
+.export-comparison ul, .export-finding-group { margin: 0; display: grid; gap: 8px; }
+.export-table-scroll { max-width: 100%; overflow-x: auto; }
+.export-comparison-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.export-comparison-table caption { padding-bottom: 8px; color: #aaa; text-align: left; }
+.export-comparison-table th, .export-comparison-table td { padding: 8px; border: 1px solid #333; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.export-comparison-table p { margin: 0; }
+@media (max-width: 679px) {
+    .export-card { padding: 16px; }
+    .authoring-export-workspace button, .authoring-export-workspace .export-download { width: 100%; }
+    .export-comparison-table, .export-comparison-table thead, .export-comparison-table tbody, .export-comparison-table tr, .export-comparison-table th, .export-comparison-table td { display: block; }
+    .export-comparison-table td::before { content: attr(data-lane-label); display: block; color: #aaa; font-size: 12px; }
+}
 @media (prefers-reduced-motion: reduce) { .authoring-export-workspace *, .authoring-export-workspace *::before, .authoring-export-workspace *::after { transition: none !important; animation: none !important; } }
 .new-eval-version { min-width: 0; display: grid; gap: 8px; justify-items: start; margin-bottom: 16px; padding: 16px; border: 1px solid #4a9eff; border-radius: 8px; background: #1a1a1a; }
 .new-eval-version p { margin: 0; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }

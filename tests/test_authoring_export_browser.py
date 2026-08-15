@@ -36,9 +36,15 @@ UI5_STATE_MATRIX = (
     {"id": "UI5-19", "fixture": {"lanes": 1, "selected": 1, "final_regression": True, "evidence": True}, "actions": ["render", "validate", "freeze"], "observable": "evidence-separation", "expectation": "自动化证据附录（只读，不作为人工结论或新评测结果）", "negative": {"lanes": 1, "selected": 1, "final_regression": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
     {"id": "UI5-20", "fixture": {"lanes": 1, "selected": 1, "hold_build": True}, "actions": ["render", "validate", "freeze", "build"], "observable": "building-progress", "expectation": "正在构建 Author-Kit ZIP…（不会离开本页面）", "negative": {"lanes": 1, "selected": 1}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
     {"id": "UI5-21", "fixture": {"lanes": 1, "selected": 1, "build_failure": "archive_quota"}, "actions": ["render", "validate", "freeze", "build"], "observable": "build-failure", "expectation": "构建失败：内容超出导出配额上限。不会提供部分或过期的 ZIP 链接。", "negative": {"lanes": 1, "selected": 1}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
-    {"id": "UI5-22", "fixture": {"lanes": 1, "selected": 1}, "actions": ["render", "validate", "freeze", "build"], "observable": "archive-identity", "expectation": "author-kit-version-1.zip", "negative": {"lanes": 1, "selected": 1, "build_failure": "archive_timeout"}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
-    {"id": "UI5-23", "fixture": {"lanes": 1, "selected": 1}, "actions": ["render", "validate", "freeze", "build", "download"], "observable": "in-page-download", "expectation": "author-kit-version-1.zip", "negative": {"lanes": 1, "selected": 1, "fault_download_origin": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-22", "fixture": {"lanes": 1, "selected": 1}, "actions": ["render", "validate", "freeze", "build"], "observable": "archive-identity", "expectation": "author-kit-version-1.zip", "negative": {"lanes": 1, "selected": 1, "unsafe_download_name": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-23", "fixture": {"lanes": 1, "selected": 1}, "actions": ["render", "validate", "freeze", "build", "mutate-source", "download"], "observable": "old-archive-download", "expectation": "author-kit-version-1.zip", "negative": {"lanes": 1, "selected": 1, "fault_ignore_source_key": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
     {"id": "UI5-24", "fixture": {"lanes": 1, "selected": 1}, "actions": ["render", "validate", "freeze", "build", "handoff"], "observable": "seeded-new-eval", "expectation": "不可变任务版本：version-1", "negative": {"lanes": 1, "selected": 1, "freeze_other_source": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-25", "fixture": {"lanes": 2, "selected": 2}, "actions": ["render", "validate", "freeze", "build"], "observable": "aligned-actions", "expectation": "44", "negative": {"lanes": 2, "selected": 2, "fault_touch": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-26", "fixture": {"lanes": 2, "selected": 2}, "actions": ["render", "validate", "freeze", "build"], "observable": "local-scroll", "expectation": "评分点,Lane 1 · safe-adapter-1 1.0,Lane 2 · safe-adapter-2 1.0", "negative": {"lanes": 2, "selected": 2, "fault_min_width": True}, "viewport": {"width": 1024, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-27", "fixture": {"lanes": 2, "selected": 2, "long_note": True, "long_identity": True}, "actions": ["render", "validate", "freeze", "build"], "observable": "long-text-contained", "expectation": "version-1", "negative": {"lanes": 2, "selected": 2, "long_note": True, "long_identity": True, "fault_nowrap": True}, "viewport": {"width": 800, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-28", "fixture": {"lanes": 2, "selected": 2}, "actions": ["render", "validate", "freeze", "build"], "observable": "stacked-cells", "expectation": "lane-1,lane-2", "negative": {"lanes": 2, "selected": 2, "viewport": {"width": 679, "height": 800}, "fault_min_width": True}, "viewport": {"width": 679, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-29", "fixture": {"lanes": 1, "selected": 1}, "actions": ["render", "validate", "freeze", "build", "tab-walk"], "observable": "keyboard-path", "expectation": "export-lane-lane-1,export-validate,export-freeze,export-table-scroll,export-download,export-handoff", "negative": {"lanes": 1, "selected": 1, "fault_no_keyboard_freeze": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-30", "fixture": {"lanes": 1, "selected": 1, "reduced_motion": True, "build_failure": "archive_timeout"}, "actions": ["render", "validate", "freeze", "build"], "observable": "reduced-motion-recovery", "expectation": "构建失败：构建超时。不会提供部分或过期的 ZIP 链接。", "negative": {"lanes": 1, "selected": 1, "reduced_motion": True, "build_failure": "archive_timeout", "fault_motion": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
 )
 
 
@@ -250,7 +256,7 @@ UI5_HARNESS = """(() => {
             if (config.build_failure) return response({detail: {code: config.build_failure}}, 422);
             const ready = {...frozenVersion(), state: 'ready', state_generation: 2, ready_at: '2026-08-16T00:05:00Z',
                 archive_sha256: 'a'.repeat(64), archive_size_bytes: 4096, manifest_sha256: 'b'.repeat(64),
-                manifest_entry_count: 12, download_name: 'author-kit-version-1.zip'};
+                manifest_entry_count: 12, download_name: config.unsafe_download_name ? '../../etc/passwd.zip' : 'author-kit-version-1.zip'};
             if (!config.hold_build) return response(ready);
             return new Promise(resolve => { window.__ui5Release = () => resolve(response(ready)); });
         }
@@ -287,7 +293,7 @@ UI5_HARNESS = """(() => {
         }));
         return {
             task: {title: 'Export task', rounds: positions.map(position => ({
-                position, prompt: `第 ${position} 轮的用户请求`,
+                position, prompt: config.long_identity ? `第 ${position} 轮的用户请求 ${'很长的中文需求描述'.repeat(14)} ../../etc/passwd` : `第 ${position} 轮的用户请求`,
                 scoring_points: [{id: `point-${position}`, point_id: `P-${position}`, category: 'new', operation: `执行动作 ${position}`, expected_result: `观察结果 ${position}`}],
             }))},
             lanes, review_heads: heads,
@@ -326,7 +332,7 @@ UI5_HARNESS = """(() => {
         // Deliberate faults remove one production guard so a negative proves the assertion detects its absence.
         if (config.fault_adopt_late) window.exportIsCurrent = () => true;
         if (config.fault_ignore_source_key) window.exportSourceKey = () => 'fault-constant-source-key';
-        if (config.fault_download_origin) { const original = window.exportUrl; window.exportUrl = path => (String(path).endsWith('/download') ? `http://127.0.0.1:65535/preview${original(path)}` : original(path)); }
+        if (config.fault_no_keyboard_freeze) new MutationObserver(() => document.querySelectorAll('[data-ui="export-freeze"]').forEach(node => { node.tabIndex = -1; })).observe(document.body, {childList: true, subtree: true});
         const lanes = Array.from({length: laneCount}, (_, index) => index + 1).map(ordinal => ({
             id: laneId(ordinal), ordinal, label: `Lane ${ordinal}`, created_at: '2026-08-14T00:00:00Z',
             adapter: {id: `safe-adapter-${ordinal}`, display_name: config.leak ? 'PRIVATE_WORKSPACE_SENTINEL' : `Safe Adapter ${ordinal}`, version: '1.0', execution_eligible: true},
@@ -360,7 +366,7 @@ class AuthoringExportLiteralMatrixTests(AuthoringExportWorkspaceTracerTests):
     def _ui5_context(self, config, viewport):
         context = self.browser.new_context(
             accept_downloads=True,
-            viewport=viewport,
+            viewport=config.get("viewport", viewport),
             reduced_motion="reduce" if config.get("reduced_motion") else "no-preference",
         )
         page = context.new_page()
@@ -372,6 +378,14 @@ class AuthoringExportLiteralMatrixTests(AuthoringExportWorkspaceTracerTests):
         page.add_init_script("window.__ui5Config = " + json.dumps(config))
         page.add_init_script(UI5_HARNESS)
         page.goto(self.origin, wait_until="networkidle")
+        if config.get("fault_touch"):
+            page.add_style_tag(content=".authoring-export-workspace button, .authoring-export-workspace .export-download { min-height: 0 !important; height: 20px; }")
+        if config.get("fault_min_width"):
+            page.add_style_tag(content=".authoring-export-workspace { min-width: 2000px; }")
+        if config.get("fault_nowrap"):
+            page.add_style_tag(content=".authoring-export-workspace p, .export-comparison-table td { white-space: nowrap !important; overflow-wrap: normal !important; }")
+        if config.get("fault_motion"):
+            page.add_style_tag(content="@keyframes ui5-pulse { to { opacity: 0.4; } } .authoring-export-workspace [role='alert'] { animation: ui5-pulse 2s infinite !important; }")
         return context, page
 
     def _perform_ui5_action(self, page, action, samples):
@@ -420,6 +434,20 @@ class AuthoringExportLiteralMatrixTests(AuthoringExportWorkspaceTracerTests):
                 samples["download"] = download.value
             except PlaywrightTimeoutError:
                 samples["download"] = None
+            return
+        if action == "tab-walk":
+            page.evaluate("() => document.querySelector('[data-ui=\"authoring-export-workspace\"] h2').setAttribute('tabindex', '-1')")
+            page.evaluate("() => document.querySelector('[data-ui=\"authoring-export-workspace\"] h2').focus()")
+            visited = []
+            for _ in range(60):
+                page.keyboard.press("Tab")
+                # A null stop is the browser chrome at the end of the ring, not a lost focus inside the workspace.
+                visited.append(page.evaluate("""() => {
+                    const node = document.activeElement;
+                    if (!node || node === document.body) return "";
+                    return node.dataset.ui || node.id || node.tagName.toLowerCase();
+                }"""))
+            samples["tab_stops"] = visited
             return
         if action == "handoff":
             button = page.locator("[data-ui='export-handoff']")
@@ -571,15 +599,109 @@ class AuthoringExportLiteralMatrixTests(AuthoringExportWorkspaceTracerTests):
                 and archive.locator(".export-archive-ready-at").count() == 1
                 and workspace.locator("[data-ui='export-download']").is_enabled()
             )
-        if observable == "in-page-download":
+        if observable == "old-archive-download":
             download = samples.get("download")
-            if download is None:
+            card = workspace.locator("[data-ui='export-version']")
+            if download is None or card.locator(".export-new-version-prompt").count() != 1:
                 return False
             return (
                 download.suggested_filename == expectation
                 and download.url.startswith(f"{self.origin}/")
                 and page.url == samples["start_url"]
-                and workspace.count() == 1
+                and card.locator("h3").inner_text() == "旧版本（来源已变化）"
+                and workspace.locator("[data-ui='export-preflight'] .export-state-chip").inner_text() == "stale/refresh_required"
+                and workspace.locator("[data-ui='export-freeze']").is_disabled()
+            )
+        if observable == "aligned-actions":
+            actions = workspace.locator("button:visible, .export-download:visible, [data-ui='export-table-scroll']").all()
+            boxes = [action.bounding_box() for action in actions]
+            cards = workspace.locator(".export-card").all()
+            tops = [card.bounding_box() for card in cards]
+            overlapped = any(tops[index]["y"] + tops[index]["height"] > tops[index + 1]["y"] + 1 for index in range(len(tops) - 1))
+            return (
+                str(int(min(box["height"] for box in boxes))) == expectation
+                and not overlapped
+                and workspace.locator("[data-ui='export-comparison-table'] thead th[data-lane]").count() == 4
+                and workspace.locator("[data-ui='export-download']").is_visible()
+                and workspace.locator("[data-ui='export-handoff']").is_visible()
+            )
+        if observable == "local-scroll":
+            scroll = workspace.locator("[data-ui='export-table-scroll']").first
+            headers = workspace.locator("[data-ui='export-comparison-table']").first.locator("thead th")
+            clipped = [
+                action.bounding_box()["x"] + action.bounding_box()["width"] > page.viewport_size["width"] + 1
+                for action in workspace.locator("button:visible, .export-download:visible").all()
+            ]
+            escaping = workspace.evaluate("""node => Array.from(node.querySelectorAll('*'))
+                .filter(item => !item.closest('[data-ui="export-table-scroll"]'))
+                .some(item => item.getBoundingClientRect().right > window.innerWidth + 1)""")
+            return (
+                not escaping
+                and page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+                and ",".join(headers.evaluate_all("nodes => nodes.map(node => node.textContent)")) == expectation
+                and headers.first.get_attribute("scope") == "col"
+                and workspace.locator("[data-ui='export-comparison-table'] tbody th").first.get_attribute("scope") == "row"
+                and scroll.evaluate("node => node.scrollWidth >= node.clientWidth && getComputedStyle(node).overflowX === 'auto'")
+                and not any(clipped)
+            )
+        if observable == "long-text-contained":
+            note = workspace.locator(".export-cell-note").first
+            identity = workspace.locator("[data-ui='export-version'] .export-identity")
+            # An ancestor hides horizontal overflow, so unwrapped text is clipped rather than growing the document.
+            clipped = workspace.evaluate("""node => Array.from(node.querySelectorAll('*'))
+                .filter(item => !item.closest('[data-ui="export-table-scroll"]'))
+                .some(item => item.getBoundingClientRect().right > window.innerWidth + 1)""")
+            return (
+                page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+                and not clipped
+                and identity.get_attribute("title") == expectation
+                and note.inner_text().endswith("只会按字面渲染。")
+                and "onerror" in note.inner_text()
+                and workspace.locator(".export-round-prompt").first.inner_text().endswith("../../etc/passwd")
+                and workspace.locator("[data-ui='export-comparison-round']").first.get_attribute("data-round") == "1"
+            )
+        if observable == "stacked-cells":
+            cells = workspace.locator("[data-ui='export-comparison-table'] tbody tr").first.locator("[data-ui='export-manual-cell']")
+            boxes = [cells.nth(index).bounding_box() for index in range(cells.count())]
+            actions = workspace.locator("button:visible").all()
+            widths = [action.bounding_box()["width"] for action in actions]
+            heights = [action.bounding_box()["height"] for action in actions]
+            escaping = workspace.evaluate("""node => Array.from(node.querySelectorAll('*'))
+                .filter(item => !item.closest('[data-ui="export-table-scroll"]'))
+                .some(item => item.getBoundingClientRect().right > window.innerWidth + 1)""")
+            return (
+                not escaping
+                and page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+                and ",".join(cells.evaluate_all("nodes => nodes.map(node => node.dataset.lane)")) == expectation
+                and len(boxes) == 2
+                and boxes[1]["y"] >= boxes[0]["y"] + boxes[0]["height"] - 1
+                and min(heights) >= 44
+                and min(widths) >= workspace.locator(".export-card").first.bounding_box()["width"] * 0.8
+            )
+        if observable == "keyboard-path":
+            stops = samples.get("tab_stops") or []
+            required = expectation.split(",")
+            positions = [stops.index(stop) for stop in required if stop in stops]
+            return (
+                len(positions) == len(required)
+                and positions == sorted(positions)
+                and stops.count(required[0]) >= 2
+                and workspace.locator("fieldset legend").count() == 1
+                and workspace.locator("[data-ui='export-comparison-table'] caption").count() >= 1
+                and workspace.locator("[role='status']").count() == 1
+            )
+        if observable == "reduced-motion-recovery":
+            failure = workspace.locator("[data-ui='export-build-failure']")
+            if failure.count() != 1:
+                return False
+            motion = failure.evaluate("node => { const style = getComputedStyle(node); return `${style.animationName}|${style.transitionDuration}`; }")
+            return (
+                page.evaluate("matchMedia('(prefers-reduced-motion: reduce)').matches")
+                and failure.inner_text() == expectation
+                and motion == "none|0s"
+                and workspace.locator("[role='alert']").count() == 1
+                and workspace.locator("[data-ui='export-download']").count() == 0
+                and page.evaluate("document.activeElement?.dataset?.ui") == "export-build"
             )
         if observable == "seeded-new-eval":
             card = page.locator("[data-ui='new-eval-version']")
