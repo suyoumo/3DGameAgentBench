@@ -22,6 +22,12 @@ UI5_STATE_MATRIX = (
     {"id": "UI5-05", "fixture": {"lanes": 2, "selected": 2}, "actions": ["render", "select-third"], "observable": "selection-cap", "expectation": "最多选择 2 个演示 Lane。", "negative": {"lanes": 2, "selected": 1}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
     {"id": "UI5-06", "fixture": {"lanes": 1, "blocked": "checkpoint_not_ready"}, "actions": ["render"], "observable": "blocked-candidate", "expectation": "return_to_execution", "negative": {"lanes": 1}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
     {"id": "UI5-07", "fixture": {"lanes": 1, "blocked": "review_unsaved"}, "actions": ["render"], "observable": "blocked-candidate", "expectation": "return_to_review", "negative": {"lanes": 1, "blocked": "checkpoint_not_ready"}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-08", "fixture": {"lanes": 1, "selected": 1, "untested_warning": True}, "actions": ["render", "validate"], "observable": "untested-warning", "expectation": "已保存的 untested 会随版本保留，但需要作者留意；它不会阻止冻结。", "negative": {"lanes": 1, "selected": 1, "untested_blocker": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-09", "fixture": {"lanes": 1, "selected": 1, "hold_preflight": True}, "actions": ["render", "validate-held"], "observable": "validating", "expectation": "正在核对已冻结的来源、Checkpoint 和人工复核…", "negative": {"lanes": 1, "selected": 1}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-10", "fixture": {"lanes": 1, "selected": 1, "preflight_blockers": True}, "actions": ["render", "validate"], "observable": "grouped-findings", "expectation": "round,checkpoint,scoring_point,final_regression", "negative": {"lanes": 1, "selected": 1}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-11", "fixture": {"lanes": 1, "selected": 1}, "actions": ["render", "validate"], "observable": "ready-to-freeze", "expectation": "ready_to_freeze", "negative": {"lanes": 1, "selected": 1, "no_fingerprint": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-12", "fixture": {"lanes": 2, "selected": 1, "hold_preflight": True}, "actions": ["render", "validate-held", "change-selection", "release"], "observable": "late-response-ignored", "expectation": "已更改演示 Lane；请重新检查导出条件。", "negative": {"lanes": 2, "selected": 1, "hold_preflight": True, "fault_adopt_late": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-13", "fixture": {"lanes": 1, "selected": 1}, "actions": ["render", "validate", "mutate-source"], "observable": "stale-refresh-required", "expectation": "来源已变化，当前检查结果不能再用于冻结。请重新检查导出条件。", "negative": {"lanes": 1, "selected": 1, "fault_ignore_source_key": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
 )
 
 
@@ -228,10 +234,37 @@ UI5_HARNESS = """(() => {
         window.__ui5Requests.push({path, method: options.method || 'GET', body: options.body || null});
         if (path === '/api/runtime-config') return response({});
         if (path.endsWith('/export/candidates')) return response({candidates});
-        if (path.endsWith('/export/preflight')) return response(config.preflight || {state: 'ready_to_freeze', source_fingerprint_sha256: 'f'.repeat(64), blockers: [], warnings: []});
+        if (path.endsWith('/export/preflight')) {
+            const payload = preflightPayload();
+            if (!config.hold_preflight) return response(payload);
+            return new Promise(resolve => { window.__ui5Release = () => resolve(response(payload)); });
+        }
         return response(draft);
     };
+    const issue = (code, location, recovery) => ({code, location, recovery_actions: [recovery]});
+    const preflightPayload = () => {
+        if (config.preflight_blockers) return {state: 'blocked', source_fingerprint_sha256: 'f'.repeat(64), warnings: [], blockers: [
+            issue('missing_rounds', {draft_id: 'export-draft'}, 'return_to_authoring'),
+            issue('checkpoint_not_ready', {lane_id: 'lane-1', round_position: 2}, 'return_to_execution'),
+            issue('review_unsaved', {lane_id: 'lane-1', round_position: 1, scoring_point_id: 'point-1', scope: 'original_round'}, 'return_to_review'),
+            issue('final_regression_unsaved', {lane_id: 'lane-1', scoring_point_id: 'point-1', scope: 'final_regression'}, 'return_to_review'),
+        ]};
+        const untested = issue('review_untested', {lane_id: 'lane-1', scoring_point_id: 'point-1'}, 'return_to_review');
+        if (config.untested_warning) return {state: 'ready_to_freeze', source_fingerprint_sha256: 'f'.repeat(64), blockers: [], warnings: [untested]};
+        if (config.untested_blocker) return {state: 'blocked', source_fingerprint_sha256: 'f'.repeat(64), blockers: [untested], warnings: []};
+        const ready = {state: 'ready_to_freeze', source_fingerprint_sha256: 'f'.repeat(64), blockers: [], warnings: []};
+        if (config.no_fingerprint) delete ready.source_fingerprint_sha256;
+        return ready;
+    };
+    window.__ui5MutateSource = () => {
+        const revision = draftState.active.revision + 1;
+        draftState.active.revision = revision; draftState.laneSet.draft_revision = revision; draftState.laneSet.frozen_snapshot.revision = revision;
+        draftState.laneBinding.draft_revision = revision; renderLaneWorkspace();
+    };
     window.__ui5Apply = () => {
+        // Deliberate faults remove one production guard so a negative proves the assertion detects its absence.
+        if (config.fault_adopt_late) window.exportIsCurrent = () => true;
+        if (config.fault_ignore_source_key) window.exportSourceKey = () => 'fault-constant-source-key';
         const lanes = Array.from({length: laneCount}, (_, index) => index + 1).map(ordinal => ({
             id: laneId(ordinal), ordinal, label: `Lane ${ordinal}`, created_at: '2026-08-14T00:00:00Z',
             adapter: {id: `safe-adapter-${ordinal}`, display_name: config.leak ? 'PRIVATE_WORKSPACE_SENTINEL' : `Safe Adapter ${ordinal}`, version: '1.0', execution_eligible: true},
@@ -287,6 +320,24 @@ class AuthoringExportLiteralMatrixTests(AuthoringExportWorkspaceTracerTests):
             if button.count() == 1 and button.is_enabled():
                 button.click()
                 page.wait_for_function("(window.__ui5Requests || []).some(item => item.path.endsWith('/export/preflight'))")
+                page.wait_for_function("!exportState().pending.preflight")
+                page.wait_for_timeout(50)
+            return
+        if action == "validate-held":
+            button = page.locator("[data-ui='authoring-export-workspace']").get_by_role("button", name="检查导出条件")
+            if button.count() == 1 and button.is_enabled():
+                button.click()
+            page.wait_for_timeout(100)
+            return
+        if action == "change-selection":
+            page.locator("#export-lane-lane-2").check()
+            return
+        if action == "release":
+            page.evaluate("() => window.__ui5Release && window.__ui5Release()")
+            page.wait_for_timeout(100)
+            return
+        if action == "mutate-source":
+            page.evaluate("() => window.__ui5MutateSource()")
             return
         if action == "select-third":
             page.evaluate("""() => {
@@ -330,6 +381,65 @@ class AuthoringExportLiteralMatrixTests(AuthoringExportWorkspaceTracerTests):
                 and ",".join(body["selected_lane_ids"]) == expectation
                 and not any(token in submitted[0]["body"] for token in ("/", "\\", ".."))
                 and str(len(body["selected_lane_ids"])) in workspace.locator(".export-selection-count").inner_text()
+            )
+        if observable == "untested-warning":
+            card = workspace.locator("[data-ui='export-preflight']")
+            warning = card.locator(".export-untested-warning")
+            return (
+                warning.count() == 1
+                and warning.inner_text() == expectation
+                and card.locator(".export-blocker-count").inner_text().endswith("0")
+                and card.locator(".export-warning-count").inner_text().endswith("1")
+                and workspace.get_by_role("button", name="冻结为不可变版本").is_enabled()
+                and "pass" not in card.inner_text()
+            )
+        if observable == "validating":
+            card = workspace.locator("[data-ui='export-preflight']")
+            return (
+                card.locator(".export-state-chip").inner_text() == "validating"
+                and workspace.locator(".export-operation-status").inner_text() == expectation
+                and len(page.evaluate("exportState().selectedLaneIds")) == 1
+                and card.locator(".export-identity").count() == 0
+                and workspace.get_by_role("button", name="冻结为不可变版本").is_disabled()
+            )
+        if observable == "grouped-findings":
+            card = workspace.locator("[data-ui='export-preflight']")
+            groups = card.locator("[data-ui='export-finding-group']")
+            return (
+                ",".join(groups.evaluate_all("nodes => nodes.map(node => node.dataset.group)")) == expectation
+                and card.locator(".export-state-chip").inner_text() == "blocked"
+                and card.locator(".export-blocked-heading").count() == 1
+                and card.locator("[data-ui='export-finding']").count() == 4
+                and card.locator("a").count() == 0
+                and workspace.get_by_role("button", name="冻结为不可变版本").is_disabled()
+                and workspace.locator("[data-ui='export-download']").count() == 0
+                and workspace.locator("[data-ui='export-handoff']").is_disabled()
+            )
+        if observable == "ready-to-freeze":
+            card = workspace.locator("[data-ui='export-preflight']")
+            identity = card.locator(".export-identity")
+            return (
+                card.locator(".export-state-chip").inner_text() == expectation
+                and identity.count() == 1
+                and identity.get_attribute("title") == "f" * 64
+                and card.locator(".export-blocker-count").inner_text().endswith("0")
+                and workspace.get_by_role("button", name="冻结为不可变版本").is_enabled()
+            )
+        if observable == "late-response-ignored":
+            return (
+                page.evaluate("exportState().preflight") is None
+                and workspace.locator(".export-operation-status").inner_text() == expectation
+                and workspace.locator("[data-ui='export-preflight'] .export-state-chip").inner_text() == "尚未检查导出条件"
+                and workspace.get_by_role("button", name="冻结为不可变版本").is_disabled()
+            )
+        if observable == "stale-refresh-required":
+            card = workspace.locator("[data-ui='export-preflight']")
+            stale = card.locator("[data-ui='export-stale']")
+            return (
+                stale.count() == 1
+                and stale.inner_text() == expectation
+                and card.locator(".export-state-chip").inner_text() == "stale/refresh_required"
+                and workspace.get_by_role("button", name="冻结为不可变版本").is_disabled()
             )
         if observable == "blocked-candidate":
             blocked = workspace.locator("[data-ui='export-lane-blocked']")
