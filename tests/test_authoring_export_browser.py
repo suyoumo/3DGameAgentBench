@@ -31,6 +31,9 @@ UI5_STATE_MATRIX = (
     {"id": "UI5-14", "fixture": {"lanes": 1, "selected": 1}, "actions": ["render", "validate", "freeze"], "observable": "frozen-identity", "expectation": "已冻结：此版本不会随草稿、Lane、Checkpoint 或复核变化而变化。", "negative": {"lanes": 1, "selected": 1, "freeze_other_source": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
     {"id": "UI5-15", "fixture": {"lanes": 1, "selected": 1}, "actions": ["render", "validate", "freeze", "validate", "freeze"], "observable": "idempotent-version", "expectation": "当前来源已对应不可变版本 version-1。", "negative": {"lanes": 1, "selected": 1, "second_version": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
     {"id": "UI5-16", "fixture": {"lanes": 1, "selected": 1}, "actions": ["render", "validate", "freeze", "mutate-source"], "observable": "old-version", "expectation": "当前来源与此版本不同。请先重新检查，再“冻结为新版本”。旧版本不会被改写。", "negative": {"lanes": 1, "selected": 1, "fault_ignore_source_key": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-17", "fixture": {"lanes": 1, "selected": 1}, "actions": ["render", "validate", "freeze"], "observable": "package-inventory", "expectation": "Lane 1 的完整 cp1…cp2 manifest 树", "negative": {"lanes": 1, "selected": 1, "freeze_other_source": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-18", "fixture": {"lanes": 2, "selected": 2, "long_note": True}, "actions": ["render", "validate", "freeze"], "observable": "merged-comparison", "expectation": "Lane 1 · safe-adapter-1 1.0,Lane 2 · safe-adapter-2 1.0", "negative": {"lanes": 2, "selected": 1, "long_note": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-19", "fixture": {"lanes": 1, "selected": 1, "final_regression": True, "evidence": True}, "actions": ["render", "validate", "freeze"], "observable": "evidence-separation", "expectation": "自动化证据附录（只读，不作为人工结论或新评测结果）", "negative": {"lanes": 1, "selected": 1, "final_regression": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
 )
 
 
@@ -245,7 +248,7 @@ UI5_HARNESS = """(() => {
                 draft_id: 'export-draft', lane_set_id: 'export-set', draft_revision: 7,
                 source_fingerprint_sha256: config.freeze_other_source ? 'e'.repeat(64) : 'f'.repeat(64),
                 selected_lane_ids: Array.from({length: config.selected || 1}, (_, index) => laneId(index + 1)),
-                frozen_source: {task: {title: 'Export task', rounds: []}, lanes: []},
+                frozen_source: frozenSource(),
                 state: 'frozen', state_generation: 1, frozen_at: '2026-08-16T00:00:00Z',
                 ready_at: null, archive_sha256: null, archive_size_bytes: null, manifest_sha256: null, download_name: null,
             }, 201);
@@ -256,6 +259,35 @@ UI5_HARNESS = """(() => {
             return new Promise(resolve => { window.__ui5Release = () => resolve(response(payload)); });
         }
         return response(draft);
+    };
+    const frozenSource = () => {
+        const selected = config.selected || 1;
+        const positions = [1, 2];
+        const lanes = Array.from({length: selected}, (_, index) => index + 1).map(ordinal => ({
+            id: laneId(ordinal), ordinal, adapter_id: `safe-adapter-${ordinal}`, adapter_version: '1.0',
+            checkpoints: positions.map(position => ({id: `checkpoint-${ordinal}-${position}`, round_position: position, manifest_sha256: 'm'.repeat(64), artifact_sha256: String(ordinal).repeat(64)})),
+        }));
+        const note = config.long_note
+            ? '这是一条很长的中文观察备注，用来验证长串文本在对照表里换行而不是撑破布局，同时确认 <img src=x onerror="window.__ui5Injected = true"> 只会按字面渲染。'
+            : '观察备注';
+        const heads = [];
+        lanes.forEach(lane => positions.forEach(position => heads.push({
+            lane_id: lane.id, checkpoint_id: `checkpoint-${lane.ordinal}-${position}`, artifact_sha256: String(lane.ordinal).repeat(64),
+            round_position: position, scoring_point_id: `point-${position}`, scope: 'original_round',
+            verdict: 'pass', note, reviewer: 'Ada',
+        })));
+        if (config.final_regression) lanes.forEach(lane => heads.push({
+            lane_id: lane.id, checkpoint_id: `checkpoint-${lane.ordinal}-2`, artifact_sha256: String(lane.ordinal).repeat(64),
+            round_position: 2, scoring_point_id: 'point-1', scope: 'final_regression', verdict: 'pass', note: '终局回归仍然满足', reviewer: 'Ada',
+        }));
+        return {
+            task: {title: 'Export task', rounds: positions.map(position => ({
+                position, prompt: `第 ${position} 轮的用户请求`,
+                scoring_points: [{id: `point-${position}`, point_id: `P-${position}`, category: 'new', operation: `执行动作 ${position}`, expected_result: `观察结果 ${position}`}],
+            }))},
+            lanes, review_heads: heads,
+            evidence: config.evidence ? [{id: 'evidence-1', kind: '确定性检查', artifact_sha256: '1'.repeat(64), summary: '确定性检查已通过'}] : [],
+        };
     };
     const issue = (code, location, recovery) => ({code, location, recovery_actions: [recovery]});
     const preflightPayload = () => {
@@ -463,6 +495,48 @@ class AuthoringExportLiteralMatrixTests(AuthoringExportWorkspaceTracerTests):
                 and stale.inner_text() == expectation
                 and card.locator(".export-state-chip").inner_text() == "stale/refresh_required"
                 and workspace.get_by_role("button", name="冻结为不可变版本").is_disabled()
+            )
+        if observable == "package-inventory":
+            card = workspace.locator("[data-ui='author-kit-package']")
+            contents = card.locator("[data-ui='package-contents-list'] li")
+            exclusions = card.locator("[data-ui='package-exclusions-list'] li")
+            if contents.count() != 7 or exclusions.count() != 7:
+                return False
+            text = card.text_content()
+            return (
+                contents.nth(6).inner_text() == expectation
+                and "沙箱" not in text
+                and all(word not in text for word in ("workspace/", "/sandbox", "PRIVATE_"))
+                and "环境变量与凭据文件" in exclusions.nth(2).inner_text()
+            )
+        if observable == "merged-comparison":
+            comparison = workspace.locator("[data-ui='export-comparison']")
+            columns = comparison.locator("[data-ui='export-comparison-table'] thead th[data-lane]")
+            prompts = comparison.locator(".export-round-prompt")
+            first = prompts.nth(0).inner_text()
+            return (
+                ",".join(columns.evaluate_all("nodes => nodes.map(node => node.textContent)")[:2]) == expectation
+                and prompts.count() == 2
+                and first == "第 1 轮的用户请求"
+                and comparison.locator(".export-round-prompt", has_text=first).count() == 1
+                and not page.evaluate("Boolean(window.__ui5Injected)")
+                and comparison.locator("img").count() == 0
+                and "onerror" in comparison.locator(".export-cell-note").nth(0).inner_text()
+                and page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+            )
+        if observable == "evidence-separation":
+            comparison = workspace.locator("[data-ui='export-comparison']")
+            appendix = comparison.locator("[data-ui='export-evidence-appendix']")
+            regression = comparison.locator("[data-ui='export-final-regression']")
+            items = appendix.locator("[data-ui='export-evidence-list'] li")
+            if items.count() != 1 or regression.count() != 1:
+                return False
+            return (
+                appendix.locator("h5").inner_text() == expectation
+                and "确定性检查已通过" in items.nth(0).inner_text()
+                and "确定性检查已通过" not in comparison.locator("[data-ui='export-manual-cell']").nth(0).inner_text()
+                and appendix.locator("input, button, select, textarea").count() == 0
+                and regression.locator("[data-ui='export-comparison-table']").count() == 1
             )
         if observable == "frozen-identity":
             card = workspace.locator("[data-ui='export-version']")

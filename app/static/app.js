@@ -1290,6 +1290,108 @@ function renderExportPreflightCard(state, laneById) {
     return card;
 }
 
+const EXPORT_PACKAGE_CONTENTS = [
+    '\u89c4\u8303\u5316\u4efb\u52a1\u5143\u6570\u636e',
+    '\u6309\u8f6e\u6b21\u6392\u5e8f\u7684\u63d0\u793a\u8bcd\u4e0e\u4eba\u5de5\u8bc4\u5206\u70b9\u7248\u672c',
+    '\u516c\u5f00\u7684\u51bb\u7ed3\u9002\u914d\u5668/\u6a21\u578b\u6765\u6e90',
+    '\u9009\u5b9a Lane \u4e0e Checkpoint \u5f15\u7528',
+    '\u4e00\u4efd\u5408\u5e76\u4eba\u5de5\u590d\u6838\u5bf9\u7167\u6587\u6863',
+    '\u673a\u5668\u53ef\u8bfb\u7684\u6839\u5bfc\u51fa manifest',
+];
+
+const EXPORT_PACKAGE_EXCLUSIONS = [
+    '\u7f13\u5b58\u4e0e\u4e34\u65f6/\u6682\u5b58\u6587\u4ef6',
+    '.git \u4e0e\u7248\u672c\u63a7\u5236\u5185\u90e8\u6570\u636e',
+    '\u73af\u5883\u53d8\u91cf\u4e0e\u51ed\u636e\u6587\u4ef6',
+    '\u65e5\u5fd7\u4e0e\u79c1\u6709\u8fd0\u884c\u65f6/Checkpoint \u72b6\u6001',
+    '\u6570\u636e\u5e93\u4e0e\u9002\u914d\u5668\u51ed\u636e\u5b58\u50a8',
+    '\u7b26\u53f7\u94fe\u63a5\u3001\u786c\u94fe\u63a5\u3001\u91cd\u89e3\u6790\u70b9\u3001\u8bbe\u5907\u4e0e\u5957\u63a5\u5b57',
+    '\u4e0d\u5b89\u5168\u8def\u5f84\u4e0e\u672a\u901a\u8fc7\u6821\u9a8c\u7684\u6587\u4ef6',
+];
+
+function exportList(parent, items, ui) {
+    const list = document.createElement('ul'); list.dataset.ui = ui;
+    items.forEach(text => { const item = document.createElement('li'); item.textContent = text; list.appendChild(item); });
+    parent.appendChild(list); return list;
+}
+
+function exportDisclosure(parent, label, ui) {
+    const details = document.createElement('details'); details.dataset.ui = ui; details.open = true;
+    const summary = document.createElement('summary'); summary.textContent = label; details.appendChild(summary);
+    parent.appendChild(details); return details;
+}
+
+function renderExportPackageInventory(parent, version) {
+    const source = version.frozen_source || {}; const lanes = (source.lanes || []).slice().sort((left, right) => left.ordinal - right.ordinal);
+    const contents = exportDisclosure(parent, 'Author-Kit \u5185\u5bb9\uff08\u7531\u51bb\u7ed3\u7248\u672c\u548c manifest \u51b3\u5b9a\uff09', 'package-contents');
+    const trees = lanes.map(lane => `Lane ${lane.ordinal} \u7684\u5b8c\u6574 cp1\u2026cp${(lane.checkpoints || []).length} manifest \u6811`);
+    exportList(contents, [...EXPORT_PACKAGE_CONTENTS, ...trees], 'package-contents-list');
+    const exclusions = exportDisclosure(parent, '\u4e0d\u4f1a\u5305\u542b\u7684\u5185\u5bb9\uff08\u53ea\u8bfb\u8bf4\u660e\uff09', 'package-exclusions');
+    exportList(exclusions, EXPORT_PACKAGE_EXCLUSIONS, 'package-exclusions-list');
+}
+
+function exportManualCell(parent, head) {
+    const cell = document.createElement('td'); cell.dataset.ui = 'export-manual-cell'; cell.dataset.lane = head ? head.lane_id : '';
+    if (!head) { exportText(cell, 'p', '\u672a\u4fdd\u5b58\uff1auntested', 'export-cell-verdict'); parent.appendChild(cell); return cell; }
+    exportText(cell, 'p', `\u5df2\u4fdd\u5b58\uff1a${head.verdict}`, 'export-cell-verdict');
+    if (head.note) exportText(cell, 'p', head.note, 'export-cell-note');
+    exportText(cell, 'p', `\u590d\u6838\u7f72\u540d\uff1a${head.reviewer || '\u672a\u586b\u5199'}\uff08\u4ec5\u4f5c\u5f52\u5c5e\uff0c\u4e0d\u4ee3\u8868\u5df2\u9a8c\u8bc1\u8eab\u4efd\uff09`, 'export-cell-reviewer');
+    const identity = exportText(cell, 'p', `Checkpoint ${shortHash(head.checkpoint_id)} \u00b7 \u5236\u54c1 SHA-256 ${shortHash(head.artifact_sha256 || '')}`, 'export-cell-identity');
+    identity.title = `Checkpoint ${head.checkpoint_id}`;
+    parent.appendChild(cell); return cell;
+}
+
+function exportComparisonTable(parent, caption, points, lanes, headFor) {
+    const table = document.createElement('table'); table.className = 'export-comparison-table'; table.dataset.ui = 'export-comparison-table';
+    const captionNode = document.createElement('caption'); captionNode.textContent = caption; table.appendChild(captionNode);
+    const head = document.createElement('thead'); const headRow = document.createElement('tr');
+    const lead = document.createElement('th'); lead.scope = 'col'; lead.textContent = '\u8bc4\u5206\u70b9'; headRow.appendChild(lead);
+    lanes.forEach(lane => { const column = document.createElement('th'); column.scope = 'col'; column.dataset.lane = lane.id; column.textContent = `Lane ${lane.ordinal} \u00b7 ${lane.adapter_id} ${lane.adapter_version || ''}`.trim(); headRow.appendChild(column); });
+    head.appendChild(headRow); table.appendChild(head);
+    const body = document.createElement('tbody');
+    points.forEach(point => {
+        const row = document.createElement('tr'); row.dataset.point = point.id;
+        const rowHead = document.createElement('th'); rowHead.scope = 'row'; rowHead.textContent = `${point.point_id} \u00b7 ${point.operation}`; row.appendChild(rowHead);
+        lanes.forEach(lane => exportManualCell(row, headFor(lane, point)));
+        body.appendChild(row);
+    });
+    table.appendChild(body); parent.appendChild(table); return table;
+}
+
+function renderExportComparison(parent, version) {
+    const source = version.frozen_source || {}; const rounds = source.task?.rounds || [];
+    const lanes = (source.lanes || []).slice().sort((left, right) => left.ordinal - right.ordinal);
+    const heads = source.review_heads || [];
+    const section = document.createElement('section'); section.className = 'export-comparison'; section.dataset.ui = 'export-comparison';
+    exportText(section, 'h4', '\u5408\u5e76\u4eba\u5de5\u590d\u6838\u5bf9\u7167\uff08\u53ea\u8bfb\u9884\u89c8\uff09');
+    rounds.forEach(round => {
+        const roundSection = document.createElement('section'); roundSection.className = 'export-comparison-round'; roundSection.dataset.ui = 'export-comparison-round'; roundSection.dataset.round = String(round.position);
+        exportText(roundSection, 'h5', `\u7b2c ${round.position} \u8f6e`);
+        exportText(roundSection, 'p', round.prompt || '', 'export-round-prompt');
+        exportComparisonTable(roundSection, `\u7b2c ${round.position} \u8f6e \u00b7 \u4eba\u5de5\u590d\u6838\u5bf9\u7167`, round.scoring_points || [], lanes,
+            (lane, point) => heads.find(item => item.lane_id === lane.id && item.scoring_point_id === point.id && item.scope === 'original_round' && item.round_position === round.position));
+        section.appendChild(roundSection);
+    });
+    const regression = heads.filter(item => item.scope === 'final_regression');
+    if (regression.length) {
+        const finalSection = document.createElement('section'); finalSection.className = 'export-final-regression'; finalSection.dataset.ui = 'export-final-regression';
+        exportText(finalSection, 'h5', '\u7ec8\u5c40\u56de\u5f52\uff08\u4fdd\u7559\u539f\u8bc4\u5206\u70b9\u8eab\u4efd\uff09');
+        const finalCheckpoints = Array.from(new Set(regression.map(item => item.checkpoint_id)));
+        exportText(finalSection, 'p', `\u7ec8\u5c40 Checkpoint\uff1a${finalCheckpoints.map(id => shortHash(id)).join(' \u00b7 ')}`, 'export-final-checkpoint');
+        const points = rounds.flatMap(round => (round.scoring_points || []).filter(point => regression.some(item => item.scoring_point_id === point.id)));
+        exportComparisonTable(finalSection, '\u7ec8\u5c40\u56de\u5f52 \u00b7 \u4eba\u5de5\u590d\u6838\u5bf9\u7167', points, lanes,
+            (lane, point) => regression.find(item => item.lane_id === lane.id && item.scoring_point_id === point.id));
+        section.appendChild(finalSection);
+    }
+    const appendix = document.createElement('section'); appendix.className = 'export-evidence-appendix'; appendix.dataset.ui = 'export-evidence-appendix';
+    exportText(appendix, 'h5', '\u81ea\u52a8\u5316\u8bc1\u636e\u9644\u5f55\uff08\u53ea\u8bfb\uff0c\u4e0d\u4f5c\u4e3a\u4eba\u5de5\u7ed3\u8bba\u6216\u65b0\u8bc4\u6d4b\u7ed3\u679c\uff09');
+    const evidence = source.evidence || [];
+    if (!evidence.length) exportText(appendix, 'p', '\u6682\u65e0\u5df2\u5173\u8054\u8bc1\u636e', 'export-evidence-empty');
+    else exportList(appendix, evidence.map(item => `${item.kind || '\u8bc1\u636e'} \u00b7 \u5236\u54c1 SHA-256 ${shortHash(item.artifact_sha256 || '')} \u00b7 ${item.summary || ''}`), 'export-evidence-list');
+    section.appendChild(appendix);
+    parent.appendChild(section); return section;
+}
+
 function exportVersionIsOld(state) {
     return Boolean(state.version) && state.versionSourceKey !== undefined && state.versionSourceKey !== exportSourceKey();
 }
@@ -1342,7 +1444,7 @@ function renderAuthoringExportWorkspace(draft) {
     const validate = document.createElement('button'); validate.type = 'button'; validate.className = 'primary'; validate.textContent = state.pending.preflight ? '\u6b63\u5728\u68c0\u67e5\u5bfc\u51fa\u6761\u4ef6\u2026' : '\u68c0\u67e5\u5bfc\u51fa\u6761\u4ef6'; validate.disabled = !state.selectedLaneIds.length || Boolean(state.pending.preflight); validate.addEventListener('click', preflightAuthoringExport); select.appendChild(validate); section.appendChild(select);
     section.appendChild(renderExportPreflightCard(state, laneById));
     section.appendChild(renderExportVersionCard(state));
-    const packageCard = document.createElement('section'); packageCard.className = 'export-card'; packageCard.dataset.ui = 'author-kit-package'; exportText(packageCard, 'h3', 'Author-Kit \u5185\u5bb9\uff08\u7531\u51bb\u7ed3\u7248\u672c\u548c manifest \u51b3\u5b9a\uff09'); exportText(packageCard, 'p', '\u4efb\u52a1\u5143\u6570\u636e\u3001\u8f6e\u6b21\u63d0\u793a\u8bcd\u3001\u8bc4\u5206\u70b9\u3001\u516c\u5f00\u9002\u914d\u5668\u6765\u6e90\u3001\u5b8c\u6574 cp1–cpN\u3001\u5408\u5e76\u4eba\u5de5\u590d\u6838\u548c\u6839 manifest\u3002'); const build = document.createElement('button'); build.type = 'button'; build.className = 'primary'; build.textContent = state.version?.state === 'failed' ? '\u91cd\u8bd5\u6784\u5efa ZIP' : (state.pending.build ? '\u6b63\u5728\u6784\u5efa Author-Kit ZIP\u2026' : '\u6784\u5efa Author-Kit ZIP'); build.disabled = !state.version?.id || state.version.state === 'ready' || Boolean(state.pending.build); build.addEventListener('click', buildAuthoringExport); packageCard.appendChild(build); if (state.version?.state === 'ready') { const link = document.createElement('a'); link.className = 'primary export-download'; link.dataset.ui = 'export-download'; link.href = exportUrl(`/${encodeURIComponent(state.version.id)}/download`); link.download = ''; link.textContent = '\u4e0b\u8f7d\u5df2\u9a8c\u8bc1\u7684 Author-Kit ZIP'; packageCard.appendChild(link); } section.appendChild(packageCard);
+    const packageCard = document.createElement('section'); packageCard.className = 'export-card'; packageCard.dataset.ui = 'author-kit-package'; exportText(packageCard, 'h3', 'Author-Kit \u5185\u5bb9\uff08\u7531\u51bb\u7ed3\u7248\u672c\u548c manifest \u51b3\u5b9a\uff09'); if (state.version) { renderExportPackageInventory(packageCard, state.version); renderExportComparison(packageCard, state.version); } else exportText(packageCard, 'p', '\u5c1a\u672a\u6784\u5efa ZIP\u3002\u51bb\u7ed3\u7248\u672c\u5df2\u5c31\u7eea\u540e\u53ef\u5f00\u59cb\u6784\u5efa\u3002', 'export-package-prerequisite'); const build = document.createElement('button'); build.type = 'button'; build.className = 'primary'; build.textContent = state.version?.state === 'failed' ? '\u91cd\u8bd5\u6784\u5efa ZIP' : (state.pending.build ? '\u6b63\u5728\u6784\u5efa Author-Kit ZIP\u2026' : '\u6784\u5efa Author-Kit ZIP'); build.disabled = !state.version?.id || state.version.state === 'ready' || Boolean(state.pending.build); build.addEventListener('click', buildAuthoringExport); packageCard.appendChild(build); if (state.version?.state === 'ready') { const link = document.createElement('a'); link.className = 'primary export-download'; link.dataset.ui = 'export-download'; link.href = exportUrl(`/${encodeURIComponent(state.version.id)}/download`); link.download = ''; link.textContent = '\u4e0b\u8f7d\u5df2\u9a8c\u8bc1\u7684 Author-Kit ZIP'; packageCard.appendChild(link); } section.appendChild(packageCard);
     const handoff = document.createElement('section'); handoff.className = 'export-card'; handoff.dataset.ui = 'author-kit-handoff'; exportText(handoff, 'h3', 'New Eval'); exportText(handoff, 'p', '\u5c06\u53ea\u628a\u4e0d\u53ef\u53d8\u4efb\u52a1\u7248\u672c\u4ea4\u7ed9 New Eval\u3002\u8bf7\u9009\u62e9\u65b0\u7684\u6a21\u578b/\u9002\u914d\u5668\u540e\uff0c\u518d\u660e\u786e\u5f00\u59cb\u8bc4\u6d4b\uff1b\u6f14\u793a Lane \u548c\u4eba\u5de5\u7ed3\u8bba\u4e0d\u4f1a\u6210\u4e3a\u65b0\u6a21\u578b\u7ed3\u679c\u3002'); const open = document.createElement('button'); open.type = 'button'; open.dataset.ui = 'export-handoff'; open.textContent = '\u5728 New Eval \u4e2d\u4f7f\u7528\u6b64\u7248\u672c'; open.disabled = !state.version?.id; open.addEventListener('click', openAuthoringExportHandoff); handoff.append(open); exportText(handoff, 'p', '\u4e0d\u4f1a\u81ea\u52a8\u5f00\u59cb\u8bc4\u6d4b\u3002'); section.appendChild(handoff);
     return section;
 }
