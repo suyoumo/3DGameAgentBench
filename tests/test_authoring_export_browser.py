@@ -20,6 +20,8 @@ UI5_STATE_MATRIX = (
     {"id": "UI5-03", "fixture": {"lanes": 1, "selected": 1}, "actions": ["render", "validate"], "observable": "validated-selection", "expectation": "lane-1", "negative": {"lanes": 1, "selected": 1, "path_lane": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
     {"id": "UI5-04", "fixture": {"lanes": 2, "selected": 2}, "actions": ["render", "validate"], "observable": "validated-selection", "expectation": "lane-1,lane-2", "negative": {"lanes": 2, "selected": 2, "duplicate": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
     {"id": "UI5-05", "fixture": {"lanes": 2, "selected": 2}, "actions": ["render", "select-third"], "observable": "selection-cap", "expectation": "最多选择 2 个演示 Lane。", "negative": {"lanes": 2, "selected": 1}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-06", "fixture": {"lanes": 1, "blocked": "checkpoint_not_ready"}, "actions": ["render"], "observable": "blocked-candidate", "expectation": "return_to_execution", "negative": {"lanes": 1}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
+    {"id": "UI5-07", "fixture": {"lanes": 1, "blocked": "review_unsaved"}, "actions": ["render"], "observable": "blocked-candidate", "expectation": "return_to_review", "negative": {"lanes": 1, "blocked": "checkpoint_not_ready"}, "viewport": {"width": 1280, "height": 800}, "identity": {"draft_id": "export-draft", "lane_set_id": "export-set", "version_id": "version-1"}},
 )
 
 
@@ -86,6 +88,7 @@ class AuthoringExportWorkspaceTracerTests(unittest.TestCase):
                 const path = new URL(url, location.href).pathname;
                 window.__exportRequests.push({path, method: options.method || 'GET', body: options.body || null});
                 if (path === '/api/runtime-config') return response({});
+                if (path.endsWith('/export/candidates')) return response({candidates: [{lane_id: 'lane-1', ordinal: 1, adapter_id: 'safe-adapter', adapter_version: '1.0', ready_round_positions: [1], total_rounds: 1, selectable: true, reason: null, return_action: null}]});
                 if (path.endsWith('/export/preflight')) return response({state: 'ready_to_freeze', source_fingerprint_sha256: 'f'.repeat(64), blockers: [], warnings: []});
                 if (path.endsWith('/export/freeze')) return response(version, 201);
                 if (path.endsWith('/export/version-1/build')) return response({...version, state: 'ready', state_generation: 2, archive_sha256: 'z'.repeat(64), archive_size_bytes: 123, manifest_sha256: 'q'.repeat(64), download_name: 'author-kit-version-1.zip'});
@@ -126,6 +129,7 @@ class AuthoringExportWorkspaceTracerTests(unittest.TestCase):
             with zipfile.ZipFile(download.path()) as archive:
                 self.assertEqual(archive.namelist(), ["manifest.json"])
             self.assertEqual([request["path"] for request in page.evaluate("window.__exportRequests") if "/export/" in request["path"]], [
+                "/api/drafts/export-draft/lane-sets/export-set/export/candidates",
                 "/api/drafts/export-draft/lane-sets/export-set/export/preflight",
                 "/api/drafts/export-draft/lane-sets/export-set/export/freeze",
                 "/api/drafts/export-draft/lane-sets/export-set/export/version-1/build",
@@ -209,17 +213,25 @@ UI5_HARNESS = """(() => {
     window.__ui5Requests = [];
     const rounds = [1, 2].map(position => ({id: `round-${position}`, position, prompt: `Round ${position} prompt`, scoring_points: [{id: `point-${position}`, point_id: `P-${position}`, category: 'new', operation: `operate ${position}`, expected_result: `observe ${position}`}]}));
     const draft = {id: 'export-draft', title: 'Export task', revision: 7, rounds};
+    const laneCount = config.lanes || 1;
+    const complete = config.complete !== false;
+    const laneId = ordinal => (config.path_lane && ordinal === 1 ? '../../etc/passwd' : `lane-${ordinal}`);
+    const blockedReason = complete ? (config.blocked || null) : 'checkpoint_not_ready';
+    const readyPositions = blockedReason === 'checkpoint_not_ready' ? (complete ? [1] : []) : rounds.map(round => round.position);
+    const candidates = Array.from({length: laneCount}, (_, index) => index + 1).map(ordinal => ({
+        lane_id: laneId(ordinal), ordinal, adapter_id: `safe-adapter-${ordinal}`, adapter_version: '1.0',
+        ready_round_positions: readyPositions, total_rounds: rounds.length, selectable: !blockedReason, reason: blockedReason,
+        return_action: blockedReason === 'checkpoint_not_ready' ? 'return_to_execution' : (blockedReason ? 'return_to_review' : null),
+    }));
     window.fetch = async (url, options = {}) => {
         const path = new URL(url, location.href).pathname;
         window.__ui5Requests.push({path, method: options.method || 'GET', body: options.body || null});
         if (path === '/api/runtime-config') return response({});
+        if (path.endsWith('/export/candidates')) return response({candidates});
         if (path.endsWith('/export/preflight')) return response(config.preflight || {state: 'ready_to_freeze', source_fingerprint_sha256: 'f'.repeat(64), blockers: [], warnings: []});
         return response(draft);
     };
     window.__ui5Apply = () => {
-        const laneCount = config.lanes || 1;
-        const complete = config.complete !== false;
-        const laneId = ordinal => (config.path_lane && ordinal === 1 ? '../../etc/passwd' : `lane-${ordinal}`);
         const lanes = Array.from({length: laneCount}, (_, index) => index + 1).map(ordinal => ({
             id: laneId(ordinal), ordinal, label: `Lane ${ordinal}`, created_at: '2026-08-14T00:00:00Z',
             adapter: {id: `safe-adapter-${ordinal}`, display_name: config.leak ? 'PRIVATE_WORKSPACE_SENTINEL' : `Safe Adapter ${ordinal}`, version: '1.0', execution_eligible: true},
@@ -231,13 +243,15 @@ UI5_HARNESS = """(() => {
         draftState.laneBinding = {version: 1, expected_lane_count: laneCount, adapter_ids: lanes.map(lane => lane.adapter.id), draft_id: draft.id, draft_revision: 7, lane_set_id: 'export-set'};
         draftState.laneExecution = {draft_id: draft.id, draft_revision: 7, lane_set_id: 'export-set', lanes: lanes.map(lane => ({
             lane_id: lane.id, status: complete ? 'succeeded' : 'idle', next_round_position: complete ? rounds.length + 1 : 1, attempts: [],
-            checkpoints: complete ? rounds.map(round => ({id: `checkpoint-${lane.ordinal}-${round.position}`, round_position: round.position, publish_state: 'ready', manifest_sha256: 'm'.repeat(64), artifact_sha256: `${lane.ordinal}`.repeat(64)})) : [],
+            checkpoints: rounds.filter(round => readyPositions.includes(round.position)).map(round => ({id: `checkpoint-${lane.ordinal}-${round.position}`, round_position: round.position, publish_state: 'ready', manifest_sha256: 'm'.repeat(64), artifact_sha256: `${lane.ordinal}`.repeat(64)})),
         }))};
         document.getElementById('longhorizon-section').classList.remove('hidden');
         renderLaneWorkspace();
-        lanes.slice(0, config.selected || 0).forEach(lane => {
-            const input = document.getElementById(`export-lane-${lane.id}`);
-            if (input) { input.checked = true; changeExportSelection(lane.id, true, input); }
+    };
+    window.__ui5Select = () => {
+        Array.from({length: config.selected || 0}, (_, index) => index + 1).forEach(ordinal => {
+            const input = document.getElementById(`export-lane-${laneId(ordinal)}`);
+            if (input) { input.checked = true; changeExportSelection(laneId(ordinal), true, input); }
         });
     };
 })()"""
@@ -263,6 +277,10 @@ class AuthoringExportLiteralMatrixTests(AuthoringExportWorkspaceTracerTests):
     def _perform_ui5_action(self, page, action, samples):
         if action == "render":
             page.evaluate("() => window.__ui5Apply()")
+            if page.locator("[data-ui='authoring-export-workspace']").count() == 1:
+                page.wait_for_function("exportState().candidates !== null")
+                page.wait_for_timeout(50)
+                page.evaluate("() => window.__ui5Select()")
             return
         if action == "validate":
             button = page.locator("[data-ui='authoring-export-workspace']").get_by_role("button", name="检查导出条件")
@@ -312,6 +330,17 @@ class AuthoringExportLiteralMatrixTests(AuthoringExportWorkspaceTracerTests):
                 and ",".join(body["selected_lane_ids"]) == expectation
                 and not any(token in submitted[0]["body"] for token in ("/", "\\", ".."))
                 and str(len(body["selected_lane_ids"])) in workspace.locator(".export-selection-count").inner_text()
+            )
+        if observable == "blocked-candidate":
+            blocked = workspace.locator("[data-ui='export-lane-blocked']")
+            if blocked.count() != 1:
+                return False
+            reason = blocked.locator(".export-lane-blocked-reason").inner_text()
+            return (
+                workspace.locator("label.export-lane-card").count() == 0
+                and blocked.locator("[data-ui='export-lane-return']").get_attribute("data-return-action") == expectation
+                and ("人工复核" if expectation == "return_to_review" else "Checkpoint") in reason
+                and workspace.get_by_role("button", name="检查导出条件").is_disabled()
             )
         if observable == "selection-cap":
             status = workspace.locator(".export-operation-status")
