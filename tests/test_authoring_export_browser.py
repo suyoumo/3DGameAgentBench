@@ -121,3 +121,72 @@ class AuthoringExportWorkspaceTracerTests(unittest.TestCase):
             ])
         finally:
             context.close()
+
+
+class AuthoringExportCurrentnessTests(AuthoringExportWorkspaceTracerTests):
+    test_one_lane_preflight_freeze_build_and_download_stays_in_workspace = None
+
+    def test_held_preflight_clears_its_own_pending_key_without_repainting_new_selection(self):
+        context, page = self._page()
+        try:
+            page.evaluate("""() => {
+                reviewState().readError = true;
+                const response = value => new Response(JSON.stringify(value), {status: 200, headers: {'Content-Type': 'application/json'}});
+                window.fetch = (url, options = {}) => new Promise(resolve => { window.__releaseExportPreflight = () => resolve(response({state: 'ready_to_freeze', source_fingerprint_sha256: 'f'.repeat(64), blockers: [], warnings: []})); });
+                changeExportSelection('lane-1', true, document.querySelector('#export-lane-lane-1'));
+                window.__heldExportPreflight = preflightAuthoringExport();
+                exportState().generation += 1; exportState().selectedLaneIds = []; exportState().preflight = null;
+                window.__releaseExportPreflight();
+            }""")
+            page.wait_for_timeout(50)
+            self.assertEqual(page.evaluate("exportState().preflight"), None)
+            self.assertEqual(page.evaluate("Object.keys(exportState().pending).length"), 0)
+        finally:
+            context.close()
+
+
+class AuthoringExportHandoffBrowserTests(AuthoringExportWorkspaceTracerTests):
+    test_one_lane_preflight_freeze_build_and_download_stays_in_workspace = None
+
+    def test_handoff_opens_new_eval_with_only_version_context_and_no_post(self):
+        context, page = self._page()
+        try:
+            page.evaluate("""() => { const state = exportState(); state.version = {id: 'version-1', state: 'ready'}; renderLaneWorkspace(); }""")
+            page.locator("[data-ui='export-handoff']").click()
+            self.assertFalse(page.locator("#create-section").evaluate("element => element.classList.contains('hidden')"))
+            self.assertEqual(page.evaluate("exportState().handoffSeed?.versionId"), "version-1")
+            self.assertEqual(page.evaluate("(window.__exportRequests || []).filter(item => item.method === 'POST').length"), 0)
+        finally:
+            context.close()
+
+    def test_seeded_new_eval_submits_version_identity_instead_of_a_typed_prompt(self):
+        context, page = self._page()
+        try:
+            page.evaluate("""() => { exportState().version = {id: 'version-1', state: 'ready'}; renderLaneWorkspace(); }""")
+            page.locator("[data-ui='export-handoff']").click()
+            self.assertEqual(page.locator("[data-ui='new-eval-version']").count(), 1)
+            self.assertTrue(page.locator("#prompt").is_disabled())
+            page.evaluate("""() => {
+                harnesses = [{id: 'safe-adapter', display_name: 'Safe Adapter', binary: 'safe', available: true, generation_parameters: {}}];
+                document.getElementById('harness-rows').replaceChildren(); addHarnessRow();
+            }""")
+            page.locator("#submit-btn").click()
+            page.wait_for_function("(window.__exportRequests || []).some(item => item.method === 'POST' && item.path === '/api/eval')")
+            body = json.loads(page.evaluate("(window.__exportRequests || []).find(item => item.method === 'POST' && item.path === '/api/eval').body"))
+            self.assertEqual(body["authoring_export_version_id"], "version-1")
+            self.assertNotIn("prompt", body)
+            self.assertEqual(page.evaluate("exportState().handoffSeed"), None)
+        finally:
+            context.close()
+
+    def test_clearing_the_seed_restores_free_prompt_authoring(self):
+        context, page = self._page()
+        try:
+            page.evaluate("""() => { exportState().version = {id: 'version-1', state: 'ready'}; renderLaneWorkspace(); }""")
+            page.locator("[data-ui='export-handoff']").click()
+            page.locator("[data-ui='new-eval-version-clear']").click()
+            self.assertEqual(page.locator("[data-ui='new-eval-version']").count(), 0)
+            self.assertEqual(page.evaluate("exportState().handoffSeed"), None)
+            self.assertFalse(page.locator("#prompt").is_disabled())
+        finally:
+            context.close()
