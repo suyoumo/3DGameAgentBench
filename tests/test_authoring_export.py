@@ -910,6 +910,45 @@ class AuthoringExportStartupWiringTests(unittest.TestCase):
 
 
 class AuthoringExportPublicationRecoveryTests(AuthoringExportTracerTests):
+    def _seed_building_version(self) -> AuthoringExportVersion:
+        async def seed():
+            async with self.sessions() as session:
+                version = AuthoringExportVersion(
+                    draft_id=self.draft_id,
+                    lane_set_id=self.lane_set_id,
+                    draft_revision=3,
+                    source_fingerprint_sha256="f" * 64,
+                    selected_lane_ids_json=[],
+                    frozen_source_json={"task": {"id": self.draft_id, "revision": 3, "rounds": []}, "lanes": [], "review_heads": []},
+                    state="building",
+                    state_generation=1,
+                )
+                session.add(version)
+                await session.commit()
+                return version
+
+        return asyncio.run(seed())
+
+    def test_recovery_reopens_a_version_whose_build_died_before_publication(self):
+        version = self._seed_building_version()
+        export_root = Path(self.temporary_directory.name) / "interrupted-exports"
+        with patch.object(authoring_exports.settings, "sandbox_dir", export_root):
+            stage = authoring_exports._stage_path(version)
+            stage.mkdir(parents=True)
+            (stage / authoring_exports.ARCHIVE_STAGE_MARKER).write_bytes(
+                authoring_exports._canonical_json(authoring_exports._stage_identity(version)),
+            )
+            asyncio.run(authoring_exports.recover_export_publications(self.sessions))
+
+            async def recovered_state():
+                async with self.sessions() as session:
+                    return await session.get(AuthoringExportVersion, version.id)
+
+            recovered = asyncio.run(recovered_state())
+            self.assertFalse(stage.exists())
+        self.assertEqual(recovered.state, "frozen")
+        self.assertEqual(recovered.failure_code, "archive_interrupted")
+
     def test_recovery_adopts_a_verified_post_rename_archive(self):
         async def seed_building_version():
             async with self.sessions() as session:
