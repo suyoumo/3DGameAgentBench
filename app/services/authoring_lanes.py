@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import math
 import os
 import shutil
@@ -19,6 +20,8 @@ from app.config import AuthoringAdapterSpec, settings
 from app.models import AuthoringLane, AuthoringLaneSet
 from app.schemas import AuthoringLaneSetupRequest
 from app.services import authoring_adapters, task_authoring
+
+logger = logging.getLogger(__name__)
 
 
 def _fault_hook(_boundary: str) -> None:
@@ -442,6 +445,8 @@ async def initialize_lane_set(db: AsyncSession, draft_id: str, payload: Authorin
         response = await _await_existing_lane_set(db, draft_id, payload.base_revision)
         if response is not None:
             return response
+        # The author only sees an opaque code, so the operator needs the failing syscall on record.
+        logger.warning("lane namespace provisioning failed for set %s", lane_set_id, exc_info=True)
         raise LaneSetupError("namespace_provisioning_failed") from error
     except LaneSetupError as error:
         if error.code == "namespace_root_collision":
@@ -506,7 +511,17 @@ async def recover_authoring_lane_provisioning(
             marker = _read_inventory(staging_root)
             request_marker = marker.get("request_marker") if marker else None
             if isinstance(request_marker, str) and request_marker:
-                os.replace(staging_root, final_root)
+                try:
+                    os.replace(staging_root, final_root)
+                except OSError:
+                    # Windows reports a destination directory that already exists and a destination
+                    # held open by another process with the same error, and the first case means a
+                    # competing pass published this very inventory while we were deciding to.
+                    if _verified_inventory(lane_set, final_root) is None:
+                        logger.warning(
+                            "could not publish recovered namespaces for lane set %s", lane_set.id, exc_info=True,
+                        )
+                        raise
                 if _verified_inventory(lane_set, final_root) is not None:
                     lane_set.initialization_state = "ready"
                     await db.commit()

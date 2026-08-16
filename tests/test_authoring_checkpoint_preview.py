@@ -26,9 +26,14 @@ def _publish_round_one(fixture):
         json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
     )
     fixture.assertEqual(response.status_code, 202, response.text)
-    fixture.wait_for_lane_status(draft, lane_set, lane["id"])
+    # Every caller needs a published checkpoint, so name the missing precondition here rather than
+    # letting an empty directory surface as a bare StopIteration from inside the test body.
+    lane_status = fixture.wait_for_lane_status(draft, lane_set, lane["id"])
+    fixture.assertEqual(lane_status["status"], "succeeded", lane_status)
     _, checkpoints = authoring_execution._lane_paths(lane_set["id"], 1)
-    return draft, lane_set, checkpoints, next(checkpoints.iterdir())
+    published = sorted(checkpoints.iterdir()) if checkpoints.is_dir() else []
+    fixture.assertEqual(len(published), 1, f"round 1 published no checkpoint under {checkpoints}")
+    return draft, lane_set, checkpoints, published[0]
 
 
 class AuthoringCheckpointContractTests(_AuthoringExecutionFixture):

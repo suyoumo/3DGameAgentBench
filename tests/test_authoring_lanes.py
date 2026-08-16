@@ -374,6 +374,88 @@ class AuthoringLaneTests(unittest.TestCase):
         self.assertEqual(recovered.status_code, 201, recovered.text)
         self.assertEqual(recovered.json()["initialization_state"], "ready")
 
+    def test_recovery_adopts_namespaces_a_competing_pass_published_first(self):
+        """Windows answers a rename onto an existing directory with the same error as a held handle,
+        so a lost publish race must be told apart from a real failure by re-reading the destination."""
+        draft = self.ready_draft()
+
+        async def interrupt_after_staging():
+            def fault_hook(boundary):
+                if boundary == "staging_verified":
+                    raise RuntimeError("interrupted after staging")
+
+            with self._registered_adapter(), self._eligible_adapter(), patch.object(
+                authoring_lanes, "_fault_hook", fault_hook
+            ):
+                async with self.sessions() as session:
+                    with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                        await authoring_lanes.initialize_lane_set(
+                            session,
+                            draft["id"],
+                            authoring_lanes.AuthoringLaneSetupRequest(
+                                base_revision=draft["revision"],
+                                selections=[{"adapter_id": self.adapter.id, "generation_parameters": {}}],
+                            ),
+                        )
+
+        asyncio.run(interrupt_after_staging())
+
+        real_replace = authoring_lanes.os.replace
+
+        def publish_then_report_denial(source, destination):
+            real_replace(source, destination)
+            raise PermissionError(13, "Access is denied")
+
+        async def recover_and_read():
+            async with self.sessions() as session:
+                lane_set = (await session.execute(
+                    select(AuthoringLaneSet).where(AuthoringLaneSet.draft_id == draft["id"])
+                )).scalar_one()
+                with patch.object(authoring_lanes.os, "replace", publish_then_report_denial):
+                    await authoring_lanes.recover_authoring_lane_provisioning(session)
+                await session.commit()
+            async with self.sessions() as session:
+                return await authoring_lanes.get_lane_set(session, draft["id"], lane_set.id)
+
+        recovered = asyncio.run(recover_and_read())
+        self.assertIsNotNone(recovered)
+        self.assertEqual(recovered["initialization_state"], "ready")
+
+    def test_recovery_reports_a_publish_failure_that_left_no_namespaces(self):
+        draft = self.ready_draft()
+
+        async def interrupt_after_staging():
+            def fault_hook(boundary):
+                if boundary == "staging_verified":
+                    raise RuntimeError("interrupted after staging")
+
+            with self._registered_adapter(), self._eligible_adapter(), patch.object(
+                authoring_lanes, "_fault_hook", fault_hook
+            ):
+                async with self.sessions() as session:
+                    with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                        await authoring_lanes.initialize_lane_set(
+                            session,
+                            draft["id"],
+                            authoring_lanes.AuthoringLaneSetupRequest(
+                                base_revision=draft["revision"],
+                                selections=[{"adapter_id": self.adapter.id, "generation_parameters": {}}],
+                            ),
+                        )
+
+        asyncio.run(interrupt_after_staging())
+
+        def deny(source, destination):
+            raise PermissionError(13, "Access is denied")
+
+        async def recover():
+            async with self.sessions() as session:
+                with patch.object(authoring_lanes.os, "replace", deny):
+                    with self.assertRaises(PermissionError):
+                        await authoring_lanes.recover_authoring_lane_provisioning(session)
+
+        asyncio.run(recover())
+
     def test_concurrent_same_revision_setup_converges_on_one_ready_set(self):
         draft = self.ready_draft()
         winner_committed = threading.Event()
