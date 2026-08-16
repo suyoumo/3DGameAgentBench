@@ -7,6 +7,8 @@ history because that's the mechanism in production (ws.git / ws.bundle).
 """
 import json
 import os
+import shutil
+import stat
 import subprocess
 
 import pytest
@@ -14,7 +16,7 @@ from fastapi.testclient import TestClient
 
 import app.routers.experiment_router as exp_router
 from app.config import settings
-from app.main import app
+from app.main import app, preview_app
 
 
 REPORT = {
@@ -59,6 +61,12 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(exp_router, "GIT_CACHE_DIR", tmp_path / "git_cache")
     monkeypatch.setattr(settings, "sandbox_dir", sandbox)
     return TestClient(app)
+
+
+@pytest.fixture()
+def artifact_client(client):
+    """Artifact files answer on the preview origin only; the control app never serves them."""
+    return TestClient(preview_app)
 
 
 def test_list_experiments(client):
@@ -110,14 +118,16 @@ def test_unknown_suite_404(client):
     assert client.get("/api/experiments/nope").status_code == 404
 
 
-def test_lh_artifacts_served_and_locked_down(client):
-    ok = client.get("/lh-artifacts/suite_x/cp1_index.html")
+def test_lh_artifacts_served_and_locked_down(client, artifact_client):
+    ok = artifact_client.get("/lh-artifacts/suite_x/cp1_index.html")
     assert ok.status_code == 200
     assert "round 1" in ok.text
     assert ok.headers["content-type"].startswith("text/html")
     # only cpK_index.html / cpK_prompt.md / report.json are reachable
-    assert client.get("/lh-artifacts/suite_x/other.txt").status_code == 403
-    assert client.get("/lh-artifacts/suite_x/cp9_index.html").status_code == 404
+    assert artifact_client.get("/lh-artifacts/suite_x/other.txt").status_code == 403
+    assert artifact_client.get("/lh-artifacts/suite_x/cp9_index.html").status_code == 404
+    # generated game files must never answer on the control origin
+    assert client.get("/lh-artifacts/suite_x/cp1_index.html").status_code == 404
 
 
 # ── git-backed multi-file round serving ──────────────────────────────────────
@@ -162,31 +172,44 @@ def git_client(tmp_path, monkeypatch):
     return TestClient(app)
 
 
-def test_round_files_from_git_history(git_client):
+@pytest.fixture()
+def git_artifact_client(git_client):
+    return TestClient(preview_app)
+
+
+def test_round_files_from_git_history(git_client, git_artifact_client):
     # each round serves ITS OWN version of every workspace file
-    assert git_client.get("/lh-artifacts/suite_g/cp1/main.js").text == "// round 1"
-    assert git_client.get("/lh-artifacts/suite_g/cp2/main.js").text == "// round 2"
-    assert "r1" in git_client.get("/lh-artifacts/suite_g/cp1/index.html").text
+    assert git_artifact_client.get("/lh-artifacts/suite_g/cp1/main.js").text == "// round 1"
+    assert git_artifact_client.get("/lh-artifacts/suite_g/cp2/main.js").text == "// round 2"
+    assert "r1" in git_artifact_client.get("/lh-artifacts/suite_g/cp1/index.html").text
     # detail points the play button at the git-backed tree, not the flat snapshot
     e = git_client.get("/api/experiments/suite_g").json()
     assert e["checkpoints"][0]["artifact_url"] == "/lh-artifacts/suite_g/cp1/index.html"
     # unknown file in the commit / unknown round
-    assert git_client.get("/lh-artifacts/suite_g/cp1/nope.js").status_code == 404
-    assert git_client.get("/lh-artifacts/suite_g/cp9/index.html").status_code == 404
+    assert git_artifact_client.get("/lh-artifacts/suite_g/cp1/nope.js").status_code == 404
+    assert git_artifact_client.get("/lh-artifacts/suite_g/cp9/index.html").status_code == 404
     # traversal is rejected before git ever runs
-    assert git_client.get("/lh-artifacts/suite_g/cp1/..%2Fsecret").status_code in (403, 404)
+    assert git_artifact_client.get("/lh-artifacts/suite_g/cp1/..%2Fsecret").status_code in (403, 404)
 
 
-def test_round_files_from_bundle(git_client, tmp_path):
+def _force_rmtree(path):
+    """Git object files are read-only, which blocks deletion on Windows until the bit is cleared."""
+    def clear_readonly(function, failed_path, _exception):
+        os.chmod(failed_path, stat.S_IWRITE)
+        function(failed_path)
+
+    shutil.rmtree(path, onexc=clear_readonly)
+
+
+def test_round_files_from_bundle(git_client, git_artifact_client, tmp_path):
     """ws.git converted to ws.bundle (current artifact policy) — serving clones
     the bundle into the cache and reads from there."""
     exp_dir = tmp_path / "artifacts" / "change_exp_suite_g"
     env = {**os.environ, "GIT_DIR": str(exp_dir / "ws.git")}
     _git(env, "bundle", "create", str(exp_dir / "ws.bundle"), "--all")
-    import shutil
-    shutil.rmtree(exp_dir / "ws.git")
+    _force_rmtree(exp_dir / "ws.git")
 
-    assert git_client.get("/lh-artifacts/suite_g/cp1/main.js").text == "// round 1"
-    assert git_client.get("/lh-artifacts/suite_g/cp2/main.js").text == "// round 2"
+    assert git_artifact_client.get("/lh-artifacts/suite_g/cp1/main.js").text == "// round 1"
+    assert git_artifact_client.get("/lh-artifacts/suite_g/cp2/main.js").text == "// round 2"
     # cache survives a second request without re-cloning (mtime stamp)
-    assert git_client.get("/lh-artifacts/suite_g/cp1/index.html").status_code == 200
+    assert git_artifact_client.get("/lh-artifacts/suite_g/cp1/index.html").status_code == 200
