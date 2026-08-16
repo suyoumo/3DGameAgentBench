@@ -403,6 +403,28 @@ def _documents(source: dict) -> dict[str, bytes]:
                 row.append(_markdown_cell(f"{review.get('verdict', 'untested')}; {review.get('note', '')}; {review.get('reviewer', '')}; checkpoint {checkpoint['id'][:12]}"))
             comparison.append("| " + " | ".join(row) + " |")
         comparison.append("")
+    regression = [item for item in source["review_heads"] if item.get("scope") == "final_regression"]
+    if regression:
+        # Preflight refuses to freeze without these cells, so the package has to carry them in their own
+        # labeled section instead of dropping the verdicts the author was required to record.
+        comparison.extend(["## Final regression", "Original scoring point identity against each lane's final checkpoint.", ""])
+        header = ["Scoring point"] + [f"Lane {lane['ordinal']}" for lane in lanes]
+        comparison.extend(["| " + " | ".join(header) + " |", "| " + " | ".join(["---"] * len(header)) + " |"])
+        for round_item in rounds:
+            for point in round_item["scoring_points"]:
+                if not any(item["scoring_point_id"] == point["id"] for item in regression):
+                    continue
+                row = [_markdown_cell(point.get("expected_result") or point.get("operation") or point.get("id"))]
+                for lane in lanes:
+                    review = next(
+                        (item for item in regression if item["lane_id"] == lane["id"] and item["scoring_point_id"] == point["id"]),
+                        {},
+                    )
+                    final_checkpoint = max(lane["checkpoints"], key=lambda item: item["round_position"])
+                    checkpoint_id = str(review.get("checkpoint_id") or final_checkpoint["id"])[:12]
+                    row.append(_markdown_cell(f"{review.get('verdict', 'untested')}; {review.get('note', '')}; {review.get('reviewer', '')}; checkpoint {checkpoint_id}"))
+                comparison.append("| " + " | ".join(row) + " |")
+        comparison.append("")
     return {
         "task/task.json": _canonical_json(task),
         "task/prompts.md": ("\n".join(prompts).rstrip() + "\n").encode("utf-8"),

@@ -500,6 +500,10 @@ class AuthoringExportJourneyTests(AuthoringExportTracerTests):
             self.assertIn(f"lanes/lane-{ordinal}/provenance.json", names)
         self.assertEqual(comparison.count("Round 1"), 1)
         self.assertEqual(comparison.count("Round 2"), 1)
+        # Preflight forces a final-regression verdict per lane, so the package has to show it instead of
+        # presenting only the per-round cells.
+        self.assertEqual(comparison.count("## Final regression"), 1)
+        self.assertEqual(comparison.count("final_regression 观察备注"), lane_count)
         payload = json.dumps(journey["handoff"], ensure_ascii=False)
         for secret in ("owner-token", "workspace-1", "workspace-2", "state-1", "checkpoint-namespace-1", str(self.temporary_directory.name)):
             self.assertNotIn(secret, payload)
@@ -661,14 +665,18 @@ class AuthoringExportRequirementClosureTests(unittest.TestCase):
     def _evidence_merged_comparison_columns(self):
         comparison = self.members["comparison/merged-comparison.md"].decode("utf-8")
         scoring = json.loads(self.members["task/scoring-points.json"])
+        heads = self.journey["frozen"]["frozen_source"]["review_heads"]
+        regression_points = {item["scoring_point_id"] for item in heads if item["scope"] == "final_regression"}
         headers = [line for line in comparison.splitlines() if line.startswith("| Scoring point |")]
         rows = [
             line for line in comparison.splitlines()
             if line.startswith("| ") and not line.startswith("| Scoring point |") and not line.startswith("| --- |")
         ]
-        self.assertEqual(len(headers), len(scoring))
+        self.assertTrue(regression_points)
+        self.assertIn("## Final regression", comparison)
+        self.assertEqual(len(headers), len(scoring) + 1)
         self.assertTrue(all(header.count("Lane ") == 2 for header in headers))
-        self.assertEqual(len(rows), sum(len(entry["scoring_points"]) for entry in scoring))
+        self.assertEqual(len(rows), sum(len(entry["scoring_points"]) for entry in scoring) + len(regression_points))
         for row in rows:
             cells = [cell.strip() for cell in row.strip("|").split("|")]
             self.assertEqual(len(cells), 3)
