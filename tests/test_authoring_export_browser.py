@@ -1,4 +1,5 @@
 import ast
+import hashlib
 import json
 import io
 import zipfile
@@ -356,6 +357,214 @@ UI5_HARNESS = """(() => {
         });
     };
 })()"""
+
+
+E2E_DOWNLOADS: dict[str, tuple[bytes, str]] = {}
+
+
+class _AuthorKitHandler(SimpleHTTPRequestHandler):
+    """Serve the static control app plus the exact Author-Kit bytes the export service produced."""
+
+    def log_message(self, format, *args):
+        pass
+
+    def do_GET(self):
+        archive = E2E_DOWNLOADS.get(self.path)
+        if archive is None:
+            super().do_GET()
+            return
+        body, filename = archive
+        self.send_response(200)
+        self.send_header("Content-Type", "application/zip")
+        self.send_header("Content-Disposition", f"attachment; filename={filename}")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+E2E_HARNESS = """(() => {
+    const kit = window.__e2eKit;
+    const response = (value, status = 200) => new Response(JSON.stringify(value), {status, headers: {'Content-Type': 'application/json'}});
+    window.__e2eRequests = [];
+    window.fetch = async (url, options = {}) => {
+        const path = new URL(url, location.href).pathname;
+        window.__e2eRequests.push({path, method: options.method || 'GET', body: options.body || null});
+        if (path === '/api/runtime-config') return response({});
+        if (path.endsWith('/export/candidates')) return response(kit.candidates);
+        if (path.endsWith('/export/preflight')) return response(kit.preflight);
+        if (path.endsWith('/export/freeze')) return response(kit.frozen, 201);
+        if (path.endsWith('/build')) return response(kit.version);
+        if (path === '/api/eval') return response({id: 'never-started'}, 201);
+        return response(kit.draft);
+    };
+    window.__e2eEnter = () => {
+        const draft = kit.draft;
+        const frozenLanes = kit.frozen.frozen_source.lanes;
+        const lanes = kit.candidates.candidates.map(candidate => ({
+            id: candidate.lane_id, ordinal: candidate.ordinal, label: `Lane ${candidate.ordinal}`, created_at: '2026-08-14T00:00:00Z',
+            adapter: {id: candidate.adapter_id, display_name: `Adapter ${candidate.ordinal}`, version: candidate.adapter_version, execution_eligible: true},
+            namespaces: {workspace: `PRIVATE_WORKSPACE_SENTINEL_${candidate.ordinal}`, state: `PRIVATE_STATE_SENTINEL_${candidate.ordinal}`, log: `PRIVATE_LOG_SENTINEL_${candidate.ordinal}`, checkpoint: `PRIVATE_CHECKPOINT_SENTINEL_${candidate.ordinal}`},
+        }));
+        draftState.active = draft; draftState.laneMode = true; draftState.laneTargetId = draft.id; draftState.laneSequence += 1;
+        draftState.laneSet = {id: kit.lane_set_id, draft_id: draft.id, draft_revision: draft.revision, expected_lane_count: lanes.length,
+            initialization_state: 'ready', frozen_snapshot: {id: draft.id, revision: draft.revision, title: draft.title, rounds: []}, lanes};
+        draftState.laneBinding = {version: 1, expected_lane_count: lanes.length, adapter_ids: lanes.map(lane => lane.adapter.id),
+            draft_id: draft.id, draft_revision: draft.revision, lane_set_id: kit.lane_set_id};
+        draftState.laneExecution = {draft_id: draft.id, draft_revision: draft.revision, lane_set_id: kit.lane_set_id, lanes: frozenLanes.map(lane => ({
+            lane_id: lane.id, status: 'succeeded', next_round_position: lane.checkpoints.length + 1, attempts: [],
+            checkpoints: lane.checkpoints.map(checkpoint => ({id: checkpoint.id, round_position: checkpoint.round_position, publish_state: 'ready',
+                manifest_sha256: checkpoint.manifest_sha256, artifact_sha256: checkpoint.artifact_sha256})),
+        }))};
+        document.getElementById('longhorizon-section').classList.remove('hidden');
+        renderLaneWorkspace();
+    };
+})()"""
+
+
+class AuthoringExportEndToEndTests(unittest.TestCase):
+    """One- and two-lane journeys in real Chromium over real export payloads and real Author-Kit bytes."""
+
+    @classmethod
+    def setUpClass(cls):
+        from tests.test_authoring_export import reference_author_kit
+
+        cls.kits = {}
+        for lane_count in (1, 2):
+            journey = reference_author_kit(lane_count)
+            E2E_DOWNLOADS[journey["download_path"]] = (journey["archive"], journey["download_name"])
+            cls.kits[lane_count] = journey
+        cls.server = ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            lambda *args: _AuthorKitHandler(*args, directory=STATIC_ROOT),
+        )
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.origin = f"http://127.0.0.1:{cls.server.server_port}"
+        cls.playwright = sync_playwright().start()
+        cls.browser = cls.playwright.chromium.launch(headless=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close()
+        cls.playwright.stop()
+        cls.server.shutdown()
+        cls.server.server_close()
+        E2E_DOWNLOADS.clear()
+
+    def _journey_page(self, lane_count):
+        journey = self.kits[lane_count]
+        fixture = {
+            "draft": journey["draft"],
+            "lane_set_id": journey["version"]["lane_set_id"],
+            "candidates": journey["candidates"],
+            "preflight": journey["preflight"],
+            "frozen": journey["frozen"],
+            "version": journey["version"],
+        }
+        context = self.browser.new_context(accept_downloads=True, viewport={"width": 1280, "height": 800})
+        page = context.new_page()
+        page.add_init_script("window.__e2eKit = " + json.dumps(fixture, ensure_ascii=False))
+        page.add_init_script(E2E_HARNESS)
+        page.goto(self.origin, wait_until="networkidle")
+        page.evaluate("() => window.__e2eEnter()")
+        page.wait_for_function("exportState().candidates !== null")
+        return context, page, journey
+
+    def _build_archive_in_workspace(self, page, journey):
+        workspace = page.locator("[data-ui='authoring-export-workspace']")
+        for lane_id in journey["lane_ids"]:
+            page.locator(f"#export-lane-{lane_id}").check()
+        workspace.get_by_role("button", name="检查导出条件").click()
+        page.wait_for_function("!exportState().pending.preflight")
+        workspace.get_by_role("button", name="冻结为不可变版本").click()
+        page.wait_for_function("!exportState().pending.freeze")
+        workspace.get_by_role("button", name="构建 Author-Kit ZIP").click()
+        workspace.locator("[data-ui='export-archive-identity']").wait_for()
+        return workspace
+
+    def _assert_verified_download(self, page, workspace, journey):
+        version = journey["version"]
+        self.assertEqual(workspace.locator("[data-ui='export-version'] .export-identity").get_attribute("title"), version["id"])
+        self.assertEqual(workspace.locator(".export-archive-name").inner_text(), f"文件名：{version['download_name']}")
+        self.assertEqual(workspace.locator(".export-archive-sha").get_attribute("title"), version["archive_sha256"])
+        self.assertEqual(workspace.locator(".export-archive-entries").inner_text(), f"manifest 条目：{version['manifest_entry_count']}")
+        with page.expect_download() as downloaded:
+            workspace.get_by_role("link", name="下载已验证的 Author-Kit ZIP").click()
+        download = downloaded.value
+        self.assertEqual(download.suggested_filename, version["download_name"])
+        payload = Path(download.path()).read_bytes()
+        self.assertEqual(payload, journey["archive"])
+        self.assertEqual(hashlib.sha256(payload).hexdigest(), version["archive_sha256"])
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+            names = archive.namelist()
+            self.assertEqual(len(json.loads(archive.read("manifest.json"))["files"]), version["manifest_entry_count"])
+        self.assertNotIn("PRIVATE_", workspace.inner_text())
+        return names
+
+    def _assert_journey_requests(self, page, journey):
+        version_id = journey["version"]["id"]
+        prefix = f"/api/drafts/{journey['draft']['id']}/lane-sets/{journey['version']['lane_set_id']}/export"
+        self.assertEqual(
+            [request["path"] for request in page.evaluate("window.__e2eRequests") if "/export" in request["path"]],
+            [f"{prefix}/candidates", f"{prefix}/preflight", f"{prefix}/freeze", f"{prefix}/{version_id}/build"],
+        )
+        submitted = json.loads(next(
+            request for request in page.evaluate("window.__e2eRequests") if request["path"].endswith("/export/preflight")
+        )["body"])
+        self.assertEqual(submitted["selected_lane_ids"], journey["lane_ids"])
+
+    def test_one_lane_journey_downloads_and_verifies_the_real_author_kit(self):
+        context, page, journey = self._journey_page(1)
+        try:
+            workspace = self._build_archive_in_workspace(page, journey)
+            names = self._assert_verified_download(page, workspace, journey)
+            self.assertIn("lanes/lane-1/cp1/manifest.json", names)
+            self.assertIn("lanes/lane-1/cp2/manifest.json", names)
+            self.assertFalse([name for name in names if name.startswith("lanes/lane-2/")])
+            self._assert_journey_requests(page, journey)
+        finally:
+            context.close()
+
+    def test_two_lane_journey_downloads_and_verifies_the_real_author_kit(self):
+        context, page, journey = self._journey_page(2)
+        try:
+            workspace = self._build_archive_in_workspace(page, journey)
+            names = self._assert_verified_download(page, workspace, journey)
+            for ordinal in (1, 2):
+                self.assertIn(f"lanes/lane-{ordinal}/cp1/manifest.json", names)
+                self.assertIn(f"lanes/lane-{ordinal}/cp2/manifest.json", names)
+            headers = workspace.locator(".export-comparison-table thead").all_inner_texts()
+            self.assertTrue(headers)
+            for header in headers:
+                self.assertIn("Lane 1", header)
+                self.assertIn("Lane 2", header)
+            cells = workspace.locator(".export-comparison-table tbody td").all_inner_texts()
+            self.assertEqual(len(cells), len(journey["frozen"]["frozen_source"]["review_heads"]))
+            self.assertTrue(all("pass" in cell and "Ada" in cell for cell in cells))
+            self._assert_journey_requests(page, journey)
+        finally:
+            context.close()
+
+    def test_handoff_carries_the_version_without_demonstration_results(self):
+        context, page, journey = self._journey_page(2)
+        try:
+            workspace = self._build_archive_in_workspace(page, journey)
+            workspace.locator("[data-ui='export-handoff']").click()
+            seeded = page.locator("[data-ui='new-eval-version']")
+            self.assertEqual(seeded.count(), 1)
+            self.assertEqual(seeded.locator(".export-identity").get_attribute("title"), journey["version"]["id"])
+            self.assertTrue(page.locator("#prompt").is_disabled())
+            self.assertEqual(page.evaluate("exportState().handoffSeed?.versionId"), journey["version"]["id"])
+            started = [
+                request for request in page.evaluate("window.__e2eRequests")
+                if request["method"] == "POST" and request["path"].startswith("/api/eval")
+            ]
+            self.assertEqual(started, [])
+            creation = page.locator("#create-section").inner_text()
+            for demonstration in ("pass", "Ada", "观察备注"):
+                self.assertNotIn(demonstration, creation)
+        finally:
+            context.close()
 
 
 class AuthoringExportLiteralMatrixTests(AuthoringExportWorkspaceTracerTests):

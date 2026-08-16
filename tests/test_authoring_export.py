@@ -1,4 +1,5 @@
 import asyncio
+import io
 import json
 import hashlib
 import tempfile
@@ -9,7 +10,14 @@ from unittest.mock import patch
 
 from sqlalchemy import func, select
 
-from app.models import AuthoringCheckpoint, AuthoringExportVersion, JudgeResult, ModelRun
+from app.models import (
+    AuthoringCheckpoint,
+    AuthoringExportVersion,
+    AuthoringLane,
+    AuthoringRoundAttempt,
+    JudgeResult,
+    ModelRun,
+)
 from app.services import authoring_checkpoints, authoring_exports
 from tests.test_authoring_review import AuthoringRegressionChecklistTests, AuthoringReviewIdentityInvariantTests
 
@@ -346,6 +354,402 @@ class AuthoringExportArchiveTracerTests(AuthoringExportTracerTests):
             self.assertEqual(payload["download_name"], f"author-kit-{payload['id'][:12]}.zip")
             self.assertTrue(payload["ready_at"])
             self.assertIsNone(payload["failure_code"])
+
+
+class AuthoringExportJourneyTests(AuthoringExportTracerTests):
+    """One- and two-lane multi-round journeys through the real preflight/freeze/build/download path."""
+
+    second_lane_id = "00000000-0000-0000-0000-000000000008"
+    second_attempt_id = "00000000-0000-0000-0000-000000000009"
+    second_checkpoint_id = "00000000-0000-0000-0000-000000000010"
+    second_final_attempt_id = "00000000-0000-0000-0000-000000000015"
+    second_final_checkpoint_id = "00000000-0000-0000-0000-000000000016"
+
+    async def _seed_second_lane_rounds(self):
+        async with self.sessions.begin() as session:
+            session.add(AuthoringLane(
+                id=self.second_lane_id, lane_set_id=self.lane_set_id, ordinal=2, label="Lane 2",
+                adapter_id="second-adapter", adapter_version="second 2.0", adapter_snapshot_json={},
+                environment_policy_id="fixture-policy", workspace_namespace="workspace-2",
+                state_namespace="state-2", log_namespace="log-2", checkpoint_namespace="checkpoint-namespace-2",
+            ))
+            for position, attempt_id, checkpoint_id in (
+                (1, self.second_attempt_id, self.second_checkpoint_id),
+                (2, self.second_final_attempt_id, self.second_final_checkpoint_id),
+            ):
+                session.add(AuthoringRoundAttempt(
+                    id=attempt_id, lane_id=self.second_lane_id, round_position=position, attempt_ordinal=1,
+                    prompt_sha256=f"{position}" * 64, adapter_id="second-adapter", adapter_version="second 2.0",
+                    environment_policy_id="fixture-policy", owner_token=f"owner-token-2-{position}",
+                ))
+                session.add(AuthoringCheckpoint(
+                    id=checkpoint_id, lane_id=self.second_lane_id, round_position=position, attempt_id=attempt_id,
+                    prompt_sha256=f"{position}" * 64, manifest_sha256="d" * 64, artifact_sha256="e" * 64,
+                    entry_path="index.html", file_count=1, publish_state="ready",
+                ))
+
+    def _journey_cell_path(self, lane_id: str, position: int, checkpoint_id: str, point_id: str, scope: str) -> str:
+        return (
+            f"/api/drafts/{self.draft_id}/lane-sets/{self.lane_set_id}/review/cells/"
+            f"{lane_id}/{position}/{checkpoint_id}/{point_id}/{scope}"
+        )
+
+    def _save_journey_reviews(self, lane_count: int) -> None:
+        lanes = [(self.lane_id, self.checkpoint_id, self.final_checkpoint_id)]
+        if lane_count == 2:
+            lanes.append((self.second_lane_id, self.second_checkpoint_id, self.second_final_checkpoint_id))
+        for lane_id, first_checkpoint, final_checkpoint in lanes:
+            for position, checkpoint_id, point_id, scope in (
+                (1, first_checkpoint, self.point_id, "original_round"),
+                (2, final_checkpoint, self.final_point_id, "original_round"),
+                (2, final_checkpoint, self.point_id, "final_regression"),
+            ):
+                saved = self.client.post(self._journey_cell_path(lane_id, position, checkpoint_id, point_id, scope), json={
+                    "reviewer_display_name": "Ada",
+                    "verdict": "pass",
+                    "note": f"{scope} 观察备注",
+                    "expected_generation": 0,
+                })
+                self.assertEqual(saved.status_code, 201, saved.text)
+
+    def _journey_checkpoint_roots(self, lane_count: int) -> dict:
+        checkpoints = [(1, self.checkpoint_id), (2, self.final_checkpoint_id)]
+        if lane_count == 2:
+            checkpoints += [(3, self.second_checkpoint_id), (4, self.second_final_checkpoint_id)]
+        roots = {}
+        for ordinal, checkpoint_id in checkpoints:
+            root = Path(self.temporary_directory.name) / f"journey-checkpoint-{ordinal}"
+            root.mkdir()
+            payload = f"fixture-game-{ordinal}".encode("utf-8")
+            (root / "index.html").write_bytes(payload)
+            files = [{"path": "index.html", "size": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}]
+            (root / ".manifest.json").write_bytes(json.dumps({"files": files}, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+            roots[checkpoint_id] = root
+        return roots
+
+    def run_journey(self, lane_count: int) -> dict:
+        """Drive the product path end to end and return the version, archive bytes and handoff contract."""
+        asyncio.run(self._seed_final_round())
+        lane_ids = [self.lane_id]
+        if lane_count == 2:
+            asyncio.run(self._seed_second_lane_rounds())
+            lane_ids.append(self.second_lane_id)
+        with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
+            self._save_journey_reviews(lane_count)
+            candidates = self.client.get(self._export_path("/candidates"))
+            preflight = self.client.post(self._export_path("/preflight"), json={"selected_lane_ids": lane_ids})
+        draft = self.client.get(f"/api/drafts/{self.draft_id}")
+        for response in (candidates, draft):
+            self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(preflight.status_code, 200, preflight.text)
+        self.assertEqual(preflight.json()["state"], "ready_to_freeze")
+        frozen = self.client.post(self._export_path("/freeze"), json={
+            "selected_lane_ids": lane_ids,
+            "expected_source_fingerprint": preflight.json()["source_fingerprint_sha256"],
+        })
+        self.assertEqual(frozen.status_code, 201, frozen.text)
+        version_id = frozen.json()["id"]
+        roots = self._journey_checkpoint_roots(lane_count)
+
+        def verified_checkpoint(_checkpoints, checkpoint):
+            return authoring_checkpoints.CheckpointVerification(True, roots[checkpoint.id])
+
+        def lane_paths(_lane_set_id, _ordinal):
+            return Path(self.temporary_directory.name) / "workspace", Path(self.temporary_directory.name) / "checkpoints"
+
+        async def handoff():
+            async with self.sessions() as session:
+                return await authoring_exports.get_export_handoff(session, self.draft_id, self.lane_set_id, version_id)
+
+        with patch.object(authoring_exports.settings, "sandbox_dir", Path(self.temporary_directory.name) / "exports"), patch(
+            "app.services.authoring_exports.authoring_execution._lane_paths", lane_paths,
+        ), patch("app.services.authoring_exports.authoring_checkpoints.verify_checkpoint", verified_checkpoint):
+            built = self.client.post(self._export_path(f"/{version_id}/build"))
+            downloaded = self.client.get(self._export_path(f"/{version_id}/download"))
+            contract = asyncio.run(handoff())
+        self.assertEqual(built.status_code, 200, built.text)
+        self.assertEqual(downloaded.status_code, 200, downloaded.text)
+
+        return {
+            "draft": draft.json(),
+            "candidates": candidates.json(),
+            "preflight": preflight.json(),
+            "frozen": frozen.json(),
+            "version": built.json(),
+            "archive": downloaded.content,
+            "download_name": built.json()["download_name"],
+            "download_path": self._export_path(f"/{version_id}/download"),
+            "handoff": contract,
+            "lane_ids": lane_ids,
+        }
+
+    def _assert_verifiable_author_kit(self, journey: dict, lane_count: int) -> None:
+        version = journey["version"]
+        self.assertEqual(version["state"], "ready")
+        self.assertEqual(hashlib.sha256(journey["archive"]).hexdigest(), version["archive_sha256"])
+        self.assertEqual(version["download_name"], f"author-kit-{version['id'][:12]}.zip")
+        with zipfile.ZipFile(io.BytesIO(journey["archive"])) as archive:
+            names = archive.namelist()
+            manifest = json.loads(archive.read("manifest.json"))
+            comparison = archive.read("comparison/merged-comparison.md").decode("utf-8")
+        self.assertEqual(names, sorted(names))
+        self.assertEqual(len(manifest["files"]), version["manifest_entry_count"])
+        for ordinal in range(1, lane_count + 1):
+            self.assertIn(f"lanes/lane-{ordinal}/cp1/manifest.json", names)
+            self.assertIn(f"lanes/lane-{ordinal}/cp2/manifest.json", names)
+            self.assertIn(f"lanes/lane-{ordinal}/provenance.json", names)
+        self.assertEqual(comparison.count("Round 1"), 1)
+        self.assertEqual(comparison.count("Round 2"), 1)
+        payload = json.dumps(journey["handoff"], ensure_ascii=False)
+        for secret in ("owner-token", "workspace-1", "workspace-2", "state-1", "checkpoint-namespace-1", str(self.temporary_directory.name)):
+            self.assertNotIn(secret, payload)
+            self.assertNotIn(secret.encode("utf-8"), journey["archive"])
+
+    def test_one_lane_journey_downloads_a_verifiable_author_kit(self):
+        journey = self.run_journey(1)
+        self._assert_verifiable_author_kit(journey, 1)
+        self.assertEqual(journey["handoff"]["version_id"], journey["version"]["id"])
+
+    def test_two_lane_journey_downloads_a_verifiable_author_kit_for_both_lanes(self):
+        journey = self.run_journey(2)
+        self._assert_verifiable_author_kit(journey, 2)
+        self.assertEqual(journey["version"]["selected_lane_ids"], [self.lane_id, self.second_lane_id])
+        self.assertEqual([lane["ordinal"] for lane in journey["handoff"]["lanes"]], [1, 2])
+
+
+def reference_author_kit(lane_count: int) -> dict:
+    """Produce a real Author-Kit through the product path so other suites can assert on true archive bytes."""
+    case = AuthoringExportJourneyTests("test_one_lane_journey_downloads_a_verifiable_author_kit")
+    case.setUp()
+    try:
+        return case.run_journey(lane_count)
+    finally:
+        case.tearDown()
+
+
+def reference_preflight_findings() -> dict:
+    """Validate two incomplete sources so closure evidence reads real reports instead of restating the code."""
+    case = AuthoringExportJourneyTests("test_one_lane_journey_downloads_a_verifiable_author_kit")
+    case.setUp()
+    try:
+        asyncio.run(case._seed_final_round())
+
+        async def break_final_checkpoint():
+            async with case.sessions.begin() as session:
+                checkpoint = await session.get(AuthoringCheckpoint, case.final_checkpoint_id)
+                checkpoint.publish_state = "invalid"
+
+        async def count_versions():
+            async with case.sessions() as session:
+                return await session.scalar(select(func.count()).select_from(AuthoringExportVersion))
+
+        with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
+            unreviewed = case.client.post(case._export_path("/preflight"), json={"selected_lane_ids": [case.lane_id]})
+            case._save_journey_reviews(1)
+            asyncio.run(break_final_checkpoint())
+            broken = case.client.post(case._export_path("/preflight"), json={"selected_lane_ids": [case.lane_id]})
+        return {
+            "unreviewed": unreviewed.json(),
+            "broken_checkpoint": broken.json(),
+            "versions": asyncio.run(count_versions()),
+        }
+    finally:
+        case.tearDown()
+
+
+EXPT_OWNER_LEDGER = (
+    {
+        "id": "EXPT-01",
+        "statement": "An author can export a task into the author-kit directory layout with task metadata, per-round prompts, scoring tables, harness configuration, and checkpoint references.",
+        "evidence": "author_kit_layout",
+        "owners": (
+            "tests.test_authoring_export.AuthoringExportArchiveTracerTests.test_frozen_version_builds_byte_identical_complete_verified_zip",
+            "tests.test_authoring_export.AuthoringExportJourneyTests.test_two_lane_journey_downloads_a_verifiable_author_kit_for_both_lanes",
+        ),
+    },
+    {
+        "id": "EXPT-02",
+        "statement": "An author can export a merged comparison document whose harness columns contain manual verdicts and notes for every scoring point.",
+        "evidence": "merged_comparison_columns",
+        "owners": (
+            "tests.test_authoring_export.AuthoringExportJourneyTests.test_two_lane_journey_downloads_a_verifiable_author_kit_for_both_lanes",
+            "tests.test_authoring_export_browser.AuthoringExportEndToEndTests.test_two_lane_journey_downloads_and_verifies_the_real_author_kit",
+        ),
+    },
+    {
+        "id": "EXPT-03",
+        "statement": "An author can export successful cp1 through cpN artifacts per harness without mixing files between checkpoints.",
+        "evidence": "unmixed_checkpoints",
+        "owners": (
+            "tests.test_authoring_export.AuthoringExportJourneyTests.test_two_lane_journey_downloads_a_verifiable_author_kit_for_both_lanes",
+        ),
+    },
+    {
+        "id": "EXPT-04",
+        "statement": "An author can download a submission ZIP with a manifest and deterministic exclusion rules for caches, temporary files, credentials, and runtime state.",
+        "evidence": "manifested_download",
+        "owners": (
+            "tests.test_authoring_export.AuthoringExportArchiveSecurityTests.test_unsafe_names_and_source_links_fail_closed",
+            "tests.test_authoring_export.AuthoringExportJourneyTests.test_one_lane_journey_downloads_a_verifiable_author_kit",
+            "tests.test_authoring_export_browser.AuthoringExportEndToEndTests.test_one_lane_journey_downloads_and_verifies_the_real_author_kit",
+        ),
+    },
+    {
+        "id": "EXPT-05",
+        "statement": "Export validation reports missing rounds, missing checkpoints, unreviewed scoring points, and incomplete final regression checks before packaging.",
+        "evidence": "validation_before_packaging",
+        "owners": (
+            "tests.test_authoring_export.AuthoringExportPreflightInvariantTests.test_preflight_reports_typed_lane_count_blocker_without_freezing",
+            "tests.test_authoring_export.AuthoringExportCandidateTests.test_missing_checkpoint_disables_the_lane_with_an_execution_return_action",
+            "tests.test_authoring_export.AuthoringExportCandidateTests.test_unsaved_review_disables_the_lane_with_a_review_return_action",
+        ),
+    },
+    {
+        "id": "EXPT-06",
+        "statement": "After validation, an author can freeze an immutable task version referencing one or two reviewed demonstration lanes and hand it to New Eval without treating demonstration verdicts as results for the newly evaluated model.",
+        "evidence": "handoff_without_demonstration_results",
+        "owners": (
+            "tests.test_authoring_export_handoff.AuthoringExportHandoffTracerTests.test_ready_version_returns_safe_read_only_handoff",
+            "tests.test_authoring_export_handoff.AuthoringExportEvalAdmissionTests.test_version_backed_eval_uses_frozen_contract_and_fresh_runs",
+            "tests.test_authoring_export_browser.AuthoringExportEndToEndTests.test_handoff_carries_the_version_without_demonstration_results",
+        ),
+    },
+)
+
+
+class AuthoringExportRequirementClosureTests(unittest.TestCase):
+    """Every v1 export requirement maps to executed owners and to live evidence from a real Author-Kit."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.journey = reference_author_kit(2)
+        cls.findings = reference_preflight_findings()
+        with zipfile.ZipFile(io.BytesIO(cls.journey["archive"])) as archive:
+            cls.names = archive.namelist()
+            cls.members = {name: archive.read(name) for name in cls.names}
+
+    @staticmethod
+    def _resolve_owner(owner: str):
+        module_name, class_name, method_name = owner.rsplit(".", 2)
+        owning_class = getattr(__import__(module_name, fromlist=[class_name]), class_name)
+        if not issubclass(owning_class, unittest.TestCase):
+            raise TypeError(f"{owner} does not name a test case")
+        method = getattr(owning_class, method_name)
+        if not callable(method):
+            raise TypeError(f"{owner} does not name a test method")
+        return method
+
+    def _evidence_author_kit_layout(self):
+        task = json.loads(self.members["task/task.json"])
+        self.assertEqual(task["id"], self.journey["draft"]["id"])
+        self.assertEqual(task["revision"], self.journey["draft"]["revision"])
+        self.assertEqual([round_item["position"] for round_item in task["rounds"]], [1, 2])
+        self.assertEqual(self.members["task/prompts.md"].decode("utf-8").count("## Round"), 2)
+        scoring = json.loads(self.members["task/scoring-points.json"])
+        self.assertEqual([entry["round_position"] for entry in scoring], [1, 2])
+        self.assertTrue(all(entry["scoring_points"] for entry in scoring))
+        for ordinal in (1, 2):
+            provenance = json.loads(self.members[f"lanes/lane-{ordinal}/provenance.json"])
+            self.assertEqual(provenance["lane_ordinal"], ordinal)
+            self.assertTrue(provenance["adapter_id"])
+            self.assertTrue(provenance["adapter_version"])
+            self.assertIn("generation_parameters", provenance)
+            for position in (1, 2):
+                reference = json.loads(self.members[f"lanes/lane-{ordinal}/cp{position}/manifest.json"])
+                self.assertTrue(reference["files"])
+
+    def _evidence_merged_comparison_columns(self):
+        comparison = self.members["comparison/merged-comparison.md"].decode("utf-8")
+        scoring = json.loads(self.members["task/scoring-points.json"])
+        headers = [line for line in comparison.splitlines() if line.startswith("| Scoring point |")]
+        rows = [
+            line for line in comparison.splitlines()
+            if line.startswith("| ") and not line.startswith("| Scoring point |") and not line.startswith("| --- |")
+        ]
+        self.assertEqual(len(headers), len(scoring))
+        self.assertTrue(all(header.count("Lane ") == 2 for header in headers))
+        self.assertEqual(len(rows), sum(len(entry["scoring_points"]) for entry in scoring))
+        for row in rows:
+            cells = [cell.strip() for cell in row.strip("|").split("|")]
+            self.assertEqual(len(cells), 3)
+            for cell in cells[1:]:
+                self.assertTrue(cell.startswith("pass;"))
+                self.assertIn("观察备注", cell)
+                self.assertIn("Ada", cell)
+                self.assertIn("checkpoint ", cell)
+
+    def _evidence_unmixed_checkpoints(self):
+        seen = {}
+        for ordinal in (1, 2):
+            for position in (1, 2):
+                manifest = json.loads(self.members[f"lanes/lane-{ordinal}/cp{position}/manifest.json"])
+                self.assertEqual([entry["path"] for entry in manifest["files"]], ["index.html"])
+                payload = self.members[f"lanes/lane-{ordinal}/cp{position}/game/index.html"]
+                self.assertEqual(hashlib.sha256(payload).hexdigest(), manifest["files"][0]["sha256"])
+                seen[(ordinal, position)] = payload
+        self.assertEqual(len(set(seen.values())), 4)
+
+    def _evidence_manifested_download(self):
+        manifest = json.loads(self.members["manifest.json"])
+        listed = {entry["path"] for entry in manifest["files"]}
+        self.assertEqual(set(self.names) - {"manifest.json"}, listed - {"manifest.json"})
+        for entry in manifest["files"]:
+            self.assertEqual(entry["size"], len(self.members[entry["path"]]))
+            self.assertEqual(entry["sha256"], hashlib.sha256(self.members[entry["path"]]).hexdigest())
+        for excluded in (".env", "node_modules", "__pycache__", ".git/", ".DS_Store", "owner_token"):
+            self.assertFalse([name for name in self.names if excluded in name])
+        self.assertEqual(
+            hashlib.sha256(self.journey["archive"]).hexdigest(),
+            self.journey["version"]["archive_sha256"],
+        )
+
+    def _evidence_validation_before_packaging(self):
+        unreviewed = self.findings["unreviewed"]
+        broken = self.findings["broken_checkpoint"]
+        self.assertEqual(unreviewed["state"], "blocked")
+        self.assertEqual(broken["state"], "blocked")
+        codes = {issue["code"] for issue in unreviewed["blockers"]}
+        self.assertIn("review_unsaved", codes)
+        self.assertIn("final_regression_unsaved", codes)
+        self.assertIn("checkpoint_not_ready", {issue["code"] for issue in broken["blockers"]})
+        self.assertEqual(self.findings["versions"], 0)
+
+    def _evidence_handoff_without_demonstration_results(self):
+        handoff = self.journey["handoff"]
+        self.assertEqual(handoff["version_id"], self.journey["version"]["id"])
+        self.assertEqual([lane["ordinal"] for lane in handoff["lanes"]], [1, 2])
+        payload = json.dumps(handoff, ensure_ascii=False)
+        for demonstration in ("verdict", "note", "reviewer", "review_heads", "观察备注", "Ada"):
+            self.assertNotIn(demonstration, payload)
+
+    def test_the_ledger_covers_every_v1_export_requirement_in_order(self):
+        self.assertEqual(
+            [row["id"] for row in EXPT_OWNER_LEDGER],
+            [f"EXPT-0{number}" for number in range(1, 7)],
+        )
+        for row in EXPT_OWNER_LEDGER:
+            self.assertTrue(row["statement"].endswith("."))
+            self.assertTrue(row["owners"])
+
+    def test_every_requirement_owner_resolves_to_a_real_test_method(self):
+        for row in EXPT_OWNER_LEDGER:
+            for owner in row["owners"]:
+                with self.subTest(requirement=row["id"], owner=owner):
+                    self.assertTrue(callable(self._resolve_owner(owner)))
+
+    def test_the_owner_resolver_rejects_a_requirement_whose_owner_is_missing(self):
+        for missing in (
+            "tests.test_authoring_export.AuthoringExportJourneyTests.test_owner_that_was_never_written",
+            "tests.test_authoring_export.RequirementOwnerThatWasNeverWritten.test_one_lane_journey_downloads_a_verifiable_author_kit",
+            "tests.test_authoring_export.EXPT_OWNER_LEDGER.test_one_lane_journey_downloads_a_verifiable_author_kit",
+        ):
+            with self.subTest(owner=missing), self.assertRaises((AttributeError, TypeError)):
+                self._resolve_owner(missing)
+
+    def test_every_requirement_has_live_evidence_in_the_real_author_kit(self):
+        for row in EXPT_OWNER_LEDGER:
+            with self.subTest(requirement=row["id"]):
+                getattr(self, f"_evidence_{row['evidence']}")()
 
 
 class AuthoringExportArchiveSecurityTests(unittest.TestCase):
