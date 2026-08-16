@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import shutil
 import stat
@@ -24,6 +25,8 @@ from app.models import (
 )
 from app.config import settings
 from app.services import authoring_checkpoints, authoring_execution
+
+logger = logging.getLogger(__name__)
 
 
 class AuthoringExportError(ValueError):
@@ -352,6 +355,20 @@ def _remove_owned_stage(stage: Path, version: AuthoringExportVersion) -> None:
         shutil.rmtree(stage, ignore_errors=True)
 
 
+def _discard_unverified_archive(final: Path) -> None:
+    """Remove a published archive that no longer verifies against its version.
+
+    The archive is derived from the frozen source and rebuilds byte-identically, while a file
+    left behind fails the collision guard on every retry and strands the version for good.
+    A symlink is left alone, because replacing one is not this function's decision to make.
+    """
+    try:
+        if final.is_file() and not final.is_symlink():
+            final.unlink()
+    except OSError:
+        logger.warning("could not discard unverified archive %s", final, exc_info=True)
+
+
 def _safe_component(value: str) -> bool:
     return bool(value) and value not in {".", ".."} and not any(char in value for char in "\\/:\x00\r\n\t")
 
@@ -551,6 +568,7 @@ def _build_archive_sync(version: AuthoringExportVersion, checkpoints: list[tuple
         result = _verify_archive(archive_path, version)
         os.replace(archive_path, final)
         if _verify_archive(final, version) != result:
+            _discard_unverified_archive(final)
             raise AuthoringExportError("archive_verification_failed")
         return result
     finally:
@@ -569,6 +587,7 @@ async def _build_export_locked(db: AsyncSession, draft_id: str, lane_set_id: str
         try:
             verified = _verify_archive(final, version)
         except AuthoringExportError:
+            _discard_unverified_archive(final)
             version.state, version.failure_code = "failed", "archive_verification_failed"
             version.state_generation += 1
             await db.commit()
@@ -605,6 +624,15 @@ async def _build_export_locked(db: AsyncSession, draft_id: str, lane_set_id: str
         version.state_generation += 1
         await db.commit()
         raise
+    except Exception as error:
+        # An unexpected failure must still leave a retryable version; a version stranded in
+        # building answers every later attempt with stale_state until the process restarts.
+        _remove_owned_stage(_stage_path(version), version)
+        version.state, version.failure_code = "failed", "archive_build_failed"
+        version.state_generation += 1
+        await db.commit()
+        logger.exception("export build failed for version %s", version.id)
+        raise AuthoringExportError("archive_build_failed") from error
     version.state = "ready"
     version.archive_sha256, version.archive_size_bytes, version.manifest_sha256 = archive_sha256, archive_size, manifest_sha256
     version.download_name = f"author-kit-{version.id[:12]}.zip"
@@ -761,6 +789,7 @@ async def recover_export_publications(session_factory) -> None:
                 try:
                     _verify_archive(final, version)
                 except AuthoringExportError:
+                    _discard_unverified_archive(final)
                     version.state, version.failure_code = "failed", "archive_verification_failed"
                     version.state_generation += 1
                 continue
@@ -770,6 +799,7 @@ async def recover_export_publications(session_factory) -> None:
                 try:
                     archive_sha256, archive_size, manifest_sha256, _ = _verify_archive(final, version)
                 except AuthoringExportError:
+                    _discard_unverified_archive(final)
                     version.state, version.failure_code = "failed", "archive_verification_failed"
                     version.state_generation += 1
                 else:

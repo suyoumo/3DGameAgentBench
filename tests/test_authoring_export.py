@@ -395,6 +395,33 @@ class AuthoringExportArchiveTracerTests(AuthoringExportTracerTests):
         self.assertEqual(hashlib.sha256(second.content).hexdigest(), rebuilt.json()["archive_sha256"])
         self.assertEqual(first.headers["content-disposition"], second.headers["content-disposition"])
 
+    def test_a_corrupted_published_archive_can_be_rebuilt(self):
+        version_id = self._freeze_single_lane()
+        with self._export_environment(self._checkpoint_roots()):
+            self.assertEqual(self.client.post(self._export_path(f"/{version_id}/build")).status_code, 200)
+            original = self.client.get(self._export_path(f"/{version_id}/download")).content
+            archive_path = authoring_exports._archive_path(version_id)
+            archive_path.write_bytes(b"corrupt")
+            detected = self.client.post(self._export_path(f"/{version_id}/build"))
+            self.assertFalse(archive_path.exists())
+            retried = self.client.post(self._export_path(f"/{version_id}/build"))
+            recovered = self.client.get(self._export_path(f"/{version_id}/download"))
+        self.assertNotEqual(detected.status_code, 200)
+        self.assertEqual(retried.status_code, 200, retried.text)
+        self.assertIsNone(retried.json()["failure_code"])
+        self.assertEqual(recovered.content, original)
+
+    def test_an_unexpected_build_failure_leaves_the_version_retryable(self):
+        version_id = self._freeze_single_lane()
+        roots = self._checkpoint_roots()
+        with self._export_environment(roots):
+            with patch("app.services.authoring_exports._build_archive_sync", side_effect=OSError("disk full")):
+                stranded = self.client.post(self._export_path(f"/{version_id}/build"))
+            retried = self.client.post(self._export_path(f"/{version_id}/build"))
+        self.assertNotEqual(stranded.status_code, 200)
+        self.assertEqual(retried.status_code, 200, retried.text)
+        self.assertEqual(retried.json()["state"], "ready")
+
     def test_tooling_residue_is_dropped_while_game_content_ships(self):
         version_id = self._freeze_single_lane()
         residue = {
@@ -848,6 +875,38 @@ class AuthoringExportArchiveSecurityTests(unittest.TestCase):
             self.assertFalse(authoring_exports._safe_relative_path("../outside"))
             self.assertFalse(authoring_exports._safe_relative_path("C:/outside"))
             self.assertFalse(authoring_exports._safe_relative_path("folder\\outside"))
+
+
+class AuthoringExportStartupWiringTests(unittest.TestCase):
+    """A recovery pass nothing calls cannot recover anything, and no service-level test can see that."""
+
+    def test_startup_runs_every_authoring_recovery_pass(self):
+        from app import main
+
+        recoveries = []
+
+        def record(name):
+            async def run(*args, **_kwargs):
+                recoveries.append(name)
+            return run
+
+        async def start_and_stop():
+            with tempfile.TemporaryDirectory() as temporary_directory:
+                root = Path(temporary_directory)
+                with patch.object(main.settings, "sandbox_dir", root / "sandbox"), patch.object(
+                    main.settings, "data_dir", root / "data",
+                ), patch.object(main.settings, "preview_server_enabled", False), patch.object(
+                    main, "init_db", record("init_db"),
+                ), patch.object(main, "recover_authoring_lane_provisioning", record("lanes")), patch.object(
+                    main, "recover_authoring_execution", record("execution"),
+                ), patch.object(main, "recover_export_publications", record("exports")), patch.object(
+                    main.authoring_execution, "shutdown_authoring_execution", record("shutdown"),
+                ):
+                    async with main.lifespan(main.app):
+                        pass
+
+        asyncio.run(start_and_stop())
+        self.assertEqual(recoveries, ["init_db", "lanes", "execution", "exports", "shutdown"])
 
 
 class AuthoringExportPublicationRecoveryTests(AuthoringExportTracerTests):
