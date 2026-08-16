@@ -928,15 +928,16 @@ class AuthoringExportLiteralMatrixTests(AuthoringExportWorkspaceTracerTests):
             card = workspace.locator("[data-ui='author-kit-package']")
             contents = card.locator("[data-ui='package-contents-list'] li")
             exclusions = card.locator("[data-ui='package-exclusions-list'] li")
-            if contents.count() != 7 or exclusions.count() != 7:
+            if contents.count() != 7 or exclusions.count() != 5:
                 return False
             text = card.text_content()
             return (
                 contents.nth(6).inner_text() == expectation
                 and "沙箱" not in text
                 and all(word not in text for word in ("workspace/", "/sandbox", "PRIVATE_"))
-                and "环境变量文件（.env）与凭据文件" in exclusions.nth(2).inner_text()
-                and "excluded.json" in exclusions.nth(0).inner_text()
+                and "node_modules" in exclusions.nth(0).inner_text()
+                and "excluded.json" in exclusions.nth(3).inner_text()
+                and "不做凭据扫描" in exclusions.nth(4).inner_text()
             )
         if observable == "merged-comparison":
             comparison = workspace.locator("[data-ui='export-comparison']")
