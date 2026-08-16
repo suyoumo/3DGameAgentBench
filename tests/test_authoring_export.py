@@ -422,6 +422,34 @@ class AuthoringExportArchiveTracerTests(AuthoringExportTracerTests):
         self.assertEqual(retried.status_code, 200, retried.text)
         self.assertEqual(retried.json()["state"], "ready")
 
+    def test_a_swapped_but_self_consistent_archive_is_refused(self):
+        version_id = self._freeze_single_lane()
+        with self._export_environment(self._checkpoint_roots()):
+            self.assertEqual(self.client.post(self._export_path(f"/{version_id}/build")).status_code, 200)
+            archive_path = authoring_exports._archive_path(version_id)
+            authentic = archive_path.read_bytes()
+            # A planted archive that verifies against itself and names the right version, but is
+            # not the file this version published and does not carry its frozen fingerprint.
+            with zipfile.ZipFile(io.BytesIO(authentic)) as source:
+                members = {name: source.read(name) for name in source.namelist() if name != "manifest.json"}
+            members["task/prompts.md"] = b"# forged\n"
+            files = [
+                {"path": name, "size": len(members[name]), "sha256": hashlib.sha256(members[name]).hexdigest()}
+                for name in sorted(members)
+            ]
+            members["manifest.json"] = authoring_exports._canonical_json({
+                "version": 1, "export_version_id": version_id,
+                "source_fingerprint_sha256": "0" * 64, "files": files,
+            })
+            planted = io.BytesIO()
+            with zipfile.ZipFile(planted, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                for name in sorted(members):
+                    archive.writestr(authoring_exports._zip_info(name), members[name])
+            archive_path.write_bytes(planted.getvalue())
+            download = self.client.get(self._export_path(f"/{version_id}/download"))
+        self.assertNotEqual(download.status_code, 200)
+        self.assertEqual(download.json()["detail"]["code"], "archive_verification_failed")
+
     def test_tooling_residue_is_dropped_while_game_content_ships(self):
         version_id = self._freeze_single_lane()
         residue = {

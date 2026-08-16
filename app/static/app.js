@@ -799,6 +799,7 @@ function leaveLaneMode() {
     draftState.laneNeedsRefresh = false;
     draftState.laneStatus = '';
     draftState.authoringReview = null;
+    draftState.authoringExport = null;
     renderDraftWorkspace();
 }
 
@@ -1166,9 +1167,13 @@ function renderExportBlockedCandidate(parent, candidate, lane) {
 
 function changeExportSelection(laneId, checked, input) {
     const state = exportState(); const selected = state.selectedLaneIds.filter(id => id !== laneId);
-    if (checked && selected.length >= 2) state.status = '\u6700\u591a\u9009\u62e9 2 \u4e2a\u6f14\u793a Lane\u3002';
+    const capped = checked && selected.length >= 2;
+    if (capped) state.status = '\u6700\u591a\u9009\u62e9 2 \u4e2a\u6f14\u793a Lane\u3002';
     else { state.selectedLaneIds = checked ? [...selected, laneId] : selected; state.generation += 1; state.preflight = null; state.status = '\u5df2\u66f4\u6539\u6f14\u793a Lane\uff1b\u8bf7\u91cd\u65b0\u68c0\u67e5\u5bfc\u51fa\u6761\u4ef6\u3002'; }
-    renderLaneWorkspace(); document.getElementById(input.id)?.focus();
+    renderLaneWorkspace();
+    // The cap disables the checkbox the author just used, so focus moves to the line saying why.
+    if (capped) document.querySelector('[data-ui="authoring-export-workspace"] .export-operation-status')?.focus();
+    else document.getElementById(input.id)?.focus();
 }
 
 async function preflightAuthoringExport() {
@@ -1224,6 +1229,9 @@ function openAuthoringExportHandoff() {
     // Carry only the immutable version identity; New Eval must stay an explicit, separate submission.
     const state = exportState(); if (!state.version?.id) return;
     state.handoffSeed = {versionId: state.version.id}; showView('create');
+    // The view changes under the author; without this the keyboard lands silently at the document top.
+    const seeded = document.querySelector('[data-ui="new-eval-version"]');
+    if (seeded) { seeded.tabIndex = -1; seeded.focus(); }
 }
 
 function renderNewEvalVersionContext() {
@@ -1466,7 +1474,7 @@ function renderAuthoringExportWorkspace(draft) {
     const candidates = state.candidates || [];
     const laneById = new Map((draftState.laneSet?.lanes || []).map(lane => [lane.id, lane]));
     const section = document.createElement('section'); section.className = 'authoring-export-workspace'; section.dataset.ui = 'authoring-export-workspace'; section.dataset.draft = draft.id; section.dataset.laneSet = draftState.laneSet?.id || ''; section.dataset.exportGeneration = String(state.generation);
-    exportText(section, 'h2', '\u5bfc\u51fa\u53ef\u590d\u6838 Author-Kit'); exportText(section, 'p', `\u4efb\u52a1\u8349\u7a3f / ${draft.title} / \u5bfc\u51fa\u53ef\u590d\u6838 Author-Kit`, 'export-breadcrumb'); const live = exportText(section, 'p', state.error || state.status, 'export-operation-status'); live.setAttribute('role', state.error ? 'alert' : 'status'); live.setAttribute('aria-live', state.error ? 'assertive' : 'polite');
+    exportText(section, 'h2', '\u5bfc\u51fa\u53ef\u590d\u6838 Author-Kit'); exportText(section, 'p', `\u4efb\u52a1\u8349\u7a3f / ${draft.title} / \u5bfc\u51fa\u53ef\u590d\u6838 Author-Kit`, 'export-breadcrumb'); const live = exportText(section, 'p', state.error || state.status, 'export-operation-status'); live.setAttribute('role', state.error ? 'alert' : 'status'); live.setAttribute('aria-live', state.error ? 'assertive' : 'polite'); live.tabIndex = -1;
     const select = document.createElement('fieldset'); select.className = 'export-card export-lane-selection'; select.dataset.ui = 'export-lane-selection'; const legend = document.createElement('legend'); legend.textContent = '\u9009\u62e9\u5df2\u590d\u6838\u7684\u6f14\u793a Lane'; select.appendChild(legend); exportText(select, 'p', `\u5df2\u9009\u62e9 ${state.selectedLaneIds.length} \u4e2a\u6f14\u793a Lane\uff08\u53ea\u80fd\u9009\u62e9 1 \u6216 2 \u4e2a\uff09`, 'export-selection-count');
     if (!candidates.some(candidate => candidate.selectable)) { exportText(select, 'h3', '\u8fd8\u6ca1\u6709\u53ef\u5bfc\u51fa\u7684\u6f14\u793a Lane', 'export-empty-heading'); exportText(select, 'p', '\u5148\u5b8c\u6210\u81f3\u5c11\u4e00\u4e2a Lane \u7684\u5168\u90e8\u8f6e\u6b21\u548c\u4eba\u5de5\u590d\u6838\uff0c\u7136\u540e\u56de\u5230\u8fd9\u91cc\u9009\u62e9 1 \u6216 2 \u4e2a Lane\u3002', 'export-empty-body'); }
     candidates.forEach(candidate => {

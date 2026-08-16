@@ -486,6 +486,8 @@ def _verify_archive(path: Path, version: AuthoringExportVersion) -> tuple[str, i
                 raise ValueError("manifest")
             if manifest.get("version") != ARCHIVE_FORMAT_VERSION or manifest.get("export_version_id") != version.id:
                 raise ValueError("identity")
+            if manifest.get("source_fingerprint_sha256") != version.source_fingerprint_sha256:
+                raise ValueError("fingerprint")
             files = manifest.get("files")
             if not isinstance(files, list) or [item.get("path") for item in files] != sorted(item.get("path") for item in files):
                 raise ValueError("files")
@@ -501,6 +503,19 @@ def _verify_archive(path: Path, version: AuthoringExportVersion) -> tuple[str, i
         return hashlib.sha256(archive_bytes).hexdigest(), len(archive_bytes), hashlib.sha256(raw_manifest).hexdigest(), len(files)
     except (OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile, json.JSONDecodeError) as error:
         raise AuthoringExportError("archive_verification_failed") from error
+
+
+def _verify_published_archive(final: Path, version: AuthoringExportVersion) -> tuple[str, int, str, int]:
+    """Verify an already published archive against the identity the database recorded for it.
+
+    A self-consistent archive carrying the right version id is not enough here: the file on disk
+    must be the one this version published. The check is deliberately absent while building, where
+    the recorded hash may still describe an archive an earlier build wrote.
+    """
+    verified = _verify_archive(final, version)
+    if version.archive_sha256 and verified[0] != version.archive_sha256:
+        raise AuthoringExportError("archive_verification_failed")
+    return verified
 
 
 def _build_archive_sync(version: AuthoringExportVersion, checkpoints: list[tuple[dict, AuthoringCheckpoint]]) -> tuple[str, int, str, int]:
@@ -585,7 +600,7 @@ async def _build_export_locked(db: AsyncSession, draft_id: str, lane_set_id: str
     final = _archive_path(version.id)
     if version.state == "ready":
         try:
-            verified = _verify_archive(final, version)
+            verified = _verify_published_archive(final, version)
         except AuthoringExportError:
             _discard_unverified_archive(final)
             version.state, version.failure_code = "failed", "archive_verification_failed"
@@ -661,7 +676,7 @@ async def resolve_export_download(db: AsyncSession, draft_id: str, lane_set_id: 
         raise AuthoringExportError("not_found")
     if version.state != "ready" or not version.download_name:
         raise AuthoringExportError("handoff_not_ready")
-    _verify_archive(_archive_path(version.id), version)
+    _verify_published_archive(_archive_path(version.id), version)
     return _archive_path(version.id), version.download_name
 
 
@@ -787,7 +802,7 @@ async def recover_export_publications(session_factory) -> None:
             final, stage = _archive_path(version.id), _stage_path(version)
             if version.state == "ready":
                 try:
-                    _verify_archive(final, version)
+                    _verify_published_archive(final, version)
                 except AuthoringExportError:
                     _discard_unverified_archive(final)
                     version.state, version.failure_code = "failed", "archive_verification_failed"

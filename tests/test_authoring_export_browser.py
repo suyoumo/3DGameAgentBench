@@ -390,6 +390,7 @@ E2E_HARNESS = """(() => {
         const path = new URL(url, location.href).pathname;
         window.__e2eRequests.push({path, method: options.method || 'GET', body: options.body || null});
         if (path === '/api/runtime-config') return response({});
+        if (path.endsWith('/drafts/validate')) return response(kit.draft.issues);
         if (path.endsWith('/export/candidates')) return response(kit.candidates);
         if (path.endsWith('/export/preflight')) return response(kit.preflight);
         if (path.endsWith('/export/freeze')) return response(kit.frozen, 201);
@@ -552,6 +553,7 @@ class AuthoringExportEndToEndTests(unittest.TestCase):
             workspace.locator("[data-ui='export-handoff']").click()
             seeded = page.locator("[data-ui='new-eval-version']")
             self.assertEqual(seeded.count(), 1)
+            self.assertEqual(page.evaluate("document.activeElement?.dataset?.ui || ''"), "new-eval-version")
             self.assertEqual(seeded.locator(".export-identity").get_attribute("title"), journey["version"]["id"])
             self.assertTrue(page.locator("#prompt").is_disabled())
             self.assertEqual(page.evaluate("exportState().handoffSeed?.versionId"), journey["version"]["id"])
@@ -563,6 +565,22 @@ class AuthoringExportEndToEndTests(unittest.TestCase):
             creation = page.locator("#create-section").inner_text()
             for demonstration in ("pass", "Ada", "观察备注"):
                 self.assertNotIn(demonstration, creation)
+        finally:
+            context.close()
+
+    def test_leaving_the_lane_workspace_drops_the_frozen_version(self):
+        """A version belongs to the workspace that froze it; the next draft must not inherit it."""
+        context, page, journey = self._journey_page(1)
+        try:
+            workspace = self._build_archive_in_workspace(page, journey)
+            self.assertEqual(workspace.locator("[data-ui='export-archive-identity']").count(), 1)
+            page.evaluate("() => leaveLaneMode()")
+            self.assertIsNone(page.evaluate("draftState.authoringExport"))
+            self.assertEqual(page.locator("[data-ui='authoring-export-workspace']").count(), 0)
+            page.evaluate("() => window.__e2eEnter()")
+            page.wait_for_function("exportState().candidates !== null")
+            self.assertIsNone(page.evaluate("exportState().version"))
+            self.assertEqual(page.locator("[data-ui='export-archive-identity']").count(), 0)
         finally:
             context.close()
 
@@ -1015,6 +1033,8 @@ class AuthoringExportLiteralMatrixTests(AuthoringExportWorkspaceTracerTests):
                 and status.inner_text() == expectation
                 and len(page.evaluate("exportState().selectedLaneIds")) == 2
                 and "lane-3" not in json.dumps(page.evaluate("window.__ui5Requests"))
+                # The rejected checkbox is disabled by the same render, so focus must land on the reason.
+                and page.evaluate("document.activeElement?.className || ''") == "export-operation-status"
             )
         raise AssertionError(f"unknown UI5 observable: {observable}")
 
