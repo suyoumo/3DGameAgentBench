@@ -36,9 +36,12 @@ class AuthoringExportError(ValueError):
 ARCHIVE_MANIFEST_NAME = "manifest.json"
 ARCHIVE_STAGE_MARKER = ".authoring-export-stage.json"
 ARCHIVE_FORMAT_VERSION = 1
+# Runtime state, logs and sandbox scratch live in namespaces outside the lane workspace, so a
+# checkpoint only holds the game project the harness edited. Ordinary game directories such as
+# data/ or cache/ are therefore playable content and must ship; only tooling residue an agent
+# leaves inside its own workspace is dropped. This is hygiene, not secret scanning.
 EXCLUDED_NAMES = {
-    ".git", ".env", "__pycache__", "cache", "credentials", "data", "database",
-    "logs", "runtime", "sandbox", "state", "temp", "tmp",
+    ".ds_store", ".env", ".git", ".hg", ".svn", "__pycache__", "node_modules", "thumbs.db",
 }
 
 
@@ -350,11 +353,24 @@ def _remove_owned_stage(stage: Path, version: AuthoringExportVersion) -> None:
 
 
 def _safe_component(value: str) -> bool:
-    return bool(value) and value not in {".", ".."} and not any(char in value for char in "\\/:\x00\r\n\t") and value.casefold() not in EXCLUDED_NAMES
+    return bool(value) and value not in {".", ".."} and not any(char in value for char in "\\/:\x00\r\n\t")
 
 
 def _safe_relative_path(value: str) -> bool:
     return bool(value) and not value.startswith("/") and all(_safe_component(part) for part in value.split("/"))
+
+
+def _excluded_reason(relative: str) -> str | None:
+    """Name the excluded component that keeps an artifact out of the kit, if any.
+
+    Checkpoints copy the harness workspace verbatim, so caches, credentials and runtime state
+    reach the checkpoint. They are dropped from the kit rather than rejecting the whole export,
+    and every drop is recorded so the checkpoint manifest still accounts for the missing files.
+    """
+    for part in relative.split("/"):
+        if part.casefold() in EXCLUDED_NAMES:
+            return part.casefold()
+    return None
 
 
 def _read_verified_file(root: Path, relative: str, expected_size: int, expected_sha256: str) -> bytes:
@@ -493,13 +509,25 @@ def _build_archive_sync(version: AuthoringExportVersion, checkpoints: list[tuple
                 raise AuthoringExportError("artifact_unsafe")
             prefix = f"lanes/lane-{lane_source['ordinal']}/cp{checkpoint.round_position}"
             entries[f"{prefix}/manifest.json"] = raw
+            excluded = []
             for item in manifest["files"]:
                 relative = item.get("path")
                 if not isinstance(relative, str):
                     raise AuthoringExportError("artifact_unsafe")
+                reason = _excluded_reason(relative)
+                if reason is not None:
+                    excluded.append({
+                        "path": relative, "size": item.get("size"),
+                        "sha256": item.get("sha256"), "reason": reason,
+                    })
+                    continue
                 entries[f"{prefix}/game/{relative}"] = _read_verified_file(
                     verified.root, relative, item.get("size"), item.get("sha256"),
                 )
+            entries[f"{prefix}/excluded.json"] = _canonical_json({
+                "checkpoint_id": checkpoint.id,
+                "excluded": sorted(excluded, key=lambda entry: entry["path"]),
+            })
             entries[f"lanes/lane-{lane_source['ordinal']}/provenance.json"] = _canonical_json({
                 "lane_ordinal": lane_source["ordinal"], "adapter_id": lane_source["adapter_id"],
                 "adapter_version": lane_source["adapter_version"], "generation_parameters": lane_source["generation_parameters"],

@@ -5,6 +5,7 @@ import hashlib
 import tempfile
 import unittest
 import zipfile
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
@@ -285,7 +286,7 @@ class AuthoringExportTwoLaneTests(AuthoringReviewIdentityInvariantTests):
 
 
 class AuthoringExportArchiveTracerTests(AuthoringExportTracerTests):
-    def test_frozen_version_builds_byte_identical_complete_verified_zip(self):
+    def _freeze_single_lane(self) -> str:
         asyncio.run(self._seed_final_round())
         with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
             self._save_complete_review()
@@ -296,33 +297,47 @@ class AuthoringExportArchiveTracerTests(AuthoringExportTracerTests):
             "expected_source_fingerprint": preflight.json()["source_fingerprint_sha256"],
         })
         self.assertEqual(frozen.status_code, 201, frozen.text)
+        return frozen.json()["id"]
 
-        checkpoint_roots = {}
-        for position, checkpoint_id, attempt_id in (
-            (1, self.checkpoint_id, self.attempt_id),
-            (2, self.final_checkpoint_id, self.final_attempt_id),
-        ):
+    def _checkpoint_roots(self, extra: dict[str, bytes] | None = None) -> dict[str, Path]:
+        roots = {}
+        for position, checkpoint_id in ((1, self.checkpoint_id), (2, self.final_checkpoint_id)):
             root = Path(self.temporary_directory.name) / f"checkpoint-{position}"
             root.mkdir()
-            payload = f"fixture-game-{position}".encode("utf-8")
-            (root / "index.html").write_bytes(payload)
-            files = [{"path": "index.html", "size": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}]
+            payloads = {"index.html": f"fixture-game-{position}".encode("utf-8"), **(extra or {})}
+            files = []
+            for relative in sorted(payloads):
+                target = root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(payloads[relative])
+                files.append({
+                    "path": relative, "size": len(payloads[relative]),
+                    "sha256": hashlib.sha256(payloads[relative]).hexdigest(),
+                })
             (root / ".manifest.json").write_bytes(json.dumps({"files": files}, sort_keys=True, separators=(",", ":")).encode("utf-8"))
-            checkpoint_roots[checkpoint_id] = root
+            roots[checkpoint_id] = root
+        return roots
 
+    def _export_environment(self, roots: dict[str, Path]):
         def verified_checkpoint(_checkpoints, checkpoint):
-            return authoring_checkpoints.CheckpointVerification(True, checkpoint_roots[checkpoint.id])
+            return authoring_checkpoints.CheckpointVerification(True, roots[checkpoint.id])
 
         def lane_paths(_lane_set_id, _ordinal):
             return Path(self.temporary_directory.name) / "workspace", Path(self.temporary_directory.name) / "checkpoints"
 
-        with patch.object(authoring_exports.settings, "sandbox_dir", Path(self.temporary_directory.name) / "exports"), patch(
-            "app.services.authoring_exports.authoring_execution._lane_paths", lane_paths,
-        ), patch("app.services.authoring_exports.authoring_checkpoints.verify_checkpoint", verified_checkpoint):
-            built = self.client.post(self._export_path(f"/{frozen.json()['id']}/build"))
-            first_download = self.client.get(self._export_path(f"/{frozen.json()['id']}/download"))
-            rebuilt = self.client.post(self._export_path(f"/{frozen.json()['id']}/build"))
-            second_download = self.client.get(self._export_path(f"/{frozen.json()['id']}/download"))
+        stack = ExitStack()
+        stack.enter_context(patch.object(authoring_exports.settings, "sandbox_dir", Path(self.temporary_directory.name) / "exports"))
+        stack.enter_context(patch("app.services.authoring_exports.authoring_execution._lane_paths", lane_paths))
+        stack.enter_context(patch("app.services.authoring_exports.authoring_checkpoints.verify_checkpoint", verified_checkpoint))
+        return stack
+
+    def test_frozen_version_builds_byte_identical_complete_verified_zip(self):
+        version_id = self._freeze_single_lane()
+        with self._export_environment(self._checkpoint_roots()):
+            built = self.client.post(self._export_path(f"/{version_id}/build"))
+            first_download = self.client.get(self._export_path(f"/{version_id}/download"))
+            rebuilt = self.client.post(self._export_path(f"/{version_id}/build"))
+            second_download = self.client.get(self._export_path(f"/{version_id}/download"))
         self.assertEqual(built.status_code, 200, built.text)
         self.assertEqual(first_download.status_code, 200, first_download.text)
         self.assertIn("author-kit-", first_download.headers["content-disposition"])
@@ -354,6 +369,62 @@ class AuthoringExportArchiveTracerTests(AuthoringExportTracerTests):
             self.assertEqual(payload["download_name"], f"author-kit-{payload['id'][:12]}.zip")
             self.assertTrue(payload["ready_at"])
             self.assertIsNone(payload["failure_code"])
+
+    async def _reopen_for_rebuild(self, version_id: str) -> None:
+        async with self.sessions.begin() as session:
+            version = await session.get(AuthoringExportVersion, version_id)
+            version.state = "frozen"
+            version.state_generation += 1
+
+    def test_a_discarded_archive_rebuilds_into_the_same_bytes(self):
+        version_id = self._freeze_single_lane()
+        with self._export_environment(self._checkpoint_roots()):
+            self.assertEqual(self.client.post(self._export_path(f"/{version_id}/build")).status_code, 200)
+            first = self.client.get(self._export_path(f"/{version_id}/download"))
+            # A ready version short-circuits to re-verification, so the archive is discarded to
+            # force the packaging path to run a second time from the same frozen source.
+            archive_path = authoring_exports._archive_path(version_id)
+            self.assertTrue(archive_path.is_file())
+            archive_path.unlink()
+            asyncio.run(self._reopen_for_rebuild(version_id))
+            rebuilt = self.client.post(self._export_path(f"/{version_id}/build"))
+            second = self.client.get(self._export_path(f"/{version_id}/download"))
+            self.assertTrue(archive_path.is_file())
+        self.assertEqual(rebuilt.status_code, 200, rebuilt.text)
+        self.assertEqual(first.content, second.content)
+        self.assertEqual(hashlib.sha256(second.content).hexdigest(), rebuilt.json()["archive_sha256"])
+        self.assertEqual(first.headers["content-disposition"], second.headers["content-disposition"])
+
+    def test_tooling_residue_is_dropped_while_game_content_ships(self):
+        version_id = self._freeze_single_lane()
+        residue = {
+            ".env": b"PRIVATE=never-export",
+            ".git/config": b"[core]\n",
+            "tools/node_modules/three/three.module.js": b"vendored",
+            "data/levels.json": b'{"levels":1}',
+        }
+        with self._export_environment(self._checkpoint_roots(residue)):
+            built = self.client.post(self._export_path(f"/{version_id}/build"))
+            download = self.client.get(self._export_path(f"/{version_id}/download"))
+        self.assertEqual(built.status_code, 200, built.text)
+        self.assertNotIn(b"PRIVATE=never-export", download.content)
+        with zipfile.ZipFile(io.BytesIO(download.content)) as archive:
+            names = archive.namelist()
+            self.assertIn("lanes/lane-1/cp1/game/data/levels.json", names)
+            self.assertIn("lanes/lane-1/cp1/game/index.html", names)
+            for dropped in (".env", ".git/", "node_modules"):
+                self.assertFalse([name for name in names if dropped in name], dropped)
+            excluded = json.loads(archive.read("lanes/lane-1/cp1/excluded.json"))
+            self.assertEqual(excluded["checkpoint_id"], self.checkpoint_id)
+            self.assertEqual(
+                [(entry["path"], entry["reason"]) for entry in excluded["excluded"]],
+                [(".env", ".env"), (".git/config", ".git"), ("tools/node_modules/three/three.module.js", "node_modules")],
+            )
+            manifest = json.loads(archive.read("lanes/lane-1/cp1/manifest.json"))
+            listed = {entry["path"] for entry in manifest["files"]}
+            self.assertEqual(listed - {item["path"] for item in excluded["excluded"]}, {"index.html", "data/levels.json"})
+            root = json.loads(archive.read("manifest.json"))
+            self.assertEqual({entry["path"] for entry in root["files"]}, set(names) - {"manifest.json"})
 
 
 class AuthoringExportJourneyTests(AuthoringExportTracerTests):
@@ -767,8 +838,13 @@ class AuthoringExportArchiveSecurityTests(unittest.TestCase):
             secret = root / ".env"
             secret.write_text("PRIVATE=never-export", encoding="utf-8")
             with self.assertRaises(authoring_exports.AuthoringExportError) as raised:
-                authoring_exports._read_verified_file(root, ".env", len(secret.read_bytes()), hashlib.sha256(secret.read_bytes()).hexdigest())
+                authoring_exports._read_verified_file(root, "../outside", 1, "0" * 64)
             self.assertEqual(raised.exception.code, "artifact_unsafe")
+            self.assertEqual(authoring_exports._excluded_reason(".env"), ".env")
+            self.assertEqual(authoring_exports._excluded_reason("tools/node_modules/three.js"), "node_modules")
+            self.assertEqual(authoring_exports._excluded_reason(".GIT/config"), ".git")
+            for content in ("index.html", "data/levels.json", "assets/cache/atlas.png", "state/save.json"):
+                self.assertIsNone(authoring_exports._excluded_reason(content), content)
             self.assertFalse(authoring_exports._safe_relative_path("../outside"))
             self.assertFalse(authoring_exports._safe_relative_path("C:/outside"))
             self.assertFalse(authoring_exports._safe_relative_path("folder\\outside"))
