@@ -935,7 +935,8 @@ class AuthoringExportLiteralMatrixTests(AuthoringExportWorkspaceTracerTests):
                 contents.nth(6).inner_text() == expectation
                 and "沙箱" not in text
                 and all(word not in text for word in ("workspace/", "/sandbox", "PRIVATE_"))
-                and "环境变量与凭据文件" in exclusions.nth(2).inner_text()
+                and "环境变量文件（.env）与凭据文件" in exclusions.nth(2).inner_text()
+                and "excluded.json" in exclusions.nth(0).inner_text()
             )
         if observable == "merged-comparison":
             comparison = workspace.locator("[data-ui='export-comparison']")
