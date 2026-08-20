@@ -129,6 +129,60 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
         finally:
             context.close()
 
+    # Geometry, not class names: the point is that an author can watch the behaviour and record its
+    # verdict without scrolling between them, which only bounding boxes can demonstrate.
+    GEOMETRY = """() => {
+        const rect = (selector) => {
+            const node = document.querySelector(selector);
+            if (!node) return null;
+            const box = node.getBoundingClientRect();
+            return {top: box.top, bottom: box.bottom, left: box.left, right: box.right, height: box.height};
+        };
+        return {
+            height: window.innerHeight,
+            preview: rect('[data-ui="checkpoint-review-preview"]'),
+            iframe: rect('[data-ui="checkpoint-review-preview"] iframe'),
+            cell: rect('[data-ui="manual-verdict-cell"]'),
+        };
+    }"""
+
+    def test_wide_viewport_keeps_the_player_beside_and_pinned_to_the_verdict_rows(self):
+        context, page = self._page()
+        try:
+            page.set_viewport_size({"width": 1400, "height": 420})
+            page.evaluate("document.body.appendChild(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection))")
+            page.locator("[data-ui='checkpoint-review-preview'] button").click()
+            initial = page.evaluate(self.GEOMETRY)
+            self.assertLessEqual(initial["preview"]["right"], initial["cell"]["left"])
+            self.assertLess(initial["iframe"]["top"], initial["height"])
+            self.assertLess(initial["cell"]["top"], initial["height"])
+            self.assertGreaterEqual(initial["iframe"]["height"], 1)
+
+            page.locator("[data-ui='manual-verdict-cell']").last.scroll_into_view_if_needed()
+            page.evaluate("() => window.scrollBy(0, 400)")
+            pinned = page.evaluate(self.GEOMETRY)
+            # Still on screen after the verdict rows have scrolled, which is what `sticky` buys and
+            # what a `hidden` overflow on an ancestor would silently take away.
+            self.assertGreaterEqual(pinned["iframe"]["top"], 0)
+            self.assertLessEqual(pinned["preview"]["bottom"], pinned["height"] + 1)
+            self.assertLess(pinned["preview"]["top"], initial["preview"]["top"] + 1)
+        finally:
+            context.close()
+
+    def test_narrow_viewport_keeps_the_player_above_the_verdict_rows(self):
+        context, page = self._page()
+        try:
+            page.set_viewport_size({"width": 1024, "height": 800})
+            page.evaluate("document.body.appendChild(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection))")
+            page.locator("[data-ui='checkpoint-review-preview'] button").click()
+            stacked = page.evaluate(self.GEOMETRY)
+            self.assertLessEqual(stacked["preview"]["bottom"], stacked["cell"]["top"])
+            # Full width rather than confined to a column: the preview's box still spans across
+            # where the verdict cell sits, which is what makes this the single-column layout.
+            self.assertGreater(stacked["preview"]["right"], stacked["cell"]["left"])
+        finally:
+            context.close()
+
     def test_one_and_two_lane_comparison(self):
         context, page = self._page(lanes=2)
         try:
@@ -573,6 +627,54 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
             self.assertGreaterEqual(min(label.bounding_box()["height"] for label in page.locator(".manual-verdict-cell fieldset label").all()), 44)
             targets = page.locator("[data-ui='review-lane-selector'], [data-ui='review-round-selector'], [data-ui='review-checkpoint-selector'], [data-ui='reviewer-input'], [data-ui='review-note'], [data-ui='manual-history'] summary, [data-ui='automated-evidence'] summary, [data-ui='checkpoint-review-preview'] button, [data-ui='checkpoint-review-preview'] a, [data-review-key]").all()
             self.assertGreaterEqual(min(target.bounding_box()["height"] for target in targets), 44)
+        finally:
+            context.close()
+
+
+class AuthoringReviewNestedEntryBrowserTests(unittest.TestCase):
+    """The scoring surface can play a checkpoint whose entry lives in its own round directory."""
+
+    @classmethod
+    def setUpClass(cls):
+        AuthoringReviewBrowserTests.setUpClass.__func__(cls)
+
+    @classmethod
+    def tearDownClass(cls):
+        AuthoringReviewBrowserTests.tearDownClass.__func__(cls)
+
+    _projection = staticmethod(AuthoringReviewBrowserTests._projection)
+    _page = AuthoringReviewBrowserTests._page
+
+    def _nested_projection(self, page, checkpoint_id="checkpoint-1"):
+        page.evaluate("""checkpointId => {
+            const projection = window.__reviewProjection;
+            projection.active_key.entry_path = 'cp1/index.html';
+            projection.selected_preview_url = `http://127.0.0.1:8401/authoring-checkpoints/review-set/lane-1/${checkpointId}/cp1/index.html`;
+        }""", checkpoint_id)
+        page.evaluate("document.body.appendChild(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection))")
+
+    def test_nested_entry_active_key_enables_and_mounts_its_own_preview(self):
+        context, page = self._page()
+        try:
+            self._nested_projection(page)
+            load = page.get_by_role("button", name="\u52a0\u8f7d\u9884\u89c8")
+            self.assertTrue(load.is_enabled())
+            self.assertTrue(page.locator("[data-ui='checkpoint-review-preview'] a").get_attribute("href").endswith("/checkpoint-1/cp1/index.html"))
+            load.click()
+            frame = page.locator("[data-ui='checkpoint-review-preview'] iframe")
+            self.assertEqual(frame.count(), 1)
+            self.assertTrue(frame.get_attribute("src").endswith("/checkpoint-1/cp1/index.html"))
+            self.assertEqual(frame.get_attribute("sandbox"), "allow-scripts allow-pointer-lock")
+        finally:
+            context.close()
+
+    def test_nested_entry_under_a_foreign_checkpoint_id_is_still_refused(self):
+        context, page = self._page()
+        try:
+            self._nested_projection(page, checkpoint_id="checkpoint-9")
+            self.assertFalse(page.get_by_role("button", name="\u52a0\u8f7d\u9884\u89c8").is_enabled())
+            self.assertEqual(page.locator("[data-ui='checkpoint-review-preview'] iframe").count(), 0)
+            self.assertEqual(page.locator("[data-ui='checkpoint-review-preview'] a").count(), 0)
         finally:
             context.close()
 

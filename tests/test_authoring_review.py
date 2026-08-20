@@ -248,6 +248,9 @@ class AuthoringReviewEligibilityTests(AuthoringReviewTracerTests):
         self.assertEqual(projection["active_key"]["round_position"], 1)
         self.assertEqual(projection["active_key"]["checkpoint_id"], self.checkpoint_id)
         self.assertEqual(projection["active_key"]["artifact_sha256"], "a" * 64)
+        # The review tab is the scoring surface, so its active key has to carry the selected
+        # checkpoint's own entry or the author cannot load the artifact they are scoring.
+        self.assertEqual(projection["active_key"]["entry_path"], "index.html")
         self.assertTrue(projection["selected_preview_url"].endswith(f"/{self.checkpoint_id}/index.html"))
         self.assertEqual(len(projection["ordinary_rows"]), 1)
         self.assertEqual(len(projection["ordinary_rows"][0]["cells"]), 1)

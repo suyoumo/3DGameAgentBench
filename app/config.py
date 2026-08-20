@@ -1,112 +1,9 @@
+import json
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from pydantic import Field
 from pydantic_settings import BaseSettings
-
-HARNESS_PRESETS: dict[str, dict] = {
-    "qwencli+qwen3.7-plus": {
-        "display_name": "QwenCLI + Qwen3.7+",
-        "binary": "qwen",
-        "args_template": ["-p", "-m", "qwen3.7-plus", "-o", "stream-json"],
-        "stdin_prompt": True,
-    },
-    "qwencli+qwen3-coder-plus": {
-        "display_name": "QwenCLI + Qwen3-Coder+",
-        "binary": "qwen",
-        "args_template": ["-p", "-m", "qwen3-coder-plus", "-o", "stream-json"],
-        "stdin_prompt": True,
-    },
-    "qwencli+qwen3-max": {
-        "display_name": "QwenCLI + Qwen3-Max",
-        "binary": "qwen",
-        "args_template": ["-p", "-m", "qwen3-max", "-o", "stream-json"],
-        "stdin_prompt": True,
-    },
-    "opencode+glm-5.2": {
-        "display_name": "OpenCode + GLM-5.2",
-        "binary": "opencode",
-        "args_template": ["run", "--dangerously-skip-permissions", "-m", "zhipuai-coding-plan/glm-5.2", "--"],
-        "stdin_prompt": False,
-        "cwd_arg": "--dir",
-    },
-    "opencode+minimax-m3": {
-        "display_name": "OpenCode + MiniMax-M3",
-        "binary": "opencode",
-        "args_template": ["run", "--dangerously-skip-permissions", "-m", "minimax-cn-coding-plan/MiniMax-M3", "--"],
-        "stdin_prompt": False,
-        "cwd_arg": "--dir",
-    },
-    "opencode+step-3.7-flash": {
-        "display_name": "OpenCode + Step-3.7-Flash",
-        "binary": "opencode",
-        "args_template": ["run", "--dangerously-skip-permissions", "-m", "stepfun/step-3.7-flash", "--"],
-        "stdin_prompt": False,
-        "cwd_arg": "--dir",
-    },
-    "opencode+mimo-v2.5-pro": {
-        "display_name": "OpenCode + MiMo-V2.5-Pro",
-        "binary": "opencode",
-        "args_template": ["run", "--dangerously-skip-permissions", "-m", "xiaomi-token-plan-cn/mimo-v2.5-pro", "--"],
-        "stdin_prompt": False,
-        "cwd_arg": "--dir",
-    },
-    "qodercli+qwen3.8-max-preview": {
-        "display_name": "QoderCLI + Qwen3.8-Max-Preview",
-        "binary": "qodercli",
-        "args_template": ["--print", "--dangerously-skip-permissions", "-m", "Qwen3.8-Max-Preview"],
-        "stdin_prompt": False,
-    },
-    "qodercli+qwen3.7-max": {
-        "display_name": "QoderCLI + Qwen3.7-Max",
-        "binary": "qodercli",
-        "args_template": ["--print", "--dangerously-skip-permissions", "-m", "Qwen3.7-Max"],
-        "stdin_prompt": False,
-    },
-    "qoderclicn+qwen3.8-max-preview": {
-        "display_name": "QoderCLI-CN + Qwen3.8-Max-Preview",
-        "binary": "qoderclicn",
-        "args_template": ["--print", "--dangerously-skip-permissions", "-m", "Qwen3.8-Max-Preview"],
-        "stdin_prompt": False,
-    },
-    "qoderclicn+default": {
-        "display_name": "QoderCLI-CN + Default Model",
-        "binary": "qoderclicn",
-        "args_template": ["--print", "--dangerously-skip-permissions"],
-        "stdin_prompt": False,
-    },
-    "qoderclicn+qwen3.7-max": {
-        "display_name": "QoderCLI-CN + Qwen3.7-Max",
-        "binary": "qoderclicn",
-        "args_template": ["--print", "--dangerously-skip-permissions", "-m", "Qwen3.7-Max"],
-        "stdin_prompt": False,
-    },
-    "codex+gpt-5.6-sol": {
-        "display_name": "Codex + GPT-5.6-Sol",
-        "binary": "codex",
-        "args_template": ["exec", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "-m", "gpt-5.6-sol"],
-        "stdin_prompt": False,
-    },
-    "codex+gpt-5.6-terra": {
-        "display_name": "Codex + GPT-5.6-Terra",
-        "binary": "codex",
-        "args_template": ["exec", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "-m", "gpt-5.6-terra"],
-        "stdin_prompt": False,
-    },
-    "codex+gpt-5.5": {
-        "display_name": "Codex + GPT-5.5",
-        "binary": "codex",
-        "args_template": ["exec", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "-m", "gpt-5.5"],
-        "stdin_prompt": False,
-    },
-    "kimi+kimi-k3": {
-        "display_name": "Kimi CLI + K3",
-        "binary": "kimi",
-        "args_template": ["-p", "--yolo"],
-        "stdin_prompt": True,
-    },
-}
-
 
 @dataclass(frozen=True, slots=True)
 class HarnessSpec:
@@ -118,6 +15,33 @@ class HarnessSpec:
     args_template: tuple[str, ...]
     stdin_prompt: bool
     cwd_arg: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CommandProfile:
+    """One shell-free invocation contract for a harness in a specific product path."""
+
+    argv: tuple[str, ...]
+    prompt_transport: str
+    prompt_flag: str | None = None
+    cwd_binding: str = "workspace"
+    cwd_flag: str | None = None
+    environment_policy_id: str = "legacy-inherit"
+    environment_allowlist: tuple[str, ...] = ()
+    version_probe_argv: tuple[str, ...] = ("--version",)
+    kind: str = "local_trusted"
+
+
+@dataclass(frozen=True, slots=True)
+class HarnessDefinition:
+    """Canonical identity with explicit evaluation and authoring command profiles."""
+
+    id: str
+    display_name: str
+    binary: str
+    evaluation: CommandProfile | None
+    authoring: CommandProfile | None
+    capabilities: dict[str, bool]
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,26 +60,144 @@ class AuthoringAdapterSpec:
     version_probe_argv: tuple[str, ...]
     generation_parameters: dict[str, dict[str, float | int]]
     capabilities: dict[str, bool]
+    prompt_flag: str | None = None
+    cwd_flag: str | None = None
 
 
-AUTHORING_ADAPTER_SPECS: tuple[AuthoringAdapterSpec, ...] = (
-    AuthoringAdapterSpec(
+LOCAL_TRUSTED_ENV = (
+    "PATH", "PATHEXT", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+    "TEMP", "TMP", "SystemRoot", "SystemDrive", "ComSpec", "CODEX_HOME", "DSH_HOME",
+    "DEEPSEEK_API_KEY", "QWEN_CODE_SUPPRESS_YOLO_WARNING",
+    "QODER_MODEL_STREAM_IDLE_TIMEOUT_MS",
+)
+
+
+def _profile(
+    argv: tuple[str, ...],
+    prompt_transport: str,
+    *,
+    prompt_flag: str | None = None,
+    cwd_flag: str | None = None,
+    policy: str = "local-trusted-cli",
+) -> CommandProfile:
+    return CommandProfile(
+        argv=argv,
+        prompt_transport=prompt_transport,
+        prompt_flag=prompt_flag,
+        cwd_binding="argument" if cwd_flag else "workspace",
+        cwd_flag=cwd_flag,
+        environment_policy_id=policy,
+        environment_allowlist=LOCAL_TRUSTED_ENV,
+    )
+
+
+def _definition(
+    adapter_id: str,
+    display_name: str,
+    binary: str,
+    argv: tuple[str, ...],
+    transport: str,
+    *,
+    prompt_flag: str | None = None,
+    cwd_flag: str | None = None,
+    authoring: CommandProfile | None = None,
+) -> HarnessDefinition:
+    evaluation = _profile(
+        argv,
+        transport,
+        prompt_flag=prompt_flag,
+        cwd_flag=cwd_flag,
+        policy=f"legacy-{binary}",
+    )
+    return HarnessDefinition(
+        id=adapter_id,
+        display_name=display_name,
+        binary=binary,
+        evaluation=evaluation,
+        authoring=authoring or _profile(
+            argv,
+            transport,
+            prompt_flag=prompt_flag,
+            cwd_flag=cwd_flag,
+            policy=f"local-trusted-{binary}",
+        ),
+        capabilities={"filesystem": True, "network": True},
+    )
+
+
+def _codex_definition(adapter_id: str, display_name: str, model: str) -> HarnessDefinition:
+    return _definition(
+        adapter_id,
+        display_name,
+        "codex",
+        ("exec", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "-m", model),
+        "argv_append",
+        authoring=_profile(
+            ("exec", "--skip-git-repo-check", "--ignore-user-config", "-s", "danger-full-access", "-m", model),
+            "stdin",
+            policy="local-trusted-codex",
+        ),
+    )
+
+
+HARNESS_DEFINITIONS: tuple[HarnessDefinition, ...] = (
+    HarnessDefinition(
         id="builtin-python",
         display_name="Built-in Python Probe",
-        kind="built_in",
         binary=sys.executable,
-        argv=(),
-        prompt_transport="stdin",
-        cwd_binding="workspace",
-        environment_policy_id="builtin-minimal",
-        environment_allowlist=("PATH",),
-        version_probe_argv=("--version",),
-        generation_parameters={
-            "temperature": {"min": 0.0, "max": 1.0, "step": 0.1},
-        },
+        evaluation=None,
+        authoring=CommandProfile(
+            argv=(),
+            prompt_transport="stdin",
+            environment_policy_id="builtin-minimal",
+            environment_allowlist=("PATH",),
+            kind="built_in",
+        ),
         capabilities={"filesystem": True, "network": False},
     ),
+    _definition("qwencli+qwen3.7-plus", "QwenCLI + Qwen3.7+", "qwen", ("-p", "-m", "qwen3.7-plus", "-o", "stream-json"), "argv_after_flag", prompt_flag="-p"),
+    _definition("qwencli+qwen3-coder-plus", "QwenCLI + Qwen3-Coder+", "qwen", ("-p", "-m", "qwen3-coder-plus", "-o", "stream-json"), "argv_after_flag", prompt_flag="-p"),
+    _definition("qwencli+qwen3-max", "QwenCLI + Qwen3-Max", "qwen", ("-p", "-m", "qwen3-max", "-o", "stream-json"), "argv_after_flag", prompt_flag="-p"),
+    _definition("opencode+glm-5.2", "OpenCode + GLM-5.2", "opencode", ("run", "--dangerously-skip-permissions", "-m", "zhipuai-coding-plan/glm-5.2", "--"), "argv_append", cwd_flag="--dir"),
+    _definition("opencode+minimax-m3", "OpenCode + MiniMax-M3", "opencode", ("run", "--dangerously-skip-permissions", "-m", "minimax-cn-coding-plan/MiniMax-M3", "--"), "argv_append", cwd_flag="--dir"),
+    _definition("opencode+step-3.7-flash", "OpenCode + Step-3.7-Flash", "opencode", ("run", "--dangerously-skip-permissions", "-m", "stepfun/step-3.7-flash", "--"), "argv_append", cwd_flag="--dir"),
+    _definition("opencode+mimo-v2.5-pro", "OpenCode + MiMo-V2.5-Pro", "opencode", ("run", "--dangerously-skip-permissions", "-m", "xiaomi-token-plan-cn/mimo-v2.5-pro", "--"), "argv_append", cwd_flag="--dir"),
+    _definition("qodercli+qwen3.8-max-preview", "QoderCLI + Qwen3.8-Max-Preview", "qodercli", ("--print", "--dangerously-skip-permissions", "-m", "Qwen3.8-Max-Preview"), "argv_append"),
+    _definition("qodercli+qwen3.7-max", "QoderCLI + Qwen3.7-Max", "qodercli", ("--print", "--dangerously-skip-permissions", "-m", "Qwen3.7-Max"), "argv_append"),
+    _definition("qoderclicn+qwen3.8-max-preview", "QoderCLI-CN + Qwen3.8-Max-Preview", "qoderclicn", ("--print", "--dangerously-skip-permissions", "-m", "Qwen3.8-Max-Preview"), "argv_append"),
+    _definition("qoderclicn+default", "QoderCLI-CN + Default Model", "qoderclicn", ("--print", "--dangerously-skip-permissions"), "argv_append"),
+    _definition("qoderclicn+qwen3.7-max", "QoderCLI-CN + Qwen3.7-Max", "qoderclicn", ("--print", "--dangerously-skip-permissions", "-m", "Qwen3.7-Max"), "argv_append"),
+    _codex_definition("codex+gpt-5.6-sol", "Codex + GPT-5.6-Sol", "gpt-5.6-sol"),
+    _codex_definition("codex+gpt-5.6-terra", "Codex + GPT-5.6-Terra", "gpt-5.6-terra"),
+    _codex_definition("codex+gpt-5.5", "Codex + GPT-5.5", "gpt-5.5"),
+    _definition(
+        "kimi+kimi-k3",
+        "Kimi CLI + K3",
+        "kimi",
+        ("-p",),
+        "argv_after_flag",
+        prompt_flag="-p",
+        authoring=_profile(("-p",), "argv_after_flag", prompt_flag="-p", policy="local-trusted-kimi"),
+    ),
+    _definition("deepseek-harness+headless", "DeepSeek Harness + Headless", "dsh", ("--profile", "headless"), "argv_append"),
 )
+
+
+def get_harness_definition(harness_id: str) -> HarnessDefinition | None:
+    return next((item for item in HARNESS_DEFINITIONS if item.id == harness_id), None)
+
+
+HARNESS_PRESETS: dict[str, dict] = {
+    item.id: {
+        "display_name": item.display_name,
+        "binary": item.binary,
+        "args_template": list(item.evaluation.argv),
+        "stdin_prompt": item.evaluation.prompt_transport in {"stdin", "argv_after_flag"},
+        **({"cwd_arg": item.evaluation.cwd_flag} if item.evaluation.cwd_flag else {}),
+    }
+    for item in HARNESS_DEFINITIONS
+    if item.evaluation is not None
+}
 
 
 def get_harness_spec(harness_id: str) -> HarnessSpec | None:
@@ -190,6 +232,103 @@ GENERATION_PARAMETER_SPECS: dict[str, dict[str, dict[str, float | int]]] = {
         "temperature": {"min": 0.0, "max": 2.0, "step": 0.1},
     },
 }
+
+
+AUTHORING_ADAPTER_SPECS: tuple[AuthoringAdapterSpec, ...] = tuple(
+    AuthoringAdapterSpec(
+        id=item.id,
+        display_name=item.display_name,
+        kind=item.authoring.kind,
+        binary=item.binary,
+        argv=item.authoring.argv,
+        prompt_transport=item.authoring.prompt_transport,
+        cwd_binding=item.authoring.cwd_binding,
+        environment_policy_id=item.authoring.environment_policy_id,
+        environment_allowlist=item.authoring.environment_allowlist,
+        version_probe_argv=item.authoring.version_probe_argv,
+        generation_parameters=(
+            {"temperature": {"min": 0.0, "max": 1.0, "step": 0.1}}
+            if item.id == "builtin-python"
+            else GENERATION_PARAMETER_SPECS.get(item.binary, {})
+        ),
+        capabilities=item.capabilities,
+        prompt_flag=item.authoring.prompt_flag,
+        cwd_flag=item.authoring.cwd_flag,
+    )
+    for item in HARNESS_DEFINITIONS
+    if item.authoring is not None
+)
+
+
+def load_authoring_adapter_specs(path: Path | None) -> tuple[AuthoringAdapterSpec, ...]:
+    """Load operator-owned trusted-local adapters from a strict JSON vector schema."""
+    if path is None:
+        return ()
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ValueError(f"cannot load authoring adapter config: {error}") from error
+    if not isinstance(payload, list):
+        raise ValueError("authoring adapter config must contain a JSON array")
+    allowed = {
+        "id", "display_name", "binary", "argv", "prompt_transport", "prompt_flag",
+        "cwd_binding", "cwd_flag", "environment_policy_id", "environment_allowlist",
+        "version_probe_argv", "generation_parameters", "capabilities",
+    }
+    required = {
+        "id", "display_name", "binary", "argv", "prompt_transport",
+        "environment_policy_id", "environment_allowlist", "version_probe_argv",
+    }
+    specs = []
+    for index, item in enumerate(payload):
+        if not isinstance(item, dict) or set(item) - allowed or required - set(item):
+            raise ValueError(f"invalid authoring adapter config entry at index {index}")
+        vector_fields = ("argv", "environment_allowlist", "version_probe_argv")
+        if any(
+            not isinstance(item[field], list)
+            or not all(isinstance(value, str) and value for value in item[field])
+            for field in vector_fields
+        ):
+            raise ValueError(f"adapter vectors must contain non-empty strings at index {index}")
+        if (
+            item["prompt_transport"] not in {"stdin", "argv_append", "argv_after_flag"}
+            or item.get("cwd_binding", "workspace") not in {"workspace", "argument"}
+            or not item["version_probe_argv"]
+            or any(not isinstance(item[field], str) or not item[field] for field in ("id", "display_name", "binary", "environment_policy_id"))
+        ):
+            raise ValueError(f"invalid authoring adapter metadata at index {index}")
+        prompt_flag = item.get("prompt_flag")
+        cwd_flag = item.get("cwd_flag")
+        if (
+            (item["prompt_transport"] == "argv_after_flag") != bool(prompt_flag)
+            or (item.get("cwd_binding", "workspace") == "argument") != bool(cwd_flag)
+        ):
+            raise ValueError(f"adapter transport flags do not match their strategies at index {index}")
+        generation = item.get("generation_parameters", {})
+        capabilities = item.get("capabilities", {"filesystem": True, "network": True})
+        if not isinstance(generation, dict) or not isinstance(capabilities, dict):
+            raise ValueError(f"adapter maps are invalid at index {index}")
+        if any(not isinstance(name, str) or not isinstance(value, bool) for name, value in capabilities.items()):
+            raise ValueError(f"adapter capabilities must map strings to booleans at index {index}")
+        if generation:
+            raise ValueError(f"external adapter generation parameters need a built-in materializer at index {index}")
+        specs.append(AuthoringAdapterSpec(
+            id=item["id"],
+            display_name=item["display_name"],
+            kind="local_trusted",
+            binary=item["binary"],
+            argv=tuple(item["argv"]),
+            prompt_transport=item["prompt_transport"],
+            prompt_flag=prompt_flag,
+            cwd_binding=item.get("cwd_binding", "workspace"),
+            cwd_flag=cwd_flag,
+            environment_policy_id=item["environment_policy_id"],
+            environment_allowlist=tuple(item["environment_allowlist"]),
+            version_probe_argv=tuple(item["version_probe_argv"]),
+            generation_parameters=generation,
+            capabilities=capabilities,
+        ))
+    return tuple(specs)
 
 
 def generation_parameter_specs(harness_id: str) -> dict[str, dict[str, float | int]]:
@@ -238,6 +377,12 @@ class Settings(BaseSettings):
     authoring_export_max_files: int = Field(default=20000, ge=1, le=50000)
     authoring_export_max_bytes: int = Field(default=2147483648, ge=1048576, le=4294967296)
     authoring_export_build_timeout_seconds: int = Field(default=300, ge=10, le=3600)
+    # Admits `local_trusted` authoring adapters: agent CLIs the operator installed, running as the
+    # operator with no confinement this application enforces. Off by default; turning it on is the
+    # operator accepting that a round can read and write anything their own account can.
+    authoring_trusted_local_execution: bool = False
+    # Optional server-owned JSON registry for additional trusted-local command profiles.
+    authoring_adapter_config: Path | None = None
     playwright_headless: bool = True
     playwright_viewport_width: int = 1280
     playwright_viewport_height: int = 720
@@ -251,9 +396,23 @@ class Settings(BaseSettings):
     preview_host: str = "127.0.0.1"
     preview_port: int = 8401
     preview_origin: str | None = None
+    control_origin: str | None = None
     preview_server_enabled: bool = True
 
     model_config = {"env_prefix": "ARENA_"}
+
+
+def resolve_control_origin() -> str:
+    """The one origin allowed to frame preview content, and nothing more.
+
+    Generated content is still never served from this origin: it names the control application
+    so that application's sandboxed iframe can frame a published checkpoint. `preview_host` is
+    reused because it is the single loopback-host knob both servers are already reached on
+    (`authoring_execution.get_execution_projection` composes the preview origin the same way),
+    and `server_port` is the existing control port, so the default tracks `ARENA_SERVER_PORT`
+    without introducing a second host setting.
+    """
+    return settings.control_origin or f"http://{settings.preview_host}:{settings.server_port}"
 
 
 def browser_launch_args() -> list[str]:

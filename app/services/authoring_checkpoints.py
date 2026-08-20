@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import stat
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,12 +21,33 @@ from app.models import AuthoringCheckpoint, AuthoringLane, AuthoringRoundAttempt
 MANIFEST_NAME = ".manifest.json"
 STAGE_MARKER = ".authoring-checkpoint-stage.json"
 MANIFEST_VERSION = 1
+ENTRY_NAME = "index.html"
 
 
 class CheckpointPublicationError(ValueError):
     def __init__(self, code: str):
         self.code = code
         super().__init__(code)
+
+
+_PUBLISH_RETRY_DELAYS = (0.05, 0.1, 0.2, 0.4)
+
+
+def _publish_stage(stage: Path, final: Path) -> None:
+    """Rename a verified stage into its checkpoint name, absorbing a transient Windows handle.
+
+    Windows refuses a directory rename with ERROR_ACCESS_DENIED while any file inside the tree is
+    still open, and a stage now holds the megabytes of vendored three.js copied out of the
+    workspace moments earlier, so a scanner reading those fresh bytes can hold one briefly. The
+    last attempt is deliberately unguarded so a durable denial still surfaces to the caller.
+    """
+    for delay in _PUBLISH_RETRY_DELAYS:
+        try:
+            os.replace(stage, final)
+            return
+        except PermissionError:
+            time.sleep(delay)
+    os.replace(stage, final)
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +143,25 @@ def _artifact_sha256(files: list[dict[str, object]]) -> str:
     return _hash(_canonical_json(files))
 
 
+def _resolve_entry_path(paths: set[str], round_position: object) -> str:
+    """Resolve the playable entry from the round's own delivered files.
+
+    The candidate is composed only from the server-side integer round position and
+    ENTRY_NAME, then required to be a member of the already-walked path set, so the
+    returned value can only ever be a path `_relative_path` normalized and cleared of
+    backslashes, colons, `..` segments and absoluteness. No harness-supplied text is
+    parsed or interpolated. Root wins, which keeps every already-published checkpoint
+    resolving to the same entry it was published with.
+    """
+    if ENTRY_NAME in paths:
+        return ENTRY_NAME
+    if isinstance(round_position, int) and not isinstance(round_position, bool) and round_position > 0:
+        candidate = f"cp{round_position}/{ENTRY_NAME}"
+        if candidate in paths:
+            return candidate
+    raise CheckpointPublicationError("index_missing")
+
+
 def build_manifest(
     root: Path,
     *,
@@ -132,8 +173,9 @@ def build_manifest(
     for relative, source in _walk_regular_files(root, excluded={STAGE_MARKER}):
         payload = source.read_bytes()
         files.append({"path": relative, "size": len(payload), "sha256": _hash(payload)})
-    if not files or "index.html" not in {item["path"] for item in files}:
+    if not files:
         raise CheckpointPublicationError("index_missing")
+    entry_path = _resolve_entry_path({item["path"] for item in files}, attempt.round_position)
     manifest = {
         "version": MANIFEST_VERSION,
         "checkpoint_id": checkpoint_id,
@@ -142,7 +184,7 @@ def build_manifest(
         "round_position": attempt.round_position,
         "predecessor_checkpoint_id": attempt.predecessor_checkpoint_id,
         "prompt_sha256": attempt.prompt_sha256,
-        "entry_path": "index.html",
+        "entry_path": entry_path,
         "files": files,
     }
     raw = _canonical_json(manifest)
@@ -212,12 +254,17 @@ def _verify_root(root: Path, checkpoint: AuthoringCheckpoint) -> CheckpointVerif
             "version": MANIFEST_VERSION, "checkpoint_id": checkpoint.id, "attempt_id": checkpoint.attempt_id,
             "lane_id": checkpoint.lane_id, "round_position": checkpoint.round_position,
             "predecessor_checkpoint_id": checkpoint.predecessor_checkpoint_id,
-            "prompt_sha256": checkpoint.prompt_sha256, "entry_path": "index.html",
+            "prompt_sha256": checkpoint.prompt_sha256,
         }
         if any(manifest.get(key) != value for key, value in required.items()):
             return CheckpointVerification(False)
         files = manifest.get("files")
-        if not isinstance(files, list) or not files or manifest.get("entry_path") != checkpoint.entry_path:
+        if not isinstance(files, list) or not files:
+            return CheckpointVerification(False)
+        # The entry is re-derived from the manifest's own file list rather than trusted, so a
+        # forged entry_path fails even when the canonical bytes and file hashes are intact.
+        expected_entry = _resolve_entry_path({item["path"] for item in files}, checkpoint.round_position)
+        if manifest.get("entry_path") != expected_entry or checkpoint.entry_path != expected_entry:
             return CheckpointVerification(False)
         observed = []
         for relative, source in _walk_regular_files(root):
@@ -276,19 +323,19 @@ def publish_checkpoint(workspace: Path, checkpoints: Path, attempt: AuthoringRou
         provisional = AuthoringCheckpoint(
             id=checkpoint_id, lane_id=lane_id, round_position=attempt.round_position, attempt_id=attempt.id,
             predecessor_checkpoint_id=attempt.predecessor_checkpoint_id, prompt_sha256=attempt.prompt_sha256,
-            manifest_sha256=_hash(raw), artifact_sha256=artifact_sha, entry_path="index.html", file_count=len(manifest["files"]), publish_state="ready",
+            manifest_sha256=_hash(raw), artifact_sha256=artifact_sha, entry_path=manifest["entry_path"], file_count=len(manifest["files"]), publish_state="ready",
         )
         if not _verify_root(stage, provisional).valid:
             raise CheckpointPublicationError("checkpoint_invalid")
         _fsync_directory(stage)
         _fault_hook("verified")
-        os.replace(stage, final)
+        _publish_stage(stage, final)
         _fsync_directory(checkpoints)
         _fault_hook("renamed")
         if not verify_checkpoint(checkpoints, provisional).valid:
             raise CheckpointPublicationError("checkpoint_invalid")
         _fault_hook("final_verified")
-        return CheckpointPublication(checkpoint_id, provisional.manifest_sha256, artifact_sha, "index.html", len(manifest["files"]))
+        return CheckpointPublication(checkpoint_id, provisional.manifest_sha256, artifact_sha, manifest["entry_path"], len(manifest["files"]))
     except Exception:
         _remove_owned_stage(stage, attempt, checkpoint_id)
         raise
@@ -335,8 +382,11 @@ async def recover_checkpoint_publications(db: AsyncSession, checkpoints_for_lane
                     "round_position": attempt.round_position,
                     "predecessor_checkpoint_id": attempt.predecessor_checkpoint_id,
                     "prompt_sha256": attempt.prompt_sha256,
-                    "entry_path": "index.html",
                 }.items()):
+                    continue
+                # A manifest whose entry disagrees with the deterministic resolution is not adopted.
+                expected_entry = _resolve_entry_path({item["path"] for item in files}, attempt.round_position)
+                if manifest.get("entry_path") != expected_entry:
                     continue
                 checkpoint = AuthoringCheckpoint(
                     id=checkpoint_id,
@@ -347,7 +397,7 @@ async def recover_checkpoint_publications(db: AsyncSession, checkpoints_for_lane
                     prompt_sha256=attempt.prompt_sha256,
                     manifest_sha256=_hash(raw),
                     artifact_sha256=_artifact_sha256(files),
-                    entry_path="index.html",
+                    entry_path=expected_entry,
                     file_count=len(files),
                     publish_state="ready",
                 )

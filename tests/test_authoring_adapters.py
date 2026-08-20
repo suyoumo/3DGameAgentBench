@@ -2,6 +2,7 @@
 
 import asyncio
 import importlib.util
+import json
 import os
 import sys
 import tempfile
@@ -256,6 +257,16 @@ while not stop.exists():
         self.assertTrue(status.version)
         self.assertTrue(status.eligible)
 
+    def test_every_evaluator_preset_has_one_authoring_projection(self):
+        from app.config import AUTHORING_ADAPTER_SPECS, HARNESS_PRESETS
+
+        authoring_ids = [spec.id for spec in AUTHORING_ADAPTER_SPECS]
+        self.assertTrue(set(HARNESS_PRESETS).issubset(authoring_ids))
+        self.assertEqual(len(authoring_ids), len(set(authoring_ids)))
+        deepseek = next(spec for spec in AUTHORING_ADAPTER_SPECS if spec.id == "deepseek-harness+headless")
+        self.assertEqual(deepseek.argv, ("--profile", "headless"))
+        self.assertEqual(deepseek.prompt_transport, "argv_append")
+
     def test_custom_requires_current_all_six_enforced_controls(self):
         spec = _spec(kind="custom")
         now = datetime.now(timezone.utc)
@@ -276,6 +287,91 @@ while not stop.exists():
             )
         self.assertFalse(authoring_adapters.custom_adapter_is_eligible(spec, None, now=now))
         self.assertFalse(authoring_adapters.custom_adapter_is_eligible(spec, report, now=now + timedelta(minutes=2)))
+
+    def test_local_trusted_runs_only_when_the_operator_turned_the_switch_on(self):
+        """An installed agent CLI is unconfined, so nothing but an explicit operator decision admits it."""
+        spec = _spec(kind="local_trusted")
+
+        with patch.object(authoring_adapters.settings, "authoring_trusted_local_execution", False):
+            refused = asyncio.run(authoring_adapters.authoring_adapter_status(spec))
+        self.assertTrue(refused.available)
+        self.assertFalse(refused.eligible)
+        self.assertEqual(refused.reason, "trusted_local_execution_disabled")
+
+        with patch.object(authoring_adapters.settings, "authoring_trusted_local_execution", True):
+            admitted = asyncio.run(authoring_adapters.authoring_adapter_status(spec))
+        self.assertTrue(admitted.eligible)
+        self.assertIsNone(admitted.reason)
+
+    def test_the_switch_never_admits_a_custom_adapter(self):
+        """The switch covers adapters this repository ships, not ones claiming confinement they lack."""
+        spec = _spec(kind="custom")
+        with patch.object(authoring_adapters.settings, "authoring_trusted_local_execution", True):
+            status = asyncio.run(authoring_adapters.authoring_adapter_status(spec))
+        self.assertFalse(status.eligible)
+        self.assertEqual(status.reason, "isolation_unknown")
+
+    def test_registered_codex_adapter_reads_its_prompt_from_stdin(self):
+        """codex exec takes the prompt on stdin only when no prompt argument is passed."""
+        from app.config import AUTHORING_ADAPTER_SPECS
+
+        codex = next(spec for spec in AUTHORING_ADAPTER_SPECS if spec.binary == "codex")
+        self.assertEqual(codex.kind, "local_trusted")
+        self.assertEqual(codex.prompt_transport, "stdin")
+        self.assertEqual(codex.cwd_binding, "workspace")
+        self.assertEqual(codex.argv[0], "exec")
+        self.assertIn("PATH", codex.environment_allowlist)
+        # Without SystemDrive a Windows component expands %SystemDrive% to the empty string and
+        # writes its cache into the lane workspace, which publication then copies and hashes.
+        self.assertIn("SystemDrive", codex.environment_allowlist)
+        # The declared sandbox mode has to be the one codex will really run in; `workspace-write`
+        # comes back as `read-only` on Windows and a read-only round cannot write index.html.
+        self.assertEqual(codex.argv[codex.argv.index("-s") + 1], "danger-full-access")
+
+    def test_operator_config_loads_only_structured_trusted_local_profiles(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "adapters.json"
+            path.write_text(json.dumps([{
+                "id": "fixture-external",
+                "display_name": "Fixture External",
+                "binary": "fixture-cli",
+                "argv": ["run", "--yes"],
+                "prompt_transport": "argv_append",
+                "environment_policy_id": "fixture-external-policy",
+                "environment_allowlist": ["PATH"],
+                "version_probe_argv": ["--version"],
+            }]), encoding="utf-8")
+            with patch.object(authoring_adapters.settings, "authoring_adapter_config", path):
+                loaded = authoring_adapters.registered_authoring_adapters()
+        external = next(spec for spec in loaded if spec.id == "fixture-external")
+        self.assertEqual(external.kind, "local_trusted")
+        self.assertEqual(external.argv, ("run", "--yes"))
+        self.assertEqual(external.prompt_transport, "argv_append")
+
+    def test_operator_config_rejects_shell_strings_and_duplicate_ids(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "adapters.json"
+            base = {
+                "id": "fixture",
+                "display_name": "Fixture External",
+                "binary": "fixture-cli",
+                "argv": ["run"],
+                "prompt_transport": "argv_append",
+                "environment_policy_id": "fixture-policy",
+                "environment_allowlist": ["PATH"],
+                "version_probe_argv": ["--version"],
+            }
+            path.write_text(json.dumps([{**base, "shell": "fixture-cli run"}]), encoding="utf-8")
+            with patch.object(authoring_adapters.settings, "authoring_adapter_config", path):
+                with self.assertRaisesRegex(ValueError, "invalid authoring adapter config"):
+                    authoring_adapters.registered_authoring_adapters()
+
+            path.write_text(json.dumps([base]), encoding="utf-8")
+            with patch.object(authoring_adapters, "AUTHORING_ADAPTER_SPECS", (_spec(),)), patch.object(
+                authoring_adapters.settings, "authoring_adapter_config", path,
+            ):
+                with self.assertRaisesRegex(ValueError, "duplicate"):
+                    authoring_adapters.registered_authoring_adapters()
 
     def test_exec_probe_is_bounded_and_redacted(self):
         spec = _spec()

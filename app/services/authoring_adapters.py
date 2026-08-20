@@ -9,7 +9,13 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from app.config import AUTHORING_ADAPTER_SPECS, AuthoringAdapterSpec, settings
+from app.config import (
+    AUTHORING_ADAPTER_SPECS,
+    AuthoringAdapterSpec,
+    load_authoring_adapter_specs,
+    settings,
+)
+from app.services.harness_invocation import CWD_BINDINGS, PROMPT_TRANSPORTS
 from app.services.owned_process import (
     CREATE_SUSPENDED,
     OwnedProcessSpec,
@@ -72,21 +78,28 @@ def _default_isolation_report(spec: AuthoringAdapterSpec) -> IsolationCapability
 
 
 def registered_authoring_adapters() -> tuple[AuthoringAdapterSpec, ...]:
-    ids = [spec.id for spec in AUTHORING_ADAPTER_SPECS]
+    specs = (*AUTHORING_ADAPTER_SPECS, *load_authoring_adapter_specs(settings.authoring_adapter_config))
+    ids = [spec.id for spec in specs]
     if not ids or any(not adapter_id.strip() for adapter_id in ids):
         if not ids:
-            return AUTHORING_ADAPTER_SPECS
+            return specs
         raise ValueError("authoring adapter ID must be non-empty")
     if len(ids) != len(set(ids)):
         raise ValueError("duplicate authoring adapter ID")
-    for spec in AUTHORING_ADAPTER_SPECS:
-        if spec.kind not in {"built_in", "custom"}:
+    for spec in specs:
+        if spec.kind not in {"built_in", "custom", "local_trusted"}:
             raise ValueError("invalid authoring adapter kind")
         if not all(isinstance(value, tuple) for value in (spec.argv, spec.version_probe_argv, spec.environment_allowlist)):
             raise ValueError("authoring adapter vectors must be tuples")
         if not spec.binary or not spec.environment_policy_id:
             raise ValueError("authoring adapter metadata is incomplete")
-    return AUTHORING_ADAPTER_SPECS
+        if spec.prompt_transport not in PROMPT_TRANSPORTS or spec.cwd_binding not in CWD_BINDINGS:
+            raise ValueError("invalid authoring adapter command strategy")
+        if (spec.prompt_transport == "argv_after_flag") != bool(spec.prompt_flag):
+            raise ValueError("authoring prompt strategy does not match prompt_flag")
+        if (spec.cwd_binding == "argument") != bool(spec.cwd_flag):
+            raise ValueError("authoring cwd strategy does not match cwd_flag")
+    return specs
 
 
 def get_authoring_adapter_spec(adapter_id: str) -> AuthoringAdapterSpec | None:
@@ -209,6 +222,8 @@ async def authoring_adapter_status(spec: AuthoringAdapterSpec) -> AuthoringAdapt
     probe = await result if inspect.isawaitable(result) else result
     if not probe.available or not probe.version:
         return AuthoringAdapterAvailability(spec, False, False, None, probe.reason or "version_probe_failed")
+    if spec.kind == "local_trusted" and not settings.authoring_trusted_local_execution:
+        return AuthoringAdapterAvailability(spec, True, False, probe.version, "trusted_local_execution_disabled")
     report = _default_isolation_report(spec) if spec.kind == "custom" else None
     if spec.kind == "custom" and not custom_adapter_is_eligible(spec, report):
         return AuthoringAdapterAvailability(spec, True, False, probe.version, "isolation_unknown", report)

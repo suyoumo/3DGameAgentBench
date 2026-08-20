@@ -210,6 +210,26 @@ class AuthoringLaneTests(unittest.TestCase):
             {"workspace", "state", "logs", "checkpoints"},
         )
 
+    def test_provisioned_workspace_is_seeded_for_offline_three_js(self):
+        """A checkpoint is served under `default-src 'self'`, so the library must ship in-tree."""
+        draft = self.ready_draft()
+        with self._registered_adapter(), self._eligible_adapter():
+            response = self._lane_setup(draft, [{"adapter_id": self.adapter.id, "generation_parameters": {}}])
+        self.assertEqual(response.status_code, 201, response.text)
+        root = Path(lane_settings.sandbox_dir) / "authoring-lanes" / response.json()["id"]
+        workspace = root / "lane-1" / "workspace"
+        for name, source in authoring_lanes.WORKSPACE_VENDOR_SOURCES.items():
+            seeded = workspace / "vendor" / "three" / name
+            self.assertTrue(seeded.is_file(), seeded)
+            self.assertEqual(seeded.read_bytes(), source.read_bytes(), name)
+        note = workspace / authoring_lanes.WORKSPACE_NOTE_NAME
+        self.assertTrue(note.is_file(), note)
+        payload = note.read_bytes()
+        self.assertIn(b"./vendor/three/three.module.min.js", payload)
+        # LF on every host: the note is hashed into each checkpoint manifest, so CRLF on Windows
+        # would make an otherwise identical artifact hash differently per platform.
+        self.assertNotIn(b"\r", payload)
+
     def test_two_lanes_have_distinct_four_tuple_namespaces(self):
         draft = self.ready_draft()
         second = self._second_adapter()
@@ -594,7 +614,8 @@ class AuthoringLaneTests(unittest.TestCase):
             binary="C:/private/tools/fixture-cli.exe",
             argv=("--private-flag",),
             prompt_transport="stdin",
-            cwd_binding="C:/private/workspace",
+            cwd_binding="argument",
+            cwd_flag="--private-workspace",
             environment_policy_id="fixture-policy",
             environment_allowlist=("PRIVATE_TOKEN",),
             version_probe_argv=("--private-version",),

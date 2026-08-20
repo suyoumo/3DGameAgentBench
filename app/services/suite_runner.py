@@ -18,7 +18,7 @@ def list_suites() -> list[dict]:
         suite_file = d / "suite.json"
         if d.is_dir() and suite_file.exists():
             try:
-                data = json.loads(suite_file.read_text())
+                data = json.loads(suite_file.read_text(encoding="utf-8"))
                 suites.append({
                     "id": d.name,
                     "name": data.get("name", d.name),
@@ -38,7 +38,7 @@ def get_suite(suite_id: str) -> dict | None:
     if not suite_file.exists():
         return None
     try:
-        data = json.loads(suite_file.read_text())
+        data = json.loads(suite_file.read_text(encoding="utf-8"))
         data["id"] = suite_id
         # Resolve asset URLs to absolute URLs
         base_url = f"http://127.0.0.1:{settings.server_port}"

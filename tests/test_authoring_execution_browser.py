@@ -600,8 +600,9 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
         context, page = self._page(adapters=self._public_adapters(eligible=False))
         try:
             page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
-            page.get_by_role("checkbox", name="Fixture Built-in").wait_for()
-            self.assertTrue(page.get_by_role("checkbox", name="Fixture Built-in").is_disabled())
+            blocked = page.locator("[data-ui='lane-adapter-select-1'] option[value='fixture-built-in']")
+            blocked.wait_for(state="attached")
+            self.assertIsNotNone(blocked.get_attribute("disabled"))
             self.assertEqual(page.locator("[data-ui='start-round']").count(), 0)
         finally:
             context.close()
@@ -624,5 +625,75 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
             self.assertEqual(response["status"], 422)
             self.assertNotIn(sentinel, page.locator("body").inner_text())
             self.assertNotIn(sentinel, page.evaluate("JSON.stringify(localStorage)"))
+        finally:
+            context.close()
+
+
+PREVIEW_ROOT = "http://127.0.0.1:8401/authoring-checkpoints/lane-set-1/lane-1"
+
+# Every case is evaluated against the guard the page actually loaded, not a copy of it.
+PREVIEW_GUARD_MATRIX = (
+    ("nested entry under its own checkpoint id", f"{PREVIEW_ROOT}/checkpoint-1/cp3/index.html", {"id": "checkpoint-1", "entry_path": "cp3/index.html"}, True),
+    ("same nested entry under another checkpoint id", f"{PREVIEW_ROOT}/checkpoint-2/cp3/index.html", {"id": "checkpoint-1", "entry_path": "cp3/index.html"}, False),
+    ("root entry", f"{PREVIEW_ROOT}/checkpoint-1/index.html", {"id": "checkpoint-1", "entry_path": "index.html"}, True),
+    ("absent entry falls back to the root entry", f"{PREVIEW_ROOT}/checkpoint-1/index.html", {"id": "checkpoint-1"}, True),
+    ("absent entry cannot reach a nested url", f"{PREVIEW_ROOT}/checkpoint-1/cp3/index.html", {"id": "checkpoint-1"}, False),
+    ("absolute entry", f"{PREVIEW_ROOT}/checkpoint-1//index.html", {"id": "checkpoint-1", "entry_path": "/index.html"}, False),
+    ("backslashed entry", f"{PREVIEW_ROOT}/checkpoint-1/cp3\\index.html", {"id": "checkpoint-1", "entry_path": "cp3\\index.html"}, False),
+    ("drive-lettered entry", f"{PREVIEW_ROOT}/checkpoint-1/C:/index.html", {"id": "checkpoint-1", "entry_path": "C:/index.html"}, False),
+    ("traversal entry", f"{PREVIEW_ROOT}/checkpoint-1/../checkpoint-2/index.html", {"id": "checkpoint-1", "entry_path": "../checkpoint-2/index.html"}, False),
+    ("id present only in a query string", f"{PREVIEW_ROOT}/other/thing?target=/checkpoint-1/cp3/index.html", {"id": "checkpoint-1", "entry_path": "cp3/index.html"}, False),
+    ("id present only in a fragment", f"{PREVIEW_ROOT}/other/thing#/checkpoint-1/cp3/index.html", {"id": "checkpoint-1", "entry_path": "cp3/index.html"}, False),
+    ("foreign origin", f"http://127.0.0.1:9999/authoring-checkpoints/lane-set-1/lane-1/checkpoint-1/cp3/index.html", {"id": "checkpoint-1", "entry_path": "cp3/index.html"}, False),
+    ("unparseable url", "not-a-url", {"id": "checkpoint-1", "entry_path": "cp3/index.html"}, False),
+)
+
+
+class AuthoringExecutionPreviewGuardBrowserTests(AuthoringExecutionPublicContractBrowserTests):
+    """The shipped guard admits a checkpoint's own entry and keeps every refusal it made before."""
+
+    def test_loaded_guard_admits_only_the_checkpoints_own_entry_under_its_own_id(self):
+        context, page = self._page(adapters=self._public_adapters())
+        try:
+            for name, url, checkpoint, expected in PREVIEW_GUARD_MATRIX:
+                with self.subTest(case=name):
+                    self.assertEqual(
+                        page.evaluate("([url, checkpoint]) => previewUrlMatchesCheckpoint(url, checkpoint)", [url, checkpoint]),
+                        expected,
+                    )
+        finally:
+            context.close()
+
+    def test_nested_entry_checkpoint_is_reachable_from_the_execution_tab(self):
+        lane_set = self._public_lane_set()
+        checkpoints = [{
+            "id": "checkpoint-1", "round_position": 1, "publish_state": "ready",
+            "artifact_sha256": "a" * 64, "prompt_sha256": "p" * 64, "file_count": 2,
+            "entry_path": "cp1/index.html",
+            "preview_url": f"{PREVIEW_ROOT}/checkpoint-1/cp1/index.html",
+        }]
+        context, page = self._page(
+            lane_set=lane_set,
+            execution={"status": "succeeded", "next_round_position": 2, "attempts": [{"id": "attempt-1", "attempt_ordinal": 1, "status": "succeeded"}], "checkpoints": checkpoints},
+            adapters=self._public_adapters(),
+        )
+        try:
+            draft = self._draft()
+            page.evaluate("([key, value]) => localStorage.setItem(key, JSON.stringify(value))", [
+                f"authoring-lane-set:{draft['id']}:{draft['revision']}",
+                {"version": 1, "lane_set_id": lane_set["id"], "expected_lane_count": 1, "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": ["fixture-built-in"]},
+            ])
+            page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
+            card = page.locator("[data-ui='checkpoint-card'][data-checkpoint='checkpoint-1']")
+            card.wait_for()
+            load = card.locator("[data-ui='load-preview']")
+            self.assertEqual(load.count(), 1)
+            self.assertTrue(load.is_enabled())
+            self.assertTrue(card.locator("a.preview-open").get_attribute("href").endswith("/checkpoint-1/cp1/index.html"))
+            load.click()
+            frame = page.locator("article.execution-lane-card iframe")
+            frame.wait_for()
+            self.assertTrue(frame.get_attribute("src").endswith("/checkpoint-1/cp1/index.html"))
+            self.assertEqual(frame.get_attribute("sandbox"), "allow-scripts allow-pointer-lock")
         finally:
             context.close()

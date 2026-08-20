@@ -687,6 +687,17 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
                 page.get_by_label("任务名称").wait_for()
         return context, page
 
+    def _reveal_draft_list(self, page):
+        """Expand #draft-list when an open workspace has collapsed it to the current-task bar.
+
+        Guarded on the collapsed class so it stays idempotent when called inside a loop, and routed
+        through the bar's disclosure toggle rather than 返回任务草稿 because the toggle only mutates
+        classes: it neither re-renders the list nor navigates, so it cannot trip the unsaved-changes
+        guard in the dirty-draft tests that need it.
+        """
+        if page.locator("#draft-list.has-open-draft").count():
+            page.locator("[data-ui='draft-list-toggle']").click()
+
     def test_stale_create_completion_cannot_replace_newer_dirty_draft(self):
         context, page = self._page()
         try:
@@ -828,6 +839,9 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
                 context, page = self._page()
                 try:
                     page.evaluate("window.__authoringTest.heldResponse = 'delete'")
+                    # The list collapses to the current-task bar while a workspace is open, so the card
+                    # actions are reached through the bar's disclosure toggle.
+                    page.locator("[data-ui='draft-list-toggle']").click()
                     page.locator('.draft-card-actions .destructive').first.click()
                     page.get_by_role('dialog').get_by_role('button', name='删除草稿').click()
                     page.wait_for_function("window.__authoringTest.heldRequests.some(request => request.kind === 'delete')")
@@ -941,6 +955,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
         try:
             title = page.get_by_label("任务名称")
             title.fill("Unsaved title")
+            self._reveal_draft_list(page)
             page.get_by_role("button", name="Draft B").click()
             dialog = page.get_by_role("dialog", name="未保存的更改")
             self.assertTrue(dialog.is_visible())
@@ -1012,6 +1027,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             page.get_by_label("本轮用户需求").fill("Dirty prompt survives rename")
             page.get_by_label("操作").first.fill("Dirty operation survives rename")
             page.get_by_label("预期可观察结果").first.fill("Dirty result survives rename")
+            self._reveal_draft_list(page)
             page.get_by_role("button", name="重命名").first.click()
             page.locator("#draft-rename-draft-a").fill("Renamed while dirty")
             page.get_by_role("button", name="保存名称").click()
@@ -1139,6 +1155,9 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
     def test_create_refresh_ignores_stale_earlier_response(self):
         context, page = self._page()
         try:
+            # Before the deferred-list bookkeeping the test measures: the list header is hidden while a
+            # workspace is open.
+            page.get_by_role('button', name='返回任务草稿').click()
             page.evaluate("""() => {
                 const state = window.__authoringTest;
                 state.deferLists = true;
@@ -1162,6 +1181,9 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
     def test_delete_refresh_ignores_stale_earlier_response(self):
         context, page = self._page()
         try:
+            # Before the deferred-list bookkeeping the test measures: the cards are hidden while a
+            # workspace is open.
+            page.get_by_role('button', name='返回任务草稿').click()
             page.evaluate("""() => {
                 const state = window.__authoringTest;
                 state.deferLists = true;
@@ -1527,6 +1549,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             page.set_viewport_size({"width": 1280, "height": 800})
             page.get_by_role("button", name="长程 Long-Horizon").click()
             page.wait_for_timeout(150)
+            self._reveal_draft_list(page)
             title = page.locator(".draft-card-open strong").first
             title.wait_for()
             page.wait_for_function("""() => {
@@ -1579,6 +1602,45 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
         self.assertTrue(sample["editable"] and sample["wrapped_or_scrolls"] and sample["focused"])
         with self.assertRaises(AssertionError):
             self.assertEqual(self._sample_ui58_point_fields("短值")["operation"], value)
+
+    def test_open_point_editor_keeps_round_scannable(self):
+        # The worst case is what matters: with long author text every open textarea has grown to its
+        # cap, which is what the live app looks like once a round is actually written.
+        long_value = "作者填写的评分点说明。" * 30
+        draft = self._cardinality_draft("scan", points=6)
+        for point in draft["rounds"][0]["scoring_points"]:
+            point["operation"] = long_value
+            point["expected_result"] = long_value
+        context, page = self._page(drafts=[], open_first=False)
+        try:
+            page.set_viewport_size({"width": 1440, "height": 1000})
+            self._open_cardinality_draft(page, draft)
+            sample = page.locator(".scoring-points").evaluate("""section => {
+                const box = section.getBoundingClientRect();
+                const top = box.top - 0.5;
+                const bottom = box.top + section.clientHeight + 0.5;
+                const summaries = [...section.querySelectorAll('.scoring-point-summary')];
+                return {
+                    total: summaries.length,
+                    visible: summaries.filter(row => {
+                        const rect = row.getBoundingClientRect();
+                        return rect.top >= top && rect.bottom <= bottom;
+                    }).length,
+                    scroll_top: section.scrollTop,
+                    open_heights: [...section.querySelectorAll('.scoring-point-card:not(.is-collapsed) textarea')].map(control => control.clientHeight),
+                };
+            }""")
+            sample["fits_1440"] = page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+            page.set_viewport_size({"width": 680, "height": 1000})
+            sample["fits_680"] = page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        finally:
+            context.close()
+        self.assertEqual(sample["total"], 6, sample)
+        self.assertEqual(sample["scroll_top"], 0, sample)
+        self.assertGreaterEqual(sample["visible"], 4, sample)
+        self.assertEqual(len(sample["open_heights"]), 2, sample)
+        self.assertTrue(all(height >= 72 for height in sample["open_heights"]), sample)
+        self.assertTrue(sample["fits_1440"] and sample["fits_680"], sample)
 
     def test_ui_59_long_issue_contract(self):
         message = "长问题说明 <img src=x onerror=alert(1)> " * 40
@@ -1645,6 +1707,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             {"draft": draft, "history": history_items},
         )
         page.get_by_role("button", name="任务草稿", exact=True).click()
+        self._reveal_draft_list(page)
         page.get_by_role("button", name=draft["title"], exact=True).wait_for()
         page.get_by_role("button", name=draft["title"], exact=True).click()
         page.get_by_label("任务名称").wait_for()
@@ -1946,6 +2009,8 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
                     page_fits: document.documentElement.scrollWidth <= window.innerWidth,
                 })""")
             if surface == "dialog":
+                # A card was opened above, which collapses the list to the current-task bar.
+                page.get_by_role("button", name="返回任务草稿").click()
                 page.locator(".draft-card-actions .destructive").first.click()
                 return page.get_by_role("dialog").evaluate("""dialog => {
                     const title = dialog.querySelector('h3').getBoundingClientRect();

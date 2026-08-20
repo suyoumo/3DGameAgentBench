@@ -5,6 +5,13 @@ const TURN_TYPE_LABELS = {
     modify: '修改 modify',
     remove: '撤除 remove',
 };
+// Shared by the scoring-point <select> and the compact point row, so both read the same labels.
+const SCORING_CATEGORY_OPTIONS = [
+    ['', '\u8bf7\u9009\u62e9'],
+    ['new', '\u65b0\u589e\u884c\u4e3a'],
+    ['regression', '\u56de\u5f52\u884c\u4e3a'],
+    ['absence', '\u8981\u6c42\u7f3a\u5e2d'],
+];
 let previewOrigin = `${window.location.protocol}//${window.location.hostname}:8401`;
 let harnesses = [];
 let currentTaskId = null;
@@ -19,6 +26,8 @@ let draftState = {
     laneMode: false, laneSequence: 0, laneTargetId: null, laneAdapters: [], laneSelection: [],
     laneSet: null, laneBinding: null, laneExecution: null, laneEventGeneration: 0, laneStatus: '', lanePending: false, lanePendingById: {}, laneReadError: false, laneNeedsRefresh: false,
     authoringReview: null, authoringExport: null,
+    validationExpanded: false, laneOpenRound: 1, listExpanded: false,
+    openRoundActions: null, openPointIndex: 0,
 };
 
 function replaceActiveDraft(draft) {
@@ -115,6 +124,7 @@ function setLongHorizonModeNow(mode) {
     document.getElementById('draft-list').classList.toggle('hidden', !draftsMode);
     document.getElementById('draft-workspace').classList.toggle('hidden', !draftsMode || !draftState.active);
     document.getElementById('exp-list').classList.toggle('hidden', draftsMode);
+    renderPipelineSteps();
     if (draftsMode) loadDrafts();
     else loadExperiments();
 }
@@ -331,6 +341,7 @@ function addScoringPoint(roundId) {
     const round = draftState.active?.rounds.find(item => item.id === roundId) || activeRound();
     if (!round) return;
     round.scoring_points.push({ id: null, point_id: '', category: '', operation: '', expected_result: '' });
+    draftState.openPointIndex = round.scoring_points.length - 1;
     markDraftDirty();
 }
 
@@ -347,10 +358,22 @@ function deleteScoringPoint(roundId, pointIndex, trigger) {
         confirmText: '\u5220\u9664\u8bc4\u5206\u70b9',
         onConfirm: async () => {
             round.scoring_points.splice(pointIndex, 1);
+            draftState.openPointIndex = 0;
             closeConfirmationDialog();
             markDraftDirty();
         },
     });
+}
+
+// Visual state only, applied in place. The collapse is a CSS clip rather than a <details>, `hidden` or
+// `display: none` because Playwright's `get_by_role` engine resolves against the accessibility tree and
+// skips content excluded from it: tests/test_task_authoring_browser.py queries two of the collapsed
+// action buttons by role and reads `is_disabled()` on them, which needs them attached and in the tree.
+// A clip leaves them rendered; a disclosure would resolve to zero elements and time out.
+function applyRoundActionsState(item) {
+    const open = Number(item.dataset.round) === draftState.openRoundActions;
+    item.classList.toggle('actions-collapsed', !open);
+    item.querySelector('.draft-round-actions-toggle')?.setAttribute('aria-expanded', open ? 'true' : 'false');
 }
 
 function renderRoundRail(draft) {
@@ -370,6 +393,9 @@ function renderRoundRail(draft) {
     draft.rounds.forEach((round, index) => {
         const item = document.createElement('section');
         item.className = 'draft-round-item';
+        // Position, not round.id: a freshly inserted or duplicated round carries `id: null`, so ids
+        // would collide across every unsaved round and reveal several action grids at once.
+        item.dataset.round = String(index + 1);
         const selected = round === activeRound();
         if (selected) item.classList.add('selected');
         item.setAttribute('aria-current', selected ? 'true' : 'false');
@@ -378,11 +404,23 @@ function renderRoundRail(draft) {
         select.className = 'draft-round-select';
         select.disabled = draftState.saving;
         select.textContent = `\u7b2c ${index + 1} \u8f6e \u00b7 ${TURN_TYPE_LABELS[round.turn_type] || '\u5f85\u9009\u62e9'} \u00b7 ${round.scoring_points.length} \u8bc4\u5206\u70b9${selected ? ' \u00b7 \u5f53\u524d\u7f16\u8f91' : ''}`;
-        select.addEventListener('click', () => { draftState.selectedRoundId = round.id; renderDraftWorkspace(); });
+        select.addEventListener('click', () => { draftState.selectedRoundId = round.id; draftState.openPointIndex = 0; renderDraftWorkspace(); });
         const preview = document.createElement('p');
         preview.textContent = round.prompt || '\u672a\u7f16\u5199\u672c\u8f6e\u7528\u6237\u9700\u6c42';
         const actions = document.createElement('div');
         actions.className = 'draft-round-actions';
+        actions.id = `draft-round-actions-${index + 1}`;
+        const actionsToggle = document.createElement('button');
+        actionsToggle.type = 'button';
+        actionsToggle.className = 'draft-round-actions-toggle';
+        actionsToggle.dataset.ui = 'round-actions-toggle';
+        actionsToggle.textContent = '\u8f6e\u6b21\u64cd\u4f5c';
+        actionsToggle.setAttribute('aria-controls', actions.id);
+        actionsToggle.addEventListener('click', () => {
+            const position = index + 1;
+            draftState.openRoundActions = draftState.openRoundActions === position ? null : position;
+            rail.querySelectorAll('.draft-round-item').forEach(entry => applyRoundActionsState(entry));
+        });
         [['\u4e0a\u79fb', -1], ['\u4e0b\u79fb', 1]].forEach(([label, direction]) => {
             const button = document.createElement('button');
             button.type = 'button';
@@ -401,10 +439,33 @@ function renderRoundRail(draft) {
         const remove = document.createElement('button');
         remove.type = 'button'; remove.className = 'destructive'; remove.textContent = '\u5220\u9664\u672c\u8f6e'; remove.disabled = draftState.saving; remove.addEventListener('click', () => deleteRound(round.id, remove));
         actions.append(before, after, copy, remove);
-        item.append(select, preview, actions);
+        item.append(select, preview, actionsToggle, actions);
+        applyRoundActionsState(item);
         rail.appendChild(item);
     });
     return rail;
+}
+
+// Visual state only, applied in place. A CSS clip rather than a <details>, `hidden` or `display: none`
+// because every point's four controls must stay mounted with live values while collapsed: the suite
+// reads `input_value()` on all four fields of every card and reads `[data-draft-field]` values in page,
+// and it moves focus into the last card's input. A disclosure would unmount all of that.
+function applyPointEditorState(card) {
+    const open = Number(card.dataset.point) === draftState.openPointIndex + 1;
+    card.classList.toggle('is-collapsed', !open);
+    card.querySelector('.scoring-point-summary')?.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
+// Grows the open point's textareas with their content, between the floor and cap the CSS sets, so a
+// short value costs one small box while a long one stays a comfortable writing surface and then
+// scrolls inside itself. `offsetHeight - clientHeight` adds the borders back, because box-sizing is
+// border-box globally and scrollHeight excludes them. Only useful on a connected tree: a detached
+// subtree reports scrollHeight 0.
+function autosizeScoringTextareas(root) {
+    root.querySelectorAll('.scoring-point-card:not(.is-collapsed) .scoring-point-body textarea').forEach(control => {
+        control.style.height = 'auto';
+        control.style.height = `${control.scrollHeight + control.offsetHeight - control.clientHeight}px`;
+    });
 }
 
 function renderScoringPoints(round) {
@@ -416,9 +477,39 @@ function renderScoringPoints(round) {
     add.type = 'button'; add.textContent = '+ \u6dfb\u52a0\u8bc4\u5206\u70b9'; add.disabled = draftState.saving; add.addEventListener('click', () => addScoringPoint(round.id));
     section.append(heading, add);
     const roundPosition = draftState.active.rounds.indexOf(round) + 1;
+    // Switching drafts or reloading after a save can leave the flag past the end of a shorter round;
+    // the first point must be the open one then.
+    if (draftState.openPointIndex >= round.scoring_points.length) draftState.openPointIndex = 0;
     round.scoring_points.forEach((point, pointIndex) => {
         const card = document.createElement('article');
         card.className = 'scoring-point-card';
+        card.dataset.point = String(pointIndex + 1);
+        const body = document.createElement('div');
+        body.className = 'scoring-point-body';
+        body.id = `scoring-point-body-${pointIndex + 1}`;
+        const summary = document.createElement('button');
+        summary.type = 'button';
+        summary.className = 'scoring-point-summary';
+        summary.dataset.ui = 'point-toggle';
+        summary.setAttribute('aria-controls', body.id);
+        // Explicit, so author-supplied point text can never become the button's accessible name and
+        // collide with a role lookup elsewhere in the suite.
+        summary.setAttribute('aria-label', `\u8bc4\u5206\u70b9 ${pointIndex + 1}`);
+        const summaryId = document.createElement('span');
+        summaryId.className = 'scoring-point-summary-id';
+        summaryId.textContent = point.point_id;
+        const summaryCategory = document.createElement('span');
+        summaryCategory.className = 'scoring-point-summary-category';
+        summaryCategory.textContent = (SCORING_CATEGORY_OPTIONS.find(([value]) => value === (point.category || '')) || SCORING_CATEGORY_OPTIONS[0])[1];
+        const summaryOperation = document.createElement('span');
+        summaryOperation.className = 'scoring-point-summary-operation';
+        summaryOperation.textContent = point.operation;
+        summary.append(summaryId, summaryCategory, summaryOperation);
+        summary.addEventListener('click', () => {
+            draftState.openPointIndex = pointIndex;
+            section.querySelectorAll('.scoring-point-card').forEach(entry => applyPointEditorState(entry));
+            autosizeScoringTextareas(section);
+        });
         const fields = [
             ['\u8bc4\u5206\u70b9 ID', 'point_id', 'input'],
             ['\u64cd\u4f5c', 'operation', 'textarea'],
@@ -433,9 +524,13 @@ function renderScoringPoints(round) {
             control.dataset.roundPosition = roundPosition;
             control.dataset.pointPosition = pointIndex + 1;
             if (kind === 'textarea') control.rows = 3;
-            control.addEventListener('input', () => { point[field] = control.value; markDraftDirty(false); });
+            control.addEventListener('input', () => {
+                point[field] = control.value;
+                if (kind === 'textarea') autosizeScoringTextareas(card);
+                markDraftDirty(false);
+            });
             label.appendChild(control);
-            card.appendChild(label);
+            body.appendChild(label);
         });
         const categoryLabel = document.createElement('label');
         categoryLabel.textContent = '\u7c7b\u522b';
@@ -443,7 +538,7 @@ function renderScoringPoints(round) {
         category.dataset.draftField = 'category';
         category.dataset.roundPosition = roundPosition;
         category.dataset.pointPosition = pointIndex + 1;
-        [['', '\u8bf7\u9009\u62e9'], ['new', '\u65b0\u589e\u884c\u4e3a'], ['regression', '\u56de\u5f52\u884c\u4e3a'], ['absence', '\u8981\u6c42\u7f3a\u5e2d']].forEach(([value, label]) => {
+        SCORING_CATEGORY_OPTIONS.forEach(([value, label]) => {
             const option = document.createElement('option'); option.value = value; option.textContent = label; option.selected = value === point.category; category.appendChild(option);
         });
         const absenceGuidance = document.createElement('p');
@@ -459,7 +554,9 @@ function renderScoringPoints(round) {
         categoryLabel.appendChild(category);
         const remove = document.createElement('button');
         remove.type = 'button'; remove.className = 'destructive'; remove.textContent = '\u5220\u9664\u8bc4\u5206\u70b9'; remove.disabled = draftState.saving; remove.addEventListener('click', () => deleteScoringPoint(round.id, pointIndex, remove));
-        card.append(categoryLabel, absenceGuidance, remove);
+        body.append(categoryLabel, absenceGuidance, remove);
+        card.append(summary, body);
+        applyPointEditorState(card);
         section.appendChild(card);
     });
     return section;
@@ -488,6 +585,14 @@ function renderRoundEditor(round) {
     return editor;
 }
 
+function isWarningIssue(issue) {
+    return issue.severity === 'warning';
+}
+
+function blockingDraftIssues(draft) {
+    return (draft?.issues || []).filter(issue => !isWarningIssue(issue));
+}
+
 function renderValidation() {
     const panel = document.createElement('aside');
     panel.className = 'draft-validation';
@@ -495,15 +600,19 @@ function renderValidation() {
     panel.setAttribute('aria-live', 'polite');
     panel.setAttribute('aria-label', '草稿检查');
     const issues = draftState.active?.issues || [];
+    const warnings = issues.filter(isWarningIssue);
+    const errors = issues.filter(issue => !isWarningIssue(issue));
     const summary = document.createElement('p');
     summary.className = 'draft-validation-summary';
     summary.textContent = draftState.validationPending
         ? '正在检查草稿…'
         : draftState.validationError
             ? '暂时无法检查草稿。请保存当前内容后重试。'
-            : issues.length
-                ? `发现 ${issues.length} 个需要修复的问题；保存不会自动改写提示词或评分点。`
-                : '当前草稿可进入下一阶段。';
+            : errors.length
+                ? `发现 ${errors.length} 个需要修复的问题；保存不会自动改写提示词或评分点。${warnings.length ? `另有 ${warnings.length} 条提醒不影响进入下一阶段。` : ''}`
+                : warnings.length
+                    ? `有 ${warnings.length} 条提醒仅供参考；当前草稿可进入下一阶段。`
+                    : '当前草稿可进入下一阶段。';
     panel.appendChild(summary);
     if (draftState.validationError) {
         const retry = document.createElement('button');
@@ -528,6 +637,7 @@ function renderValidation() {
         const entries = document.createElement('ol');
         groupedIssues.forEach(issue => {
             const item = document.createElement('li');
+            item.dataset.severity = isWarningIssue(issue) ? 'warning' : 'error';
             const description = document.createElement('span');
             description.textContent = issue.message;
             const locate = document.createElement('button');
@@ -540,7 +650,24 @@ function renderValidation() {
         group.append(title, entries);
         list.appendChild(group);
     });
-    panel.appendChild(list);
+    const blocking = errors.length;
+    // A disclosure over an empty list would be noise, so a clean draft keeps the list attached directly.
+    if (!issues.length) {
+        panel.appendChild(list);
+        return panel;
+    }
+    // A <summary> is matched by neither `#draft-validation [aria-live]` nor `list.querySelectorAll('button')`,
+    // which is why the reveal control is a disclosure rather than a button.
+    const disclosure = document.createElement('details');
+    disclosure.className = 'draft-validation-disclosure';
+    const reveal = document.createElement('summary');
+    reveal.textContent = `\u67e5\u770b\u660e\u7ec6\uff08${issues.length}\uff09`;
+    disclosure.append(reveal, list);
+    // Blocking issues force the panel open, so an unfixed draft can never feel ready; the remembered flag
+    // stops a re-validation on every keystroke from re-collapsing a panel the author just opened.
+    disclosure.open = blocking > 0 || draftState.validationExpanded;
+    disclosure.addEventListener('toggle', () => { draftState.validationExpanded = disclosure.open; });
+    panel.appendChild(disclosure);
     return panel;
 }
 
@@ -700,7 +827,7 @@ function laneOperationIsCurrent(sequence, draft) {
 
 async function enterLaneMode() {
     const draft = draftState.active;
-    if (!draft || draftState.dirty || draft.validation_status !== 'ready' || draft.issues?.length) return;
+    if (!draft || draftState.dirty || draft.validation_status !== 'ready' || blockingDraftIssues(draft).length) return;
     draftState.laneSet = null;
     draftState.laneBinding = null;
     draftState.laneExecution = null;
@@ -804,7 +931,9 @@ function leaveLaneMode() {
 }
 
 function laneSelections() {
-    return draftState.laneAdapters.filter(adapter => draftState.laneSelection.includes(adapter.id));
+    // Index 0 is Lane 1 and index 1 is Lane 2, so the submitted `selections` order is the author's
+    // lane assignment rather than registry order.
+    return draftState.laneSelection.map(id => draftState.laneAdapters.find(adapter => adapter.id === id)).filter(Boolean);
 }
 
 function laneScoringIsComplete(draft) {
@@ -845,6 +974,92 @@ function laneSetIsComplete(laneSet, binding, draft) {
     }) && namespaces.size === expectedCount * namespaceKinds.length;
 }
 
+// Known limitation: the review projection only covers the currently selected checkpoint, so this is a
+// floor on review progress rather than a whole-workspace proof. It stays deliberately conservative
+// because the pipeline indicator must never show a later step than the loaded data supports, and
+// proving the whole workspace would need an extra API call this view is not allowed to make.
+function longHorizonReviewIsResolved() {
+    const projection = reviewState().projection;
+    if (!projection) return false;
+    const rows = [...(projection.ordinary_rows || []), ...(projection.final_regression_rows || [])];
+    if (!rows.length) return false;
+    return rows.every(row => Array.isArray(row?.cells) && row.cells.length > 0 && row.cells.every(item =>
+        item?.writable && item.cell && item.cell.latest_revision && item.cell.latest_revision.verdict !== 'untested'));
+}
+
+function longHorizonStepIndex() {
+    if (!draftState.laneMode) return 1;
+    const draft = draftState.active;
+    if (!laneSetIsComplete(draftState.laneSet, draftState.laneBinding, draft)) return 2;
+    const rounds = draft?.rounds?.length || 0;
+    const lanes = draftState.laneSet?.lanes || [];
+    const execution = draftState.laneExecution?.lanes || [];
+    const lastRoundIsGenerated = rounds > 0 && lanes.length > 0 && lanes.every(lane =>
+        (execution.find(item => item.lane_id === lane.id)?.checkpoints || []).some(checkpoint =>
+            checkpoint.publish_state === 'ready' && checkpoint.round_position === rounds));
+    if (!lastRoundIsGenerated) return 3;
+    if (!longHorizonReviewIsResolved()) return 4;
+    return exportWorkspaceIsCapable(draft) ? 5 : 4;
+}
+
+function renderPipelineSteps() {
+    const container = document.getElementById('lh-steps');
+    if (!container) return;
+    const visible = draftState.longHorizonMode === 'drafts';
+    container.classList.toggle('hidden', !visible);
+    if (!visible) { container.replaceChildren(); return; }
+    const active = longHorizonStepIndex();
+    const steps = [
+        ['\u5199\u4efb\u52a1\u4e0e\u8bc4\u5206\u70b9', '\u5b9a\u4e49\u6bcf\u8f6e\u7684\u7528\u6237\u9700\u6c42\u548c\u4eba\u5de5\u8bc4\u5206\u70b9'],
+        ['\u9009\u9002\u914d\u5668', '\u4e3a\u6bcf\u4e2a\u5bf9\u6bd4 Lane \u9009\u62e9 harness'],
+        ['\u9010\u8f6e\u751f\u6210', '\u8ba9 harness \u6309\u8f6e\u6b21\u6539\u6e38\u620f\uff0c\u4ea7\u51fa\u53ef\u73a9\u68c0\u67e5\u70b9'],
+        ['\u4eba\u5de5\u8bc4\u5206', '\u5bf9\u6bcf\u4e2a\u8bc4\u5206\u70b9 \u00d7 Lane \u00d7 \u8f6e\u6b21\u7ed9\u51fa\u7ed3\u8bba'],
+        ['\u5bfc\u51fa author-kit', '\u51bb\u7ed3\u5e76\u6253\u5305\u53ef\u590d\u6838\u7684\u63d0\u4ea4'],
+    ];
+    const hints = {
+        1: draftState.active
+            ? '\u5199\u5b8c\u672c\u8f6e\u7528\u6237\u9700\u6c42\u548c\u8bc4\u5206\u70b9\uff0c\u7136\u540e\u4fdd\u5b58\u8349\u7a3f'
+            : '\u65b0\u5efa\u6216\u6253\u5f00\u4e00\u4e2a\u4efb\u52a1\u8349\u7a3f',
+        2: '\u9009\u62e9\u9002\u914d\u5668\u5e76\u521d\u59cb\u5316\u5bf9\u6bd4 Lane',
+        3: '\u5728\u4e0b\u65b9 Lane \u5361\u7247\u4e0a\u7ee7\u7eed\u751f\u6210\u4e0b\u4e00\u8f6e',
+        4: '\u9010\u683c\u7ed9\u51fa\u4eba\u5de5\u7ed3\u8bba\u5e76\u4fdd\u5b58',
+        5: '\u68c0\u67e5\u5bfc\u51fa\u6761\u4ef6\uff0c\u51bb\u7ed3\u7248\u672c\u5e76\u6784\u5efa ZIP',
+    };
+    const list = document.createElement('ol');
+    list.className = 'lh-step-list';
+    list.setAttribute('aria-label', '\u957f\u7a0b\u6d41\u7a0b\u6b65\u9aa4');
+    steps.forEach(([title, caption], offset) => {
+        const position = offset + 1;
+        const item = document.createElement('li');
+        item.className = `lh-step ${position < active ? 'is-done' : position === active ? 'is-active' : 'is-todo'}`;
+        item.dataset.step = String(position);
+        if (position === active) item.setAttribute('aria-current', 'step');
+        const index = document.createElement('span'); index.className = 'lh-step-index'; index.textContent = String(position);
+        const name = document.createElement('span'); name.className = 'lh-step-title'; name.textContent = title;
+        const detail = document.createElement('span'); detail.className = 'lh-step-caption'; detail.textContent = caption;
+        item.append(index, name, detail);
+        if (position === active) {
+            const next = document.createElement('span'); next.className = 'lh-step-next';
+            next.textContent = `\u4e0b\u4e00\u6b65\uff1a${hints[position]}`;
+            item.appendChild(next);
+        }
+        list.appendChild(item);
+    });
+    container.replaceChildren(list);
+}
+
+// Visual state only, applied in place. The collapse is a CSS clip rather than a <details>, `hidden` or
+// `display: none` for three independent reasons: a fixture exists whose round 1 has zero scoring points,
+// so any collapse that drops text from innerText would lose an asserted point string whenever the open
+// round is the empty one; `.lane-scoring-rail` precedes `.lane-selector`, so a disclosure here would
+// steal the first `details summary` from two matrix rows; and a default-open disclosure would break
+// those rows' single-open-details count.
+function applyLaneRoundState(group) {
+    const open = Number(group.dataset.round) === draftState.laneOpenRound;
+    group.classList.toggle('is-collapsed', !open);
+    group.querySelector('.lane-round-toggle')?.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
 function renderLaneScoringContext(draft) {
     const rail = document.createElement('aside'); rail.className = 'lane-scoring-rail';
     const total = (draft.rounds || []).reduce((count, round) => count + (round.scoring_points || []).length, 0);
@@ -854,17 +1069,32 @@ function renderLaneScoringContext(draft) {
         rail.appendChild(incomplete); return rail;
     }
     draft.rounds.forEach((round, index) => {
-        const section = document.createElement('section');
-        const title = document.createElement('h4'); title.textContent = `\u7b2c ${index + 1} \u8f6e \u00b7 ${round.turn_type || '\u5f85\u9009\u62e9'}`;
-        section.appendChild(title);
+        const position = index + 1;
+        // Still a <section>: `.lane-scoring-rail > section` is targeted by two media queries.
+        const section = document.createElement('section'); section.className = 'lane-round-group'; section.dataset.round = String(position);
+        const title = document.createElement('h4');
+        const toggle = document.createElement('button'); toggle.type = 'button'; toggle.className = 'lane-round-toggle';
+        toggle.textContent = `\u7b2c ${position} \u8f6e \u00b7 ${round.turn_type || '\u5f85\u9009\u62e9'} \u00b7 ${round.scoring_points.length} \u9879`;
+        const points = document.createElement('div'); points.className = 'lane-round-points'; points.id = `lane-round-points-${position}`;
+        toggle.setAttribute('aria-controls', points.id);
+        title.appendChild(toggle); section.appendChild(title);
         round.scoring_points.forEach(point => {
             const card = document.createElement('article'); card.className = 'lane-point';
             const id = document.createElement('code'); id.textContent = point.point_id;
             const category = document.createElement('p'); category.textContent = `\u7c7b\u522b: ${point.category}`;
             const operation = document.createElement('p'); operation.textContent = `\u64cd\u4f5c: ${point.operation}`;
             const result = document.createElement('p'); result.textContent = `\u9884\u671f\u53ef\u89c2\u5bdf\u7ed3\u679c: ${point.expected_result}`;
-            card.append(id, category, operation, result); section.appendChild(card);
+            card.append(id, category, operation, result); points.appendChild(card);
         });
+        section.appendChild(points);
+        // An accordion that mutates classes in place. Re-rendering here would fight the execution poll's
+        // re-render and lose focus; reading draftState.laneOpenRound at render time is what makes the
+        // author's choice survive those polls.
+        toggle.addEventListener('click', () => {
+            draftState.laneOpenRound = position;
+            rail.querySelectorAll('.lane-round-group').forEach(applyLaneRoundState);
+        });
+        applyLaneRoundState(section);
         rail.appendChild(section);
     });
     return rail;
@@ -892,10 +1122,23 @@ function previewUrlIsSafe(value) {
     try { return new URL(value).origin === previewOrigin; } catch (_) { return false; }
 }
 
+function checkpointEntrySegments(value) {
+    if (typeof value !== 'string' || value === '' || value.startsWith('/') || value.includes('\\') || /^[A-Za-z]:/.test(value)) return null;
+    const segments = value.split('/');
+    return segments.every(segment => segment && segment !== '.' && segment !== '..') ? segments : null;
+}
+
 function previewUrlMatchesCheckpoint(value, checkpoint) {
+    const entry = checkpoint?.entry_path;
+    // A checkpoint carrying no entry value falls back to the root entry name, which is exactly the
+    // check this guard has always made; an entry that is present but malformed is refused outright
+    // so a hostile value can never be laundered into a match.
+    const segments = typeof entry === 'string' && entry !== '' ? checkpointEntrySegments(entry) : ['index.html'];
+    if (!segments) return false;
     try {
         const url = new URL(value);
-        return url.origin === previewOrigin && url.pathname.endsWith(`/${encodeURIComponent(checkpoint.id)}/index.html`);
+        const suffix = [encodeURIComponent(checkpoint.id), ...segments.map(encodeURIComponent)].join('/');
+        return url.origin === previewOrigin && url.pathname.endsWith(`/${suffix}`);
     } catch (_) { return false; }
 }
 
@@ -994,8 +1237,18 @@ function renderLaneSummary(draft) {
     const heading = document.createElement('h3'); heading.textContent = '\u521d\u59cb\u5316\u6458\u8981'; summary.appendChild(heading);
     if (!laneSetIsComplete(draftState.laneSet, draftState.laneBinding, draft)) {
         const empty = document.createElement('p'); empty.textContent = '\u5c1a\u672a\u521d\u59cb\u5316 Lane\u3002';
-        const next = document.createElement('p'); next.textContent = '\u9009\u62e9 1 \u6216 2 \u4e2a\u53ef\u7528\u9002\u914d\u5668\uff0c\u7136\u540e\u521d\u59cb\u5316\u53ef\u6bd4\u8f83\u7684\u72ec\u7acb\u5de5\u4f5c\u533a\u3002';
-        summary.append(empty, next); return summary;
+        summary.appendChild(empty);
+        // This panel states the draft's own provenance rather than restating the selector's helper
+        // sentence, in the same two formats the post-initialization branch below uses, so the panel reads
+        // continuously across initialization.
+        const pendingRounds = draft.rounds || [];
+        const pending = [
+            `\u4efb\u52a1: ${draft.title} r${draft.revision}`,
+            `\u8f6e\u6b21 / \u8bc4\u5206\u70b9: ${pendingRounds.length} / ${pendingRounds.reduce((count, round) => count + (round.scoring_points || []).length, 0)}`,
+        ];
+        const pendingList = document.createElement('ul');
+        pending.forEach(text => { const item = document.createElement('li'); item.textContent = text; pendingList.appendChild(item); });
+        summary.appendChild(pendingList); return summary;
     }
     const items = [
         `\u4efb\u52a1: ${draftState.laneSet.frozen_snapshot.title} r${draftState.laneSet.draft_revision}`,
@@ -1728,14 +1981,113 @@ function renderAuthoringReviewWorkspace(draft, projection = reviewState().projec
     if (selected) { const summary = appendReviewText(selector, 'p', `已选 Lane / 第 ${selected.round_position} 轮 / ${selected.checkpoint_id}`); summary.dataset.ui = 'review-selected-key'; renderReviewTargetSelector(selector, selected); const refresh = document.createElement('button'); refresh.type = 'button'; refresh.textContent = '刷新复核'; refresh.addEventListener('click', () => loadAuthoringReview(draft)); selector.appendChild(refresh); }
     else appendReviewText(selector, 'p', `该 Lane 的第 ${draft.rounds?.[0]?.position ?? 1} 轮没有已验证的 Checkpoint，不能加载预览或保存人工结论。`); section.appendChild(selector);
     if (!projection?.active_key || review.readError) { appendReviewText(section, 'p', review.status || (selected ? 'Checkpoint 无法验证；未提供预览或人工复核入口。' : `该 Lane 的第 ${draft.rounds?.[0]?.position ?? 1} 轮没有已验证的 Checkpoint，不能加载预览或保存人工结论。`), 'lane-read-error'); const refresh = document.createElement('button'); refresh.type = 'button'; refresh.textContent = '刷新复核'; refresh.addEventListener('click', () => loadAuthoringReview(draft)); section.appendChild(refresh); return section; }
-    review.activeKey = projection.active_key; if (review.status) { const status = appendReviewText(section, 'p', review.status, 'review-operation-status'); status.setAttribute('role', review.statusKind === 'error' ? 'alert' : 'status'); status.setAttribute('aria-live', review.statusKind === 'error' ? 'assertive' : 'polite'); } const preview = document.createElement('section'); preview.className = 'checkpoint-review-preview'; preview.dataset.ui = 'checkpoint-review-preview'; const lane = projection.lanes?.find(item => item.id === projection.active_key.lane_id); const checkpoint = {id: projection.active_key.checkpoint_id, round_position: projection.active_key.round_position, lane_label: `Lane ${lane?.ordinal ?? projection.active_key.lane_ordinal ?? projection.active_key.lane_id}`}; appendReviewText(preview, 'h3', `预览：${checkpoint.lane_label} · 第 ${checkpoint.round_position} 轮 · ${shortHash(checkpoint.id)} · ${shortHash(projection.active_key.artifact_sha256)} · 独立预览源`); appendReviewText(preview, 'p', `冻结适配器：${lane?.adapter_id || '未知'} ${lane?.adapter_version || '版本未知'}`, 'review-frozen-adapter'); const host = document.createElement('div'); host.className = 'review-preview-host'; preview.appendChild(host);
+    review.activeKey = projection.active_key; if (review.status) { const status = appendReviewText(section, 'p', review.status, 'review-operation-status'); status.setAttribute('role', review.statusKind === 'error' ? 'alert' : 'status'); status.setAttribute('aria-live', review.statusKind === 'error' ? 'assertive' : 'polite'); } const preview = document.createElement('section'); preview.className = 'checkpoint-review-preview'; preview.dataset.ui = 'checkpoint-review-preview'; const lane = projection.lanes?.find(item => item.id === projection.active_key.lane_id); const checkpoint = {id: projection.active_key.checkpoint_id, round_position: projection.active_key.round_position, entry_path: projection.active_key.entry_path, lane_label: `Lane ${lane?.ordinal ?? projection.active_key.lane_ordinal ?? projection.active_key.lane_id}`}; appendReviewText(preview, 'h3', `预览：${checkpoint.lane_label} · 第 ${checkpoint.round_position} 轮 · ${shortHash(checkpoint.id)} · ${shortHash(projection.active_key.artifact_sha256)} · 独立预览源`); appendReviewText(preview, 'p', `冻结适配器：${lane?.adapter_id || '未知'} ${lane?.adapter_version || '版本未知'}`, 'review-frozen-adapter'); const host = document.createElement('div'); host.className = 'review-preview-host'; preview.appendChild(host);
     const load = document.createElement('button'); load.type = 'button'; load.textContent = '加载预览'; load.disabled = !reviewPreviewUrlMatchesCheckpoint(projection.selected_preview_url, checkpoint); load.addEventListener('click', () => mountAuthoringReviewPreview(host, checkpoint, projection.selected_preview_url, load)); preview.appendChild(load); if (load.disabled) appendReviewText(preview, 'p', 'Checkpoint 无法验证；未提供预览或人工复核入口。'); else { if (!review.previewLoaded) appendReviewText(preview, 'p', '尚未加载预览。确认下面的 Lane、轮次和 Checkpoint 后，选择“加载预览”。', 'review-preview-unloaded'); const open = document.createElement('a'); open.href = projection.selected_preview_url; open.target = '_blank'; open.rel = 'noopener'; open.textContent = '在新标签页打开预览'; preview.appendChild(open); if (review.previewLoaded) mountAuthoringReviewPreview(host, checkpoint, projection.selected_preview_url, load); } section.appendChild(preview);
     const grid = document.createElement('section'); grid.className = 'manual-review-grid'; grid.dataset.ui = 'manual-review-grid'; projection.ordinary_rows.forEach(row => { const item = document.createElement('article'); item.className = 'manual-review-row'; item.dataset.ui = 'manual-review-row'; item.classList.toggle('single-lane', row.cells.length === 1); const lead = document.createElement('header'); lead.className = 'manual-review-lead'; appendReviewText(lead, 'h3', row.point.point_id); appendReviewText(lead, 'p', `${row.point.category} · ${row.point.operation}`); appendReviewText(lead, 'p', row.point.expected_result); appendReviewText(lead, 'p', `原第 ${row.point.original_round_position} 轮 · 评分点 SHA-256 ${shortHash(row.point.content_sha256)}`, 'review-point-hash').title = row.point.content_sha256 || ''; item.appendChild(lead); row.cells.forEach(cell => item.appendChild(renderReviewCell(cell))); grid.appendChild(item); }); if (!projection.ordinary_rows.length) appendReviewText(grid, 'p', '本轮没有可复核的评分点。'); section.appendChild(grid); const final = renderFinalRegressionReview(projection); if (final) section.appendChild(final); return section;
+}
+
+function laneAdapterIsolationGap(adapter) {
+    if (adapter.kind !== 'custom' || adapter.eligible) return '';
+    const missing = Object.entries(adapter.isolation_controls || {}).filter(([, state]) => state !== 'enforced').map(([control]) => control);
+    return missing.length ? `\u7f3a\u5c11\u9694\u79bb\u63a7\u5236\uff1a${missing.join(', ')}` : '\u5b89\u5168\u72b6\u6001\u672a\u77e5\uff0c\u65e0\u6cd5\u542f\u7528\u81ea\u5b9a\u4e49\u9002\u914d\u5668\u3002';
+}
+
+// The switch admits an unconfined CLI, so the author must see that wherever the adapter is offered.
+function laneAdapterTrustNotice(adapter) {
+    if (adapter.kind !== 'local_trusted') return null;
+    // A harness blocked for any other reason (a failed version probe, say) is not waiting on the
+    // switch, so claiming the switch is off would send the author after the wrong fix.
+    if (!adapter.eligible && adapter.unavailable_reason_code !== 'trusted_local_execution_disabled') return null;
+    const safety = document.createElement('span'); safety.className = 'lane-adapter-trust'; safety.dataset.ui = 'adapter-trust-notice';
+    safety.textContent = adapter.eligible ? '\u672c\u673a\u53ef\u4fe1\u6267\u884c\uff1a\u4ee5\u4f60\u7684\u8d26\u6237\u8fd0\u884c\uff0c\u672c\u5e94\u7528\u4e0d\u65bd\u52a0\u6587\u4ef6\u7cfb\u7edf\u6c99\u7bb1\u6216\u7f51\u7edc\u9650\u5236\u3002' : '\u672c\u673a\u53ef\u4fe1\u6267\u884c\u672a\u5f00\u542f\uff1a\u8bbe\u7f6e ARENA_AUTHORING_TRUSTED_LOCAL_EXECUTION=1 \u540e\u91cd\u542f\u670d\u52a1\u5373\u53ef\u542f\u7528\uff08\u8fd0\u884c\u65f6\u65e0\u6c99\u7bb1\uff09\u3002';
+    return safety;
+}
+
+function laneAdapterIdentity(adapter) {
+    return `${adapter.id} \u00b7 ${adapter.version || adapter.reason || '\u4e0d\u53ef\u7528'}`;
+}
+
+// The option label carries the same provenance the card used to show, so an unavailable harness
+// cannot look ready and the picked adapter's identity is legible without opening a disclosure.
+function laneAdapterOptionText(adapter) {
+    const gap = laneAdapterIsolationGap(adapter);
+    return `${adapter.display_name} \u00b7 ${laneAdapterIdentity(adapter)}${gap ? ` \u00b7 ${gap}` : ''}`;
+}
+
+function laneAdapterOptionGroup(label, adapters, decorate) {
+    if (!adapters.length) return null;
+    const group = document.createElement('optgroup'); group.label = label;
+    adapters.forEach(adapter => {
+        const option = document.createElement('option'); option.value = adapter.id; option.textContent = laneAdapterOptionText(adapter);
+        decorate(option, adapter); group.appendChild(option);
+    });
+    return group;
+}
+
+function renderLaneAdapterDetail(adapter) {
+    const detail = document.createElement('div'); detail.className = 'lane-adapter-picked';
+    const name = document.createElement('strong'); name.textContent = adapter.display_name;
+    const identity = document.createElement('span'); identity.className = 'lane-adapter-detail'; identity.id = `adapter-reason-${adapter.id}`; identity.textContent = laneAdapterIdentity(adapter);
+    detail.append(name, identity);
+    const trust = laneAdapterTrustNotice(adapter); if (trust) detail.appendChild(trust);
+    const disclosure = document.createElement('details'); const summary = document.createElement('summary'); summary.textContent = '\u7ed3\u6784\u5316\u9002\u914d\u5668\u914d\u7f6e'; disclosure.appendChild(summary);
+    [['name', adapter.display_name], ['id', adapter.id], ['version', adapter.version || '\u672a\u77e5'], ['capabilities', Object.keys(adapter.capabilities || {}).join(', ') || '\u65e0']].forEach(([title, value]) => { const row = document.createElement('p'); row.textContent = `${title}: ${value}`; disclosure.appendChild(row); });
+    detail.appendChild(disclosure); return detail;
+}
+
+function renderLaneAdapterChoice(ordinal, eligible, blocked) {
+    const index = ordinal - 1;
+    const chosen = draftState.laneSelection[index] || '';
+    const adapter = chosen ? draftState.laneAdapters.find(item => item.id === chosen) : null;
+    const label = document.createElement('label'); label.className = 'lane-adapter-choice';
+    const caption = document.createElement('span'); caption.textContent = ordinal === 1 ? 'Lane 1 \u9002\u914d\u5668\uff08\u5fc5\u9009\uff09' : 'Lane 2 \u9002\u914d\u5668\uff08\u53ef\u9009\uff09'; label.appendChild(caption);
+    const select = document.createElement('select'); select.id = `lane-adapter-select-${ordinal}`; select.dataset.ui = `lane-adapter-select-${ordinal}`;
+    const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = ordinal === 1 ? '\u8bf7\u9009\u62e9\u9002\u914d\u5668' : '\u4e0d\u4f7f\u7528\u7b2c 2 \u4e2a Lane'; select.appendChild(placeholder);
+    // Lane 2 may not repeat Lane 1's adapter, so the two-lane cap stays structural.
+    const available = laneAdapterOptionGroup('\u53ef\u7528', eligible, (option, item) => { option.disabled = ordinal === 2 && item.id === draftState.laneSelection[0]; });
+    if (available) select.appendChild(available);
+    const unavailable = laneAdapterOptionGroup('\u4e0d\u53ef\u7528', blocked, option => { option.disabled = true; });
+    if (unavailable) select.appendChild(unavailable);
+    select.value = chosen; select.disabled = ordinal === 2 && !draftState.laneSelection[0];
+    const hint = document.createElement('span'); hint.className = 'lane-adapter-detail'; hint.id = `lane-adapter-hint-${ordinal}`;
+    hint.textContent = ordinal === 1 ? '\u5fc5\u9009\uff1aLane 1 \u4f7f\u7528\u7684\u9002\u914d\u5668\u3002' : '\u53ef\u9009\uff1a\u7559\u7a7a\u5219\u53ea\u521d\u59cb\u5316 1 \u4e2a Lane\u3002';
+    select.setAttribute('aria-describedby', adapter ? `adapter-reason-${adapter.id}` : hint.id);
+    select.addEventListener('change', () => {
+        const next = [draftState.laneSelection[0] || '', draftState.laneSelection[1] || ''];
+        next[index] = select.value;
+        if (!next[0] || next[1] === next[0]) next[1] = '';
+        draftState.laneSelection = next.filter(Boolean);
+        renderLaneWorkspace(); document.getElementById(`lane-adapter-select-${ordinal}`)?.focus();
+    });
+    label.append(select, hint);
+    if (adapter) label.appendChild(renderLaneAdapterDetail(adapter));
+    return label;
+}
+
+// The disabled options explain themselves only once the dropdown is open, so the same reasons stay
+// readable as plain text next to it. The list now sits inside a closed disclosure so ~13 rows stop
+// separating the two selects from the primary action; nothing is removed from the DOM, and the same
+// identity and isolation-gap text keeps reaching visible page text through the select's
+// `\u4e0d\u53ef\u7528` optgroup, whose disabled options Chromium still includes in innerText.
+function renderLaneBlockedAdapters(blocked) {
+    const list = document.createElement('ul'); list.className = 'lane-adapter-blocked'; list.dataset.ui = 'adapter-blocked-list';
+    blocked.forEach(adapter => {
+        const item = document.createElement('li'); item.textContent = `${adapter.display_name} \u00b7 ${laneAdapterIdentity(adapter)}`;
+        const gap = laneAdapterIsolationGap(adapter);
+        if (gap) { const safety = document.createElement('span'); safety.textContent = gap; item.appendChild(safety); }
+        const trust = laneAdapterTrustNotice(adapter); if (trust) item.appendChild(trust);
+        list.appendChild(item);
+    });
+    // Never `open`: two matrix rows click the first summary and then require exactly one open details.
+    const disclosure = document.createElement('details'); disclosure.className = 'lane-adapter-blocked-disclosure'; disclosure.dataset.ui = 'adapter-blocked-disclosure';
+    const reveal = document.createElement('summary'); reveal.textContent = `\u4e0d\u53ef\u9009\u9002\u914d\u5668\uff08${blocked.length}\uff09`;
+    disclosure.append(reveal, list); return disclosure;
 }
 
 function renderLaneWorkspace() {
     const workspace = document.getElementById('draft-workspace'); const draft = draftState.active;
     if (!draft || !draftState.laneMode) return;
+    renderPipelineSteps();
     // Rebuilding the workspace destroys the export control the author is standing on. The control is often
     // disabled while its operation runs, so the intent is remembered until the control can hold focus again.
     const exporting = draftState.authoringExport; const active = document.activeElement?.dataset?.ui || '';
@@ -1784,21 +2136,17 @@ function renderLaneWorkspace() {
     if (!draftState.laneAdapters.length && !draftState.laneStatus) {
         const empty = document.createElement('p'); empty.textContent = '\u6ca1\u6709\u53ef\u7528\u4e8e\u521d\u59cb\u5316\u7684\u9002\u914d\u5668'; choices.appendChild(empty);
     }
-    draftState.laneAdapters.forEach(adapter => {
-        const label = document.createElement('label'); label.className = 'lane-adapter-card';
-        const box = document.createElement('input'); box.type = 'checkbox'; box.id = `lane-adapter-${adapter.id}`; box.value = adapter.id; box.checked = draftState.laneSelection.includes(adapter.id); box.disabled = !adapter.eligible || draftState.lanePending || Boolean(draftState.laneSet) || (!box.checked && laneSelections().length >= 2);
-        box.addEventListener('change', () => { draftState.laneSelection = box.checked ? [...draftState.laneSelection, adapter.id].slice(0, 2) : draftState.laneSelection.filter(id => id !== adapter.id); renderLaneWorkspace(); document.getElementById(box.id)?.focus(); });
-        const name = document.createElement('strong'); name.textContent = adapter.display_name;
-        const detail = document.createElement('span'); detail.id = `adapter-reason-${adapter.id}`; detail.textContent = `${adapter.id} \u00b7 ${adapter.version || adapter.reason || '\u4e0d\u53ef\u7528'}`;
-        box.setAttribute('aria-describedby', detail.id); label.append(box, name, detail);
-        if (adapter.kind === 'custom' && !adapter.eligible) { const missing = Object.entries(adapter.isolation_controls || {}).filter(([, state]) => state !== 'enforced').map(([control]) => control); const safety = document.createElement('span'); safety.textContent = missing.length ? `\u7f3a\u5c11\u9694\u79bb\u63a7\u5236\uff1a${missing.join(', ')}` : '\u5b89\u5168\u72b6\u6001\u672a\u77e5\uff0c\u65e0\u6cd5\u542f\u7528\u81ea\u5b9a\u4e49\u9002\u914d\u5668\u3002'; label.appendChild(safety); }
-        const disclosure = document.createElement('details'); const summary = document.createElement('summary'); summary.textContent = '\u7ed3\u6784\u5316\u9002\u914d\u5668\u914d\u7f6e'; disclosure.appendChild(summary);
-        [['name', adapter.display_name], ['id', adapter.id], ['version', adapter.version || '\u672a\u77e5'], ['capabilities', Object.keys(adapter.capabilities || {}).join(', ') || '\u65e0']].forEach(([title, value]) => { const row = document.createElement('p'); row.textContent = `${title}: ${value}`; disclosure.appendChild(row); });
-        label.appendChild(disclosure); choices.appendChild(label);
-    });
+    const eligibleAdapters = draftState.laneAdapters.filter(adapter => adapter.eligible);
+    const blockedAdapters = draftState.laneAdapters.filter(adapter => !adapter.eligible);
+    [1, 2].forEach(ordinal => choices.appendChild(renderLaneAdapterChoice(ordinal, eligibleAdapters, blockedAdapters)));
     selector.appendChild(choices);
+    // The primary follows the two selects directly, and the blocked disclosure goes after it. The button
+    // stays a direct `.lane-selector` child so the 44px touch-target rule and the `.lane-selector
+    // button.primary` lookups keep resolving; the disclosure stays after `choices` so the first
+    // `details summary` on the page is still the picked adapter's structured-config disclosure.
     const initialize = document.createElement('button'); initialize.type = 'button'; initialize.className = 'primary'; initialize.textContent = draftState.lanePending ? '\u6b63\u5728\u521b\u5efa\u2026' : laneSelections().length === 1 ? '\u521d\u59cb\u5316 Lane 1' : `\u521d\u59cb\u5316 ${laneSelections().length} \u4e2a\u5bf9\u6bd4 Lane`;
     initialize.disabled = draftState.lanePending || draftState.laneNeedsRefresh || Boolean(draftState.laneSet) || !laneScoringIsComplete(draft) || laneSelections().length < 1 || laneSelections().length > 2; initialize.addEventListener('click', initializeLaneSet); selector.appendChild(initialize);
+    if (blockedAdapters.length) selector.appendChild(renderLaneBlockedAdapters(blockedAdapters));
     body.append(selector, renderLaneSummary(draft)); workspace.appendChild(body);
 }
 
@@ -1920,6 +2268,9 @@ async function initializeLaneSet() {
 function renderDraftWorkspace(message = '', failed = false) {
     const workspace = document.getElementById('draft-workspace');
     const draft = draftState.active;
+    renderPipelineSteps();
+    // Before the early return, so closing a draft restores the full list.
+    renderCurrentTaskBar();
     if (!draft) { workspace.replaceChildren(); workspace.classList.add('hidden'); return; }
     if (draftState.laneMode) { renderLaneWorkspace(); return; }
     const round = activeRound();
@@ -1928,19 +2279,33 @@ function renderDraftWorkspace(message = '', failed = false) {
     const back = document.createElement('button'); back.type = 'button'; back.textContent = '\u8fd4\u56de\u4efb\u52a1\u8349\u7a3f'; back.addEventListener('click', () => guardDraftNavigation(() => { clearActiveDraft(); renderDraftWorkspace(); }, back));
     const titleLabel = document.createElement('label'); titleLabel.textContent = '\u4efb\u52a1\u540d\u79f0';
     const title = document.createElement('input'); title.value = draft.title; title.addEventListener('input', () => { draft.title = title.value; markDraftDirty(false); }); titleLabel.appendChild(title);
-    const save = document.createElement('button'); save.type = 'button'; save.className = 'primary'; save.textContent = draftState.saving ? '\u4fdd\u5b58\u4e2d\u2026' : '\u4fdd\u5b58\u8349\u7a3f'; save.disabled = draftState.saving; save.addEventListener('click', saveDraft);
-    const lanes = document.createElement('button'); lanes.type = 'button'; lanes.className = 'lane-entry'; lanes.textContent = '\u914d\u7f6e\u5bf9\u6bd4 Lane';
-    const laneBlocked = draftState.dirty || draft.validation_status !== 'ready' || draft.issues?.length;
+    const save = document.createElement('button'); save.type = 'button'; save.textContent = draftState.saving ? '\u4fdd\u5b58\u4e2d\u2026' : '\u4fdd\u5b58\u8349\u7a3f'; save.disabled = draftState.saving; save.addEventListener('click', saveDraft);
+    const lanes = document.createElement('button'); lanes.type = 'button'; lanes.className = 'lane-entry primary'; lanes.textContent = '\u914d\u7f6e\u5bf9\u6bd4 Lane';
+    const blockingCount = blockingDraftIssues(draft).length;
+    const laneBlocked = draftState.dirty || draft.validation_status !== 'ready' || blockingCount > 0;
     lanes.disabled = laneBlocked; lanes.setAttribute('aria-describedby', 'lane-entry-reason'); lanes.addEventListener('click', enterLaneMode);
     const laneReason = document.createElement('span'); laneReason.id = 'lane-entry-reason'; laneReason.className = 'lane-entry-reason';
     laneReason.textContent = laneBlocked ? '\u8bf7\u5148\u4fdd\u5b58\u5e76\u5b8c\u6210\u4efb\u52a1\u8349\u7a3f\u540e\u518d\u914d\u7f6e Lane\u3002' : '\u4e3a\u5df2\u4fdd\u5b58\u7684\u4efb\u52a1\u521d\u59cb\u5316\u5bf9\u6bd4 Lane\u3002';
-    const status = document.createElement('p'); status.setAttribute('aria-live', 'polite'); status.textContent = message || draftState.saveMessage || (draft.validation_status !== 'ready' || draft.issues?.length ? `\u5c1a\u6709 ${draft.issues?.length || 1} \u9879\u5f85\u5b8c\u5584\u3002` : '\u5f53\u524d\u8349\u7a3f\u53ef\u8fdb\u5165\u4e0b\u4e00\u9636\u6bb5');
-    header.append(back, titleLabel, save, lanes, laneReason, status);
+    const status = document.createElement('p'); status.setAttribute('aria-live', 'polite'); status.textContent = message || draftState.saveMessage || (draft.validation_status !== 'ready' || blockingCount > 0 ? `\u5c1a\u6709 ${blockingCount || 1} \u9879\u5f85\u5b8c\u5584\u3002` : '\u5f53\u524d\u8349\u7a3f\u53ef\u8fdb\u5165\u4e0b\u4e00\u9636\u6bb5');
+    // Each sentence explains one button, so each gets its own column directly beneath the control it
+    // describes: `status` carries the save and readiness message, `laneReason` is the Lane button's
+    // aria-describedby target. As flat flex children they were two anonymous rows under a two-button
+    // row, with no positional link to either. `status` stays the header subtree's one and only <p>;
+    // two strict locators read it as a descendant.
+    const primary = document.createElement('div'); primary.className = 'draft-header-primary';
+    const saveColumn = document.createElement('div'); saveColumn.className = 'draft-header-action';
+    saveColumn.append(save, status);
+    const laneColumn = document.createElement('div'); laneColumn.className = 'draft-header-action';
+    laneColumn.append(lanes, laneReason);
+    primary.append(saveColumn, laneColumn);
+    header.append(back, titleLabel, primary);
     const body = document.createElement('div'); body.className = 'draft-workspace-body';
     body.append(renderRoundRail(draft));
     if (round) body.append(renderRoundEditor(round));
     body.append(renderDraftSidebar());
     workspace.append(header, body);
+    // Only now is the tree connected, so this is the first point at which a textarea can be measured.
+    autosizeScoringTextareas(workspace);
     if (failed) workspace.classList.add('draft-save-failed');
 }
 
@@ -2296,9 +2661,74 @@ function requestDeleteDraftNow(draftId, trigger) {
     });
 }
 
+// Class and label only: collapsing the list must never re-render it, or toggling from a dirty draft
+// would trip the navigation guard and lose the author's working copy.
+function applyDraftListCollapse(container, bar) {
+    const collapsed = Boolean(draftState.active) && !draftState.listExpanded;
+    container.classList.toggle('has-open-draft', collapsed);
+    const toggle = bar?.querySelector('.draft-current-toggle');
+    if (!toggle) return;
+    toggle.textContent = collapsed ? '\u5c55\u5f00\u5168\u90e8\u8349\u7a3f' : '\u6536\u8d77\u5168\u90e8\u8349\u7a3f';
+    toggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+}
+
+// While a draft workspace is open the list header and cards only repeat what the workspace header
+// already shows, so `#draft-list` collapses to this one bar. Returning to the list stays the existing
+// back-to-drafts button in the sticky workspace header directly below — a second control with that
+// accessible name would break the strict role lookups the suites depend on. The bar's only control is
+// the disclosure toggle, which is what keeps renaming or switching to another draft reachable while the
+// open draft is still dirty.
+function renderCurrentTaskBar() {
+    const container = document.getElementById('draft-list');
+    if (!container) return;
+    const draft = draftState.active;
+    // `rounds.length` rather than the list summary's `round_count`, so a freshly created draft is
+    // correct before the list refetch lands.
+    const summary = draft ? `${draft.title || '\u672a\u547d\u540d\u8349\u7a3f'} \u00b7 ${draft.rounds?.length || 0} / 12 \u8f6e` : '';
+    const existing = container.querySelector(':scope > .draft-current-task');
+    // `#draft-list` is an aria-live="polite" region, so an unchanged bar is left in place rather than
+    // re-announced on every workspace re-render.
+    if (existing && existing.dataset.summary === summary) {
+        applyDraftListCollapse(container, existing);
+        return;
+    }
+    existing?.remove();
+    if (!draft) { applyDraftListCollapse(container, null); return; }
+    const bar = document.createElement('div');
+    bar.className = 'draft-current-task';
+    bar.dataset.summary = summary;
+    const label = document.createElement('span');
+    label.className = 'draft-current-label';
+    label.textContent = '\u6b63\u5728\u7f16\u8f91';
+    const title = document.createElement('strong');
+    title.className = 'draft-current-title';
+    title.textContent = draft.title || '\u672a\u547d\u540d\u8349\u7a3f';
+    const rounds = document.createElement('span');
+    rounds.className = 'draft-current-rounds';
+    rounds.textContent = `${draft.rounds?.length || 0} / 12 \u8f6e`;
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'draft-current-toggle';
+    toggle.dataset.ui = 'draft-list-toggle';
+    toggle.setAttribute('aria-controls', 'draft-list');
+    toggle.addEventListener('click', () => {
+        draftState.listExpanded = !draftState.listExpanded;
+        applyDraftListCollapse(container, bar);
+    });
+    bar.append(label, title, rounds, toggle);
+    container.prepend(bar);
+    applyDraftListCollapse(container, bar);
+}
+
 function renderDraftList() {
     const container = document.getElementById('draft-list');
+    // Rendered at the top rather than the tail so the empty-list early return below still refreshes the
+    // pipeline indicator; #lh-steps is a sibling of #draft-list, so nothing here clobbers it.
+    renderPipelineSteps();
     container.replaceChildren();
+    // After the wipe, so the bar survives, and before the empty-list early return below, so it is not
+    // missing in exactly the no-drafts state.
+    renderCurrentTaskBar();
     const header = document.createElement('div');
     header.className = 'draft-list-header';
     const heading = document.createElement('h3');

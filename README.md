@@ -51,7 +51,9 @@ uv run arena                                   # 起服务
 - **排行榜**：各"模型 + CLI"组合的对比；
 - **判据评审**：看每道题的评分点长什么样。
 
-跑真实评估需要对应 AI 的 CLI 已安装（qwen / opencode / kimi / codex 等，预设在 `app/config.py::HARNESS_PRESETS`），judge 模型走 `ARENA_CLIPROXY_BASE_URL` 指定的 OpenAI 兼容代理（默认 `http://127.0.0.1:8317/v1`）。服务端口默认 8400，用 `ARENA_SERVER_PORT` 改。
+跑真实评估需要对应 AI 的 CLI 已安装（qwen / opencode / qodercli / kimi / codex / dsh 等，统一定义在 `app/config.py::HARNESS_DEFINITIONS`，`HARNESS_PRESETS` 是兼容投影），judge 模型走 `ARENA_CLIPROXY_BASE_URL` 指定的 OpenAI 兼容代理（默认 `http://127.0.0.1:8317/v1`）。服务端口默认 8400，用 `ARENA_SERVER_PORT` 改。
+
+Authoring Lane 会复用同一注册表，但外部 CLI 默认不可执行。仅在信任本机已安装 CLI 时设置 `ARENA_AUTHORING_TRUSTED_LOCAL_EXECUTION=1`；这些进程以当前用户权限运行，本应用不提供文件系统或网络沙箱。额外 CLI 可通过 `ARENA_AUTHORING_ADAPTER_CONFIG=<json 路径>` 注册，配置必须使用 argv 数组、明确的 `stdin` / `argv_append` / `argv_after_flag` prompt transport、版本探针和环境变量 allowlist，不能提供 shell 字符串。官方 DeepSeek Harness 使用 `dsh --profile headless <task>`；ZCode 桌面程序没有 headless 退出/日志契约，因此不作为 Lane harness。
 
 ## 造题的常用命令
 

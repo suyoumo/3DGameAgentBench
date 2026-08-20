@@ -173,6 +173,7 @@ class DuplicateDraftRequest(DraftRevisionPayload):
 
 class DraftIssueResponse(BaseModel):
     code: str
+    severity: str = "error"
     message: str
     location: str
     field: str
@@ -474,6 +475,7 @@ class AuthoringReviewActiveKeyResponse(BaseModel):
     round_position: int
     checkpoint_id: str
     artifact_sha256: str
+    entry_path: str
     generation: int
 
 

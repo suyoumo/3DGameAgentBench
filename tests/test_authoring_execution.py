@@ -209,7 +209,9 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
             time.sleep(0.02)
         self.assertEqual(body["lanes"][0]["status"], "succeeded")
         self.assertEqual(body["lanes"][0]["checkpoints"][0]["entry_path"], "index.html")
-        self.assertEqual(body["lanes"][0]["checkpoints"][0]["file_count"], 2)
+        # Two fixture files plus the four seeded into every lane workspace: the environment note
+        # and the three vendored three.js files that let a checkpoint play without the network.
+        self.assertEqual(body["lanes"][0]["checkpoints"][0]["file_count"], 6)
         checkpoint = body["lanes"][0]["checkpoints"][0]
         self.assertTrue(checkpoint["preview_url"].endswith(f"/{checkpoint['id']}/index.html"))
         stale = self.client.post(
@@ -220,7 +222,118 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
         self.assertEqual(len(projection.json()["lanes"][0]["attempts"]), 1)
 
 
+class AuthoringExecutionProjectionDefaultsTests(_AuthoringExecutionFixture):
+    def test_never_run_lane_projects_ready_defaults_over_http(self):
+        from app.models import AuthoringLaneExecution
+
+        draft, lane_set = self.ready_lane()
+
+        async def execution_row_count():
+            async with self.sessions() as session:
+                return len((await session.execute(select(AuthoringLaneExecution))).scalars().all())
+
+        self.assertEqual(asyncio.run(execution_row_count()), 0)
+        response = self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/execution")
+        self.assertEqual(response.status_code, 200, response.text)
+        lane = response.json()["lanes"][0]
+        self.assertEqual(lane["status"], "ready")
+        self.assertEqual(lane["next_round_position"], 1)
+        self.assertEqual(lane["state_generation"], 0)
+        self.assertIsNone(lane["active_attempt_id"])
+        self.assertEqual(lane["attempts"], [])
+        self.assertEqual(lane["checkpoints"], [])
+        self.assertEqual(lane["available_actions"], ["start"])
+        self.assertIsNone(lane["blocking_reason"])
+        self.assertIsNone(lane["preview_url"])
+
+    def test_never_run_lane_state_generation_is_accepted_by_the_start_path(self):
+        draft, lane_set = self.ready_lane()
+        projection = self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/execution")
+        self.assertEqual(projection.status_code, 200, projection.text)
+        lane = projection.json()["lanes"][0]
+        started = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['lane_id']}/rounds/1/attempts",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": lane["state_generation"]},
+        )
+        self.assertEqual(started.status_code, 202, started.text)
+        self.wait_for_lane_status(draft, lane_set, lane["lane_id"])
+
+
 class AuthoringPromptIsolationTests(_AuthoringExecutionFixture):
+    def test_frozen_snapshot_resolves_all_structured_prompt_transports(self):
+        from app.services import authoring_execution
+
+        workspace = self.root / "transport-workspace"
+        workspace.mkdir()
+        common = {
+            "id": "fixture",
+            "binary": sys.executable,
+            "environment_allowlist": [],
+            "cwd_binding": "workspace",
+            "cwd_flag": None,
+        }
+        cases = (
+            ({**common, "argv": ["-c", "pass"], "prompt_transport": "stdin", "prompt_flag": None}, ["-c", "pass"], b"prompt"),
+            ({**common, "argv": ["run"], "prompt_transport": "argv_append", "prompt_flag": None}, ["run", "prompt"], None),
+            ({**common, "argv": ["-p", "--json"], "prompt_transport": "argv_after_flag", "prompt_flag": "-p"}, ["-p", "prompt", "--json"], None),
+        )
+        for snapshot, expected_argv, expected_stdin in cases:
+            with self.subTest(transport=snapshot["prompt_transport"]):
+                lane = SimpleNamespace(adapter_snapshot_json=snapshot, generation_parameters_json={})
+                _, argv, _, stdin = authoring_execution._snapshot_invocation(lane, workspace, "prompt")
+                self.assertEqual(argv, expected_argv)
+                self.assertEqual(stdin, expected_stdin)
+
+    def test_frozen_generation_parameters_materialize_for_authoring_cli(self):
+        from app.services import authoring_execution
+
+        workspace = self.root / "generation-workspace"
+        workspace.mkdir()
+        lane = SimpleNamespace(
+            adapter_snapshot_json={
+                "id": "kimi+kimi-k3",
+                "binary": "kimi",
+                "argv": ["-p"],
+                "prompt_transport": "argv_after_flag",
+                "prompt_flag": "-p",
+                "cwd_binding": "workspace",
+                "cwd_flag": None,
+                "environment_allowlist": [],
+            },
+            generation_parameters_json={
+                "max_tokens": {"source": "explicit", "value": 4096},
+                "temperature": {"source": "explicit", "value": 0.4},
+            },
+        )
+        _, argv, env, stdin = authoring_execution._snapshot_invocation(lane, workspace, "prompt")
+        self.assertEqual(argv, ["-p", "prompt"])
+        self.assertEqual(env["KIMI_MODEL_MAX_COMPLETION_TOKENS"], "4096")
+        self.assertEqual(env["KIMI_MODEL_TEMPERATURE"], "0.4")
+        self.assertIsNone(stdin)
+
+    def test_argv_prompt_runs_to_a_published_checkpoint_without_stdin(self):
+        original = self.adapter
+        self.adapter = dataclasses.replace(
+            original,
+            prompt_transport="argv_append",
+        )
+        try:
+            draft, lane_set = self.ready_lane()
+        finally:
+            self.adapter = original
+        lane = lane_set["lanes"][0]
+        started = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+        )
+        self.assertEqual(started.status_code, 202, started.text)
+        terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
+        self.assertEqual(terminal["status"], "succeeded", terminal)
+        record = json.loads(self.record_path.read_text(encoding="utf-8"))
+        self.assertEqual(record["stdin"], "")
+        self.assertEqual(record["argv"], ["Perform task 1 and observe result 1. ROUND-ONE-EXACT-PROMPT"])
+        self.assertEqual(len(terminal["checkpoints"]), 1)
+
     def test_round_one_process_receives_exact_current_prompt_only(self):
         draft, lane_set = self.ready_lane()
         lane = lane_set["lanes"][0]
@@ -588,7 +701,7 @@ class AuthoringExecutionStateMachineTests(_AuthoringExecutionFixture):
         self.assertEqual(completed["status"], "succeeded", completed)
 
     def test_round_two_restores_checkpoint_one_and_sends_only_prompt_two(self):
-        from app.services import authoring_execution
+        from app.services import authoring_execution, authoring_lanes
 
         draft, lane_set = self.ready_lane()
         lane = lane_set["lanes"][0]
@@ -609,6 +722,41 @@ class AuthoringExecutionStateMachineTests(_AuthoringExecutionFixture):
         record = json.loads(self.record_path.read_text(encoding="utf-8"))
         self.assertEqual(record["stdin"], "Perform task 2 and observe result 2. ROUND-TWO-MUST-NOT-LEAK")
         self.assertFalse((workspace / "mutation.txt").exists())
+        for name, source in authoring_lanes.WORKSPACE_VENDOR_SOURCES.items():
+            self.assertEqual((workspace / "vendor" / "three" / name).read_bytes(), source.read_bytes(), name)
+        self.assertTrue((workspace / authoring_lanes.WORKSPACE_NOTE_NAME).is_file())
+
+    def test_restore_from_a_seedless_predecessor_still_leaves_the_workspace_seeded(self):
+        """The round-1 round-trip would pass even without the re-seed; this case would not."""
+        from app.models import AuthoringCheckpoint, AuthoringRoundAttempt
+        from app.services import authoring_checkpoints, authoring_execution, authoring_lanes
+
+        source = self.root / "predecessor"
+        source.mkdir()
+        (source / "index.html").write_bytes(b"<!doctype html>round one")
+        checkpoints = self.root / "predecessor-checkpoints"
+        attempt = AuthoringRoundAttempt(
+            id="55555555-5555-5555-5555-555555555555",
+            round_position=1,
+            prompt_sha256="3" * 64,
+        )
+        publication = authoring_checkpoints.publish_checkpoint(source, checkpoints, attempt, "lane-1")
+        self.assertEqual(publication.file_count, 1)
+        checkpoint = AuthoringCheckpoint(
+            id=publication.id, lane_id="lane-1", round_position=attempt.round_position,
+            attempt_id=attempt.id, predecessor_checkpoint_id=None, prompt_sha256=attempt.prompt_sha256,
+            manifest_sha256=publication.manifest_sha256, artifact_sha256=publication.artifact_sha256,
+            entry_path=publication.entry_path, file_count=publication.file_count, publish_state="ready",
+        )
+        workspace = self.root / "restored-workspace"
+        workspace.mkdir()
+        authoring_execution._restore_checkpoint(workspace, checkpoints, checkpoint)
+        self.assertFalse((workspace / authoring_lanes.WORKSPACE_NOTE_NAME).exists())
+
+        authoring_lanes.seed_lane_workspace(workspace)
+        for name, vendored in authoring_lanes.WORKSPACE_VENDOR_SOURCES.items():
+            self.assertEqual((workspace / "vendor" / "three" / name).read_bytes(), vendored.read_bytes(), name)
+        self.assertTrue((workspace / authoring_lanes.WORKSPACE_NOTE_NAME).is_file())
 
 
 class AuthoringAttemptLedgerTests(_AuthoringExecutionFixture):
@@ -626,6 +774,31 @@ class AuthoringAttemptLedgerTests(_AuthoringExecutionFixture):
             json={"expected_draft_revision": draft["revision"], "expected_state_generation": terminal["state_generation"]},
         )
         self.assertEqual(retry.status_code, 409, retry.text)
+
+    def test_failed_round_keeps_the_exit_code_and_log_that_explain_it(self):
+        """Without the process evidence a failed round is undiagnosable from the workbench."""
+        failing = self.root / "failing_harness.py"
+        failing.write_text(
+            "import sys\n"
+            "sys.stdin.buffer.read()\n"
+            "print('HARNESS: usage limit reached')\n"
+            "sys.exit(3)\n",
+            encoding="utf-8",
+        )
+        self.adapter = dataclasses.replace(self.adapter, argv=(str(failing),))
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        started = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+        )
+        self.assertEqual(started.status_code, 202, started.text)
+        terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
+        self.assertEqual(terminal["status"], "failed", terminal)
+        attempt = terminal["attempts"][0]
+        self.assertEqual(attempt["terminal_reason"], "process_failed")
+        self.assertEqual(attempt["exit_code"], 3)
+        self.assertIn("HARNESS: usage limit reached", " ".join(attempt["log_tail"]))
 
     def test_duplicate_and_stale_commands_are_inert(self):
         draft, lane_set = self.ready_lane()

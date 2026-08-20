@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.config import HarnessSpec, settings
+from app.config import HARNESS_PRESETS, HarnessSpec, settings
 from app.database import Base
 from app.main import app, preview_app
 from app.models import EvalTask, JudgeResult, ModelRun
@@ -22,6 +22,7 @@ from app.services.executor import (
     _workspace_signature,
     build_harness_invocation,
 )
+from app.services.harness_invocation import resolve_command
 from app.services.orchestrator import (
     EVENT_QUEUE_MAX,
     _load_task_criteria,
@@ -79,6 +80,52 @@ class RuntimeOptimizationTests(unittest.TestCase):
         self.assertEqual(invocation.spec.binary, "qwen")
         self.assertEqual(invocation.args[invocation.args.index("-p") + 1], "make a game")
         self.assertIsNone(invocation.stdin_payload)
+
+    def test_shared_resolver_supports_every_prompt_and_workspace_strategy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            stdin = resolve_command(
+                binary="fixture", argv=("run",), prompt_transport="stdin", prompt_flag=None,
+                cwd_binding="workspace", cwd_flag=None, workspace=workspace, prompt="one", env={"A": "1"},
+            )
+            appended = resolve_command(
+                binary="fixture", argv=("run", "--"), prompt_transport="argv_append", prompt_flag=None,
+                cwd_binding="argument", cwd_flag="--dir", workspace=workspace, prompt="two", env={},
+            )
+            flagged = resolve_command(
+                binary="fixture", argv=("-p", "--json"), prompt_transport="argv_after_flag", prompt_flag="-p",
+                cwd_binding="workspace", cwd_flag=None, workspace=workspace, prompt="three", env={},
+            )
+
+        self.assertEqual(stdin.stdin_payload, b"one")
+        self.assertEqual(appended.argv, ("--dir", str(workspace.resolve()), "run", "--", "two"))
+        self.assertEqual(flagged.argv, ("-p", "three", "--json"))
+
+    def test_deepseek_headless_uses_workspace_and_one_positional_task(self):
+        with tempfile.TemporaryDirectory() as directory:
+            invocation = build_harness_invocation(
+                "deepseek-harness+headless",
+                "build the game",
+                Path(directory),
+            )
+        self.assertEqual(invocation.spec.binary, "dsh")
+        self.assertEqual(invocation.args, ["--profile", "headless", "build the game"])
+        self.assertIsNone(invocation.stdin_payload)
+
+    def test_every_evaluator_preset_resolves_one_prompt_without_a_shell(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for harness_id in HARNESS_PRESETS:
+                with self.subTest(harness_id=harness_id):
+                    invocation = build_harness_invocation(
+                        harness_id,
+                        "UNIQUE_PROMPT",
+                        Path(directory) / harness_id.replace("+", "_"),
+                    )
+                    occurrences = invocation.args.count("UNIQUE_PROMPT")
+                    if invocation.stdin_payload is not None:
+                        occurrences += invocation.stdin_payload.decode().count("UNIQUE_PROMPT")
+                    self.assertEqual(occurrences, 1)
+                    self.assertEqual(Path(invocation.cwd), Path(invocation.cwd).resolve())
 
     def test_completed_process_requires_index_and_reports_changes(self):
         with tempfile.TemporaryDirectory() as directory:

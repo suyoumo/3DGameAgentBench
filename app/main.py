@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.config import settings
+from app.config import resolve_control_origin, settings
 from app.database import async_session, get_db, init_db
 from app.routers import authoring_router, eval_router, model_router, leaderboard_router, suite_router, experiment_router
 from app.services.authoring_lanes import recover_authoring_lane_provisioning
@@ -236,10 +236,27 @@ async def serve_authoring_checkpoint(
         ".jpeg": "image/jpeg", ".svg": "image/svg+xml", ".glb": "model/gltf-binary",
         ".gltf": "model/gltf+json", ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".wav": "audio/wav",
     }
+    # `frame-ancestors 'none'` made every published checkpoint unplayable: the control UI's
+    # sandboxed iframe got ERR_BLOCKED_BY_RESPONSE. Naming the control origin grants that one
+    # iframe framing permission and nothing else. Read per response so an operator can move the
+    # control port without an import-time constant.
+    #
+    # Inline script and style are permitted because a round's deliverable is a single
+    # `index.html`, and `default-src 'self'` refuses inline blocks outright, so an author's task
+    # could never execute. This concedes nothing that isolates the artifact: it is arbitrary
+    # untrusted code either way, and the same code in a sibling `.js` file would already run.
+    # Isolation rests on the separate origin, the parent's sandbox without `allow-same-origin`,
+    # and the network directives below, which stay at `'self'` so a checkpoint cannot reach any
+    # other host -- no exfiltration, no remote code.
+    policy = (
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+        "base-uri 'none'; object-src 'none'; "
+        f"frame-ancestors {resolve_control_origin()}"
+    )
     return FileResponse(
         str(target),
         media_type=media_types.get(target.suffix.lower(), "application/octet-stream"),
-        headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'"},
+        headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": policy},
     )
 
 

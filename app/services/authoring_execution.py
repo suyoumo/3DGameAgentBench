@@ -20,6 +20,7 @@ from sqlalchemy.orm import selectinload
 from app.models import AuthoringAttemptEvent, AuthoringCheckpoint, AuthoringLane, AuthoringLaneExecution, AuthoringLaneSet, AuthoringRoundAttempt
 from app.config import settings
 from app.services import authoring_adapters, authoring_checkpoints, authoring_lanes
+from app.services.harness_invocation import resolve_command
 from app.services.owned_process import OwnedProcessSpec, OwnedProcessTree, start_owned_process
 
 
@@ -181,20 +182,42 @@ def _round_prompt(lane_set: AuthoringLaneSet, position: int) -> str:
     raise AuthoringExecutionError("round_not_found")
 
 
-def _snapshot_invocation(lane: AuthoringLane, workspace: Path, prompt: str) -> tuple[str, list[str], dict[str, str], bytes]:
+def _snapshot_invocation(lane: AuthoringLane, workspace: Path, prompt: str) -> tuple[str, list[str], dict[str, str], bytes | None]:
     snapshot = lane.adapter_snapshot_json
     if not isinstance(snapshot, dict):
         raise AuthoringExecutionError("adapter_unavailable")
     binary, argv, allowlist = snapshot.get("binary"), snapshot.get("argv"), snapshot.get("environment_allowlist")
     if not isinstance(binary, str) or not binary or not isinstance(argv, list) or not all(isinstance(value, str) for value in argv):
         raise AuthoringExecutionError("adapter_unavailable")
-    if snapshot.get("prompt_transport") != "stdin" or snapshot.get("cwd_binding") != "workspace":
-        raise AuthoringExecutionError("adapter_unavailable")
     if not isinstance(allowlist, list) or not all(isinstance(value, str) for value in allowlist):
         raise AuthoringExecutionError("adapter_unavailable")
     if workspace.is_symlink() or not workspace.is_dir():
         raise AuthoringExecutionError("workspace_invalid")
-    return binary, argv, {key: os.environ[key] for key in allowlist if key in os.environ}, prompt.encode("utf-8")
+    env = {key: os.environ[key] for key in allowlist if key in os.environ}
+    explicit_parameters = {
+        name: item["value"]
+        for name, item in lane.generation_parameters_json.items()
+        if isinstance(item, dict) and item.get("source") == "explicit" and "value" in item
+    }
+    if explicit_parameters and snapshot.get("id") != "builtin-python":
+        from app.services.executor import apply_generation_parameters
+
+        apply_generation_parameters(snapshot["id"], explicit_parameters, env, workspace)
+    try:
+        resolved = resolve_command(
+            binary=binary,
+            argv=argv,
+            prompt_transport=snapshot.get("prompt_transport"),
+            prompt_flag=snapshot.get("prompt_flag"),
+            cwd_binding=snapshot.get("cwd_binding"),
+            cwd_flag=snapshot.get("cwd_flag"),
+            workspace=workspace,
+            prompt=prompt,
+            env=env,
+        )
+    except (TypeError, ValueError) as error:
+        raise AuthoringExecutionError("adapter_unavailable") from error
+    return resolved.binary, list(resolved.argv), resolved.env, resolved.stdin_payload
 
 
 async def _run_owned_process(
@@ -202,7 +225,7 @@ async def _run_owned_process(
     argv: list[str],
     workspace: Path,
     env: dict[str, str],
-    stdin: bytes,
+    stdin: bytes | None,
     on_tree=None,
 ) -> tuple[int | None, list[str], int, int, bool]:
     """Run one explicitly-owned tree and expose it only to its live attempt."""
@@ -220,13 +243,16 @@ async def _run_owned_process(
         on_tree(tree)
     process = tree.process
     assert process.stdout is not None and process.stderr is not None and process.stdin is not None
-    process.stdin.write(stdin)
-    await process.stdin.drain()
+    if stdin is not None:
+        process.stdin.write(stdin)
+        await process.stdin.drain()
     process.stdin.close()
+    prompt_secret = stdin.decode("utf-8", errors="replace") if stdin is not None else None
     collector = _BoundedRedactingLogCollector(
         spec.log_max_bytes,
         spec.log_max_lines,
-        [*env.values(), str(workspace.resolve()), binary, *argv, stdin.decode("utf-8", errors="replace")],
+        [*env.values(), str(workspace.resolve()), binary, *argv]
+        + ([prompt_secret] if prompt_secret else []),
     )
 
     async def drain(stream) -> None:
@@ -456,12 +482,15 @@ async def _run_attempt(
     binary: str,
     argv: list[str],
     env: dict[str, str],
-    stdin: bytes,
+    stdin: bytes | None,
     round_position: int,
     predecessor_checkpoint_id: str | None,
     prompt_sha256: str,
 ) -> None:
     live = _LIVE_ATTEMPTS[attempt_id]
+    # A failed round is diagnosed from its exit code and bounded log, so the terminal write keeps
+    # whatever the process produced before the failure instead of only its reason code.
+    result: tuple[int | None, list[str], int, int, bool] | None = None
     try:
         async with sessions() as db:
             if not await _set_running(db, lane_id, attempt_id, owner_token, generation):
@@ -520,6 +549,7 @@ async def _run_attempt(
                 generation=generation,
                 status="timed_out" if error.code == "wall_timeout" else "failed",
                 reason=error.code,
+                process_result=result,
             )
     except Exception:
         async with sessions() as db:
@@ -531,6 +561,7 @@ async def _run_attempt(
                 generation=generation,
                 status="failed",
                 reason="runner_failed",
+                process_result=result,
             )
     finally:
         _LIVE_ATTEMPTS.pop(attempt_id, None)
@@ -568,6 +599,14 @@ async def start_round_attempt(db: AsyncSession, draft_id: str, lane_set_id: str,
             execution.status, execution.active_attempt_id, execution.blocking_reason_code = "blocked", None, "checkpoint_invalid"
             await db.commit()
             raise
+    # `_restore_checkpoint` replaces the whole workspace, so round 2+ would inherit the vendored
+    # three.js only if the predecessor checkpoint happened to still carry it — which fails the
+    # moment a harness deletes or overwrites it. Re-seed unconditionally instead; for round 1 it
+    # is an idempotent rewrite and keeps this to a single call site.
+    try:
+        authoring_lanes.seed_lane_workspace(workspace)
+    except OSError as error:
+        raise AuthoringExecutionError("workspace_invalid") from error
     attempt = AuthoringRoundAttempt(lane_id=lane.id, round_position=round_position, attempt_ordinal=ordinal, status="starting", predecessor_checkpoint_id=predecessor.id if predecessor else None, prompt_sha256=_hash_bytes(prompt.encode("utf-8")), adapter_id=lane.adapter_id, adapter_version=lane.adapter_version, generation_parameters_json=lane.generation_parameters_json, environment_policy_id=lane.environment_policy_id, owner_token=secrets.token_hex(16), started_at=_now())
     db.add(attempt)
     await db.flush()
@@ -718,7 +757,7 @@ async def get_execution_projection(db: AsyncSession, draft_id: str, lane_set_id:
         raise AuthoringExecutionError("not_found")
     lanes = []
     for lane in sorted(lane_set.lanes, key=lambda item: item.ordinal):
-        execution = lane.execution or AuthoringLaneExecution(lane_id=lane.id)
+        execution = lane.execution or AuthoringLaneExecution(lane_id=lane.id, status="ready", next_round_position=1, state_generation=0)
         blocked = execution.blocking_reason_code == "checkpoint_invalid"
         action = (
             ["refresh_state"] if blocked
@@ -733,7 +772,10 @@ async def get_execution_projection(db: AsyncSession, draft_id: str, lane_set_id:
         for checkpoint in lane.checkpoints:
             projection = _checkpoint_projection(checkpoint)
             if checkpoint.publish_state == "ready" and _verify_checkpoint(checkpoints_root, checkpoint):
-                projection["preview_url"] = f"{origin}/authoring-checkpoints/{lane_set.id}/{lane.id}/{checkpoint.id}/index.html"
+                # The stored entry is either the root entry name or `cp{int}/{entry name}`, already
+                # normalized by publication and required to be a manifest member, so it is appended
+                # verbatim; encoding the separator would break the route's path converter.
+                projection["preview_url"] = f"{origin}/authoring-checkpoints/{lane_set.id}/{lane.id}/{checkpoint.id}/{checkpoint.entry_path}"
             checkpoints.append(projection)
         ready = next((item for item in reversed(checkpoints) if item.get("preview_url")), None)
         lanes.append({"lane_id": lane.id, "status": execution.status, "next_round_position": execution.next_round_position, "state_generation": execution.state_generation, "active_attempt_id": execution.active_attempt_id, "attempts": [_attempt_projection(item) for item in reversed(lane.attempts)], "checkpoints": checkpoints, "available_actions": action, "blocking_reason": {"code": "checkpoint_invalid", "message": "Checkpoint verification failed. Restore the verified checkpoint before continuing."} if blocked else None, "preview_url": ready["preview_url"] if ready else None})

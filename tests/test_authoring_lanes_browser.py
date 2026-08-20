@@ -211,8 +211,8 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
         context, page = self._page(lane_set=self._two_lane_set(), adapters=self._two_adapters())
         try:
             page.get_by_role("button", name="配置对比 Lane").click()
-            page.get_by_role("checkbox", name="Fixture Built-in").check()
-            page.get_by_role("checkbox", name="Fixture Second").check()
+            page.locator("[data-ui='lane-adapter-select-1']").select_option("fixture-built-in")
+            page.locator("[data-ui='lane-adapter-select-2']").select_option("fixture-second")
             page.get_by_role("button", name="初始化 2 个对比 Lane").click()
             page.locator("article.execution-lane-card[data-lane='lane-2']").wait_for()
             post = next(request for request in page.evaluate("window.__laneRequests") if request["method"] == "POST" and request["path"].endswith("/lane-sets"))
@@ -240,15 +240,18 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
         context, page = self._page(drafts=[draft_a, draft_b], lane_sets={draft_a["id"]: lane_set_a, draft_b["id"]: lane_set_b})
         try:
             page.get_by_role("button", name="配置对比 Lane").click()
-            page.get_by_role("checkbox", name="Fixture Built-in").check()
+            page.locator("[data-ui='lane-adapter-select-1']").select_option("fixture-built-in")
             self.assertTrue(page.get_by_role("button", name="初始化 Lane 1").is_enabled(), "draft B must not inherit draft A's completed lane state")
             page.get_by_role("button", name="初始化 Lane 1").click()
             page.locator("article.execution-lane-card [data-ui='lane-status']").filter(has_text="第 1 轮：就绪").wait_for()
             page.get_by_role("button", name="返回任务草稿").click()
             page.get_by_role("button", name="长程 Long-Horizon").click()
+            # Draft A is still open, so the list is collapsed to the current-task bar. Reveal it before
+            # switching drafts; the toggle never re-renders the list, so it cannot trip the dirty guard.
+            page.locator("[data-ui='draft-list-toggle']").click()
             page.get_by_role("button", name="Lane-ready task B").click()
             page.get_by_role("button", name="配置对比 Lane").click()
-            page.get_by_role("checkbox", name="Fixture Built-in").check()
+            page.locator("[data-ui='lane-adapter-select-1']").select_option("fixture-built-in")
             self.assertTrue(page.get_by_role("button", name="初始化 Lane 1").is_enabled(), "draft B must not inherit draft A's completed lane state")
             page.get_by_role("button", name="初始化 Lane 1").click()
             page.wait_for_function("draftState.laneSet?.id === 'lane-set-b'")
@@ -302,7 +305,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
         context, page = self._page()
         try:
             page.get_by_role("button", name="配置对比 Lane").click()
-            page.get_by_role("checkbox", name="Fixture Built-in").check()
+            page.locator("[data-ui='lane-adapter-select-1']").select_option("fixture-built-in")
             page.get_by_role("button", name="初始化 Lane 1").click()
             page.locator("article.execution-lane-card [data-ui='lane-status']").filter(has_text="第 1 轮：就绪").wait_for()
             self.assertEqual(page.locator("text=Lane 2").count(), 0)
@@ -353,8 +356,12 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
         try:
             page.evaluate("window.__laneAdapters = {registry_status: 'unavailable', adapters: [{id:'custom',display_name:'Custom',kind:'custom',available:true,eligible:false,reason:'isolation_unknown',environment_policy_id:'p',isolation_controls:{filesystem:'enforced',network:'unknown'}}]}")
             page.get_by_role("button", name="配置对比 Lane").click()
-            page.get_by_text("缺少隔离控制：network").wait_for()
-            self.assertTrue(page.get_by_role("checkbox", name="Custom").is_disabled())
+            # The blocked adapters now rest inside a closed disclosure, so reveal it before waiting on a
+            # visible reason. CSS selector rather than get_by_role: Chromium's accessible role for
+            # <summary> is not a stable `button` mapping across versions.
+            page.locator("[data-ui='adapter-blocked-disclosure'] > summary").click()
+            page.locator("[data-ui='adapter-blocked-list']").get_by_text("缺少隔离控制：network").wait_for()
+            self.assertIsNotNone(page.locator("[data-ui='lane-adapter-select-1'] option[value='custom']").get_attribute("disabled"))
             self.assertFalse(any(word in page.content() for word in ("强制启用", "忽略安全", "手动能力")))
         finally:
             context.close()
@@ -378,7 +385,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             page.set_viewport_size({"width": 680, "height": 800})
             page.evaluate("window.__laneRequests = []")
             page.get_by_role("button", name="配置对比 Lane").click()
-            page.get_by_role("checkbox", name="Fixture Built-in").check()
+            page.locator("[data-ui='lane-adapter-select-1']").select_option("fixture-built-in")
             self.assertEqual(page.get_by_text("尚未初始化 Lane").count(), 1)
             self.assertEqual(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), True)
             self.assertGreaterEqual(page.get_by_role("button", name="初始化 Lane 1").bounding_box()["height"], 44)
@@ -390,10 +397,10 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
         try:
             page.set_viewport_size({"width": 680, "height": 800})
             page.get_by_role("button", name="配置对比 Lane").click()
-            checkbox = page.get_by_role("checkbox", name="Fixture Built-in")
-            self.assertTrue(checkbox.get_attribute("aria-describedby"))
-            checkbox.focus()
-            checkbox.check()
+            picker = page.locator("[data-ui='lane-adapter-select-1']")
+            self.assertTrue(picker.get_attribute("aria-describedby"))
+            picker.focus()
+            picker.select_option("fixture-built-in")
             self.assertEqual(page.evaluate("document.activeElement.value"), "fixture-built-in")
             self.assertGreaterEqual(page.locator("[aria-live='polite']").count(), 2)
             self.assertGreaterEqual(page.get_by_role("button", name="刷新适配器状态").bounding_box()["height"], 44)
@@ -414,7 +421,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
                         page.evaluate("localStorage.setItem('authoring-lane-set:lane-draft:7', JSON.stringify({version: 1, lane_set_id: 'lane-set-1', expected_lane_count: 1, draft_id: 'lane-draft', draft_revision: 7, adapter_ids: ['fixture-built-in']}))")
                     page.get_by_role("button", name="配置对比 Lane").click()
                     if action == "setup":
-                        page.get_by_role("checkbox", name="Fixture Built-in").check()
+                        page.locator("[data-ui='lane-adapter-select-1']").select_option("fixture-built-in")
                         page.get_by_role("button", name="初始化 Lane 1").click()
                     page.wait_for_function("window.__laneHeld !== null")
                     page.get_by_role("button", name="返回任务草稿").click()
@@ -471,9 +478,9 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             page.set_viewport_size({"width": 680, "height": 800})
             page.evaluate("window.__laneRequests = []")
             page.get_by_role("button", name="配置对比 Lane").click()
-            checkbox = page.get_by_role("checkbox", name="Fixture Built-in")
-            self.assertTrue(checkbox.get_attribute("aria-describedby"))
-            checkbox.focus(); checkbox.check()
+            picker = page.locator("[data-ui='lane-adapter-select-1']")
+            self.assertTrue(picker.get_attribute("aria-describedby"))
+            picker.focus(); picker.select_option("fixture-built-in")
             self.assertEqual(page.evaluate("document.activeElement.value"), "fixture-built-in")
             self.assertGreaterEqual(page.locator("[aria-live='polite']").count(), 2)
             self.assertGreaterEqual(page.get_by_role("button", name="刷新适配器状态").bounding_box()["height"], 44)
@@ -547,6 +554,10 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
                 draft = setup["draft"]; lane_set = setup["lane_set"]
                 page.evaluate("([key, binding]) => localStorage.setItem(key, JSON.stringify(binding))", [f"authoring-lane-set:{draft['id']}:{draft['revision']}", {"version": 1, "lane_set_id": lane_set["id"], "expected_lane_count": lane_set["expected_lane_count"], "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": [lane["adapter"]["id"] for lane in lane_set["lanes"]]}])
             opened = False
+            eligible_ids = [adapter["id"] for adapter in setup["adapters"]["adapters"] if adapter.get("eligible")]
+
+            def lane_picker(ordinal):
+                return page.locator(f"[data-ui='lane-adapter-select-{ordinal}']")
 
             def open_lane():
                 page.get_by_role("button", name="配置对比 Lane").click()
@@ -554,8 +565,8 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
                 if setup["fixture"].get("hold") != "adapters":
                     page.wait_for_function("draftState.laneStatus !== '正在检查已注册适配器与安全能力…'")
                 if setup["fixture"].get("selection") and "select" not in actions:
-                    page.get_by_role("checkbox", name="Fixture Built-in").wait_for()
-                    page.get_by_role("checkbox", name="Fixture Built-in").check()
+                    lane_picker(1).wait_for()
+                    lane_picker(1).select_option("fixture-built-in")
 
             for action in actions:
                 if action == "open" and not opened:
@@ -564,19 +575,21 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
                     if not opened:
                         open_lane(); opened = True
                     count = setup["fixture"].get("selection", 1)
-                    page.get_by_role("checkbox", name="Fixture Built-in").wait_for()
-                    for checkbox in page.get_by_role("checkbox").all()[:min(count, 2)]: checkbox.check()
+                    lane_picker(1).wait_for()
+                    for ordinal, adapter_id in enumerate(eligible_ids[:min(count, 2)], start=1): lane_picker(ordinal).select_option(adapter_id)
                 elif action == "initialize":
                     if not opened:
                         open_lane(); opened = True
-                    if not page.get_by_role("checkbox", name="Fixture Built-in").is_checked():
-                        page.get_by_role("checkbox", name="Fixture Built-in").check()
+                    if not lane_picker(1).input_value():
+                        lane_picker(1).select_option("fixture-built-in")
                     page.get_by_role("button", name="初始化 Lane 1").click()
                     if setup["fixture"].get("hold") != "setup":
                         page.wait_for_function("draftState.laneSet !== null || draftState.laneNeedsRefresh")
                 elif action == "details":
                     if not opened:
                         open_lane(); opened = True
+                    if eligible_ids and lane_picker(1).count() and not lane_picker(1).input_value():
+                        lane_picker(1).select_option(eligible_ids[0])
                     if page.locator("details summary").count():
                         page.locator("details summary").first.click()
                 elif action == "return":
@@ -590,6 +603,8 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
                 else:
                     raise AssertionError(f"unsupported declared action: {action}")
             text = page.locator("body").inner_text()
+            lane_one_value = lane_picker(1).input_value() if lane_picker(1).count() else ""
+            lane_two_duplicate = page.locator(f"[data-ui='lane-adapter-select-2'] option[value='{lane_one_value}']") if lane_one_value else None
             samples = {
                 "empty summary": lambda: "尚未初始化 Lane" in text and page.locator(".lane-provenance-card").count() == 0 and page.locator(".lane-selector button.primary").is_disabled(),
                 "unavailable registry": lambda: expectation in text,
@@ -609,7 +624,9 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
                 "contained collections": lambda: expectation == "no page overflow" and "identity identity" in text and page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"),
                 "contained values": lambda: expectation in text and text.count(expectation) > 1 and page.locator("details[open]").count() == 1 and page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"),
                 "narrow rail": lambda: expectation in text,
-                "selection limit": lambda: expectation == "最多只能比较 2 个适配器" and page.get_by_role("checkbox", name="Fixture Third").count() == 1 and page.get_by_role("checkbox", name="Fixture Third").is_disabled(),
+                # A third eligible adapter is a perfectly selectable option now; the cap is that there
+                # is no third lane to put it in, and that Lane 2 cannot repeat Lane 1's adapter.
+                "selection limit": lambda: expectation == "最多只能比较 2 个适配器" and page.locator("option[value='fixture-third']").count() >= 1 and page.locator("select[data-ui^='lane-adapter-select']").count() == 2 and lane_two_duplicate is not None and lane_two_duplicate.get_attribute("disabled") is not None,
                 "lane cardinality": lambda: expectation in text,
                 "point cardinality": lambda: expectation in text and page.locator(".lane-scoring-rail .lane-point").count() == 6 and setup["fixture"].get("points") == "zero-one-many",
                 "long identity": lambda: expectation in text and "identity identity" in text,

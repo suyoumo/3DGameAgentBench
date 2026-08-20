@@ -16,6 +16,7 @@ log = logging.getLogger(__name__)
 DEFAULT_DRAFT_TITLE = "未命名任务"
 VALID_TURN_TYPES = {"build", "add", "modify", "remove"}
 VALID_POINT_CATEGORIES = {"new", "regression", "absence"}
+WARNING_ISSUE_CODES = frozenset({"prompt_absent"})
 
 
 class DraftConflict(Exception):
@@ -137,7 +138,7 @@ def validate_draft_snapshot(payload: DraftDocumentPayload) -> list[dict]:
             })
 
     field_order = {"rounds": 0, "turn_type": 1, "prompt": 2, "point_id": 3, "category": 4, "operation": 5, "expected_result": 6}
-    return sorted(
+    ordered = sorted(
         issues,
         key=lambda issue: (
             issue.get("round_position") or 0,
@@ -146,6 +147,14 @@ def validate_draft_snapshot(payload: DraftDocumentPayload) -> list[dict]:
             issue["code"],
         ),
     )
+    for issue in ordered:
+        issue["severity"] = "warning" if issue["code"] in WARNING_ISSUE_CODES else "error"
+    return ordered
+
+
+def blocking_issues(issues: list[dict]) -> list[dict]:
+    """Warnings are advisory; anything without an explicit warning severity blocks."""
+    return [issue for issue in issues if issue.get("severity") != "warning"]
 
 
 def _issues_from_draft(draft: DraftTask) -> list[dict]:
@@ -452,7 +461,7 @@ async def save_draft_snapshot(
         await db.flush()
         after_snapshot = _history_snapshot(draft)
         issues = _issues_from_draft(draft)
-        draft.validation_status = "ready" if not issues else "incomplete"
+        draft.validation_status = "ready" if not blocking_issues(issues) else "incomplete"
         action, detail_json = _classify_snapshot_edit(before_snapshot, after_snapshot)
         db.add(DraftEditEvent(draft_id=draft.id, revision=draft.revision, action=action, detail_json=detail_json))
         await db.flush()

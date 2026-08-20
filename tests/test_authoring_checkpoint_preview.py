@@ -14,7 +14,7 @@ from sqlalchemy import select
 from app.database import get_db
 from app.main import app, preview_app
 from app.models import AuthoringCheckpoint, AuthoringLaneExecution, AuthoringRoundAttempt
-from app.services import authoring_checkpoints, authoring_execution
+from app.services import authoring_checkpoints, authoring_execution, authoring_lanes
 from tests.test_authoring_execution import _AuthoringExecutionFixture
 
 
@@ -43,7 +43,20 @@ class AuthoringCheckpointContractTests(_AuthoringExecutionFixture):
         self.assertIsInstance(manifest, dict)
         self.assertEqual(manifest["version"], 1)
         self.assertEqual(manifest["entry_path"], "index.html")
-        self.assertEqual([item["path"] for item in manifest["files"]], ["assets/game.js", "index.html"])
+        # The seeded offline three.js build and its environment note are provisioned into every
+        # lane workspace, so they belong to the tree the manifest covers. They are version-pinned
+        # and byte-stable, which is what keeps the hash deterministic while they are hashed.
+        self.assertEqual(
+            [item["path"] for item in manifest["files"]],
+            [
+                "AGENTS.md",
+                "assets/game.js",
+                "index.html",
+                "vendor/three/LICENSE",
+                "vendor/three/three.core.min.js",
+                "vendor/three/three.module.min.js",
+            ],
+        )
 
     def test_missing_malformed_forged_and_mutated_inputs_fail_closed(self):
         _, _, checkpoints, final = _publish_round_one(self)
@@ -146,6 +159,129 @@ class AuthoringCheckpointRecoveryTests(_AuthoringExecutionFixture):
         self.assertFalse(stage.exists())
 
 
+class AuthoringCheckpointEntryResolutionTests(unittest.TestCase):
+    """A checkpoint's playable entry is a property of the round, not a literal."""
+
+    def _publish(self, files: dict[str, bytes], round_position: int):
+        """Publish a workspace holding exactly `files` and return (publication, checkpoints, attempt)."""
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        workspace, checkpoints = root / "workspace", root / "checkpoints"
+        workspace.mkdir()
+        for relative, payload in files.items():
+            target = workspace / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(payload)
+        attempt = AuthoringRoundAttempt(
+            id=f"33333333-3333-3333-3333-{round_position:012d}",
+            round_position=round_position,
+            prompt_sha256="1" * 64,
+        )
+        publication = authoring_checkpoints.publish_checkpoint(workspace, checkpoints, attempt, "lane-1")
+        return publication, checkpoints, attempt
+
+    @staticmethod
+    def _checkpoint(publication, attempt, *, entry_path=None) -> AuthoringCheckpoint:
+        return AuthoringCheckpoint(
+            id=publication.id,
+            lane_id="lane-1",
+            round_position=attempt.round_position,
+            attempt_id=attempt.id,
+            predecessor_checkpoint_id=attempt.predecessor_checkpoint_id,
+            prompt_sha256=attempt.prompt_sha256,
+            manifest_sha256=publication.manifest_sha256,
+            artifact_sha256=publication.artifact_sha256,
+            entry_path=publication.entry_path if entry_path is None else entry_path,
+            file_count=publication.file_count,
+            publish_state="ready",
+        )
+
+    @staticmethod
+    def _manifest_path(checkpoints: Path, attempt) -> Path:
+        return checkpoints / f"cp-{attempt.round_position}-{attempt.id}" / authoring_checkpoints.MANIFEST_NAME
+
+    def test_round_only_delivering_a_nested_entry_publishes_and_verifies(self):
+        publication, checkpoints, attempt = self._publish({
+            "cp3/index.html": b'<!doctype html><script src="game.js"></script>',
+            "cp3/assets/game.js": b"nested-game-bytes",
+        }, 3)
+        manifest = json.loads(self._manifest_path(checkpoints, attempt).read_text(encoding="utf-8"))
+        self.assertEqual(publication.entry_path, "cp3/index.html")
+        self.assertEqual(manifest["entry_path"], "cp3/index.html")
+        self.assertTrue(authoring_checkpoints.verify_checkpoint(checkpoints, self._checkpoint(publication, attempt)).valid)
+
+    def test_root_entry_wins_when_both_a_root_and_a_round_directory_entry_exist(self):
+        publication, checkpoints, attempt = self._publish({
+            "index.html": b"<!doctype html>root",
+            "cp1/index.html": b"<!doctype html>nested",
+        }, 1)
+        manifest = json.loads(self._manifest_path(checkpoints, attempt).read_text(encoding="utf-8"))
+        self.assertEqual(publication.entry_path, "index.html")
+        self.assertEqual(manifest["entry_path"], "index.html")
+
+    def test_round_directory_without_an_entry_fails_closed(self):
+        with self.assertRaises(authoring_checkpoints.CheckpointPublicationError) as raised:
+            self._publish({"cp1/assets/game.js": b"no entry here"}, 1)
+        self.assertEqual(raised.exception.code, "index_missing")
+
+    def test_another_rounds_directory_is_never_adopted(self):
+        # Adopting cp2/ while publishing round 1 would record one round's checkpoint from
+        # another round's artifact, so failing closed is the correct outcome.
+        with self.assertRaises(authoring_checkpoints.CheckpointPublicationError) as raised:
+            self._publish({"cp2/index.html": b"<!doctype html>other round"}, 1)
+        self.assertEqual(raised.exception.code, "index_missing")
+
+    def test_recorded_nested_entry_is_a_manifest_member_with_no_traversal_shape(self):
+        publication, checkpoints, attempt = self._publish({
+            "cp2/index.html": b"<!doctype html>nested",
+            "cp2/assets/game.js": b"nested-game-bytes",
+        }, 2)
+        manifest = json.loads(self._manifest_path(checkpoints, attempt).read_text(encoding="utf-8"))
+        entry = publication.entry_path
+        self.assertIn(entry, {item["path"] for item in manifest["files"]})
+        self.assertNotIn("\\", entry)
+        self.assertNotIn(":", entry)
+        self.assertFalse(entry.startswith("/"))
+        self.assertNotIn("..", entry.split("/"))
+
+    def test_forged_manifest_entry_fails_verification_despite_canonical_bytes(self):
+        publication, checkpoints, attempt = self._publish({"cp1/index.html": b"<!doctype html>nested"}, 1)
+        manifest_path = self._manifest_path(checkpoints, attempt)
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["entry_path"] = "../index.html"
+        manifest_path.write_bytes(authoring_checkpoints._canonical_json(manifest))
+        self.assertFalse(authoring_checkpoints.verify_checkpoint(checkpoints, self._checkpoint(publication, attempt)).valid)
+
+    def test_seeded_workspace_publishes_its_vendored_three_js_into_the_manifest(self):
+        """The seeded files are hashed like any other byte the preview origin will serve."""
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        workspace, checkpoints = root / "workspace", root / "checkpoints"
+        workspace.mkdir()
+        authoring_lanes.seed_lane_workspace(workspace)
+        (workspace / "cp1").mkdir()
+        (workspace / "cp1" / "index.html").write_bytes(b"<!doctype html>seeded round")
+        attempt = AuthoringRoundAttempt(
+            id="44444444-4444-4444-4444-444444444444",
+            round_position=1,
+            prompt_sha256="2" * 64,
+        )
+        publication = authoring_checkpoints.publish_checkpoint(workspace, checkpoints, attempt, "lane-1")
+        manifest = json.loads(self._manifest_path(checkpoints, attempt).read_text(encoding="utf-8"))
+        self.assertEqual(publication.entry_path, "cp1/index.html")
+        self.assertTrue(authoring_checkpoints.verify_checkpoint(checkpoints, self._checkpoint(publication, attempt)).valid)
+        self.assertEqual([item["path"] for item in manifest["files"]], [
+            "AGENTS.md",
+            "cp1/index.html",
+            "vendor/three/LICENSE",
+            "vendor/three/three.core.min.js",
+            "vendor/three/three.module.min.js",
+        ])
+
+    def test_forged_stored_entry_column_fails_verification_against_a_good_manifest(self):
+        publication, checkpoints, attempt = self._publish({"cp1/index.html": b"<!doctype html>nested"}, 1)
+        forged = self._checkpoint(publication, attempt, entry_path="index.html")
+        self.assertFalse(authoring_checkpoints.verify_checkpoint(checkpoints, forged).valid)
+
+
 class AuthoringCheckpointPreviewAPITests(_AuthoringExecutionFixture):
     def setUp(self):
         super().setUp()
@@ -174,6 +310,109 @@ class AuthoringCheckpointPreviewAPITests(_AuthoringExecutionFixture):
             self.assertEqual(sibling.status_code, 200)
             self.assertEqual(sibling.headers["x-content-type-options"], "nosniff")
             self.assertEqual(control.status_code, 404)
+        finally:
+            preview.close()
+
+    def test_checkpoint_csp_frames_only_the_configured_control_origin(self):
+        """`frame-ancestors 'none'` blocked the control UI's iframe outright; nothing else widened.
+
+        Inline script and style are permitted so a single-file `index.html` can execute at all,
+        but the fetch-governing fallback stays `'self'`, which is the directive that actually
+        keeps an untrusted checkpoint off the network.
+        """
+        from app.config import settings as arena_settings
+
+        _, lane_set, _, _ = _publish_round_one(self)
+
+        async def checkpoint():
+            async with self.sessions() as session:
+                return await session.scalar(select(AuthoringCheckpoint))
+
+        checkpoint = asyncio.run(checkpoint())
+        path = f"/authoring-checkpoints/{lane_set['id']}/{checkpoint.lane_id}/{checkpoint.id}"
+        unchanged = (
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+            "style-src 'self' 'unsafe-inline'; base-uri 'none'; object-src 'none'; "
+        )
+        preview = self.client.__class__(preview_app)
+        try:
+            entry = preview.get(f"{path}/index.html")
+            sibling = preview.get(f"{path}/assets/game.js")
+            with patch.object(arena_settings, "control_origin", "https://control.example:9443"):
+                moved = preview.get(f"{path}/index.html")
+            control = self.client.get(f"{path}/index.html")
+            self.assertEqual(
+                entry.headers["content-security-policy"],
+                f"{unchanged}frame-ancestors http://127.0.0.1:8400",
+            )
+            self.assertEqual(entry.headers["x-content-type-options"], "nosniff")
+            self.assertEqual(sibling.headers["content-security-policy"], entry.headers["content-security-policy"])
+            # Only the final token moves, so the policy is read per response and the rest of the
+            # preview boundary is untouched by making the checkpoint frameable.
+            self.assertEqual(
+                moved.headers["content-security-policy"],
+                f"{unchanged}frame-ancestors https://control.example:9443",
+            )
+            # Inline execution is allowed, but nothing grants a remote origin: `default-src` is the
+            # fallback for fetch, connect, img, font and media, so it alone decides whether a
+            # checkpoint can talk to another host, and it stays `'self'`.
+            policy = entry.headers["content-security-policy"]
+            self.assertIn("script-src 'self' 'unsafe-inline'", policy)
+            self.assertIn("default-src 'self';", policy)
+            self.assertNotIn("connect-src", policy)
+            self.assertNotIn("*", policy)
+            self.assertNotIn("http://cdn", policy)
+            self.assertEqual(control.status_code, 404)
+        finally:
+            preview.close()
+
+
+class AuthoringCheckpointNestedEntryPreviewTests(AuthoringCheckpointPreviewAPITests):
+    """A round that only delivers cp{N}/index.html is projected and served at that path."""
+
+    def _nested_harness(self):
+        # The script is read when the child process starts, so rewriting it here is enough to make
+        # the fixture harness deliver a nested entry instead of a workspace-root one.
+        self.script_path.write_text(
+            "import json, os, pathlib, sys\n"
+            "prompt = sys.stdin.buffer.read()\n"
+            "record = pathlib.Path(os.environ['AUTHORING_EXECUTION_RECORD'])\n"
+            "record.write_text(json.dumps({'stdin': prompt.decode(), 'cwd': os.getcwd(), 'argv': sys.argv[1:], 'env_keys': sorted(os.environ)}), encoding='utf-8')\n"
+            "round_dir = pathlib.Path.cwd() / 'cp1'\n"
+            "(round_dir / 'assets').mkdir(parents=True, exist_ok=True)\n"
+            "(round_dir / 'index.html').write_text('<!doctype html><script src=\"assets/game.js\"></script>', encoding='utf-8')\n"
+            "(round_dir / 'assets' / 'game.js').write_bytes(b'nested-fixture-game-bytes')\n",
+            encoding="utf-8",
+        )
+
+    def test_nested_entry_checkpoint_is_projected_and_served_from_the_preview_origin(self):
+        self._nested_harness()
+        draft, lane_set, _, final = _publish_round_one(self)
+        projection = self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/execution")
+        self.assertEqual(projection.status_code, 200, projection.text)
+        lane = projection.json()["lanes"][0]
+        checkpoint = lane["checkpoints"][0]
+        self.assertEqual(checkpoint["entry_path"], "cp1/index.html")
+        self.assertTrue(checkpoint["preview_url"].endswith(f"/{checkpoint['id']}/cp1/index.html"), checkpoint["preview_url"])
+        self.assertEqual(lane["preview_url"], checkpoint["preview_url"])
+
+        path = f"/authoring-checkpoints/{lane_set['id']}/{lane['lane_id']}/{checkpoint['id']}"
+        preview = self.client.__class__(preview_app)
+        try:
+            entry = preview.get(f"{path}/cp1/index.html")
+            sibling = preview.get(f"{path}/cp1/assets/game.js")
+            control = self.client.get(f"{path}/cp1/index.html")
+            self.assertEqual(entry.status_code, 200, entry.text)
+            self.assertEqual(entry.content, (final / "cp1" / "index.html").read_bytes())
+            self.assertEqual(entry.headers["x-content-type-options"], "nosniff")
+            self.assertEqual(sibling.status_code, 200)
+            self.assertEqual(sibling.content, (final / "cp1" / "assets" / "game.js").read_bytes())
+            self.assertEqual(control.status_code, 404)
+            # resolve_checkpoint_file still refuses a traversal or a backslashed separator aimed
+            # past the checkpoint root, so widening the entry did not widen the preview boundary.
+            self.assertEqual(preview.get(f"{path}/%2e%2e/{authoring_checkpoints.MANIFEST_NAME}").status_code, 404)
+            self.assertEqual(preview.get(f"{path}/cp1%5Cindex.html").status_code, 404)
+            self.assertEqual(preview.get(f"{path}/{authoring_checkpoints.MANIFEST_NAME}").status_code, 404)
         finally:
             preview.close()
 

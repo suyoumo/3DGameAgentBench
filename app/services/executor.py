@@ -11,10 +11,12 @@ from typing import Callable, Awaitable
 
 from app.config import (
     HarnessSpec,
+    get_harness_definition,
     get_harness_spec,
     settings,
     validate_generation_parameters,
 )
+from app.services.harness_invocation import resolve_command
 
 log = logging.getLogger(__name__)
 
@@ -245,25 +247,11 @@ def build_harness_invocation(
     generation_config: dict | None = None,
 ) -> HarnessInvocation:
     spec = get_harness_spec(harness_id)
-    if spec is None:
+    definition = get_harness_definition(harness_id)
+    if spec is None or definition is None or definition.evaluation is None:
         raise ValueError(f"Unknown harness: {harness_id}")
 
     sandbox_path.mkdir(parents=True, exist_ok=True)
-    abs_sandbox = str(sandbox_path.resolve())
-    args = list(spec.args_template)
-    if spec.cwd_arg:
-        args = [spec.cwd_arg, abs_sandbox, *args]
-
-    stdin_payload = None
-    if spec.stdin_prompt:
-        prompt_flag = "-p" if "-p" in args else "--prompt" if "--prompt" in args else None
-        if prompt_flag:
-            args.insert(args.index(prompt_flag) + 1, prompt)
-        else:
-            stdin_payload = prompt.encode()
-    else:
-        args.append(prompt)
-
     env = os.environ.copy()
     env["PATH"] = (
         f"{Path.home()}/.local/bin:{Path.home()}/.kimi-code/bin:/opt/homebrew/bin:"
@@ -272,13 +260,25 @@ def build_harness_invocation(
     env["QWEN_CODE_SUPPRESS_YOLO_WARNING"] = "1"
     env.setdefault("QODER_MODEL_STREAM_IDLE_TIMEOUT_MS", "600000")
     apply_generation_parameters(harness_id, generation_config, env, sandbox_path)
+    profile = definition.evaluation
+    resolved = resolve_command(
+        binary=definition.binary,
+        argv=profile.argv,
+        prompt_transport=profile.prompt_transport,
+        prompt_flag=profile.prompt_flag,
+        cwd_binding=profile.cwd_binding,
+        cwd_flag=profile.cwd_flag,
+        workspace=sandbox_path,
+        prompt=prompt,
+        env=env,
+    )
 
     return HarnessInvocation(
         spec=spec,
-        args=args,
-        cwd=abs_sandbox,
-        env=env,
-        stdin_payload=stdin_payload,
+        args=list(resolved.argv),
+        cwd=str(resolved.cwd),
+        env=resolved.env,
+        stdin_payload=resolved.stdin_payload,
     )
 
 

@@ -839,6 +839,47 @@ class TaskAuthoringTests(unittest.TestCase):
         self.assertEqual(issue["field"], "expected_result")
         self.assertEqual(issue["round_position"], 1)
 
+    def test_prompt_absent_is_a_warning_and_draft_stays_ready(self):
+        document = self.validation_document()
+        document["rounds"][0]["scoring_points"][0]["expected_result"] = "genuinely absent"
+
+        validation = self.client.post("/api/drafts/validate", json=document)
+
+        self.assertEqual(validation.status_code, 200, validation.text)
+        self.assertEqual([issue["code"] for issue in validation.json()], ["prompt_absent"])
+        self.assertEqual(validation.json()[0]["severity"], "warning")
+
+        draft = self.create_default_draft()
+        payload = {**document, "base_revision": draft["revision"]}
+        payload["rounds"][0]["id"] = draft["rounds"][0]["id"]
+        saved = self.client.put(f"/api/drafts/{draft['id']}/snapshot", json=payload)
+
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()["validation_status"], "ready")
+        self.assertEqual(
+            [(issue["code"], issue["severity"]) for issue in saved.json()["issues"]],
+            [("prompt_absent", "warning")],
+        )
+
+    def test_blocking_issue_keeps_draft_incomplete(self):
+        document = self.validation_document()
+        document["rounds"][1]["scoring_points"][0]["operation"] = ""
+
+        validation = self.client.post("/api/drafts/validate", json=document)
+
+        self.assertEqual(validation.status_code, 200, validation.text)
+        blocking = [issue for issue in validation.json() if issue["code"] == "missing_operation"]
+        self.assertEqual(len(blocking), 1)
+        self.assertEqual(blocking[0]["severity"], "error")
+
+        draft = self.create_default_draft()
+        payload = {**document, "base_revision": draft["revision"]}
+        payload["rounds"][0]["id"] = draft["rounds"][0]["id"]
+        saved = self.client.put(f"/api/drafts/{draft['id']}/snapshot", json=payload)
+
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()["validation_status"], "incomplete")
+
     def test_specless_edge_probe_matrix_01_through_19(self):
         expected = (
             ("PROBE-01", "AUTH-01", "idempotency"),

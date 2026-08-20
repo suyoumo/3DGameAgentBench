@@ -479,6 +479,7 @@ async def _get_review_projection(
                 "round_position": round_position,
                 "checkpoint_id": checkpoint_id,
                 "artifact_sha256": selected_checkpoint["artifact_sha256"],
+                "entry_path": selected_checkpoint["entry_path"],
                 "generation": selected_execution["state_generation"] or 0,
             },
             "selected_preview_url": selected_checkpoint["preview_url"],

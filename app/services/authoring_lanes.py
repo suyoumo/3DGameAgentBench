@@ -6,6 +6,7 @@ import logging
 import math
 import os
 import shutil
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,6 +27,86 @@ logger = logging.getLogger(__name__)
 
 def _fault_hook(_boundary: str) -> None:
     """Test seam for simulating an interruption after a durable boundary."""
+
+
+# Every lane workspace is seeded with the repository's already-vendored three.js so a published
+# checkpoint is playable under the preview origin's `default-src 'self'`, which blocks a CDN.
+# Only the core build is seeded: `build/three.module.min.js` opens with
+# `import{...}from"./three.core.min.js"`, a relative specifier, so the two files must stay in the
+# same directory. The ~400-file `jsm/` addons tree is deliberately not seeded.
+WORKSPACE_VENDOR_DIR = "vendor/three"
+_THREE_SOURCE_ROOT = Path(__file__).parent.parent.parent / "benchmarks" / "_shared" / "three"
+WORKSPACE_VENDOR_SOURCES = {
+    "three.module.min.js": _THREE_SOURCE_ROOT / "build" / "three.module.min.js",
+    "three.core.min.js": _THREE_SOURCE_ROOT / "build" / "three.core.min.js",
+    "LICENSE": _THREE_SOURCE_ROOT / "LICENSE",
+}
+WORKSPACE_NOTE_NAME = "AGENTS.md"
+# States properties of the serving environment only. The round prompt is the sole owner of what
+# gets built, so nothing here may describe the deliverable or how to structure it.
+WORKSPACE_NOTE = (
+    "# Workspace environment\n"
+    "\n"
+    "This file records how the files in this workspace are served and run. It says nothing\n"
+    "about what to build; the round prompt is the only source for that.\n"
+    "\n"
+    "## There is no network at play time\n"
+    "\n"
+    "The result is served from a preview origin whose responses carry\n"
+    "`Content-Security-Policy: default-src 'self'`. Every script, stylesheet, image, font,\n"
+    "fetch and module import that is *loaded from a URL* must therefore resolve to a file inside\n"
+    "this workspace through a relative path. A reference to a CDN or any other remote host will\n"
+    "not load. Inline `<script>` and `<style>` blocks do run, so a single-file page is fine.\n"
+    "\n"
+    "## three.js is already vendored here\n"
+    "\n"
+    "three.js r185 (npm `three@0.185.1`) is present in this workspace:\n"
+    "\n"
+    "- `./vendor/three/three.module.min.js` - the ES module build; import it with that exact\n"
+    "  relative specifier.\n"
+    "- `./vendor/three/three.core.min.js` - imported by the build above and must stay beside it.\n"
+    "- `./vendor/three/LICENSE` - the upstream license.\n"
+    "\n"
+    "The `examples/jsm` addons (OrbitControls, GLTFLoader, the post-processing passes and the\n"
+    "rest) are not available here.\n"
+    "\n"
+    "Do not edit, move or delete anything under `vendor/`.\n"
+)
+
+
+def _seeded_file_matches(target: Path, expected_size: int) -> bool:
+    """Whether a seeded file is already in place, cheaply enough to check on every attempt."""
+    try:
+        return not target.is_symlink() and target.stat().st_size == expected_size
+    except OSError:
+        return False
+
+
+def seed_lane_workspace(workspace: Path) -> None:
+    """Place the offline three.js build and the environment note into one lane workspace.
+
+    A missing workspace is left alone on purpose. Recreating one here would erase the
+    `workspace_invalid` diagnosis that a cancelled round already depends on, and this change has
+    no business creating a workspace it did not provision. The note is written as bytes because
+    `write_text` would translate `\\n` to CRLF on Windows and make its hash host-dependent, which
+    would defeat recording it in the checkpoint manifest as a deterministic input.
+
+    Writing is skipped for a file already present at the expected size. This runs on every attempt
+    start, and rewriting a megabyte of three.js each time left the freshly written bytes being
+    scanned while the next step wanted the directory, which is the race `_publish_namespace_root`
+    already has to retry around.
+    """
+    if workspace.is_symlink() or not workspace.is_dir():
+        return
+    vendor = workspace / WORKSPACE_VENDOR_DIR
+    vendor.mkdir(parents=True, exist_ok=True)
+    for name, source in WORKSPACE_VENDOR_SOURCES.items():
+        target = vendor / name
+        if not _seeded_file_matches(target, source.stat().st_size):
+            shutil.copyfile(source, target)
+    note = WORKSPACE_NOTE.encode("utf-8")
+    if not _seeded_file_matches(workspace / WORKSPACE_NOTE_NAME, len(note)):
+        (workspace / WORKSPACE_NOTE_NAME).write_bytes(note)
 
 
 class LaneSetupError(ValueError):
@@ -87,11 +168,37 @@ def _marker_path(root: Path) -> Path:
     return root / ".authoring-lane-marker.json"
 
 
+_PUBLISH_RETRY_DELAYS = (0.05, 0.1, 0.2, 0.4)
+
+
+def _publish_namespace_root(staging_root: Path, final_root: Path) -> None:
+    """Rename a verified staging tree into its final name, absorbing a transient Windows handle.
+
+    Windows refuses a directory rename with ERROR_ACCESS_DENIED while any file inside the tree is
+    still open, and provisioning now writes the seeded three.js build there immediately before
+    this call, so a scanner reading those fresh megabytes can hold one for a few milliseconds
+    after the copy returns. The last attempt is deliberately unguarded: a durable denial, such as
+    a destination that already exists, must still surface as the OSError callers map to
+    `namespace_provisioning_failed`.
+    """
+    for delay in _PUBLISH_RETRY_DELAYS:
+        try:
+            os.replace(staging_root, final_root)
+            return
+        except PermissionError:
+            time.sleep(delay)
+    os.replace(staging_root, final_root)
+
+
 def _create_lane_namespace_directories(root: Path, ordinal: int) -> None:
     lane_root = root / f"lane-{ordinal}"
     lane_root.mkdir()
     for name in ("workspace", "state", "logs", "checkpoints"):
         (lane_root / name).mkdir()
+    # A missing vendor source raises FileNotFoundError, which `initialize_lane_set` already maps
+    # to `namespace_provisioning_failed`: provisioning fails closed rather than handing back a
+    # lane that can never serve a playable checkpoint.
+    seed_lane_workspace(lane_root / "workspace")
 
 
 def _provision_namespaces(
@@ -284,7 +391,9 @@ def _adapter_snapshot(spec: AuthoringAdapterSpec, version: str) -> dict:
         "binary": spec.binary,
         "argv": list(spec.argv),
         "prompt_transport": spec.prompt_transport,
+        "prompt_flag": spec.prompt_flag,
         "cwd_binding": spec.cwd_binding,
+        "cwd_flag": spec.cwd_flag,
         "environment_allowlist": list(spec.environment_allowlist),
         "version_probe_argv": list(spec.version_probe_argv),
         "capabilities": spec.capabilities,
@@ -382,7 +491,7 @@ async def initialize_lane_set(db: AsyncSession, draft_id: str, payload: Authorin
                 raise LaneSetupError("draft_not_found")
             if draft.revision != payload.base_revision:
                 raise LaneSetupError("stale_revision")
-            if draft.validation_status != "ready" or task_authoring._issues_from_draft(draft):
+            if draft.validation_status != "ready" or task_authoring.blocking_issues(task_authoring._issues_from_draft(draft)):
                 raise LaneSetupError("draft_not_ready")
             lane_set = AuthoringLaneSet(
                 id=lane_set_id,
@@ -417,7 +526,7 @@ async def initialize_lane_set(db: AsyncSession, draft_id: str, payload: Authorin
         final_root = _owned_root(lane_set_id)
         if final_root.exists():
             raise LaneSetupError("namespace_root_collision")
-        os.replace(staging_root, final_root)
+        _publish_namespace_root(staging_root, final_root)
         staging_root = None
         _verify_inventory(final_root, lane_set_id, request_marker, lane_inventory)
         interrupted = True
@@ -512,7 +621,7 @@ async def recover_authoring_lane_provisioning(
             request_marker = marker.get("request_marker") if marker else None
             if isinstance(request_marker, str) and request_marker:
                 try:
-                    os.replace(staging_root, final_root)
+                    _publish_namespace_root(staging_root, final_root)
                 except OSError:
                     # Windows reports a destination directory that already exists and a destination
                     # held open by another process with the same error, and the first case means a

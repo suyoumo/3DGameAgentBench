@@ -228,6 +228,15 @@ button:disabled { background: #222; color: #555; cursor: not-allowed; }
 .draft-card-open span, .draft-error { color: #aaa; font-size: 0.75rem; margin-top: 0.25rem; }
 .draft-card-actions { flex-wrap: wrap; justify-content: flex-end; }
 .draft-card-actions button { padding: 0.35rem 0.6rem; font-size: 0.75rem; }
+/* Hidden, never unmounted: the suites still read the cards through text_content/count/is_enabled while a
+   workspace is open, and unmounting would turn those assertions vacuous. */
+#draft-list.has-open-draft > .draft-list-header, #draft-list.has-open-draft > .draft-card { display: none; }
+.draft-current-task { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: baseline; min-width: 0; margin: 0.5rem 0; padding: 0.5rem 0.75rem; background: #1a1a1a; border: 1px solid #333; border-left: 3px solid #4a9eff; border-radius: 8px; }
+.draft-current-label { color: #888; font-size: 0.7rem; }
+.draft-current-title { flex: 1 1 200px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.draft-current-rounds { color: #aaa; font-size: 0.75rem; }
+.draft-current-toggle { flex: 0 0 auto; background: transparent; border: 1px solid #333; border-radius: 6px; padding: 0.2rem 0.5rem; color: #aaa; font-size: 0.7rem; white-space: nowrap; }
+.draft-current-toggle:hover, .draft-current-toggle:focus-visible { border-color: #4a9eff; color: #d9efff; }
 button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44336; }
 .draft-dialog-host { position: relative; z-index: 30; }
 .draft-dialog-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.7); display: grid; place-items: center; padding: 1rem; }
@@ -238,7 +247,12 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .draft-workspace { margin-top: 1rem; }
 .draft-workspace-header { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; background: #0f0f0f; padding: 0.75rem 0; }
 .draft-workspace-header label { flex: 1 1 260px; min-width: 0; color: #aaa; font-size: 0.75rem; }
-.draft-workspace-header label input { max-width: 100%; }
+.draft-workspace-header label input { width: 100%; max-width: 100%; }
+/* align-items: start, because the two captions differ in height and bottom alignment would put the two
+   buttons on different lines — the opposite of pairing each caption with its own button. */
+.draft-header-primary { margin-left: auto; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: start; gap: 0.5rem; min-width: 0; }
+.draft-header-action { display: grid; justify-items: end; gap: 0.25rem; min-width: 0; }
+.draft-header-action p, .draft-header-action .lane-entry-reason { text-align: right; }
 .draft-workspace-header p { font-size: 0.75rem; color: #aaa; }
 .draft-workspace-body { display: grid; grid-template-columns: 264px minmax(520px, 1fr) 300px; gap: 24px; }
 .draft-round-rail, .draft-editor, .scoring-point-card, .draft-validation, .draft-history { background: #1a1a1a; border: 1px solid #333; border-radius: 8px; padding: 0.75rem; }
@@ -247,24 +261,68 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .draft-round-item.selected { border-left: 3px solid #4a9eff; padding-left: 0.5rem; }
 .draft-round-select { width: 100%; text-align: left; background: transparent; padding: 0.25rem; }
 .draft-round-item p, .draft-helper, .lane-entry-reason { color: #aaa; font-size: 0.75rem; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.draft-round-actions { display: flex; flex-wrap: wrap; gap: 0.25rem; margin-top: 0.4rem; }
-.draft-round-actions button { font-size: 0.7rem; padding: 0.3rem 0.45rem; }
+.draft-round-actions-toggle { width: 100%; text-align: left; background: transparent; border: 1px solid #333; border-radius: 6px; margin-top: 6px; padding: 0.2rem 0.4rem; font-size: 0.68rem; color: #aaa; }
+.draft-round-actions-toggle:hover, .draft-round-actions-toggle:focus-visible { border-color: #4a9eff; color: #d9efff; }
+.draft-round-actions { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 6px; }
+/* A clip rather than display/hidden: the collapsed action buttons must stay in the accessibility tree
+   so a role lookup can still read their disabled state while the round rests. */
+.draft-round-item.actions-collapsed .draft-round-actions { max-height: 0; overflow: hidden; }
+.draft-round-actions button { font-size: 0.68rem; padding: 0.2rem 0.4rem; }
+/* Pushed to the end of its flex row so 删除本轮 never sits flush against 复制本轮. */
+.draft-round-actions button.destructive { margin-left: auto; }
+/* Scoped to the rail, so the draft-card delete, the scoring-point delete and every dialog confirm keep
+   the loud `button.destructive` treatment. Hover and focus still turn full red before a delete lands. */
+.draft-round-actions button.destructive { background: transparent; border: 1px solid #4a2626; color: #a06a6a; }
+.draft-round-actions button.destructive:hover, .draft-round-actions button.destructive:focus-visible { background: #3c1a1a; border-color: #f44336; color: #f44336; }
 .draft-editor { min-width: 0; }
 .draft-editor > label, .scoring-point-card label { display: block; color: #aaa; font-size: 0.75rem; margin: 0.6rem 0; }
 .draft-editor textarea { min-height: 144px; max-height: 320px; resize: vertical; white-space: pre-wrap; }
 .scoring-points { max-height: 600px; margin-top: 1rem; overflow-y: auto; }
 .scoring-points > h3 { display: inline-block; margin-right: 0.75rem; }
 .scoring-point-card { margin-top: 0.75rem; }
+.scoring-point-summary { display: flex; align-items: baseline; gap: 0.5rem; width: 100%; text-align: left; background: transparent; border: 1px solid #333; border-radius: 6px; padding: 0.2rem 0.4rem; font-size: 0.75rem; color: #aaa; }
+.scoring-point-summary:hover, .scoring-point-summary:focus-visible { border-color: #4a9eff; color: #d9efff; }
+/* Each span truncates to one line so a long author value cannot turn the row into a paragraph or push
+   the column wider than the workspace. */
+.scoring-point-summary > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.scoring-point-summary-id { flex: 0 1 auto; min-width: 0; color: #e0e0e0; }
+.scoring-point-summary-category { flex: 0 0 auto; }
+.scoring-point-summary-operation { flex: 1 1 auto; min-width: 0; }
+/* A clip rather than display/hidden: every collapsed point keeps its four controls mounted with live
+   values, which the suite reads on cards it never opens. */
+.scoring-point-card.is-collapsed .scoring-point-body { max-height: 0; overflow: hidden; }
+/* A collapsed card is a single summary row, so it must not keep paying the shared card padding and
+   margin; five of them at full cost push the open editor's neighbours out of the scroll container. */
+.scoring-point-card.is-collapsed { margin-top: 0.4rem; padding: 0.2rem; }
+/* The point fields are a different writing surface from the 本轮用户需求 prompt, which `.draft-editor
+   textarea` sizes at 144px. Equal specificity, later source order, so only the point fields shrink;
+   white-space: pre-wrap and resize: vertical still come from that rule and must not be redeclared. */
+.scoring-point-body textarea { min-height: 64px; max-height: 96px; overflow-y: auto; }
+.scoring-point-body label { margin: 0.35rem 0; }
 .draft-side-panel { min-width: 0; display: grid; gap: 0.75rem; align-content: start; }
 .draft-validation-list, .draft-history-content ol { max-height: 260px; overflow-y: auto; padding-left: 1.25rem; }
 .draft-validation-group { margin: 0.5rem 0; }
 .draft-validation-group > strong { display: block; margin-bottom: 0.25rem; }
 .draft-validation-group > ol { list-style: none; }
 .draft-validation-group > ol > li { display: flex; gap: 0.5rem; justify-content: space-between; align-items: start; margin: 0.25rem 0; }
+/* The row is a space-between flex line, so without this the 定位 label shrinks and wraps to two lines.
+   Only flex sizing is set here, so the 44px touch-target rule at ≤720px still wins. */
+.draft-validation-group > ol > li > button { flex: 0 0 auto; white-space: nowrap; }
+.draft-validation-summary { color: #e0e0e0; font-weight: 600; }
+.draft-validation-group > ol > li[data-severity="warning"] { color: #b3873f; font-size: 0.75rem; line-height: 1.5; }
+.draft-validation-group > ol > li[data-severity="warning"] > span::before { content: '提醒 · '; font-weight: 600; }
+.draft-validation-disclosure > summary { cursor: pointer; color: #aaa; font-size: 0.75rem; margin-top: 0.5rem; }
 .draft-history summary { cursor: pointer; font-weight: 600; }
 .draft-history-content { margin-top: 0.75rem; overflow-wrap: anywhere; }
 .draft-round-item p, .draft-helper, .lane-entry-reason { max-width: 100%; }
 .lane-entry { background: #12334d; border: 1px solid #4a9eff; color: #d9efff; }
+/* `.lane-entry` above would otherwise beat `button.primary` on source order, and `.lane-entry.primary`
+   would beat `button:disabled` on specificity and make a blocked entry point look live. */
+.lane-entry.primary { background: #4a9eff; border: 1px solid #4a9eff; color: #fff; }
+.lane-entry.primary:disabled { background: #222; border-color: #333; color: #555; }
+/* The explanation sits directly beneath the Lane button, in that button's own column, instead of being
+   truncated beside it or floating left of it. Overrides the shared muted-text rule without editing it. */
+.draft-workspace-header .lane-entry-reason { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.5; text-align: right; }
 .lane-workspace { margin-top: 1rem; }
 .lane-header { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; margin-bottom: 1rem; }
 .lane-breadcrumb { flex: 1 1 280px; font-weight: 600; overflow-wrap: anywhere; }
@@ -273,12 +331,29 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .lane-scoring-rail, .lane-selector, .lane-summary { min-width: 0; background: #1a1a1a; border: 1px solid #333; border-radius: 8px; padding: 0.75rem; }
 .lane-scoring-rail { max-height: 70vh; overflow-y: auto; }
 .lane-point { border-top: 1px solid #333; margin-top: 0.5rem; padding-top: 0.5rem; overflow-wrap: anywhere; }
-.lane-point p, .lane-adapter-card span, .lane-summary li { color: #aaa; font-size: 0.75rem; line-height: 1.45; }
+.lane-point p, .lane-adapter-detail, .lane-adapter-trust, .lane-summary li { color: #aaa; font-size: 0.75rem; line-height: 1.45; }
+.lane-summary li, .lane-summary p { overflow-wrap: anywhere; }
+.lane-round-group + .lane-round-group { margin-top: 0.5rem; }
+.lane-round-group > h4 { margin: 0; }
+.lane-round-toggle { width: 100%; text-align: left; background: transparent; border: 1px solid #333; border-radius: 6px; padding: 0.35rem 0.5rem; font: inherit; color: inherit; overflow-wrap: anywhere; }
+.lane-round-toggle:hover, .lane-round-toggle:focus-visible { border-color: #4a9eff; }
+/* Grid, so the first .lane-point's margin-top cannot collapse out of the clipped box. A clip rather than
+   display/hidden keeps every point string in innerText and addressable while collapsed. */
+.lane-round-points { display: grid; }
+.lane-round-group.is-collapsed .lane-round-points { max-height: 0; overflow: hidden; }
 .lane-selector { border-color: #4a9eff; }
 .lane-selection-count { color: #d9efff; font-weight: 600; margin: 0.4rem 0; }
-.lane-selector fieldset { display: grid; gap: 0.6rem; margin: 0.75rem 0; max-height: 440px; overflow-y: auto; }
-.lane-adapter-card { display: grid; grid-template-columns: auto 1fr; gap: 0.35rem 0.6rem; align-items: start; border: 1px solid #333; border-radius: 6px; padding: 0.65rem; }
-.lane-adapter-card span { grid-column: 2; overflow-wrap: anywhere; }
+.lane-selector fieldset { display: grid; gap: 0.6rem; margin: 0.75rem 0; min-width: 0; }
+.lane-adapter-choice { display: grid; gap: 0.35rem; min-width: 0; border: 1px solid #333; border-radius: 6px; padding: 0.65rem; }
+.lane-adapter-picked { display: grid; gap: 0.35rem; min-width: 0; }
+.lane-adapter-detail, .lane-adapter-trust { overflow-wrap: anywhere; }
+/* Chromium sizes a select to its widest option, so the cap is what keeps a long adapter name inside
+   the workspace column instead of pushing the page wider than the viewport. */
+.lane-selector select { width: 100%; max-width: 100%; box-sizing: border-box; }
+.lane-adapter-blocked { color: #aaa; font-size: 0.75rem; line-height: 1.45; margin: 0 0 0.75rem; max-height: 160px; overflow-y: auto; overflow-wrap: anywhere; padding-left: 1.25rem; }
+.lane-adapter-blocked span { display: block; }
+.lane-adapter-blocked-disclosure { margin: 0 0 0.75rem; }
+.lane-adapter-blocked-disclosure > summary { cursor: pointer; color: #aaa; font-size: 0.75rem; line-height: 1.45; overflow-wrap: anywhere; }
 .lane-summary { max-height: 70vh; overflow-y: auto; }
 .lane-summary details { margin-top: 0.75rem; overflow-wrap: anywhere; }
 .lane-provenance-card { border-top: 1px solid #333; margin-top: 0.75rem; padding-top: 0.75rem; overflow-wrap: anywhere; }
@@ -289,7 +364,22 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .lane-execution-log { max-height: 200px; margin: 0; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 .lane-execution iframe { border: 1px solid #333; min-height: 240px; width: 100%; }
 .lane-incomplete { color: #ffb74d; overflow-wrap: anywhere; }
-.lane-adapter-card code { display: inline-block; max-width: 100%; margin: 0.15rem 0.25rem 0.15rem 0; overflow-x: auto; vertical-align: middle; white-space: nowrap; }
+/* Long-horizon pipeline indicator: presentational only. flex-wrap plus min-width: 0 is what keeps a
+   680px viewport free of horizontal overflow. */
+.lh-steps { margin: 0 0 16px; }
+.lh-step-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.lh-step { flex: 1 1 200px; min-width: 0; display: grid; gap: 2px; padding: 8px 10px; border: 1px solid #333; border-left: 3px solid #333; border-radius: 6px; background: #1a1a1a; }
+.lh-step-index { font-size: 0.65rem; line-height: 1.2; color: #666; }
+.lh-step-title { font-size: 0.85rem; font-weight: 600; color: #777; }
+.lh-step-caption { font-size: 0.7rem; line-height: 1.4; color: #666; overflow-wrap: anywhere; }
+.lh-step.is-done { border-left-color: #3d6b3d; }
+.lh-step.is-done .lh-step-title { color: #99cc99; }
+.lh-step.is-active { border-color: #4a9eff; border-left-color: #4a9eff; background: #12233a; }
+.lh-step.is-active .lh-step-index { color: #b9d6f2; }
+.lh-step.is-active .lh-step-title { color: #e6f2ff; }
+.lh-step.is-active .lh-step-caption { color: #b9d6f2; }
+.lh-step.is-todo { opacity: 0.55; }
+.lh-step-next { margin-top: 4px; font-size: 0.72rem; line-height: 1.4; color: #d9efff; overflow-wrap: anywhere; }
 @media (max-width: 1199px) { .lane-workspace-body { grid-template-columns: 264px minmax(0, 1fr); } .lane-summary { grid-column: 1 / -1; } }
 @media (max-width: 899px) { .lane-workspace-body { grid-template-columns: 1fr; } .lane-scoring-rail { max-height: none; } .lane-summary { grid-column: auto; } .lane-entry { min-height: 44px; } }
 @media (max-width: 1199px) { .draft-workspace-body { grid-template-columns: 264px minmax(0, 1fr); } .draft-side-panel { grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
@@ -304,16 +394,40 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
     .draft-card-actions button { min-height: 44px; }
     #draft-mode-btn, #history-mode-btn { min-height: 44px; }
     .draft-round-actions button, .draft-validation-list button { min-height: 44px; }
-    .lane-header button, .lane-selector > button, .lane-selector input[type="checkbox"] { min-height: 44px; }
+    .draft-round-actions-toggle { min-height: 44px; }
+    .scoring-point-summary { min-height: 44px; }
+    .draft-validation-disclosure > summary { display: flex; align-items: center; min-height: 44px; }
+    .draft-current-toggle { min-height: 44px; }
+    .lane-adapter-blocked-disclosure > summary { display: flex; align-items: center; min-height: 44px; }
+    .lane-round-toggle { min-height: 44px; }
+    .lane-header button, .lane-selector > button, .lane-selector select { min-height: 44px; }
     .lane-selector > button { width: 100%; overflow-wrap: anywhere; }
     .lane-scoring-rail { display: flex; gap: 0.5rem; overflow-x: auto; overflow-y: visible; }
     .lane-scoring-rail > h3 { min-width: max-content; }
     .lane-scoring-rail > section { min-width: 220px; }
     .lane-execution-log { max-height: 176px; }
+    .lh-step { flex-basis: 100%; }
+}
+
+/* At phone widths the five stacked steps own the whole first screen, so only the current one is given
+   vertical space and it is laid out as one wrapping line: number, name, next-action sentence. The other
+   four are clipped, not unmounted — every step stays attached with its text intact, so anything reading
+   the indicator through innerText or the accessibility tree still finds all five. */
+@media (max-width: 680px) {
+    .lh-step-list { gap: 0; }
+    .lh-step:not(.is-active) { max-height: 0; padding: 0; border-width: 0; overflow: hidden; }
+    .lh-step.is-active { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 6px; row-gap: 2px; }
+    .lh-step.is-active > span { min-width: 0; }
+    .lh-step.is-active .lh-step-caption { flex: 0 0 0; max-height: 0; overflow: hidden; }
+    .lh-step-next { margin-top: 0; }
 }
 
 /* Phase 3 lane execution: lane-first, bounded, and keyboard-safe. */
-.lane-workspace { overflow-x: hidden; }
+/* `clip` rather than `hidden`: a `hidden` axis forces the other axis from `visible` to `auto`, which
+   made this element the scroll container for everything inside it and stopped the review player's
+   `position: sticky` from ever engaging. `clip` bounds the same horizontal overflow and leaves the
+   vertical axis alone, so the page remains the scroller. */
+.lane-workspace { overflow-x: clip; overflow-y: visible; }
 .lane-header { align-items: baseline; }
 .lane-breadcrumb { font-size: 20px; font-weight: 600; line-height: 1.2; }
 .lane-status { font-size: 14px; line-height: 1.5; }
@@ -472,6 +586,27 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .automated-evidence.model_judge summary { color: #b388ff; }
 .reviewer-required, .review-operation-status, .review-blocking-code { color: #f44336; }
 .authoring-review-workspace :focus-visible { outline: 2px solid #4a9eff; outline-offset: 2px; }
+/* Scoring needs the behaviour and its verdict on screen together. Stacked, round 1's six points put
+   ~2600px between the player and the controls that record what it showed. The DOM order stays
+   single-column; only explicit grid placement differs, so nothing in the review markup moves. */
+@media (min-width: 1280px) {
+    .authoring-review-workspace { grid-template-columns: minmax(440px, 40%) minmax(0, 1fr); column-gap: 24px; align-items: start; }
+    .authoring-review-workspace > h2 { grid-area: 1 / 1 / 2 / -1; }
+    .review-workspace-header { grid-area: 2 / 1 / 3 / -1; }
+    .review-selector { grid-area: 3 / 1 / 4 / 2; }
+    /* The player and the verdict rows share row 4, so that row is as tall as the rows themselves.
+       That is what gives the pinned player somewhere to travel: a sticky grid item can only move
+       inside its own area, and spanning rows distributes height in ways this layout cannot rely on.
+       Pinning inside the section also keeps it from floating over the export step below. */
+    .checkpoint-review-preview { grid-area: 4 / 1 / 5 / 2; align-self: start; position: sticky; top: 16px; max-height: calc(100vh - 32px); }
+    .checkpoint-review-preview iframe { height: min(52vh, 520px); }
+    .manual-review-grid { grid-area: 4 / 2 / 5 / -1; }
+    .final-regression-review { grid-area: 5 / 1 / 6 / -1; }
+    /* A two-lane row's lead plus two cells needs ~900px, more than the verdict column has, so the
+       lead spans and the two lanes stay beside each other, which is the point of comparing them. */
+    .manual-review-row:not(.single-lane) { grid-template-columns: repeat(2, minmax(300px, 1fr)); }
+    .manual-review-row:not(.single-lane) .manual-review-lead { grid-column: 1 / -1; }
+}
 @media (max-width: 1023px) { .manual-review-scroll, .manual-review-grid { overflow-x: auto; } }
 @media (max-width: 679px) {
     .review-selector, .checkpoint-review-preview, .manual-review-grid, .final-regression-review { padding: 16px; }
