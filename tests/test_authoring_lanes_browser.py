@@ -171,7 +171,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             })();
         """)
         page.goto(self.origin, wait_until="networkidle")
-        page.get_by_role("button", name="\u957f\u7a0b Long-Horizon").click()
+        page.get_by_role("button", name="\u6784\u5efa\u9898\u76ee").click()
         page.get_by_role("button", name=document["title"], exact=True).click()
         page.get_by_role("button", name="配置对比 Lane").wait_for()
         return context, page
@@ -207,6 +207,22 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             {"id": "fixture-second", "display_name": "Fixture Second", "kind": "built_in", "available": True, "eligible": True, "version": "fixture-two 1.0", "argv": ["--safe-two"], "prompt_transport": "stdin", "cwd_binding": "workspace", "version_probe_argv": ["--version"], "environment_policy_id": "fixture-policy-two", "environment_allowlist": ["FIXTURE_TWO"]},
         ]}
 
+    def test_build_stage_prefers_eligible_codex_adapter_without_text_input(self):
+        adapters = self._two_adapters()
+        adapters["adapters"][1].update({"id": "codex-gpt-5-6-sol", "display_name": "Codex GPT-5.6-Sol"})
+        context, page = self._page(adapters=adapters)
+        try:
+            page.get_by_role("button", name="配置对比 Lane").click()
+            picker = page.locator("[data-ui='lane-adapter-select-1']")
+            picker.wait_for()
+            self.assertEqual(picker.input_value(), "codex-gpt-5-6-sol")
+            self.assertEqual(page.evaluate("draftState.authoringStage"), "build")
+            self.assertEqual(page.locator("#authoring-build-tab").get_attribute("aria-selected"), "true")
+            self.assertIn("Codex GPT-5.6-Sol", page.locator("[data-ui='codex-build-status']").inner_text())
+            self.assertTrue(page.get_by_role("button", name="初始化 Lane 1").is_enabled())
+        finally:
+            context.close()
+
     def test_two_lane_selection_initializes_reloads_and_server_get_reopens(self):
         context, page = self._page(lane_set=self._two_lane_set(), adapters=self._two_adapters())
         try:
@@ -224,7 +240,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             self.assertEqual(binding["adapter_ids"], ["fixture-built-in", "fixture-second"])
             self.assertEqual(page.locator("article.execution-lane-card").count(), 2)
             page.reload(wait_until="networkidle")
-            page.get_by_role("button", name="长程 Long-Horizon").click()
+            page.get_by_role("button", name="构建题目").click()
             page.get_by_role("button", name="Lane-ready task").click()
             page.get_by_role("button", name="配置对比 Lane").click()
             page.locator("article.execution-lane-card[data-lane='lane-2']").wait_for()
@@ -245,7 +261,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             page.get_by_role("button", name="初始化 Lane 1").click()
             page.locator("article.execution-lane-card [data-ui='lane-status']").filter(has_text="第 1 轮：就绪").wait_for()
             page.get_by_role("button", name="返回任务草稿").click()
-            page.get_by_role("button", name="长程 Long-Horizon").click()
+            page.get_by_role("button", name="构建题目").click()
             # Draft A is still open, so the list is collapsed to the current-task bar. Reveal it before
             # switching drafts; the toggle never re-renders the list, so it cannot trip the dirty guard.
             page.locator("[data-ui='draft-list-toggle']").click()
@@ -311,7 +327,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             self.assertEqual(page.locator("text=Lane 2").count(), 0)
             self.assertEqual(page.locator("text=opaque-state").count(), 1)
             page.reload(wait_until="networkidle")
-            page.get_by_role("button", name="\u957f\u7a0b Long-Horizon").click()
+            page.get_by_role("button", name="\u6784\u5efa\u9898\u76ee").click()
             page.get_by_role("button", name="Lane-ready task").click()
             page.get_by_role("button", name="配置对比 Lane").click()
             page.locator("article.execution-lane-card [data-ui='lane-status']").filter(has_text="第 1 轮：就绪").wait_for()

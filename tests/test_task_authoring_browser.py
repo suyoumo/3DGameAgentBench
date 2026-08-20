@@ -681,7 +681,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             }
         })""")
         if enter_drafts:
-            page.get_by_role("button", name="长程 Long-Horizon").click()
+            page.get_by_role("button", name="构建题目").click()
             if open_first and drafts:
                 page.get_by_role("button", name=drafts[0]["title"]).click()
                 page.get_by_label("任务名称").wait_for()
@@ -697,6 +697,34 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
         """
         if page.locator("#draft-list.has-open-draft").count():
             page.locator("[data-ui='draft-list-toggle']").click()
+
+    def test_builder_is_an_independent_two_stage_page_before_long_horizon_history(self):
+        context, page = self._page(enter_drafts=False, open_first=False)
+        try:
+            navigation = page.locator(".nav-btn").evaluate_all(
+                "buttons => buttons.map(button => [button.dataset.view, button.textContent.trim()])"
+            )
+            self.assertEqual(
+                navigation[:4],
+                [["create", "New Eval"], ["tasks", "Tasks"], ["authoring", "构建题目"], ["longhorizon", "长程 Long-Horizon"]],
+            )
+
+            page.get_by_role("button", name="构建题目").click()
+            self.assertTrue(page.locator("#authoring-section").is_visible())
+            self.assertEqual(page.get_by_role("tab").count(), 2)
+            self.assertIn("轮次任务", page.locator("#authoring-task-tab").inner_text())
+            self.assertIn("Codex 构建与试玩", page.locator("#authoring-build-tab").inner_text())
+            page.locator("#authoring-build-tab").click()
+            self.assertTrue(page.locator("#authoring-build-panel").is_visible())
+            self.assertIn("先选择一个轮次任务", page.locator("#authoring-build-empty").inner_text())
+
+            page.get_by_role("button", name="长程 Long-Horizon").click()
+            self.assertTrue(page.locator("#longhorizon-section").is_visible())
+            self.assertFalse(page.locator("#authoring-section").is_visible())
+            self.assertFalse(page.locator("#draft-list").is_visible())
+            self.assertIn("新题目请从“构建题目”开始", page.locator("#longhorizon-section").inner_text())
+        finally:
+            context.close()
 
     def test_stale_create_completion_cannot_replace_newer_dirty_draft(self):
         context, page = self._page()
@@ -970,7 +998,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
 
             page.get_by_role("button", name="Draft A").click()
             page.get_by_label("任务名称").fill("Mode draft")
-            page.get_by_role("button", name="实验历史").click()
+            page.get_by_role("button", name="长程 Long-Horizon").click()
             self.assertTrue(page.get_by_role("dialog", name="未保存的更改").is_visible())
             page.get_by_role("button", name="取消").click()
             self.assertTrue(page.get_by_label("任务名称").is_visible())
@@ -1112,9 +1140,9 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             page.get_by_role("button", name="Tasks").click()
             page.get_by_role("dialog", name="未保存的更改").get_by_role("button", name="取消").click()
 
-            self.assertTrue(page.locator('#longhorizon-section').is_visible())
+            self.assertTrue(page.locator('#authoring-section').is_visible())
             self.assertEqual(page.locator('.nav-btn.active').count(), 1)
-            self.assertEqual(page.locator('.nav-btn.active').get_attribute('data-view'), 'longhorizon')
+            self.assertEqual(page.locator('.nav-btn.active').get_attribute('data-view'), 'authoring')
         finally:
             context.close()
 
@@ -1222,7 +1250,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             13: lambda: self.assertGreaterEqual(page.locator('.scoring-point-card').count(), 1),
             14: lambda: self.assertTrue(page.locator('#draft-validation').is_visible()),
             15: lambda: self.assertTrue(page.locator('#draft-history').is_visible()),
-            16: lambda: self.assertTrue(page.locator('#draft-mode-btn').is_enabled()),
+            16: lambda: self.assertTrue(page.locator('#authoring-task-tab').is_enabled()),
             17: lambda: self.assertTrue(page.get_by_role('dialog').is_visible()),
             18: lambda: self.assertTrue(page.locator('#draft-list').is_visible()),
             19: lambda: self.assertTrue(page.locator('#draft-workspace').is_visible()),
@@ -1231,7 +1259,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             22: lambda: self.assertGreaterEqual(page.locator('.scoring-points').count(), 1),
             23: lambda: self.assertTrue(page.locator('#draft-validation').is_visible()),
             24: lambda: self.assertTrue(page.locator('#draft-history').is_visible()),
-            25: lambda: self.assertTrue(page.locator('#history-mode-btn').is_enabled()),
+            25: lambda: self.assertTrue(page.locator('.nav-btn[data-view="longhorizon"]').is_enabled()),
             26: lambda: self.assertTrue(page.get_by_role('dialog').is_visible()),
         }
         if number in checks:
@@ -1248,7 +1276,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
         elif number in {41, 46, 55, 57}:
             self.assertTrue(page.locator('[data-draft-field="prompt"]').first.is_editable())
         elif number in {47, 61}:
-            self.assertTrue(page.locator('#draft-mode-btn').is_enabled())
+            self.assertTrue(page.locator('#authoring-task-tab').is_enabled())
         elif number in {48, 62}:
             self.assertTrue(page.get_by_role('dialog').is_visible())
         else:
@@ -1327,7 +1355,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             context, page = self._page(drafts=drafts, open_first=False)
             try:
                 page.set_viewport_size(row["expectation"]["value"]["viewports"][0])
-                page.get_by_role("button", name="长程 Long-Horizon").click()
+                page.get_by_role("button", name="构建题目").click()
                 page.locator("#draft-list h3").wait_for()
                 return page.locator("#draft-list .draft-card").count()
             finally:
@@ -1398,7 +1426,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             drafts=[draft], history_items=history, validation_issues=issues, open_first=False,
         )
         page.set_viewport_size(viewport)
-        page.get_by_role("button", name="长程 Long-Horizon").click()
+        page.get_by_role("button", name="构建题目").click()
         page.get_by_role("button", name=draft["title"], exact=True).click()
         page.get_by_label("任务名称").wait_for()
         return context, page
@@ -1493,18 +1521,18 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
         context, page = self._page(drafts=[self._draft("ui61", "移动模式草稿")], open_first=False)
         try:
             page.set_viewport_size({"width": width, "height": 800})
-            page.get_by_role("button", name="长程 Long-Horizon").click()
-            draft_mode = page.get_by_role("button", name="任务草稿", exact=True)
-            history_mode = page.get_by_role("button", name="实验历史", exact=True)
+            page.get_by_role("button", name="构建题目").click()
+            draft_mode = page.get_by_role("tab", name="轮次任务", exact=False)
+            history_mode = page.get_by_role("tab", name="Codex 构建与试玩", exact=False)
             history_mode.focus()
             history_mode.press("Enter")
-            history_active = "primary" in (history_mode.get_attribute("class") or "")
+            history_active = "is-active" in (history_mode.get_attribute("class") or "")
             draft_mode.focus()
             draft_mode.press("Enter")
             return {
                 "labels": [draft_mode.text_content(), history_mode.text_content()],
                 "history_active": history_active,
-                "draft_active": "primary" in (draft_mode.get_attribute("class") or ""),
+                "draft_active": "is-active" in (draft_mode.get_attribute("class") or ""),
                 "min_heights": [draft_mode.bounding_box()["height"], history_mode.bounding_box()["height"]],
                 "page_fits": page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"),
                 "width": width,
@@ -1516,7 +1544,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
         context, page = self._page(drafts=[self._long_draft("ui62", title)], open_first=False)
         try:
             page.set_viewport_size({"width": 680, "height": 800})
-            page.get_by_role("button", name="长程 Long-Horizon").click()
+            page.get_by_role("button", name="构建题目").click()
             page.locator(".draft-card-actions .destructive").click()
             dialog = page.get_by_role("dialog")
             dialog.wait_for()
@@ -1547,7 +1575,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
         page.on("dialog", lambda dialog: (dialogs.append(dialog.type), dialog.dismiss()))
         try:
             page.set_viewport_size({"width": 1280, "height": 800})
-            page.get_by_role("button", name="长程 Long-Horizon").click()
+            page.get_by_role("button", name="构建题目").click()
             page.wait_for_timeout(150)
             self._reveal_draft_list(page)
             title = page.locator(".draft-card-open strong").first
@@ -1662,7 +1690,8 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
 
     def test_ui_61_mobile_mode_labels_contract(self):
         sample = self._sample_ui61_mode_labels()
-        self.assertEqual(sample["labels"], ["任务草稿", "实验历史"])
+        self.assertIn("轮次任务", sample["labels"][0])
+        self.assertIn("Codex 构建与试玩", sample["labels"][1])
         self.assertTrue(sample["history_active"] and sample["draft_active"] and sample["page_fits"])
         self.assertTrue(all(height >= 44 for height in sample["min_heights"]))
 
@@ -1706,7 +1735,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             "payload => { window.__authoringTest.drafts = [payload.draft]; window.__authoringTest.historyItems = payload.history; }",
             {"draft": draft, "history": history_items},
         )
-        page.get_by_role("button", name="任务草稿", exact=True).click()
+        page.get_by_role("tab", name="轮次任务", exact=False).click()
         self._reveal_draft_list(page)
         page.get_by_role("button", name=draft["title"], exact=True).wait_for()
         page.get_by_role("button", name=draft["title"], exact=True).click()
@@ -1868,7 +1897,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
                 for draft in drafts:
                     draft["validation_status"] = "ready"
                 page.evaluate("drafts => { window.__authoringTest.drafts = drafts; }", drafts)
-                page.get_by_role("button", name="任务草稿", exact=True).click()
+                page.get_by_role("tab", name="轮次任务", exact=False).click()
                 page.locator("#draft-list h3").wait_for()
                 page.wait_for_function(
                     "count => document.querySelectorAll('#draft-list .draft-card').length === count",
@@ -1944,18 +1973,18 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
         )
         try:
             page.set_viewport_size(viewport)
-            page.get_by_role("button", name="长程 Long-Horizon").click()
+            page.get_by_role("button", name="构建题目").click()
             page.locator("#draft-list h3").wait_for()
             surface = row["surface"]
             if surface == "modes":
-                draft_mode = page.get_by_role("button", name="任务草稿", exact=True)
-                history_mode = page.get_by_role("button", name="实验历史", exact=True)
+                draft_mode = page.get_by_role("tab", name="轮次任务", exact=False)
+                history_mode = page.get_by_role("tab", name="Codex 构建与试玩", exact=False)
                 history_mode.focus()
                 return {
                     "draft_name": draft_mode.count() == 1,
                     "history_name": history_mode.count() == 1,
-                    "history_focused": page.evaluate("document.activeElement === document.getElementById('history-mode-btn')"),
-                    "active_text": page.locator("#draft-mode-btn").text_content(),
+                    "history_focused": page.evaluate("document.activeElement === document.getElementById('authoring-build-tab')"),
+                    "active_text": page.locator("#authoring-task-tab strong").text_content(),
                     "draft_height": draft_mode.bounding_box()["height"],
                     "history_height": history_mode.bounding_box()["height"],
                     "page_fits": page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"),
@@ -2055,7 +2084,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
         elif surface == "modes":
             sample = samples[0]
             self.assertTrue(sample["draft_name"] and sample["history_name"] and sample["history_focused"])
-            self.assertEqual(sample["active_text"], "任务草稿")
+            self.assertEqual(sample["active_text"], "轮次任务")
             self.assertGreaterEqual(sample["draft_height"], 44)
             self.assertGreaterEqual(sample["history_height"], 44)
             self.assertTrue(sample["page_fits"])
@@ -2069,7 +2098,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
         context, page = self._page(drafts=self._fixture_drafts(fixture), open_first=False)
         try:
             page.set_viewport_size(viewport)
-            page.get_by_role("button", name="长程 Long-Horizon").click()
+            page.get_by_role("button", name="构建题目").click()
             page.locator("#draft-list h3").wait_for()
             page.wait_for_timeout(150)
             title = page.locator(".draft-card-open strong").first
@@ -2219,7 +2248,8 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
     def _perform_ui_actions(self, page, actions, *, held_response=None, open_response=True):
         for action in actions:
             if action["kind"] == "nav_click":
-                page.get_by_role("button", name=action["name"]).click()
+                name = "构建题目" if action["name"] == "长程 Long-Horizon" else action["name"]
+                page.get_by_role("button", name=name).click()
                 if held_response != "list":
                     page.locator("#draft-list h3").wait_for()
             elif action["kind"] == "button_click":
@@ -2251,9 +2281,9 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             elif action["kind"] == "edit_partial_point":
                 page.get_by_label("操作").first.fill("Inspect the absence.")
             elif action["kind"] == "history_mode_click":
-                page.get_by_role("button", name="实验历史").click()
+                page.get_by_role("button", name="长程 Long-Horizon").click()
             elif action["kind"] == "draft_mode_click":
-                page.locator("#draft-mode-btn").click()
+                page.get_by_role("button", name="构建题目").click()
                 page.locator("#draft-list h3").wait_for()
             elif action["kind"] == "confirm_delete":
                 page.get_by_role("dialog").locator(".destructive").click()
@@ -2271,7 +2301,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
         workspace_observables = {"populated_rail", "populated_points", "validation_focus", "history_facts", "partial_card", "incomplete_editor", "incomplete_rail", "partial_round", "partial_point", "many_issues", "partial_history"}
         if observable["kind"] in workspace_observables and page.get_by_label("任务名称").count() != 1:
             return {"surface": "not-ready"}
-        if observable["kind"] != "empty_list" and not page.locator("#longhorizon-section").is_visible():
+        if observable["kind"] not in {"empty_list", "mode_loading", "mode_error"} and not page.locator("#authoring-section").is_visible():
             return {"surface": "not-ready"}
         if observable["kind"] == "empty_list":
             return {
@@ -2387,10 +2417,10 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             history = page.locator("#draft-history")
             return {"copy": text_or_none(history.locator(".draft-history-content p")), "retry": text_or_none(history.get_by_role("button", name="重新加载编辑历史")), "editable": page.get_by_label("本轮用户需求").is_editable()}
         if observable["kind"] == "mode_loading":
-            return {"copy": text_or_none(page.locator("#exp-list")), "history_active": "primary" in (page.locator("#history-mode-btn").get_attribute("class") or ""), "drafts_selectable": page.locator("#draft-mode-btn").is_enabled()}
+            return {"copy": text_or_none(page.locator("#exp-list")), "history_active": page.locator('.nav-btn[data-view="longhorizon"].active').count() == 1, "drafts_selectable": page.locator('.nav-btn[data-view="authoring"]').is_enabled()}
         if observable["kind"] == "mode_error":
             experiments = page.locator("#exp-list")
-            return {"copy": text_or_none(experiments.locator(".draft-error")), "retry": text_or_none(experiments.get_by_role("button", name="重新加载当前模式")), "drafts_selectable": page.locator("#draft-mode-btn").is_enabled()}
+            return {"copy": text_or_none(experiments.locator(".draft-error")), "retry": text_or_none(experiments.get_by_role("button", name="重新加载当前模式")), "drafts_selectable": page.locator('.nav-btn[data-view="authoring"]').is_enabled()}
         if observable["kind"] == "delete_loading":
             dialog = page.get_by_role("dialog")
             return {"copy": text_or_none(dialog.locator("[aria-live]")), "target": text_or_none(dialog.locator("p").first), "enabled_actions": dialog.locator("button:enabled").count()}

@@ -21,7 +21,7 @@ let judgeLog = {};
 let modelOutput = {};  // run_id -> array of output lines
 let draftState = {
     drafts: [], active: null, dirty: false, saving: false, editGeneration: 0,
-    openSequence: 0, historySequence: 0, listSequence: 0, longHorizonMode: null,
+    openSequence: 0, historySequence: 0, listSequence: 0, longHorizonMode: null, authoringStage: 'tasks',
     blockedDeleteId: null, workspaceGeneration: 0,
     laneMode: false, laneSequence: 0, laneTargetId: null, laneAdapters: [], laneSelection: [],
     laneSet: null, laneBinding: null, laneExecution: null, laneEventGeneration: 0, laneStatus: '', lanePending: false, lanePendingById: {}, laneReadError: false, laneNeedsRefresh: false,
@@ -79,7 +79,7 @@ document.querySelectorAll('.nav-btn').forEach(btn => {
 });
 
 function showView(view) {
-    if (view !== 'longhorizon' && draftState.active && draftState.dirty) {
+    if (view !== 'authoring' && draftState.active && draftState.dirty) {
         guardDraftNavigation(() => showViewNow(view), document.activeElement);
         return;
     }
@@ -87,7 +87,7 @@ function showView(view) {
 }
 
 function showViewNow(view) {
-    if (view !== 'longhorizon' && draftState.longHorizonMode === 'drafts') {
+    if (view !== 'authoring' && draftState.longHorizonMode === 'drafts') {
         draftState.longHorizonMode = null;
         draftState.listSequence += 1;
     }
@@ -95,7 +95,8 @@ function showViewNow(view) {
     if (eventSource) { eventSource.close(); eventSource = null; }
     if (view === 'create') { document.getElementById('create-section').classList.remove('hidden'); renderNewEvalVersionContext(); }
     else if (view === 'tasks') { document.getElementById('tasks-section').classList.remove('hidden'); loadTasks(); }
-    else if (view === 'longhorizon') { document.getElementById('longhorizon-section').classList.remove('hidden'); setLongHorizonMode('drafts'); }
+    else if (view === 'authoring') { document.getElementById('authoring-section').classList.remove('hidden'); setLongHorizonModeNow('drafts'); }
+    else if (view === 'longhorizon') { document.getElementById('longhorizon-section').classList.remove('hidden'); setLongHorizonModeNow('history'); }
     else if (view === 'expdetail') document.getElementById('exp-detail-section').classList.remove('hidden');
     else if (view === 'leaderboard') { document.getElementById('leaderboard-section').classList.remove('hidden'); loadLeaderboard(); }
     else if (view === 'benchmarks') { document.getElementById('benchmarks-section').classList.remove('hidden'); loadSuites(); }
@@ -119,14 +120,90 @@ function setLongHorizonModeNow(mode) {
     const draftsMode = mode === 'drafts';
     draftState.longHorizonMode = mode;
     if (!draftsMode) draftState.listSequence += 1;
-    document.getElementById('draft-mode-btn').classList.toggle('primary', draftsMode);
-    document.getElementById('history-mode-btn').classList.toggle('primary', !draftsMode);
-    document.getElementById('draft-list').classList.toggle('hidden', !draftsMode);
-    document.getElementById('draft-workspace').classList.toggle('hidden', !draftsMode || !draftState.active);
-    document.getElementById('exp-list').classList.toggle('hidden', draftsMode);
     renderPipelineSteps();
-    if (draftsMode) loadDrafts();
+    if (draftsMode) {
+        syncAuthoringStageShell();
+        if (draftState.authoringStage === 'build') renderAuthoringBuildStage();
+        else loadDrafts();
+    }
     else loadExperiments();
+}
+
+function authoringDraftReady(draft = draftState.active) {
+    return Boolean(draft && !draftState.dirty && draft.validation_status === 'ready' && !blockingDraftIssues(draft).length);
+}
+
+function syncAuthoringStageShell() {
+    const stage = draftState.authoringStage === 'build' ? 'build' : 'tasks';
+    const taskTab = document.getElementById('authoring-task-tab');
+    const buildTab = document.getElementById('authoring-build-tab');
+    const taskPanel = document.getElementById('authoring-task-panel');
+    const buildPanel = document.getElementById('authoring-build-panel');
+    const workspace = document.getElementById('draft-workspace');
+    if (!taskTab || !buildTab || !taskPanel || !buildPanel || !workspace) return;
+    [[taskTab, stage === 'tasks'], [buildTab, stage === 'build']].forEach(([tab, active]) => {
+        tab.classList.toggle('is-active', active);
+        tab.setAttribute('aria-selected', active ? 'true' : 'false');
+        tab.tabIndex = active ? 0 : -1;
+    });
+    taskPanel.classList.toggle('hidden', stage !== 'tasks');
+    buildPanel.classList.toggle('hidden', stage !== 'build');
+    (stage === 'tasks' ? taskPanel : buildPanel).appendChild(workspace);
+}
+
+function setAuthoringStage(stage) {
+    if (stage === 'build' && draftState.active && draftState.dirty) {
+        guardDraftNavigation(() => setAuthoringStageNow(stage), document.activeElement);
+        return;
+    }
+    setAuthoringStageNow(stage);
+}
+
+function setAuthoringStageNow(stage) {
+    draftState.authoringStage = stage === 'build' ? 'build' : 'tasks';
+    if (draftState.authoringStage === 'tasks' && draftState.laneMode) resetLaneMode();
+    syncAuthoringStageShell();
+    renderPipelineSteps();
+    if (draftState.authoringStage === 'build') renderAuthoringBuildStage();
+    else {
+        document.getElementById('authoring-build-empty')?.replaceChildren();
+        renderDraftWorkspace();
+        loadDrafts();
+    }
+}
+
+function renderAuthoringBuildStage() {
+    const empty = document.getElementById('authoring-build-empty');
+    const workspace = document.getElementById('draft-workspace');
+    if (!empty || !workspace) return;
+    empty.replaceChildren();
+    if (authoringDraftReady()) {
+        empty.classList.add('hidden');
+        workspace.classList.remove('hidden');
+        if (draftState.laneMode) renderLaneWorkspace();
+        else enterLaneMode();
+        return;
+    }
+    empty.classList.remove('hidden');
+    workspace.classList.add('hidden');
+    const card = document.createElement('section');
+    card.className = 'authoring-build-gate';
+    const state = document.createElement('span');
+    state.className = 'authoring-build-gate-state';
+    state.textContent = draftState.active ? 'NEEDS ATTENTION' : 'SELECT A TASK';
+    const title = document.createElement('h3');
+    title.textContent = draftState.active ? '先完成并保存轮次任务' : '先选择一个轮次任务';
+    const body = document.createElement('p');
+    body.textContent = draftState.active
+        ? 'Codex 只会读取已保存且通过格式检查的轮次。返回后补齐任务与评分点，再进入这里构建。'
+        : '构建页会沿用你在第一步选中的草稿，并从第 1 轮开始生成 cp1。';
+    const action = document.createElement('button');
+    action.type = 'button';
+    action.className = 'primary';
+    action.textContent = draftState.active ? '返回轮次任务继续编辑' : '去选择轮次任务';
+    action.addEventListener('click', () => setAuthoringStage('tasks'));
+    card.append(state, title, body, action);
+    empty.appendChild(card);
 }
 
 async function createDraft() {
@@ -819,6 +896,11 @@ function laneStorageKey(draft) {
     return `authoring-lane-set:${draft.id}:${draft.revision}`;
 }
 
+function adapterIsCodex(adapter) {
+    const identity = `${adapter?.id || ''} ${adapter?.display_name || ''}`.toLowerCase();
+    return identity.includes('codex');
+}
+
 function laneOperationIsCurrent(sequence, draft) {
     return draftState.laneMode && sequence === draftState.laneSequence
         && draftState.laneTargetId === draft.id
@@ -851,8 +933,14 @@ async function enterLaneMode() {
         const data = await response.json();
         if (!laneOperationIsCurrent(sequence, draft)) return;
         draftState.laneAdapters = data.adapters || [];
+        const codex = draftState.laneAdapters.find(adapter => adapter.eligible && adapterIsCodex(adapter));
+        if (!draftState.laneSelection.length && codex) draftState.laneSelection = [codex.id];
         draftState.laneNeedsRefresh = false;
-        draftState.laneStatus = data.registry_status === 'empty' ? '\u5c1a\u672a\u6ce8\u518c\u9002\u914d\u5668\uff0c\u8bf7\u6ce8\u518c\u540e\u91cd\u8bd5\u3002' : data.registry_status === 'unavailable' ? '\u6ca1\u6709\u53ef\u7528\u4e8e\u521d\u59cb\u5316\u7684\u9002\u914d\u5668\uff0c\u53ef\u5237\u65b0\u67e5\u770b\u539f\u56e0\u3002' : '';
+        draftState.laneStatus = data.registry_status === 'empty'
+            ? '\u5c1a\u672a\u6ce8\u518c\u9002\u914d\u5668\uff0c\u8bf7\u6ce8\u518c Codex \u540e\u91cd\u8bd5\u3002'
+            : data.registry_status === 'unavailable'
+            ? '\u6ca1\u6709\u53ef\u7528\u4e8e\u521d\u59cb\u5316\u7684\u9002\u914d\u5668\uff1b\u8bf7\u6ce8\u518c\u6216\u542f\u7528 Codex\uff0c\u4e5f\u53ef\u5237\u65b0\u67e5\u770b\u539f\u56e0\u3002'
+            : codex ? '\u5df2\u81ea\u52a8\u9009\u4e2d Codex\uff1b\u786e\u8ba4\u540e\u5373\u53ef\u521d\u59cb\u5316\u3002' : '\u672a\u627e\u5230\u53ef\u7528\u7684 Codex \u9002\u914d\u5668\u3002\u8bf7\u68c0\u67e5\u6ce8\u518c\u4e0e\u5b89\u5168\u80fd\u529b\u3002';
         const storedBinding = localStorage.getItem(laneStorageKey(draft));
         if (storedBinding) await reopenLaneSet(storedBinding, sequence, draft);
     } catch (_) {
@@ -915,7 +1003,7 @@ async function reopenLaneSet(storedValue, sequence = ++draftState.laneSequence, 
     }
 }
 
-function leaveLaneMode() {
+function resetLaneMode() {
     draftState.laneSequence += 1;
     draftState.laneMode = false;
     draftState.laneTargetId = null;
@@ -927,6 +1015,12 @@ function leaveLaneMode() {
     draftState.laneStatus = '';
     draftState.authoringReview = null;
     draftState.authoringExport = null;
+}
+
+function leaveLaneMode() {
+    resetLaneMode();
+    draftState.authoringStage = 'tasks';
+    syncAuthoringStageShell();
     renderDraftWorkspace();
 }
 
@@ -2098,7 +2192,7 @@ function renderLaneWorkspace() {
     });
     workspace.className = 'draft-workspace lane-workspace'; workspace.replaceChildren();
     const back = document.createElement('button'); back.type = 'button'; back.textContent = '\u8fd4\u56de\u4efb\u52a1\u8349\u7a3f'; back.addEventListener('click', leaveLaneMode);
-    const breadcrumb = document.createElement('p'); breadcrumb.className = 'lane-breadcrumb'; breadcrumb.textContent = `\u4efb\u52a1\u8349\u7a3f / ${draft.title} / \u8fd0\u884c\u5bf9\u6bd4 Lane`;
+    const breadcrumb = document.createElement('p'); breadcrumb.className = 'lane-breadcrumb'; breadcrumb.textContent = `\u6784\u5efa\u9898\u76ee / Codex \u6784\u5efa / \u8fd0\u884c\u5bf9\u6bd4 Lane / ${draft.title}`;
     const status = document.createElement('p'); status.className = 'lane-status'; status.setAttribute('aria-live', 'polite'); status.textContent = draftState.laneStatus;
     const header = document.createElement('header'); header.className = 'lane-header'; header.append(back, breadcrumb, status); workspace.appendChild(header);
     const body = document.createElement('div'); body.className = 'lane-workspace-body';
@@ -2128,7 +2222,11 @@ function renderLaneWorkspace() {
     }
     body.append(renderLaneScoringContext(draft));
     const selector = document.createElement('section'); selector.className = 'lane-selector';
-    const heading = document.createElement('h3'); heading.textContent = '\u5df2\u6ce8\u518c\u9002\u914d\u5668'; selector.appendChild(heading);
+    const heading = document.createElement('h3'); heading.textContent = 'Codex Harness'; selector.appendChild(heading);
+    const codex = laneSelections().find(adapterIsCodex);
+    const codexStatus = document.createElement('p'); codexStatus.className = `codex-build-status ${codex ? 'is-ready' : 'is-blocked'}`; codexStatus.dataset.ui = 'codex-build-status';
+    codexStatus.textContent = codex ? `\u5df2\u9009\u4e2d ${codex.display_name || codex.id}\uff1b\u5c06\u4ece cp1 \u5f00\u59cb\u9010\u8f6e\u6784\u5efa\u3002` : '\u5f53\u524d\u672a\u9009\u4e2d Codex\uff1b\u8bf7\u68c0\u67e5\u6ce8\u518c\u72b6\u6001\uff0c\u6216\u624b\u52a8\u9009\u62e9\u5176\u4ed6\u5df2\u6ce8\u518c adapter\u3002';
+    selector.appendChild(codexStatus);
     const count = document.createElement('p'); count.className = 'lane-selection-count'; count.setAttribute('aria-live', 'polite'); count.textContent = `\u5df2\u9009\u62e9 ${laneSelections().length} / 2 \u4e2a\u9002\u914d\u5668`; selector.appendChild(count);
     const refresh = document.createElement('button'); refresh.type = 'button'; refresh.textContent = '\u5237\u65b0\u9002\u914d\u5668\u72b6\u6001'; refresh.disabled = draftState.lanePending; refresh.addEventListener('click', enterLaneMode); selector.appendChild(refresh);
     const helper = document.createElement('p'); helper.textContent = '\u9009\u62e9\u53ef\u7528\u7684\u5df2\u6ce8\u518c\u9002\u914d\u5668\uff1b\u521d\u59cb\u5316\u4e0d\u4f1a\u6267\u884c\u4efb\u4f55\u63d0\u793a\u8bcd\u6216\u751f\u6210\u4efb\u4f55\u68c0\u67e5\u70b9\u3002'; selector.appendChild(helper);
@@ -2280,12 +2378,12 @@ function renderDraftWorkspace(message = '', failed = false) {
     const titleLabel = document.createElement('label'); titleLabel.textContent = '\u4efb\u52a1\u540d\u79f0';
     const title = document.createElement('input'); title.value = draft.title; title.addEventListener('input', () => { draft.title = title.value; markDraftDirty(false); }); titleLabel.appendChild(title);
     const save = document.createElement('button'); save.type = 'button'; save.textContent = draftState.saving ? '\u4fdd\u5b58\u4e2d\u2026' : '\u4fdd\u5b58\u8349\u7a3f'; save.disabled = draftState.saving; save.addEventListener('click', saveDraft);
-    const lanes = document.createElement('button'); lanes.type = 'button'; lanes.className = 'lane-entry primary'; lanes.textContent = '\u914d\u7f6e\u5bf9\u6bd4 Lane';
+    const lanes = document.createElement('button'); lanes.type = 'button'; lanes.className = 'lane-entry primary'; lanes.textContent = '\u8fdb\u5165 Codex \u6784\u5efa \u00b7 \u914d\u7f6e\u5bf9\u6bd4 Lane';
     const blockingCount = blockingDraftIssues(draft).length;
     const laneBlocked = draftState.dirty || draft.validation_status !== 'ready' || blockingCount > 0;
-    lanes.disabled = laneBlocked; lanes.setAttribute('aria-describedby', 'lane-entry-reason'); lanes.addEventListener('click', enterLaneMode);
+    lanes.disabled = laneBlocked; lanes.setAttribute('aria-describedby', 'lane-entry-reason'); lanes.addEventListener('click', () => setAuthoringStage('build'));
     const laneReason = document.createElement('span'); laneReason.id = 'lane-entry-reason'; laneReason.className = 'lane-entry-reason';
-    laneReason.textContent = laneBlocked ? '\u8bf7\u5148\u4fdd\u5b58\u5e76\u5b8c\u6210\u4efb\u52a1\u8349\u7a3f\u540e\u518d\u914d\u7f6e Lane\u3002' : '\u4e3a\u5df2\u4fdd\u5b58\u7684\u4efb\u52a1\u521d\u59cb\u5316\u5bf9\u6bd4 Lane\u3002';
+    laneReason.textContent = laneBlocked ? '\u8bf7\u5148\u4fdd\u5b58\u5e76\u5b8c\u6210\u8f6e\u6b21\u4efb\u52a1\u540e\u518d\u6784\u5efa\u3002' : '\u5df2\u5c31\u7eea\uff1a\u8fdb\u5165\u540e\u4f1a\u4f18\u5148\u9009\u4e2d Codex\u3002';
     const status = document.createElement('p'); status.setAttribute('aria-live', 'polite'); status.textContent = message || draftState.saveMessage || (draft.validation_status !== 'ready' || blockingCount > 0 ? `\u5c1a\u6709 ${blockingCount || 1} \u9879\u5f85\u5b8c\u5584\u3002` : '\u5f53\u524d\u8349\u7a3f\u53ef\u8fdb\u5165\u4e0b\u4e00\u9636\u6bb5');
     // Each sentence explains one button, so each gets its own column directly beneath the control it
     // describes: `status` carries the save and readiness message, `laneReason` is the Lane button's
@@ -2311,8 +2409,15 @@ function renderDraftWorkspace(message = '', failed = false) {
 
 
 
-document.getElementById('draft-mode-btn')?.addEventListener('click', () => setLongHorizonMode('drafts'));
-document.getElementById('history-mode-btn')?.addEventListener('click', () => setLongHorizonMode('history'));
+document.getElementById('authoring-task-tab')?.addEventListener('click', () => setAuthoringStage('tasks'));
+document.getElementById('authoring-build-tab')?.addEventListener('click', () => setAuthoringStage('build'));
+document.querySelector('.authoring-tabs')?.addEventListener('keydown', event => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const stage = event.key === 'ArrowLeft' || event.key === 'Home' ? 'tasks' : 'build';
+    setAuthoringStage(stage);
+    document.getElementById(stage === 'tasks' ? 'authoring-task-tab' : 'authoring-build-tab')?.focus();
+});
 
 document.addEventListener('input', event => {
     if (event.target.closest('#draft-workspace')) scheduleDraftValidation();

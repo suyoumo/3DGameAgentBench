@@ -126,7 +126,9 @@ class AuthoringExportWorkspaceTracerTests(unittest.TestCase):
             draftState.laneSet = {id: 'export-set', draft_id: 'export-draft', draft_revision: 7, expected_lane_count: 1, initialization_state: 'ready', frozen_snapshot: {id: 'export-draft', revision: 7, title: 'Export task', rounds: []}, lanes: [{id: 'lane-1', ordinal: 1, label: 'Lane 1', created_at: '2026-08-14T00:00:00Z', adapter: {id: 'safe-adapter', display_name: 'Safe Adapter', version: '1.0', execution_eligible: true}, namespaces: {workspace: 'PRIVATE_WORKSPACE_SENTINEL', state: 'PRIVATE_STATE_SENTINEL', log: 'PRIVATE_LOG_SENTINEL', checkpoint: 'PRIVATE_CHECKPOINT_SENTINEL'}}]};
             draftState.laneBinding = {version: 1, expected_lane_count: 1, adapter_ids: ['safe-adapter'], draft_id: 'export-draft', draft_revision: 7, lane_set_id: 'export-set'};
             draftState.laneExecution = {draft_id: 'export-draft', draft_revision: 7, lane_set_id: 'export-set', lanes: [{lane_id: 'lane-1', status: 'succeeded', next_round_position: 2, attempts: [], checkpoints: [{id: 'checkpoint-1', round_position: 1, publish_state: 'ready', manifest_sha256: 'm'.repeat(64), artifact_sha256: 'a'.repeat(64)}]}]};
-            document.getElementById('longhorizon-section').classList.remove('hidden');
+            document.getElementById('authoring-section').classList.remove('hidden');
+            draftState.authoringStage = 'build';
+            syncAuthoringStageShell();
             renderLaneWorkspace();
         }""")
         return context, page
@@ -347,7 +349,8 @@ UI5_HARNESS = """(() => {
             lane_id: lane.id, status: complete ? 'succeeded' : 'idle', next_round_position: complete ? rounds.length + 1 : 1, attempts: [],
             checkpoints: rounds.filter(round => readyPositions.includes(round.position)).map(round => ({id: `checkpoint-${lane.ordinal}-${round.position}`, round_position: round.position, publish_state: 'ready', manifest_sha256: 'm'.repeat(64), artifact_sha256: `${lane.ordinal}`.repeat(64)})),
         }))};
-        document.getElementById('longhorizon-section').classList.remove('hidden');
+        document.getElementById('authoring-section').classList.remove('hidden');
+        draftState.authoringStage = 'build'; syncAuthoringStageShell();
         renderLaneWorkspace();
     };
     window.__ui5Select = () => {
@@ -416,7 +419,8 @@ E2E_HARNESS = """(() => {
             checkpoints: lane.checkpoints.map(checkpoint => ({id: checkpoint.id, round_position: checkpoint.round_position, publish_state: 'ready',
                 manifest_sha256: checkpoint.manifest_sha256, artifact_sha256: checkpoint.artifact_sha256})),
         }))};
-        document.getElementById('longhorizon-section').classList.remove('hidden');
+        document.getElementById('authoring-section').classList.remove('hidden');
+        draftState.authoringStage = 'build'; syncAuthoringStageShell();
         renderLaneWorkspace();
     };
 })()"""
