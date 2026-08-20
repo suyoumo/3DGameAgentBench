@@ -593,6 +593,23 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .exp-pre { font-size: 0.68rem; color: #9a9a9a; white-space: pre-wrap; background: #111; border-radius: 4px;
            padding: 0.4rem 0.6rem; margin-top: 0.3rem; max-height: 160px; overflow-y: auto; }
 
+/* Checkpoint review is a dedicated authoring view; the build page keeps only this hand-off card. */
+.authoring-review-page-nav { display: flex; align-items: center; gap: 16px; margin-bottom: 24px; padding: 16px; border: 1px solid #333; border-radius: 10px; background: linear-gradient(135deg, #172231, #151515); }
+.authoring-review-page-nav > div { min-width: 0; }
+.authoring-review-page-nav p { margin: 0; overflow-wrap: anywhere; }
+.authoring-review-page-nav button { flex: 0 0 auto; min-height: 44px; }
+#authoring-review-host { min-width: 0; }
+.authoring-review-entry { grid-column: 1 / -1; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 20px; border: 1px solid #4a9eff; border-radius: 10px; background: linear-gradient(135deg, #12233a, #171717); }
+.authoring-review-entry > div { min-width: 0; }
+.authoring-review-entry h2 { margin: 4px 0 8px; font-size: 20px; line-height: 1.2; }
+.authoring-review-entry-kicker { margin: 0; color: #78b7ff; font-size: 12px; font-weight: 700; letter-spacing: 0.08em; }
+.authoring-review-entry-copy { margin: 0; color: #b9c8d8; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+.authoring-review-entry button { flex: 0 0 auto; min-height: 44px; }
+@media (max-width: 679px) {
+    .authoring-review-page-nav, .authoring-review-entry { align-items: stretch; flex-direction: column; }
+    .authoring-review-page-nav button, .authoring-review-entry button { width: 100%; }
+}
+
 /* Phase 4 checkpoint playtest and review. */
 .authoring-review-workspace { grid-column: 1 / -1; min-width: 0; display: grid; gap: 24px; }
 .review-selector, .checkpoint-review-preview, .manual-review-grid, .final-regression-review { min-width: 0; border: 1px solid #333; background: #1a1a1a; border-radius: 8px; padding: 16px; }

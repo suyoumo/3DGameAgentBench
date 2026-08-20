@@ -129,6 +129,56 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
         finally:
             context.close()
 
+    def test_build_page_opens_review_as_a_standalone_view_and_returns_to_build(self):
+        context, page = self._page()
+        try:
+            page.evaluate("""() => {
+                const round = {
+                    id: 'round-1', position: 1, turn_type: 'build', prompt: 'build',
+                    scoring_points: [{id: 'point-1', point_id: 'P-1', category: 'new', operation: 'build', expected_result: 'visible'}],
+                };
+                draftState.active = {id: 'review-draft', title: 'Review task', revision: 7, validation_status: 'ready', issues: [], rounds: [round]};
+                draftState.laneBinding = {version: 1, expected_lane_count: 1, adapter_ids: ['adapter-1'], draft_id: 'review-draft', draft_revision: 7, lane_set_id: 'review-set'};
+                draftState.laneSet = {
+                    id: 'review-set', draft_id: 'review-draft', draft_revision: 7, expected_lane_count: 1, initialization_state: 'ready',
+                    frozen_snapshot: {id: 'review-draft', title: 'Review task', revision: 7, rounds: [round]},
+                    lanes: [{
+                        id: 'lane-1', ordinal: 1, label: 'Lane 1', created_at: '2026-08-14T00:00:00Z',
+                        adapter: {id: 'adapter-1', display_name: 'Codex', version: '1.0'},
+                        namespaces: {workspace: 'workspace-1', state: 'state-1', log: 'log-1', checkpoint: 'checkpoint-space-1'},
+                    }],
+                };
+                draftState.laneExecution = {lanes: [{
+                    lane_id: 'lane-1', ordinal: 1, status: 'succeeded', state_generation: 1, next_round_position: 2, attempts: [],
+                    checkpoints: [{
+                        id: 'checkpoint-1', round_position: 1, publish_state: 'ready', entry_path: 'index.html',
+                        preview_url: 'http://127.0.0.1:8401/authoring-checkpoints/review-set/lane-1/checkpoint-1/index.html',
+                        manifest_sha256: 'm'.repeat(64), artifact_sha256: 'a'.repeat(64),
+                    }],
+                }]};
+                draftState.authoringStage = 'build';
+                showViewNow('authoring');
+            }""")
+
+            entry = page.locator("#authoring-section [data-ui='authoring-review-entry']")
+            self.assertTrue(entry.is_visible())
+            self.assertEqual(page.locator("#authoring-section [data-ui='authoring-review-workspace']").count(), 0)
+            self.assertEqual(page.get_by_role("tab").count(), 2)
+
+            entry.get_by_role("button", name="进入人工复核").click()
+            page.locator("#authoring-review-host [data-ui='authoring-review-workspace']").wait_for()
+            self.assertTrue(page.locator("#authoring-review-section").is_visible())
+            self.assertFalse(page.locator("#authoring-section").is_visible())
+            self.assertTrue(page.locator(".nav-btn[data-view='authoring']").evaluate("node => node.classList.contains('active')"))
+
+            page.get_by_role("button", name="← 返回 Codex 构建").click()
+            self.assertTrue(page.locator("#authoring-section").is_visible())
+            self.assertFalse(page.locator("#authoring-review-section").is_visible())
+            self.assertTrue(page.locator("#authoring-build-panel").is_visible())
+            self.assertEqual(page.locator("#authoring-section [data-ui='authoring-review-workspace']").count(), 0)
+        finally:
+            context.close()
+
     # Geometry, not class names: the point is that an author can watch the behaviour and record its
     # verdict without scrolling between them, which only bounding boxes can demonstrate.
     GEOMETRY = """() => {

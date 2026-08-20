@@ -77,9 +77,14 @@ document.querySelectorAll('.nav-btn').forEach(btn => {
         showView(btn.dataset.view);
     });
 });
+document.getElementById('authoring-review-back')?.addEventListener('click', () => returnToAuthoringBuild());
+
+function isAuthoringView(view) {
+    return view === 'authoring' || view === 'authoring-review';
+}
 
 function showView(view) {
-    if (view !== 'authoring' && draftState.active && draftState.dirty) {
+    if (!isAuthoringView(view) && draftState.active && draftState.dirty) {
         guardDraftNavigation(() => showViewNow(view), document.activeElement);
         return;
     }
@@ -87,7 +92,7 @@ function showView(view) {
 }
 
 function showViewNow(view) {
-    if (view !== 'authoring' && draftState.longHorizonMode === 'drafts') {
+    if (!isAuthoringView(view) && draftState.longHorizonMode === 'drafts') {
         draftState.longHorizonMode = null;
         draftState.listSequence += 1;
     }
@@ -96,13 +101,25 @@ function showViewNow(view) {
     if (view === 'create') { document.getElementById('create-section').classList.remove('hidden'); renderNewEvalVersionContext(); }
     else if (view === 'tasks') { document.getElementById('tasks-section').classList.remove('hidden'); loadTasks(); }
     else if (view === 'authoring') { document.getElementById('authoring-section').classList.remove('hidden'); setLongHorizonModeNow('drafts'); }
+    else if (view === 'authoring-review') {
+        const available = draftState.active && draftState.laneMode && draftState.laneSet;
+        if (available) {
+            document.getElementById('authoring-review-section').classList.remove('hidden');
+            renderAuthoringReviewPage();
+        } else {
+            draftState.authoringStage = 'build';
+            document.getElementById('authoring-section').classList.remove('hidden');
+            setLongHorizonModeNow('drafts');
+        }
+    }
     else if (view === 'longhorizon') { document.getElementById('longhorizon-section').classList.remove('hidden'); setLongHorizonModeNow('history'); }
     else if (view === 'expdetail') document.getElementById('exp-detail-section').classList.remove('hidden');
     else if (view === 'leaderboard') { document.getElementById('leaderboard-section').classList.remove('hidden'); loadLeaderboard(); }
     else if (view === 'benchmarks') { document.getElementById('benchmarks-section').classList.remove('hidden'); loadSuites(); }
     else if (view === 'results') document.getElementById('results-section').classList.remove('hidden');
     else if (view === 'criteria') document.getElementById('criteria-section').classList.remove('hidden');
-    const navButton = document.querySelector(`.nav-btn[data-view="${view}"]`);
+    const navView = view === 'authoring-review' ? 'authoring' : view;
+    const navButton = document.querySelector(`.nav-btn[data-view="${navView}"]`);
     if (navButton) {
         document.querySelectorAll('.nav-btn').forEach(button => button.classList.toggle('active', button === navButton));
     }
@@ -1475,13 +1492,12 @@ const EXPORT_RETURN_LABELS = {
 function exportReturnControl(parent, action, laneId) {
     if (!EXPORT_RETURN_LABELS[action]) return null;
     const back = document.createElement('button'); back.type = 'button'; back.dataset.ui = 'export-lane-return'; back.dataset.returnAction = action; back.textContent = EXPORT_RETURN_LABELS[action];
-    // Return actions only select and scroll inside this control-origin workspace; no finding supplies a location.
+    // Findings only choose a trusted local destination; no server-provided value becomes a selector or URL.
     back.addEventListener('click', () => {
-        const target = action === 'return_to_review'
-            ? document.querySelector('[data-ui="authoring-review-workspace"]')
-            : action === 'return_to_authoring'
-                ? document.querySelector('.lane-header button')
-                : document.querySelector(laneId ? `[data-ui="execution-lane"][data-lane="${CSS.escape(laneId)}"]` : '[data-ui="execution-lane"]');
+        if (action === 'return_to_review') { showView('authoring-review'); return; }
+        const target = action === 'return_to_authoring'
+            ? document.querySelector('.lane-header button')
+            : document.querySelector(laneId ? `[data-ui="execution-lane"][data-lane="${CSS.escape(laneId)}"]` : '[data-ui="execution-lane"]');
         if (!target) return;
         target.scrollIntoView({block: 'start'}); target.tabIndex = -1; target.focus();
     });
@@ -1882,9 +1898,55 @@ function reviewSelectionMatchesActiveKey(selection, activeKey) {
         && selection.round_position === activeKey.round_position && selection.checkpoint_id === activeKey.checkpoint_id;
 }
 
+function authoringReviewViewIsVisible() {
+    const section = document.getElementById('authoring-review-section');
+    return Boolean(section && !section.classList.contains('hidden'));
+}
+
+function renderAuthoringReviewPage(draft = draftState.active) {
+    const host = document.getElementById('authoring-review-host');
+    if (!host) return;
+    host.replaceChildren();
+    if (!draft || !draftState.laneMode || !draftState.laneSet) {
+        appendReviewText(host, 'p', '当前没有可复核的 Codex 构建工作区。请返回构建题目并先初始化 Lane。', 'lane-read-error');
+        return;
+    }
+    host.appendChild(renderAuthoringReviewWorkspace(draft));
+    const review = reviewState();
+    if (!review.projection && !review.loading && !review.readError && reviewSelectionFromExecution()) {
+        queueMicrotask(() => loadAuthoringReview(draft));
+    }
+}
+
+function refreshAuthoringReviewSurface(draft = draftState.active) {
+    const workspace = document.querySelector('[data-ui="authoring-review-workspace"]');
+    if (workspace && draft) {
+        workspace.replaceWith(renderAuthoringReviewWorkspace(draft));
+        return;
+    }
+    if (authoringReviewViewIsVisible()) renderAuthoringReviewPage(draft);
+    else renderLaneWorkspace();
+}
+
+function returnToAuthoringBuild(laneId = '') {
+    unloadAuthoringReviewPreview(false);
+    draftState.authoringStage = 'build';
+    showViewNow('authoring');
+    queueMicrotask(() => {
+        const selector = laneId
+            ? `[data-ui="execution-lane"][data-lane="${CSS.escape(laneId)}"]`
+            : '#authoring-build-tab';
+        const target = document.querySelector(selector);
+        if (target) {
+            if (!target.matches('button, a, input, select, textarea, [tabindex]')) target.tabIndex = -1;
+            target.focus();
+        }
+    });
+}
+
 async function loadAuthoringReview(draft = draftState.active) {
     const review = reviewState(); const selected = review.selected || reviewSelectionFromExecution();
-    if (!draft || !selected || !draftState.laneSet) { review.readError = true; renderLaneWorkspace(); return; }
+    if (!draft || !selected || !draftState.laneSet) { review.readError = true; refreshAuthoringReviewSurface(draft); return; }
     review.selected = selected; review.readError = false; const sequence = ++review.generation; review.loading = sequence;
     const query = new URLSearchParams({lane_id: selected.lane_id, round_position: String(selected.round_position), checkpoint_id: selected.checkpoint_id});
     try {
@@ -1892,10 +1954,10 @@ async function loadAuthoringReview(draft = draftState.active) {
         if (!response.ok) throw new Error('review projection failed');
         const projection = await response.json();
         if (!reviewOperationIsCurrent(sequence, draft, projection.active_key) || !reviewSelectionMatchesActiveKey(selected, projection.active_key)) return;
-        review.projection = projection; review.activeKey = projection.active_key; review.status = ''; review.statusKind = ''; renderLaneWorkspace();
+        review.projection = projection; review.activeKey = projection.active_key; review.status = ''; review.statusKind = ''; refreshAuthoringReviewSurface(draft);
     } catch (_) {
         if (reviewOperationIsCurrent(sequence, draft, review.activeKey || {draft_id: draft.id, lane_set_id: draftState.laneSet?.id, frozen_revision: draft.revision, ...selected})) {
-            review.readError = true; review.status = '无法读取复核工作区。不会加载其他 Lane 的文件，也不会覆盖已有人工结论；请检查连接后刷新。'; review.statusKind = 'error'; renderLaneWorkspace();
+            review.readError = true; review.status = '无法读取复核工作区。不会加载其他 Lane 的文件，也不会覆盖已有人工结论；请检查连接后刷新。'; review.statusKind = 'error'; refreshAuthoringReviewSurface(draft);
         }
     } finally {
         if (review.loading === sequence) review.loading = null;
@@ -1917,7 +1979,7 @@ function showReviewDirtyDialog(trigger, proceed) {
 
 function requestReviewSelectionChange(selection, trigger) {
     const review = reviewState(); const change = () => {
-        unloadAuthoringReviewPreview(false); review.generation += 1; review.selected = selection; review.projection = null; review.activeKey = null; review.forms = {}; review.stale = {}; review.returnFocus = trigger; const workspace = trigger?.closest?.('[data-ui="authoring-review-workspace"]'); if (workspace) workspace.replaceWith(renderAuthoringReviewWorkspace(draftState.active)); else renderLaneWorkspace(); loadAuthoringReview();
+        unloadAuthoringReviewPreview(false); review.generation += 1; review.selected = selection; review.projection = null; review.activeKey = null; review.forms = {}; review.stale = {}; review.returnFocus = trigger; refreshAuthoringReviewSurface(); loadAuthoringReview();
     };
     if (Object.values(review.forms).some(form => form.dirty)) showReviewDirtyDialog(trigger, change); else change();
 }
@@ -1942,7 +2004,7 @@ function renderBlockedReviewCell(item) {
     appendReviewText(article, 'p', `阻断原因：${item.blocking?.code || 'checkpoint_not_ready'}`, 'review-blocking-code');
     appendReviewText(article, 'p', '此处缺少可追溯的 Lane、评分点版本或制品哈希。请返回运行对比并刷新。');
     const refresh = document.createElement('button'); refresh.type = 'button'; refresh.textContent = '刷新复核'; refresh.addEventListener('click', () => loadAuthoringReview());
-    const returnToExecution = document.createElement('button'); returnToExecution.type = 'button'; returnToExecution.textContent = '返回运行对比'; returnToExecution.addEventListener('click', () => document.querySelector('[data-ui="execution-lane"]')?.scrollIntoView({block: 'start'}));
+    const returnToExecution = document.createElement('button'); returnToExecution.type = 'button'; returnToExecution.textContent = '返回运行对比'; returnToExecution.addEventListener('click', () => returnToAuthoringBuild(item.lane_id));
     article.append(refresh, returnToExecution); return article;
 }
 
@@ -1996,16 +2058,15 @@ function applyStaleReviewChoice(item) {
     const review = reviewState(); const key = reviewCellKey(item.cell); const stale = review.stale[key] || review.forms[key];
     if (!stale) return;
     review.forms[key] = {...stale, dirty: true}; delete review.stale[key];
-    const workspace = document.querySelector('[data-ui="authoring-review-workspace"]');
-    if (workspace) workspace.replaceWith(renderAuthoringReviewWorkspace(draftState.active)); else renderLaneWorkspace();
+    refreshAuthoringReviewSurface();
     document.querySelector(`[data-review-key="${key}"]`)?.focus();
 }
 
 async function saveAuthoringReviewCell(item, button) {
-    const cell = item.cell; const review = reviewState(); const key = reviewCellKey(cell); const form = review.forms[key]; if (!review.reviewerName.trim()) { review.reviewerError = '请先填写复核署名，再保存人工结论。'; const workspace = button.closest('[data-ui="authoring-review-workspace"]') || document.querySelector('[data-ui="authoring-review-workspace"]'); if (workspace) workspace.replaceWith(renderAuthoringReviewWorkspace(draftState.active)); else renderLaneWorkspace(); document.querySelector('[data-ui="reviewer-input"]')?.focus(); return; }
-    review.pending[key] = true; renderLaneWorkspace(); const draft = draftState.active; const sequence = review.generation; const activeKey = review.activeKey;
+    const cell = item.cell; const review = reviewState(); const key = reviewCellKey(cell); const form = review.forms[key]; if (!review.reviewerName.trim()) { review.reviewerError = '请先填写复核署名，再保存人工结论。'; refreshAuthoringReviewSurface(); document.querySelector('[data-ui="reviewer-input"]')?.focus(); return; }
+    review.pending[key] = true; refreshAuthoringReviewSurface(); const draft = draftState.active; const sequence = review.generation; const activeKey = review.activeKey;
     const checkpointRoundPosition = activeKey?.round_position;
-    if (!Number.isInteger(checkpointRoundPosition)) { delete review.pending[key]; review.status = '保存失败；当前 Checkpoint 已变化。'; renderLaneWorkspace(); return; }
+    if (!Number.isInteger(checkpointRoundPosition)) { delete review.pending[key]; review.status = '保存失败；当前 Checkpoint 已变化。'; refreshAuthoringReviewSurface(draft); return; }
     const path = `/api/drafts/${encodeURIComponent(draft.id)}/lane-sets/${encodeURIComponent(cell.lane_set_id)}/review/cells/${encodeURIComponent(cell.lane_id)}/${checkpointRoundPosition}/${encodeURIComponent(cell.checkpoint_id)}/${encodeURIComponent(cell.scoring_point_id)}/${cell.review_scope}`;
     try {
         const response = await fetch(`${API}${path}`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({reviewer_display_name: review.reviewerName.trim(), verdict: form.verdict, note: form.note, expected_generation: cell.generation})});
@@ -2025,8 +2086,7 @@ async function saveAuthoringReviewCell(item, button) {
         const stillCurrent = reviewOperationIsCurrent(sequence, draft, activeKey);
         delete review.pending[key];
         if (!stillCurrent) return;
-        const workspace = document.querySelector('[data-ui="authoring-review-workspace"]');
-        if (workspace) workspace.replaceWith(renderAuthoringReviewWorkspace(draft)); else renderLaneWorkspace();
+        refreshAuthoringReviewSurface(draft);
         document.querySelector(`[data-review-key="${key}"]`)?.focus();
     }
 }
@@ -2178,6 +2238,21 @@ function renderLaneBlockedAdapters(blocked) {
     disclosure.append(reveal, list); return disclosure;
 }
 
+function renderAuthoringReviewEntry(draft) {
+    const checkpoints = reviewTargetsFromExecution();
+    const section = document.createElement('section'); section.className = 'authoring-review-entry'; section.dataset.ui = 'authoring-review-entry';
+    const copy = document.createElement('div');
+    appendReviewText(copy, 'p', 'STEP 03 · MANUAL', 'authoring-review-entry-kicker');
+    appendReviewText(copy, 'h2', 'Checkpoint 回放与人工复核');
+    appendReviewText(copy, 'p', checkpoints.length
+        ? `已有 ${checkpoints.length} 个可复核 Checkpoint。进入独立界面后可直接试玩，并逐项记录 pass / fail / untested。`
+        : '还没有已发布且可预览的 Checkpoint。请先在上方完成至少一轮 Codex 构建。', 'authoring-review-entry-copy');
+    const action = document.createElement('button'); action.type = 'button'; action.className = 'primary'; action.textContent = '进入人工复核'; action.disabled = !checkpoints.length;
+    action.addEventListener('click', () => showView('authoring-review'));
+    section.append(copy, action);
+    return section;
+}
+
 function renderLaneWorkspace() {
     const workspace = document.getElementById('draft-workspace'); const draft = draftState.active;
     if (!draft || !draftState.laneMode) return;
@@ -2215,9 +2290,7 @@ function renderLaneWorkspace() {
             entries.forEach(entry => { const item = document.createElement('p'); item.textContent = entry; details.appendChild(item); });
             provenance.appendChild(details);
         });
-        body.append(renderLaneScoringContext(draft), renderExecutionLanes(draft), renderAuthoringReviewWorkspace(draft), renderAuthoringExportWorkspace(draft), provenance); workspace.appendChild(body);
-        const review = reviewState();
-        if (!review.projection && !review.loading && !review.readError && reviewSelectionFromExecution()) queueMicrotask(() => loadAuthoringReview(draft));
+        body.append(renderLaneScoringContext(draft), renderExecutionLanes(draft), renderAuthoringReviewEntry(draft), renderAuthoringExportWorkspace(draft), provenance); workspace.appendChild(body);
         return;
     }
     body.append(renderLaneScoringContext(draft));

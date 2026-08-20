@@ -125,6 +125,18 @@
             <div id="draft-dialog" class="draft-dialog-host" aria-live="polite"></div>
         </section>
 
+        <!-- Dedicated checkpoint playtest and manual-review surface -->
+        <section id="authoring-review-section" class="view hidden">
+            <div class="authoring-review-page-nav">
+                <button type="button" id="authoring-review-back">← 返回 Codex 构建</button>
+                <div>
+                    <p class="authoring-eyebrow">MANUAL CHECKPOINT REVIEW</p>
+                    <p>在独立界面中试玩每轮产物，并逐项记录人工结论；这里不会运行自动 Eval。</p>
+                </div>
+            </div>
+            <div id="authoring-review-host" aria-live="polite"></div>
+        </section>
+
         <!-- Long-Horizon experiment history (multi-round change suites) -->
         <section id="longhorizon-section" class="view hidden">
             <div class="longhorizon-history-header">
