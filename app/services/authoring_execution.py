@@ -771,6 +771,60 @@ async def recover_authoring_execution(db: AsyncSession) -> None:
                 if active is not None:
                     await _append_event(db, active, "recovery_blocked", execution.state_generation, reason_code="checkpoint_invalid")
             continue
+        latest_attempt = lane.attempts[-1] if lane.attempts else None
+        legacy_index_attempt = (
+            latest_attempt
+            if execution.status == "failed"
+            and execution.active_attempt_id is None
+            and latest_attempt is not None
+            and latest_attempt.status == "failed"
+            and latest_attempt.exit_code == 0
+            and latest_attempt.terminal_reason == "index_missing"
+            and latest_attempt.round_position == execution.next_round_position
+            and not any(item.round_position == latest_attempt.round_position for item in lane.checkpoints)
+            and (
+                latest_attempt.round_position == 1
+                or required is not None and latest_attempt.predecessor_checkpoint_id == required.id
+            )
+            else None
+        )
+        if legacy_index_attempt is not None:
+            try:
+                checkpoint_id, manifest_sha, artifact_sha, entry_path, file_count = _publish_checkpoint(
+                    workspace, checkpoints, legacy_index_attempt,
+                )
+            except AuthoringExecutionError:
+                pass
+            else:
+                db.add(AuthoringCheckpoint(
+                    id=checkpoint_id,
+                    lane_id=lane.id,
+                    round_position=legacy_index_attempt.round_position,
+                    attempt_id=legacy_index_attempt.id,
+                    predecessor_checkpoint_id=legacy_index_attempt.predecessor_checkpoint_id,
+                    prompt_sha256=legacy_index_attempt.prompt_sha256,
+                    manifest_sha256=manifest_sha,
+                    artifact_sha256=artifact_sha,
+                    entry_path=entry_path,
+                    file_count=file_count,
+                    publish_state="ready",
+                ))
+                legacy_index_attempt.status = "succeeded"
+                legacy_index_attempt.terminal_reason = None
+                execution.status = "succeeded"
+                execution.blocking_reason_code = None
+                execution.next_round_position = legacy_index_attempt.round_position + 1
+                execution.state_generation += 1
+                await _append_event(
+                    db,
+                    legacy_index_attempt,
+                    "recovery_published",
+                    execution.state_generation,
+                    from_status="failed",
+                    to_status="succeeded",
+                    reason_code="legacy_index_missing",
+                )
+                continue
         if execution.status in {"starting", "running", "publishing", "cancelling"}:
             attempt = next((item for item in lane.attempts if item.id == execution.active_attempt_id), None)
             if attempt is None:
