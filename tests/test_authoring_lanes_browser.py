@@ -20,7 +20,7 @@ STATIC_ROOT = Path(__file__).resolve().parent.parent / "app" / "static"
 # negative fixture.  The generic executor below runs these against Chromium;
 # keeping the data literal makes the Phase 2 review ledger auditable.
 UI_CONSIDERATIONS_MATRIX = (
-    {"id": "UI2-01", "viewport": {"width": 1280, "height": 800}, "fixture": {"selection": 0}, "actions": ["open"], "observable": "empty summary", "expectation": "尚未初始化 Lane", "negative": {"selection": 1}},
+    {"id": "UI2-01", "viewport": {"width": 1280, "height": 800}, "fixture": {"selection": 0}, "actions": ["open"], "observable": "unselected lane", "expectation": "primary disabled", "negative": {"selection": 1}},
     {"id": "UI2-02", "viewport": {"width": 1280, "height": 800}, "fixture": {"registry": "unavailable"}, "actions": ["open"], "observable": "unavailable registry", "expectation": "没有可用于初始化的适配器", "negative": {"registry": "available"}},
     {"id": "UI2-03", "viewport": {"width": 1280, "height": 800}, "fixture": {"scoring": "missing"}, "actions": ["open"], "observable": "incomplete scoring", "expectation": "评分点信息不完整", "negative": {"scoring": "many"}},
     {"id": "UI2-04", "viewport": {"width": 1280, "height": 800}, "fixture": {"hold": "adapters"}, "actions": ["open"], "observable": "adapter loading", "expectation": "正在检查已注册适配器与安全能力…", "negative": {"hold": None}},
@@ -260,7 +260,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             self.assertTrue(page.get_by_role("button", name="初始化 Lane 1").is_enabled(), "draft B must not inherit draft A's completed lane state")
             page.get_by_role("button", name="初始化 Lane 1").click()
             page.locator("article.execution-lane-card [data-ui='lane-status']").filter(has_text="第 1 轮：就绪").wait_for()
-            page.get_by_role("button", name="返回任务草稿").click()
+            page.locator("#authoring-task-tab").click()
             page.get_by_role("button", name="构建题目").click()
             # Draft A is still open, so the list is collapsed to the current-task bar. Reveal it before
             # switching drafts; the toggle never re-renders the list, so it cannot trip the dirty guard.
@@ -386,7 +386,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
         context, page = self._page()
         try:
             page.get_by_role("button", name="配置对比 Lane").click()
-            page.get_by_role("button", name="返回任务草稿").click()
+            page.locator("#authoring-task-tab").click()
             self.assertEqual(page.get_by_text("Fixture Built-in").count(), 0)
         finally:
             context.close()
@@ -402,7 +402,8 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             page.evaluate("window.__laneRequests = []")
             page.get_by_role("button", name="配置对比 Lane").click()
             page.locator("[data-ui='lane-adapter-select-1']").select_option("fixture-built-in")
-            self.assertEqual(page.get_by_text("尚未初始化 Lane").count(), 1)
+            self.assertEqual(page.locator(".lane-scoring-rail").count(), 1)
+            self.assertEqual(page.locator("[data-ui='lane-adapter-select-1']").input_value(), "fixture-built-in")
             self.assertEqual(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), True)
             self.assertGreaterEqual(page.get_by_role("button", name="初始化 Lane 1").bounding_box()["height"], 44)
         finally:
@@ -440,7 +441,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
                         page.locator("[data-ui='lane-adapter-select-1']").select_option("fixture-built-in")
                         page.get_by_role("button", name="初始化 Lane 1").click()
                     page.wait_for_function("window.__laneHeld !== null")
-                    page.get_by_role("button", name="返回任务草稿").click()
+                    page.locator("#authoring-task-tab").click()
                     self._release_lane_hold(page)
                     page.wait_for_timeout(50)
                     self.assertEqual(page.locator(".lane-provenance-card").count(), 0)
@@ -606,12 +607,13 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
                         open_lane(); opened = True
                     if eligible_ids and lane_picker(1).count() and not lane_picker(1).input_value():
                         lane_picker(1).select_option(eligible_ids[0])
-                    if page.locator("details summary").count():
-                        page.locator("details summary").first.click()
+                    adapter_details = page.locator(".lane-adapter-picked details summary")
+                    if adapter_details.count():
+                        adapter_details.first.click()
                 elif action == "return":
                     if not opened:
                         open_lane(); opened = True
-                    page.get_by_role("button", name="返回任务草稿").click()
+                    page.locator("#authoring-task-tab").click()
                     if setup["fixture"].get("hold"):
                         page.wait_for_function("window.__laneHeld !== null")
                         self._release_lane_hold(page)
@@ -622,7 +624,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             lane_one_value = lane_picker(1).input_value() if lane_picker(1).count() else ""
             lane_two_duplicate = page.locator(f"[data-ui='lane-adapter-select-2'] option[value='{lane_one_value}']") if lane_one_value else None
             samples = {
-                "empty summary": lambda: "尚未初始化 Lane" in text and page.locator(".lane-provenance-card").count() == 0 and page.locator(".lane-selector button.primary").is_disabled(),
+                "unselected lane": lambda: expectation == "primary disabled" and page.locator(".lane-scoring-rail").count() == 1 and not lane_one_value and page.locator(".lane-selector button.primary").is_disabled(),
                 "unavailable registry": lambda: expectation in text,
                 "incomplete scoring": lambda: expectation in text,
                 "adapter loading": lambda: expectation in text,

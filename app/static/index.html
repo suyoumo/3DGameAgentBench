@@ -86,14 +86,8 @@
         <section id="authoring-section" class="view hidden">
             <div class="authoring-hero">
                 <div>
-                    <p class="authoring-eyebrow">LONG-HORIZON AUTHORING</p>
                     <h2>构建题目</h2>
                     <p class="authoring-lead">先定义每轮用户任务，再让 Codex 沿同一个工作区逐轮构建；每个 Checkpoint 都可直接在浏览器试玩。</p>
-                </div>
-                <div class="authoring-facts" aria-label="构建题目能力">
-                    <span><strong>5–12</strong> 轮任务</span>
-                    <span><strong>Codex</strong> 逐轮执行</span>
-                    <span><strong>cp1 → cpN</strong> 独立可玩</span>
                 </div>
             </div>
             <div class="authoring-tabs" role="tablist" aria-label="构建题目步骤">
@@ -110,27 +104,14 @@
                     <span><strong>人工复核</strong><small>试玩 Checkpoint 并记录人工结论</small></span>
                 </button>
             </div>
-            <div id="lh-steps" class="lh-steps hidden"></div>
             <div id="authoring-task-panel" class="authoring-panel" role="tabpanel" aria-labelledby="authoring-task-tab">
-                <div class="authoring-stage-intro">
-                    <span>STEP 01</span>
-                    <div><strong>把需求拆成有顺序的轮次</strong><p>每轮只写这一轮用户会提出的改动；评分点由人定义，系统不会自动改写。</p></div>
-                </div>
                 <div id="draft-list" aria-live="polite"></div>
                 <div id="draft-workspace" class="hidden" aria-label="任务草稿编辑器"></div>
             </div>
             <div id="authoring-build-panel" class="authoring-panel hidden" role="tabpanel" aria-labelledby="authoring-build-tab">
-                <div class="authoring-stage-intro build-intro">
-                    <span>STEP 02</span>
-                    <div><strong>让 Codex 从 cp1 连续构建到 cpN</strong><p>点击初始化与运行即可推进；每轮都保留可验证、可试玩的独立产物。</p></div>
-                </div>
                 <div id="authoring-build-empty" aria-live="polite"></div>
             </div>
             <div id="authoring-review-panel" class="authoring-panel hidden" role="tabpanel" aria-labelledby="authoring-review-tab">
-                <div class="authoring-stage-intro review-intro">
-                    <span>STEP 03</span>
-                    <div><strong>试玩 Checkpoint 并逐项人工复核</strong><p>自动证据只读；pass / fail / untested 与观察备注始终由作者保存。</p></div>
-                </div>
                 <div id="authoring-review-host" aria-live="polite"></div>
             </div>
             <div id="draft-dialog" class="draft-dialog-host" aria-live="polite"></div>

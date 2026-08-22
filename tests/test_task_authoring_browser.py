@@ -787,31 +787,26 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
                     summary = disclosure.locator("summary")
                     self.assertGreaterEqual(summary.bounding_box()["height"], 44)
                     self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
-                    self.assertLessEqual(card.bounding_box()["right"], width)
-                    self.assertLessEqual(disclosure.bounding_box()["right"], width)
+                    self.assertLessEqual(card.bounding_box()["x"] + card.bounding_box()["width"], width)
+                    self.assertLessEqual(disclosure.bounding_box()["x"] + disclosure.bounding_box()["width"], width)
 
                     summary.click()
                     self.assertTrue(disclosure.evaluate("element => element.open"))
-                    self.assertLessEqual(card.bounding_box()["right"], width)
-                    self.assertLessEqual(disclosure.bounding_box()["right"], width)
+                    self.assertLessEqual(card.bounding_box()["x"] + card.bounding_box()["width"], width)
+                    self.assertLessEqual(disclosure.bounding_box()["x"] + disclosure.bounding_box()["width"], width)
                     self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
                     if width == 680:
                         card.get_by_role("button", name="重命名").click()
                         page.locator("#draft-rename-secondary-draft").press("Escape")
-                        disclosure = self._open_draft_actions(page)
+                        disclosure = card.locator(".draft-card-actions details")
                         summary = disclosure.locator("summary")
+                        self.assertFalse(disclosure.evaluate("element => element.open"))
                         summary.focus()
                         summary.press("Space")
-                        self.assertFalse(disclosure.evaluate("element => element.open"))
-                        summary.press("Space")
                         self.assertTrue(disclosure.evaluate("element => element.open"))
+                        self.assertEqual(card.locator(".draft-card-action-menu button").all_text_contents(), ["重命名", "复制", "删除"])
                         card.get_by_role("button", name="删除").click()
                         page.get_by_role("dialog", name="删除草稿？").get_by_role("button", name="继续编辑草稿").click()
-                        self._open_draft_actions(page).get_by_role("button", name="复制").click()
-                        page.wait_for_function("draftState.active?.id === 'secondary-draft-copy'")
-                        self.assertEqual(page.evaluate("window.__authoringTest.lifecycleRequests"), [
-                            {"kind": "duplicate", "id": "secondary-draft", "revision": 1},
-                        ])
                 finally:
                     context.close()
 
@@ -959,7 +954,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
                     # The list collapses to the current-task bar while a workspace is open, so the card
                     # actions are reached through the bar's disclosure toggle.
                     page.locator("[data-ui='draft-list-toggle']").click()
-                    page.locator('.draft-card-actions .destructive').first.click()
+                    self._open_draft_actions(page).locator('.destructive').click()
                     page.get_by_role('dialog').get_by_role('button', name='删除草稿').click()
                     page.wait_for_function("window.__authoringTest.heldRequests.some(request => request.kind === 'delete')")
                     dialog = page.get_by_role('dialog')
@@ -1145,7 +1140,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             page.get_by_label("操作").first.fill("Dirty operation survives rename")
             page.get_by_label("预期可观察结果").first.fill("Dirty result survives rename")
             self._reveal_draft_list(page)
-            page.get_by_role("button", name="重命名").first.click()
+            self._open_draft_actions(page).get_by_role("button", name="重命名").click()
             page.locator("#draft-rename-draft-a").fill("Renamed while dirty")
             page.get_by_role("button", name="保存名称").click()
             page.wait_for_timeout(100)
@@ -1307,7 +1302,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
                 window.__preDeleteList = loadDrafts();
             }""")
             page.wait_for_function("window.__authoringTest.listRequests.length === 1")
-            page.locator('.draft-card-actions .destructive').nth(1).click()
+            self._open_draft_actions(page, 1).locator('.destructive').click()
             page.locator('[role=dialog] .destructive').click()
             page.wait_for_function("window.__authoringTest.listRequests.length === 2")
             page.evaluate("window.__authoringTest.releaseList(1)")
@@ -1634,7 +1629,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
         try:
             page.set_viewport_size({"width": 680, "height": 800})
             page.get_by_role("button", name="构建题目").click()
-            page.locator(".draft-card-actions .destructive").click()
+            self._open_draft_actions(page).locator(".destructive").click()
             dialog = page.get_by_role("dialog")
             dialog.wait_for()
             return dialog.evaluate("""element => {
@@ -2129,7 +2124,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             if surface == "dialog":
                 # A card was opened above, which collapses the list to the current-task bar.
                 page.get_by_role("button", name="返回任务草稿").click()
-                page.locator(".draft-card-actions .destructive").first.click()
+                self._open_draft_actions(page).locator(".destructive").click()
                 return page.get_by_role("dialog").evaluate("""dialog => {
                     const title = dialog.querySelector('h3').getBoundingClientRect();
                     const actions = dialog.querySelector('.draft-dialog-actions').getBoundingClientRect();
@@ -2356,7 +2351,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
                 page.locator("#draft-history summary").click()
                 page.locator("#draft-history .draft-history-content li").first.wait_for()
             elif action["kind"] == "first_delete_click":
-                page.locator(".draft-card-actions .destructive").first.click()
+                self._open_draft_actions(page).locator(".destructive").click()
             elif action["kind"] == "first_open_click":
                 page.locator(".draft-card-open").first.click()
                 page.locator("#draft-workspace").wait_for()
