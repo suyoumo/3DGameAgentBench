@@ -1199,13 +1199,16 @@ function renderExecutionLaneCard(draft, lane) {
     const state = laneStateFor(lane); const round = Math.max(1, state.next_round_position || 1);
     const total = draft.rounds.length; const attempts = Array.isArray(state.attempts) ? state.attempts : [];
     const checkpoints = Array.isArray(state.checkpoints) ? state.checkpoints : [];
+    const attemptRound = Number(attempts[0]?.round_position);
+    const completedRound = checkpoints.reduce((latest, checkpoint) => checkpoint.publish_state === 'ready' ? Math.max(latest, Number(checkpoint.round_position) || 0) : latest, 0);
+    const statusRound = Number.isInteger(attemptRound) && attemptRound > 0 ? attemptRound : state.status === 'succeeded' && completedRound > 0 ? completedRound : round;
     const pending = Boolean(draftState.lanePendingById[lane.id]);
     const card = document.createElement('article'); card.className = 'execution-lane-card'; card.dataset.ui = 'execution-lane'; card.dataset.lane = lane.id; card.dataset.laneId = lane.id; card.dataset.round = String(round); card.dataset.attempt = attempts[0]?.id || '';
     const header = document.createElement('header'); header.className = 'execution-lane-heading';
     const title = document.createElement('h3'); title.textContent = `${lane.label} \u00b7 ${lane.adapter.display_name || lane.adapter.id}`;
     const meta = document.createElement('p'); meta.className = 'lane-meta'; meta.textContent = `${lane.adapter.id} \u00b7 ${lane.adapter.version || '\u7248\u672c\u672a\u77e5'} \u00b7 \u7b2c ${round} / ${total} \u8f6e${attempts[0] ? ` \u00b7 Attempt ${attempts[0].attempt_ordinal || attempts.length}` : ''}`;
     const status = document.createElement('p'); status.className = `lane-state-chip state-${state.status}`; status.dataset.ui = 'lane-status'; status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite'); status.setAttribute('aria-atomic', 'true');
-    status.textContent = chineseLaneStatus(state.status, round); status.setAttribute('aria-label', `${lane.label}\uff1a${status.textContent}`);
+    status.textContent = chineseLaneStatus(state.status, statusRound); status.setAttribute('aria-label', `${lane.label}\uff1a${status.textContent}`);
     header.append(title, meta, status); card.appendChild(header);
     const predecessorReady = round <= 1 || checkpoints.some(checkpoint => checkpoint.round_position === round - 1 && checkpoint.publish_state === 'ready' && checkpoint.preview_url);
     const source = document.createElement('p'); source.className = 'lane-source'; source.id = `lane-source-${lane.id}`; source.dataset.ui = 'round-source'; source.dataset.lane = lane.id; source.dataset.round = String(round);
@@ -1235,7 +1238,7 @@ function renderExecutionLaneCard(draft, lane) {
     let lines = (attempts[0]?.log_tail || []).slice(-200); let omitted = Boolean(attempts[0]?.bounded_log?.truncated);
     while (new TextEncoder().encode(lines.join('\n')).length > 24 * 1024) { lines = lines.slice(1); omitted = true; }
     if (omitted) { const notice = document.createElement('p'); notice.className = 'lane-log-truncated'; notice.textContent = `\u8f83\u65e9\u8f93\u51fa\u5df2\u7701\u7565\uff1b\u5f53\u524d\u4ec5\u663e\u793a\u6700\u540e ${lines.length} \u884c\u6216 24 KiB\u3002`; card.appendChild(notice); }
-    const log = document.createElement('pre'); log.className = 'lane-execution-log'; log.dataset.ui = 'live-log'; log.tabIndex = 0; log.setAttribute('role', 'log'); log.setAttribute('aria-live', 'off'); log.setAttribute('aria-label', `${lane.label} \u7b2c ${round} \u8f6e\u7684\u5b9e\u65f6\u8f93\u51fa`); log.textContent = lines.length ? lines.join('\n') : '\u6b63\u5728\u7b49\u5f85\u7b2c 1 \u8f6e\u8f93\u51fa\u2026'; card.appendChild(log);
+    const log = document.createElement('pre'); log.className = 'lane-execution-log'; log.dataset.ui = 'live-log'; log.tabIndex = 0; log.setAttribute('role', 'log'); log.setAttribute('aria-live', 'off'); log.setAttribute('aria-label', `${lane.label} \u7b2c ${statusRound} \u8f6e\u7684\u5b9e\u65f6\u8f93\u51fa`); log.textContent = lines.length ? lines.join('\n') : `\u6b63\u5728\u7b49\u5f85\u7b2c ${statusRound} \u8f6e\u8f93\u51fa\u2026`; card.appendChild(log);
     const ledgerTitle = document.createElement('h4'); ledgerTitle.textContent = '\u5c1d\u8bd5\u8bb0\u5f55'; card.appendChild(ledgerTitle);
     const ledger = document.createElement('ol'); ledger.className = 'lane-attempt-ledger';
     if (!attempts.length) { const empty = document.createElement('li'); empty.dataset.ui = 'empty-attempts'; empty.textContent = '\u5c1a\u672a\u8fd0\u884c\u4efb\u4f55\u8f6e\u6b21\uff1b\u4ece\u7b2c 1 \u8f6e\u5f00\u59cb\u3002'; ledger.appendChild(empty); }
