@@ -208,6 +208,10 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
                         manifest_sha256: 'm'.repeat(64), artifact_sha256: 'a'.repeat(64),
                     }],
                 }]};
+                const review = reviewState();
+                review.projection = window.__reviewProjection;
+                review.activeKey = window.__reviewProjection.active_key;
+                review.selected = {lane_id: 'lane-1', round_position: 1, checkpoint_id: 'checkpoint-1'};
                 draftState.authoringStage = 'build';
                 showViewNow('authoring');
             }""")
@@ -222,12 +226,13 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
                 [tabs.nth(index).get_attribute("aria-controls") for index in range(3)],
                 ["authoring-task-panel", "authoring-build-panel", "authoring-review-panel"],
             )
-            self.assertTrue(page.locator("#authoring-task-tab").get_attribute("aria-selected") == "true")
+            self.assertTrue(page.locator("#authoring-build-tab").get_attribute("aria-selected") == "true")
             self.assertEqual(page.locator("#authoring-review-section").count(), 0)
             self.assertEqual(page.locator("#authoring-section [data-ui='authoring-review-entry']").count(), 0)
 
             page.locator("#authoring-review-tab").click()
             page.locator("#authoring-review-panel [data-ui='authoring-review-workspace']").wait_for()
+            page.locator("#authoring-review-panel .round-card").wait_for()
             self.assertTrue(page.locator("#authoring-section").is_visible())
             self.assertTrue(page.locator("#authoring-review-panel").is_visible())
             self.assertEqual(page.locator("#authoring-review-panel .round-card").count(), 1)
@@ -253,7 +258,7 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
             self.assertTrue(page.locator("#authoring-review-panel").is_visible())
             self.assertIn("先选择一个轮次任务", page.locator("#authoring-review-host").inner_text())
             self.assertEqual(page.locator("#authoring-review-panel iframe").count(), 0)
-            self.assertEqual(page.evaluate("window.__reviewWrites.length"), 0)
+            self.assertEqual(page.evaluate("window.__reviewWrites?.length || 0"), 0)
 
             page.evaluate("""() => {
                 draftState.active = {id: 'review-draft', title: 'Review task', revision: 7, validation_status: 'ready', issues: [], rounds: []};

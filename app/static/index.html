@@ -105,6 +105,10 @@
                     <span class="authoring-tab-index">02</span>
                     <span><strong>Codex 构建与试玩</strong><small>逐轮生成并打开每个 Checkpoint</small></span>
                 </button>
+                <button type="button" id="authoring-review-tab" class="authoring-tab" role="tab" aria-selected="false" aria-controls="authoring-review-panel" tabindex="-1">
+                    <span class="authoring-tab-index">03</span>
+                    <span><strong>人工复核</strong><small>试玩 Checkpoint 并记录人工结论</small></span>
+                </button>
             </div>
             <div id="lh-steps" class="lh-steps hidden"></div>
             <div id="authoring-task-panel" class="authoring-panel" role="tabpanel" aria-labelledby="authoring-task-tab">
@@ -122,19 +126,14 @@
                 </div>
                 <div id="authoring-build-empty" aria-live="polite"></div>
             </div>
-            <div id="draft-dialog" class="draft-dialog-host" aria-live="polite"></div>
-        </section>
-
-        <!-- Dedicated checkpoint playtest and manual-review surface -->
-        <section id="authoring-review-section" class="view hidden">
-            <div class="authoring-review-page-nav">
-                <button type="button" id="authoring-review-back">← 返回 Codex 构建</button>
-                <div>
-                    <p class="authoring-eyebrow">MANUAL CHECKPOINT REVIEW</p>
-                    <p>在独立界面中试玩每轮产物，并逐项记录人工结论；这里不会运行自动 Eval。</p>
+            <div id="authoring-review-panel" class="authoring-panel hidden" role="tabpanel" aria-labelledby="authoring-review-tab">
+                <div class="authoring-stage-intro review-intro">
+                    <span>STEP 03</span>
+                    <div><strong>试玩 Checkpoint 并逐项人工复核</strong><p>自动证据只读；pass / fail / untested 与观察备注始终由作者保存。</p></div>
                 </div>
+                <div id="authoring-review-host" aria-live="polite"></div>
             </div>
-            <div id="authoring-review-host" aria-live="polite"></div>
+            <div id="draft-dialog" class="draft-dialog-host" aria-live="polite"></div>
         </section>
 
         <!-- Long-Horizon experiment history (multi-round change suites) -->

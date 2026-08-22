@@ -21,7 +21,7 @@ h2 { margin-bottom: 1rem; color: #ccc; font-size: 1.2rem; }
 .authoring-facts { position: relative; z-index: 1; display: grid; grid-template-columns: repeat(3, minmax(112px, 1fr)); gap: 0.55rem; }
 .authoring-facts span { display: grid; gap: 0.2rem; min-width: 0; padding: 0.75rem; border: 1px solid rgba(112, 174, 236, 0.22); border-radius: 10px; background: rgba(8, 14, 22, 0.72); color: #91a3b8; font-size: 0.7rem; }
 .authoring-facts strong { color: #eaf5ff; font-size: 0.9rem; overflow-wrap: anywhere; }
-.authoring-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; margin-bottom: 1rem; }
+.authoring-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.75rem; margin-bottom: 1rem; }
 .authoring-tab { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.8rem; align-items: center; min-height: 76px; padding: 0.9rem 1rem; border: 1px solid #303743; border-radius: 12px; background: #15181e; color: #8f9aaa; text-align: left; }
 .authoring-tab:hover { border-color: #54677c; color: #dbe8f6; }
 .authoring-tab.is-active { border-color: #4a9eff; background: linear-gradient(135deg, #11283c, #181c29); color: #f4f9ff; box-shadow: inset 0 0 0 1px rgba(74, 158, 255, 0.16), 0 10px 30px rgba(24, 80, 135, 0.15); }
@@ -593,22 +593,11 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .exp-pre { font-size: 0.68rem; color: #9a9a9a; white-space: pre-wrap; background: #111; border-radius: 4px;
            padding: 0.4rem 0.6rem; margin-top: 0.3rem; max-height: 160px; overflow-y: auto; }
 
-/* Checkpoint review is a dedicated authoring view; the build page keeps only this hand-off card. */
-.authoring-review-page-nav { display: flex; align-items: center; gap: 16px; margin-bottom: 24px; padding: 16px; border: 1px solid #333; border-radius: 10px; background: linear-gradient(135deg, #172231, #151515); }
-.authoring-review-page-nav > div { min-width: 0; }
-.authoring-review-page-nav p { margin: 0; overflow-wrap: anywhere; }
-.authoring-review-page-nav button { flex: 0 0 auto; min-height: 44px; }
 #authoring-review-host { min-width: 0; }
-.authoring-review-entry { grid-column: 1 / -1; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 20px; border: 1px solid #4a9eff; border-radius: 10px; background: linear-gradient(135deg, #12233a, #171717); }
-.authoring-review-entry > div { min-width: 0; }
-.authoring-review-entry h2 { margin: 4px 0 8px; font-size: 20px; line-height: 1.2; }
-.authoring-review-entry-kicker { margin: 0; color: #78b7ff; font-size: 12px; font-weight: 700; letter-spacing: 0.08em; }
-.authoring-review-entry-copy { margin: 0; color: #b9c8d8; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
-.authoring-review-entry button { flex: 0 0 auto; min-height: 44px; }
-@media (max-width: 679px) {
-    .authoring-review-page-nav, .authoring-review-entry { align-items: stretch; flex-direction: column; }
-    .authoring-review-page-nav button, .authoring-review-entry button { width: 100%; }
-}
+.authoring-review-prerequisite { display: grid; justify-items: start; gap: 0.7rem; min-height: 180px; padding: 1.25rem; border: 1px solid #66512a; border-radius: 10px; background: linear-gradient(135deg, #2a2115, #171717); }
+.authoring-review-prerequisite-state { margin: 0; color: #ffb74d; font: 800 0.67rem/1 ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: 0.08em; }
+.authoring-review-prerequisite h3, .authoring-review-prerequisite p { margin: 0; }
+.authoring-review-prerequisite p { color: #b9c8d8; line-height: 1.55; }
 
 /* Phase 4 checkpoint playtest and review. */
 .authoring-review-workspace { grid-column: 1 / -1; min-width: 0; display: grid; gap: 24px; }

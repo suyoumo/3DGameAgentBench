@@ -77,14 +77,12 @@ document.querySelectorAll('.nav-btn').forEach(btn => {
         showView(btn.dataset.view);
     });
 });
-document.getElementById('authoring-review-back')?.addEventListener('click', () => returnToAuthoringBuild());
-
 function isAuthoringView(view) {
     return view === 'authoring' || view === 'authoring-review';
 }
 
 function showView(view) {
-    if (!isAuthoringView(view) && draftState.active && draftState.dirty) {
+    if ((!isAuthoringView(view) || view === 'authoring-review') && draftState.active && draftState.dirty) {
         guardDraftNavigation(() => showViewNow(view), document.activeElement);
         return;
     }
@@ -102,15 +100,9 @@ function showViewNow(view) {
     else if (view === 'tasks') { document.getElementById('tasks-section').classList.remove('hidden'); loadTasks(); }
     else if (view === 'authoring') { document.getElementById('authoring-section').classList.remove('hidden'); setLongHorizonModeNow('drafts'); }
     else if (view === 'authoring-review') {
-        const available = draftState.active && draftState.laneMode && draftState.laneSet;
-        if (available) {
-            document.getElementById('authoring-review-section').classList.remove('hidden');
-            renderAuthoringReviewPage();
-        } else {
-            draftState.authoringStage = 'build';
-            document.getElementById('authoring-section').classList.remove('hidden');
-            setLongHorizonModeNow('drafts');
-        }
+        document.getElementById('authoring-section').classList.remove('hidden');
+        setLongHorizonModeNow('drafts');
+        setAuthoringStageNow('review');
     }
     else if (view === 'longhorizon') { document.getElementById('longhorizon-section').classList.remove('hidden'); setLongHorizonModeNow('history'); }
     else if (view === 'expdetail') document.getElementById('exp-detail-section').classList.remove('hidden');
@@ -150,38 +142,51 @@ function authoringDraftReady(draft = draftState.active) {
     return Boolean(draft && !draftState.dirty && draft.validation_status === 'ready' && !blockingDraftIssues(draft).length);
 }
 
+const AUTHORING_STAGES = [
+    ['tasks', 'authoring-task-tab', 'authoring-task-panel'],
+    ['build', 'authoring-build-tab', 'authoring-build-panel'],
+    ['review', 'authoring-review-tab', 'authoring-review-panel'],
+];
+
+function normalizedAuthoringStage(stage) {
+    return AUTHORING_STAGES.some(([name]) => name === stage) ? stage : 'tasks';
+}
+
 function syncAuthoringStageShell() {
-    const stage = draftState.authoringStage === 'build' ? 'build' : 'tasks';
-    const taskTab = document.getElementById('authoring-task-tab');
-    const buildTab = document.getElementById('authoring-build-tab');
-    const taskPanel = document.getElementById('authoring-task-panel');
-    const buildPanel = document.getElementById('authoring-build-panel');
+    const stage = normalizedAuthoringStage(draftState.authoringStage);
+    draftState.authoringStage = stage;
     const workspace = document.getElementById('draft-workspace');
-    if (!taskTab || !buildTab || !taskPanel || !buildPanel || !workspace) return;
-    [[taskTab, stage === 'tasks'], [buildTab, stage === 'build']].forEach(([tab, active]) => {
+    const descriptors = AUTHORING_STAGES.map(([name, tabId, panelId]) => [name, document.getElementById(tabId), document.getElementById(panelId)]);
+    if (!workspace || descriptors.some(([, tab, panel]) => !tab || !panel)) return;
+    descriptors.forEach(([name, tab, panel]) => {
+        const active = name === stage;
         tab.classList.toggle('is-active', active);
         tab.setAttribute('aria-selected', active ? 'true' : 'false');
         tab.tabIndex = active ? 0 : -1;
+        panel.classList.toggle('hidden', !active);
     });
-    taskPanel.classList.toggle('hidden', stage !== 'tasks');
-    buildPanel.classList.toggle('hidden', stage !== 'build');
-    (stage === 'tasks' ? taskPanel : buildPanel).appendChild(workspace);
+    const panel = document.getElementById(stage === 'tasks' ? 'authoring-task-panel' : 'authoring-build-panel');
+    if (stage !== 'review' && panel) panel.appendChild(workspace);
 }
 
 function setAuthoringStage(stage) {
-    if (stage === 'build' && draftState.active && draftState.dirty) {
-        guardDraftNavigation(() => setAuthoringStageNow(stage), document.activeElement);
+    const next = normalizedAuthoringStage(stage);
+    if ((next === 'build' || next === 'review') && draftState.active && draftState.dirty) {
+        guardDraftNavigation(() => setAuthoringStageNow(next), document.activeElement);
         return;
     }
-    setAuthoringStageNow(stage);
+    setAuthoringStageNow(next);
 }
 
 function setAuthoringStageNow(stage) {
-    draftState.authoringStage = stage === 'build' ? 'build' : 'tasks';
-    if (draftState.authoringStage === 'tasks' && draftState.laneMode) resetLaneMode();
+    const previous = normalizedAuthoringStage(draftState.authoringStage);
+    draftState.authoringStage = normalizedAuthoringStage(stage);
+    if (previous === 'review' && draftState.authoringStage !== 'review') unloadAuthoringReviewPreview(false);
+    if (draftState.authoringStage === 'tasks' && draftState.laneMode && previous !== 'review') resetLaneMode();
     syncAuthoringStageShell();
     renderPipelineSteps();
     if (draftState.authoringStage === 'build') renderAuthoringBuildStage();
+    else if (draftState.authoringStage === 'review') renderAuthoringReviewPage();
     else {
         document.getElementById('authoring-build-empty')?.replaceChildren();
         renderDraftWorkspace();
@@ -1899,16 +1904,37 @@ function reviewSelectionMatchesActiveKey(selection, activeKey) {
 }
 
 function authoringReviewViewIsVisible() {
-    const section = document.getElementById('authoring-review-section');
-    return Boolean(section && !section.classList.contains('hidden'));
+    const section = document.getElementById('authoring-section');
+    const panel = document.getElementById('authoring-review-panel');
+    return draftState.authoringStage === 'review' && Boolean(section && panel
+        && !section.classList.contains('hidden') && !panel.classList.contains('hidden'));
 }
 
 function renderAuthoringReviewPage(draft = draftState.active) {
     const host = document.getElementById('authoring-review-host');
     if (!host) return;
     host.replaceChildren();
-    if (!draft || !draftState.laneMode || !draftState.laneSet) {
-        appendReviewText(host, 'p', '当前没有可复核的 Codex 构建工作区。请返回构建题目并先初始化 Lane。', 'lane-read-error');
+    const prerequisite = (title, message) => {
+        const card = document.createElement('section');
+        card.className = 'authoring-review-prerequisite';
+        appendReviewText(card, 'p', 'REVIEW PREREQUISITE', 'authoring-review-prerequisite-state');
+        appendReviewText(card, 'h3', title);
+        appendReviewText(card, 'p', message);
+        const action = document.createElement('button');
+        action.type = 'button'; action.textContent = '返回 Codex 构建';
+        action.addEventListener('click', () => returnToAuthoringBuild());
+        card.appendChild(action); host.appendChild(card);
+    };
+    if (!draft) {
+        prerequisite('先选择一个轮次任务', '选择并保存任务草稿后，才能初始化 Lane、生成 Checkpoint 并开始人工复核。');
+        return;
+    }
+    if (!draftState.laneMode || !draftState.laneSet) {
+        prerequisite('先初始化 Lane', 'Codex 构建工作区尚未初始化。先在第二步选择 harness 并初始化 Lane。');
+        return;
+    }
+    if (!reviewSelectionFromExecution()) {
+        prerequisite('还没有已验证的 Checkpoint', '请在第二步完成至少一轮生成，并等待 Checkpoint 发布为可预览状态。');
         return;
     }
     host.appendChild(renderAuthoringReviewWorkspace(draft));
@@ -2270,21 +2296,6 @@ function renderLaneBlockedAdapters(blocked) {
     disclosure.append(reveal, list); return disclosure;
 }
 
-function renderAuthoringReviewEntry(draft) {
-    const checkpoints = reviewTargetsFromExecution();
-    const section = document.createElement('section'); section.className = 'authoring-review-entry'; section.dataset.ui = 'authoring-review-entry';
-    const copy = document.createElement('div');
-    appendReviewText(copy, 'p', 'STEP 03 · MANUAL', 'authoring-review-entry-kicker');
-    appendReviewText(copy, 'h2', 'Checkpoint 回放与人工复核');
-    appendReviewText(copy, 'p', checkpoints.length
-        ? `已有 ${checkpoints.length} 个可复核 Checkpoint。进入独立界面后可直接试玩，并逐项记录 pass / fail / untested。`
-        : '还没有已发布且可预览的 Checkpoint。请先在上方完成至少一轮 Codex 构建。', 'authoring-review-entry-copy');
-    const action = document.createElement('button'); action.type = 'button'; action.className = 'primary'; action.textContent = '进入人工复核'; action.disabled = !checkpoints.length;
-    action.addEventListener('click', () => showView('authoring-review'));
-    section.append(copy, action);
-    return section;
-}
-
 function renderLaneWorkspace() {
     const workspace = document.getElementById('draft-workspace'); const draft = draftState.active;
     if (!draft || !draftState.laneMode) return;
@@ -2322,7 +2333,7 @@ function renderLaneWorkspace() {
             entries.forEach(entry => { const item = document.createElement('p'); item.textContent = entry; details.appendChild(item); });
             provenance.appendChild(details);
         });
-        body.append(renderLaneScoringContext(draft), renderExecutionLanes(draft), renderAuthoringReviewEntry(draft), renderAuthoringExportWorkspace(draft), provenance); workspace.appendChild(body);
+        body.append(renderLaneScoringContext(draft), renderExecutionLanes(draft), renderAuthoringExportWorkspace(draft), provenance); workspace.appendChild(body);
         return;
     }
     body.append(renderLaneScoringContext(draft));
@@ -2475,7 +2486,7 @@ function renderDraftWorkspace(message = '', failed = false) {
     // Before the early return, so closing a draft restores the full list.
     renderCurrentTaskBar();
     if (!draft) { workspace.replaceChildren(); workspace.classList.add('hidden'); return; }
-    if (draftState.laneMode) { renderLaneWorkspace(); return; }
+    if (draftState.laneMode && draftState.authoringStage === 'build') { renderLaneWorkspace(); return; }
     const round = activeRound();
     workspace.classList.remove('hidden'); workspace.replaceChildren(); workspace.className = 'draft-workspace';
     const header = document.createElement('div'); header.className = 'draft-workspace-header';
@@ -2516,12 +2527,16 @@ function renderDraftWorkspace(message = '', failed = false) {
 
 document.getElementById('authoring-task-tab')?.addEventListener('click', () => setAuthoringStage('tasks'));
 document.getElementById('authoring-build-tab')?.addEventListener('click', () => setAuthoringStage('build'));
+document.getElementById('authoring-review-tab')?.addEventListener('click', () => setAuthoringStage('review'));
 document.querySelector('.authoring-tabs')?.addEventListener('keydown', event => {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
-    const stage = event.key === 'ArrowLeft' || event.key === 'Home' ? 'tasks' : 'build';
-    setAuthoringStage(stage);
-    document.getElementById(stage === 'tasks' ? 'authoring-task-tab' : 'authoring-build-tab')?.focus();
+    const stages = AUTHORING_STAGES.map(([stage]) => stage);
+    const current = Math.max(0, stages.indexOf(normalizedAuthoringStage(draftState.authoringStage)));
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? stages.length - 1
+        : (current + (event.key === 'ArrowRight' ? 1 : stages.length - 1)) % stages.length;
+    const stage = stages[next]; setAuthoringStage(stage);
+    document.getElementById(AUTHORING_STAGES[next][1])?.focus();
 });
 
 document.addEventListener('input', event => {
