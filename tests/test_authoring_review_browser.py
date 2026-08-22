@@ -129,6 +129,58 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
         finally:
             context.close()
 
+    def test_authoring_review_uses_the_long_horizon_round_card_with_frozen_prompt_and_progress(self):
+        """The authoring player and human verdicts live in the shipped round-card grammar."""
+        context, page = self._page()
+        try:
+            page.evaluate("""() => {
+                draftState.active.rounds = [{id: 'round-1', position: 1, turn_type: 'build', prompt: 'editable draft prompt'}];
+                draftState.laneSet.frozen_snapshot = {
+                    rounds: [{id: 'round-1', position: 1, turn_type: 'build', prompt: 'frozen checkpoint prompt'}],
+                };
+                document.body.appendChild(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection));
+            }""")
+            card = page.locator("[data-ui='authoring-review-workspace'] .round-card")
+            self.assertEqual(card.count(), 1)
+            self.assertEqual(card.locator(":scope > .round-header").count(), 1)
+            self.assertEqual(card.locator(":scope > .round-body > .round-left").count(), 1)
+            self.assertEqual(card.locator(":scope > .round-body > .round-right").count(), 1)
+            self.assertIn("frozen checkpoint prompt", card.locator(".round-message").inner_text())
+            self.assertNotIn("editable draft prompt", card.locator(".round-message").inner_text())
+            progress = card.locator("[data-ui='review-progress']")
+            self.assertIn("1", progress.inner_text())
+            self.assertIn("0", progress.inner_text())
+            self.assertEqual(card.locator(".round-left [data-ui='checkpoint-review-preview'] iframe").count(), 0)
+            card.locator(".round-left [data-ui='checkpoint-review-preview'] button").click()
+            frame = card.locator(".round-left [data-ui='checkpoint-review-preview'] iframe")
+            self.assertEqual(frame.count(), 1)
+            self.assertEqual(frame.get_attribute("sandbox"), "allow-scripts allow-pointer-lock")
+            page.get_by_role("radio", name="pass").check()
+            self.assertIn("1", progress.inner_text())
+        finally:
+            context.close()
+
+    def test_legacy_long_horizon_round_card_stays_lazy_and_ordered_after_shared_authoring_styles(self):
+        context, page = self._page()
+        try:
+            page.evaluate("""() => {
+                const checkpoint = {
+                    checkpoint: 1, turn_type: 'build', turn_id: 'round-1', message: 'legacy prompt',
+                    playable_url: 'http://127.0.0.1:8401/legacy/index.html', judge: [], absence: [],
+                    evidence_base: 'http://127.0.0.1:8401/legacy', judge_summary: {passed: 0, judged: 0},
+                };
+                document.body.insertAdjacentHTML('beforeend', renderExpRound(checkpoint));
+            }""")
+            card = page.locator("#exp-round-1.round-card")
+            self.assertEqual(card.locator(":scope > .round-header").count(), 1)
+            self.assertEqual(card.locator(":scope > .round-body > .round-left").count(), 1)
+            self.assertEqual(card.locator(":scope > .round-body > .round-right").count(), 1)
+            self.assertIn("legacy prompt", card.locator(".round-message").inner_text())
+            self.assertEqual(card.locator(".round-left iframe").count(), 0)
+            self.assertGreaterEqual(card.locator(".round-left button").count(), 1)
+        finally:
+            context.close()
+
     def test_build_page_opens_review_as_a_standalone_view_and_returns_to_build(self):
         context, page = self._page()
         try:
