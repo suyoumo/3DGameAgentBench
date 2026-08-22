@@ -17,7 +17,7 @@ from sqlalchemy.orm import selectinload
 from app.config import AuthoringAdapterSpec
 from app.database import Base, get_db
 from app.main import app, preview_app
-from app.models import AuthoringLaneSet
+from app.models import AuthoringCheckpoint, AuthoringExportVersion, AuthoringLaneSet, AuthoringRoundAttempt
 from app.schemas import AuthoringLaneSelection
 from app.services.authoring_adapters import AuthoringAdapterProbe
 from app.services import authoring_lanes
@@ -705,22 +705,147 @@ class AuthoringLaneTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.text)
         self.assertEqual([lane["adapter"]["id"] for lane in response.json()["lanes"]], [self.adapter.id, second.id])
 
-    def test_frozen_snapshot_survives_later_edit_and_blocks_delete(self):
+    def test_lane_only_draft_deletes_its_owned_aggregate_and_root(self):
         draft = self.ready_draft()
         with self._registered_adapter(), self._eligible_adapter():
             created = self._lane_setup(draft, [{"adapter_id": self.adapter.id, "generation_parameters": {}}])
         self.assertEqual(created.status_code, 201, created.text)
-        frozen_snapshot = created.json()["frozen_snapshot"]
-        edited = self.client.put(
-            f"/api/drafts/{draft['id']}/snapshot",
-            json={"base_revision": draft["revision"], "title": "Edited after initialization", "rounds": draft["rounds"]},
-        )
-        self.assertEqual(edited.status_code, 200, edited.text)
-        reopened = self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{created.json()['id']}")
-        self.assertEqual(reopened.json()["frozen_snapshot"], frozen_snapshot)
-        deletion = self.client.request("DELETE", f"/api/drafts/{draft['id']}", json={"base_revision": edited.json()["revision"]})
+        lane_set_id = created.json()["id"]
+        root = Path(lane_settings.sandbox_dir) / "authoring-lanes" / lane_set_id
+        deletion = self.client.request("DELETE", f"/api/drafts/{draft['id']}", json={"base_revision": draft["revision"]})
+        self.assertEqual(deletion.status_code, 204, deletion.text)
+        self.assertEqual(self.client.get(f"/api/drafts/{draft['id']}").status_code, 404)
+
+        async def deleted_aggregate_is_gone():
+            async with self.sessions() as session:
+                return await session.get(AuthoringLaneSet, lane_set_id)
+
+        self.assertIsNone(asyncio.run(deleted_aggregate_is_gone()))
+        self.assertFalse(root.exists())
+
+    def test_completed_lane_history_deletes_with_its_owned_aggregate_and_root(self):
+        draft = self.ready_draft()
+        with self._registered_adapter(), self._eligible_adapter():
+            created = self._lane_setup(draft, [{"adapter_id": self.adapter.id, "generation_parameters": {}}])
+        self.assertEqual(created.status_code, 201, created.text)
+        lane_set_id = created.json()["id"]
+        lane_id = created.json()["lanes"][0]["id"]
+        root = Path(lane_settings.sandbox_dir) / "authoring-lanes" / lane_set_id
+
+        async def seed_completed_history():
+            async with self.sessions.begin() as session:
+                attempt = AuthoringRoundAttempt(
+                    lane_id=lane_id,
+                    round_position=1,
+                    attempt_ordinal=1,
+                    status="succeeded",
+                    prompt_sha256="b" * 64,
+                    adapter_id=self.adapter.id,
+                    adapter_version="fixture-cli 1.0",
+                    generation_parameters_json={},
+                    environment_policy_id="fixture-policy",
+                    owner_token="fixture-owner-token",
+                )
+                session.add(attempt)
+                await session.flush()
+                session.add(AuthoringCheckpoint(
+                    lane_id=lane_id,
+                    round_position=1,
+                    attempt_id=attempt.id,
+                    prompt_sha256="b" * 64,
+                    manifest_sha256="c" * 64,
+                    artifact_sha256="d" * 64,
+                    entry_path="rounds/cp1/index.html",
+                    file_count=1,
+                ))
+
+        asyncio.run(seed_completed_history())
+        deletion = self.client.request("DELETE", f"/api/drafts/{draft['id']}", json={"base_revision": draft["revision"]})
+        self.assertEqual(deletion.status_code, 204, deletion.text)
+        self.assertEqual(self.client.get(f"/api/drafts/{draft['id']}").status_code, 404)
+
+        async def deleted_aggregate_is_gone():
+            async with self.sessions() as session:
+                return await session.get(AuthoringLaneSet, lane_set_id)
+
+        self.assertIsNone(asyncio.run(deleted_aggregate_is_gone()))
+        self.assertFalse(root.exists())
+
+    def test_export_backed_draft_returns_typed_delete_conflict_without_removal(self):
+        draft = self.ready_draft()
+        with self._registered_adapter(), self._eligible_adapter():
+            created = self._lane_setup(draft, [{"adapter_id": self.adapter.id, "generation_parameters": {}}])
+        self.assertEqual(created.status_code, 201, created.text)
+        lane_set_id = created.json()["id"]
+        lane_id = created.json()["lanes"][0]["id"]
+        root = Path(lane_settings.sandbox_dir) / "authoring-lanes" / lane_set_id
+
+        async def seed_export_version():
+            async with self.sessions.begin() as session:
+                session.add(AuthoringExportVersion(
+                    draft_id=draft["id"],
+                    lane_set_id=lane_set_id,
+                    draft_revision=draft["revision"],
+                    source_fingerprint_sha256="a" * 64,
+                    selected_lane_ids_json=[lane_id],
+                    frozen_source_json={"format_version": 1},
+                ))
+
+        asyncio.run(seed_export_version())
+        deletion = self.client.request("DELETE", f"/api/drafts/{draft['id']}", json={"base_revision": draft["revision"]})
         self.assertEqual(deletion.status_code, 409, deletion.text)
+        self.assertEqual(deletion.json(), {"detail": {"code": "draft_has_immutable_provenance"}})
         self.assertEqual(self.client.get(f"/api/drafts/{draft['id']}").status_code, 200)
+        self.assertTrue(root.exists())
+
+    def test_active_lane_attempt_returns_typed_delete_conflict_without_removal(self):
+        draft = self.ready_draft()
+        with self._registered_adapter(), self._eligible_adapter():
+            created = self._lane_setup(draft, [{"adapter_id": self.adapter.id, "generation_parameters": {}}])
+        self.assertEqual(created.status_code, 201, created.text)
+        lane_set_id = created.json()["id"]
+        lane_id = created.json()["lanes"][0]["id"]
+        root = Path(lane_settings.sandbox_dir) / "authoring-lanes" / lane_set_id
+
+        async def seed_running_attempt():
+            async with self.sessions.begin() as session:
+                session.add(AuthoringRoundAttempt(
+                    lane_id=lane_id,
+                    round_position=1,
+                    attempt_ordinal=1,
+                    status="running",
+                    prompt_sha256="b" * 64,
+                    adapter_id=self.adapter.id,
+                    adapter_version="fixture-cli 1.0",
+                    generation_parameters_json={},
+                    environment_policy_id="fixture-policy",
+                    owner_token="fixture-owner-token",
+                ))
+
+        asyncio.run(seed_running_attempt())
+        deletion = self.client.request("DELETE", f"/api/drafts/{draft['id']}", json={"base_revision": draft["revision"]})
+        self.assertEqual(deletion.status_code, 409, deletion.text)
+        self.assertEqual(deletion.json(), {"detail": {"code": "draft_execution_active"}})
+        self.assertEqual(self.client.get(f"/api/drafts/{draft['id']}").status_code, 200)
+        self.assertTrue(root.exists())
+
+    def test_stale_delete_request_preserves_lane_only_draft_and_root(self):
+        draft = self.ready_draft()
+        with self._registered_adapter(), self._eligible_adapter():
+            created = self._lane_setup(draft, [{"adapter_id": self.adapter.id, "generation_parameters": {}}])
+        self.assertEqual(created.status_code, 201, created.text)
+        root = Path(lane_settings.sandbox_dir) / "authoring-lanes" / created.json()["id"]
+        deletion = self.client.request("DELETE", f"/api/drafts/{draft['id']}", json={"base_revision": draft["revision"] - 1})
+        self.assertEqual(deletion.status_code, 409, deletion.text)
+        self.assertEqual(deletion.json(), {
+            "detail": {
+                "code": "stale_revision",
+                "submitted_revision": draft["revision"] - 1,
+                "current_revision": draft["revision"],
+            },
+        })
+        self.assertEqual(self.client.get(f"/api/drafts/{draft['id']}").status_code, 200)
+        self.assertTrue(root.exists())
 
     def test_one_lane_tracer_initializes_and_reopens(self):
         draft = self.ready_draft()

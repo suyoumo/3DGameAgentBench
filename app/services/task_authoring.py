@@ -7,7 +7,16 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import AuthoringLaneSet, DraftEditEvent, DraftRound, DraftScoringPoint, DraftTask
+from app.models import (
+    AuthoringExportVersion,
+    AuthoringLane,
+    AuthoringLaneSet,
+    AuthoringRoundAttempt,
+    DraftEditEvent,
+    DraftRound,
+    DraftScoringPoint,
+    DraftTask,
+)
 from app.schemas import DraftDocumentPayload, DraftSnapshotPayload
 
 
@@ -26,12 +35,12 @@ class DraftConflict(Exception):
         super().__init__("stale draft revision")
 
 
-class DraftHasLaneProvenance(DraftConflict):
-    """A draft with immutable lane provenance cannot be deleted."""
+class DraftDeletionBlocked(Exception):
+    """A draft deletion would remove immutable or active authoring provenance."""
 
-    def __init__(self, revision: int):
-        super().__init__(revision, revision)
-        self.args = ("draft has lane provenance",)
+    def __init__(self, code: str):
+        self.code = code
+        super().__init__(code)
 
 
 async def _load_draft(db: AsyncSession, draft_id: str) -> DraftTask | None:
@@ -116,9 +125,9 @@ def validate_draft_snapshot(payload: DraftDocumentPayload) -> list[dict]:
             if not point.expected_result.strip():
                 location = {**base_location, "field": "expected_result"}
                 issues.append({**location, "code": "missing_expected_result", "message": "预期可观察结果为空", "locations": [location]})
-            if point.category == "absence" and round_item.turn_type != "remove":
+            if point.category == "absence" and round_item.turn_type not in {"modify", "remove"}:
                 location = {**base_location, "field": "category"}
-                issues.append({**location, "code": "absence_requires_remove", "message": "要求缺席仅可用于 remove 轮", "locations": [location]})
+                issues.append({**location, "code": "absence_requires_remove", "message": "要求缺席仅可用于 modify 或 remove 轮", "locations": [location]})
             for field in ("operation", "expected_result"):
                 value = getattr(point, field)
                 if value.strip() and normalize_rubric_text(value) not in prompt_text:
@@ -537,12 +546,8 @@ async def delete_draft(
     draft_id: str,
     base_revision: int,
 ) -> bool | None:
+    lane_sets: list[AuthoringLaneSet] = []
     async with db.begin():
-        lane_set_id = await db.scalar(
-            select(AuthoringLaneSet.id).where(AuthoringLaneSet.draft_id == draft_id)
-        )
-        if lane_set_id is not None:
-            raise DraftHasLaneProvenance(base_revision)
         claim = await db.execute(
             update(DraftTask)
             .where(DraftTask.id == draft_id, DraftTask.revision == base_revision)
@@ -558,6 +563,28 @@ async def delete_draft(
         draft = await _load_draft(db, draft_id)
         if draft is None:
             return None
+        immutable_export = await db.scalar(
+            select(AuthoringExportVersion.id).where(AuthoringExportVersion.draft_id == draft_id)
+        )
+        if immutable_export is not None:
+            raise DraftDeletionBlocked("draft_has_immutable_provenance")
+        active_attempt = await db.scalar(
+            select(AuthoringRoundAttempt.id)
+            .join(AuthoringLane, AuthoringLane.id == AuthoringRoundAttempt.lane_id)
+            .join(AuthoringLaneSet, AuthoringLaneSet.id == AuthoringLane.lane_set_id)
+            .where(
+                AuthoringLaneSet.draft_id == draft_id,
+                AuthoringRoundAttempt.status.in_(("starting", "running", "publishing", "cancelling")),
+            )
+        )
+        if active_attempt is not None:
+            raise DraftDeletionBlocked("draft_execution_active")
+        result = await db.execute(
+            select(AuthoringLaneSet)
+            .where(AuthoringLaneSet.draft_id == draft_id)
+            .options(selectinload(AuthoringLaneSet.lanes))
+        )
+        lane_sets = list(result.unique().scalars())
         db.add(
             DraftEditEvent(
                 draft_id=draft.id,
@@ -566,8 +593,16 @@ async def delete_draft(
                 detail_json={},
             )
         )
+        for lane_set in lane_sets:
+            await db.delete(lane_set)
         await db.delete(draft)
         await db.flush()
+    if lane_sets:
+        from app.services import authoring_lanes
+
+        for lane_set in lane_sets:
+            if not authoring_lanes.delete_owned_lane_root(lane_set):
+                log.warning("preserved unverified authoring lane root for deleted draft %s", draft_id)
     return True
 
 

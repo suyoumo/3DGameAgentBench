@@ -28,7 +28,7 @@ UI4_STATE_MATRIX = (
     {"id": "UI4-14", "fixture": {"invalid": True}, "actions": ["render"], "observable": "error", "expectation": "Checkpoint 无法验证；未提供预览或人工复核入口。", "negative": {}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-15", "fixture": {"read_error": True}, "actions": ["render"], "observable": "error", "expectation": "无法读取复核工作区。不会加载其他 Lane 的文件，也不会覆盖已有人工结论；请检查连接后刷新。", "negative": {}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-16", "fixture": {"history": "many-long"}, "actions": ["render", "open-history"], "observable": "text-contains", "expectation": "long-review-note", "negative": {"history": "empty"}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
-    {"id": "UI4-17", "fixture": {"lanes": 2}, "actions": ["render"], "observable": "touch-target", "expectation": "44", "negative": {"lanes": 2, "fault_touch": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
+    {"id": "UI4-17", "fixture": {"lanes": 2}, "actions": ["render"], "observable": "touch-target", "expectation": "64", "negative": {"lanes": 2, "fault_touch": True}, "viewport": {"width": 1280, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-18", "fixture": {"lanes": 2}, "actions": ["render"], "observable": "contained", "expectation": "1", "negative": {"fault_min_width": True}, "viewport": {"width": 1024, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-19", "fixture": {"lanes": 2}, "actions": ["render"], "observable": "ordered-lanes", "expectation": "lane-1,lane-2", "negative": {"lanes": 1}, "viewport": {"width": 800, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
     {"id": "UI4-20", "fixture": {"lanes": 2}, "actions": ["render"], "observable": "contained", "expectation": "1", "negative": {"viewport": {"width": 679, "height": 800}, "fault_min_width": True}, "viewport": {"width": 680, "height": 800}, "identity": {"lane_id": "lane-1", "round_position": 1, "checkpoint_id": "checkpoint-1"}},
@@ -337,15 +337,27 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
         finally:
             context.close()
 
-    def test_single_lane_grid_has_no_phantom_second_track(self):
+    def test_scoring_point_stacks_its_verdict_and_keeps_lanes_side_by_side(self):
+        """A single lane reads top to bottom; two lanes stay in one track each so they remain comparable."""
+        tracks = "getComputedStyle(document.querySelector('[data-ui=manual-review-row]')).gridTemplateColumns.trim().split(/\\s+/).length"
         context, page = self._page()
         try:
             page.evaluate("document.body.appendChild(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection))")
-            columns = page.evaluate("getComputedStyle(document.querySelector('[data-ui=manual-review-row]')).gridTemplateColumns.trim().split(/\\s+/).length")
-            self.assertEqual(columns, 2)
-            page.add_style_tag(content=".manual-review-row.single-lane { grid-template-columns: minmax(260px, .9fr) repeat(2, minmax(320px, 1fr)); }")
-            faulted_columns = page.evaluate("getComputedStyle(document.querySelector('[data-ui=manual-review-row]')).gridTemplateColumns.trim().split(/\\s+/).length")
-            self.assertEqual(faulted_columns, 3)
+            self.assertEqual(page.evaluate(tracks), 1)
+            lead = page.locator(".manual-review-lead").bounding_box()
+            cell = page.locator("[data-ui='manual-verdict-cell']").bounding_box()
+            self.assertLessEqual(lead["y"] + lead["height"], cell["y"])
+            page.add_style_tag(content=".manual-review-row.single-lane { grid-template-columns: minmax(260px, .9fr) minmax(320px, 1fr); }")
+            self.assertEqual(page.evaluate(tracks), 2)
+        finally:
+            context.close()
+        context, page = self._page(lanes=2)
+        try:
+            page.evaluate("document.body.appendChild(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection))")
+            self.assertEqual(page.evaluate(tracks), 2)
+            first, second = [page.locator("[data-ui='manual-verdict-cell']").nth(index).bounding_box() for index in (0, 1)]
+            self.assertLessEqual(first["x"] + first["width"], second["x"])
+            self.assertEqual(page.evaluate("getComputedStyle(document.querySelector('.manual-review-lead')).gridColumnEnd"), "-1")
         finally:
             context.close()
 

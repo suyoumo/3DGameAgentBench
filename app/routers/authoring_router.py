@@ -360,6 +360,11 @@ async def delete_draft(
 ):
     try:
         deleted = await task_authoring.delete_draft(db, draft_id, payload.base_revision)
+    except task_authoring.DraftDeletionBlocked as error:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": error.code},
+        ) from error
     except task_authoring.DraftConflict as error:
         raise HTTPException(
             status_code=409,

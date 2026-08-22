@@ -738,6 +738,116 @@ class AuthoringLaneConcurrencyTests(_AuthoringExecutionFixture):
 
 
 class AuthoringExecutionStateMachineTests(_AuthoringExecutionFixture):
+    def test_cancelling_round_one_keeps_lane_set_reopenable(self):
+        from app.services import authoring_lanes
+
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        release = self.root / "release-round-one.txt"
+        self.script_path.write_text(
+            "import os, pathlib, sys, time\n"
+            "sys.stdin.buffer.read()\n"
+            "workspace = pathlib.Path.cwd()\n"
+            "(workspace / 'partial-round-one.txt').write_text('partial', encoding='utf-8')\n"
+            "while not pathlib.Path(os.environ['AUTHORING_EXECUTION_RELEASE']).exists(): time.sleep(0.02)\n",
+            encoding="utf-8",
+        )
+        self.environment_patch.stop()
+        self.environment_patch = patch.dict(os.environ, {
+            "AUTHORING_EXECUTION_RECORD": str(self.record_path),
+            "AUTHORING_EXECUTION_RELEASE": str(release),
+        })
+        self.environment_patch.start()
+        started = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+        )
+        self.assertEqual(started.status_code, 202, started.text)
+        workspace = self.root / "sandbox" / "authoring-lanes" / lane_set["id"] / "lane-1" / "workspace"
+        for _ in range(50):
+            if (workspace / "partial-round-one.txt").exists():
+                break
+            time.sleep(0.02)
+        self.assertTrue((workspace / "partial-round-one.txt").exists())
+
+        cancelled = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/attempts/{started.json()['attempt_id']}/cancel",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": started.json()["state_generation"]},
+        )
+        self.assertEqual(cancelled.status_code, 202, cancelled.text)
+        self.assertFalse((workspace / "partial-round-one.txt").exists())
+        self.assertTrue((workspace / authoring_lanes.WORKSPACE_NOTE_NAME).is_file())
+        reopened = self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}")
+        self.assertEqual(reopened.status_code, 200, reopened.text)
+        self.assertEqual(reopened.json()["id"], lane_set["id"])
+
+    def test_cancelling_future_round_keeps_lane_set_reopenable_and_resumable(self):
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        state_generation = 0
+        for position in (1, 2, 3):
+            started = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/{position}/attempts",
+                json={"expected_draft_revision": draft["revision"], "expected_state_generation": state_generation},
+            )
+            self.assertEqual(started.status_code, 202, started.text)
+            completed = self.wait_for_lane_status(draft, lane_set, lane["id"])
+            self.assertEqual(completed["status"], "succeeded", completed)
+            state_generation = completed["state_generation"]
+
+        release = self.root / "release-round-four.txt"
+        self.script_path.write_text(
+            "import os, pathlib, sys, time\n"
+            "sys.stdin.buffer.read()\n"
+            "workspace = pathlib.Path.cwd()\n"
+            "(workspace / 'partial-round-four.txt').write_text('partial', encoding='utf-8')\n"
+            "while not pathlib.Path(os.environ['AUTHORING_EXECUTION_RELEASE']).exists(): time.sleep(0.02)\n"
+            "(workspace / 'index.html').write_text('<!doctype html><title>round four</title>', encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        self.environment_patch.stop()
+        self.environment_patch = patch.dict(os.environ, {
+            "AUTHORING_EXECUTION_RECORD": str(self.record_path),
+            "AUTHORING_EXECUTION_RELEASE": str(release),
+        })
+        self.environment_patch.start()
+        started = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/4/attempts",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": state_generation},
+        )
+        self.assertEqual(started.status_code, 202, started.text)
+        workspace = self.root / "sandbox" / "authoring-lanes" / lane_set["id"] / "lane-1" / "workspace"
+        for _ in range(50):
+            if (workspace / "partial-round-four.txt").exists():
+                break
+            time.sleep(0.02)
+        self.assertTrue((workspace / "partial-round-four.txt").exists())
+
+        cancelled = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/attempts/{started.json()['attempt_id']}/cancel",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": started.json()["state_generation"]},
+        )
+        self.assertEqual(cancelled.status_code, 202, cancelled.text)
+        self.assertFalse((workspace / "partial-round-four.txt").exists())
+        reopened = self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}")
+        self.assertEqual(reopened.status_code, 200, reopened.text)
+        self.assertEqual(reopened.json()["id"], lane_set["id"])
+
+        cancelled_projection = self.client.get(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/execution"
+        ).json()["lanes"][0]
+        self.assertEqual(cancelled_projection["status"], "cancelled")
+        self.assertEqual(cancelled_projection["next_round_position"], 4)
+        resumed = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/resume",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": cancelled.json()["state_generation"]},
+        )
+        self.assertEqual(resumed.status_code, 202, resumed.text)
+        release.touch()
+        finished = self.wait_for_lane_status(draft, lane_set, lane["id"])
+        self.assertEqual(finished["status"], "succeeded", finished)
+        self.assertEqual(finished["next_round_position"], 5)
+
     def test_publishing_is_irreversible_and_cancel_keeps_current_projection(self):
         from app.services import authoring_execution
 

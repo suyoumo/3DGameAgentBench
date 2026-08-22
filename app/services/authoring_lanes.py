@@ -278,6 +278,20 @@ def _remove_owned_root(
                 pass
 
 
+def delete_owned_lane_root(lane_set: AuthoringLaneSet) -> bool:
+    """Remove only the verified namespace tree owned by a deleted lane set."""
+    root = _owned_root(lane_set.id)
+    if not root.exists():
+        return True
+    inventory = _verified_inventory(lane_set, root)
+    marker = _read_inventory(root)
+    request_marker = marker.get("request_marker") if marker else None
+    if inventory is None or not isinstance(request_marker, str) or not request_marker:
+        return False
+    _remove_owned_root(root, lane_set.id, request_marker, inventory)
+    return not root.exists()
+
+
 def _persisted_inventory(lane_set: AuthoringLaneSet) -> list[dict[str, object]] | None:
     lanes = sorted(lane_set.lanes, key=lambda item: item.ordinal)
     if not isinstance(lane_set.frozen_snapshot_json, dict) or not lane_set.frozen_snapshot_json:

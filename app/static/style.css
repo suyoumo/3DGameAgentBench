@@ -360,10 +360,15 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .lane-header { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; margin-bottom: 1rem; }
 .lane-breadcrumb { flex: 1 1 280px; font-weight: 600; overflow-wrap: anywhere; }
 .lane-status { flex-basis: 100%; color: #ffb74d; min-height: 1.25rem; }
-.lane-workspace-body { display: grid; grid-template-columns: 264px minmax(0, 1fr) 300px; gap: 24px; }
+.lane-workspace-body { display: grid; grid-template-columns: 264px minmax(0, 1fr) 300px; gap: 16px; }
+/* The export card spans every column, so without a home in the third track the frozen-provenance
+   panel wrapped below it and left 300px of the lane row empty. */
+@media (min-width: 1280px) { .lane-workspace-body > .lane-summary { grid-column: 3; grid-row: 1; align-self: start; } }
 .lane-scoring-rail, .lane-selector, .lane-summary { min-width: 0; background: #1a1a1a; border: 1px solid #333; border-radius: 8px; padding: 0.75rem; }
 .lane-scoring-rail { max-height: 70vh; overflow-y: auto; }
-.lane-point { border-top: 1px solid #333; margin-top: 0.5rem; padding-top: 0.5rem; overflow-wrap: anywhere; }
+.lane-point { border-top: 1px solid #333; margin-top: 0.4rem; padding-top: 0.4rem; overflow-wrap: anywhere; }
+.lane-point code { color: #d9e6f2; }
+.lane-point-kind { color: #7d868f !important; }
 .lane-point p, .lane-adapter-detail, .lane-adapter-trust, .lane-summary li { color: #aaa; font-size: 0.75rem; line-height: 1.45; }
 .lane-summary li, .lane-summary p { overflow-wrap: anywhere; }
 .lane-round-group + .lane-round-group { margin-top: 0.5rem; }
@@ -437,11 +442,20 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .lane-header { align-items: baseline; }
 .lane-breadcrumb { font-size: 20px; font-weight: 600; line-height: 1.2; }
 .lane-status { font-size: 14px; line-height: 1.5; }
-.execution-lanes { min-width: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 24px; align-content: start; }
-.execution-lane-card { min-width: 0; background: #1a1a1a; border: 1px solid #333; border-radius: 8px; padding: 16px; display: grid; gap: 8px; }
+.execution-lanes { min-width: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; align-content: start; }
+.execution-lane-card { min-width: 0; background: #1a1a1a; border: 1px solid #333; border-radius: 8px; padding: 16px; display: grid; gap: 8px; align-content: start; }
 .execution-lane-card:has(.state-running), .execution-lane-card:has(.state-starting) { border-color: #4a9eff; }
-.execution-lane-heading { display: grid; gap: 4px; }
-.execution-lane-heading h3, .execution-lane-card h4 { font-size: 16px; font-weight: 600; line-height: 1.2; }
+.execution-lane-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.execution-lane-heading h3 { flex: 1 1 auto; }
+.lane-meta-row { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; }
+/* A token rather than a run-on clause: the meta row wraps, and a leading separator would dangle. */
+.lane-meta-row .lane-source { border: 1px solid #333; border-radius: 999px; padding: 0 8px; }
+.execution-lane-heading h3 { font-size: 16px; font-weight: 600; line-height: 1.2; }
+/* Section labels, not headings to read: the log, the ledger and the checkpoints are the content. */
+.execution-lane-card h4 { font-size: 12px; font-weight: 600; line-height: 1.5; letter-spacing: 0.04em; color: #8f9aa6; }
+.lane-card-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 8px 16px; align-items: start; }
+.lane-card-columns:has(.checkpoint-preview) { grid-template-columns: minmax(0, 1fr); }
+.lane-card-column { min-width: 0; display: grid; gap: 4px; align-content: start; }
 .lane-meta, .lane-source, .lane-log-truncated, .checkpoint-card p { font-size: 12px; font-weight: 400; line-height: 1.5; color: #aaa; overflow-wrap: anywhere; }
 .lane-source { margin: 0; }
 .lane-state-chip { width: max-content; max-width: 100%; border: 1px solid #555; border-radius: 999px; padding: 4px 8px; font-size: 12px; line-height: 1.5; color: #ddd; }
@@ -487,9 +501,10 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .build-conversation-error { color: #ef6b63; white-space: pre-wrap; }
 .raw-build-log { min-width: 0; border-top: 1px solid #292929; padding-top: 8px; }
 .raw-build-log > summary { min-height: 32px; display: flex; align-items: center; color: #7f8994; font-size: 12px; cursor: pointer; }
-.lane-execution-log { height: 200px; max-height: 200px; border: 1px solid #333; border-radius: 6px; background: #0f0f0f; padding: 8px; font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; }
-.lane-attempt-ledger, .checkpoint-list { margin: 0; padding-left: 20px; display: grid; gap: 8px; min-width: 0; }
-.lane-attempt-ledger li { overflow-wrap: anywhere; font-size: 14px; line-height: 1.5; }
+/* Grows with the output instead of reserving a 200px box for the "waiting for round 1" line. */
+.lane-execution-log { min-height: 88px; max-height: 200px; border: 1px solid #333; border-radius: 6px; background: #0f0f0f; padding: 8px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; }
+.lane-attempt-ledger, .checkpoint-list { margin: 0; padding-left: 20px; display: grid; gap: 4px; min-width: 0; }
+.lane-attempt-ledger li, .checkpoint-list > li { overflow-wrap: anywhere; font-size: 12px; line-height: 1.5; }
 .checkpoint-card { list-style: none; border: 1px solid #333; border-radius: 6px; padding: 8px; display: grid; gap: 8px; min-width: 0; }
 .checkpoint-card[data-ui='checkpoint-card'] { border-color: #4caf50; }
 .checkpoint-preview { position: relative; display: grid; gap: 8px; }
@@ -498,7 +513,7 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .draft-dialog:focus, .lane-execution-log:focus, .execution-lane-card button:focus-visible, .checkpoint-card a:focus-visible, .lane-prompt summary:focus-visible, .build-tool summary:focus-visible, .raw-build-log summary:focus-visible { outline: 2px solid #4a9eff; outline-offset: 2px; }
 @media (max-width: 1279px) { .lane-workspace-body { grid-template-columns: 264px minmax(0, 1fr); } .lane-summary { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; } }
 @media (max-width: 1023px) { .lane-workspace-body { grid-template-columns: 1fr; } .lane-scoring-rail { max-height: none; display: flex; gap: 8px; overflow-x: auto; overflow-y: visible; } .lane-scoring-rail > h3, .lane-scoring-rail > section { min-width: 220px; } .lane-summary { grid-column: auto; } .execution-lanes { grid-template-columns: 1fr; } }
-@media (max-width: 799px) { .lane-workspace { padding-left: 16px; padding-right: 16px; } .lane-execution-log { height: 176px; max-height: 176px; } }
+@media (max-width: 799px) { .lane-workspace { padding-left: 16px; padding-right: 16px; } .lane-execution-log { max-height: 176px; } }
 @media (max-width: 679px) { .lane-workspace { padding-left: 12px; padding-right: 12px; } .lane-header { gap: 8px; } .execution-lane-card { padding: 12px; } .execution-lane-actions, .checkpoint-actions { display: grid; } .execution-lane-actions button, .checkpoint-actions button, .preview-open { width: 100%; min-height: 44px; } .checkpoint-preview iframe { height: min(300px, calc(100vh - 160px)); } .lane-summary { grid-template-columns: 1fr; } .build-conversation { padding: 8px; } .build-message { width: 100%; } .build-tool-row { padding-left: 0; } }
 @media (prefers-reduced-motion: reduce) { .pulse-dot { animation: none; } *, *::before, *::after { scroll-behavior: auto !important; } }
 
@@ -589,24 +604,81 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .authoring-review-prerequisite p { color: #b9c8d8; line-height: 1.55; }
 
 /* Phase 4 checkpoint playtest and review. */
-.authoring-review-workspace { grid-column: 1 / -1; min-width: 0; display: grid; gap: 24px; }
+.authoring-review-workspace { grid-column: 1 / -1; min-width: 0; display: grid; gap: 16px; }
 .review-selector, .checkpoint-review-preview, .manual-review-grid, .final-regression-review { min-width: 0; border: 1px solid #333; background: #1a1a1a; border-radius: 8px; padding: 16px; }
-.review-selector { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.review-selector { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
+.review-selector label { display: grid; gap: 4px; color: #aaa; }
+.review-selector .review-selector-title, .review-selector [data-ui="review-selected-key"] { flex-basis: 100%; margin: 0; color: #8f9aa6; }
+/* Another <header>: the global rule gives it 2rem gaps and page-level padding inside a card. */
+.review-workspace-header { padding: 0; border-bottom: 0; gap: 16px; flex-wrap: wrap; align-items: baseline; }
+.review-breadcrumb, .review-frozen-task, .review-lane-count, .review-workspace-status { margin: 0; color: #8f9aa6; }
 .checkpoint-review-preview { display: grid; gap: 16px; background: #0f0f0f; }
-.review-preview-host { min-width: 0; }
+/* The focus overlay is absolute; without a positioned host it resolves against the sticky preview
+   card and covers its heading while leaving the lower half of the player unclickable. */
+.review-preview-host { min-width: 0; position: relative; display: grid; }
+.review-preview-host .iframe-overlay { height: 100%; }
 .checkpoint-review-preview iframe { width: 100%; min-height: 360px; border: 1px solid #4a9eff; }
-.manual-review-grid, .final-regression-review { display: grid; gap: 24px; overflow-x: auto; }
-.manual-review-row { min-width: 0; display: grid; grid-template-columns: minmax(260px, .9fr) repeat(2, minmax(320px, 1fr)); gap: 16px; align-items: start; }
-.manual-review-row.judge-item { display: grid; gap: 16px; padding: 0; font-size: inherit; border-bottom: 0; }
-.manual-review-row.single-lane { grid-template-columns: minmax(260px, .9fr) minmax(320px, 1fr); }
-.manual-review-lead, .manual-verdict-cell { min-width: 0; border: 1px solid #333; background: #1a1a1a; border-radius: 8px; padding: 16px; overflow-wrap: anywhere; }
-.manual-verdict-cell { display: grid; gap: 8px; }
-.manual-verdict-cell fieldset { min-width: 0; display: grid; gap: 8px; }
+.manual-review-grid, .final-regression-review { display: grid; gap: 12px; overflow-x: auto; }
+/* One scoring point is one card that reads top to bottom: the requirement, then the verdict it earns.
+   Two lanes keep their cells side by side, because comparing them is the point of running both. */
+.manual-review-row { min-width: 0; display: grid; grid-template-columns: repeat(2, minmax(240px, 1fr)); gap: 0; align-items: stretch; border: 1px solid #333; border-radius: 10px; background: #1a1a1a; }
+.manual-review-row.judge-item { display: grid; gap: 0; padding: 0; font-size: inherit; border-bottom: 1px solid #333; }
+.manual-review-row.single-lane { grid-template-columns: minmax(0, 1fr); }
+.manual-review-lead { grid-column: 1 / -1; }
+.manual-verdict-cell + .manual-verdict-cell { border-left: 1px solid #2f2f2f; }
+.manual-review-lead, .manual-verdict-cell { min-width: 0; border: 0; background: transparent; padding: 12px 14px; overflow-wrap: anywhere; }
+/* The lead is a <header>, and the global header rule lays those out as a centred flex row, which
+   squeezed each scoring-point line into its own column a few characters wide. */
+.manual-review-lead { display: grid; align-content: start; gap: 6px; }
+.manual-review-lead h3, .manual-review-lead h4 { color: #f1f7ff; }
+.manual-review-lead p { color: #c3ccd6; }
+.manual-review-lead .review-point-hash { color: #777; }
+/* Only the top edge has width, so the verdict colour rules below paint it as a state bar that also
+   divides the requirement from its verdict. */
+.manual-verdict-cell { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; border-top: 3px solid #3a3a3a; }
+.blocked-review-cell { display: grid; gap: 8px; align-content: start; justify-items: start; }
+.review-cell-identity { flex: 1 1 240px; }
+.verdict-state { flex: 0 0 auto; width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; font-size: 28px; line-height: 1; border-radius: 8px; border: 1px solid #3a3a3a; background: #141414; color: #7c848d; }
+.verdict-state[data-state="unfilled"] { border-style: dashed; }
+.verdict-state[data-state="pass"] { border-color: #3f7a44; background: #15301a; color: #6cc46c; }
+.verdict-state[data-state="fail"] { border-color: #a3423c; background: #331716; color: #ef6b63; }
+.verdict-state[data-state="untested"] { color: #bbb; }
+.review-cell-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* Collapsed, the whole verdict row is one line; open, the form takes the width of the card. */
+.verdict-form { display: grid; flex: 0 0 auto; }
+.manual-verdict-cell:has(.verdict-form[open]) .verdict-form { flex: 1 1 100%; }
+.verdict-form > summary { min-height: 44px; display: flex; align-items: center; gap: 6px; width: max-content; color: #9fc6ff; cursor: pointer; }
+.verdict-form > summary:hover { color: #cfe3ff; }
+.verdict-form > *:not(summary) { margin-top: 8px; }
+/* A flex summary drops the UA disclosure triangle, and these panels are the page's main affordance. */
+.verdict-form > summary::before, .review-history summary::before, .automated-evidence summary::before { content: '\25b8'; font-size: 10px; }
+.verdict-form[open] > summary::before, .review-history[open] summary::before, .automated-evidence[open] summary::before { content: '\25be'; }
+.review-history summary::before, .automated-evidence summary::before { margin-right: 6px; }
+/* The legend repeats identity the cell already prints above it, so it stays for assistive tech only
+   and the three verdicts read as one segmented row instead of a 130px stack. */
+.manual-verdict-cell fieldset { min-width: 0; display: flex; gap: 8px; border: 0; padding: 0; margin: 0; }
+.manual-verdict-cell fieldset legend { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .manual-verdict-cell label { display: grid; gap: 4px; }
-.manual-verdict-cell fieldset label { min-height: 44px; display: flex; align-items: center; gap: 8px; padding: 0 8px; }
+/* The verdict is the one thing an author must not misclick, so each choice is a tile carrying its
+   symbol; the native radio stays focusable underneath it. */
+.manual-verdict-cell fieldset label { position: relative; flex: 1 1 0; min-width: 0; min-height: 64px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 6px 8px; border: 1px solid #333; border-radius: 8px; background: #141414; color: #98a2ac; cursor: pointer; }
+.manual-verdict-cell fieldset input[type="radio"] { position: absolute; margin: 0; opacity: 0; }
+.verdict-glyph { font-size: 26px; line-height: 1; color: #6b7580; }
+.manual-verdict-cell fieldset label:hover { border-color: #555; }
+.manual-verdict-cell fieldset label:has(input:focus-visible) { outline: 2px solid #4a9eff; outline-offset: 2px; }
+.manual-verdict-cell fieldset label:has(input:checked) { color: #fff; }
+.manual-verdict-cell fieldset label:has(input[value="pass"]:checked) { border-color: #4caf50; background: #15301a; }
+.manual-verdict-cell fieldset label:has(input[value="pass"]:checked) .verdict-glyph { color: #6cc46c; }
+.manual-verdict-cell fieldset label:has(input[value="fail"]:checked) { border-color: #f44336; background: #331716; }
+.manual-verdict-cell fieldset label:has(input[value="fail"]:checked) .verdict-glyph { color: #ef6b63; }
+.manual-verdict-cell fieldset label:has(input[value="untested"]:checked) { border-color: #8a8a8a; background: #242424; }
+.manual-verdict-cell fieldset label:has(input[value="untested"]:checked) .verdict-glyph { color: #bbb; }
 .review-selector select, .review-selector [data-ui="reviewer-input"], .manual-verdict-cell [data-ui="review-note"] { min-width: 0; max-width: 100%; min-height: 44px; }
 .manual-verdict-cell textarea { min-height: 80px; resize: vertical; }
 .review-save-status { min-height: 1.5em; }
+.review-cell-drawers { display: flex; flex-wrap: wrap; gap: 8px; }
+.review-cell-drawers > * { flex: 1 1 180px; min-width: 0; }
+.review-cell-drawers > [open] { flex-basis: 100%; }
 .review-history, .automated-evidence { max-width: 100%; overflow-wrap: anywhere; background: #0f0f0f; border: 1px solid #333; border-radius: 8px; padding: 8px; }
 .review-history summary, .automated-evidence summary { min-height: 44px; display: flex; align-items: center; }
 .review-history ol { max-height: 160px; overflow: auto; }
@@ -618,10 +690,13 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .review-note-label { font-size: 12px !important; font-weight: 400; line-height: 1.5; }
 .review-note-label textarea { font-size: 14px; font-weight: 400; line-height: 1.5; }
 .review-cell-identity, .review-point-hash, .review-save-status, .review-source-chip, .review-dirty-status, .review-frozen-adapter, .review-history li { font-size: 12px !important; font-weight: 400; line-height: 1.5; }
+.review-cell-identity { color: #7d868f; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.manual-review-lead .review-point-kind { color: #8f9aa6; font-size: 12px; }
+.manual-review-lead .review-point-expected { color: #e6ecf2; }
 .review-source-chip { width: max-content; border: 1px solid #888; border-radius: 8px; padding: 4px 8px; color: #aaa; }
-.manual-verdict-cell.verdict-pass { border-color: #4caf50; }
-.manual-verdict-cell.verdict-fail { border-color: #f44336; }
-.manual-verdict-cell.verdict-untested { border-color: #888; }
+.manual-verdict-cell.verdict-pass { border-top-color: #2f6b34; }
+.manual-verdict-cell.verdict-fail { border-top-color: #8f3a34; }
+.manual-verdict-cell.verdict-untested { border-top-color: #444; }
 .manual-verdict-cell.is-dirty, .manual-verdict-cell.is-stale { border-color: #ffb74d; }
 .review-dirty-status { color: #ffb74d; }
 .automated-evidence.deterministic { border-color: #888; color: #aaa; }
@@ -652,13 +727,9 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
        inside its own area, and spanning rows distributes height in ways this layout cannot rely on.
        Pinning inside the section also keeps it from floating over the export step below. */
     .checkpoint-review-preview { grid-area: 4 / 1 / 5 / 2; align-self: start; position: sticky; top: 16px; max-height: calc(100vh - 32px); }
-    .checkpoint-review-preview iframe { height: min(52vh, 520px); }
+    .checkpoint-review-preview iframe { height: min(58vh, 560px); }
     .manual-review-grid { grid-area: 4 / 2 / 5 / -1; }
     .final-regression-review { grid-area: 5 / 1 / 6 / -1; }
-    /* A two-lane row's lead plus two cells needs ~900px, more than the verdict column has, so the
-       lead spans and the two lanes stay beside each other, which is the point of comparing them. */
-    .manual-review-row:not(.single-lane) { grid-template-columns: repeat(2, minmax(300px, 1fr)); }
-    .manual-review-row:not(.single-lane) .manual-review-lead { grid-column: 1 / -1; }
 }
 @media (max-width: 1279px) {
     .authoring-review-workspace .round-body { flex-direction: column; }
@@ -671,18 +742,21 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 @media (max-width: 679px) {
     .review-selector, .checkpoint-review-preview, .manual-review-grid, .final-regression-review { padding: 16px; }
     .manual-review-row { grid-template-columns: minmax(0, 1fr); }
+    .manual-verdict-cell + .manual-verdict-cell { border-left: 0; }
     .authoring-review-workspace button, .authoring-review-workspace a { width: 100%; justify-content: center; }
+    .verdict-form > summary { width: auto; justify-content: flex-start; }
     .checkpoint-review-preview iframe { min-height: min(300px, calc(100vh - 160px)); }
 }
 @media (prefers-reduced-motion: reduce) { .authoring-review-workspace *, .authoring-review-workspace *::before, .authoring-review-workspace *::after { transition: none !important; animation: none !important; } }
 
 /* Phase 5 author-kit export stays within the initialized lane workspace. */
-.authoring-export-workspace { grid-column: 1 / -1; min-width: 0; display: grid; gap: 24px; }
-.authoring-export-workspace h2 { margin: 0; font-size: 20px; font-weight: 600; line-height: 1.2; }
-.authoring-export-workspace h3 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.2; }
-.authoring-export-workspace p, .authoring-export-workspace label { font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+.authoring-export-workspace { grid-column: 1 / -1; min-width: 0; display: grid; gap: 12px; }
+.authoring-export-workspace h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.2; }
+.authoring-export-workspace h3 { margin: 0; font-size: 14px; font-weight: 600; line-height: 1.2; }
+.authoring-export-workspace p, .authoring-export-workspace label { font-size: 12px; line-height: 1.5; color: #aaa; overflow-wrap: anywhere; }
 .export-operation-status { min-height: 1.5em; margin: 0; }
-.export-card { min-width: 0; display: grid; gap: 8px; padding: 16px; border: 1px solid #333; border-radius: 8px; background: #1a1a1a; }
+.export-card { min-width: 0; display: grid; gap: 6px; padding: 12px; border: 1px solid #333; border-radius: 8px; background: #1a1a1a; }
+.export-card legend { font-size: 14px; font-weight: 600; }
 .export-lane-selection { margin: 0; }
 .export-lane-card { min-height: 44px; display: flex; align-items: center; gap: 8px; padding: 8px; border: 1px solid #333; border-radius: 6px; }
 .export-lane-card:has(input:checked) { border-color: #4a9eff; }

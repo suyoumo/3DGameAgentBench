@@ -740,9 +740,22 @@ async def cancel_attempt(db: AsyncSession, draft_id: str, lane_set_id: str, atte
             await asyncio.wrap_future(termination)
         if live.task is not None and not live.task.done():
             live.task.cancel()
-    workspace, _ = _lane_paths(lane_set.id, lane.ordinal)
-    if workspace.exists() and not workspace.is_symlink():
-        shutil.rmtree(workspace)
+    workspace, checkpoints = _lane_paths(lane_set.id, lane.ordinal)
+    if attempt.round_position > 1:
+        predecessor = await db.scalar(
+            select(AuthoringCheckpoint).where(
+                AuthoringCheckpoint.lane_id == lane.id,
+                AuthoringCheckpoint.round_position == attempt.round_position - 1,
+            )
+        )
+        if predecessor is None:
+            raise AuthoringExecutionError("predecessor_missing")
+        _restore_checkpoint(workspace, checkpoints, predecessor)
+    else:
+        if workspace.exists() and not workspace.is_symlink():
+            shutil.rmtree(workspace)
+        workspace.mkdir(exist_ok=True)
+    authoring_lanes.seed_lane_workspace(workspace)
     return {"attempt_id": attempt.id, "state_generation": execution.state_generation}
 
 

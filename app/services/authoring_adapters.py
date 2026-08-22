@@ -222,8 +222,6 @@ async def authoring_adapter_status(spec: AuthoringAdapterSpec) -> AuthoringAdapt
     probe = await result if inspect.isawaitable(result) else result
     if not probe.available or not probe.version:
         return AuthoringAdapterAvailability(spec, False, False, None, probe.reason or "version_probe_failed")
-    if spec.kind == "local_trusted" and not settings.authoring_trusted_local_execution:
-        return AuthoringAdapterAvailability(spec, True, False, probe.version, "trusted_local_execution_disabled")
     report = _default_isolation_report(spec) if spec.kind == "custom" else None
     if spec.kind == "custom" and not custom_adapter_is_eligible(spec, report):
         return AuthoringAdapterAvailability(spec, True, False, probe.version, "isolation_unknown", report)

@@ -377,10 +377,6 @@ class Settings(BaseSettings):
     authoring_export_max_files: int = Field(default=20000, ge=1, le=50000)
     authoring_export_max_bytes: int = Field(default=2147483648, ge=1048576, le=4294967296)
     authoring_export_build_timeout_seconds: int = Field(default=300, ge=10, le=3600)
-    # Admits `local_trusted` authoring adapters: agent CLIs the operator installed, running as the
-    # operator with no confinement this application enforces. Off by default; turning it on is the
-    # operator accepting that a round can read and write anything their own account can.
-    authoring_trusted_local_execution: bool = False
     # Optional server-owned JSON registry for additional trusted-local command profiles.
     authoring_adapter_config: Path | None = None
     playwright_headless: bool = True

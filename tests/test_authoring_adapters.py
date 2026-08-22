@@ -288,26 +288,18 @@ while not stop.exists():
         self.assertFalse(authoring_adapters.custom_adapter_is_eligible(spec, None, now=now))
         self.assertFalse(authoring_adapters.custom_adapter_is_eligible(spec, report, now=now + timedelta(minutes=2)))
 
-    def test_local_trusted_runs_only_when_the_operator_turned_the_switch_on(self):
-        """An installed agent CLI is unconfined, so nothing but an explicit operator decision admits it."""
+    def test_registered_local_trusted_adapter_runs_when_probe_succeeds(self):
+        """Registered local CLI profiles do not require a second feature switch."""
         spec = _spec(kind="local_trusted")
-
-        with patch.object(authoring_adapters.settings, "authoring_trusted_local_execution", False):
-            refused = asyncio.run(authoring_adapters.authoring_adapter_status(spec))
-        self.assertTrue(refused.available)
-        self.assertFalse(refused.eligible)
-        self.assertEqual(refused.reason, "trusted_local_execution_disabled")
-
-        with patch.object(authoring_adapters.settings, "authoring_trusted_local_execution", True):
-            admitted = asyncio.run(authoring_adapters.authoring_adapter_status(spec))
+        admitted = asyncio.run(authoring_adapters.authoring_adapter_status(spec))
+        self.assertTrue(admitted.available)
         self.assertTrue(admitted.eligible)
         self.assertIsNone(admitted.reason)
 
-    def test_the_switch_never_admits_a_custom_adapter(self):
-        """The switch covers adapters this repository ships, not ones claiming confinement they lack."""
+    def test_custom_adapter_still_requires_isolation_evidence(self):
+        """Removing the local registry switch does not admit an unconfined custom command."""
         spec = _spec(kind="custom")
-        with patch.object(authoring_adapters.settings, "authoring_trusted_local_execution", True):
-            status = asyncio.run(authoring_adapters.authoring_adapter_status(spec))
+        status = asyncio.run(authoring_adapters.authoring_adapter_status(spec))
         self.assertFalse(status.eligible)
         self.assertEqual(status.reason, "isolation_unknown")
 

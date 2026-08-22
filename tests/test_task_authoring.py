@@ -754,6 +754,25 @@ class TaskAuthoringTests(unittest.TestCase):
         self.assertEqual(len(duplicate["locations"]), 2)
         self.assertEqual(duplicate["field"], "point_id")
 
+    def test_absence_category_allows_modify_and_remove_only(self):
+        for turn_type, expected_error in (
+            ("modify", False),
+            ("remove", False),
+            ("build", True),
+            ("add", True),
+        ):
+            with self.subTest(turn_type=turn_type):
+                document = self.validation_document()
+                document["rounds"][-1]["turn_type"] = turn_type
+
+                validation = self.client.post("/api/drafts/validate", json=document)
+
+                self.assertEqual(validation.status_code, 200, validation.text)
+                self.assertEqual(
+                    "absence_requires_remove" in [issue["code"] for issue in validation.json()],
+                    expected_error,
+                )
+
     def test_invalid_category_is_located_and_never_ready(self):
         document = self.validation_document()
         document["rounds"][2]["scoring_points"][0]["category"] = "unknown"
