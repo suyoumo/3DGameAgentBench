@@ -150,15 +150,19 @@ def _resolve_entry_path(paths: set[str], round_position: object) -> str:
     ENTRY_NAME, then required to be a member of the already-walked path set, so the
     returned value can only ever be a path `_relative_path` normalized and cleared of
     backslashes, colons, `..` segments and absoluteness. No harness-supplied text is
-    parsed or interpolated. Root wins, which keeps every already-published checkpoint
+    parsed or interpolated. Root wins, followed by the Long-Horizon `rounds/cpN`
+    contract and the legacy `cpN` form, which keeps every already-published checkpoint
     resolving to the same entry it was published with.
     """
     if ENTRY_NAME in paths:
         return ENTRY_NAME
     if isinstance(round_position, int) and not isinstance(round_position, bool) and round_position > 0:
-        candidate = f"cp{round_position}/{ENTRY_NAME}"
-        if candidate in paths:
-            return candidate
+        for candidate in (
+            f"rounds/cp{round_position}/{ENTRY_NAME}",
+            f"cp{round_position}/{ENTRY_NAME}",
+        ):
+            if candidate in paths:
+                return candidate
     raise CheckpointPublicationError("index_missing")
 
 

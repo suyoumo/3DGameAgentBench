@@ -8,6 +8,8 @@ import json
 import os
 import secrets
 import shutil
+import subprocess
+import sys
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -34,6 +36,7 @@ class _LiveAttempt:
     def __init__(self) -> None:
         self.task = None
         self.tree: OwnedProcessTree | None = None
+        self.log_snapshot: tuple[list[str], int, int, bool] = ([], 0, 0, False)
 
 
 class _BoundedRedactingLogCollector:
@@ -42,52 +45,57 @@ class _BoundedRedactingLogCollector:
     def __init__(self, max_bytes: int, max_lines: int, redactions: list[str]) -> None:
         self.max_bytes = max_bytes
         self.max_lines = max_lines
-        self.redactions = tuple(sorted({value for value in redactions if value}, key=len, reverse=True))
-        self._longest_redaction = len(self.redactions[0]) if self.redactions else 0
+        redaction_lines = {
+            line
+            for value in redactions
+            if value
+            for line in (value, *value.splitlines())
+            if line
+        }
+        self.redactions = tuple(sorted(redaction_lines, key=len, reverse=True))
         self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
-        self._redaction_tail = ""
-        self._line_tail = ""
+        self._raw_line_tail = ""
+        self._discarding_line = False
         self._lines: deque[str] = deque()
         self.line_count = 0
         self.byte_count = 0
         self.truncated = False
 
     def feed(self, chunk: bytes) -> None:
-        self._accept_redacted(self._decoder.decode(chunk, final=False), final=False)
+        self._accept_text(self._decoder.decode(chunk, final=False))
 
     def finish(self) -> tuple[list[str], int, int, bool]:
-        self._accept_redacted(self._decoder.decode(b"", final=True), final=True)
-        if self._line_tail:
-            self._append_line(self._line_tail)
-            self._line_tail = ""
+        self._accept_text(self._decoder.decode(b"", final=True))
+        if self._raw_line_tail and not self._discarding_line:
+            self._append_line(self._redact(self._raw_line_tail.removesuffix("\r")))
+        self._raw_line_tail = ""
+        self._discarding_line = False
         return list(self._lines), self.line_count, self.byte_count, self.truncated
 
-    def _accept_redacted(self, text: str, *, final: bool) -> None:
-        combined = self._redaction_tail + text
-        if final or not self.redactions:
-            safe_end = len(combined)
-        else:
-            safe_end = max(0, len(combined) - self._longest_redaction + 1)
-            for value in self.redactions:
-                start = combined.find(value)
-                while start >= 0:
-                    end = start + len(value)
-                    if start < safe_end < end:
-                        safe_end = start
-                    start = combined.find(value, start + 1)
-        safe, self._redaction_tail = combined[:safe_end], combined[safe_end:]
+    def snapshot(self) -> tuple[list[str], int, int, bool]:
+        """Return only fully redacted, complete lines accumulated so far."""
+        return list(self._lines), self.line_count, self.byte_count, self.truncated
+
+    def _redact(self, text: str) -> str:
         for value in self.redactions:
-            safe = safe.replace(value, "[redacted]")
-        self._accept_text(safe)
+            text = text.replace(value, "[redacted]")
+        return text
 
     def _accept_text(self, text: str) -> None:
-        self._line_tail += text
-        while "\n" in self._line_tail:
-            line, self._line_tail = self._line_tail.split("\n", 1)
-            self._append_line(line.removesuffix("\r"))
-        if len(self._line_tail.encode("utf-8")) > self.max_bytes:
-            self._append_line(self._line_tail)
-            self._line_tail = ""
+        if self._discarding_line:
+            if "\n" not in text:
+                return
+            _, text = text.split("\n", 1)
+            self._discarding_line = False
+        self._raw_line_tail += text
+        while "\n" in self._raw_line_tail:
+            line, self._raw_line_tail = self._raw_line_tail.split("\n", 1)
+            self._append_line(self._redact(line.removesuffix("\r")))
+        if len(self._raw_line_tail.encode("utf-8")) > self.max_bytes:
+            self.line_count += 1
+            self.truncated = True
+            self._raw_line_tail = ""
+            self._discarding_line = True
 
     def _append_line(self, line: str) -> None:
         self.line_count += 1
@@ -174,6 +182,16 @@ def _lane_paths(lane_set_id: str, ordinal: int) -> tuple[Path, Path]:
     return workspace, checkpoints
 
 
+def _launch_workspace(workspace: Path) -> None:
+    """Open an already-authorized local workspace without invoking a shell."""
+    if os.name == "nt":
+        os.startfile(str(workspace))
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(workspace)], start_new_session=True)
+    else:
+        subprocess.Popen(["xdg-open", str(workspace)], start_new_session=True)
+
+
 def _round_prompt(lane_set: AuthoringLaneSet, position: int) -> str:
     rounds = lane_set.frozen_snapshot_json.get("rounds", []) if isinstance(lane_set.frozen_snapshot_json, dict) else []
     for ordinal, round_data in enumerate(rounds, start=1):
@@ -227,6 +245,7 @@ async def _run_owned_process(
     env: dict[str, str],
     stdin: bytes | None,
     on_tree=None,
+    on_output=None,
 ) -> tuple[int | None, list[str], int, int, bool]:
     """Run one explicitly-owned tree and expose it only to its live attempt."""
     spec = OwnedProcessSpec(
@@ -258,6 +277,8 @@ async def _run_owned_process(
     async def drain(stream) -> None:
         while chunk := await stream.read(4096):
             collector.feed(chunk)
+            if on_output is not None:
+                on_output(collector.snapshot())
 
     readers = [asyncio.create_task(drain(process.stdout)), asyncio.create_task(drain(process.stderr))]
     timed_out = False
@@ -281,6 +302,8 @@ async def _run_owned_process(
         if on_tree is not None:
             on_tree(None)
     lines, line_count, byte_count, truncated = collector.finish()
+    if on_output is not None:
+        on_output((lines, line_count, byte_count, truncated))
     return (None if timed_out else process.returncode, lines, line_count, byte_count, truncated)
 
 
@@ -499,7 +522,18 @@ async def _run_attempt(
         def set_tree(tree: OwnedProcessTree | None) -> None:
             live.tree = tree
 
-        result = await _run_owned_process(binary, argv, workspace, env, stdin, set_tree)
+        def set_output(snapshot: tuple[list[str], int, int, bool]) -> None:
+            live.log_snapshot = snapshot
+
+        result = await _run_owned_process(
+            binary,
+            argv,
+            workspace,
+            env,
+            stdin,
+            on_tree=set_tree,
+            on_output=set_output,
+        )
         exit_code = result[0]
         if exit_code is None:
             raise AuthoringExecutionError("wall_timeout")
@@ -653,6 +687,18 @@ async def resume_lane(db: AsyncSession, draft_id: str, lane_set_id: str, lane_id
     return await start_round_attempt(db, draft_id, lane_set.id, lane.id, execution.next_round_position, expected_draft_revision, expected_state_generation)
 
 
+async def open_lane_workspace(db: AsyncSession, draft_id: str, lane_set_id: str, lane_id: str) -> dict:
+    lane_set, lane = await _load_lane(db, draft_id, lane_set_id, lane_id)
+    workspace, _ = _lane_paths(lane_set.id, lane.ordinal)
+    if not workspace.is_dir() or workspace.is_symlink():
+        raise AuthoringExecutionError("workspace_unavailable")
+    try:
+        _launch_workspace(workspace)
+    except OSError as error:
+        raise AuthoringExecutionError("workspace_open_failed") from error
+    return {"opened": True}
+
+
 async def cancel_attempt(db: AsyncSession, draft_id: str, lane_set_id: str, attempt_id: str, expected_draft_revision: int, expected_state_generation: int) -> dict:
     attempt = await db.scalar(select(AuthoringRoundAttempt).where(AuthoringRoundAttempt.id == attempt_id))
     if attempt is None:
@@ -778,5 +824,18 @@ async def get_execution_projection(db: AsyncSession, draft_id: str, lane_set_id:
                 projection["preview_url"] = f"{origin}/authoring-checkpoints/{lane_set.id}/{lane.id}/{checkpoint.id}/{checkpoint.entry_path}"
             checkpoints.append(projection)
         ready = next((item for item in reversed(checkpoints) if item.get("preview_url")), None)
-        lanes.append({"lane_id": lane.id, "status": execution.status, "next_round_position": execution.next_round_position, "state_generation": execution.state_generation, "active_attempt_id": execution.active_attempt_id, "attempts": [_attempt_projection(item) for item in reversed(lane.attempts)], "checkpoints": checkpoints, "available_actions": action, "blocking_reason": {"code": "checkpoint_invalid", "message": "Checkpoint verification failed. Restore the verified checkpoint before continuing."} if blocked else None, "preview_url": ready["preview_url"] if ready else None})
+        attempts = []
+        for item in reversed(lane.attempts):
+            projection = _attempt_projection(item)
+            live = _LIVE_ATTEMPTS.get(item.id) if item.id == execution.active_attempt_id else None
+            if live is not None and item.status in {"starting", "running", "publishing"}:
+                lines, line_count, byte_count, truncated = live.log_snapshot
+                projection["log_tail"] = lines
+                projection["bounded_log"] = {
+                    "line_count": line_count,
+                    "byte_count": byte_count,
+                    "truncated": truncated,
+                }
+            attempts.append(projection)
+        lanes.append({"lane_id": lane.id, "status": execution.status, "next_round_position": execution.next_round_position, "state_generation": execution.state_generation, "active_attempt_id": execution.active_attempt_id, "attempts": attempts, "checkpoints": checkpoints, "available_actions": action, "blocking_reason": {"code": "checkpoint_invalid", "message": "Checkpoint verification failed. Restore the verified checkpoint before continuing."} if blocked else None, "preview_url": ready["preview_url"] if ready else None})
     return {"lane_set_id": lane_set.id, "draft_id": lane_set.draft_id, "draft_revision": lane_set.draft_revision, "lanes": lanes}

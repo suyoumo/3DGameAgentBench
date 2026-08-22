@@ -385,6 +385,11 @@ class AuthoringExecutionResponse(BaseModel):
     lanes: list[AuthoringLaneExecutionResponse]
 
 
+class AuthoringWorkspaceOpenResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    opened: bool
+
+
 class AuthoringReviewReadQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

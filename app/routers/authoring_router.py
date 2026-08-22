@@ -22,6 +22,7 @@ from app.schemas import (
     AuthoringLaneSetResponse,
     AuthoringLaneSetupRequest,
     AuthoringExecutionResponse,
+    AuthoringWorkspaceOpenResponse,
     AuthoringStartAttemptRequest,
     AuthoringAttemptCommandRequest,
     AuthoringResumeLaneRequest,
@@ -49,7 +50,7 @@ def _lane_error(error: authoring_lanes.LaneSetupError) -> HTTPException:
 
 
 def _execution_error(error: authoring_execution.AuthoringExecutionError) -> HTTPException:
-    statuses = {"not_found": 404, "stale_revision": 409, "stale_state": 409, "adapter_unavailable": 503}
+    statuses = {"not_found": 404, "stale_revision": 409, "stale_state": 409, "workspace_unavailable": 409, "workspace_open_failed": 500, "adapter_unavailable": 503}
     return HTTPException(status_code=statuses.get(error.code, 422), detail={"code": error.code})
 
 
@@ -115,6 +116,19 @@ async def get_authoring_execution(draft_id: str, lane_set_id: str, request: Requ
         raise HTTPException(status_code=422, detail=error.errors()) from error
     try:
         return await authoring_execution.get_execution_projection(db, draft_id, lane_set_id)
+    except authoring_execution.AuthoringExecutionError as error:
+        raise _execution_error(error) from error
+
+
+@router.post("/{draft_id}/lane-sets/{lane_set_id}/lanes/{lane_id}/workspace/open", response_model=AuthoringWorkspaceOpenResponse)
+async def open_authoring_lane_workspace(
+    draft_id: str,
+    lane_set_id: str,
+    lane_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await authoring_execution.open_lane_workspace(db, draft_id, lane_set_id, lane_id)
     except authoring_execution.AuthoringExecutionError as error:
         raise _execution_error(error) from error
 
