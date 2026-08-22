@@ -141,6 +141,54 @@ class AuthoringExecutionPublicContractBrowserTests(unittest.TestCase):
 class AuthoringExecutionWorkspaceBrowserTests(AuthoringExecutionPublicContractBrowserTests):
     """Visible execution evidence is contextual and never speculative."""
 
+    def test_running_lane_polls_live_output_and_opens_its_owned_workspace(self):
+        lane_set = self._public_lane_set()
+        empty = self._execution_projection(
+            lane_set,
+            {"status": "running", "attempts": [{"id": "attempt-1", "status": "running", "round_position": 1}]},
+        )
+        live = json.loads(json.dumps(empty))
+        live["lanes"][0]["attempts"][0]["log_tail"] = ["LIVE: round one is building"]
+        live["lanes"][0]["attempts"][0]["bounded_log"] = {"line_count": 1, "byte_count": 28, "truncated": False}
+        context, page = self._page(lane_set=lane_set, execution={"status": "running", "attempts": [{"id": "attempt-1", "status": "running", "round_position": 1}]}, adapters=self._public_adapters())
+        try:
+            page.evaluate("""([emptyProjection, liveProjection]) => {
+                window.__executionReads = 0;
+                window.__workspaceRequests = [];
+                const previous = window.fetch;
+                window.fetch = async (url, options = {}) => {
+                    const path = new URL(url, location.href).pathname;
+                    if (path.endsWith('/execution')) {
+                        window.__executionReads += 1;
+                        const projection = window.__executionReads === 1 ? emptyProjection : liveProjection;
+                        return new Response(JSON.stringify(projection), {status: 200, headers: {'Content-Type': 'application/json'}});
+                    }
+                    if (path.endsWith('/workspace/open')) {
+                        window.__workspaceRequests.push({path, method: options.method});
+                        return new Response(JSON.stringify({opened: true}), {status: 200, headers: {'Content-Type': 'application/json'}});
+                    }
+                    return previous(url, options);
+                };
+            }""", [empty, live])
+            draft = self._draft()
+            page.evaluate("([key, value]) => localStorage.setItem(key, JSON.stringify(value))", [
+                f"authoring-lane-set:{draft['id']}:{draft['revision']}",
+                {"version": 1, "lane_set_id": lane_set["id"], "expected_lane_count": 1, "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": ["fixture-built-in"]},
+            ])
+            page.get_by_role("button", name="配置对比 Lane").click()
+            card = page.locator("article.execution-lane-card[data-lane='lane-1'][data-round='1']")
+            card.wait_for()
+            card.locator("[data-ui='live-log']").get_by_text("LIVE: round one is building").wait_for(timeout=3000)
+            open_workspace = card.locator("[data-ui='open-workspace']")
+            open_workspace.click()
+            page.wait_for_function("window.__workspaceRequests.length === 1")
+            request = page.evaluate("window.__workspaceRequests[0]")
+            self.assertEqual(request["method"], "POST")
+            self.assertTrue(request["path"].endswith("/lane-sets/lane-set-1/lanes/lane-1/workspace/open"))
+            self.assertNotIn("path=", request["path"])
+        finally:
+            context.close()
+
     def test_lane_card_contract_is_chinese_first_accessible_and_preview_is_lazy(self):
         lane_set = self._public_lane_set()
         context, page = self._page(

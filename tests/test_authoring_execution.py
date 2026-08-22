@@ -433,6 +433,70 @@ class AuthoringExecutionAPITests(_AuthoringExecutionFixture):
         self.assertFalse(self.record_path.exists())
 
 
+class AuthoringLiveOutputAndWorkspaceTests(_AuthoringExecutionFixture):
+    def test_running_process_publishes_bounded_live_output_before_exit(self):
+        from app.services import authoring_execution
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            release = root / "release.txt"
+            snapshots = []
+            program = (
+                "import pathlib, sys, time\n"
+                "print('LIVE: round one is building', flush=True)\n"
+                f"while not pathlib.Path({str(release)!r}).exists(): time.sleep(0.02)\n"
+            )
+
+            async def run():
+                task = asyncio.create_task(
+                    authoring_execution._run_owned_process(
+                        sys.executable,
+                        ["-c", program],
+                        root,
+                        {},
+                        b"",
+                        on_output=snapshots.append,
+                    )
+                )
+                try:
+                    for _ in range(100):
+                        if any("LIVE: round one is building" in line for snapshot in snapshots for line in snapshot[0]):
+                            break
+                        if task.done():
+                            break
+                        await asyncio.sleep(0.02)
+                    self.assertFalse(task.done(), "the harness must still be running when its first line is projected")
+                    self.assertTrue(any("LIVE: round one is building" in line for snapshot in snapshots for line in snapshot[0]))
+                    release.touch()
+                    return await task
+                finally:
+                    release.touch()
+                    if not task.done():
+                        await task
+                    else:
+                        try:
+                            task.result()
+                        except Exception:
+                            pass
+
+            result = asyncio.run(run())
+            self.assertEqual(result[0], 0)
+
+    def test_open_workspace_route_resolves_only_the_owned_lane_path(self):
+        from app.services import authoring_execution
+
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        expected_workspace, _ = authoring_execution._lane_paths(lane_set["id"], lane["ordinal"])
+        with patch.object(authoring_execution, "_launch_workspace", create=True) as launch:
+            response = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/workspace/open"
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {"opened": True})
+        launch.assert_called_once_with(expected_workspace)
+
+
 class AuthoringOwnedProcessTreeTests(unittest.TestCase):
     def test_cancel_timeout_and_shutdown_reap_child_and_grandchild(self):
         from app.services import authoring_execution
