@@ -141,6 +141,89 @@ class AuthoringExecutionPublicContractBrowserTests(unittest.TestCase):
 class AuthoringExecutionWorkspaceBrowserTests(AuthoringExecutionPublicContractBrowserTests):
     """Visible execution evidence is contextual and never speculative."""
 
+    @staticmethod
+    def _lane_binding(draft, lane_set):
+        return {
+            "version": 1, "lane_set_id": lane_set["id"], "expected_lane_count": 1,
+            "draft_id": draft["id"], "draft_revision": draft["revision"],
+            "adapter_ids": ["fixture-built-in"],
+        }
+
+    def test_build_conversation_renders_real_codex_events_and_legacy_output(self):
+        lane_set = self._public_lane_set()
+        structured_lines = [
+            json.dumps({"type": "item.started", "item": {
+                "id": "tool-1", "type": "command_execution", "command": "node --check app.js",
+                "status": "in_progress",
+            }}),
+            json.dumps({"type": "item.completed", "item": {
+                "id": "tool-1", "type": "command_execution", "command": "node --check app.js",
+                "status": "completed", "exit_code": 0, "aggregated_output": "syntax ok",
+            }}),
+            json.dumps({"type": "item.completed", "item": {
+                "id": "message-1", "type": "agent_message", "text": "Round 1 build is ready.",
+            }}),
+        ]
+        checkpoint = {
+            "id": "checkpoint-1", "round_position": 1, "publish_state": "ready",
+            "artifact_sha256": "a" * 64, "prompt_sha256": "p" * 64, "file_count": 3,
+            "entry_path": "rounds/cp1/index.html",
+            "preview_url": f"{PREVIEW_ROOT}/checkpoint-1/rounds/cp1/index.html",
+        }
+        cases = (
+            ({
+                "status": "succeeded", "next_round_position": 2,
+                "attempts": [{
+                    "id": "attempt-1", "attempt_ordinal": 1, "round_position": 1,
+                    "status": "succeeded", "log_tail": structured_lines,
+                    "bounded_log": {"line_count": 3, "byte_count": 500, "truncated": False},
+                }],
+                "checkpoints": [checkpoint],
+            }, True),
+            ({
+                "status": "failed", "next_round_position": 1,
+                "attempts": [{
+                    "id": "attempt-legacy", "attempt_ordinal": 1, "round_position": 1,
+                    "status": "failed", "terminal_reason": "process_failed",
+                    "log_tail": ["legacy Codex output", "build stopped"],
+                    "bounded_log": {"line_count": 2, "byte_count": 33, "truncated": False},
+                }],
+            }, False),
+        )
+        for execution, structured in cases:
+            with self.subTest(structured=structured):
+                context, page = self._page(lane_set=lane_set, execution=execution, adapters=self._public_adapters())
+                try:
+                    draft = self._draft()
+                    page.evaluate(
+                        "([key, value]) => localStorage.setItem(key, JSON.stringify(value))",
+                        [f"authoring-lane-set:{draft['id']}:{draft['revision']}", self._lane_binding(draft, lane_set)],
+                    )
+                    page.get_by_role("button", name="配置对比 Lane").click()
+                    conversation = page.locator("[data-ui='build-conversation']")
+                    conversation.wait_for()
+                    self.assertEqual(conversation.locator("[data-message-role='user']").count(), 1)
+                    self.assertIn("Operate 1", conversation.locator("[data-message-role='user']").inner_text())
+                    raw = page.locator("details[data-ui='raw-build-log']")
+                    self.assertEqual(raw.count(), 1)
+                    self.assertFalse(raw.evaluate("node => node.open"))
+                    self.assertEqual(raw.locator("[data-ui='live-log'][role='log']").count(), 1)
+                    if structured:
+                        self.assertEqual(conversation.locator("[data-message-role='assistant']").count(), 1)
+                        self.assertIn("Round 1 build is ready.", conversation.inner_text())
+                        self.assertEqual(conversation.locator("[data-event-id='tool-1']").count(), 1)
+                        self.assertIn("Run · node --check app.js", conversation.locator("[data-event-id='tool-1'] summary").inner_text())
+                        self.assertIn("syntax ok", conversation.locator("[data-event-id='tool-1']").inner_text())
+                        self.assertIn("第 1 轮构建完成", conversation.locator("[data-ui='conversation-result']").inner_text())
+                        self.assertIn("cp1 · 已发布", conversation.locator("[data-ui='conversation-checkpoint']").inner_text())
+                    else:
+                        self.assertEqual(conversation.locator("[data-message-role='assistant'][data-format='legacy']").count(), 1)
+                        self.assertIn("legacy Codex output\nbuild stopped", conversation.inner_text())
+                        self.assertEqual(conversation.locator("[data-event-id]").count(), 0)
+                        self.assertIn("第 1 轮构建失败", conversation.locator("[data-ui='conversation-result']").inner_text())
+                finally:
+                    context.close()
+
     def test_succeeded_round_labels_completed_checkpoint_not_next_cursor(self):
         lane_set = self._public_lane_set()
         checkpoint = {

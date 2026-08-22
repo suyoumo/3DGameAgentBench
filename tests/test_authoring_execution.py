@@ -52,6 +52,17 @@ class AuthoringExecutionQuotaSettingsTests(unittest.TestCase):
                         self._settings({environment_name: invalid})
 
 
+class AuthoringCodexConversationConfigTests(unittest.TestCase):
+    def test_registered_codex_json_authoring_profiles_emit_json_events(self):
+        from app.config import AUTHORING_ADAPTER_SPECS
+
+        codex_profiles = [spec for spec in AUTHORING_ADAPTER_SPECS if spec.binary == "codex"]
+        self.assertTrue(codex_profiles)
+        for profile in codex_profiles:
+            with self.subTest(adapter=profile.id):
+                self.assertIn("--json", profile.argv)
+
+
 class _AuthoringExecutionFixture(unittest.TestCase):
     def setUp(self):
         self.temporary_directory = tempfile.TemporaryDirectory()
