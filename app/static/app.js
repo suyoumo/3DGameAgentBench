@@ -24,7 +24,7 @@ let draftState = {
     openSequence: 0, historySequence: 0, listSequence: 0, longHorizonMode: null, authoringStage: 'tasks',
     blockedDeleteId: null, workspaceGeneration: 0,
     laneMode: false, laneSequence: 0, laneTargetId: null, laneAdapters: [], laneSelection: [],
-    laneSet: null, laneBinding: null, laneExecution: null, laneEventGeneration: 0, laneStatus: '', lanePending: false, lanePendingById: {}, laneReadError: false, laneNeedsRefresh: false,
+    laneSet: null, laneBinding: null, laneExecution: null, laneEventGeneration: 0, laneStatus: '', lanePending: false, lanePendingById: {}, laneReadError: false, laneNeedsRefresh: false, lanePollTimer: null, laneEventSource: null,
     authoringReview: null, authoringExport: null,
     validationExpanded: false, laneOpenRound: 1, listExpanded: false,
     openRoundActions: null, openPointIndex: 0,
@@ -1024,6 +1024,7 @@ async function reopenLaneSet(storedValue, sequence = ++draftState.laneSequence, 
 }
 
 function resetLaneMode() {
+    stopLaneExecutionUpdates();
     draftState.laneSequence += 1;
     draftState.laneMode = false;
     draftState.laneTargetId = null;
@@ -1219,6 +1220,7 @@ function renderExecutionLaneCard(draft, lane) {
     if (draftState.laneReadError) { const readError = document.createElement('p'); readError.className = 'lane-read-error'; readError.dataset.ui = 'lane-read-error'; readError.textContent = '\u65e0\u6cd5\u8bfb\u53d6 Lane \u6267\u884c\u72b6\u6001\u3002\u4e0d\u4f1a\u542f\u52a8\u6216\u8986\u76d6\u4efb\u4f55\u8f6e\u6b21\uff1b\u8bf7\u68c0\u67e5\u8fde\u63a5\u540e\u5237\u65b0\u3002'; card.appendChild(readError); }
     const actions = document.createElement('div'); actions.className = 'execution-lane-actions';
     const refreshOnly = draftState.laneReadError || ['publishing', 'blocked', 'stale'].includes(state.status) || state.blocking_reason?.code === 'checkpoint_invalid' || !predecessorReady;
+    appendLaneAction(actions, '\u6253\u5f00 Workspace', 'open-workspace', source.id, trigger => openLaneWorkspace(draft, lane, trigger.currentTarget));
     const busy = ['starting', 'running', 'cancelling'].includes(state.status);
     if (refreshOnly || state.available_actions?.includes('refresh_state')) appendLaneAction(actions, '\u5237\u65b0 Lane \u72b6\u6001', 'refresh-lane', source.id, () => loadLaneExecution(draft));
     if (!refreshOnly && !pending && state.status !== 'cancelling' && state.available_actions?.includes('cancel')) appendLaneAction(actions, `\u53d6\u6d88\u7b2c ${round} \u8f6e`, 'cancel-round', source.id, trigger => showCancelDialog(trigger.currentTarget, lane, state, () => laneCommand(draft, lane, state, 'cancel')), true);
@@ -2253,17 +2255,53 @@ async function loadLaneExecution(draft = draftState.active, sequence = draftStat
 }
 
 function subscribeLaneExecution(draft, projection) {
+    stopLaneExecutionUpdates();
     if (!executionProjectionIsCurrent(projection, draft) || !projection?.lanes?.some(lane => ['starting', 'running', 'publishing'].includes(lane.status))) return;
+    const sequence = draftState.laneSequence;
+    draftState.lanePollTimer = setTimeout(() => {
+        draftState.lanePollTimer = null;
+        if (laneOperationIsCurrent(sequence, draft)) loadLaneExecution(draft, sequence);
+    }, 1000);
     const source = new EventSource(`${API}/api/drafts/${encodeURIComponent(draft.id)}/lane-sets/${encodeURIComponent(projection.lane_set_id)}/execution/events?after_event_sequence=0`);
+    draftState.laneEventSource = source;
     source.onmessage = event => {
         try {
             const payload = JSON.parse(event.data);
             if (payload.draft_id !== draft.id || payload.draft_revision !== draft.revision || payload.lane_set_id !== draftState.laneSet?.id || !laneOperationIsCurrent(draftState.laneSequence, draft) || !Number.isInteger(payload.state_generation) || payload.state_generation <= (draftState.laneEventGeneration || 0)) return;
             draftState.laneEventGeneration = payload.state_generation;
-            source.close(); loadLaneExecution(draft);
+            stopLaneExecutionUpdates(); loadLaneExecution(draft, sequence);
         } catch (_) { return; }
     };
-    source.onerror = () => source.close();
+    source.onerror = () => {
+        source.close();
+        if (draftState.laneEventSource === source) draftState.laneEventSource = null;
+    };
+}
+
+function stopLaneExecutionUpdates() {
+    if (draftState.lanePollTimer !== null) clearTimeout(draftState.lanePollTimer);
+    draftState.lanePollTimer = null;
+    if (draftState.laneEventSource) draftState.laneEventSource.close();
+    draftState.laneEventSource = null;
+}
+
+async function openLaneWorkspace(draft, lane, button) {
+    const label = '\u6253\u5f00 Workspace';
+    button.disabled = true;
+    button.textContent = '\u6b63\u5728\u6253\u5f00\u2026';
+    try {
+        const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/lane-sets/${encodeURIComponent(draftState.laneSet.id)}/lanes/${encodeURIComponent(lane.id)}/workspace/open`, {method: 'POST'});
+        if (!response.ok) throw new Error('workspace open failed');
+        button.textContent = '\u5df2\u6253\u5f00 Workspace';
+    } catch (_) {
+        button.textContent = 'Workspace \u6253\u5f00\u5931\u8d25';
+    } finally {
+        setTimeout(() => {
+            if (!button.isConnected) return;
+            button.disabled = false;
+            button.textContent = label;
+        }, 1600);
+    }
 }
 
 async function laneCommand(draft, lane, state, command) {
