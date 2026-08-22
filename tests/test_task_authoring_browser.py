@@ -711,9 +711,10 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
 
             page.get_by_role("button", name="构建题目").click()
             self.assertTrue(page.locator("#authoring-section").is_visible())
-            self.assertEqual(page.get_by_role("tab").count(), 2)
+            self.assertEqual(page.get_by_role("tab").count(), 3)
             self.assertIn("轮次任务", page.locator("#authoring-task-tab").inner_text())
             self.assertIn("Codex 构建与试玩", page.locator("#authoring-build-tab").inner_text())
+            self.assertIn("人工复核", page.locator("#authoring-review-tab").inner_text())
             page.locator("#authoring-build-tab").click()
             self.assertTrue(page.locator("#authoring-build-panel").is_visible())
             self.assertIn("先选择一个轮次任务", page.locator("#authoring-build-empty").inner_text())

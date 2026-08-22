@@ -181,7 +181,7 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
         finally:
             context.close()
 
-    def test_build_page_opens_review_as_a_standalone_view_and_returns_to_build(self):
+    def test_authoring_workspace_has_exact_three_first_level_tabs_and_keyboard_navigation(self):
         context, page = self._page()
         try:
             page.evaluate("""() => {
@@ -212,22 +212,58 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
                 showViewNow('authoring');
             }""")
 
-            entry = page.locator("#authoring-section [data-ui='authoring-review-entry']")
-            self.assertTrue(entry.is_visible())
-            self.assertEqual(page.locator("#authoring-section [data-ui='authoring-review-workspace']").count(), 0)
-            self.assertEqual(page.get_by_role("tab").count(), 2)
+            tabs = page.locator("#authoring-section [role='tablist'] > [role='tab']")
+            self.assertEqual(tabs.count(), 3)
+            self.assertEqual(
+                [tabs.nth(index).inner_text().splitlines()[0] for index in range(3)],
+                ["01", "02", "03"],
+            )
+            self.assertEqual(
+                [tabs.nth(index).get_attribute("aria-controls") for index in range(3)],
+                ["authoring-task-panel", "authoring-build-panel", "authoring-review-panel"],
+            )
+            self.assertTrue(page.locator("#authoring-task-tab").get_attribute("aria-selected") == "true")
+            self.assertEqual(page.locator("#authoring-review-section").count(), 0)
+            self.assertEqual(page.locator("#authoring-section [data-ui='authoring-review-entry']").count(), 0)
 
-            entry.get_by_role("button", name="进入人工复核").click()
-            page.locator("#authoring-review-host [data-ui='authoring-review-workspace']").wait_for()
-            self.assertTrue(page.locator("#authoring-review-section").is_visible())
-            self.assertFalse(page.locator("#authoring-section").is_visible())
-            self.assertTrue(page.locator(".nav-btn[data-view='authoring']").evaluate("node => node.classList.contains('active')"))
-
-            page.get_by_role("button", name="← 返回 Codex 构建").click()
+            page.locator("#authoring-review-tab").click()
+            page.locator("#authoring-review-panel [data-ui='authoring-review-workspace']").wait_for()
             self.assertTrue(page.locator("#authoring-section").is_visible())
-            self.assertFalse(page.locator("#authoring-review-section").is_visible())
-            self.assertTrue(page.locator("#authoring-build-panel").is_visible())
-            self.assertEqual(page.locator("#authoring-section [data-ui='authoring-review-workspace']").count(), 0)
+            self.assertTrue(page.locator("#authoring-review-panel").is_visible())
+            self.assertEqual(page.locator("#authoring-review-panel .round-card").count(), 1)
+            self.assertEqual(page.locator("#authoring-review-panel iframe").count(), 0)
+
+            page.locator("#authoring-review-tab").press("ArrowRight")
+            self.assertEqual(page.evaluate("document.activeElement.id"), "authoring-task-tab")
+            page.locator("#authoring-review-tab").press("Home")
+            self.assertEqual(page.evaluate("document.activeElement.id"), "authoring-task-tab")
+            page.locator("#authoring-task-tab").press("End")
+            self.assertEqual(page.evaluate("document.activeElement.id"), "authoring-review-tab")
+        finally:
+            context.close()
+
+    def test_review_third_tab_prerequisites_reload_and_legacy_view_compatibility(self):
+        context, page = self._page()
+        try:
+            page.evaluate("""() => {
+                clearActiveDraft(); resetLaneMode(); draftState.authoringStage = 'tasks';
+                showViewNow('authoring');
+            }""")
+            page.locator("#authoring-review-tab").click()
+            self.assertTrue(page.locator("#authoring-review-panel").is_visible())
+            self.assertIn("先选择一个轮次任务", page.locator("#authoring-review-host").inner_text())
+            self.assertEqual(page.locator("#authoring-review-panel iframe").count(), 0)
+            self.assertEqual(page.evaluate("window.__reviewWrites.length"), 0)
+
+            page.evaluate("""() => {
+                draftState.active = {id: 'review-draft', title: 'Review task', revision: 7, validation_status: 'ready', issues: [], rounds: []};
+                showView('authoring-review');
+            }""")
+            self.assertTrue(page.locator("#authoring-section").is_visible())
+            self.assertTrue(page.locator("#authoring-review-tab").get_attribute("aria-selected") == "true")
+            self.assertIn("先初始化 Lane", page.locator("#authoring-review-host").inner_text())
+            page.get_by_role("button", name="返回 Codex 构建").click()
+            self.assertTrue(page.locator("#authoring-build-tab").get_attribute("aria-selected") == "true")
         finally:
             context.close()
 
