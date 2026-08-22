@@ -209,6 +209,16 @@ class AuthoringCheckpointEntryResolutionTests(unittest.TestCase):
         self.assertEqual(manifest["entry_path"], "cp3/index.html")
         self.assertTrue(authoring_checkpoints.verify_checkpoint(checkpoints, self._checkpoint(publication, attempt)).valid)
 
+    def test_rounds_directory_entry_publishes_for_long_horizon_task_contract(self):
+        publication, checkpoints, attempt = self._publish({
+            "rounds/cp3/index.html": b'<!doctype html><script src="game.js"></script>',
+            "rounds/cp3/game.js": b"long-horizon-game-bytes",
+        }, 3)
+        manifest = json.loads(self._manifest_path(checkpoints, attempt).read_text(encoding="utf-8"))
+        self.assertEqual(publication.entry_path, "rounds/cp3/index.html")
+        self.assertEqual(manifest["entry_path"], "rounds/cp3/index.html")
+        self.assertTrue(authoring_checkpoints.verify_checkpoint(checkpoints, self._checkpoint(publication, attempt)).valid)
+
     def test_root_entry_wins_when_both_a_root_and_a_round_directory_entry_exist(self):
         publication, checkpoints, attempt = self._publish({
             "index.html": b"<!doctype html>root",
