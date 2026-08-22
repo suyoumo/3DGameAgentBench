@@ -698,6 +698,15 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
         if page.locator("#draft-list.has-open-draft").count():
             page.locator("[data-ui='draft-list-toggle']").click()
 
+    def _open_draft_actions(self, page, index=0):
+        """Reveal one card's secondary lifecycle actions without changing its draft state."""
+        self._reveal_draft_list(page)
+        card = page.locator(".draft-card").nth(index)
+        disclosure = card.locator(".draft-card-actions details")
+        if not disclosure.get_attribute("open"):
+            disclosure.locator("summary").click()
+        return card
+
     def test_builder_is_an_independent_two_stage_page_before_long_horizon_history(self):
         context, page = self._page(enter_drafts=False, open_first=False)
         try:
@@ -726,6 +735,85 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             self.assertIn("新题目请从“构建题目”开始", page.locator("#longhorizon-section").inner_text())
         finally:
             context.close()
+
+    def test_authoring_chrome_is_compact_and_reaches_primary_work_above_fold(self):
+        context, page = self._page(drafts=[self._draft("compact-draft", "Compact draft")], open_first=False)
+        try:
+            page.set_viewport_size({"width": 1440, "height": 1000})
+            hero = page.locator(".authoring-hero")
+            tabs = page.get_by_role("tab")
+            self.assertEqual(tabs.evaluate_all("items => items.map(item => [item.id, item.getAttribute('aria-controls')])"), [
+                ["authoring-task-tab", "authoring-task-panel"],
+                ["authoring-build-tab", "authoring-build-panel"],
+                ["authoring-review-tab", "authoring-review-panel"],
+            ])
+            self.assertEqual(hero.locator("h2").count(), 1)
+            self.assertEqual(hero.locator("p").count(), 1)
+            self.assertEqual(hero.locator(".authoring-lead").count(), 1)
+            self.assertEqual(page.locator(".authoring-facts, #lh-steps, .authoring-stage-intro").count(), 0)
+            new_draft = page.get_by_role("button", name="+ 新建任务草稿")
+            self.assertLessEqual(new_draft.bounding_box()["y"] + new_draft.bounding_box()["height"], 1000 * 0.45)
+
+            page.evaluate("""() => {
+                draftState.active = structuredClone(window.__authoringTest.drafts[0]);
+                draftState.active.validation_status = 'ready';
+                draftState.dirty = false;
+                draftState.laneMode = true;
+                draftState.laneSet = null;
+                draftState.laneBinding = null;
+                draftState.laneAdapters = [{ id: 'codex', display_name: 'Codex', version: 'test', kind: 'local_trusted', eligible: true, capabilities: {} }];
+                draftState.laneSelection = ['codex'];
+                draftState.laneStatus = '';
+                renderLaneWorkspace();
+            }""")
+            self.assertEqual(page.locator(".lane-header").get_by_role("button", name="返回任务草稿").count(), 0)
+            self.assertEqual(page.locator(".lane-workspace-body > .lane-summary").count(), 0)
+            self.assertEqual(page.locator(".lane-scoring-rail").count(), 1)
+            self.assertEqual(page.locator("#lane-adapter-select-1").count(), 1)
+        finally:
+            context.close()
+
+    def test_draft_secondary_actions_use_one_accessible_disclosure_at_680_and_679(self):
+        draft = self._draft("secondary-draft", "Secondary draft")
+        for width in (680, 679):
+            with self.subTest(width=width):
+                context, page = self._page(drafts=[draft], open_first=False)
+                try:
+                    page.set_viewport_size({"width": width, "height": 1000})
+                    card = page.locator(".draft-card")
+                    disclosure = card.locator(".draft-card-actions details")
+                    self.assertEqual(disclosure.count(), 1)
+                    self.assertFalse(disclosure.evaluate("element => element.open"))
+                    summary = disclosure.locator("summary")
+                    self.assertGreaterEqual(summary.bounding_box()["height"], 44)
+                    self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
+                    self.assertLessEqual(card.bounding_box()["right"], width)
+                    self.assertLessEqual(disclosure.bounding_box()["right"], width)
+
+                    summary.click()
+                    self.assertTrue(disclosure.evaluate("element => element.open"))
+                    self.assertLessEqual(card.bounding_box()["right"], width)
+                    self.assertLessEqual(disclosure.bounding_box()["right"], width)
+                    self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
+                    if width == 680:
+                        card.get_by_role("button", name="重命名").click()
+                        page.locator("#draft-rename-secondary-draft").press("Escape")
+                        disclosure = self._open_draft_actions(page)
+                        summary = disclosure.locator("summary")
+                        summary.focus()
+                        summary.press("Space")
+                        self.assertFalse(disclosure.evaluate("element => element.open"))
+                        summary.press("Space")
+                        self.assertTrue(disclosure.evaluate("element => element.open"))
+                        card.get_by_role("button", name="删除").click()
+                        page.get_by_role("dialog", name="删除草稿？").get_by_role("button", name="继续编辑草稿").click()
+                        self._open_draft_actions(page).get_by_role("button", name="复制").click()
+                        page.wait_for_function("draftState.active?.id === 'secondary-draft-copy'")
+                        self.assertEqual(page.evaluate("window.__authoringTest.lifecycleRequests"), [
+                            {"kind": "duplicate", "id": "secondary-draft", "revision": 1},
+                        ])
+                finally:
+                    context.close()
 
     def test_stale_create_completion_cannot_replace_newer_dirty_draft(self):
         context, page = self._page()
