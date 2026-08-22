@@ -133,7 +133,7 @@ def _codex_definition(adapter_id: str, display_name: str, model: str) -> Harness
         ("exec", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "-m", model),
         "argv_append",
         authoring=_profile(
-            ("exec", "--skip-git-repo-check", "--ignore-user-config", "-s", "danger-full-access", "-m", model),
+            ("exec", "--json", "--skip-git-repo-check", "--ignore-user-config", "-s", "danger-full-access", "-m", model),
             "stdin",
             policy="local-trusted-codex",
         ),

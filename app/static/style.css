@@ -457,6 +457,36 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .lane-prompt { border: 1px solid #333; border-radius: 6px; padding: 8px; min-width: 0; }
 .lane-prompt summary { cursor: pointer; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
 .lane-prompt p { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.5; }
+.build-conversation { min-width: 0; display: grid; gap: 8px; border: 1px solid #333; border-radius: 8px; background: #111; padding: 12px; }
+.build-conversation-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.build-conversation-heading span { color: #7f8994; font-size: 12px; }
+.build-conversation-timeline { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.build-conversation-timeline > li { position: relative; min-width: 0; }
+.build-message { width: min(92%, 760px); min-width: 0; display: grid; gap: 6px; border: 1px solid #333; border-radius: 10px; padding: 10px 12px; overflow-wrap: anywhere; }
+.build-message-user { justify-self: end; border-color: #355b82; background: #132238; }
+.build-message-assistant { justify-self: start; background: #191919; }
+.build-message-badge { width: max-content; color: #8f9aa6; font-size: 12px; font-weight: 600; }
+.build-message p { margin: 0; white-space: pre-wrap; line-height: 1.5; }
+.build-message pre, .conversation-full-input pre, .build-tool pre { margin: 0; max-width: 100%; border: 0; background: transparent; padding: 0; color: #d9e1e8; font: inherit; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.conversation-full-input { padding: 0; border: 0; }
+.conversation-full-input summary { min-height: 32px; color: #9fc6ff; font-size: 12px; }
+.conversation-full-input pre { max-height: 280px; overflow: auto; border-top: 1px solid #35516f; padding-top: 8px; }
+.build-tool-row { padding-left: 20px; }
+.build-tool { min-width: 0; border: 1px solid #333; border-radius: 8px; background: #151515; padding: 8px 10px; }
+.build-tool-running { border-color: #4a9eff; }
+.build-tool-complete { border-color: #315a36; }
+.build-tool-error { border-color: #8f3a34; }
+.build-tool > summary { min-height: 32px; display: flex; align-items: center; color: #b7c7d8; cursor: pointer; overflow-wrap: anywhere; }
+.build-tool > *:not(summary) { margin-top: 8px; }
+.build-tool pre { max-height: 180px; overflow: auto; border-left: 2px solid #333; padding-left: 8px; color: #aeb8c2; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
+.build-tool-caption { display: block; color: #77818c; font-size: 12px; }
+.build-conversation-result, .build-conversation-notice { display: flex; align-items: baseline; gap: 6px 12px; flex-wrap: wrap; border: 1px solid #333; border-radius: 8px; padding: 8px 10px; color: #aeb8c2; }
+.build-conversation-result strong { color: #e3e9ef; }
+.build-conversation-result.result-succeeded { border-color: #315a36; background: #142318; }
+.build-conversation-result.result-failed, .build-conversation-result.result-timed_out { border-color: #8f3a34; background: #2c1514; }
+.build-conversation-error { color: #ef6b63; white-space: pre-wrap; }
+.raw-build-log { min-width: 0; border-top: 1px solid #292929; padding-top: 8px; }
+.raw-build-log > summary { min-height: 32px; display: flex; align-items: center; color: #7f8994; font-size: 12px; cursor: pointer; }
 .lane-execution-log { height: 200px; max-height: 200px; border: 1px solid #333; border-radius: 6px; background: #0f0f0f; padding: 8px; font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; }
 .lane-attempt-ledger, .checkpoint-list { margin: 0; padding-left: 20px; display: grid; gap: 8px; min-width: 0; }
 .lane-attempt-ledger li { overflow-wrap: anywhere; font-size: 14px; line-height: 1.5; }
@@ -465,11 +495,11 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .checkpoint-preview { position: relative; display: grid; gap: 8px; }
 .checkpoint-preview iframe { width: 100%; height: 300px; border: 1px solid #333; }
 .preview-open { display: inline-flex; align-items: center; color: #4a9eff; overflow-wrap: anywhere; }
-.draft-dialog:focus, .lane-execution-log:focus, .execution-lane-card button:focus-visible, .checkpoint-card a:focus-visible, .lane-prompt summary:focus-visible { outline: 2px solid #4a9eff; outline-offset: 2px; }
+.draft-dialog:focus, .lane-execution-log:focus, .execution-lane-card button:focus-visible, .checkpoint-card a:focus-visible, .lane-prompt summary:focus-visible, .build-tool summary:focus-visible, .raw-build-log summary:focus-visible { outline: 2px solid #4a9eff; outline-offset: 2px; }
 @media (max-width: 1279px) { .lane-workspace-body { grid-template-columns: 264px minmax(0, 1fr); } .lane-summary { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; } }
 @media (max-width: 1023px) { .lane-workspace-body { grid-template-columns: 1fr; } .lane-scoring-rail { max-height: none; display: flex; gap: 8px; overflow-x: auto; overflow-y: visible; } .lane-scoring-rail > h3, .lane-scoring-rail > section { min-width: 220px; } .lane-summary { grid-column: auto; } .execution-lanes { grid-template-columns: 1fr; } }
 @media (max-width: 799px) { .lane-workspace { padding-left: 16px; padding-right: 16px; } .lane-execution-log { height: 176px; max-height: 176px; } }
-@media (max-width: 679px) { .lane-workspace { padding-left: 12px; padding-right: 12px; } .lane-header { gap: 8px; } .execution-lane-card { padding: 12px; } .execution-lane-actions, .checkpoint-actions { display: grid; } .execution-lane-actions button, .checkpoint-actions button, .preview-open { width: 100%; min-height: 44px; } .checkpoint-preview iframe { height: min(300px, calc(100vh - 160px)); } .lane-summary { grid-template-columns: 1fr; } }
+@media (max-width: 679px) { .lane-workspace { padding-left: 12px; padding-right: 12px; } .lane-header { gap: 8px; } .execution-lane-card { padding: 12px; } .execution-lane-actions, .checkpoint-actions { display: grid; } .execution-lane-actions button, .checkpoint-actions button, .preview-open { width: 100%; min-height: 44px; } .checkpoint-preview iframe { height: min(300px, calc(100vh - 160px)); } .lane-summary { grid-template-columns: 1fr; } .build-conversation { padding: 8px; } .build-message { width: 100%; } .build-tool-row { padding-left: 0; } }
 @media (prefers-reduced-motion: reduce) { .pulse-dot { animation: none; } *, *::before, *::after { scroll-behavior: auto !important; } }
 
 /* ── Long-Horizon experiments ─────────────────────────────────────────── */

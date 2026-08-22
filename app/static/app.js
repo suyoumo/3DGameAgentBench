@@ -1195,6 +1195,141 @@ function appendLaneAction(row, label, ui, describedBy, onClick, destructive = fa
     button.addEventListener('click', onClick); row.appendChild(button); return button;
 }
 
+function boundedBuildText(value, limit = 12000) {
+    const text = typeof value === 'string' ? value : value == null ? '' : JSON.stringify(value, null, 2);
+    return text.length <= limit ? text : `[Earlier output omitted]\n${text.slice(-limit)}`;
+}
+
+function buildConversationToolLabel(item) {
+    const type = String(item?.type || 'tool');
+    if (type === 'command_execution') {
+        let command = String(item.command || '').replace(/\s+/g, ' ').trim();
+        const inner = command.match(/\s-(?:command|c)\s+(['"])(.*)\1$/i);
+        if (inner) command = inner[2].trim();
+        if (command.length > 72) command = `${command.slice(0, 69).trimEnd()}...`;
+        return command ? `Run · ${command}` : 'Run command';
+    }
+    if (type === 'file_change') {
+        const changes = Array.isArray(item.changes) ? item.changes : [];
+        if (changes.length === 1) {
+            const name = String(changes[0]?.path || 'file').split(/[\\/]/).pop();
+            return `Edit · ${name}`;
+        }
+        return changes.length ? `Edit · ${changes.length} files` : 'Edit files';
+    }
+    if (type === 'mcp_tool_call') {
+        const tool = String(item.tool || item.name || 'tool'); const server = String(item.server || '');
+        return server ? `${server} · ${tool}` : tool;
+    }
+    return type.replaceAll('_', ' ').replace(/\b\w/g, letter => letter.toUpperCase());
+}
+
+function buildConversationItemState(eventType, item) {
+    const status = String(item?.status || '').toLowerCase(); const exitCode = item?.exit_code;
+    if (['failed', 'error', 'cancelled'].includes(status) || (Number.isInteger(exitCode) && exitCode !== 0)) return 'error';
+    if (eventType === 'item.completed' || ['completed', 'complete', 'success'].includes(status)) return 'complete';
+    return 'running';
+}
+
+function parseBuildConversation(lines) {
+    const entries = []; const positions = new Map(); let parsedEvent = false;
+    lines.forEach((line, eventNumber) => {
+        let event;
+        try { event = JSON.parse(line); } catch (_) { return; }
+        if (!event || typeof event !== 'object' || Array.isArray(event)) return;
+        parsedEvent = true;
+        const eventType = String(event.type || ''); const item = event.item;
+        if (['item.started', 'item.completed'].includes(eventType) && item && typeof item === 'object' && !Array.isArray(item)) {
+            const id = String(item.id || `event-${eventNumber}`); let entry;
+            if (item.type === 'agent_message') {
+                const text = String(item.text || '').trim(); if (!text) return;
+                entry = {kind: 'assistant', id, text};
+            } else {
+                entry = {kind: 'tool', id, label: buildConversationToolLabel(item), state: buildConversationItemState(eventType, item), item};
+            }
+            if (positions.has(id)) entries[positions.get(id)] = entry;
+            else { positions.set(id, entries.length); entries.push(entry); }
+            return;
+        }
+        if (['error', 'turn.failed'].includes(eventType)) entries.push({kind: 'error', text: String(event.message || event.error || 'Codex failed.')});
+        else if (eventType === 'goal.terminal') entries.push({kind: 'goal', state: event.goal_status === 'complete' ? 'complete' : 'error', text: String(event.message || `Goal ${event.goal_status || 'unknown'}`)});
+    });
+    if (!entries.length && lines.length) {
+        entries.push({kind: parsedEvent ? 'notice' : 'assistant', text: parsedEvent ? 'Codex session started. Waiting for Agent output...' : lines.join('\n'), legacy: !parsedEvent});
+    }
+    return entries.length > 80 ? entries.slice(-80) : entries;
+}
+
+function appendBuildCode(parent, value, className = '') {
+    if (value == null || value === '') return;
+    const code = document.createElement('pre'); code.className = className; code.textContent = boundedBuildText(value); parent.appendChild(code);
+}
+
+function renderBuildConversationTool(entry) {
+    const details = document.createElement('details'); details.className = `build-tool build-tool-${entry.state}`; details.dataset.eventId = entry.id;
+    details.open = ['running', 'error'].includes(entry.state);
+    const summary = document.createElement('summary'); summary.textContent = entry.label; details.appendChild(summary);
+    const item = entry.item || {};
+    appendBuildCode(details, item.command, 'build-tool-command');
+    if (Array.isArray(item.changes) && item.changes.length) appendBuildCode(details, item.changes.map(change => `${change?.kind || 'change'}: ${change?.path || ''}`).join('\n'));
+    appendBuildCode(details, item.aggregated_output || item.output);
+    for (const [label, field] of [['Arguments', 'arguments'], ['Result', 'result']]) {
+        if (item[field] == null || item[field] === '') continue;
+        const caption = document.createElement('span'); caption.className = 'build-tool-caption'; caption.textContent = label; details.appendChild(caption);
+        appendBuildCode(details, item[field]);
+    }
+    if (item.error) { const error = document.createElement('p'); error.className = 'build-conversation-error'; error.textContent = boundedBuildText(item.error); details.appendChild(error); }
+    if (item.exit_code != null) { const exit = document.createElement('span'); exit.className = 'build-tool-caption'; exit.textContent = `Exit code: ${item.exit_code}`; details.appendChild(exit); }
+    return details;
+}
+
+function buildAttemptResultText(attempt, roundPosition) {
+    const status = attempt?.status || 'ready';
+    if (status === 'succeeded') return `第 ${roundPosition} 轮构建完成`;
+    if (['starting', 'running'].includes(status)) return `第 ${roundPosition} 轮正在构建`;
+    if (status === 'publishing') return `第 ${roundPosition} 轮正在发布 Checkpoint`;
+    if (status === 'ready') return `第 ${roundPosition} 轮尚未开始`;
+    if (status === 'interrupted') return `第 ${roundPosition} 轮已中断`;
+    if (status === 'cancelled' || status === 'cancelling') return `第 ${roundPosition} 轮已取消`;
+    if (status === 'timed_out') return `第 ${roundPosition} 轮构建超时`;
+    return `第 ${roundPosition} 轮构建失败`;
+}
+
+function renderBuildConversation(draft, lane, attempt, checkpoint, roundPosition, lines, omitted) {
+    const section = document.createElement('section'); section.className = 'build-conversation'; section.dataset.ui = 'build-conversation';
+    section.setAttribute('aria-label', `${lane.label} 第 ${roundPosition} 轮 Build conversation`);
+    const heading = document.createElement('div'); heading.className = 'build-conversation-heading';
+    const title = document.createElement('h4'); title.textContent = 'Build conversation';
+    const parsed = parseBuildConversation(lines); const assistantCount = parsed.filter(entry => entry.kind === 'assistant').length; const toolCount = parsed.filter(entry => entry.kind === 'tool').length;
+    const count = document.createElement('span'); count.textContent = `${assistantCount} 条 Agent 回复 · ${toolCount} 个工具调用`; heading.append(title, count); section.appendChild(heading);
+    const timeline = document.createElement('ol'); timeline.className = 'build-conversation-timeline';
+    const userItem = document.createElement('li'); userItem.className = 'build-message build-message-user'; userItem.dataset.messageRole = 'user';
+    const userBadge = document.createElement('span'); userBadge.className = 'build-message-badge'; userBadge.textContent = `用户 · 第 ${roundPosition} 轮`;
+    const prompt = draft.rounds[roundPosition - 1]?.prompt || '暂无可显示的提示词'; const preview = document.createElement('p'); preview.textContent = prompt.length > 280 ? `${prompt.slice(0, 277)}...` : prompt;
+    const fullInput = document.createElement('details'); fullInput.className = 'lane-prompt conversation-full-input';
+    const fullSummary = document.createElement('summary'); fullSummary.textContent = `查看完整输入 · ${prompt.length.toLocaleString()} 字符`; const fullText = document.createElement('pre'); fullText.textContent = prompt; fullInput.append(fullSummary, fullText);
+    userItem.append(userBadge, preview, fullInput); timeline.appendChild(userItem);
+    parsed.forEach(entry => {
+        const item = document.createElement('li');
+        if (entry.kind === 'assistant') {
+            item.className = 'build-message build-message-assistant'; item.dataset.messageRole = 'assistant'; if (entry.legacy) item.dataset.format = 'legacy';
+            const badge = document.createElement('span'); badge.className = 'build-message-badge'; badge.textContent = entry.legacy ? 'Agent 输出' : 'Codex';
+            const message = document.createElement('pre'); message.textContent = entry.text; item.append(badge, message);
+        } else if (entry.kind === 'tool') { item.className = 'build-tool-row'; item.appendChild(renderBuildConversationTool(entry)); }
+        else { item.className = `build-conversation-notice build-conversation-${entry.state || entry.kind}`; item.textContent = entry.text; }
+        timeline.appendChild(item);
+    });
+    const result = document.createElement('li'); result.className = `build-conversation-result result-${attempt?.status || 'ready'}`; result.dataset.ui = 'conversation-result'; result.setAttribute('role', 'status');
+    const resultTitle = document.createElement('strong'); resultTitle.textContent = buildAttemptResultText(attempt, roundPosition); result.appendChild(resultTitle);
+    if (checkpoint) { const published = document.createElement('span'); published.dataset.ui = 'conversation-checkpoint'; published.textContent = `cp${roundPosition} · 已发布 · ${checkpoint.file_count ?? 0} 个文件 · ${shortHash(checkpoint.artifact_sha256)}`; result.appendChild(published); }
+    timeline.appendChild(result); section.appendChild(timeline);
+    const raw = document.createElement('details'); raw.className = 'raw-build-log'; raw.dataset.ui = 'raw-build-log';
+    const rawSummary = document.createElement('summary'); rawSummary.textContent = `原始日志 · ${attempt?.bounded_log?.line_count ?? lines.length} 行${omitted ? ' · 已截断' : ''}`; raw.appendChild(rawSummary);
+    if (omitted) { const notice = document.createElement('p'); notice.className = 'lane-log-truncated'; notice.textContent = `较早输出已省略；当前仅显示最后 ${lines.length} 行或 24 KiB。`; raw.appendChild(notice); }
+    const log = document.createElement('pre'); log.className = 'lane-execution-log'; log.dataset.ui = 'live-log'; log.tabIndex = 0; log.setAttribute('role', 'log'); log.setAttribute('aria-live', 'off'); log.setAttribute('aria-label', `${lane.label} 第 ${roundPosition} 轮的原始输出`); log.textContent = lines.length ? lines.join('\n') : `正在等待第 ${roundPosition} 轮输出…`; raw.appendChild(log); section.appendChild(raw);
+    return section;
+}
+
 function renderExecutionLaneCard(draft, lane) {
     const state = laneStateFor(lane); const round = Math.max(1, state.next_round_position || 1);
     const total = draft.rounds.length; const attempts = Array.isArray(state.attempts) ? state.attempts : [];
@@ -1232,13 +1367,11 @@ function renderExecutionLaneCard(draft, lane) {
     else if (!refreshOnly && !busy && !pending && state.available_actions?.includes('start') && lane.adapter.execution_eligible !== false) appendLaneAction(actions, `\u8fd0\u884c\u7b2c ${round} \u8f6e`, 'start-round', source.id, () => startLaneRound(draft, lane, state));
     if (pending) { const pendingText = document.createElement('p'); pendingText.className = 'lane-pending'; pendingText.textContent = state.status === 'running' ? `\u6b63\u5728\u7ec8\u6b62\u7b2c ${round} \u8f6e\u7684\u5b8c\u6574\u8fdb\u7a0b\u6811\u2026` : `\u6b63\u5728\u542f\u52a8\u7b2c ${round} \u8f6e\u2026`; actions.appendChild(pendingText); }
     card.appendChild(actions);
-    const prompt = document.createElement('details'); prompt.className = 'lane-prompt'; const promptSummary = document.createElement('summary');
-    promptSummary.textContent = `\u7b2c ${round} \u8f6e\u63d0\u793a\u8bcd`; const promptText = document.createElement('p'); promptText.textContent = draft.rounds[round - 1]?.prompt || '\u6682\u65e0\u53ef\u663e\u793a\u7684\u63d0\u793a\u8bcd'; prompt.append(promptSummary, promptText); card.appendChild(prompt);
-    const logHeading = document.createElement('h4'); logHeading.textContent = '\u5b9e\u65f6\u8f93\u51fa\uff08\u4ec5\u4fdd\u7559\u672b\u5c3e\uff09'; card.appendChild(logHeading);
     let lines = (attempts[0]?.log_tail || []).slice(-200); let omitted = Boolean(attempts[0]?.bounded_log?.truncated);
     while (new TextEncoder().encode(lines.join('\n')).length > 24 * 1024) { lines = lines.slice(1); omitted = true; }
-    if (omitted) { const notice = document.createElement('p'); notice.className = 'lane-log-truncated'; notice.textContent = `\u8f83\u65e9\u8f93\u51fa\u5df2\u7701\u7565\uff1b\u5f53\u524d\u4ec5\u663e\u793a\u6700\u540e ${lines.length} \u884c\u6216 24 KiB\u3002`; card.appendChild(notice); }
-    const log = document.createElement('pre'); log.className = 'lane-execution-log'; log.dataset.ui = 'live-log'; log.tabIndex = 0; log.setAttribute('role', 'log'); log.setAttribute('aria-live', 'off'); log.setAttribute('aria-label', `${lane.label} \u7b2c ${statusRound} \u8f6e\u7684\u5b9e\u65f6\u8f93\u51fa`); log.textContent = lines.length ? lines.join('\n') : `\u6b63\u5728\u7b49\u5f85\u7b2c ${statusRound} \u8f6e\u8f93\u51fa\u2026`; card.appendChild(log);
+    const conversationRound = Number.isInteger(attemptRound) && attemptRound > 0 ? attemptRound : round;
+    const matchingCheckpoint = checkpoints.find(checkpoint => checkpoint.round_position === conversationRound && checkpoint.publish_state === 'ready');
+    card.appendChild(renderBuildConversation(draft, lane, attempts[0], matchingCheckpoint, conversationRound, lines, omitted));
     const ledgerTitle = document.createElement('h4'); ledgerTitle.textContent = '\u5c1d\u8bd5\u8bb0\u5f55'; card.appendChild(ledgerTitle);
     const ledger = document.createElement('ol'); ledger.className = 'lane-attempt-ledger';
     if (!attempts.length) { const empty = document.createElement('li'); empty.dataset.ui = 'empty-attempts'; empty.textContent = '\u5c1a\u672a\u8fd0\u884c\u4efb\u4f55\u8f6e\u6b21\uff1b\u4ece\u7b2c 1 \u8f6e\u5f00\u59cb\u3002'; ledger.appendChild(empty); }

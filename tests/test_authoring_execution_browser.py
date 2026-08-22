@@ -213,6 +213,7 @@ class AuthoringExecutionWorkspaceBrowserTests(AuthoringExecutionPublicContractBr
                         self.assertIn("Round 1 build is ready.", conversation.inner_text())
                         self.assertEqual(conversation.locator("[data-event-id='tool-1']").count(), 1)
                         self.assertIn("Run · node --check app.js", conversation.locator("[data-event-id='tool-1'] summary").inner_text())
+                        conversation.locator("[data-event-id='tool-1'] summary").click()
                         self.assertIn("syntax ok", conversation.locator("[data-event-id='tool-1']").inner_text())
                         self.assertIn("第 1 轮构建完成", conversation.locator("[data-ui='conversation-result']").inner_text())
                         self.assertIn("cp1 · 已发布", conversation.locator("[data-ui='conversation-checkpoint']").inner_text())
@@ -297,7 +298,7 @@ class AuthoringExecutionWorkspaceBrowserTests(AuthoringExecutionPublicContractBr
             page.get_by_role("button", name="配置对比 Lane").click()
             card = page.locator("article.execution-lane-card[data-lane='lane-1'][data-round='1']")
             card.wait_for()
-            card.locator("[data-ui='live-log']").get_by_text("LIVE: round one is building").wait_for(timeout=3000)
+            card.locator("[data-ui='build-conversation'] [data-message-role='assistant']").get_by_text("LIVE: round one is building").wait_for(timeout=3000)
             open_workspace = card.locator("[data-ui='open-workspace']")
             open_workspace.click()
             page.wait_for_function("window.__workspaceRequests.length === 1")
@@ -665,7 +666,7 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
                 return preview.count() == 1 and preview.get_attribute("sandbox") == expectation
             if observable == "selector": return page.locator(expectation).count() == 1
             if observable == "lane-order": return ",".join(page.locator("[data-ui='execution-lane']").evaluate_all("nodes => nodes.map(node => node.dataset.lane)")) == expectation
-            if observable == "log-cap": return str(page.locator("[data-ui='live-log']").inner_text().count("line ")) == expectation
+            if observable == "log-cap": return str(page.locator("[data-ui='live-log']").text_content().count("line ")) == expectation
             if observable == "running-peer": return expectation == "cancel-only-peer-start" and page.locator("[data-lane='lane-1'] [data-ui='cancel-round']").count() == 1 and page.locator("[data-lane='lane-2'] [data-ui='start-round']").count() == 1
             if observable == "cancel-escape": return expectation == "no-request-focus-restored" and "cancel" in performed_actions and page.get_by_role("dialog").count() == 0 and page.evaluate("window.__laneRequests.filter(item => item.path.endsWith('/cancel')).length") == 0
             if observable == "staged-retry":
