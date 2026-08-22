@@ -619,6 +619,7 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .checkpoint-review-preview iframe { width: 100%; min-height: 360px; border: 1px solid #4a9eff; }
 .manual-review-grid, .final-regression-review { display: grid; gap: 24px; overflow-x: auto; }
 .manual-review-row { min-width: 0; display: grid; grid-template-columns: minmax(260px, .9fr) repeat(2, minmax(320px, 1fr)); gap: 16px; align-items: start; }
+.manual-review-row.judge-item { display: grid; gap: 16px; padding: 0; font-size: inherit; border-bottom: 0; }
 .manual-review-row.single-lane { grid-template-columns: minmax(260px, .9fr) minmax(320px, 1fr); }
 .manual-review-lead, .manual-verdict-cell { min-width: 0; border: 1px solid #333; background: #1a1a1a; border-radius: 8px; padding: 16px; overflow-wrap: anywhere; }
 .manual-verdict-cell { display: grid; gap: 8px; }
@@ -650,6 +651,10 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .automated-evidence.model_judge summary { color: #b388ff; }
 .reviewer-required, .review-operation-status, .review-blocking-code { color: #f44336; }
 .authoring-review-workspace :focus-visible { outline: 2px solid #4a9eff; outline-offset: 2px; }
+.authoring-review-workspace .round-card { min-width: 0; overflow: visible; }
+.authoring-review-workspace .round-body { flex-wrap: nowrap; }
+.authoring-review-workspace .round-left, .authoring-review-workspace .round-right { min-width: 0; }
+.authoring-review-workspace .round-right .manual-review-grid { padding: 0; border: 0; background: transparent; overflow: visible; }
 /* Scoring needs the behaviour and its verdict on screen together. Stacked, round 1's six points put
    ~2600px between the player and the controls that record what it showed. The DOM order stays
    single-column; only explicit grid placement differs, so nothing in the review markup moves. */
@@ -658,6 +663,12 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
     .authoring-review-workspace > h2 { grid-area: 1 / 1 / 2 / -1; }
     .review-workspace-header { grid-area: 2 / 1 / 3 / -1; }
     .review-selector { grid-area: 3 / 1 / 4 / 2; }
+    .authoring-review-workspace > .round-card { grid-column: 1 / -1; }
+    .authoring-review-workspace .round-body { display: grid; grid-template-columns: minmax(440px, 40%) minmax(0, 1fr); }
+    .authoring-review-workspace .round-left { display: contents; }
+    .authoring-review-workspace .round-left .checkpoint-review-preview { grid-column: 1; grid-row: 1; }
+    .authoring-review-workspace .round-left .round-message { grid-column: 1; grid-row: 2; }
+    .authoring-review-workspace .round-right { grid-column: 2; grid-row: 1 / span 2; }
     /* The player and the verdict rows share row 4, so that row is as tall as the rows themselves.
        That is what gives the pinned player somewhere to travel: a sticky grid item can only move
        inside its own area, and spanning rows distributes height in ways this layout cannot rely on.
@@ -671,7 +682,14 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
     .manual-review-row:not(.single-lane) { grid-template-columns: repeat(2, minmax(300px, 1fr)); }
     .manual-review-row:not(.single-lane) .manual-review-lead { grid-column: 1 / -1; }
 }
-@media (max-width: 1023px) { .manual-review-scroll, .manual-review-grid { overflow-x: auto; } }
+@media (max-width: 1279px) {
+    .authoring-review-workspace .round-body { flex-direction: column; }
+    .authoring-review-workspace .round-left, .authoring-review-workspace .round-right { width: 100%; }
+}
+@media (max-width: 1023px) {
+    .manual-review-scroll, .manual-review-grid { overflow-x: auto; }
+    .authoring-review-workspace .round-right .manual-review-grid { overflow-x: auto; }
+}
 @media (max-width: 679px) {
     .review-selector, .checkpoint-review-preview, .manual-review-grid, .final-regression-review { padding: 16px; }
     .manual-review-row { grid-template-columns: minmax(0, 1fr); }

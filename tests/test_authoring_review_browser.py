@@ -166,7 +166,7 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
             page.evaluate("""() => {
                 const checkpoint = {
                     checkpoint: 1, turn_type: 'build', turn_id: 'round-1', message: 'legacy prompt',
-                    playable_url: 'http://127.0.0.1:8401/legacy/index.html', judge: [], absence: [],
+                    artifact_url: 'http://127.0.0.1:8401/legacy/index.html', judge: [], absence: [],
                     evidence_base: 'http://127.0.0.1:8401/legacy', judge_summary: {passed: 0, judged: 0},
                 };
                 document.body.insertAdjacentHTML('beforeend', renderExpRound(checkpoint));
