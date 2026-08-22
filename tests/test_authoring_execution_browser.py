@@ -141,6 +141,42 @@ class AuthoringExecutionPublicContractBrowserTests(unittest.TestCase):
 class AuthoringExecutionWorkspaceBrowserTests(AuthoringExecutionPublicContractBrowserTests):
     """Visible execution evidence is contextual and never speculative."""
 
+    def test_succeeded_round_labels_completed_checkpoint_not_next_cursor(self):
+        lane_set = self._public_lane_set()
+        checkpoint = {
+            "id": "checkpoint-1", "round_position": 1, "publish_state": "ready",
+            "artifact_sha256": "a" * 64, "prompt_sha256": "p" * 64, "file_count": 1,
+            "entry_path": "rounds/cp1/index.html",
+            "preview_url": f"{PREVIEW_ROOT}/checkpoint-1/rounds/cp1/index.html",
+        }
+        context, page = self._page(
+            lane_set=lane_set,
+            execution={
+                "status": "succeeded", "next_round_position": 2,
+                "attempts": [{"id": "attempt-1", "attempt_ordinal": 1, "round_position": 1, "status": "succeeded"}],
+                "checkpoints": [checkpoint],
+            },
+            adapters=self._public_adapters(),
+        )
+        try:
+            draft = self._draft()
+            page.evaluate(
+                "([key, value]) => localStorage.setItem(key, JSON.stringify(value))",
+                [f"authoring-lane-set:{draft['id']}:{draft['revision']}", {
+                    "version": 1, "lane_set_id": lane_set["id"], "expected_lane_count": 1,
+                    "draft_id": draft["id"], "draft_revision": draft["revision"],
+                    "adapter_ids": ["fixture-built-in"],
+                }],
+            )
+            page.get_by_role("button", name="配置对比 Lane").click()
+            card = page.locator("[data-ui='execution-lane'][data-round='2']")
+            card.wait_for()
+            self.assertEqual(card.locator("[data-ui='lane-status']").inner_text(), "第 1 轮：已完成")
+            self.assertEqual(card.get_by_role("button", name="运行第 2 轮").count(), 1)
+            self.assertNotIn("第 2 轮：已完成", card.inner_text())
+        finally:
+            context.close()
+
     def test_running_lane_polls_live_output_and_opens_its_owned_workspace(self):
         lane_set = self._public_lane_set()
         empty = self._execution_projection(
