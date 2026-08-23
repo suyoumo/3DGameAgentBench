@@ -671,3 +671,8 @@ async def get_lane_set(db: AsyncSession, draft_id: str, lane_set_id: str) -> dic
     )
     lane_set = result.unique().scalar_one_or_none()
     return _ready_response(lane_set) if lane_set else None
+
+
+async def get_current_lane_set(db: AsyncSession, draft_id: str, revision: int) -> dict | None:
+    lane_set = await _existing_lane_set(db, draft_id, revision)
+    return _ready_response(lane_set) if lane_set else None

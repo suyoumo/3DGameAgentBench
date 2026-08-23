@@ -605,6 +605,19 @@ class AuthoringLaneTests(unittest.TestCase):
         self.assertEqual(reopened.status_code, 200, reopened.text)
         self.assertEqual(reopened.json()["lanes"][0]["namespaces"]["state"], created.json()["lanes"][0]["namespaces"]["state"])
 
+    def test_current_lane_set_can_be_recovered_by_draft_revision(self):
+        draft = self.ready_draft()
+        missing = self.client.get(f"/api/drafts/{draft['id']}/lane-sets?revision={draft['revision']}")
+        self.assertEqual(missing.status_code, 404, missing.text)
+
+        with self._registered_adapter(), self._eligible_adapter():
+            created = self._lane_setup(draft, [{"adapter_id": self.adapter.id, "generation_parameters": {}}])
+        self.assertEqual(created.status_code, 201, created.text)
+
+        recovered = self.client.get(f"/api/drafts/{draft['id']}/lane-sets?revision={draft['revision']}")
+        self.assertEqual(recovered.status_code, 200, recovered.text)
+        self.assertEqual(recovered.json(), created.json())
+
     def test_lane_api_redacts_absolute_launch_metadata_but_persists_it(self):
         draft = self.ready_draft()
         absolute_adapter = AuthoringAdapterSpec(
@@ -915,9 +928,9 @@ class AuthoringLaneTests(unittest.TestCase):
         for forbidden in ("previewUrl(", "EvalTask", "ModelRun", "run_evaluation", "checkpoint artifact", _SECRET, _ENVIRONMENT, _RAW_PROBE):
             self.assertNotIn(forbidden, lane_code)
         self.assertIn("state.checkpoints", lane_code)
-        self.assertIn("checkpoint && typeof state.preview_url === 'string'", lane_code)
+        self.assertIn("checkpoint.publish_state === 'ready' && checkpoint.preview_url && previewUrlMatchesCheckpoint", lane_code)
         self.assertNotIn("lane.execution", lane_code)
-        self.assertIn("iframe.loading = 'lazy'", lane_code)
+        self.assertIn("frame.loading = 'lazy'", lane_code)
         self.assertIn("allow-scripts allow-pointer-lock", lane_code)
         self.assertIn("laneNeedsRefresh", lane_code)
         self.assertIn("namespaceKinds", lane_code)

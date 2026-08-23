@@ -18,6 +18,8 @@ from app.schemas import (
     DraftSnapshotResponse,
     DraftSummaryResponse,
     DuplicateDraftRequest,
+    AuthoringImportRequest,
+    AuthoringImportResponse,
     AuthoringAdapterDiscoveryResponse,
     AuthoringLaneSetResponse,
     AuthoringLaneSetupRequest,
@@ -26,6 +28,7 @@ from app.schemas import (
     AuthoringStartAttemptRequest,
     AuthoringAttemptCommandRequest,
     AuthoringResumeLaneRequest,
+    AuthoringRebuildRoundRequest,
     AuthoringExecutionEventsQuery,
     AuthoringExecutionReadQuery,
     AuthoringManualReviewCellResponse,
@@ -38,7 +41,7 @@ from app.schemas import (
     AuthoringExportPreflightResponse,
     AuthoringExportVersionResponse,
 )
-from app.services import authoring_execution, authoring_exports, authoring_lanes, authoring_review, task_authoring
+from app.services import authoring_execution, authoring_exports, authoring_imports, authoring_lanes, authoring_review, task_authoring
 
 
 router = APIRouter(prefix="/api/drafts", tags=["drafts"])
@@ -72,6 +75,18 @@ def _export_error(error: authoring_exports.AuthoringExportError) -> HTTPExceptio
     return HTTPException(status_code=statuses.get(error.code, 422), detail=detail)
 
 
+def _import_error(error: authoring_imports.AuthoringImportError) -> HTTPException:
+    statuses = {
+        "draft_not_found": 404,
+        "stale_revision": 409,
+        "adapter_unavailable": 503,
+        "workspace_unavailable": 503,
+        "process_failed": 502,
+        "timed_out": 504,
+    }
+    return HTTPException(status_code=statuses.get(error.code, 422), detail={"code": error.code})
+
+
 @router.get("/{draft_id}/adapters", response_model=AuthoringAdapterDiscoveryResponse)
 async def list_authoring_adapters(
     draft_id: str,
@@ -94,6 +109,18 @@ async def initialize_authoring_lane_set(
         return await authoring_lanes.initialize_lane_set(db, draft_id, payload)
     except authoring_lanes.LaneSetupError as error:
         raise _lane_error(error) from error
+
+
+@router.get("/{draft_id}/lane-sets", response_model=AuthoringLaneSetResponse)
+async def get_current_authoring_lane_set(
+    draft_id: str,
+    revision: int,
+    db: AsyncSession = Depends(get_db),
+):
+    lane_set = await authoring_lanes.get_current_lane_set(db, draft_id, revision)
+    if lane_set is None:
+        raise HTTPException(status_code=404, detail="Lane set not found")
+    return lane_set
 
 
 @router.get("/{draft_id}/lane-sets/{lane_set_id}", response_model=AuthoringLaneSetResponse)
@@ -281,6 +308,30 @@ async def resume_authoring_lane(draft_id: str, lane_set_id: str, lane_id: str, p
         return await authoring_execution.resume_lane(db, draft_id, lane_set_id, lane_id, payload.expected_draft_revision, payload.expected_state_generation)
     except authoring_execution.AuthoringExecutionError as error:
         raise _execution_error(error) from error
+
+
+@router.post("/{draft_id}/lane-sets/{lane_set_id}/lanes/{lane_id}/rounds/{round_position}/rebuild", status_code=status.HTTP_202_ACCEPTED)
+async def rebuild_authoring_round(draft_id: str, lane_set_id: str, lane_id: str, round_position: int, payload: AuthoringRebuildRoundRequest, db: AsyncSession = Depends(get_db)):
+    try:
+        return await authoring_execution.rebuild_round(
+            db, draft_id, lane_set_id, lane_id, round_position,
+            payload.predecessor_checkpoint_id,
+            payload.expected_draft_revision, payload.expected_state_generation,
+        )
+    except authoring_execution.AuthoringExecutionError as error:
+        raise _execution_error(error) from error
+
+
+@router.post("/{draft_id}/import-preview", response_model=AuthoringImportResponse)
+async def import_authoring_document(
+    draft_id: str,
+    payload: AuthoringImportRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await authoring_imports.import_preview(db, draft_id, payload)
+    except authoring_imports.AuthoringImportError as error:
+        raise _import_error(error) from error
 
 
 @router.post("/validate", response_model=list[DraftIssueResponse])

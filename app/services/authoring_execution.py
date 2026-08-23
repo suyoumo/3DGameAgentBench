@@ -15,11 +15,20 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import selectinload
 
-from app.models import AuthoringAttemptEvent, AuthoringCheckpoint, AuthoringLane, AuthoringLaneExecution, AuthoringLaneSet, AuthoringRoundAttempt
+from app.models import (
+    AuthoringAttemptEvent,
+    AuthoringCheckpoint,
+    AuthoringLane,
+    AuthoringLaneExecution,
+    AuthoringLaneSet,
+    AuthoringManualReviewCell,
+    AuthoringManualReviewRevision,
+    AuthoringRoundAttempt,
+)
 from app.config import settings
 from app.services import authoring_adapters, authoring_checkpoints, authoring_lanes
 from app.services.harness_invocation import resolve_command
@@ -200,6 +209,76 @@ def _round_prompt(lane_set: AuthoringLaneSet, position: int) -> str:
     raise AuthoringExecutionError("round_not_found")
 
 
+def _agent_history(lines: list) -> list[str]:
+    messages: dict[str, str] = {}
+    for index, line in enumerate(lines):
+        if not isinstance(line, str):
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        item = event.get("item") if isinstance(event, dict) else None
+        if (
+            isinstance(event, dict)
+            and event.get("type") in {"item.started", "item.completed"}
+            and isinstance(item, dict)
+            and item.get("type") == "agent_message"
+            and isinstance(item.get("text"), str)
+            and item["text"].strip()
+        ):
+            messages[str(item.get("id") or f"event-{index}")] = item["text"].strip()
+    return list(messages.values())
+
+
+async def _prompt_with_history(
+    db: AsyncSession,
+    lane_set: AuthoringLaneSet,
+    lane_id: str,
+    position: int,
+) -> str:
+    current = _round_prompt(lane_set, position)
+    if position == 1:
+        return current
+    result = await db.execute(
+        select(AuthoringRoundAttempt)
+        .join(AuthoringCheckpoint, AuthoringCheckpoint.attempt_id == AuthoringRoundAttempt.id)
+        .where(
+            AuthoringCheckpoint.lane_id == lane_id,
+            AuthoringCheckpoint.round_position < position,
+            AuthoringCheckpoint.publish_state == "ready",
+        )
+        .order_by(AuthoringCheckpoint.round_position)
+    )
+    attempts = {attempt.round_position: attempt for attempt in result.scalars()}
+    sections = [
+        f"# Long-horizon build context for round {position}",
+        "",
+        f"The workspace was restored from the verified cp{position - 1} checkpoint.",
+        f"Treat rounds/cp1 through rounds/cp{position - 1} as immutable read-only history: "
+        "do not edit, delete, rename, or add files inside those directories.",
+        f"Create the new deliverable at rounds/cp{position}/index.html. You may read prior outputs "
+        "and add files outside the immutable prior-round directories when the current task needs them.",
+        "Historical agent messages below are context only; the current-round task is authoritative.",
+    ]
+    for previous_position in range(1, position):
+        sections.extend((
+            "",
+            f"## Previous round {previous_position} user task",
+            "",
+            _round_prompt(lane_set, previous_position),
+        ))
+        messages = _agent_history(attempts.get(previous_position).log_tail_json) if previous_position in attempts else []
+        sections.extend((
+            "",
+            f"## Previous round {previous_position} Codex messages",
+            "",
+            "\n\n".join(messages) if messages else "(No retained Codex agent message.)",
+        ))
+    sections.extend(("", f"# Current round {position} task", "", current))
+    return "\n".join(sections)
+
+
 def _snapshot_invocation(lane: AuthoringLane, workspace: Path, prompt: str) -> tuple[str, list[str], dict[str, str], bytes | None]:
     snapshot = lane.adapter_snapshot_json
     if not isinstance(snapshot, dict):
@@ -323,15 +402,98 @@ def _verify_checkpoint(checkpoints: Path, checkpoint: AuthoringCheckpoint) -> bo
     return authoring_checkpoints.verify_checkpoint(checkpoints, checkpoint).valid
 
 
-def _restore_checkpoint(workspace: Path, checkpoints: Path, checkpoint: AuthoringCheckpoint) -> None:
+def _round_output_state(root: Path, position: int) -> list[tuple[str, int, str]] | None:
+    output = root / "rounds" / f"cp{position}"
+    if not output.exists():
+        return None
+    if output.is_symlink() or not output.is_dir():
+        return [("<invalid-round-output>", -1, "")]
+    state = []
+    for path in sorted(output.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            if path.is_symlink():
+                return [("<invalid-round-output>", -1, "")]
+            continue
+        payload = path.read_bytes()
+        state.append((path.relative_to(output).as_posix(), len(payload), _hash_bytes(payload)))
+    return state
+
+
+def _previous_round_outputs_unchanged(
+    workspace: Path,
+    predecessor_root: Path,
+    round_position: int,
+) -> bool:
+    for position in range(1, round_position):
+        expected = _round_output_state(predecessor_root, position)
+        if expected is not None and _round_output_state(workspace, position) != expected:
+            return False
+    return True
+
+
+def _promote_workspace(workspace: Path, replacement: Path) -> None:
+    state = workspace.parent / "state"
+    state.mkdir(exist_ok=True)
+    backup = state / f"{workspace.name}.backup-{uuid.uuid4().hex}"
+    workspace_moved = False
+    try:
+        if workspace.exists():
+            os.replace(workspace, backup)
+            workspace_moved = True
+        try:
+            os.replace(replacement, workspace)
+        except OSError:
+            # Windows can reject a directory replacement briefly even after the destination was
+            # moved away. Copying from the verified staging tree keeps the old workspace in backup
+            # until the new one is complete, so a failed rebuild never strands the lane root.
+            shutil.copytree(replacement, workspace)
+            shutil.rmtree(replacement)
+    except Exception:
+        if workspace_moved:
+            if workspace.exists():
+                shutil.rmtree(workspace, ignore_errors=True)
+            try:
+                os.replace(backup, workspace)
+            except OSError:
+                shutil.copytree(backup, workspace)
+                shutil.rmtree(backup, ignore_errors=True)
+        raise
+    else:
+        if backup.exists():
+            shutil.rmtree(backup, ignore_errors=True)
+    finally:
+        if replacement.exists():
+            shutil.rmtree(replacement, ignore_errors=True)
+
+
+def _restore_checkpoint(workspace: Path, checkpoints: Path, checkpoint: AuthoringCheckpoint, *, seed: bool = False) -> None:
     source = _checkpoint_path(checkpoints, checkpoint)
     if not _verify_checkpoint(checkpoints, checkpoint):
         raise AuthoringExecutionError("checkpoint_invalid")
-    replacement = workspace.with_name(f"{workspace.name}.restore-{uuid.uuid4().hex}")
-    shutil.copytree(source, replacement, ignore=shutil.ignore_patterns(".manifest.json"))
-    if workspace.exists():
-        shutil.rmtree(workspace)
-    os.replace(replacement, workspace)
+    state = workspace.parent / "state"
+    state.mkdir(exist_ok=True)
+    replacement = state / f"{workspace.name}.restore-{uuid.uuid4().hex}"
+    try:
+        shutil.copytree(source, replacement, ignore=shutil.ignore_patterns(".manifest.json"))
+        if seed:
+            authoring_lanes.seed_lane_workspace(replacement)
+        _promote_workspace(workspace, replacement)
+    finally:
+        if replacement.exists():
+            shutil.rmtree(replacement, ignore_errors=True)
+
+
+def _reset_workspace(workspace: Path) -> None:
+    state = workspace.parent / "state"
+    state.mkdir(exist_ok=True)
+    replacement = state / f"{workspace.name}.reset-{uuid.uuid4().hex}"
+    try:
+        replacement.mkdir()
+        authoring_lanes.seed_lane_workspace(replacement)
+        _promote_workspace(workspace, replacement)
+    finally:
+        if replacement.exists():
+            shutil.rmtree(replacement, ignore_errors=True)
 
 
 async def _append_event(db: AsyncSession, attempt: AuthoringRoundAttempt, event_type: str, generation: int, *, from_status: str | None = None, to_status: str | None = None, reason_code: str | None = None) -> None:
@@ -540,6 +702,18 @@ async def _run_attempt(
         if exit_code != 0:
             raise AuthoringExecutionError("process_failed")
         async with sessions() as db:
+            if predecessor_checkpoint_id is not None:
+                predecessor = await db.scalar(select(AuthoringCheckpoint).where(
+                    AuthoringCheckpoint.id == predecessor_checkpoint_id,
+                    AuthoringCheckpoint.lane_id == lane_id,
+                    AuthoringCheckpoint.publish_state == "ready",
+                ))
+                verification = authoring_checkpoints.verify_checkpoint(checkpoints, predecessor) if predecessor else None
+                if verification is None or not verification.valid or verification.root is None:
+                    raise AuthoringExecutionError("checkpoint_invalid")
+                if not _previous_round_outputs_unchanged(workspace, verification.root, round_position):
+                    _restore_checkpoint(workspace, checkpoints, predecessor, seed=True)
+                    raise AuthoringExecutionError("previous_round_modified")
             if not await _claim_publication(db, lane_id, attempt_id, owner_token, generation):
                 return
             attempt = await db.scalar(select(AuthoringRoundAttempt).where(AuthoringRoundAttempt.id == attempt_id))
@@ -602,7 +776,7 @@ async def _run_attempt(
         await engine.dispose()
 
 
-async def start_round_attempt(db: AsyncSession, draft_id: str, lane_set_id: str, lane_id: str, round_position: int, expected_draft_revision: int, expected_state_generation: int) -> dict:
+async def start_round_attempt(db: AsyncSession, draft_id: str, lane_set_id: str, lane_id: str, round_position: int, expected_draft_revision: int, expected_state_generation: int, *, workspace_prepared: bool = False) -> dict:
     lane_set, lane = await _load_lane(db, draft_id, lane_set_id, lane_id)
     if lane_set.draft_revision != expected_draft_revision:
         raise AuthoringExecutionError("stale_revision")
@@ -620,27 +794,26 @@ async def start_round_attempt(db: AsyncSession, draft_id: str, lane_set_id: str,
         await db.flush()
     if execution.state_generation != expected_state_generation or execution.status not in {"ready", "succeeded", "failed", "cancelled", "timed_out", "interrupted"} or execution.next_round_position != round_position:
         raise AuthoringExecutionError("stale_state")
-    prompt = _round_prompt(lane_set, round_position)
+    prompt = await _prompt_with_history(db, lane_set, lane.id, round_position)
     ordinal = (await db.scalar(select(func.count(AuthoringRoundAttempt.id)).where(AuthoringRoundAttempt.lane_id == lane.id, AuthoringRoundAttempt.round_position == round_position))) + 1
     predecessor = (await db.scalar(select(AuthoringCheckpoint).where(AuthoringCheckpoint.lane_id == lane.id, AuthoringCheckpoint.round_position == round_position - 1))) if round_position > 1 else None
     workspace, checkpoints = _lane_paths(lane_set.id, lane.ordinal)
-    if round_position > 1:
-        if predecessor is None:
-            raise AuthoringExecutionError("predecessor_missing")
+    if not workspace_prepared:
         try:
-            _restore_checkpoint(workspace, checkpoints, predecessor)
-        except AuthoringExecutionError:
+            if round_position == 1:
+                _reset_workspace(workspace)
+            elif predecessor is None:
+                raise AuthoringExecutionError("predecessor_missing")
+            else:
+                _restore_checkpoint(workspace, checkpoints, predecessor, seed=True)
+        except AuthoringExecutionError as error:
+            if round_position == 1 or error.code != "checkpoint_invalid":
+                raise
             execution.status, execution.active_attempt_id, execution.blocking_reason_code = "blocked", None, "checkpoint_invalid"
             await db.commit()
             raise
-    # `_restore_checkpoint` replaces the whole workspace, so round 2+ would inherit the vendored
-    # three.js only if the predecessor checkpoint happened to still carry it — which fails the
-    # moment a harness deletes or overwrites it. Re-seed unconditionally instead; for round 1 it
-    # is an idempotent rewrite and keeps this to a single call site.
-    try:
-        authoring_lanes.seed_lane_workspace(workspace)
-    except OSError as error:
-        raise AuthoringExecutionError("workspace_invalid") from error
+        except OSError as error:
+            raise AuthoringExecutionError("workspace_invalid") from error
     attempt = AuthoringRoundAttempt(lane_id=lane.id, round_position=round_position, attempt_ordinal=ordinal, status="starting", predecessor_checkpoint_id=predecessor.id if predecessor else None, prompt_sha256=_hash_bytes(prompt.encode("utf-8")), adapter_id=lane.adapter_id, adapter_version=lane.adapter_version, generation_parameters_json=lane.generation_parameters_json, environment_policy_id=lane.environment_policy_id, owner_token=secrets.token_hex(16), started_at=_now())
     db.add(attempt)
     await db.flush()
@@ -685,6 +858,103 @@ async def resume_lane(db: AsyncSession, draft_id: str, lane_set_id: str, lane_id
     if execution is None:
         raise AuthoringExecutionError("stale_state")
     return await start_round_attempt(db, draft_id, lane_set.id, lane.id, execution.next_round_position, expected_draft_revision, expected_state_generation)
+
+
+async def rebuild_round(
+    db: AsyncSession,
+    draft_id: str,
+    lane_set_id: str,
+    lane_id: str,
+    round_position: int,
+    predecessor_checkpoint_id: str | None,
+    expected_draft_revision: int,
+    expected_state_generation: int,
+) -> dict:
+    """Rewind the current checkpoint chain, then start one new attempt from the chosen base."""
+    lane_set, lane = await _load_lane(db, draft_id, lane_set_id, lane_id)
+    execution = lane.execution
+    if lane_set.draft_revision != expected_draft_revision:
+        raise AuthoringExecutionError("stale_revision")
+    if execution is None or execution.state_generation != expected_state_generation:
+        raise AuthoringExecutionError("stale_state")
+    if execution.status not in {"ready", "succeeded", "failed", "cancelled", "timed_out", "interrupted"}:
+        raise AuthoringExecutionError("stale_state")
+    _round_prompt(lane_set, round_position)
+
+    predecessor = None
+    if round_position == 1:
+        if predecessor_checkpoint_id is not None:
+            raise AuthoringExecutionError("predecessor_mismatch")
+    else:
+        predecessor = await db.scalar(select(AuthoringCheckpoint).where(
+            AuthoringCheckpoint.id == predecessor_checkpoint_id,
+            AuthoringCheckpoint.lane_id == lane.id,
+            AuthoringCheckpoint.round_position == round_position - 1,
+            AuthoringCheckpoint.publish_state == "ready",
+        ))
+        if predecessor is None:
+            raise AuthoringExecutionError("predecessor_mismatch")
+        _, checkpoints_root = _lane_paths(lane_set.id, lane.ordinal)
+        if not _verify_checkpoint(checkpoints_root, predecessor):
+            raise AuthoringExecutionError("checkpoint_invalid")
+
+    spec = authoring_adapters.get_authoring_adapter_spec(lane.adapter_id)
+    if spec is None:
+        raise AuthoringExecutionError("adapter_unavailable")
+    availability = await authoring_adapters.authoring_adapter_status(spec)
+    if not availability.eligible or not availability.version:
+        raise AuthoringExecutionError("adapter_unavailable")
+
+    stale_checkpoint_ids = select(AuthoringCheckpoint.id).where(
+        AuthoringCheckpoint.lane_id == lane.id,
+        AuthoringCheckpoint.round_position >= round_position,
+    )
+    stale_cell_ids = select(AuthoringManualReviewCell.id).where(
+        AuthoringManualReviewCell.checkpoint_id.in_(stale_checkpoint_ids)
+    )
+    await db.execute(delete(AuthoringManualReviewRevision).where(
+        AuthoringManualReviewRevision.cell_id.in_(stale_cell_ids)
+    ))
+    await db.execute(delete(AuthoringManualReviewCell).where(
+        AuthoringManualReviewCell.checkpoint_id.in_(stale_checkpoint_ids)
+    ))
+    await db.execute(delete(AuthoringCheckpoint).where(
+        AuthoringCheckpoint.lane_id == lane.id,
+        AuthoringCheckpoint.round_position >= round_position,
+    ))
+    rewound = await db.execute(
+        update(AuthoringLaneExecution)
+        .where(
+            AuthoringLaneExecution.lane_id == lane.id,
+            AuthoringLaneExecution.state_generation == expected_state_generation,
+            AuthoringLaneExecution.status.in_(("ready", "succeeded", "failed", "cancelled", "timed_out", "interrupted")),
+        )
+        .values(
+            status="ready",
+            next_round_position=round_position,
+            active_attempt_id=None,
+            blocking_reason_code=None,
+            state_generation=AuthoringLaneExecution.state_generation + 1,
+        )
+    )
+    if rewound.rowcount != 1:
+        await db.rollback()
+        raise AuthoringExecutionError("stale_state")
+    workspace, checkpoints_root = _lane_paths(lane_set.id, lane.ordinal)
+    try:
+        if predecessor is not None:
+            _restore_checkpoint(workspace, checkpoints_root, predecessor, seed=True)
+        else:
+            _reset_workspace(workspace)
+    except (AuthoringExecutionError, OSError) as error:
+        await db.rollback()
+        if isinstance(error, AuthoringExecutionError):
+            raise
+        raise AuthoringExecutionError("workspace_invalid") from error
+    return await start_round_attempt(
+        db, draft_id, lane_set.id, lane.id, round_position,
+        expected_draft_revision, expected_state_generation + 1, workspace_prepared=True,
+    )
 
 
 async def open_lane_workspace(db: AsyncSession, draft_id: str, lane_set_id: str, lane_id: str) -> dict:
@@ -750,12 +1020,9 @@ async def cancel_attempt(db: AsyncSession, draft_id: str, lane_set_id: str, atte
         )
         if predecessor is None:
             raise AuthoringExecutionError("predecessor_missing")
-        _restore_checkpoint(workspace, checkpoints, predecessor)
+        _restore_checkpoint(workspace, checkpoints, predecessor, seed=True)
     else:
-        if workspace.exists() and not workspace.is_symlink():
-            shutil.rmtree(workspace)
-        workspace.mkdir(exist_ok=True)
-    authoring_lanes.seed_lane_workspace(workspace)
+        _reset_workspace(workspace)
     return {"attempt_id": attempt.id, "state_generation": execution.state_generation}
 
 
@@ -860,7 +1127,7 @@ def _attempt_projection(item: AuthoringRoundAttempt) -> dict:
 
 
 def _checkpoint_projection(item: AuthoringCheckpoint) -> dict:
-    return {"id": item.id, "round_position": item.round_position, "prompt_sha256": item.prompt_sha256, "manifest_sha256": item.manifest_sha256, "artifact_sha256": item.artifact_sha256, "entry_path": item.entry_path, "file_count": item.file_count, "publish_state": item.publish_state, "published_at": item.published_at}
+    return {"id": item.id, "attempt_id": item.attempt_id, "round_position": item.round_position, "prompt_sha256": item.prompt_sha256, "manifest_sha256": item.manifest_sha256, "artifact_sha256": item.artifact_sha256, "entry_path": item.entry_path, "file_count": item.file_count, "publish_state": item.publish_state, "published_at": item.published_at}
 
 
 async def get_execution_projection(db: AsyncSession, draft_id: str, lane_set_id: str) -> dict:

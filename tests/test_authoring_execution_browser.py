@@ -126,7 +126,7 @@ class AuthoringExecutionPublicContractBrowserTests(unittest.TestCase):
                 "([key, value]) => localStorage.setItem(key, JSON.stringify(value))",
                 [f"authoring-lane-set:{draft['id']}:{draft['revision']}", binding],
             )
-            page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
+            page.get_by_role("button", name="\u914d\u7f6e Harness \u4e0e Model").click()
             page.locator("article.execution-lane-card[data-lane='lane-1']").wait_for()
             page.get_by_role("heading", name="Lane 1 · Fixture Built-in").wait_for()
             self.assertEqual(page.locator("article.execution-lane-card").count(), 1)
@@ -199,7 +199,7 @@ class AuthoringExecutionWorkspaceBrowserTests(AuthoringExecutionPublicContractBr
                         "([key, value]) => localStorage.setItem(key, JSON.stringify(value))",
                         [f"authoring-lane-set:{draft['id']}:{draft['revision']}", self._lane_binding(draft, lane_set)],
                     )
-                    page.get_by_role("button", name="配置对比 Lane").click()
+                    page.get_by_role("button", name="配置 Harness 与 Model").click()
                     conversation = page.locator("[data-ui='build-conversation']")
                     conversation.wait_for()
                     self.assertEqual(conversation.locator("[data-message-role='user']").count(), 1)
@@ -224,6 +224,65 @@ class AuthoringExecutionWorkspaceBrowserTests(AuthoringExecutionPublicContractBr
                         self.assertIn("第 1 轮构建失败", conversation.locator("[data-ui='conversation-result']").inner_text())
                 finally:
                     context.close()
+
+    def test_history_conversation_switching_and_checkpoint_rebuild_controls(self):
+        lane_set = self._public_lane_set()
+        execution = {
+            "status": "succeeded", "next_round_position": 3, "state_generation": 4,
+            "attempts": [
+                {"id": "attempt-2", "attempt_ordinal": 1, "round_position": 2, "status": "succeeded", "log_tail": ["second-round-output"]},
+                {"id": "attempt-1", "attempt_ordinal": 1, "round_position": 1, "status": "succeeded", "log_tail": ["first-round-output"]},
+            ],
+            "checkpoints": [
+                {"id": "checkpoint-1", "attempt_id": "attempt-1", "round_position": 1, "publish_state": "ready", "artifact_sha256": "a" * 64, "prompt_sha256": "1" * 64, "file_count": 1, "entry_path": "index.html", "preview_url": f"{PREVIEW_ROOT}/checkpoint-1/index.html"},
+                {"id": "checkpoint-2", "attempt_id": "attempt-2", "round_position": 2, "publish_state": "ready", "artifact_sha256": "b" * 64, "prompt_sha256": "2" * 64, "file_count": 1, "entry_path": "index.html", "preview_url": f"{PREVIEW_ROOT}/checkpoint-2/index.html"},
+            ],
+        }
+        context, page = self._page(lane_set=lane_set, execution=execution, adapters=self._public_adapters())
+        try:
+            draft = self._draft()
+            page.evaluate("([key, value]) => localStorage.setItem(key, JSON.stringify(value))", [
+                f"authoring-lane-set:{draft['id']}:{draft['revision']}",
+                {"version": 1, "lane_set_id": lane_set["id"], "expected_lane_count": 1, "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": ["fixture-built-in"]},
+            ])
+            page.get_by_role("button", name="配置 Harness 与 Model").click()
+            conversation = page.locator("[data-ui='build-conversation']")
+            conversation.wait_for()
+            self.assertIn("Operate 2", conversation.inner_text())
+            self.assertIn("second-round-output", conversation.inner_text())
+            previous = conversation.locator("[data-ui='conversation-previous']")
+            next_ = conversation.locator("[data-ui='conversation-next']")
+            self.assertTrue(previous.is_enabled())
+            self.assertFalse(next_.is_enabled())
+
+            previous.click()
+            self.assertIn("Operate 1", conversation.inner_text())
+            self.assertIn("first-round-output", conversation.inner_text())
+            self.assertFalse(conversation.locator("[data-ui='conversation-previous']").is_enabled())
+            self.assertTrue(conversation.locator("[data-ui='conversation-next']").is_enabled())
+
+            conversation.locator("[data-ui='conversation-next']").click()
+            self.assertIn("Operate 2", conversation.inner_text())
+
+            page.locator("[data-ui='view-build-conversation'][data-conversation-attempt='attempt-1']").click()
+            self.assertIn("Operate 1", conversation.inner_text())
+            self.assertIn("first-round-output", conversation.inner_text())
+            self.assertEqual(page.locator("[data-ui='view-build-conversation'][aria-pressed='true']").get_attribute("data-conversation-attempt"), "attempt-1")
+
+            self.assertEqual(page.locator("[data-ui='rebuild-current-round']").inner_text(), "重构当前第 2 轮")
+            page.locator("[data-ui='build-from-checkpoint']").filter(has_text="基于 cp2 构建第 3 轮").click()
+            dialog = page.locator("[data-ui='rebuild-dialog']")
+            self.assertIn("第 3 轮及之后的 Checkpoint", dialog.inner_text())
+            dialog.get_by_role("button", name="确认重构第 3 轮").click()
+            request = page.evaluate("window.__laneRequests.filter(item => item.method === 'POST' && item.path.endsWith('/rounds/3/rebuild')).at(-1)")
+            self.assertIsNotNone(request)
+            self.assertEqual(json.loads(request["body"]), {
+                "expected_draft_revision": 7,
+                "expected_state_generation": 4,
+                "predecessor_checkpoint_id": "checkpoint-2",
+            })
+        finally:
+            context.close()
 
     def test_succeeded_round_labels_completed_checkpoint_not_next_cursor(self):
         lane_set = self._public_lane_set()
@@ -252,7 +311,7 @@ class AuthoringExecutionWorkspaceBrowserTests(AuthoringExecutionPublicContractBr
                     "adapter_ids": ["fixture-built-in"],
                 }],
             )
-            page.get_by_role("button", name="配置对比 Lane").click()
+            page.get_by_role("button", name="配置 Harness 与 Model").click()
             card = page.locator("[data-ui='execution-lane'][data-round='2']")
             card.wait_for()
             self.assertEqual(card.locator("[data-ui='lane-status']").inner_text(), "第 1 轮：已完成")
@@ -295,7 +354,7 @@ class AuthoringExecutionWorkspaceBrowserTests(AuthoringExecutionPublicContractBr
                 f"authoring-lane-set:{draft['id']}:{draft['revision']}",
                 {"version": 1, "lane_set_id": lane_set["id"], "expected_lane_count": 1, "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": ["fixture-built-in"]},
             ])
-            page.get_by_role("button", name="配置对比 Lane").click()
+            page.get_by_role("button", name="配置 Harness 与 Model").click()
             card = page.locator("article.execution-lane-card[data-lane='lane-1'][data-round='1']")
             card.wait_for()
             card.locator("[data-ui='build-conversation'] [data-message-role='assistant']").get_by_text("LIVE: round one is building").wait_for(timeout=3000)
@@ -322,7 +381,7 @@ class AuthoringExecutionWorkspaceBrowserTests(AuthoringExecutionPublicContractBr
                 f"authoring-lane-set:{draft['id']}:{draft['revision']}",
                 {"version": 1, "lane_set_id": lane_set["id"], "expected_lane_count": 1, "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": ["fixture-built-in"]},
             ])
-            page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
+            page.get_by_role("button", name="\u914d\u7f6e Harness \u4e0e Model").click()
             card = page.locator("article.execution-lane-card[data-ui='execution-lane']")
             card.wait_for()
             self.assertEqual(card.count(), 1)
@@ -347,7 +406,7 @@ class AuthoringExecutionWorkspaceBrowserTests(AuthoringExecutionPublicContractBr
         try:
             draft = self._draft()
             page.evaluate("([key, value]) => localStorage.setItem(key, JSON.stringify(value))", [f"authoring-lane-set:{draft['id']}:{draft['revision']}", {"version": 1, "lane_set_id": "lane-set-1", "expected_lane_count": 1, "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": ["fixture-built-in"]}])
-            page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
+            page.get_by_role("button", name="\u914d\u7f6e Harness \u4e0e Model").click()
             lane = page.locator("article.execution-lane-card[data-lane='lane-1'][data-round='3'][data-attempt='attempt-2']")
             lane.wait_for()
             cards = lane.locator("[data-ui='checkpoint-card']")
@@ -376,7 +435,7 @@ class AuthoringExecutionWorkspaceBrowserTests(AuthoringExecutionPublicContractBr
             }""")
             draft = self._draft()
             page.evaluate("([key, value]) => localStorage.setItem(key, JSON.stringify(value))", [f"authoring-lane-set:{draft['id']}:{draft['revision']}", {"version": 1, "lane_set_id": "lane-set-1", "expected_lane_count": 1, "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": ["fixture-built-in"]}])
-            page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
+            page.get_by_role("button", name="\u914d\u7f6e Harness \u4e0e Model").click()
             page.locator("article.execution-lane-card[data-lane='lane-1'] [data-ui='cancel-round']").wait_for()
             page.evaluate("loadLaneExecution(draftState.active)")
             page.wait_for_timeout(50)
@@ -416,7 +475,7 @@ class AuthoringExecutionWorkspaceBrowserTests(AuthoringExecutionPublicContractBr
                 f"authoring-lane-set:{draft['id']}:{draft['revision']}",
                 {"version": 1, "lane_set_id": lane_set["id"], "expected_lane_count": 2, "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": ["fixture-built-in", "fixture-built-in-2"]},
             ])
-            page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
+            page.get_by_role("button", name="\u914d\u7f6e Harness \u4e0e Model").click()
             page.locator("article.execution-lane-card").first.wait_for()
             self.assertEqual(page.locator("article.execution-lane-card").count(), 2)
             lane_two_start = page.locator("article[data-lane-id='lane-2'] [data-ui='start-round']")
@@ -444,7 +503,7 @@ class AuthoringExecutionWorkspaceBrowserTests(AuthoringExecutionPublicContractBr
                     f"authoring-lane-set:{draft['id']}:{draft['revision']}",
                     {"version": 1, "lane_set_id": "lane-set-1", "expected_lane_count": 1, "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": ["fixture-built-in"]},
                 ])
-                page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
+                page.get_by_role("button", name="\u914d\u7f6e Harness \u4e0e Model").click()
                 card = page.locator("article.execution-lane-card")
                 card.wait_for()
                 self.assertEqual(card.locator("[data-ui='lane-status'][role='status']").count(), 1)
@@ -468,7 +527,7 @@ class AuthoringExecutionWorkspaceBrowserTests(AuthoringExecutionPublicContractBr
                 f"authoring-lane-set:{draft['id']}:{draft['revision']}",
                 {"version": 1, "lane_set_id": "lane-set-1", "expected_lane_count": 1, "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": ["fixture-built-in"]},
             ])
-            page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
+            page.get_by_role("button", name="\u914d\u7f6e Harness \u4e0e Model").click()
             page.locator("[data-ui='lane-read-error']").wait_for()
             self.assertEqual(page.locator("[data-ui='refresh-lane']").count(), 1)
             self.assertEqual(page.locator("[data-ui='start-round']").count(), 0)
@@ -484,7 +543,7 @@ class AuthoringExecutionWorkspaceBrowserTests(AuthoringExecutionPublicContractBr
                 f"authoring-lane-set:{draft['id']}:{draft['revision']}",
                 {"version": 1, "lane_set_id": lane_set["id"], "expected_lane_count": 1, "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": ["fixture-built-in"]},
             ])
-            page.get_by_role("button", name="配置对比 Lane").click()
+            page.get_by_role("button", name="配置 Harness 与 Model").click()
             page.get_by_role("button", name="\u5237\u65b0 Lane \u72b6\u6001").wait_for()
             body = page.locator("body").inner_text()
             self.assertIn("\u5237\u65b0 Lane \u72b6\u6001", body)
@@ -502,7 +561,7 @@ class AuthoringExecutionWorkspaceBrowserTests(AuthoringExecutionPublicContractBr
                 f"authoring-lane-set:{draft['id']}:{draft['revision']}",
                 {"version": 1, "lane_set_id": lane_set["id"], "expected_lane_count": 1, "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": ["fixture-built-in"]},
             ])
-            page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
+            page.get_by_role("button", name="\u914d\u7f6e Harness \u4e0e Model").click()
             page.locator("[data-ui='cancel-round']").wait_for()
             page.locator("[data-ui='cancel-round']").click()
             page.get_by_role("dialog").wait_for()
@@ -642,7 +701,7 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
             page.evaluate("([key, value]) => localStorage.setItem(key, JSON.stringify(value))", [f"authoring-lane-set:{draft['id']}:{draft['revision']}", {"version": 1, "lane_set_id": lane_set["id"], "expected_lane_count": len(lane_set["lanes"]), "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": [lane["adapter"]["id"] for lane in lane_set["lanes"]]}])
             performed_actions = []
             for action in actions:
-                if action == "open": page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click(); page.locator("article.execution-lane-card").first.wait_for()
+                if action == "open": page.get_by_role("button", name="\u914d\u7f6e Harness \u4e0e Model").click(); page.locator("article.execution-lane-card").first.wait_for()
                 if action == "cancel" and page.locator("[data-ui='cancel-round']").count(): page.locator("[data-ui='cancel-round']").click(); performed_actions.append(action)
                 if action == "escape": page.keyboard.press("Escape")
                 if action == "retry" and page.locator("[data-ui='retry-round']").count():
@@ -735,7 +794,7 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
                 f"authoring-lane-set:{draft['id']}:{draft['revision']}",
                 {"version": 1, "lane_set_id": lane_set["id"], "expected_lane_count": 1, "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": ["fixture-built-in"]},
             ])
-            page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
+            page.get_by_role("button", name="\u914d\u7f6e Harness \u4e0e Model").click()
             page.get_by_text("controlled failure").wait_for()
             self.assertLessEqual(page.locator(".lane-execution-log").inner_text().count("line "), 200)
             self.assertEqual(page.locator("[data-ui='retry-round']").count(), 1)
@@ -755,7 +814,7 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
                 f"authoring-lane-set:{draft['id']}:{draft['revision']}",
                 {"version": 1, "lane_set_id": lane_set["id"], "expected_lane_count": 1, "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": ["fixture-built-in"]},
             ])
-            page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
+            page.get_by_role("button", name="\u914d\u7f6e Harness \u4e0e Model").click()
             self.assertEqual(page.locator("iframe").count(), 0)
             page.locator("[data-ui='load-preview']").click()
             frame = page.locator("iframe")
@@ -767,7 +826,7 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
     def test_unavailable_and_stale_projection_never_enable_or_replace_current_lane(self):
         context, page = self._page(adapters=self._public_adapters(eligible=False))
         try:
-            page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
+            page.get_by_role("button", name="\u914d\u7f6e Harness \u4e0e Model").click()
             blocked = page.locator("[data-ui='lane-adapter-select-1'] option[value='fixture-built-in']")
             blocked.wait_for(state="attached")
             self.assertIsNotNone(blocked.get_attribute("disabled"))
@@ -851,7 +910,7 @@ class AuthoringExecutionPreviewGuardBrowserTests(AuthoringExecutionPublicContrac
                 f"authoring-lane-set:{draft['id']}:{draft['revision']}",
                 {"version": 1, "lane_set_id": lane_set["id"], "expected_lane_count": 1, "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": ["fixture-built-in"]},
             ])
-            page.get_by_role("button", name="\u914d\u7f6e\u5bf9\u6bd4 Lane").click()
+            page.get_by_role("button", name="\u914d\u7f6e Harness \u4e0e Model").click()
             card = page.locator("[data-ui='checkpoint-card'][data-checkpoint='checkpoint-1']")
             card.wait_for()
             load = card.locator("[data-ui='load-preview']")

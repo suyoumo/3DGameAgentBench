@@ -738,6 +738,27 @@ class AuthoringLaneConcurrencyTests(_AuthoringExecutionFixture):
 
 
 class AuthoringExecutionStateMachineTests(_AuthoringExecutionFixture):
+    def test_round_one_start_failure_keeps_existing_lane_workspace_and_binding_reopenable(self):
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        workspace = self.root / "sandbox" / "authoring-lanes" / lane_set["id"] / "lane-1" / "workspace"
+        stable = workspace / "stable-before-start.txt"
+        stable.write_text("keep me", encoding="utf-8")
+
+        with patch("app.services.authoring_execution.authoring_lanes.seed_lane_workspace", side_effect=PermissionError("simulated staging failure")):
+            started = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+                json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+            )
+
+        self.assertEqual(started.status_code, 422, started.text)
+        self.assertEqual(started.json()["detail"]["code"], "workspace_invalid")
+        self.assertEqual(stable.read_text(encoding="utf-8"), "keep me")
+        reopened = self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}")
+        self.assertEqual(reopened.status_code, 200, reopened.text)
+        projection = self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/execution").json()["lanes"][0]
+        self.assertEqual((projection["status"], projection["next_round_position"], projection["state_generation"]), ("ready", 1, 0))
+
     def test_cancelling_round_one_keeps_lane_set_reopenable(self):
         from app.services import authoring_lanes
 
@@ -885,7 +906,7 @@ class AuthoringExecutionStateMachineTests(_AuthoringExecutionFixture):
         completed = self.wait_for_lane_status(draft, lane_set, lane["id"])
         self.assertEqual(completed["status"], "succeeded", completed)
 
-    def test_round_two_restores_checkpoint_one_and_sends_only_prompt_two(self):
+    def test_round_two_restores_checkpoint_one_and_sends_prior_history(self):
         from app.services import authoring_execution, authoring_lanes
 
         draft, lane_set = self.ready_lane()
@@ -905,11 +926,90 @@ class AuthoringExecutionStateMachineTests(_AuthoringExecutionFixture):
         self.assertEqual(second.status_code, 202, second.text)
         self.wait_for_lane_status(draft, lane_set, lane["id"])
         record = json.loads(self.record_path.read_text(encoding="utf-8"))
-        self.assertEqual(record["stdin"], "Perform task 2 and observe result 2. ROUND-TWO-MUST-NOT-LEAK")
+        self.assertIn("ROUND-ONE-EXACT-PROMPT", record["stdin"])
+        self.assertIn("ROUND-TWO-MUST-NOT-LEAK", record["stdin"])
+        self.assertNotIn("ROUND-THREE-MUST-NOT-LEAK", record["stdin"])
+        self.assertIn("Treat rounds/cp1 through rounds/cp1 as immutable read-only history", record["stdin"])
+        self.assertTrue(record["stdin"].endswith("Perform task 2 and observe result 2. ROUND-TWO-MUST-NOT-LEAK"))
         self.assertFalse((workspace / "mutation.txt").exists())
         for name, source in authoring_lanes.WORKSPACE_VENDOR_SOURCES.items():
             self.assertEqual((workspace / "vendor" / "three" / name).read_bytes(), source.read_bytes(), name)
         self.assertTrue((workspace / authoring_lanes.WORKSPACE_NOTE_NAME).is_file())
+
+    def test_round_two_includes_prior_codex_agent_messages(self):
+        from app.models import AuthoringRoundAttempt
+
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        first = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+        )
+        self.assertEqual(first.status_code, 202, first.text)
+        first_state = self.wait_for_lane_status(draft, lane_set, lane["id"])
+
+        async def seed_history():
+            async with self.sessions() as session:
+                attempt = await session.scalar(select(AuthoringRoundAttempt).where(AuthoringRoundAttempt.id == first.json()["attempt_id"]))
+                attempt.log_tail_json = [json.dumps({
+                    "type": "item.completed",
+                    "item": {"id": "message-1", "type": "agent_message", "text": "Round one implementation summary."},
+                })]
+                await session.commit()
+
+        asyncio.run(seed_history())
+        second = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/2/attempts",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": first_state["state_generation"]},
+        )
+        self.assertEqual(second.status_code, 202, second.text)
+        self.wait_for_lane_status(draft, lane_set, lane["id"])
+        record = json.loads(self.record_path.read_text(encoding="utf-8"))
+        self.assertIn("## Previous round 1 Codex messages", record["stdin"])
+        self.assertIn("Round one implementation summary.", record["stdin"])
+
+    def test_later_round_rejects_and_restores_modified_prior_round_output(self):
+        from app.services import authoring_execution
+
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        self.script_path.write_text(
+            "import pathlib, sys\n"
+            "sys.stdin.buffer.read()\n"
+            "entry = pathlib.Path('rounds/cp1/index.html')\n"
+            "entry.parent.mkdir(parents=True, exist_ok=True)\n"
+            "entry.write_text('<!doctype html>original cp1', encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        first = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+        )
+        self.assertEqual(first.status_code, 202, first.text)
+        first_state = self.wait_for_lane_status(draft, lane_set, lane["id"])
+        self.assertEqual(first_state["status"], "succeeded", first_state)
+
+        self.script_path.write_text(
+            "import pathlib, sys\n"
+            "sys.stdin.buffer.read()\n"
+            "pathlib.Path('rounds/cp1/index.html').write_text('mutated', encoding='utf-8')\n"
+            "entry = pathlib.Path('rounds/cp2/index.html')\n"
+            "entry.parent.mkdir(parents=True, exist_ok=True)\n"
+            "entry.write_text('<!doctype html>cp2', encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        second = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/2/attempts",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": first_state["state_generation"]},
+        )
+        self.assertEqual(second.status_code, 202, second.text)
+        terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
+        self.assertEqual(terminal["status"], "failed", terminal)
+        self.assertEqual(terminal["attempts"][0]["terminal_reason"], "previous_round_modified")
+        self.assertEqual([checkpoint["round_position"] for checkpoint in terminal["checkpoints"]], [1])
+        workspace, _ = authoring_execution._lane_paths(lane_set["id"], 1)
+        self.assertEqual((workspace / "rounds" / "cp1" / "index.html").read_text(encoding="utf-8"), "<!doctype html>original cp1")
+        self.assertFalse((workspace / "rounds" / "cp2").exists())
 
     def test_restore_from_a_seedless_predecessor_still_leaves_the_workspace_seeded(self):
         """The round-1 round-trip would pass even without the re-seed; this case would not."""
@@ -943,8 +1043,119 @@ class AuthoringExecutionStateMachineTests(_AuthoringExecutionFixture):
             self.assertEqual((workspace / "vendor" / "three" / name).read_bytes(), vendored.read_bytes(), name)
         self.assertTrue((workspace / authoring_lanes.WORKSPACE_NOTE_NAME).is_file())
 
+    def test_restore_checkpoint_survives_windows_directory_replace_failure(self):
+        from app.models import AuthoringCheckpoint, AuthoringRoundAttempt
+        from app.services import authoring_checkpoints, authoring_execution
+
+        source = self.root / "windows-predecessor"
+        source.mkdir()
+        (source / "index.html").write_bytes(b"<!doctype html>verified predecessor")
+        checkpoints = self.root / "windows-predecessor-checkpoints"
+        attempt = AuthoringRoundAttempt(
+            id="66666666-6666-4666-8666-666666666666",
+            round_position=1,
+            prompt_sha256="4" * 64,
+        )
+        publication = authoring_checkpoints.publish_checkpoint(source, checkpoints, attempt, "lane-1")
+        checkpoint = AuthoringCheckpoint(
+            id=publication.id, lane_id="lane-1", round_position=1,
+            attempt_id=attempt.id, predecessor_checkpoint_id=None, prompt_sha256=attempt.prompt_sha256,
+            manifest_sha256=publication.manifest_sha256, artifact_sha256=publication.artifact_sha256,
+            entry_path=publication.entry_path, file_count=publication.file_count, publish_state="ready",
+        )
+        lane_root = self.root / "windows-lane"
+        workspace = lane_root / "workspace"
+        workspace.mkdir(parents=True)
+        (workspace / "stale.txt").write_text("old workspace", encoding="utf-8")
+        real_replace = os.replace
+
+        def fail_replacement_promotion(source_path, destination_path):
+            if Path(source_path).name.startswith("workspace.restore-"):
+                raise PermissionError("simulated Windows directory replacement failure")
+            return real_replace(source_path, destination_path)
+
+        with patch("app.services.authoring_execution.os.replace", side_effect=fail_replacement_promotion):
+            authoring_execution._restore_checkpoint(workspace, checkpoints, checkpoint)
+
+        self.assertEqual((workspace / "index.html").read_bytes(), b"<!doctype html>verified predecessor")
+        self.assertFalse((workspace / "stale.txt").exists())
+        self.assertFalse(any((lane_root / "state").glob("workspace.restore-*")))
+        self.assertFalse(any((lane_root / "state").glob("workspace.backup-*")))
+
+    def test_reset_workspace_keeps_old_workspace_when_staging_fails(self):
+        from app.services import authoring_execution
+
+        lane_root = self.root / "reset-lane"
+        workspace = lane_root / "workspace"
+        workspace.mkdir(parents=True)
+        (workspace / "stable.txt").write_text("keep me", encoding="utf-8")
+
+        with patch("app.services.authoring_execution.authoring_lanes.seed_lane_workspace", side_effect=PermissionError("simulated staging failure")):
+            with self.assertRaises(PermissionError):
+                authoring_execution._reset_workspace(workspace)
+
+        self.assertEqual((workspace / "stable.txt").read_text(encoding="utf-8"), "keep me")
+        self.assertFalse(any((lane_root / "state").glob("workspace.reset-*")))
+        self.assertFalse(any((lane_root / "state").glob("workspace.backup-*")))
+
 
 class AuthoringAttemptLedgerTests(_AuthoringExecutionFixture):
+    def test_rebuild_from_earlier_checkpoint_replaces_downstream_chain_and_keeps_attempts(self):
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        state_generation = 0
+        for round_position in (1, 2, 3):
+            started = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/{round_position}/attempts",
+                json={"expected_draft_revision": draft["revision"], "expected_state_generation": state_generation},
+            )
+            self.assertEqual(started.status_code, 202, started.text)
+            terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
+            self.assertEqual(terminal["status"], "succeeded", terminal)
+            state_generation = terminal["state_generation"]
+
+        original_attempt_ids = {attempt["id"] for attempt in terminal["attempts"]}
+        original_cp2 = next(checkpoint for checkpoint in terminal["checkpoints"] if checkpoint["round_position"] == 2)
+        cp1 = next(checkpoint for checkpoint in terminal["checkpoints"] if checkpoint["round_position"] == 1)
+        rebuilt = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/2/rebuild",
+            json={
+                "expected_draft_revision": draft["revision"],
+                "expected_state_generation": state_generation,
+                "predecessor_checkpoint_id": cp1["id"],
+            },
+        )
+        self.assertEqual(rebuilt.status_code, 202, rebuilt.text)
+        terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
+        self.assertEqual(terminal["status"], "succeeded", terminal)
+        self.assertEqual([checkpoint["round_position"] for checkpoint in terminal["checkpoints"]], [1, 2])
+        self.assertNotEqual(terminal["checkpoints"][1]["id"], original_cp2["id"])
+        self.assertTrue(original_attempt_ids.issubset({attempt["id"] for attempt in terminal["attempts"]}))
+        self.assertEqual(len(terminal["attempts"]), 4)
+        self.assertEqual(terminal["next_round_position"], 3)
+
+    def test_rebuild_rejects_a_checkpoint_that_is_not_the_requested_predecessor(self):
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        started = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+        )
+        self.assertEqual(started.status_code, 202, started.text)
+        terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
+        rejected = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/rebuild",
+            json={
+                "expected_draft_revision": draft["revision"],
+                "expected_state_generation": terminal["state_generation"],
+                "predecessor_checkpoint_id": terminal["checkpoints"][0]["id"],
+            },
+        )
+        self.assertEqual(rejected.status_code, 422, rejected.text)
+        unchanged = self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/execution").json()["lanes"][0]
+        self.assertEqual(len(unchanged["attempts"]), 1)
+        self.assertEqual(len(unchanged["checkpoints"]), 1)
+
     def test_retry_appends_attempt_and_preserves_failure_cancel_timeout_evidence(self):
         draft, lane_set = self.ready_lane()
         lane = lane_set["lanes"][0]

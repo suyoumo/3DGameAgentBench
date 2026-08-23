@@ -23,21 +23,49 @@ let draftState = {
     drafts: [], active: null, dirty: false, saving: false, editGeneration: 0,
     openSequence: 0, historySequence: 0, listSequence: 0, longHorizonMode: null, authoringStage: 'tasks',
     blockedDeleteId: null, workspaceGeneration: 0,
-    laneMode: false, laneSequence: 0, laneTargetId: null, laneAdapters: [], laneSelection: [],
-    laneSet: null, laneBinding: null, laneExecution: null, laneEventGeneration: 0, laneStatus: '', lanePending: false, lanePendingById: {}, laneReadError: false, laneNeedsRefresh: false, lanePollTimer: null, laneEventSource: null,
+    laneMode: false, laneSequence: 0, laneTargetId: null, laneTargetRevision: null, laneAdapters: [], laneSelection: [],
+    laneSet: null, laneBinding: null, laneExecution: null, laneEventGeneration: 0, laneStatus: '', lanePending: false, lanePendingById: {}, laneConversationAttemptById: {}, laneReadError: false, laneNeedsRefresh: false, lanePollTimer: null, laneEventSource: null,
     authoringReview: null, authoringExport: null,
     validationExpanded: false, laneOpenRound: 1, listExpanded: false,
     openRoundActions: null, openPointIndex: 0,
+    importExpanded: false, importAdapters: [], importAdapterId: '', importText: '',
+    importPending: false, importLoadingAdapters: false, importStatus: '', importSequence: 0, importAdapterSequence: 0,
 };
+let draftClientRoundSequence = 0;
+
+function draftRoundIdentity(round) {
+    if (!round.id && !round.client_id) round.client_id = `client-round-${++draftClientRoundSequence}`;
+    return round.id || round.client_id;
+}
+
+function resetDraftImportState() {
+    draftState.importSequence += 1;
+    draftState.importAdapterSequence += 1;
+    draftState.importExpanded = false;
+    draftState.importAdapters = [];
+    draftState.importAdapterId = '';
+    draftState.importText = '';
+    draftState.importPending = false;
+    draftState.importLoadingAdapters = false;
+    draftState.importStatus = '';
+}
 
 function replaceActiveDraft(draft) {
+    if (draftState.laneMode && (
+        draftState.laneTargetId !== draft?.id
+        || (draftState.laneTargetRevision != null && draftState.laneTargetRevision !== draft?.revision)
+    )) resetLaneMode();
     draftState.workspaceGeneration += 1;
     draftState.active = draft;
+    draft?.rounds?.forEach(draftRoundIdentity);
+    resetDraftImportState();
 }
 
 function clearActiveDraft() {
+    if (draftState.laneMode) resetLaneMode();
     draftState.workspaceGeneration += 1;
     draftState.active = null;
+    resetDraftImportState();
 }
 
 function captureWorkspaceOperation() {
@@ -181,7 +209,6 @@ function setAuthoringStageNow(stage) {
     const previous = normalizedAuthoringStage(draftState.authoringStage);
     draftState.authoringStage = normalizedAuthoringStage(stage);
     if (previous === 'review' && draftState.authoringStage !== 'review') unloadAuthoringReviewPreview(false);
-    if (draftState.authoringStage === 'tasks' && draftState.laneMode && previous !== 'review') resetLaneMode();
     syncAuthoringStageShell();
     if (draftState.authoringStage === 'build') renderAuthoringBuildStage();
     else if (draftState.authoringStage === 'review') renderAuthoringReviewPage();
@@ -200,6 +227,10 @@ function renderAuthoringBuildStage() {
     if (authoringDraftReady()) {
         empty.classList.add('hidden');
         workspace.classList.remove('hidden');
+        if (draftState.laneMode && (
+            draftState.laneTargetId !== draftState.active.id
+            || (draftState.laneTargetRevision != null && draftState.laneTargetRevision !== draftState.active.revision)
+        )) resetLaneMode();
         if (draftState.laneMode) renderLaneWorkspace();
         else enterLaneMode();
         return;
@@ -365,8 +396,13 @@ async function saveDraft() {
 function activeRound() {
     const draft = draftState.active;
     if (!draft?.rounds.length) return null;
-    const selected = draft.rounds.find(round => round.id === draftState.selectedRoundId);
+    const selected = draft.rounds.find(round => draftRoundIdentity(round) === draftState.selectedRoundId);
     return selected || draft.rounds[0];
+}
+
+function workspaceIdentityIsCurrent(operation) {
+    return operation.generation === draftState.workspaceGeneration
+        && operation.activeId === (draftState.active?.id || null);
 }
 
 function markDraftDirty(render = true) {
@@ -380,7 +416,8 @@ function markDraftDirty(render = true) {
 function insertRound(index) {
     const draft = draftState.active;
     if (!draft || draftState.saving) return;
-    const round = { id: null, turn_type: '', prompt: '', scoring_points: [] };
+    const round = { id: null, client_id: null, turn_type: '', prompt: '', scoring_points: [] };
+    draftRoundIdentity(round);
     draft.rounds.splice(index, 0, round);
     draftState.selectedRoundId = null;
     markDraftDirty();
@@ -389,7 +426,7 @@ function insertRound(index) {
 function moveRound(roundId, direction) {
     const draft = draftState.active;
     if (draftState.saving) return;
-    const index = draft?.rounds.findIndex(round => round.id === roundId) ?? -1;
+    const index = draft?.rounds.findIndex(round => draftRoundIdentity(round) === roundId) ?? -1;
     const target = index + direction;
     if (index < 0 || target < 0 || target >= draft.rounds.length) return;
     [draft.rounds[index], draft.rounds[target]] = [draft.rounds[target], draft.rounds[index]];
@@ -399,15 +436,17 @@ function moveRound(roundId, direction) {
 function duplicateRound(roundId) {
     const draft = draftState.active;
     if (draftState.saving) return;
-    const index = draft?.rounds.findIndex(round => round.id === roundId) ?? -1;
+    const index = draft?.rounds.findIndex(round => draftRoundIdentity(round) === roundId) ?? -1;
     if (index < 0) return;
     const source = draft.rounds[index];
     const copy = {
         id: null,
+        client_id: null,
         turn_type: source.turn_type,
         prompt: source.prompt,
         scoring_points: source.scoring_points.map(point => ({ ...point, id: null })),
     };
+    draftRoundIdentity(copy);
     draft.rounds.splice(index + 1, 0, copy);
     draftState.selectedRoundId = null;
     markDraftDirty();
@@ -416,7 +455,7 @@ function duplicateRound(roundId) {
 function deleteRound(roundId, trigger) {
     const draft = draftState.active;
     if (draftState.saving) return;
-    const index = draft?.rounds.findIndex(round => round.id === roundId) ?? -1;
+    const index = draft?.rounds.findIndex(round => draftRoundIdentity(round) === roundId) ?? -1;
     if (index < 0) return;
     openConfirmationDialog({
         title: `\u5220\u9664\u7b2c ${index + 1} \u8f6e\uff1f`,
@@ -435,7 +474,7 @@ function deleteRound(roundId, trigger) {
 
 function addScoringPoint(roundId) {
     if (draftState.saving) return;
-    const round = draftState.active?.rounds.find(item => item.id === roundId) || activeRound();
+    const round = draftState.active?.rounds.find(item => draftRoundIdentity(item) === roundId) || activeRound();
     if (!round) return;
     round.scoring_points.push({ id: null, point_id: '', category: '', operation: '', expected_result: '' });
     draftState.openPointIndex = round.scoring_points.length - 1;
@@ -444,7 +483,7 @@ function addScoringPoint(roundId) {
 
 function deleteScoringPoint(roundId, pointIndex, trigger) {
     if (draftState.saving) return;
-    const round = draftState.active?.rounds.find(item => item.id === roundId) || activeRound();
+    const round = draftState.active?.rounds.find(item => draftRoundIdentity(item) === roundId) || activeRound();
     const point = round?.scoring_points[pointIndex];
     if (!round || !point) return;
     openConfirmationDialog({
@@ -501,7 +540,7 @@ function renderRoundRail(draft) {
         select.className = 'draft-round-select';
         select.disabled = draftState.saving;
         select.textContent = `\u7b2c ${index + 1} \u8f6e \u00b7 ${TURN_TYPE_LABELS[round.turn_type] || '\u5f85\u9009\u62e9'} \u00b7 ${round.scoring_points.length} \u8bc4\u5206\u70b9${selected ? ' \u00b7 \u5f53\u524d\u7f16\u8f91' : ''}`;
-        select.addEventListener('click', () => { draftState.selectedRoundId = round.id; draftState.openPointIndex = 0; renderDraftWorkspace(); });
+        select.addEventListener('click', () => { draftState.selectedRoundId = draftRoundIdentity(round); draftState.openPointIndex = 0; renderDraftWorkspace(); });
         const preview = document.createElement('p');
         preview.textContent = round.prompt || '\u672a\u7f16\u5199\u672c\u8f6e\u7528\u6237\u9700\u6c42';
         const actions = document.createElement('div');
@@ -524,7 +563,7 @@ function renderRoundRail(draft) {
             button.textContent = label;
             button.disabled = draftState.saving || (direction < 0 ? index === 0 : index === draft.rounds.length - 1);
             if (button.disabled) button.title = '\u5df2\u7ecf\u662f\u8fb9\u754c\u8f6e\u6b21';
-            button.addEventListener('click', () => moveRound(round.id, direction));
+            button.addEventListener('click', () => moveRound(draftRoundIdentity(round), direction));
             actions.appendChild(button);
         });
         const before = document.createElement('button');
@@ -532,9 +571,9 @@ function renderRoundRail(draft) {
         const after = document.createElement('button');
         after.type = 'button'; after.textContent = '\u5728\u540e\u63d2\u5165'; after.disabled = draftState.saving; after.addEventListener('click', () => insertRound(index + 1));
         const copy = document.createElement('button');
-        copy.type = 'button'; copy.textContent = '\u590d\u5236\u672c\u8f6e'; copy.disabled = draftState.saving; copy.addEventListener('click', () => duplicateRound(round.id));
+        copy.type = 'button'; copy.textContent = '\u590d\u5236\u672c\u8f6e'; copy.disabled = draftState.saving; copy.addEventListener('click', () => duplicateRound(draftRoundIdentity(round)));
         const remove = document.createElement('button');
-        remove.type = 'button'; remove.className = 'destructive'; remove.textContent = '\u5220\u9664\u672c\u8f6e'; remove.disabled = draftState.saving; remove.addEventListener('click', () => deleteRound(round.id, remove));
+        remove.type = 'button'; remove.className = 'destructive'; remove.textContent = '\u5220\u9664\u672c\u8f6e'; remove.disabled = draftState.saving; remove.addEventListener('click', () => deleteRound(draftRoundIdentity(round), remove));
         actions.append(before, after, copy, remove);
         item.append(select, preview, actionsToggle, actions);
         applyRoundActionsState(item);
@@ -571,7 +610,7 @@ function renderScoringPoints(round) {
     const heading = document.createElement('h3');
     heading.textContent = `\u672c\u8f6e\u8bc4\u5206\u70b9 (${round.scoring_points.length})`;
     const add = document.createElement('button');
-    add.type = 'button'; add.textContent = '+ \u6dfb\u52a0\u8bc4\u5206\u70b9'; add.disabled = draftState.saving; add.addEventListener('click', () => addScoringPoint(round.id));
+    add.type = 'button'; add.textContent = '+ \u6dfb\u52a0\u8bc4\u5206\u70b9'; add.disabled = draftState.saving; add.addEventListener('click', () => addScoringPoint(draftRoundIdentity(round)));
     section.append(heading, add);
     const roundPosition = draftState.active.rounds.indexOf(round) + 1;
     // Switching drafts or reloading after a save can leave the flag past the end of a shorter round;
@@ -607,6 +646,10 @@ function renderScoringPoints(round) {
             section.querySelectorAll('.scoring-point-card').forEach(entry => applyPointEditorState(entry));
             autosizeScoringTextareas(section);
         });
+        // The identity row holds the two short controls side by side, so the two writing surfaces below
+        // it start one line higher and the card stays inside the points list's own scroll box.
+        const identity = document.createElement('div');
+        identity.className = 'scoring-point-identity';
         const fields = [
             ['\u8bc4\u5206\u70b9 ID', 'point_id', 'input'],
             ['\u64cd\u4f5c', 'operation', 'textarea'],
@@ -627,7 +670,7 @@ function renderScoringPoints(round) {
                 markDraftDirty(false);
             });
             label.appendChild(control);
-            body.appendChild(label);
+            (kind === 'input' ? identity : body).appendChild(label);
         });
         const categoryLabel = document.createElement('label');
         categoryLabel.textContent = '\u7c7b\u522b';
@@ -650,8 +693,10 @@ function renderScoringPoints(round) {
         });
         categoryLabel.appendChild(category);
         const remove = document.createElement('button');
-        remove.type = 'button'; remove.className = 'destructive'; remove.textContent = '\u5220\u9664\u8bc4\u5206\u70b9'; remove.disabled = draftState.saving; remove.addEventListener('click', () => deleteScoringPoint(round.id, pointIndex, remove));
-        body.append(categoryLabel, absenceGuidance, remove);
+        remove.type = 'button'; remove.className = 'destructive scoring-point-remove'; remove.textContent = '\u5220\u9664\u8bc4\u5206\u70b9'; remove.disabled = draftState.saving; remove.addEventListener('click', () => deleteScoringPoint(draftRoundIdentity(round), pointIndex, remove));
+        identity.append(categoryLabel);
+        body.prepend(identity);
+        body.append(absenceGuidance, remove);
         card.append(summary, body);
         applyPointEditorState(card);
         section.appendChild(card);
@@ -924,6 +969,7 @@ function adapterIsCodex(adapter) {
 function laneOperationIsCurrent(sequence, draft) {
     return draftState.laneMode && sequence === draftState.laneSequence
         && draftState.laneTargetId === draft.id
+        && (draftState.laneTargetRevision == null || draftState.laneTargetRevision === draft.revision)
         && draftState.active?.id === draft.id && draftState.active?.revision === draft.revision;
 }
 
@@ -936,11 +982,13 @@ async function enterLaneMode() {
     draftState.laneEventGeneration = 0;
     draftState.lanePending = false;
     draftState.lanePendingById = {};
+    draftState.laneConversationAttemptById = {};
     draftState.laneReadError = false;
     draftState.laneNeedsRefresh = false;
     draftState.laneSelection = [];
     draftState.laneMode = true;
     draftState.laneTargetId = draft.id;
+    draftState.laneTargetRevision = draft.revision;
     draftState.laneSelection = draftState.laneSelection || [];
     draftState.laneAdapters = [];
     draftState.laneStatus = '\u6b63\u5728\u68c0\u67e5\u5df2\u6ce8\u518c\u9002\u914d\u5668\u4e0e\u5b89\u5168\u80fd\u529b\u2026';
@@ -963,6 +1011,7 @@ async function enterLaneMode() {
             : codex ? '\u5df2\u81ea\u52a8\u9009\u4e2d Codex\uff1b\u786e\u8ba4\u540e\u5373\u53ef\u521d\u59cb\u5316\u3002' : '\u672a\u627e\u5230\u53ef\u7528\u7684 Codex \u9002\u914d\u5668\u3002\u8bf7\u68c0\u67e5\u6ce8\u518c\u4e0e\u5b89\u5168\u80fd\u529b\u3002';
         const storedBinding = localStorage.getItem(laneStorageKey(draft));
         if (storedBinding) await reopenLaneSet(storedBinding, sequence, draft);
+        else await recoverCurrentLaneSet(sequence, draft);
     } catch (_) {
         if (laneOperationIsCurrent(sequence, draft)) {
             draftState.laneNeedsRefresh = true;
@@ -1023,11 +1072,27 @@ async function reopenLaneSet(storedValue, sequence = ++draftState.laneSequence, 
     }
 }
 
+async function recoverCurrentLaneSet(sequence, draft) {
+    const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/lane-sets?revision=${encodeURIComponent(draft.revision)}`);
+    if (!laneOperationIsCurrent(sequence, draft) || response.status === 404) return;
+    if (!response.ok) throw new Error('lane recovery failed');
+    const laneSet = await response.json();
+    const binding = responseLaneBinding(laneSet, draft);
+    if (!laneOperationIsCurrent(sequence, draft) || !laneSetIsComplete(laneSet, binding, draft)) throw new Error('incomplete lane recovery');
+    localStorage.setItem(laneStorageKey(draft), JSON.stringify(binding));
+    draftState.laneSet = laneSet;
+    draftState.laneBinding = binding;
+    await loadLaneExecution(draft, sequence);
+    draftState.laneNeedsRefresh = false;
+    draftState.laneStatus = '';
+}
+
 function resetLaneMode() {
     stopLaneExecutionUpdates();
     draftState.laneSequence += 1;
     draftState.laneMode = false;
     draftState.laneTargetId = null;
+    draftState.laneTargetRevision = null;
     draftState.laneSet = null;
     draftState.laneBinding = null;
     draftState.laneExecution = null;
@@ -1294,13 +1359,25 @@ function buildAttemptResultText(attempt, roundPosition) {
     return `第 ${roundPosition} 轮构建失败`;
 }
 
-function renderBuildConversation(draft, lane, attempt, checkpoint, roundPosition, lines, omitted) {
+function renderBuildConversation(draft, lane, attempt, checkpoint, roundPosition, lines, omitted, navigation = {}) {
     const section = document.createElement('section'); section.className = 'build-conversation'; section.dataset.ui = 'build-conversation';
     section.setAttribute('aria-label', `${lane.label} 第 ${roundPosition} 轮 Build conversation`);
     const heading = document.createElement('div'); heading.className = 'build-conversation-heading';
-    const title = document.createElement('h4'); title.textContent = 'Build conversation';
+    const titleRow = document.createElement('div'); titleRow.className = 'build-conversation-title-row';
+    const title = document.createElement('h4'); title.textContent = 'Build conversation'; titleRow.appendChild(title);
+    const arrows = document.createElement('div'); arrows.className = 'build-conversation-arrows'; arrows.setAttribute('aria-label', '切换 Build conversation');
+    const appendArrow = (label, ui, target) => {
+        const button = document.createElement('button'); button.type = 'button'; button.textContent = label; button.dataset.ui = ui; button.disabled = !target;
+        const targetLabel = target ? `第 ${target.round_position} 轮 Attempt ${target.attempt_ordinal || 1}` : '没有更多对话';
+        button.setAttribute('aria-label', `${label === '←' ? '上一条' : '下一条'} Build conversation：${targetLabel}`); button.title = button.getAttribute('aria-label');
+        if (target) button.addEventListener('click', () => navigation.onSelect?.(target.id));
+        arrows.appendChild(button);
+    };
+    appendArrow('←', 'conversation-previous', navigation.previous);
+    appendArrow('→', 'conversation-next', navigation.next);
+    titleRow.appendChild(arrows);
     const parsed = parseBuildConversation(lines); const assistantCount = parsed.filter(entry => entry.kind === 'assistant').length; const toolCount = parsed.filter(entry => entry.kind === 'tool').length;
-    const count = document.createElement('span'); count.textContent = `${assistantCount} 条 Agent 回复 · ${toolCount} 个工具调用`; heading.append(title, count); section.appendChild(heading);
+    const count = document.createElement('span'); count.textContent = `${assistantCount} 条 Agent 回复 · ${toolCount} 个工具调用`; heading.append(titleRow, count); section.appendChild(heading);
     const timeline = document.createElement('ol'); timeline.className = 'build-conversation-timeline';
     const userItem = document.createElement('li'); userItem.className = 'build-message build-message-user'; userItem.dataset.messageRole = 'user';
     const userBadge = document.createElement('span'); userBadge.className = 'build-message-badge'; userBadge.textContent = `用户 · 第 ${roundPosition} 轮`;
@@ -1337,6 +1414,11 @@ function renderExecutionLaneCard(draft, lane) {
     const completedRound = checkpoints.reduce((latest, checkpoint) => checkpoint.publish_state === 'ready' ? Math.max(latest, Number(checkpoint.round_position) || 0) : latest, 0);
     const statusRound = Number.isInteger(attemptRound) && attemptRound > 0 ? attemptRound : state.status === 'succeeded' && completedRound > 0 ? completedRound : round;
     const pending = Boolean(draftState.lanePendingById[lane.id]);
+    const selectedAttemptId = draftState.laneConversationAttemptById[lane.id];
+    const conversationAttempt = attempts.find(attempt => attempt.id === selectedAttemptId) || attempts[0] || null;
+    const conversationIndex = conversationAttempt ? attempts.findIndex(attempt => attempt.id === conversationAttempt.id) : -1;
+    const previousConversation = conversationIndex >= 0 && conversationIndex < attempts.length - 1 ? attempts[conversationIndex + 1] : null;
+    const nextConversation = conversationIndex > 0 ? attempts[conversationIndex - 1] : null;
     const card = document.createElement('article'); card.className = 'execution-lane-card'; card.dataset.ui = 'execution-lane'; card.dataset.lane = lane.id; card.dataset.laneId = lane.id; card.dataset.round = String(round); card.dataset.attempt = attempts[0]?.id || '';
     const header = document.createElement('header'); header.className = 'execution-lane-heading';
     const title = document.createElement('h3'); title.textContent = `${lane.label} \u00b7 ${lane.adapter.display_name || lane.adapter.id}`;
@@ -1364,13 +1446,28 @@ function renderExecutionLaneCard(draft, lane) {
     if (!refreshOnly && !pending && state.status === 'interrupted') appendLaneAction(actions, `\u6062\u590d\u7b2c ${round} \u8f6e`, 'resume-round', source.id, () => laneCommand(draft, lane, state, 'resume'));
     else if (!refreshOnly && !pending && state.available_actions?.includes('retry')) appendLaneAction(actions, `\u91cd\u8bd5\u7b2c ${round} \u8f6e`, 'retry-round', source.id, () => laneCommand(draft, lane, state, 'retry'));
     else if (!refreshOnly && !busy && !pending && state.available_actions?.includes('start') && lane.adapter.execution_eligible !== false) appendLaneAction(actions, `\u8fd0\u884c\u7b2c ${round} \u8f6e`, 'start-round', source.id, () => startLaneRound(draft, lane, state));
+    if (!refreshOnly && !busy && !pending && state.status === 'succeeded' && completedRound > 0 && lane.adapter.execution_eligible !== false) {
+        const targetRound = completedRound;
+        const predecessor = checkpoints.find(checkpoint => checkpoint.round_position === targetRound - 1 && checkpoint.publish_state === 'ready') || null;
+        appendLaneAction(actions, `\u91cd\u6784\u5f53\u524d\u7b2c ${targetRound} \u8f6e`, 'rebuild-current-round', source.id, trigger => showRebuildDialog(
+            trigger.currentTarget, lane, targetRound, predecessor,
+            () => rebuildLaneRound(draft, lane, state, targetRound, predecessor),
+        ));
+    }
     if (pending) { const pendingText = document.createElement('p'); pendingText.className = 'lane-pending'; pendingText.textContent = state.status === 'running' ? `\u6b63\u5728\u7ec8\u6b62\u7b2c ${round} \u8f6e\u7684\u5b8c\u6574\u8fdb\u7a0b\u6811\u2026` : `\u6b63\u5728\u542f\u52a8\u7b2c ${round} \u8f6e\u2026`; actions.appendChild(pendingText); }
     card.appendChild(actions);
-    let lines = (attempts[0]?.log_tail || []).slice(-200); let omitted = Boolean(attempts[0]?.bounded_log?.truncated);
+    let lines = (conversationAttempt?.log_tail || []).slice(-200); let omitted = Boolean(conversationAttempt?.bounded_log?.truncated);
     while (new TextEncoder().encode(lines.join('\n')).length > 24 * 1024) { lines = lines.slice(1); omitted = true; }
-    const conversationRound = Number.isInteger(attemptRound) && attemptRound > 0 ? attemptRound : round;
-    const matchingCheckpoint = checkpoints.find(checkpoint => checkpoint.round_position === conversationRound && checkpoint.publish_state === 'ready');
-    card.appendChild(renderBuildConversation(draft, lane, attempts[0], matchingCheckpoint, conversationRound, lines, omitted));
+    const selectedRound = Number(conversationAttempt?.round_position);
+    const conversationRound = Number.isInteger(selectedRound) && selectedRound > 0 ? selectedRound : round;
+    const matchingCheckpoint = checkpoints.find(checkpoint => checkpoint.publish_state === 'ready' && (
+        checkpoint.attempt_id ? checkpoint.attempt_id === conversationAttempt?.id : checkpoint.round_position === conversationRound
+    ));
+    card.appendChild(renderBuildConversation(draft, lane, conversationAttempt, matchingCheckpoint, conversationRound, lines, omitted, {
+        previous: previousConversation,
+        next: nextConversation,
+        onSelect: attemptId => { draftState.laneConversationAttemptById = {...draftState.laneConversationAttemptById, [lane.id]: attemptId}; renderLaneWorkspace(); },
+    }));
     // Attempts and checkpoints are short lists that read as a pair; side by side they cost one screen
     // section instead of two.
     const columns = document.createElement('div'); columns.className = 'lane-card-columns'; card.appendChild(columns);
@@ -1378,7 +1475,15 @@ function renderExecutionLaneCard(draft, lane) {
     const ledgerTitle = document.createElement('h4'); ledgerTitle.textContent = '\u5c1d\u8bd5\u8bb0\u5f55'; ledgerColumn.appendChild(ledgerTitle);
     const ledger = document.createElement('ol'); ledger.className = 'lane-attempt-ledger';
     if (!attempts.length) { const empty = document.createElement('li'); empty.dataset.ui = 'empty-attempts'; empty.textContent = '\u5c1a\u672a\u8fd0\u884c\u4efb\u4f55\u8f6e\u6b21\uff1b\u4ece\u7b2c 1 \u8f6e\u5f00\u59cb\u3002'; ledger.appendChild(empty); }
-    attempts.forEach((attempt, index) => { const item = document.createElement('li'); item.dataset.attempt = attempt.id; item.dataset.round = String(attempt.round_position || round); const time = attempt.finished_at || attempt.started_at || attempt.created_at || ''; item.textContent = `Attempt ${attempt.attempt_ordinal || attempts.length - index}\uff1a${chineseLaneStatus(attempt.status, attempt.round_position || round)}${time ? ` \u00b7 ${time}` : ''}${attempt.terminal_reason ? ` \u00b7 ${attempt.terminal_reason}` : ''}`; ledger.appendChild(item); }); ledgerColumn.appendChild(ledger);
+    attempts.forEach((attempt, index) => {
+        const item = document.createElement('li'); item.dataset.attempt = attempt.id; item.dataset.round = String(attempt.round_position || round);
+        const time = attempt.finished_at || attempt.started_at || attempt.created_at || '';
+        const label = document.createElement('span'); label.textContent = `Attempt ${attempt.attempt_ordinal || attempts.length - index}\uff1a${chineseLaneStatus(attempt.status, attempt.round_position || round)}${time ? ` \u00b7 ${time}` : ''}${attempt.terminal_reason ? ` \u00b7 ${attempt.terminal_reason}` : ''}`;
+        const view = document.createElement('button'); view.type = 'button'; view.dataset.ui = 'view-build-conversation'; view.dataset.conversationAttempt = attempt.id; view.textContent = `\u67e5\u770b\u7b2c ${attempt.round_position || round} \u8f6e\u5bf9\u8bdd`;
+        view.setAttribute('aria-pressed', String(conversationAttempt?.id === attempt.id));
+        view.addEventListener('click', () => { draftState.laneConversationAttemptById = {...draftState.laneConversationAttemptById, [lane.id]: attempt.id}; renderLaneWorkspace(); });
+        item.append(label, view); ledger.appendChild(item);
+    }); ledgerColumn.appendChild(ledger);
     const checkpointColumn = document.createElement('section'); checkpointColumn.className = 'lane-card-column'; columns.appendChild(checkpointColumn);
     const checkpointTitle = document.createElement('h4'); checkpointTitle.textContent = 'Checkpoint'; checkpointColumn.appendChild(checkpointTitle);
     const checkpointList = document.createElement('ol'); checkpointList.className = 'checkpoint-list';
@@ -1391,6 +1496,10 @@ function renderExecutionLaneCard(draft, lane) {
         if (canPreview) {
             const previewActions = document.createElement('div'); previewActions.className = 'checkpoint-actions';
             appendLaneAction(previewActions, `\u52a0\u8f7d cp${cpRound} \u9884\u89c8`, 'load-preview', source.id, () => mountCheckpointPreview(item, lane, checkpoint, checkpoint.preview_url));
+            if (!refreshOnly && !busy && !pending && cpRound < total && lane.adapter.execution_eligible !== false) appendLaneAction(previewActions, `\u57fa\u4e8e cp${cpRound} \u6784\u5efa\u7b2c ${cpRound + 1} \u8f6e`, 'build-from-checkpoint', source.id, trigger => showRebuildDialog(
+                trigger.currentTarget, lane, cpRound + 1, checkpoint,
+                () => rebuildLaneRound(draft, lane, state, cpRound + 1, checkpoint),
+            ));
             const open = document.createElement('a'); open.href = checkpoint.preview_url; open.target = '_blank'; open.rel = 'noopener'; open.textContent = `\u5728\u65b0\u6807\u7b7e\u9875\u6253\u5f00 cp${cpRound}`; open.className = 'preview-open'; previewActions.appendChild(open); item.appendChild(previewActions);
         } else if (checkpoint.publish_state !== 'ready') { const invalid = document.createElement('p'); invalid.textContent = 'Checkpoint \u65e0\u6cd5\u9a8c\u8bc1\uff1b\u672a\u63d0\u4f9b\u9884\u89c8\u3002'; item.appendChild(invalid); }
         checkpointList.appendChild(item);
@@ -1423,6 +1532,24 @@ function showCancelDialog(returnFocus, lane, state, confirm) {
     dialog.setAttribute('aria-labelledby', title.id); dialog.setAttribute('aria-describedby', body.id);
     const close = document.createElement('button'); close.type = 'button'; close.textContent = '\u5173\u95ed';
     const confirmButton = document.createElement('button'); confirmButton.type = 'button'; confirmButton.className = 'destructive'; confirmButton.textContent = `\u786e\u8ba4\u53d6\u6d88\u7b2c ${round} \u8f6e`;
+    const dismiss = () => { host.remove(); returnFocus?.focus(); };
+    close.addEventListener('click', dismiss); confirmButton.addEventListener('click', async () => { confirmButton.disabled = true; await confirm(); dismiss(); });
+    dialog.addEventListener('keydown', event => {
+        if (event.key === 'Escape') { event.preventDefault(); dismiss(); return; }
+        if (event.key === 'Tab') { event.preventDefault(); (document.activeElement === close ? confirmButton : close).focus(); }
+    });
+    dialog.append(title, body, close, confirmButton); host.appendChild(dialog); document.body.appendChild(host); close.focus();
+}
+
+function showRebuildDialog(returnFocus, lane, roundPosition, predecessor, confirm) {
+    const host = document.createElement('div'); host.className = 'draft-dialog-backdrop';
+    const dialog = document.createElement('section'); dialog.className = 'draft-dialog'; dialog.dataset.ui = 'rebuild-dialog'; dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal', 'true');
+    const title = document.createElement('h3'); title.id = 'rebuild-dialog-title'; title.textContent = `\u91cd\u65b0\u6784\u5efa\u7b2c ${roundPosition} \u8f6e\uff1f`;
+    const base = predecessor ? `cp${predecessor.round_position}` : '\u521d\u59cb\u5de5\u4f5c\u533a';
+    const body = document.createElement('p'); body.id = 'rebuild-dialog-body'; body.textContent = `\u5c06\u4ece${base}\u542f\u52a8\u65b0 Attempt\u3002\u7b2c ${roundPosition} \u8f6e\u53ca\u4e4b\u540e\u7684 Checkpoint \u548c\u4eba\u5de5\u590d\u6838\u4f1a\u5931\u6548\uff1b\u65e7 Attempt \u4e0e Build conversation \u4ecd\u4fdd\u7559\u53ef\u67e5\u3002`;
+    dialog.setAttribute('aria-labelledby', title.id); dialog.setAttribute('aria-describedby', body.id);
+    const close = document.createElement('button'); close.type = 'button'; close.textContent = '\u5173\u95ed';
+    const confirmButton = document.createElement('button'); confirmButton.type = 'button'; confirmButton.className = 'destructive'; confirmButton.textContent = `\u786e\u8ba4\u91cd\u6784\u7b2c ${roundPosition} \u8f6e`;
     const dismiss = () => { host.remove(); returnFocus?.focus(); };
     close.addEventListener('click', dismiss); confirmButton.addEventListener('click', async () => { confirmButton.disabled = true; await confirm(); dismiss(); });
     dialog.addEventListener('keydown', event => {
@@ -2274,22 +2401,79 @@ function renderLaneAdapterDetail(adapter) {
     detail.appendChild(disclosure); return detail;
 }
 
+function laneAdapterConfiguration(adapter) {
+    const id = String(adapter?.id || '');
+    const displayName = String(adapter?.display_name || id);
+    const idSeparator = id.indexOf('+');
+    const displayParts = displayName.split(/\s+\+\s+/);
+    if (idSeparator > 0) {
+        return {
+            harnessId: id.slice(0, idSeparator),
+            harnessLabel: displayParts.length > 1 ? displayParts[0] : id.slice(0, idSeparator),
+            modelLabel: displayParts.length > 1 ? displayParts.slice(1).join(' + ') : id.slice(idSeparator + 1),
+        };
+    }
+    if (adapterIsCodex(adapter)) {
+        return {
+            harnessId: 'codex',
+            harnessLabel: 'Codex',
+            modelLabel: displayName.replace(/^Codex(?:\s+\+)?\s*/i, '') || '\u9ed8\u8ba4\u6a21\u578b',
+        };
+    }
+    return {harnessId: id, harnessLabel: displayName, modelLabel: '\u9ed8\u8ba4\u6a21\u578b'};
+}
+
 function renderLaneAdapterChoice(ordinal, eligible, blocked) {
     const index = ordinal - 1;
     const chosen = draftState.laneSelection[index] || '';
     const adapter = chosen ? draftState.laneAdapters.find(item => item.id === chosen) : null;
-    const label = document.createElement('label'); label.className = 'lane-adapter-choice';
-    const caption = document.createElement('span'); caption.textContent = ordinal === 1 ? 'Lane 1 \u9002\u914d\u5668\uff08\u5fc5\u9009\uff09' : 'Lane 2 \u9002\u914d\u5668\uff08\u53ef\u9009\uff09'; label.appendChild(caption);
+    const configuration = adapter ? laneAdapterConfiguration(adapter) : null;
+    const card = document.createElement('section'); card.className = 'lane-adapter-choice';
+    const caption = document.createElement('strong'); caption.className = 'lane-config-title'; caption.textContent = ordinal === 1 ? '\u914d\u7f6e A\uff08\u5fc5\u9009\uff09' : '\u914d\u7f6e B\uff08\u53ef\u9009\uff09'; card.appendChild(caption);
+    const harnessLabel = document.createElement('label'); harnessLabel.className = 'lane-config-field'; harnessLabel.textContent = 'Harness';
+    const harnessSelect = document.createElement('select'); harnessSelect.id = `lane-harness-select-${ordinal}`; harnessSelect.dataset.ui = `lane-harness-select-${ordinal}`;
+    const harnessPlaceholder = document.createElement('option'); harnessPlaceholder.value = ''; harnessPlaceholder.textContent = ordinal === 1 ? '\u8bf7\u9009\u62e9 Harness' : '\u4e0d\u542f\u7528\u914d\u7f6e B'; harnessSelect.appendChild(harnessPlaceholder);
+    const harnesses = new Map();
+    [...eligible, ...blocked].forEach(item => {
+        const itemConfiguration = laneAdapterConfiguration(item);
+        if (!harnesses.has(itemConfiguration.harnessId)) harnesses.set(itemConfiguration.harnessId, {label: itemConfiguration.harnessLabel, eligible: false});
+        if (item.eligible) harnesses.get(itemConfiguration.harnessId).eligible = true;
+    });
+    harnesses.forEach((entry, harnessId) => {
+        const option = document.createElement('option'); option.value = harnessId; option.textContent = entry.label; option.disabled = !entry.eligible; harnessSelect.appendChild(option);
+    });
+    harnessSelect.value = configuration?.harnessId || '';
+    harnessSelect.disabled = ordinal === 2 && !draftState.laneSelection[0];
+    harnessSelect.addEventListener('change', () => {
+        const next = [draftState.laneSelection[0] || '', draftState.laneSelection[1] || ''];
+        const other = next[index === 0 ? 1 : 0];
+        const firstAvailable = eligible.find(item => laneAdapterConfiguration(item).harnessId === harnessSelect.value && item.id !== other);
+        next[index] = firstAvailable?.id || '';
+        if (!next[0] || next[1] === next[0]) next[1] = '';
+        draftState.laneSelection = next.filter(Boolean);
+        renderLaneWorkspace(); document.getElementById(`lane-harness-select-${ordinal}`)?.focus();
+    });
+    harnessLabel.appendChild(harnessSelect); card.appendChild(harnessLabel);
+    const modelLabel = document.createElement('label'); modelLabel.className = 'lane-config-field'; modelLabel.textContent = 'Model';
     const select = document.createElement('select'); select.id = `lane-adapter-select-${ordinal}`; select.dataset.ui = `lane-adapter-select-${ordinal}`;
-    const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = ordinal === 1 ? '\u8bf7\u9009\u62e9\u9002\u914d\u5668' : '\u4e0d\u4f7f\u7528\u7b2c 2 \u4e2a Lane'; select.appendChild(placeholder);
-    // Lane 2 may not repeat Lane 1's adapter, so the two-lane cap stays structural.
-    const available = laneAdapterOptionGroup('\u53ef\u7528', eligible, (option, item) => { option.disabled = ordinal === 2 && item.id === draftState.laneSelection[0]; });
+    const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = ordinal === 1 ? '\u8bf7\u9009\u62e9 Model' : '\u4e0d\u542f\u7528\u914d\u7f6e B'; select.appendChild(placeholder);
+    const selectedHarness = configuration?.harnessId || '';
+    const visibleEligible = selectedHarness ? eligible.filter(item => laneAdapterConfiguration(item).harnessId === selectedHarness) : eligible;
+    const visibleBlocked = selectedHarness ? blocked.filter(item => laneAdapterConfiguration(item).harnessId === selectedHarness) : blocked;
+    const available = laneAdapterOptionGroup('\u53ef\u7528', visibleEligible, (option, item) => {
+        option.textContent = laneAdapterConfiguration(item).modelLabel;
+        option.disabled = ordinal === 2 && item.id === draftState.laneSelection[0];
+    });
     if (available) select.appendChild(available);
-    const unavailable = laneAdapterOptionGroup('\u4e0d\u53ef\u7528', blocked, option => { option.disabled = true; });
+    const unavailable = laneAdapterOptionGroup('\u4e0d\u53ef\u7528', visibleBlocked, (option, item) => {
+        const gap = laneAdapterIsolationGap(item);
+        option.textContent = `${laneAdapterConfiguration(item).modelLabel} \u00b7 ${laneAdapterIdentity(item)}${gap ? ` \u00b7 ${gap}` : ''}`;
+        option.disabled = true;
+    });
     if (unavailable) select.appendChild(unavailable);
     select.value = chosen; select.disabled = ordinal === 2 && !draftState.laneSelection[0];
     const hint = document.createElement('span'); hint.className = 'lane-adapter-detail'; hint.id = `lane-adapter-hint-${ordinal}`;
-    hint.textContent = ordinal === 1 ? '\u5fc5\u9009\uff1aLane 1 \u4f7f\u7528\u7684\u9002\u914d\u5668\u3002' : '\u53ef\u9009\uff1a\u7559\u7a7a\u5219\u53ea\u521d\u59cb\u5316 1 \u4e2a Lane\u3002';
+    hint.textContent = ordinal === 1 ? '\u5fc5\u9009\uff1a\u9009\u62e9 Harness \u540e\u6307\u5b9a\u6a21\u578b\u3002' : '\u53ef\u9009\uff1a\u7559\u7a7a\u5219\u53ea\u4f7f\u7528\u914d\u7f6e A\u3002';
     select.setAttribute('aria-describedby', adapter ? `adapter-reason-${adapter.id}` : hint.id);
     select.addEventListener('change', () => {
         const next = [draftState.laneSelection[0] || '', draftState.laneSelection[1] || ''];
@@ -2298,9 +2482,9 @@ function renderLaneAdapterChoice(ordinal, eligible, blocked) {
         draftState.laneSelection = next.filter(Boolean);
         renderLaneWorkspace(); document.getElementById(`lane-adapter-select-${ordinal}`)?.focus();
     });
-    label.append(select, hint);
-    if (adapter) label.appendChild(renderLaneAdapterDetail(adapter));
-    return label;
+    modelLabel.appendChild(select); card.append(modelLabel, hint);
+    if (adapter) card.appendChild(renderLaneAdapterDetail(adapter));
+    return card;
 }
 
 // The disabled options explain themselves only once the dropdown is open, so the same reasons stay
@@ -2325,7 +2509,7 @@ function renderLaneBlockedAdapters(blocked) {
 
 function renderLaneWorkspace() {
     const workspace = document.getElementById('draft-workspace'); const draft = draftState.active;
-    if (!draft || !draftState.laneMode) return;
+    if (!draft || !draftState.laneMode || draftState.authoringStage !== 'build') return;
     // Rebuilding the workspace destroys the export control the author is standing on. The control is often
     // disabled while its operation runs, so the intent is remembered until the control can hold focus again.
     const exporting = draftState.authoringExport; const active = document.activeElement?.dataset?.ui || '';
@@ -2363,15 +2547,15 @@ function renderLaneWorkspace() {
     }
     body.append(renderLaneScoringContext(draft));
     const selector = document.createElement('section'); selector.className = 'lane-selector';
-    const heading = document.createElement('h3'); heading.textContent = 'Codex Harness'; selector.appendChild(heading);
+    const heading = document.createElement('h3'); heading.textContent = 'Harness \u4e0e Model'; selector.appendChild(heading);
     const codex = laneSelections().find(adapterIsCodex);
     const codexStatus = document.createElement('p'); codexStatus.className = `codex-build-status ${codex ? 'is-ready' : 'is-blocked'}`; codexStatus.dataset.ui = 'codex-build-status';
-    codexStatus.textContent = codex ? `\u5df2\u9009\u4e2d ${codex.display_name || codex.id}\uff1b\u5c06\u4ece cp1 \u5f00\u59cb\u9010\u8f6e\u6784\u5efa\u3002` : '\u5f53\u524d\u672a\u9009\u4e2d Codex\uff1b\u8bf7\u68c0\u67e5\u6ce8\u518c\u72b6\u6001\uff0c\u6216\u624b\u52a8\u9009\u62e9\u5176\u4ed6\u5df2\u6ce8\u518c adapter\u3002';
+    codexStatus.textContent = codex ? `\u5df2\u9009\u4e2d ${codex.display_name || codex.id}\uff1b\u5c06\u4ece cp1 \u5f00\u59cb\u9010\u8f6e\u6784\u5efa\u3002` : '\u5f53\u524d\u672a\u9009\u4e2d Codex\uff1b\u8bf7\u68c0\u67e5\u6ce8\u518c\u72b6\u6001\uff0c\u6216\u9009\u62e9\u5176\u4ed6\u53ef\u7528 Harness\u3002';
     selector.appendChild(codexStatus);
-    const count = document.createElement('p'); count.className = 'lane-selection-count'; count.setAttribute('aria-live', 'polite'); count.textContent = `\u5df2\u9009\u62e9 ${laneSelections().length} / 2 \u4e2a\u9002\u914d\u5668`; selector.appendChild(count);
+    const count = document.createElement('p'); count.className = 'lane-selection-count'; count.setAttribute('aria-live', 'polite'); count.textContent = `\u5df2\u9009\u62e9 ${laneSelections().length} / 2 \u5957\u6784\u5efa\u914d\u7f6e`; selector.appendChild(count);
     const refresh = document.createElement('button'); refresh.type = 'button'; refresh.textContent = '\u5237\u65b0\u9002\u914d\u5668\u72b6\u6001'; refresh.disabled = draftState.lanePending; refresh.addEventListener('click', enterLaneMode); selector.appendChild(refresh);
-    const helper = document.createElement('p'); helper.textContent = '\u9009\u62e9\u53ef\u7528\u7684\u5df2\u6ce8\u518c\u9002\u914d\u5668\uff1b\u521d\u59cb\u5316\u4e0d\u4f1a\u6267\u884c\u4efb\u4f55\u63d0\u793a\u8bcd\u6216\u751f\u6210\u4efb\u4f55\u68c0\u67e5\u70b9\u3002'; selector.appendChild(helper);
-    const choices = document.createElement('fieldset'); choices.disabled = draftState.lanePending || Boolean(draftState.laneSet); const legend = document.createElement('legend'); legend.textContent = '\u5df2\u6ce8\u518c\u9002\u914d\u5668'; choices.appendChild(legend);
+    const helper = document.createElement('p'); helper.textContent = '\u6bcf\u5957\u914d\u7f6e\u5148\u9009 Harness\uff0c\u518d\u9009 Model\u3002\u53ea\u9700\u5355\u8def\u6784\u5efa\u65f6\u7559\u7a7a\u914d\u7f6e B\u3002'; selector.appendChild(helper);
+    const choices = document.createElement('fieldset'); choices.disabled = draftState.lanePending || Boolean(draftState.laneSet); const legend = document.createElement('legend'); legend.textContent = '\u6784\u5efa\u914d\u7f6e'; choices.appendChild(legend);
     if (!draftState.laneAdapters.length && !draftState.laneStatus) {
         const empty = document.createElement('p'); empty.textContent = '\u6ca1\u6709\u53ef\u7528\u4e8e\u521d\u59cb\u5316\u7684\u9002\u914d\u5668'; choices.appendChild(empty);
     }
@@ -2383,7 +2567,7 @@ function renderLaneWorkspace() {
     // stays a direct `.lane-selector` child so the 44px touch-target rule and the `.lane-selector
     // button.primary` lookups keep resolving; the disclosure stays after `choices` so the first
     // `details summary` on the page is still the picked adapter's structured-config disclosure.
-    const initialize = document.createElement('button'); initialize.type = 'button'; initialize.className = 'primary'; initialize.textContent = draftState.lanePending ? '\u6b63\u5728\u521b\u5efa\u2026' : laneSelections().length === 1 ? '\u521d\u59cb\u5316 Lane 1' : `\u521d\u59cb\u5316 ${laneSelections().length} \u4e2a\u5bf9\u6bd4 Lane`;
+    const initialize = document.createElement('button'); initialize.type = 'button'; initialize.className = 'primary'; initialize.textContent = draftState.lanePending ? '\u6b63\u5728\u521b\u5efa\u2026' : laneSelections().length <= 1 ? '\u5f00\u59cb\u6784\u5efa' : `\u5f00\u59cb ${laneSelections().length} \u5957\u5bf9\u6bd4\u6784\u5efa`;
     initialize.disabled = draftState.lanePending || draftState.laneNeedsRefresh || Boolean(draftState.laneSet) || !laneScoringIsComplete(draft) || laneSelections().length < 1 || laneSelections().length > 2; initialize.addEventListener('click', initializeLaneSet); selector.appendChild(initialize);
     if (blockedAdapters.length) selector.appendChild(renderLaneBlockedAdapters(blockedAdapters));
     body.appendChild(selector); workspace.appendChild(body);
@@ -2488,6 +2672,32 @@ async function laneCommand(draft, lane, state, command) {
     }
 }
 
+async function rebuildLaneRound(draft, lane, state, roundPosition, predecessor) {
+    if (!lane?.adapter?.execution_eligible || draftState.lanePendingById[lane.id]) return;
+    const sequence = ++draftState.laneSequence;
+    setLanePending(lane.id, true);
+    draftState.laneStatus = `\u6b63\u5728\u4ece${predecessor ? ` cp${predecessor.round_position}` : '\u521d\u59cb\u5de5\u4f5c\u533a'}\u91cd\u65b0\u6784\u5efa\u7b2c ${roundPosition} \u8f6e\u2026`;
+    renderLaneWorkspace();
+    try {
+        const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/lane-sets/${encodeURIComponent(draftState.laneSet.id)}/lanes/${encodeURIComponent(lane.id)}/rounds/${encodeURIComponent(roundPosition)}/rebuild`, {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                expected_draft_revision: draft.revision,
+                expected_state_generation: state.state_generation,
+                predecessor_checkpoint_id: predecessor?.id || null,
+            }),
+        });
+        if (!response.ok) throw new Error('rebuild failed');
+        if (!laneOperationIsCurrent(sequence, draft)) return;
+        delete draftState.laneConversationAttemptById[lane.id];
+        await loadLaneExecution(draft, sequence);
+    } catch (_) {
+        if (laneOperationIsCurrent(sequence, draft)) draftState.laneStatus = '\u91cd\u6784\u672a\u542f\u52a8\u3002\u8bf7\u5237\u65b0 Lane \u72b6\u6001\u786e\u8ba4\u5f53\u524d Checkpoint \u94fe\u540e\u91cd\u8bd5\u3002';
+    } finally {
+        if (laneOperationIsCurrent(sequence, draft)) { setLanePending(lane.id, false); renderLaneWorkspace(); }
+    }
+}
+
 async function startLaneRound(draft, lane, state) {
     if (!lane?.adapter?.execution_eligible || !laneSetIsComplete(draftState.laneSet, draftState.laneBinding, draft)) return;
     const sequence = ++draftState.laneSequence;
@@ -2540,44 +2750,197 @@ async function initializeLaneSet() {
     }
 }
 
+async function loadDraftImportAdapters() {
+    const draft = draftState.active;
+    if (!draft || draftState.importLoadingAdapters) return;
+    const operation = captureWorkspaceOperation();
+    const sequence = ++draftState.importAdapterSequence;
+    draftState.importLoadingAdapters = true;
+    draftState.importStatus = '\u6b63\u5728\u68c0\u67e5\u53ef\u7528 Harness\u2026';
+    renderDraftWorkspace();
+    try {
+        const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/adapters?revision=${encodeURIComponent(draft.revision)}`);
+        if (!response.ok) throw new Error('adapter discovery failed');
+        const discovery = await response.json();
+        if (sequence !== draftState.importAdapterSequence || !workspaceIdentityIsCurrent(operation)) return;
+        const adapters = (discovery.adapters || []).filter(adapter =>
+            adapter.eligible && adapter.kind !== 'built_in' && adapter.capabilities?.filesystem !== false
+        );
+        draftState.importAdapters = adapters;
+        const selected = adapters.find(adapter => adapter.id === draftState.importAdapterId);
+        const codex = adapters.find(adapterIsCodex);
+        draftState.importAdapterId = selected?.id || codex?.id || adapters[0]?.id || '';
+        draftState.importStatus = adapters.length
+            ? (codex ? '\u5df2\u9ed8\u8ba4\u9009\u4e2d Codex\u3002' : '\u672a\u627e\u5230\u53ef\u7528 Codex\uff0c\u8bf7\u624b\u52a8\u9009\u62e9 Harness\u3002')
+            : '\u6ca1\u6709\u53ef\u7528\u4e8e\u6587\u6863\u5bfc\u5165\u7684 Harness\u3002';
+    } catch (_) {
+        if (sequence === draftState.importAdapterSequence && workspaceIdentityIsCurrent(operation)) {
+            draftState.importAdapters = [];
+            draftState.importAdapterId = '';
+            draftState.importStatus = '\u65e0\u6cd5\u52a0\u8f7d Harness\uff1b\u8bf7\u68c0\u67e5\u8fde\u63a5\u540e\u91cd\u8bd5\u3002';
+        }
+    } finally {
+        if (sequence === draftState.importAdapterSequence && workspaceIdentityIsCurrent(operation)) {
+            draftState.importLoadingAdapters = false;
+            renderDraftWorkspace();
+        }
+    }
+}
+
+function toggleDraftImport() {
+    draftState.importExpanded = !draftState.importExpanded;
+    renderDraftWorkspace();
+    if (draftState.importExpanded && !draftState.importAdapters.length) loadDraftImportAdapters();
+}
+
+function importErrorMessage(code) {
+    if (code === 'stale_revision') return '\u8349\u7a3f\u5df2\u6709\u65b0\u4fee\u8ba2\uff1b\u8bf7\u91cd\u65b0\u6253\u5f00\u540e\u518d\u5bfc\u5165\u3002';
+    if (code === 'adapter_unavailable') return '\u6240\u9009 Harness \u5f53\u524d\u4e0d\u53ef\u7528\uff0c\u4e0d\u4f1a\u81ea\u52a8\u5207\u6362\u3002';
+    if (code === 'timed_out') return 'Harness \u89e3\u6790\u8d85\u65f6\uff0c\u5f53\u524d\u8349\u7a3f\u672a\u6539\u52a8\u3002';
+    if (code === 'invalid_output') return 'Harness \u8fd4\u56de\u7684\u7ed3\u6784\u4e0d\u5408\u6cd5\uff0c\u5f53\u524d\u8349\u7a3f\u672a\u6539\u52a8\u3002';
+    return '\u5bfc\u5165\u5931\u8d25\uff0c\u5f53\u524d\u8349\u7a3f\u672a\u6539\u52a8\u3002';
+}
+
+async function importDraftText() {
+    const draft = draftState.active;
+    const sourceText = draftState.importText;
+    const adapterId = draftState.importAdapterId;
+    if (!draft || draftState.importPending || !sourceText.trim() || !adapterId) return;
+    const operation = captureWorkspaceOperation();
+    const sequence = ++draftState.importSequence;
+    draftState.importPending = true;
+    draftState.importStatus = '\u6b63\u5728\u8ba9 Harness \u62c6\u5206\u8f6e\u6b21\u4e0e\u8bc4\u5206\u70b9\u2026';
+    renderDraftWorkspace();
+    try {
+        const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/import-preview`, {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({base_revision: draft.revision, adapter_id: adapterId, source_text: sourceText}),
+        });
+        if (!response.ok) {
+            const body = await response.json().catch(() => ({}));
+            throw new Error(body.detail?.code || 'import_failed');
+        }
+        const imported = await response.json();
+        if (sequence !== draftState.importSequence || !workspaceIdentityIsCurrent(operation)) return;
+        if (!workspaceOperationIsCurrent(operation, true)) {
+            draftState.importStatus = '\u5bfc\u5165\u671f\u95f4\u8349\u7a3f\u5df2\u6709\u65b0\u7f16\u8f91\uff1b\u5df2\u4e22\u5f03\u8fc7\u671f\u7ed3\u679c\u3002';
+            return;
+        }
+        draft.title = imported.title;
+        draft.rounds = imported.rounds.map(round => ({
+            id: null, client_id: null, turn_type: round.turn_type, prompt: round.prompt,
+            scoring_points: round.scoring_points.map(point => ({id: null, ...point})),
+        }));
+        draft.rounds.forEach(draftRoundIdentity);
+        draftState.selectedRoundId = draft.rounds[0] ? draftRoundIdentity(draft.rounds[0]) : null;
+        draftState.openPointIndex = 0;
+        draftState.openRoundActions = null;
+        draft.validation_status = 'incomplete';
+        draft.issues = [];
+        draftState.importStatus = `\u5df2\u7528 ${imported.adapter_id} \u586b\u5165 ${draft.rounds.length} \u8f6e\uff1b\u8bf7\u68c0\u67e5\u540e\u4fdd\u5b58\u3002`;
+        markDraftDirty(false);
+    } catch (error) {
+        if (sequence === draftState.importSequence && workspaceIdentityIsCurrent(operation)) draftState.importStatus = importErrorMessage(error.message);
+    } finally {
+        if (sequence === draftState.importSequence && workspaceIdentityIsCurrent(operation)) {
+            draftState.importPending = false;
+            renderDraftWorkspace();
+        }
+    }
+}
+
+// The toggle lives in the workspace command bar; only the form itself is a panel, so a collapsed
+// import costs one ghost button instead of a card wrapped around one button.
+function renderDraftImportToggle() {
+    const toggle = document.createElement('button');
+    toggle.type = 'button'; toggle.className = 'draft-import-toggle'; toggle.textContent = '\u5bfc\u5165\u957f\u6587\u672c';
+    toggle.setAttribute('aria-expanded', String(draftState.importExpanded));
+    toggle.setAttribute('aria-controls', 'draft-import-panel');
+    toggle.addEventListener('click', toggleDraftImport);
+    return toggle;
+}
+
+function renderDraftImportPanel() {
+    if (!draftState.importExpanded) return null;
+    const panel = document.createElement('section');
+    panel.className = 'draft-import-panel';
+    panel.id = 'draft-import-panel';
+    panel.dataset.ui = 'draft-import';
+    const guidance = document.createElement('p');
+    guidance.textContent = '\u7c98\u8d34 Markdown \u6216\u957f\u9700\u6c42\u6587\u6863\uff1bHarness \u4f1a\u62c6\u6210 5\u201312 \u8f6e\u548c\u7ed3\u6784\u5316\u8bc4\u5206\u70b9\u3002\u7ed3\u679c\u4ec5\u66ff\u6362\u5f53\u524d\u672a\u4fdd\u5b58\u8349\u7a3f\uff0c\u4e0d\u4f1a\u81ea\u52a8\u6784\u5efa\u3002';
+    const adapterLabel = document.createElement('label'); adapterLabel.textContent = '\u89e3\u6790 Harness';
+    const adapter = document.createElement('select');
+    adapter.disabled = draftState.importPending || draftState.importLoadingAdapters || !draftState.importAdapters.length;
+    if (!draftState.importAdapters.length) {
+        const option = document.createElement('option'); option.value = ''; option.textContent = draftState.importLoadingAdapters ? '\u6b63\u5728\u52a0\u8f7d\u2026' : '\u65e0\u53ef\u7528 Harness'; adapter.appendChild(option);
+    } else {
+        draftState.importAdapters.forEach(item => {
+            const option = document.createElement('option'); option.value = item.id; option.textContent = item.display_name || item.id; option.selected = item.id === draftState.importAdapterId; adapter.appendChild(option);
+        });
+    }
+    adapter.addEventListener('change', () => { draftState.importAdapterId = adapter.value; });
+    adapterLabel.appendChild(adapter);
+    const sourceLabel = document.createElement('label'); sourceLabel.textContent = '\u9898\u76ee\u957f\u6587\u672c';
+    const source = document.createElement('textarea');
+    source.rows = 12; source.maxLength = 500000; source.value = draftState.importText; source.disabled = draftState.importPending;
+    source.placeholder = '\u7c98\u8d34\u5305\u542b Round\u3001\u672c\u8f6e\u8981\u6c42\u548c\u8bc4\u5206\u8868\u7684\u5b8c\u6574\u6587\u6863\u2026';
+    source.addEventListener('input', () => {
+        draftState.importText = source.value;
+        submit.disabled = draftState.importPending || !draftState.importAdapterId || !draftState.importText.trim();
+    });
+    sourceLabel.appendChild(source);
+    const submit = document.createElement('button');
+    submit.type = 'button'; submit.className = 'primary';
+    submit.textContent = draftState.importPending ? '\u6b63\u5728\u89e3\u6790\u2026' : '\u89e3\u6790\u5e76\u66ff\u6362\u5f53\u524d\u8349\u7a3f';
+    submit.disabled = draftState.importPending || !draftState.importAdapterId || !draftState.importText.trim();
+    submit.addEventListener('click', importDraftText);
+    const status = document.createElement('p'); status.dataset.ui = 'draft-import-status'; status.setAttribute('aria-live', 'polite'); status.textContent = draftState.importStatus;
+    panel.append(guidance, adapterLabel, sourceLabel, submit, status);
+    return panel;
+}
+
 function renderDraftWorkspace(message = '', failed = false) {
     const workspace = document.getElementById('draft-workspace');
     const draft = draftState.active;
     // Before the early return, so closing a draft restores the full list.
-    renderCurrentTaskBar();
+    syncDraftListCollapse();
     if (!draft) { workspace.replaceChildren(); workspace.classList.add('hidden'); return; }
     if (draftState.laneMode && draftState.authoringStage === 'build') { renderLaneWorkspace(); return; }
     const round = activeRound();
     workspace.classList.remove('hidden'); workspace.replaceChildren(); workspace.className = 'draft-workspace';
     const header = document.createElement('div'); header.className = 'draft-workspace-header';
-    const back = document.createElement('button'); back.type = 'button'; back.textContent = '\u8fd4\u56de\u4efb\u52a1\u8349\u7a3f'; back.addEventListener('click', () => guardDraftNavigation(() => { clearActiveDraft(); renderDraftWorkspace(); }, back));
-    const titleLabel = document.createElement('label'); titleLabel.textContent = '\u4efb\u52a1\u540d\u79f0';
-    const title = document.createElement('input'); title.value = draft.title; title.addEventListener('input', () => { draft.title = title.value; markDraftDirty(false); }); titleLabel.appendChild(title);
+    const back = document.createElement('button'); back.type = 'button'; back.className = 'draft-header-back'; back.textContent = '\u8fd4\u56de\u4efb\u52a1\u8349\u7a3f'; back.addEventListener('click', () => guardDraftNavigation(() => { clearActiveDraft(); renderDraftWorkspace(); }, back));
+    const titleLabel = document.createElement('label');
+    const titleCaption = document.createElement('span'); titleCaption.className = 'field-caption'; titleCaption.textContent = '\u4efb\u52a1\u540d\u79f0'; titleLabel.appendChild(titleCaption);
+    const title = document.createElement('input'); title.value = draft.title; title.placeholder = '\u672a\u547d\u540d\u8349\u7a3f'; title.addEventListener('input', () => { draft.title = title.value; markDraftDirty(false); }); titleLabel.appendChild(title);
+    const rounds = document.createElement('span'); rounds.className = 'draft-round-count'; rounds.textContent = `${draft.rounds.length} / 12 \u8f6e`;
     const save = document.createElement('button'); save.type = 'button'; save.textContent = draftState.saving ? '\u4fdd\u5b58\u4e2d\u2026' : '\u4fdd\u5b58\u8349\u7a3f'; save.disabled = draftState.saving; save.addEventListener('click', saveDraft);
-    const lanes = document.createElement('button'); lanes.type = 'button'; lanes.className = 'lane-entry primary'; lanes.textContent = '\u8fdb\u5165 Codex \u6784\u5efa \u00b7 \u914d\u7f6e\u5bf9\u6bd4 Lane';
+    const lanes = document.createElement('button'); lanes.type = 'button'; lanes.className = 'lane-entry primary'; lanes.textContent = '\u8fdb\u5165 Codex \u6784\u5efa \u00b7 \u914d\u7f6e Harness \u4e0e Model';
     const blockingCount = blockingDraftIssues(draft).length;
     const laneBlocked = draftState.dirty || draft.validation_status !== 'ready' || blockingCount > 0;
     lanes.disabled = laneBlocked; lanes.setAttribute('aria-describedby', 'lane-entry-reason'); lanes.addEventListener('click', () => setAuthoringStage('build'));
     const laneReason = document.createElement('span'); laneReason.id = 'lane-entry-reason'; laneReason.className = 'lane-entry-reason';
-    laneReason.textContent = laneBlocked ? '\u8bf7\u5148\u4fdd\u5b58\u5e76\u5b8c\u6210\u8f6e\u6b21\u4efb\u52a1\u540e\u518d\u6784\u5efa\u3002' : '\u5df2\u5c31\u7eea\uff1a\u8fdb\u5165\u540e\u4f1a\u4f18\u5148\u9009\u4e2d Codex\u3002';
+    // The status sentence beside it already says the draft is ready, so the ready copy only adds what
+    // the button does next.
+    laneReason.textContent = laneBlocked ? '\u8bf7\u5148\u4fdd\u5b58\u5e76\u5b8c\u6210\u8f6e\u6b21\u4efb\u52a1\u540e\u518d\u6784\u5efa\u3002' : '\u8fdb\u5165\u540e\u4f1a\u4f18\u5148\u9009\u4e2d Codex\u3002';
     const status = document.createElement('p'); status.setAttribute('aria-live', 'polite'); status.textContent = message || draftState.saveMessage || (draft.validation_status !== 'ready' || blockingCount > 0 ? `\u5c1a\u6709 ${blockingCount || 1} \u9879\u5f85\u5b8c\u5584\u3002` : '\u5f53\u524d\u8349\u7a3f\u53ef\u8fdb\u5165\u4e0b\u4e00\u9636\u6bb5');
-    // Each sentence explains one button, so each gets its own column directly beneath the control it
-    // describes: `status` carries the save and readiness message, `laneReason` is the Lane button's
-    // aria-describedby target. As flat flex children they were two anonymous rows under a two-button
-    // row, with no positional link to either. `status` stays the header subtree's one and only <p>;
-    // two strict locators read it as a descendant.
+    // One command bar: identity on the left, every action on the right, and the two explanatory
+    // sentences on a shared line beneath them. `status` carries the save and readiness message and
+    // stays the header subtree's one and only <p>; two strict locators read it as a descendant.
+    // `laneReason` is the Lane button's aria-describedby target, so it stays a separate <span>.
+    const lead = document.createElement('div'); lead.className = 'draft-header-lead';
+    lead.append(back, titleLabel, rounds);
     const primary = document.createElement('div'); primary.className = 'draft-header-primary';
-    const saveColumn = document.createElement('div'); saveColumn.className = 'draft-header-action';
-    saveColumn.append(save, status);
-    const laneColumn = document.createElement('div'); laneColumn.className = 'draft-header-action';
-    laneColumn.append(lanes, laneReason);
-    primary.append(saveColumn, laneColumn);
-    header.append(back, titleLabel, primary);
+    primary.append(renderDraftImportToggle(), renderDraftListToggle(), save, lanes);
+    const notes = document.createElement('div'); notes.className = 'draft-header-notes';
+    notes.append(status, laneReason);
+    header.append(lead, primary, notes);
     const body = document.createElement('div'); body.className = 'draft-workspace-body';
     body.append(renderRoundRail(draft));
     if (round) body.append(renderRoundEditor(round));
     body.append(renderDraftSidebar());
-    workspace.append(header, body);
+    workspace.append(header, ...[renderDraftImportPanel()].filter(Boolean), body);
+    syncDraftListCollapse();
     // Only now is the tree connected, so this is the first point at which a textarea can be measured.
     autosizeScoringTextareas(workspace);
     if (failed) workspace.classList.add('draft-save-failed');
@@ -2600,10 +2963,10 @@ document.querySelector('.authoring-tabs')?.addEventListener('keydown', event => 
 });
 
 document.addEventListener('input', event => {
-    if (event.target.closest('#draft-workspace')) scheduleDraftValidation();
+    if (event.target.closest('#draft-workspace') && !event.target.closest('[data-ui="draft-import"]')) scheduleDraftValidation();
 });
 document.addEventListener('change', event => {
-    if (event.target.closest('#draft-workspace')) scheduleDraftValidation();
+    if (event.target.closest('#draft-workspace') && !event.target.closest('[data-ui="draft-import"]')) scheduleDraftValidation();
 });
 
 var draftDialogState = null;
@@ -2638,7 +3001,12 @@ function rebaseDraftAfterSave(workingDraft, sentBindings, savedDraft) {
     sentBindings.forEach(({ round: workingRound, scoringPoints }, roundIndex) => {
         const savedRound = savedDraft.rounds[roundIndex];
         if (!workingRound || !savedRound) return;
-        if (!workingRound.id) workingRound.id = savedRound.id;
+        if (!workingRound.id) {
+            const clientId = workingRound.client_id;
+            workingRound.id = savedRound.id;
+            delete workingRound.client_id;
+            if (draftState.selectedRoundId === clientId) draftState.selectedRoundId = savedRound.id;
+        }
         scoringPoints.forEach((workingPoint, pointIndex) => {
             const savedPoint = savedRound.scoring_points[pointIndex];
             if (workingPoint && savedPoint && !workingPoint.id) workingPoint.id = savedPoint.id;
@@ -2948,69 +3316,41 @@ function requestDeleteDraftNow(draftId, trigger) {
 
 // Class and label only: collapsing the list must never re-render it, or toggling from a dirty draft
 // would trip the navigation guard and lose the author's working copy.
-function applyDraftListCollapse(container, bar) {
+function syncDraftListCollapse() {
+    const container = document.getElementById('draft-list');
+    if (!container) return;
     const collapsed = Boolean(draftState.active) && !draftState.listExpanded;
     container.classList.toggle('has-open-draft', collapsed);
-    const toggle = bar?.querySelector('.draft-current-toggle');
+    const toggle = document.querySelector('.draft-list-toggle');
     if (!toggle) return;
     toggle.textContent = collapsed ? '\u5c55\u5f00\u5168\u90e8\u8349\u7a3f' : '\u6536\u8d77\u5168\u90e8\u8349\u7a3f';
     toggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
 }
 
 // While a draft workspace is open the list header and cards only repeat what the workspace header
-// already shows, so `#draft-list` collapses to this one bar. Returning to the list stays the existing
-// back-to-drafts button in the sticky workspace header directly below — a second control with that
-// accessible name would break the strict role lookups the suites depend on. The bar's only control is
-// the disclosure toggle, which is what keeps renaming or switching to another draft reachable while the
-// open draft is still dirty.
-function renderCurrentTaskBar() {
-    const container = document.getElementById('draft-list');
-    if (!container) return;
-    const draft = draftState.active;
-    // `rounds.length` rather than the list summary's `round_count`, so a freshly created draft is
-    // correct before the list refetch lands.
-    const summary = draft ? `${draft.title || '\u672a\u547d\u540d\u8349\u7a3f'} \u00b7 ${draft.rounds?.length || 0} / 12 \u8f6e` : '';
-    const existing = container.querySelector(':scope > .draft-current-task');
-    // `#draft-list` is an aria-live="polite" region, so an unchanged bar is left in place rather than
-    // re-announced on every workspace re-render.
-    if (existing && existing.dataset.summary === summary) {
-        applyDraftListCollapse(container, existing);
-        return;
-    }
-    existing?.remove();
-    if (!draft) { applyDraftListCollapse(container, null); return; }
-    const bar = document.createElement('div');
-    bar.className = 'draft-current-task';
-    bar.dataset.summary = summary;
-    const label = document.createElement('span');
-    label.className = 'draft-current-label';
-    label.textContent = '\u6b63\u5728\u7f16\u8f91';
-    const title = document.createElement('strong');
-    title.className = 'draft-current-title';
-    title.textContent = draft.title || '\u672a\u547d\u540d\u8349\u7a3f';
-    const rounds = document.createElement('span');
-    rounds.className = 'draft-current-rounds';
-    rounds.textContent = `${draft.rounds?.length || 0} / 12 \u8f6e`;
+// already shows, so `#draft-list` collapses away and this disclosure lives in the command bar beside
+// the other workspace-level actions. Returning to the list stays the separate back-to-drafts button —
+// a second control with that accessible name would break the strict role lookups the suites depend on.
+// This one only mutates classes, which is what keeps renaming or switching to another draft reachable
+// while the open draft is still dirty.
+function renderDraftListToggle() {
     const toggle = document.createElement('button');
     toggle.type = 'button';
-    toggle.className = 'draft-current-toggle';
+    toggle.className = 'draft-list-toggle';
     toggle.dataset.ui = 'draft-list-toggle';
     toggle.setAttribute('aria-controls', 'draft-list');
     toggle.addEventListener('click', () => {
         draftState.listExpanded = !draftState.listExpanded;
-        applyDraftListCollapse(container, bar);
+        syncDraftListCollapse();
     });
-    bar.append(label, title, rounds, toggle);
-    container.prepend(bar);
-    applyDraftListCollapse(container, bar);
+    return toggle;
 }
 
 function renderDraftList() {
     const container = document.getElementById('draft-list');
     container.replaceChildren();
-    // After the wipe, so the bar survives, and before the empty-list early return below, so it is not
-    // missing in exactly the no-drafts state.
-    renderCurrentTaskBar();
+    // After the wipe, so the collapsed state is reapplied to the rebuilt list.
+    syncDraftListCollapse();
     const header = document.createElement('div');
     header.className = 'draft-list-header';
     const heading = document.createElement('h3');

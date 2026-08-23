@@ -163,6 +163,43 @@ class DraftSnapshotPayload(DraftDocumentPayload):
     rounds: list[DraftSaveRoundPayload] = Field(default_factory=list)
 
 
+class AuthoringImportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    base_revision: int = Field(ge=1)
+    adapter_id: str = Field(min_length=1, max_length=200)
+    source_text: str = Field(min_length=1, max_length=500_000)
+
+
+class AuthoringImportScoringPoint(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    point_id: str = Field(min_length=1, max_length=200)
+    category: DraftCategory
+    operation: str = Field(min_length=1, max_length=20_000)
+    expected_result: str = Field(min_length=1, max_length=20_000)
+
+
+class AuthoringImportRound(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    turn_type: Literal["build", "add", "modify", "remove"]
+    prompt: str = Field(min_length=1, max_length=200_000)
+    scoring_points: list[AuthoringImportScoringPoint] = Field(min_length=1, max_length=200)
+
+
+class AuthoringImportDocument(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=500)
+    rounds: list[AuthoringImportRound] = Field(min_length=5, max_length=12)
+
+
+class AuthoringImportResponse(AuthoringImportDocument):
+    adapter_id: str
+    adapter_version: str
+
+
 class DraftRevisionPayload(BaseModel):
     base_revision: int
 
@@ -307,6 +344,10 @@ class AuthoringResumeLaneRequest(AuthoringStartAttemptRequest):
     pass
 
 
+class AuthoringRebuildRoundRequest(AuthoringStartAttemptRequest):
+    predecessor_checkpoint_id: str | None = None
+
+
 class AuthoringExecutionReadQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -327,6 +368,7 @@ class AuthoringBoundedLogResponse(BaseModel):
 class AuthoringCheckpointResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: str
+    attempt_id: str
     round_position: int
     prompt_sha256: str
     manifest_sha256: str

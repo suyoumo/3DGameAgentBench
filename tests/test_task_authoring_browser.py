@@ -764,6 +764,8 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
                 draftState.laneAdapters = [{ id: 'codex', display_name: 'Codex', version: 'test', kind: 'local_trusted', eligible: true, capabilities: {} }];
                 draftState.laneSelection = ['codex'];
                 draftState.laneStatus = '';
+                draftState.authoringStage = 'build';
+                syncAuthoringStageShell();
                 renderLaneWorkspace();
             }""")
             self.assertEqual(page.locator(".lane-header").get_by_role("button", name="返回任务草稿").count(), 0)
