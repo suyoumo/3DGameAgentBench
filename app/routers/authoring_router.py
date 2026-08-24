@@ -122,6 +122,7 @@ def _batch_error(error: authoring_batch.AuthoringBatchError) -> HTTPException:
     statuses = {
         "batch_not_found": 404,
         "source_game_not_found": 404,
+        "source_round_not_found": 404,
         "source_root_unavailable": 404,
         "target_already_active": 409,
         "source_changed": 409,

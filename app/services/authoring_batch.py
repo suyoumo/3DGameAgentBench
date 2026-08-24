@@ -390,6 +390,10 @@ async def start_batch(db: AsyncSession, request: AuthoringBatchStartRequest) -> 
         games = [game for game in games if game.game_key in requested]
         if {game.game_key for game in games} != requested:
             raise AuthoringBatchError("source_game_not_found")
+    if request.through_round is not None and any(
+        game.round_count < request.through_round for game in games
+    ):
+        raise AuthoringBatchError("source_round_not_found")
     sources: list[tuple[ScannedGame, AuthoringBatchSource]] = []
     for game in games:
         sources.append((game, await _ensure_source(db, root, collection_key, game)))
@@ -420,7 +424,7 @@ async def start_batch(db: AsyncSession, request: AuthoringBatchStartRequest) -> 
                 adapter_id=adapter_id,
                 status="queued",
                 draft_id=source.draft_id,
-                total_rounds=game.round_count,
+                total_rounds=request.through_round or game.round_count,
             ))
     await db.commit()
     schedule_batch(batch.id)
@@ -656,8 +660,8 @@ async def _run_target(target_id: str, semaphore: asyncio.Semaphore) -> None:
                 item["round_position"] for item in lane["checkpoints"]
                 if item.get("publish_state") == "ready" and item.get("preview_url")
             }
-            complete = ready_positions == set(range(1, total_rounds + 1))
-            current = max(ready_positions, default=0)
+            complete = set(range(1, total_rounds + 1)).issubset(ready_positions)
+            current = min(max(ready_positions, default=0), total_rounds)
             await _set_target(target_id, current_round=current)
             if complete:
                 await _set_target(target_id, status="completed", current_round=total_rounds, finished_at=_now())
@@ -798,6 +802,22 @@ def schedule_batch(batch_id: str) -> None:
 
 async def recover_batches() -> None:
     async with async_session() as db:
+        cancelled = (await db.execute(select(AuthoringBatch).where(
+            AuthoringBatch.status.in_({"queued", "preparing", "running"}),
+            AuthoringBatch.cancel_requested.is_(True),
+        ))).scalars().all()
+        cancelled_ids = [batch.id for batch in cancelled]
+        for batch in cancelled:
+            batch.status = "cancelled"
+            batch.finished_at = batch.finished_at or _now()
+        cancelled_targets = (await db.execute(select(AuthoringBatchTarget).where(
+            AuthoringBatchTarget.batch_id.in_(cancelled_ids),
+            AuthoringBatchTarget.status.in_({"queued", "preparing", "running"}),
+        ))).scalars().all() if cancelled_ids else []
+        for target in cancelled_targets:
+            target.status = "cancelled"
+            target.error_code = "batch_cancelled"
+            target.finished_at = target.finished_at or _now()
         batches = (await db.execute(select(AuthoringBatch).where(
             AuthoringBatch.status.in_({"queued", "preparing", "running"}),
             AuthoringBatch.cancel_requested.is_(False),

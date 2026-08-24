@@ -3,6 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
@@ -129,12 +130,14 @@ class AuthoringBatchAPITests(unittest.TestCase):
                 "target_adapter_ids": ["fixture-one", "fixture-two"],
                 "game_keys": ["alpha", "beta"],
                 "concurrency": 2,
+                "through_round": 1,
             })
 
         self.assertEqual(response.status_code, 201, response.text)
         body = response.json()
         self.assertEqual(body["status"], "queued")
         self.assertEqual(len(body["targets"]), 4)
+        self.assertEqual({item["total_rounds"] for item in body["targets"]}, {1})
         self.assertEqual(
             {(item["game_key"], item["adapter_id"]) for item in body["targets"]},
             {
@@ -188,6 +191,83 @@ class AuthoringBatchAPITests(unittest.TestCase):
         self.assertEqual(target.status, "failed")
         self.assertEqual(target.error_code, "fixture_failure")
 
+    def test_startup_recovery_finishes_a_previously_cancelled_batch(self):
+        async def exercise():
+            with patch.object(authoring_batch.settings, "sandbox_dir", self.root / "sandbox"), patch.object(
+                authoring_batch, "_adapter_is_eligible", new=AsyncMock(return_value=True)
+            ), patch.object(authoring_batch, "schedule_batch"):
+                async with self.sessions() as session:
+                    created = await authoring_batch.start_batch(session, authoring_batch.AuthoringBatchStartRequest(
+                        root_path=str(self.source_root),
+                        parser_adapter_id="fixture-parser",
+                        target_adapter_ids=["fixture-one"],
+                        game_keys=["alpha"],
+                        concurrency=1,
+                    ))
+                    await authoring_batch.cancel_batch(session, created["id"])
+                await authoring_batch.recover_batches()
+                async with self.sessions() as session:
+                    return await authoring_batch.get_batch(session, created["id"])
+
+        batch = asyncio.run(exercise())
+        self.assertEqual(batch["status"], "cancelled")
+        self.assertEqual(batch["targets"][0]["status"], "cancelled")
+        self.assertEqual(batch["targets"][0]["error_code"], "batch_cancelled")
+
+    def test_prepare_reuses_lane_interface_after_transaction_rollback_and_seeds_bundle(self):
+        async def exercise():
+            sandbox = self.root / "sandbox"
+            with patch.object(authoring_batch.settings, "sandbox_dir", sandbox), patch.object(
+                authoring_batch, "_adapter_is_eligible", new=AsyncMock(return_value=True)
+            ), patch.object(authoring_batch, "schedule_batch"):
+                async with self.sessions() as session:
+                    created = await authoring_batch.start_batch(session, authoring_batch.AuthoringBatchStartRequest(
+                        root_path=str(self.source_root),
+                        parser_adapter_id="codex+gpt-5.6-sol",
+                        target_adapter_ids=["codex+gpt-5.6-sol"],
+                        game_keys=["alpha"],
+                        concurrency=1,
+                    ))
+                    source = await session.scalar(select(AuthoringBatchSource).where(
+                        AuthoringBatchSource.game_key == "alpha"
+                    ))
+                    parsed = {
+                        "title": "alpha",
+                        "rounds": [{
+                            "turn_type": "build" if position == 1 else "add",
+                            "prompt": f"Round {position}",
+                            "scoring_points": [{
+                                "point_id": f"alpha-r{position}-p1",
+                                "category": "new",
+                                "operation": f"Operate {position}",
+                                "expected_result": f"Observe {position}",
+                            }],
+                        } for position in range(1, 6)],
+                    }
+                    await authoring_batch._create_source_draft(session, source, parsed)
+                availability = SimpleNamespace(eligible=True, version="codex fixture")
+                with patch.object(
+                    authoring_batch.authoring_adapters,
+                    "authoring_adapter_status",
+                    new=AsyncMock(return_value=availability),
+                ):
+                    await authoring_batch._prepare_game_targets(
+                        created["id"], source.id, ["codex+gpt-5.6-sol"]
+                    )
+                async with self.sessions() as session:
+                    target = await session.get(AuthoringBatchTarget, created["targets"][0]["id"])
+                    lane_root = sandbox / "authoring-lanes" / target.lane_set_id / "lane-1"
+                    return target, lane_root
+
+        target, lane_root = asyncio.run(exercise())
+        self.assertEqual(target.status, "queued")
+        self.assertIsNotNone(target.draft_id)
+        self.assertIsNotNone(target.lane_id)
+        self.assertTrue((lane_root / "state" / "source-bundle" / "bundle.json").is_file())
+        self.assertEqual((lane_root / "workspace" / "root-input.json").read_text(), '{"fixture": true}')
+        self.assertEqual((lane_root / "workspace" / "assets" / "sprite.bin").read_bytes(), b"sprite")
+        self.assertEqual((lane_root / "workspace" / "index.html").read_text(), "seed")
+
 
 class GeminiAuthoringAdapterTests(unittest.TestCase):
     def test_gemini_cli_is_registered_for_authoring_only(self):
@@ -196,6 +276,7 @@ class GeminiAuthoringAdapterTests(unittest.TestCase):
         self.assertEqual(spec.binary, "gemini")
         self.assertEqual(spec.prompt_transport, "argv_after_flag")
         self.assertEqual(spec.prompt_flag, "-p")
+        self.assertIn("--approval-mode=yolo", spec.argv)
         self.assertIn("--output-format", spec.argv)
         self.assertIn("GEMINI_API_KEY", spec.environment_allowlist)
 

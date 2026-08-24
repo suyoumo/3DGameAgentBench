@@ -138,11 +138,14 @@ def _seed_lane_source_bundle(workspace: Path) -> None:
                 not relative
                 or relative_path.is_absolute()
                 or ".." in relative_path.parts
-                or relative_path == Path("seed")
             ):
                 raise ValueError("invalid payload path")
             source = content / relative_path
-            destination = Path(*relative_path.parts[1:]) if relative_path.parts[0] == "seed" else relative_path
+            destination = (
+                Path(*relative_path.parts[1:])
+                if relative_path.parts[0] == "seed" and len(relative_path.parts) > 1
+                else relative_path
+            )
             target = workspace / destination
             if source.is_symlink() or not source.is_file() or not source.resolve().is_relative_to(content.resolve()):
                 raise ValueError("workspace source unavailable")

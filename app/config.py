@@ -361,7 +361,7 @@ def _gemini_definition() -> HarnessDefinition:
         binary="gemini",
         evaluation=None,
         authoring=CommandProfile(
-            argv=("--yolo", "--skip-trust", "--output-format", "stream-json", "-p"),
+            argv=("--approval-mode=yolo", "--skip-trust", "--output-format", "stream-json", "-p"),
             prompt_transport="argv_after_flag",
             prompt_flag="-p",
             environment_policy_id="local-trusted-gemini",
