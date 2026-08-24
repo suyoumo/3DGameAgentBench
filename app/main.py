@@ -15,7 +15,7 @@ from app.routers import authoring_router, eval_router, model_router, leaderboard
 from app.services.authoring_lanes import recover_authoring_lane_provisioning
 from app.services.authoring_execution import recover_authoring_execution
 from app.services.authoring_exports import recover_export_publications
-from app.services import authoring_checkpoints, authoring_execution
+from app.services import authoring_batch, authoring_checkpoints, authoring_execution
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
@@ -50,6 +50,7 @@ async def lifespan(app: FastAPI):
     async with async_session() as db:
         await recover_authoring_lane_provisioning(db, startup=True)
         await recover_authoring_execution(db)
+    await authoring_batch.recover_batches()
     await recover_export_publications(async_session)
     preview_server = None
     preview_thread = None
@@ -82,6 +83,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        await authoring_batch.shutdown_batches()
         await authoring_execution.shutdown_authoring_execution()
         if preview_server and preview_thread:
             preview_server.should_exit = True
@@ -282,7 +284,10 @@ app.mount("/", StaticFiles(directory=str(static_dir), html=True), name="static")
 
 def cli():
     import uvicorn
-    uvicorn.run("app.main:app", host="0.0.0.0", port=settings.server_port, reload=True)
+    # Uvicorn's Windows reload supervisor selects an event loop that cannot launch asyncio
+    # subprocesses. Authoring probes and builds require subprocess support, so the control
+    # service must run in the normal single-process event loop.
+    uvicorn.run("app.main:app", host="0.0.0.0", port=settings.server_port, reload=False)
 
 
 if __name__ == "__main__":

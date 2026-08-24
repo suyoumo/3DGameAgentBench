@@ -65,7 +65,7 @@ class AuthoringImportBrowserTests(unittest.TestCase):
 
     def _assert_long_text_import_defaults_to_codex_and_populates_rounds_and_points(self, page):
         self._install_import_fetch(page)
-        page.get_by_role("button", name="\u5bfc\u5165\u957f\u6587\u672c").click()
+        page.get_by_role("button", name="LLM \u667a\u80fd\u5bfc\u5165\u8bbe\u8ba1\u6848").click()
         selector = page.get_by_label("\u89e3\u6790 Harness")
         selector.wait_for()
         self.assertEqual(selector.input_value(), "codex+gpt-5.6-sol")
@@ -92,7 +92,7 @@ class AuthoringImportBrowserTests(unittest.TestCase):
         self._install_import_fetch(page, hold=True)
         source = page.get_by_label("\u9898\u76ee\u957f\u6587\u672c")
         if not source.is_visible():
-            page.get_by_role("button", name="\u5bfc\u5165\u957f\u6587\u672c").click()
+            page.get_by_role("button", name="LLM \u667a\u80fd\u5bfc\u5165\u8bbe\u8ba1\u6848").click()
         source.fill("Held import source")
         page.get_by_role("button", name="\u89e3\u6790\u5e76\u66ff\u6362\u5f53\u524d\u8349\u7a3f").click()
         page.wait_for_function("() => typeof window.__releaseImport === 'function'")
@@ -110,6 +110,23 @@ class AuthoringImportBrowserTests(unittest.TestCase):
         try:
             self._assert_long_text_import_defaults_to_codex_and_populates_rounds_and_points(page)
             self._assert_edit_during_held_import_prevents_stale_result_from_replacing_draft(page)
+        finally:
+            context.close()
+
+    def test_long_text_is_autosaved_per_draft_and_restored_after_reload(self):
+        context, page = self._page(drafts=[self._draft("draft-autosave", "Draft Autosave")])
+        try:
+            page.get_by_role("button", name="LLM \u667a\u80fd\u5bfc\u5165\u8bbe\u8ba1\u6848").click()
+            source = page.get_by_label("\u9898\u76ee\u957f\u6587\u672c")
+            source.fill("# \u81ea\u52a8\u8349\u7a3f\n\n\u8fd9\u6bb5\u957f\u6587\u672c\u9700\u8981\u5728\u5237\u65b0\u540e\u6062\u590d\u3002")
+            self.assertIn("\u5df2\u81ea\u52a8\u4fdd\u5b58", page.locator("[data-ui='draft-import-autosave']").inner_text())
+
+            page.reload(wait_until="networkidle")
+            page.get_by_role("button", name="\u6784\u5efa\u9898\u76ee").click()
+            page.get_by_role("button", name="Draft Autosave").click()
+            page.get_by_role("button", name="LLM \u667a\u80fd\u5bfc\u5165\u8bbe\u8ba1\u6848").click()
+            self.assertEqual(page.get_by_label("\u9898\u76ee\u957f\u6587\u672c").input_value(), "# \u81ea\u52a8\u8349\u7a3f\n\n\u8fd9\u6bb5\u957f\u6587\u672c\u9700\u8981\u5728\u5237\u65b0\u540e\u6062\u590d\u3002")
+            self.assertIn("\u5df2\u6062\u590d", page.locator("[data-ui='draft-import-autosave']").inner_text())
         finally:
             context.close()
 

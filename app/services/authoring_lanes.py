@@ -17,12 +17,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.config import AuthoringAdapterSpec, settings
-from app.models import AuthoringLane, AuthoringLaneSet
-from app.schemas import AuthoringLaneSetupRequest
+from app.config import AuthoringAdapterSpec, get_authoring_adapter_setup_guide, settings
+from app.models import AuthoringExportVersion, AuthoringLane, AuthoringLaneSet, AuthoringRoundAttempt
+from app.schemas import AuthoringHarnessBuildRequest, AuthoringLaneSetupRequest
 from app.services import authoring_adapters, task_authoring
 
 logger = logging.getLogger(__name__)
+
+_ADAPTER_DISCOVERY_CACHE_SECONDS = 30.0
+_adapter_discovery_cache = None
 
 
 def _fault_hook(_boundary: str) -> None:
@@ -42,6 +45,8 @@ WORKSPACE_VENDOR_SOURCES = {
     "LICENSE": _THREE_SOURCE_ROOT / "LICENSE",
 }
 WORKSPACE_NOTE_NAME = "AGENTS.md"
+SOURCE_BUNDLE_DIR = "source-bundle"
+SOURCE_BUNDLE_MANIFEST = "bundle.json"
 # States properties of the serving environment only. The round prompt is the sole owner of what
 # gets built, so nothing here may describe the deliverable or how to structure it.
 WORKSPACE_NOTE = (
@@ -107,6 +112,64 @@ def seed_lane_workspace(workspace: Path) -> None:
     note = WORKSPACE_NOTE.encode("utf-8")
     if not _seeded_file_matches(workspace / WORKSPACE_NOTE_NAME, len(note)):
         (workspace / WORKSPACE_NOTE_NAME).write_bytes(note)
+    _seed_lane_source_bundle(workspace)
+
+
+def _source_bundle_for_workspace(workspace: Path) -> Path | None:
+    state = workspace.parent if workspace.parent.name == "state" else workspace.parent / "state"
+    bundle = state / SOURCE_BUNDLE_DIR
+    return bundle if bundle.is_dir() and not bundle.is_symlink() else None
+
+
+def _seed_lane_source_bundle(workspace: Path) -> None:
+    bundle = _source_bundle_for_workspace(workspace)
+    if bundle is None:
+        return
+    try:
+        manifest = json.loads((bundle / SOURCE_BUNDLE_MANIFEST).read_text(encoding="utf-8"))
+        content = bundle / "content"
+        payload_files = manifest.get("payload_files", [])
+        if not isinstance(payload_files, list):
+            raise ValueError("invalid payload files")
+        for item in payload_files:
+            relative = item.get("relative") if isinstance(item, dict) else None
+            relative_path = Path(relative) if isinstance(relative, str) else Path()
+            if (
+                not relative
+                or relative_path.is_absolute()
+                or ".." in relative_path.parts
+                or relative_path == Path("seed")
+            ):
+                raise ValueError("invalid payload path")
+            source = content / relative_path
+            destination = Path(*relative_path.parts[1:]) if relative_path.parts[0] == "seed" else relative_path
+            target = workspace / destination
+            if source.is_symlink() or not source.is_file() or not source.resolve().is_relative_to(content.resolve()):
+                raise ValueError("workspace source unavailable")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+    except (OSError, ValueError, TypeError, json.JSONDecodeError) as error:
+        raise LaneSetupError("source_bundle_invalid") from error
+
+
+def install_lane_source_bundle(lane_set_id: str, ordinal: int, bundle_path: Path) -> None:
+    """Install one verified immutable input snapshot outside the mutable Lane workspace."""
+    lane_root = _owned_root(lane_set_id) / f"lane-{ordinal}"
+    state = lane_root / "state"
+    source = bundle_path.resolve()
+    if source.is_symlink() or not source.is_dir() or not (source / SOURCE_BUNDLE_MANIFEST).is_file():
+        raise LaneSetupError("source_bundle_invalid")
+    stage = state / f".{SOURCE_BUNDLE_DIR}-{uuid.uuid4().hex}.tmp"
+    target = state / SOURCE_BUNDLE_DIR
+    try:
+        shutil.copytree(source, stage)
+        if target.exists():
+            shutil.rmtree(target)
+        os.replace(stage, target)
+        seed_lane_workspace(lane_root / "workspace")
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage, ignore_errors=True)
 
 
 class LaneSetupError(ValueError):
@@ -115,12 +178,25 @@ class LaneSetupError(ValueError):
         super().__init__(code)
 
 
+def _setup_guide(spec: AuthoringAdapterSpec) -> dict:
+    guide = get_authoring_adapter_setup_guide(spec)
+    return {
+        "harness_label": guide.harness_label,
+        "install_commands": list(guide.install_commands),
+        "configuration_steps": list(guide.configuration_steps),
+        "verification_commands": list(guide.verification_commands),
+        "docs_url": guide.docs_url,
+        "notes": list(guide.notes),
+    }
+
+
 async def _status(spec: AuthoringAdapterSpec) -> dict:
     status = await authoring_adapters.authoring_adapter_status(spec)
     return {
         "id": spec.id,
         "display_name": spec.display_name,
         "kind": spec.kind,
+        "checked": True,
         "available": status.available,
         "eligible": status.eligible,
         "execution_eligible": status.eligible,
@@ -128,18 +204,113 @@ async def _status(spec: AuthoringAdapterSpec) -> dict:
         "reason": status.reason,
         "version": status.version,
         "capabilities": spec.capabilities,
+        "setup": _setup_guide(spec),
     }
 
 
-async def list_authoring_adapter_statuses(db: AsyncSession, draft_id: str, revision: int) -> dict:
+def _unchecked_status(spec: AuthoringAdapterSpec) -> dict:
+    return {
+        "id": spec.id,
+        "display_name": spec.display_name,
+        "kind": spec.kind,
+        "checked": False,
+        "available": False,
+        "eligible": False,
+        "execution_eligible": False,
+        "unavailable_reason_code": "not_checked",
+        "reason": "not_checked",
+        "version": None,
+        "capabilities": spec.capabilities,
+        "setup": _setup_guide(spec),
+    }
+
+
+def _copy_adapter_statuses(statuses: tuple[dict, ...] | list[dict]) -> list[dict]:
+    return [{
+        **status,
+        "capabilities": dict(status["capabilities"]),
+        "setup": {
+            **status["setup"],
+            "install_commands": list(status["setup"]["install_commands"]),
+            "configuration_steps": list(status["setup"]["configuration_steps"]),
+            "verification_commands": list(status["setup"]["verification_commands"]),
+            "notes": list(status["setup"]["notes"]),
+        },
+    } for status in statuses]
+
+
+def _clear_adapter_discovery_cache() -> None:
+    global _adapter_discovery_cache
+    _adapter_discovery_cache = None
+
+
+async def list_global_authoring_adapter_statuses(*, force_refresh: bool = False) -> dict:
+    global _adapter_discovery_cache
+    specs = authoring_adapters.registered_authoring_adapters()
+    cache_key = (
+        specs,
+        id(authoring_adapters.authoring_adapter_status),
+        id(authoring_adapters.probe_authoring_adapter),
+    )
+    now = time.monotonic()
+    if (
+        not force_refresh
+        and _adapter_discovery_cache is not None
+        and _adapter_discovery_cache[0] > now
+        and _adapter_discovery_cache[1] == cache_key
+    ):
+        statuses = _copy_adapter_statuses(_adapter_discovery_cache[2])
+    else:
+        statuses = list(await asyncio.gather(*(_status(spec) for spec in specs)))
+        _adapter_discovery_cache = (
+            now + _ADAPTER_DISCOVERY_CACHE_SECONDS,
+            cache_key,
+            tuple(_copy_adapter_statuses(statuses)),
+        )
+    registry_status = "empty" if not statuses else "available" if any(item["eligible"] for item in statuses) else "unavailable"
+    return {"registry_status": registry_status, "adapters": statuses}
+
+
+async def list_authoring_adapter_statuses(
+    db: AsyncSession,
+    draft_id: str,
+    revision: int,
+    *,
+    force_refresh: bool = False,
+) -> dict:
     draft = await task_authoring._load_draft(db, draft_id)
     if draft is None:
         raise LaneSetupError("draft_not_found")
     if draft.revision != revision:
         raise LaneSetupError("stale_revision")
-    statuses = [await _status(spec) for spec in authoring_adapters.registered_authoring_adapters()]
-    registry_status = "empty" if not statuses else "available" if any(item["eligible"] for item in statuses) else "unavailable"
-    return {"registry_status": registry_status, "adapters": statuses}
+    return await list_global_authoring_adapter_statuses(force_refresh=force_refresh)
+
+
+async def list_registered_authoring_adapters(db: AsyncSession, draft_id: str, revision: int) -> dict:
+    draft = await task_authoring._load_draft(db, draft_id)
+    if draft is None:
+        raise LaneSetupError("draft_not_found")
+    if draft.revision != revision:
+        raise LaneSetupError("stale_revision")
+    statuses = [_unchecked_status(spec) for spec in authoring_adapters.registered_authoring_adapters()]
+    return {"registry_status": "available" if statuses else "empty", "adapters": statuses}
+
+
+async def get_authoring_adapter_status(
+    db: AsyncSession,
+    draft_id: str,
+    revision: int,
+    adapter_id: str,
+) -> dict:
+    draft = await task_authoring._load_draft(db, draft_id)
+    if draft is None:
+        raise LaneSetupError("draft_not_found")
+    if draft.revision != revision:
+        raise LaneSetupError("stale_revision")
+    spec = authoring_adapters.get_authoring_adapter_spec(adapter_id)
+    if spec is None:
+        raise LaneSetupError("unknown_adapter")
+    return await _status(spec)
 
 
 def _owned_root(lane_set_id: str) -> Path:
@@ -199,6 +370,25 @@ def _create_lane_namespace_directories(root: Path, ordinal: int) -> None:
     # to `namespace_provisioning_failed`: provisioning fails closed rather than handing back a
     # lane that can never serve a playable checkpoint.
     seed_lane_workspace(lane_root / "workspace")
+
+
+def _write_inventory_marker(
+    root: Path,
+    lane_set_id: str,
+    request_marker: str,
+    lanes: list[dict[str, object]],
+) -> None:
+    """Replace the inventory marker without ever exposing a partially written JSON file."""
+    temporary = root.parent / f".{root.name}-marker-{uuid.uuid4().hex}.tmp"
+    try:
+        temporary.write_text(json.dumps({
+            "lane_set_id": lane_set_id,
+            "request_marker": request_marker,
+            "lanes": lanes,
+        }), encoding="utf-8")
+        os.replace(temporary, _marker_path(root))
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _provision_namespaces(
@@ -296,7 +486,7 @@ def _persisted_inventory(lane_set: AuthoringLaneSet) -> list[dict[str, object]] 
     lanes = sorted(lane_set.lanes, key=lambda item: item.ordinal)
     if not isinstance(lane_set.frozen_snapshot_json, dict) or not lane_set.frozen_snapshot_json:
         return None
-    if len(lanes) not in {1, 2} or [lane.ordinal for lane in lanes] != list(range(1, len(lanes) + 1)):
+    if not 1 <= len(lanes) <= 10 or [lane.ordinal for lane in lanes] != list(range(1, len(lanes) + 1)):
         return None
     namespaces: set[str] = set()
     inventory = []
@@ -402,6 +592,9 @@ def _adapter_snapshot(spec: AuthoringAdapterSpec, version: str) -> dict:
         "id": spec.id,
         "display_name": spec.display_name,
         "kind": spec.kind,
+        "execution_mode": spec.execution_mode,
+        "acp_model_id": spec.acp_model_id,
+        "acp_mode_id": spec.acp_mode_id,
         "binary": spec.binary,
         "argv": list(spec.argv),
         "prompt_transport": spec.prompt_transport,
@@ -463,7 +656,7 @@ def _timezone_aware(value):
 
 
 async def initialize_lane_set(db: AsyncSession, draft_id: str, payload: AuthoringLaneSetupRequest) -> dict:
-    if not 1 <= len(payload.selections) <= 2:
+    if not 1 <= len(payload.selections) <= 10:
         raise LaneSetupError("selection_cardinality")
     if len({selection.adapter_id for selection in payload.selections}) != len(payload.selections):
         raise LaneSetupError("duplicate_adapter")
@@ -592,6 +785,117 @@ async def initialize_lane_set(db: AsyncSession, draft_id: str, payload: Authorin
                 _remove_owned_root(final_root, lane_set_id, request_marker, lane_inventory)
 
 
+async def append_harness_build(
+    db: AsyncSession,
+    draft_id: str,
+    lane_set_id: str,
+    payload: AuthoringHarnessBuildRequest,
+) -> dict:
+    """Append one isolated Harness Build without modifying any existing lane artifacts."""
+    draft = await task_authoring._load_draft(db, draft_id)
+    if draft is None:
+        raise LaneSetupError("draft_not_found")
+    if draft.revision != payload.base_revision:
+        raise LaneSetupError("stale_revision")
+    result = await db.execute(
+        select(AuthoringLaneSet)
+        .where(AuthoringLaneSet.id == lane_set_id, AuthoringLaneSet.draft_id == draft_id)
+        .options(selectinload(AuthoringLaneSet.lanes))
+    )
+    lane_set = result.unique().scalar_one_or_none()
+    if lane_set is None or lane_set.initialization_state != "ready":
+        raise LaneSetupError("lane_set_not_found")
+    if lane_set.draft_revision != payload.base_revision:
+        raise LaneSetupError("stale_revision")
+    old_inventory = _verified_inventory(lane_set)
+    if old_inventory is None:
+        raise LaneSetupError("namespace_inventory_incomplete")
+    if len(lane_set.lanes) >= 10:
+        raise LaneSetupError("build_capacity")
+    if any(lane.adapter_id == payload.selection.adapter_id for lane in lane_set.lanes):
+        raise LaneSetupError("harness_build_duplicate_adapter")
+
+    spec = authoring_adapters.get_authoring_adapter_spec(payload.selection.adapter_id)
+    if spec is None:
+        raise LaneSetupError("unknown_adapter")
+    adapter_status = await authoring_adapters.authoring_adapter_status(spec)
+    if not adapter_status.eligible or not adapter_status.version:
+        raise LaneSetupError("adapter_unavailable")
+    parameters = _generation_provenance(spec, payload.selection.generation_parameters)
+
+    ordinal = len(lane_set.lanes) + 1
+    inventory = {"ordinal": ordinal, "namespaces": {
+        "workspace": str(uuid.uuid4()), "state": str(uuid.uuid4()),
+        "log": str(uuid.uuid4()), "checkpoint": str(uuid.uuid4()),
+    }}
+    new_inventory = [*old_inventory, inventory]
+    final_root = _owned_root(lane_set.id)
+    marker = _read_inventory(final_root)
+    request_marker = marker.get("request_marker") if marker else None
+    if not isinstance(request_marker, str) or not request_marker:
+        raise LaneSetupError("namespace_inventory_incomplete")
+
+    append_marker = uuid.uuid4().hex
+    staging_root = _staging_root(append_marker)
+    published_root = final_root / f"lane-{ordinal}"
+    published = False
+    committed = False
+    try:
+        staging_root.mkdir(parents=True, exist_ok=False)
+        _marker_path(staging_root).write_text(json.dumps({
+            "lane_set_id": lane_set_id,
+            "request_marker": append_marker,
+            "operation": "append_harness_build",
+            "ordinal": ordinal,
+        }), encoding="utf-8")
+        _create_lane_namespace_directories(staging_root, ordinal)
+        staged_lane = staging_root / f"lane-{ordinal}"
+        _publish_namespace_root(staged_lane, published_root)
+        published = True
+        _write_inventory_marker(final_root, lane_set_id, request_marker, new_inventory)
+
+        namespaces = inventory["namespaces"]
+        lane_set.lanes.append(AuthoringLane(
+            ordinal=ordinal,
+            label=f"Lane {ordinal}",
+            adapter_id=spec.id,
+            adapter_version=adapter_status.version,
+            adapter_snapshot_json=_adapter_snapshot(spec, adapter_status.version),
+            generation_parameters_json=parameters,
+            environment_policy_id=spec.environment_policy_id,
+            workspace_namespace=namespaces["workspace"],
+            state_namespace=namespaces["state"],
+            log_namespace=namespaces["log"],
+            checkpoint_namespace=namespaces["checkpoint"],
+        ))
+        await db.flush()
+        response = _ready_response(lane_set)
+        if response is None:
+            raise LaneSetupError("namespace_inventory_incomplete")
+        await db.commit()
+        committed = True
+        return response
+    except IntegrityError:
+        await db.rollback()
+        raise LaneSetupError("harness_build_duplicate_adapter") from None
+    except LaneSetupError:
+        await db.rollback()
+        raise
+    except OSError as error:
+        await db.rollback()
+        logger.warning("harness build provisioning failed for set %s", lane_set_id, exc_info=True)
+        raise LaneSetupError("namespace_provisioning_failed") from error
+    finally:
+        if staging_root.exists():
+            staging_marker = _read_inventory(staging_root)
+            if staging_marker and staging_marker.get("request_marker") == append_marker:
+                shutil.rmtree(staging_root)
+        if published and not committed:
+            _write_inventory_marker(final_root, lane_set_id, request_marker, old_inventory)
+            if published_root.is_dir() and not published_root.is_symlink():
+                shutil.rmtree(published_root)
+
+
 async def recover_authoring_lane_provisioning(
     db: AsyncSession,
     *,
@@ -671,6 +975,108 @@ async def get_lane_set(db: AsyncSession, draft_id: str, lane_set_id: str) -> dic
     )
     lane_set = result.unique().scalar_one_or_none()
     return _ready_response(lane_set) if lane_set else None
+
+
+async def list_lane_sets(db: AsyncSession, draft_id: str) -> list[dict]:
+    result = await db.execute(
+        select(AuthoringLaneSet)
+        .where(
+            AuthoringLaneSet.draft_id == draft_id,
+            AuthoringLaneSet.initialization_state == "ready",
+        )
+        .options(selectinload(AuthoringLaneSet.lanes))
+        .order_by(AuthoringLaneSet.created_at.asc())
+    )
+    return [response for lane_set in result.unique().scalars().all() if (response := _ready_response(lane_set))]
+
+
+async def delete_harness_build(
+    db: AsyncSession,
+    draft_id: str,
+    lane_set_id: str,
+    lane_id: str,
+) -> None:
+    """Delete one Harness Build while preserving every other isolated Build."""
+    result = await db.execute(
+        select(AuthoringLaneSet)
+        .where(AuthoringLaneSet.id == lane_set_id, AuthoringLaneSet.draft_id == draft_id)
+        .options(selectinload(AuthoringLaneSet.lanes))
+    )
+    lane_set = result.unique().scalar_one_or_none()
+    if lane_set is None or lane_set.initialization_state != "ready":
+        raise LaneSetupError("lane_set_not_found")
+    lane = next((item for item in lane_set.lanes if item.id == lane_id), None)
+    if lane is None:
+        raise LaneSetupError("harness_build_not_found")
+    active_attempt = await db.scalar(
+        select(AuthoringRoundAttempt.id).where(
+            AuthoringRoundAttempt.lane_id == lane_id,
+            AuthoringRoundAttempt.status.in_(("starting", "running", "publishing", "cancelling")),
+        )
+    )
+    if active_attempt is not None:
+        raise LaneSetupError("harness_build_active")
+    immutable_export = await db.scalar(
+        select(AuthoringExportVersion.id).where(AuthoringExportVersion.lane_set_id == lane_set_id)
+    )
+    if immutable_export is not None:
+        raise LaneSetupError("harness_build_exported")
+
+    old_inventory = _verified_inventory(lane_set)
+    root = _owned_root(lane_set.id)
+    marker = _read_inventory(root)
+    request_marker = marker.get("request_marker") if marker else None
+    if old_inventory is None or not isinstance(request_marker, str) or not request_marker:
+        raise LaneSetupError("namespace_inventory_incomplete")
+
+    if len(lane_set.lanes) == 1:
+        await db.delete(lane_set)
+        await db.commit()
+        _remove_owned_root(root, lane_set.id, request_marker, old_inventory)
+        return
+
+    remaining = sorted((item for item in lane_set.lanes if item.id != lane_id), key=lambda item: item.ordinal)
+    owned_lane_set_id = lane_set.id
+    trash_root = _owned_base() / ".deleting" / uuid.uuid4().hex
+    target_root = root / f"lane-{lane.ordinal}"
+    moved: list[tuple[Path, Path]] = []
+    try:
+        trash_root.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(target_root, trash_root)
+        lane_set.lanes.remove(lane)
+        await db.flush()
+        for new_ordinal, item in enumerate(remaining, start=1):
+            old_root = root / f"lane-{item.ordinal}"
+            new_root = root / f"lane-{new_ordinal}"
+            if old_root != new_root:
+                os.replace(old_root, new_root)
+                moved.append((old_root, new_root))
+            item.ordinal = new_ordinal
+            item.label = f"Lane {new_ordinal}"
+        new_inventory = _persisted_inventory(lane_set)
+        if new_inventory is None:
+            raise LaneSetupError("namespace_inventory_incomplete")
+        _write_inventory_marker(root, owned_lane_set_id, request_marker, new_inventory)
+        await db.commit()
+    except BaseException:
+        await db.rollback()
+        for old_root, new_root in reversed(moved):
+            if new_root.exists() and not old_root.exists():
+                os.replace(new_root, old_root)
+        if trash_root.exists() and not target_root.exists():
+            os.replace(trash_root, target_root)
+        _write_inventory_marker(root, owned_lane_set_id, request_marker, old_inventory)
+        raise
+    else:
+        try:
+            shutil.rmtree(trash_root)
+        except OSError:
+            logger.warning("preserved undeletable Harness Build trash %s", trash_root, exc_info=True)
+            return
+        try:
+            trash_root.parent.rmdir()
+        except OSError:
+            pass
 
 
 async def get_current_lane_set(db: AsyncSession, draft_id: str, revision: int) -> dict | None:

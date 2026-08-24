@@ -210,6 +210,69 @@ class AuthoringLaneTests(unittest.TestCase):
             {"workspace", "state", "logs", "checkpoints"},
         )
 
+    def test_new_harness_build_appends_isolated_lane_and_preserves_existing_workspace(self):
+        draft = self.ready_draft()
+        second = self._second_adapter()
+        registry = patch("app.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (self.adapter, second))
+        with registry, self._eligible_adapter():
+            created = self._lane_setup(draft, [{"adapter_id": self.adapter.id, "generation_parameters": {}}])
+            self.assertEqual(created.status_code, 201, created.text)
+            original = created.json()
+            root = Path(lane_settings.sandbox_dir) / "authoring-lanes" / original["id"]
+            sentinel = root / "lane-1" / "workspace" / "preserve-me.txt"
+            sentinel.write_text("eight completed rounds stay here", encoding="utf-8")
+
+            appended = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{original['id']}/builds",
+                json={
+                    "base_revision": draft["revision"],
+                    "selection": {"adapter_id": second.id, "generation_parameters": {}},
+                },
+            )
+        self.assertEqual(appended.status_code, 201, appended.text)
+        lane_set = appended.json()
+        self.assertEqual(lane_set["expected_lane_count"], 2)
+        self.assertEqual(lane_set["lanes"][0], original["lanes"][0])
+        self.assertEqual(lane_set["lanes"][1]["adapter"]["id"], second.id)
+        self.assertEqual(sentinel.read_text(encoding="utf-8"), "eight completed rounds stay here")
+        self.assertEqual(
+            {entry.name for entry in root.iterdir()},
+            {".authoring-lane-marker.json", "lane-1", "lane-2"},
+        )
+        execution = self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{original['id']}/execution")
+        self.assertEqual(execution.status_code, 200, execution.text)
+        second_state = execution.json()["lanes"][1]
+        self.assertEqual(second_state["status"], "ready")
+        self.assertEqual(second_state["next_round_position"], 1)
+        self.assertEqual(second_state["attempts"], [])
+        self.assertEqual(second_state["checkpoints"], [])
+
+    def test_failed_new_harness_build_leaves_existing_build_reopenable(self):
+        draft = self.ready_draft()
+        second = self._second_adapter()
+        registry = patch("app.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (self.adapter, second))
+        with registry, self._eligible_adapter():
+            created = self._lane_setup(draft, [{"adapter_id": self.adapter.id, "generation_parameters": {}}])
+            self.assertEqual(created.status_code, 201, created.text)
+            original = created.json()
+            root = Path(lane_settings.sandbox_dir) / "authoring-lanes" / original["id"]
+            sentinel = root / "lane-1" / "workspace" / "preserve-me.txt"
+            sentinel.write_text("preserved", encoding="utf-8")
+            with patch("app.services.authoring_lanes.seed_lane_workspace", side_effect=OSError("seed failed")):
+                failed = self.client.post(
+                    f"/api/drafts/{draft['id']}/lane-sets/{original['id']}/builds",
+                    json={
+                        "base_revision": draft["revision"],
+                        "selection": {"adapter_id": second.id, "generation_parameters": {}},
+                    },
+                )
+        self.assertEqual(failed.status_code, 400, failed.text)
+        self.assertEqual(sentinel.read_text(encoding="utf-8"), "preserved")
+        self.assertFalse((root / "lane-2").exists())
+        reopened = self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{original['id']}")
+        self.assertEqual(reopened.status_code, 200, reopened.text)
+        self.assertEqual(reopened.json()["lanes"], original["lanes"])
+
     def test_provisioned_workspace_is_seeded_for_offline_three_js(self):
         """A checkpoint is served under `default-src 'self'`, so the library must ship in-tree."""
         draft = self.ready_draft()
@@ -605,6 +668,79 @@ class AuthoringLaneTests(unittest.TestCase):
         self.assertEqual(reopened.status_code, 200, reopened.text)
         self.assertEqual(reopened.json()["lanes"][0]["namespaces"]["state"], created.json()["lanes"][0]["namespaces"]["state"])
 
+    def test_delete_first_harness_build_keeps_and_reindexes_the_second(self):
+        draft = self.ready_draft()
+        second = self._second_adapter()
+        with patch("app.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (self.adapter, second)), self._eligible_adapter():
+            created = self._lane_setup(draft, [
+                {"adapter_id": self.adapter.id, "generation_parameters": {}},
+                {"adapter_id": second.id, "generation_parameters": {}},
+            ])
+        self.assertEqual(created.status_code, 201, created.text)
+        lane_set = created.json()
+        deleted_lane, preserved_lane = lane_set["lanes"]
+        root = Path(lane_settings.sandbox_dir) / "authoring-lanes" / lane_set["id"]
+
+        deletion = self.client.delete(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{deleted_lane['id']}"
+        )
+        self.assertEqual(deletion.status_code, 204, deletion.text)
+        reopened = self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}")
+        self.assertEqual(reopened.status_code, 200, reopened.text)
+        self.assertEqual(
+            [(lane["id"], lane["ordinal"], lane["adapter"]["id"]) for lane in reopened.json()["lanes"]],
+            [(preserved_lane["id"], 1, second.id)],
+        )
+        self.assertTrue((root / "lane-1").is_dir())
+        self.assertFalse((root / "lane-2").exists())
+        marker = json.loads((root / ".authoring-lane-marker.json").read_text(encoding="utf-8"))
+        self.assertEqual(marker["lanes"], [{"ordinal": 1, "namespaces": preserved_lane["namespaces"]}])
+
+        with patch("app.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (self.adapter, second)), self._eligible_adapter():
+            replacement = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/builds",
+                json={"base_revision": draft["revision"], "selection": {"adapter_id": self.adapter.id, "generation_parameters": {}}},
+            )
+        self.assertEqual(replacement.status_code, 201, replacement.text)
+        self.assertEqual([lane["ordinal"] for lane in replacement.json()["lanes"]], [1, 2])
+
+    def test_delete_only_harness_build_removes_its_lane_set_and_owned_root(self):
+        draft = self.ready_draft()
+        with self._registered_adapter(), self._eligible_adapter():
+            created = self._lane_setup(draft, [{"adapter_id": self.adapter.id, "generation_parameters": {}}])
+        self.assertEqual(created.status_code, 201, created.text)
+        lane_set = created.json()
+        root = Path(lane_settings.sandbox_dir) / "authoring-lanes" / lane_set["id"]
+        deletion = self.client.delete(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane_set['lanes'][0]['id']}"
+        )
+        self.assertEqual(deletion.status_code, 204, deletion.text)
+        self.assertEqual(self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}").status_code, 404)
+        self.assertFalse(root.exists())
+
+    def test_running_harness_build_returns_typed_delete_conflict(self):
+        draft = self.ready_draft()
+        with self._registered_adapter(), self._eligible_adapter():
+            created = self._lane_setup(draft, [{"adapter_id": self.adapter.id, "generation_parameters": {}}])
+        lane_set = created.json()
+        lane_id = lane_set["lanes"][0]["id"]
+
+        async def seed_running_attempt():
+            async with self.sessions.begin() as session:
+                session.add(AuthoringRoundAttempt(
+                    lane_id=lane_id, round_position=1, attempt_ordinal=1, status="running",
+                    prompt_sha256="b" * 64, adapter_id=self.adapter.id, adapter_version="fixture-cli 1.0",
+                    generation_parameters_json={}, environment_policy_id="fixture-policy", owner_token="fixture-owner-token",
+                ))
+
+        asyncio.run(seed_running_attempt())
+        deletion = self.client.delete(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane_id}"
+        )
+        self.assertEqual(deletion.status_code, 409, deletion.text)
+        self.assertEqual(deletion.json(), {"detail": {"code": "harness_build_active"}})
+        self.assertEqual(self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}").status_code, 200)
+
     def test_current_lane_set_can_be_recovered_by_draft_revision(self):
         draft = self.ready_draft()
         missing = self.client.get(f"/api/drafts/{draft['id']}/lane-sets?revision={draft['revision']}")
@@ -877,6 +1013,124 @@ class AuthoringLaneTests(unittest.TestCase):
         self.assertEqual(reopened.json(), lane_set)
         self.assertEqual(lane_set["lanes"][0]["label"], "Lane 1")
         self.assertEqual(lane_set["lanes"][0]["adapter"]["version"], "fixture-cli 1.0")
+
+    def test_lane_set_history_survives_a_draft_revision_change(self):
+        draft = self.ready_draft()
+        with self._registered_adapter(), self._eligible_adapter():
+            first = self._lane_setup(draft, [{"adapter_id": self.adapter.id, "generation_parameters": {}}])
+        self.assertEqual(first.status_code, 201, first.text)
+
+        rounds = [{
+            "id": item["id"],
+            "turn_type": item["turn_type"],
+            "prompt": item["prompt"] + (" Updated." if index == 0 else ""),
+            "scoring_points": [{
+                "id": point["id"],
+                "point_id": point["point_id"],
+                "category": point["category"],
+                "operation": point["operation"],
+                "expected_result": point["expected_result"],
+            } for point in item["scoring_points"]],
+        } for index, item in enumerate(draft["rounds"])]
+        updated = self.client.put(
+            f"/api/drafts/{draft['id']}/snapshot",
+            json={"base_revision": draft["revision"], "title": draft["title"], "rounds": rounds},
+        )
+        self.assertEqual(updated.status_code, 200, updated.text)
+        with self._registered_adapter(), self._eligible_adapter():
+            second = self._lane_setup(updated.json(), [{"adapter_id": self.adapter.id, "generation_parameters": {}}])
+        self.assertEqual(second.status_code, 201, second.text)
+
+        history = self.client.get(f"/api/drafts/{draft['id']}/lane-set-history")
+        self.assertEqual(history.status_code, 200, history.text)
+        self.assertEqual([item["id"] for item in history.json()], [first.json()["id"], second.json()["id"]])
+        self.assertEqual([item["draft_revision"] for item in history.json()], [draft["revision"], updated.json()["revision"]])
+
+    def test_adapter_discovery_is_concurrent_cached_and_explicitly_refreshable(self):
+        draft = self.ready_draft()
+        second = self._second_adapter()
+        calls = 0
+        in_flight = 0
+        max_in_flight = 0
+
+        async def observed_status(spec):
+            nonlocal calls, in_flight, max_in_flight
+            calls += 1
+            in_flight += 1
+            max_in_flight = max(max_in_flight, in_flight)
+            await asyncio.sleep(0.02)
+            in_flight -= 1
+            return {
+                "id": spec.id,
+                "display_name": spec.display_name,
+                "kind": spec.kind,
+                "available": True,
+                "eligible": True,
+                "execution_eligible": True,
+                "unavailable_reason_code": None,
+                "reason": None,
+                "version": "fixture-cli 1.0",
+                "capabilities": spec.capabilities,
+                "setup": authoring_lanes._setup_guide(spec),
+            }
+
+        authoring_lanes._clear_adapter_discovery_cache()
+        try:
+            with patch(
+                "app.services.authoring_adapters.AUTHORING_ADAPTER_SPECS",
+                (self.adapter, second),
+            ), patch.object(authoring_lanes, "_status", new=observed_status):
+                url = f"/api/drafts/{draft['id']}/adapters?revision={draft['revision']}"
+                first = self.client.get(url)
+                cached = self.client.get(url)
+                refreshed = self.client.get(f"{url}&refresh=true")
+        finally:
+            authoring_lanes._clear_adapter_discovery_cache()
+
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(cached.json(), first.json())
+        self.assertEqual(refreshed.status_code, 200, refreshed.text)
+        self.assertEqual([item["id"] for item in first.json()["adapters"]], [self.adapter.id, second.id])
+        self.assertEqual(max_in_flight, 2)
+        self.assertEqual(calls, 4)
+
+    def test_registry_listing_skips_probes_until_one_adapter_is_selected(self):
+        draft = self.ready_draft()
+        calls = []
+
+        async def observed_status(spec):
+            calls.append(spec.id)
+            return {
+                "id": spec.id,
+                "display_name": spec.display_name,
+                "kind": spec.kind,
+                "checked": True,
+                "available": True,
+                "eligible": True,
+                "execution_eligible": True,
+                "unavailable_reason_code": None,
+                "reason": None,
+                "version": "fixture-cli 1.0",
+                "capabilities": spec.capabilities,
+                "setup": authoring_lanes._setup_guide(spec),
+            }
+
+        with self._registered_adapter(), patch.object(authoring_lanes, "_status", new=observed_status):
+            registry = self.client.get(
+                f"/api/drafts/{draft['id']}/adapters?revision={draft['revision']}&probe=false"
+            )
+            self.assertEqual(calls, [])
+            selected = self.client.get(
+                f"/api/drafts/{draft['id']}/adapters/{self.adapter.id}?revision={draft['revision']}"
+            )
+
+        self.assertEqual(registry.status_code, 200, registry.text)
+        self.assertEqual(registry.json()["adapters"][0]["checked"], False)
+        self.assertEqual(registry.json()["adapters"][0]["reason"], "not_checked")
+        self.assertEqual(selected.status_code, 200, selected.text)
+        self.assertTrue(selected.json()["checked"])
+        self.assertTrue(selected.json()["eligible"])
+        self.assertEqual(calls, [self.adapter.id])
 
     def test_one_lane_has_exact_workspace_state_log_checkpoint_namespaces(self):
         draft = self.ready_draft()

@@ -1,0 +1,333 @@
+"""Arena-owned ACP client for trusted local agent servers."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+from pathlib import Path
+from typing import Any, Callable
+
+from acp import PROTOCOL_VERSION, Client, RequestError, connect_to_agent, text_block
+from acp.schema import (
+    AllowedOutcome,
+    ClientCapabilities,
+    DeclineElicitationResponse,
+    DeniedOutcome,
+    ElicitationMode,
+    EnvVariable,
+    Implementation,
+    PermissionOption,
+    ReadTextFileResponse,
+    RequestPermissionResponse,
+    SessionConfigOptionSelect,
+    TerminalOutputResponse,
+)
+
+from app.services.owned_process import OwnedProcessSpec, OwnedProcessTree, start_owned_process
+
+
+class AcpProviderError(ValueError):
+    def __init__(self, code: str):
+        self.code = code
+        super().__init__(code)
+
+
+class AcpRunHandle:
+    """The only live ACP resources cancellation is allowed to reach."""
+
+    def __init__(self, tree: OwnedProcessTree) -> None:
+        self.tree = tree
+        self.connection = None
+        self.session_id: str | None = None
+
+    async def cancel(self) -> None:
+        if self.connection is not None and self.session_id is not None:
+            with contextlib.suppress(Exception):
+                await self.connection.cancel(session_id=self.session_id)
+        if not self.tree._closed:
+            await self.tree.terminate_and_reap()
+
+
+class _ArenaAcpClient(Client):
+    """Capture every structured update and apply Arena's permission policy."""
+
+    def __init__(self, emit: Callable[[dict[str, Any]], None]) -> None:
+        self._emit = emit
+
+    async def request_permission(
+        self,
+        session_id: str,
+        tool_call,
+        options: list[PermissionOption],
+        **kwargs: Any,
+    ) -> RequestPermissionResponse:
+        selected = next((option for option in options if option.kind == "allow_once"), None)
+        self._emit({
+            "type": "acp_permission",
+            "session_id": session_id,
+            "tool_call": tool_call.model_dump(mode="json", by_alias=True),
+            "decision": selected.kind if selected is not None else "cancelled",
+        })
+        outcome = (
+            AllowedOutcome(outcome="selected", option_id=selected.option_id)
+            if selected is not None
+            else DeniedOutcome(outcome="cancelled")
+        )
+        return RequestPermissionResponse(outcome=outcome)
+
+    async def session_update(self, session_id: str, update, **kwargs: Any) -> None:
+        self._emit({
+            "type": "acp_session_update",
+            "session_id": session_id,
+            "update": update.model_dump(mode="json", by_alias=True),
+        })
+
+    async def write_text_file(self, session_id: str, path: str, content: str, **kwargs: Any):
+        raise RequestError.method_not_found("fs/write_text_file")
+
+    async def read_text_file(
+        self,
+        session_id: str,
+        path: str,
+        line: int | None = None,
+        limit: int | None = None,
+        **kwargs: Any,
+    ) -> ReadTextFileResponse:
+        raise RequestError.method_not_found("fs/read_text_file")
+
+    async def create_terminal(
+        self,
+        session_id: str,
+        command: str,
+        args: list[str] | None = None,
+        env: list[EnvVariable] | None = None,
+        cwd: str | None = None,
+        output_byte_limit: int | None = None,
+        **kwargs: Any,
+    ):
+        raise RequestError.method_not_found("terminal/create")
+
+    async def terminal_output(self, session_id: str, terminal_id: str, **kwargs: Any) -> TerminalOutputResponse:
+        raise RequestError.method_not_found("terminal/output")
+
+    async def release_terminal(self, session_id: str, terminal_id: str, **kwargs: Any):
+        raise RequestError.method_not_found("terminal/release")
+
+    async def wait_for_terminal_exit(self, session_id: str, terminal_id: str, **kwargs: Any):
+        raise RequestError.method_not_found("terminal/wait_for_exit")
+
+    async def kill_terminal(self, session_id: str, terminal_id: str, **kwargs: Any):
+        raise RequestError.method_not_found("terminal/kill")
+
+    async def create_elicitation(
+        self,
+        message: str,
+        mode: ElicitationMode,
+        **kwargs: Any,
+    ) -> DeclineElicitationResponse:
+        self._emit({"type": "acp_elicitation", "message": message, "decision": "decline"})
+        return DeclineElicitationResponse(action="decline")
+
+    async def complete_elicitation(self, elicitation_id: str, **kwargs: Any) -> None:
+        self._emit({"type": "acp_elicitation_complete", "elicitation_id": elicitation_id})
+
+    async def ext_method(self, method: str, params: dict) -> dict:
+        raise RequestError.method_not_found(method)
+
+    async def ext_notification(self, method: str, params: dict) -> None:
+        raise RequestError.method_not_found(method)
+
+    def on_connect(self, conn) -> None:
+        return None
+
+
+def _state_file(state_directory: Path) -> Path:
+    return state_directory / "acp-session.json"
+
+
+def clear_session_state(state_directory: Path) -> None:
+    with contextlib.suppress(OSError):
+        _state_file(state_directory).unlink(missing_ok=True)
+
+
+def _consume_session_id(
+    state_directory: Path,
+    adapter_identity: str,
+    expected_round_position: int,
+) -> str | None:
+    path = _state_file(state_directory)
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    finally:
+        path.unlink(missing_ok=True)
+    if (
+        payload.get("adapter_identity") != adapter_identity
+        or payload.get("round_position") != expected_round_position
+    ):
+        return None
+    session_id = payload.get("session_id")
+    return session_id if isinstance(session_id, str) and session_id else None
+
+
+def _write_session_id(
+    state_directory: Path,
+    adapter_identity: str,
+    session_id: str,
+    round_position: int,
+) -> None:
+    state_directory.mkdir(parents=True, exist_ok=True)
+    destination = _state_file(state_directory)
+    temporary = state_directory / f".{destination.name}-{os.getpid()}.tmp"
+    temporary.write_text(json.dumps({
+        "adapter_identity": adapter_identity,
+        "session_id": session_id,
+        "round_position": round_position,
+    }), encoding="utf-8")
+    os.replace(temporary, destination)
+
+
+def _select_values(option: SessionConfigOptionSelect) -> set[str]:
+    values: set[str] = set()
+    for item in option.options:
+        if hasattr(item, "value"):
+            values.add(item.value)
+        else:
+            values.update(child.value for child in item.options)
+    return values
+
+
+async def _configure_session(connection, session_id: str, response, model_id: str | None, mode_id: str | None) -> None:
+    if model_id is not None:
+        model_options = [
+            option for option in (response.config_options or [])
+            if isinstance(option, SessionConfigOptionSelect)
+            and (option.id == "model" or option.category == "model")
+        ]
+        option = next((item for item in model_options if model_id in _select_values(item)), None)
+        if option is None:
+            raise AcpProviderError("acp_model_unavailable")
+        if option.current_value != model_id:
+            await connection.set_config_option(
+                config_id=option.id,
+                session_id=session_id,
+                value=model_id,
+            )
+    if mode_id is not None:
+        modes = response.modes
+        if modes is None or mode_id not in {mode.id for mode in modes.available_modes}:
+            raise AcpProviderError("acp_mode_unavailable")
+        if modes.current_mode_id != mode_id:
+            await connection.set_session_mode(session_id=session_id, mode_id=mode_id)
+
+
+async def run_round(
+    *,
+    binary: str,
+    argv: list[str],
+    workspace: Path,
+    state_directory: Path,
+    env: dict[str, str],
+    prompt: str,
+    round_position: int,
+    adapter_identity: str,
+    model_id: str | None,
+    mode_id: str | None,
+    wall_timeout_seconds: int,
+    log_max_bytes: int,
+    on_event: Callable[[dict[str, Any]], None],
+    on_handle: Callable[[AcpRunHandle | None], None],
+) -> str:
+    """Run exactly one user prompt through an ACP server and retain its session ID."""
+    spec = OwnedProcessSpec(
+        binary=binary,
+        argv=tuple(argv),
+        cwd=workspace,
+        env=env,
+        wall_timeout_seconds=wall_timeout_seconds,
+        log_max_bytes=log_max_bytes,
+    )
+    tree = await start_owned_process(spec)
+    handle = AcpRunHandle(tree)
+    on_handle(handle)
+    process = tree.process
+    assert process.stdin is not None and process.stdout is not None and process.stderr is not None
+
+    async def drain_stderr() -> None:
+        while chunk := await process.stderr.read(4096):
+            on_event({"type": "acp_stderr", "text": chunk.decode("utf-8", errors="replace")})
+
+    stderr_reader = asyncio.create_task(drain_stderr())
+    connection = None
+    try:
+        connection = connect_to_agent(_ArenaAcpClient(on_event), process.stdin, process.stdout)
+        handle.connection = connection
+        initialized = await connection.initialize(
+            protocol_version=PROTOCOL_VERSION,
+            client_capabilities=ClientCapabilities(),
+            client_info=Implementation(name="threejs-arena", title="Three.js Arena", version="0.1.0"),
+        )
+        saved_session_id = _consume_session_id(
+            state_directory,
+            adapter_identity,
+            round_position - 1,
+        )
+        response = None
+        if saved_session_id and initialized.agent_capabilities and initialized.agent_capabilities.load_session:
+            try:
+                response = await connection.load_session(
+                    cwd=str(workspace.resolve()),
+                    session_id=saved_session_id,
+                    mcp_servers=[],
+                )
+                session_id = saved_session_id
+            except RequestError:
+                response = None
+        if response is None:
+            created = await connection.new_session(cwd=str(workspace.resolve()), mcp_servers=[])
+            response = created
+            session_id = created.session_id
+        handle.session_id = session_id
+        await _configure_session(connection, session_id, response, model_id, mode_id)
+        result = await asyncio.wait_for(
+            connection.prompt(session_id=session_id, prompt=[text_block(prompt)]),
+            timeout=wall_timeout_seconds,
+        )
+        on_event({
+            "type": "acp_turn_complete",
+            "session_id": session_id,
+            "stop_reason": result.stop_reason,
+        })
+        if result.stop_reason == "cancelled":
+            raise AcpProviderError("process_failed")
+        _write_session_id(
+            state_directory,
+            adapter_identity,
+            session_id,
+            round_position,
+        )
+        return result.stop_reason
+    except asyncio.TimeoutError as error:
+        await asyncio.shield(handle.cancel())
+        raise AcpProviderError("wall_timeout") from error
+    except asyncio.CancelledError:
+        await asyncio.shield(handle.cancel())
+        raise
+    except AcpProviderError:
+        raise
+    except Exception as error:
+        raise AcpProviderError("acp_request_failed") from error
+    finally:
+        if connection is not None:
+            with contextlib.suppress(Exception):
+                await connection.close()
+        if not tree._closed:
+            with contextlib.suppress(Exception):
+                await tree.terminate_and_reap()
+        if not stderr_reader.done():
+            stderr_reader.cancel()
+        await asyncio.gather(stderr_reader, return_exceptions=True)
+        on_handle(None)

@@ -30,7 +30,7 @@ from app.models import (
     AuthoringRoundAttempt,
 )
 from app.config import settings
-from app.services import authoring_adapters, authoring_checkpoints, authoring_lanes
+from app.services import acp_provider, authoring_adapters, authoring_checkpoints, authoring_lanes, cursor_cloud
 from app.services.harness_invocation import resolve_command
 from app.services.owned_process import OwnedProcessSpec, OwnedProcessTree, start_owned_process
 
@@ -45,13 +45,15 @@ class _LiveAttempt:
     def __init__(self) -> None:
         self.task = None
         self.tree: OwnedProcessTree | None = None
+        self.remote: tuple[str, str, str] | None = None
+        self.acp: acp_provider.AcpRunHandle | None = None
         self.log_snapshot: tuple[list[str], int, int, bool] = ([], 0, 0, False)
 
 
 class _BoundedRedactingLogCollector:
     """Continuously drain untrusted output without retaining secrets or raw bulk."""
 
-    def __init__(self, max_bytes: int, max_lines: int, redactions: list[str]) -> None:
+    def __init__(self, max_bytes: int, max_lines: int, redactions: list[str], line_sink=None) -> None:
         self.max_bytes = max_bytes
         self.max_lines = max_lines
         redaction_lines = {
@@ -69,6 +71,7 @@ class _BoundedRedactingLogCollector:
         self.line_count = 0
         self.byte_count = 0
         self.truncated = False
+        self.line_sink = line_sink
 
     def feed(self, chunk: bytes) -> None:
         self._accept_text(self._decoder.decode(chunk, final=False))
@@ -108,6 +111,8 @@ class _BoundedRedactingLogCollector:
 
     def _append_line(self, line: str) -> None:
         self.line_count += 1
+        if self.line_sink is not None:
+            self.line_sink(line)
         size = len(line.encode("utf-8")) + 1
         if size > self.max_bytes:
             self.truncated = True
@@ -161,6 +166,18 @@ async def shutdown_authoring_execution() -> None:
         if live.tree is not None:
             termination = asyncio.run_coroutine_threadsafe(live.tree.terminate_and_reap(), _execution_runner_loop())
             await asyncio.wrap_future(termination)
+        if live.remote is not None:
+            cancellation = asyncio.run_coroutine_threadsafe(cursor_cloud.cancel_remote(live.remote), _execution_runner_loop())
+            try:
+                await asyncio.wrap_future(cancellation)
+            except Exception:
+                pass
+        if live.acp is not None:
+            cancellation = asyncio.run_coroutine_threadsafe(live.acp.cancel(), _execution_runner_loop())
+            try:
+                await asyncio.wrap_future(cancellation)
+            except Exception:
+                pass
         if live.task is not None and not live.task.done():
             live.task.cancel()
     for live in live_attempts:
@@ -191,6 +208,23 @@ def _lane_paths(lane_set_id: str, ordinal: int) -> tuple[Path, Path]:
     return workspace, checkpoints
 
 
+def _lane_state_path(lane_set_id: str, ordinal: int) -> Path:
+    root = authoring_lanes._owned_root(lane_set_id) / f"lane-{ordinal}"
+    state = (root / "state").resolve()
+    if not state.is_relative_to(root.resolve()):
+        raise AuthoringExecutionError("workspace_invalid")
+    return state
+
+
+def _attempt_log_path(lane_set_id: str, ordinal: int, attempt_id: str) -> Path:
+    root = authoring_lanes._owned_root(lane_set_id) / f"lane-{ordinal}"
+    logs = (root / "logs").resolve()
+    path = (logs / f"attempt-{attempt_id}.jsonl").resolve()
+    if not logs.is_relative_to(root.resolve()) or not path.is_relative_to(logs):
+        raise AuthoringExecutionError("workspace_invalid")
+    return path
+
+
 def _launch_workspace(workspace: Path) -> None:
     """Open an already-authorized local workspace without invoking a shell."""
     if os.name == "nt":
@@ -211,6 +245,8 @@ def _round_prompt(lane_set: AuthoringLaneSet, position: int) -> str:
 
 def _agent_history(lines: list) -> list[str]:
     messages: dict[str, str] = {}
+    cursor_deltas: list[str] = []
+    acp_messages: dict[str, str] = {}
     for index, line in enumerate(lines):
         if not isinstance(line, str):
             continue
@@ -228,7 +264,32 @@ def _agent_history(lines: list) -> list[str]:
             and item["text"].strip()
         ):
             messages[str(item.get("id") or f"event-{index}")] = item["text"].strip()
-    return list(messages.values())
+        if isinstance(event, dict) and event.get("type") == "assistant":
+            message = event.get("message")
+            content = message.get("content") if isinstance(message, dict) else None
+            if isinstance(content, list):
+                cursor_deltas.extend(
+                    part["text"] for part in content
+                    if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str)
+                )
+        if isinstance(event, dict) and event.get("type") == "acp_session_update":
+            update = event.get("update")
+            content = update.get("content") if isinstance(update, dict) else None
+            if (
+                isinstance(update, dict)
+                and update.get("sessionUpdate") == "agent_message_chunk"
+                and isinstance(content, dict)
+                and content.get("type") == "text"
+                and isinstance(content.get("text"), str)
+            ):
+                message_id = str(update.get("messageId") or "acp-agent-message")
+                acp_messages[message_id] = acp_messages.get(message_id, "") + content["text"]
+    cursor_message = "".join(cursor_deltas).strip()
+    return [
+        *messages.values(),
+        *([cursor_message] if cursor_message else []),
+        *(message.strip() for message in acp_messages.values() if message.strip()),
+    ]
 
 
 async def _prompt_with_history(
@@ -271,9 +332,9 @@ async def _prompt_with_history(
         messages = _agent_history(attempts.get(previous_position).log_tail_json) if previous_position in attempts else []
         sections.extend((
             "",
-            f"## Previous round {previous_position} Codex messages",
+            f"## Previous round {previous_position} Agent messages",
             "",
-            "\n\n".join(messages) if messages else "(No retained Codex agent message.)",
+            "\n\n".join(messages) if messages else "(No retained Agent message.)",
         ))
     sections.extend(("", f"# Current round {position} task", "", current))
     return "\n".join(sections)
@@ -314,7 +375,8 @@ def _snapshot_invocation(lane: AuthoringLane, workspace: Path, prompt: str) -> t
         )
     except (TypeError, ValueError) as error:
         raise AuthoringExecutionError("adapter_unavailable") from error
-    return resolved.binary, list(resolved.argv), resolved.env, resolved.stdin_payload
+    binary, argv = authoring_adapters.resolve_authoring_command(resolved.binary, resolved.argv, resolved.env)
+    return binary, list(argv), resolved.env, resolved.stdin_payload
 
 
 async def _run_owned_process(
@@ -325,6 +387,7 @@ async def _run_owned_process(
     stdin: bytes | None,
     on_tree=None,
     on_output=None,
+    line_sink=None,
 ) -> tuple[int | None, list[str], int, int, bool]:
     """Run one explicitly-owned tree and expose it only to its live attempt."""
     spec = OwnedProcessSpec(
@@ -351,6 +414,7 @@ async def _run_owned_process(
         spec.log_max_lines,
         [*env.values(), str(workspace.resolve()), binary, *argv]
         + ([prompt_secret] if prompt_secret else []),
+        line_sink=line_sink,
     )
 
     async def drain(stream) -> None:
@@ -668,15 +732,37 @@ async def _run_attempt(
     argv: list[str],
     env: dict[str, str],
     stdin: bytes | None,
+    execution_mode: str,
+    prompt: str,
+    state_directory: Path,
+    adapter_identity: str,
+    acp_model_id: str | None,
+    acp_mode_id: str | None,
     round_position: int,
     predecessor_checkpoint_id: str | None,
     prompt_sha256: str,
+    full_log_path: Path,
 ) -> None:
     live = _LIVE_ATTEMPTS[attempt_id]
     # A failed round is diagnosed from its exit code and bounded log, so the terminal write keeps
     # whatever the process produced before the failure instead of only its reason code.
     result: tuple[int | None, list[str], int, int, bool] | None = None
+    full_log = None
     try:
+        full_log_path.parent.mkdir(parents=True, exist_ok=True)
+        full_log = full_log_path.open("x", encoding="utf-8", newline="\n")
+
+        def write_full_log(line: str) -> None:
+            assert full_log is not None
+            full_log.write(line + "\n")
+            full_log.flush()
+
+        write_full_log(json.dumps({
+            "type": "arena_user_message",
+            "role": "user",
+            "round_position": round_position,
+            "content": prompt,
+        }, ensure_ascii=False))
         async with sessions() as db:
             if not await _set_running(db, lane_id, attempt_id, owner_token, generation):
                 return
@@ -687,15 +773,82 @@ async def _run_attempt(
         def set_output(snapshot: tuple[list[str], int, int, bool]) -> None:
             live.log_snapshot = snapshot
 
-        result = await _run_owned_process(
-            binary,
-            argv,
-            workspace,
-            env,
-            stdin,
-            on_tree=set_tree,
-            on_output=set_output,
-        )
+        if execution_mode == "cursor_cloud":
+            def set_remote(remote: tuple[str, str, str] | None) -> None:
+                live.remote = remote
+
+            try:
+                result = await cursor_cloud.run_round(
+                    workspace,
+                    prompt,
+                    round_position,
+                    settings.authoring_checkpoint_max_bytes,
+                    settings.authoring_log_max_bytes,
+                    set_output,
+                    set_remote,
+                )
+            except cursor_cloud.CursorCloudError as error:
+                raise AuthoringExecutionError(error.code) from error
+        elif execution_mode == "acp_process":
+            collector = _BoundedRedactingLogCollector(
+                settings.authoring_log_max_bytes,
+                200,
+                [*env.values(), str(workspace.resolve()), binary, *argv, prompt],
+                line_sink=write_full_log,
+            )
+
+            def record_event(event: dict) -> None:
+                collector.feed((json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8"))
+                set_output(collector.snapshot())
+
+            def set_acp(handle: acp_provider.AcpRunHandle | None) -> None:
+                live.acp = handle
+
+            try:
+                await acp_provider.run_round(
+                    binary=binary,
+                    argv=argv,
+                    workspace=workspace,
+                    state_directory=state_directory,
+                    env=env,
+                    prompt=prompt,
+                    round_position=round_position,
+                    adapter_identity=adapter_identity,
+                    model_id=acp_model_id,
+                    mode_id=acp_mode_id,
+                    wall_timeout_seconds=settings.authoring_attempt_wall_timeout_seconds,
+                    log_max_bytes=settings.authoring_log_max_bytes,
+                    on_event=record_event,
+                    on_handle=set_acp,
+                )
+                lines, line_count, byte_count, truncated = collector.finish()
+                result = (0, lines, line_count, byte_count, truncated)
+                set_output((lines, line_count, byte_count, truncated))
+            except acp_provider.AcpProviderError as error:
+                lines, line_count, byte_count, truncated = collector.finish()
+                result = (
+                    None if error.code == "wall_timeout" else 1,
+                    lines,
+                    line_count,
+                    byte_count,
+                    truncated,
+                )
+                set_output((lines, line_count, byte_count, truncated))
+                raise AuthoringExecutionError(error.code) from error
+        else:
+            result = await _run_owned_process(
+                binary,
+                argv,
+                workspace,
+                env,
+                stdin,
+                on_tree=set_tree,
+                on_output=set_output,
+                line_sink=write_full_log,
+            )
+        if execution_mode == "cursor_cloud":
+            for line in result[1]:
+                write_full_log(line)
         exit_code = result[0]
         if exit_code is None:
             raise AuthoringExecutionError("wall_timeout")
@@ -748,6 +901,8 @@ async def _run_attempt(
     except asyncio.CancelledError:
         raise
     except AuthoringExecutionError as error:
+        if execution_mode == "acp_process":
+            acp_provider.clear_session_state(state_directory)
         async with sessions() as db:
             await _write_terminal(
                 db,
@@ -772,6 +927,8 @@ async def _run_attempt(
                 process_result=result,
             )
     finally:
+        if full_log is not None:
+            full_log.close()
         _LIVE_ATTEMPTS.pop(attempt_id, None)
         await engine.dispose()
 
@@ -798,6 +955,7 @@ async def start_round_attempt(db: AsyncSession, draft_id: str, lane_set_id: str,
     ordinal = (await db.scalar(select(func.count(AuthoringRoundAttempt.id)).where(AuthoringRoundAttempt.lane_id == lane.id, AuthoringRoundAttempt.round_position == round_position))) + 1
     predecessor = (await db.scalar(select(AuthoringCheckpoint).where(AuthoringCheckpoint.lane_id == lane.id, AuthoringCheckpoint.round_position == round_position - 1))) if round_position > 1 else None
     workspace, checkpoints = _lane_paths(lane_set.id, lane.ordinal)
+    state_directory = _lane_state_path(lane_set.id, lane.ordinal)
     if not workspace_prepared:
         try:
             if round_position == 1:
@@ -819,7 +977,17 @@ async def start_round_attempt(db: AsyncSession, draft_id: str, lane_set_id: str,
     await db.flush()
     execution.status, execution.active_attempt_id, execution.state_generation = "starting", attempt.id, execution.state_generation + 1
     await _append_event(db, attempt, "admitted", execution.state_generation, to_status="starting")
-    binary, argv, env, stdin = _snapshot_invocation(lane, workspace, prompt)
+    snapshot = lane.adapter_snapshot_json if isinstance(lane.adapter_snapshot_json, dict) else {}
+    execution_mode = snapshot.get("execution_mode", "local_process")
+    if execution_mode == "cursor_cloud":
+        binary, argv, env, stdin = "", [], {}, None
+    elif execution_mode == "local_process":
+        binary, argv, env, stdin = _snapshot_invocation(lane, workspace, prompt)
+    elif execution_mode == "acp_process":
+        binary, argv, env, _ = _snapshot_invocation(lane, workspace, "")
+        stdin = None
+    else:
+        raise AuthoringExecutionError("adapter_unavailable")
     await db.commit()
     live = _LiveAttempt()
     _LIVE_ATTEMPTS[attempt.id] = live
@@ -837,9 +1005,16 @@ async def start_round_attempt(db: AsyncSession, draft_id: str, lane_set_id: str,
         argv=argv,
         env=env,
         stdin=stdin,
+        execution_mode=execution_mode,
+        prompt=prompt,
+        state_directory=state_directory,
+        adapter_identity=f"{lane.adapter_id}@{lane.adapter_version}",
+        acp_model_id=snapshot.get("acp_model_id"),
+        acp_mode_id=snapshot.get("acp_mode_id"),
         round_position=round_position,
         predecessor_checkpoint_id=attempt.predecessor_checkpoint_id,
         prompt_sha256=attempt.prompt_sha256,
+        full_log_path=_attempt_log_path(lane_set.id, lane.ordinal, attempt.id),
     ))
     return {"attempt_id": attempt.id, "state_generation": execution.state_generation}
 
@@ -1008,6 +1183,18 @@ async def cancel_attempt(db: AsyncSession, draft_id: str, lane_set_id: str, atte
         if live.tree is not None:
             termination = asyncio.run_coroutine_threadsafe(live.tree.terminate_and_reap(), _execution_runner_loop())
             await asyncio.wrap_future(termination)
+        if live.remote is not None:
+            cancellation = asyncio.run_coroutine_threadsafe(cursor_cloud.cancel_remote(live.remote), _execution_runner_loop())
+            try:
+                await asyncio.wrap_future(cancellation)
+            except Exception:
+                pass
+        if live.acp is not None:
+            cancellation = asyncio.run_coroutine_threadsafe(live.acp.cancel(), _execution_runner_loop())
+            try:
+                await asyncio.wrap_future(cancellation)
+            except Exception:
+                pass
         if live.task is not None and not live.task.done():
             live.task.cancel()
     workspace, checkpoints = _lane_paths(lane_set.id, lane.ordinal)
@@ -1131,10 +1318,40 @@ def _checkpoint_projection(item: AuthoringCheckpoint) -> dict:
 
 
 async def get_execution_projection(db: AsyncSession, draft_id: str, lane_set_id: str) -> dict:
-    result = await db.execute(select(AuthoringLaneSet).where(AuthoringLaneSet.id == lane_set_id, AuthoringLaneSet.draft_id == draft_id).options(selectinload(AuthoringLaneSet.lanes).selectinload(AuthoringLane.execution), selectinload(AuthoringLaneSet.lanes).selectinload(AuthoringLane.attempts).selectinload(AuthoringRoundAttempt.events), selectinload(AuthoringLaneSet.lanes).selectinload(AuthoringLane.checkpoints)))
+    statement = select(AuthoringLaneSet).where(
+        AuthoringLaneSet.id == lane_set_id,
+        AuthoringLaneSet.draft_id == draft_id,
+    ).options(
+        selectinload(AuthoringLaneSet.lanes).selectinload(AuthoringLane.execution),
+        selectinload(AuthoringLaneSet.lanes).selectinload(AuthoringLane.attempts).selectinload(AuthoringRoundAttempt.events),
+        selectinload(AuthoringLaneSet.lanes).selectinload(AuthoringLane.checkpoints),
+    )
+    result = await db.execute(statement)
     lane_set = result.unique().scalar_one_or_none()
     if lane_set is None:
         raise AuthoringExecutionError("not_found")
+    terminal_states = {"succeeded", "failed", "cancelled", "timed_out", "interrupted"}
+    active_states = {"starting", "running", "publishing", "cancelling"}
+    inconsistent = any(
+        lane.execution is not None
+        and lane.execution.status in terminal_states
+        and lane.attempts
+        and (
+            lane.attempts[-1].status in active_states
+            or lane.attempts[-1].status != lane.execution.status
+            or lane.execution.status != "succeeded" and lane.attempts[-1].terminal_reason is None
+        )
+        for lane in lane_set.lanes
+    )
+    if inconsistent:
+        # The select-in loaders issue separate reads. A very fast process can commit between them,
+        # exposing a terminal Lane with the preceding Attempt snapshot. Start a fresh read snapshot
+        # and replace identity-map values before returning a public projection.
+        await db.rollback()
+        result = await db.execute(statement.execution_options(populate_existing=True))
+        lane_set = result.unique().scalar_one_or_none()
+        if lane_set is None:
+            raise AuthoringExecutionError("not_found")
     lanes = []
     for lane in sorted(lane_set.lanes, key=lambda item: item.ordinal):
         execution = lane.execution or AuthoringLaneExecution(lane_id=lane.id, status="ready", next_round_position=1, state_generation=0)

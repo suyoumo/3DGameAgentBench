@@ -257,6 +257,20 @@ while not stop.exists():
         self.assertTrue(status.version)
         self.assertTrue(status.eligible)
 
+    def test_installed_cursor_without_authentication_is_visible_but_not_eligible(self):
+        cursor = replace(_spec(adapter_id="cursor+default"), binary="cursor-agent")
+        probe = authoring_adapters.AuthoringAdapterProbe(
+            available=True,
+            version="2026.08.11",
+            reason="authentication_required",
+        )
+        with patch.object(authoring_adapters, "probe_authoring_adapter", return_value=probe):
+            status = asyncio.run(authoring_adapters.authoring_adapter_status(cursor))
+        self.assertTrue(status.available)
+        self.assertFalse(status.eligible)
+        self.assertEqual(status.version, "2026.08.11")
+        self.assertEqual(status.reason, "authentication_required")
+
     def test_every_evaluator_preset_has_one_authoring_projection(self):
         from app.config import AUTHORING_ADAPTER_SPECS, HARNESS_PRESETS
 
@@ -266,6 +280,110 @@ while not stop.exists():
         deepseek = next(spec for spec in AUTHORING_ADAPTER_SPECS if spec.id == "deepseek-harness+headless")
         self.assertEqual(deepseek.argv, ("--profile", "headless"))
         self.assertEqual(deepseek.prompt_transport, "argv_append")
+        cursor = next(spec for spec in AUTHORING_ADAPTER_SPECS if spec.id == "cursor+default")
+        self.assertEqual(cursor.display_name, "Cursor CLI + Default Model")
+        self.assertEqual(cursor.binary, "cursor-agent")
+        self.assertEqual(cursor.argv, ("--print", "--force", "--trust", "--output-format", "stream-json", "--stream-partial-output"))
+        self.assertEqual(cursor.prompt_transport, "argv_append")
+        self.assertIn("CURSOR_API_KEY", cursor.environment_allowlist)
+        backend = next(spec for spec in AUTHORING_ADAPTER_SPECS if spec.id == "cursor-backend+default")
+        self.assertEqual(backend.display_name, "Cursor Backend + Default Model")
+        self.assertEqual(backend.kind, "remote_api")
+        self.assertEqual(backend.execution_mode, "cursor_cloud")
+
+    def test_every_registered_harness_family_has_secret_free_setup_help(self):
+        from app.config import AUTHORING_ADAPTER_SPECS, get_authoring_adapter_setup_guide
+
+        expected_families = {
+            "builtin-python", "qwencli", "opencode", "qodercli", "qoderclicn", "codex",
+            "codex-acp", "opencode-acp", "cursor", "cursor-backend", "kimi", "deepseek-harness", "geminicli",
+        }
+        observed_families = {spec.id.split("+", 1)[0] for spec in AUTHORING_ADAPTER_SPECS}
+        self.assertEqual(observed_families, expected_families)
+        for spec in AUTHORING_ADAPTER_SPECS:
+            with self.subTest(adapter=spec.id):
+                guide = get_authoring_adapter_setup_guide(spec)
+                self.assertTrue(guide.harness_label)
+                self.assertTrue(guide.configuration_steps)
+                self.assertTrue(guide.verification_commands)
+                public_text = "\n".join((*guide.install_commands, *guide.configuration_steps, *guide.verification_commands, *guide.notes))
+                self.assertNotIn("your_api_key", public_text.lower())
+                self.assertNotIn("fixture-secret", public_text)
+
+        deepseek = get_authoring_adapter_setup_guide(
+            next(spec for spec in AUTHORING_ADAPTER_SPECS if spec.id == "deepseek-harness+headless")
+        )
+        self.assertIn("npm install -g @deepseek-ai/dsh", deepseek.install_commands)
+        self.assertIn("dsh --version", deepseek.verification_commands)
+
+    def test_acp_adapters_are_separate_pinned_authoring_choices(self):
+        from app.config import AUTHORING_ADAPTER_SPECS, CODEX_ACP_PACKAGE
+
+        codex = next(spec for spec in AUTHORING_ADAPTER_SPECS if spec.id == "codex-acp+gpt-5.6-sol")
+        self.assertEqual(codex.execution_mode, "acp_process")
+        self.assertEqual(codex.binary, "npx")
+        self.assertEqual(codex.argv, ("--yes", CODEX_ACP_PACKAGE))
+        self.assertEqual(codex.version_probe_argv, ("--yes", CODEX_ACP_PACKAGE, "--version"))
+        self.assertEqual(codex.acp_model_id, "gpt-5.6-sol")
+        self.assertEqual(codex.acp_mode_id, "agent-full-access")
+        self.assertEqual(codex.generation_parameters, {})
+
+        opencode = next(spec for spec in AUTHORING_ADAPTER_SPECS if spec.id == "opencode-acp+glm-5.2")
+        self.assertEqual(opencode.execution_mode, "acp_process")
+        self.assertEqual(opencode.argv, ("acp",))
+        self.assertEqual(opencode.acp_model_id, "zhipuai-coding-plan/glm-5.2")
+
+    @unittest.skipUnless(os.name == "nt", "Windows npx shim resolution")
+    def test_acp_npx_shim_resolves_to_owned_node_process_without_a_shell(self):
+        from app.config import AUTHORING_ADAPTER_SPECS
+
+        acp = next(spec for spec in AUTHORING_ADAPTER_SPECS if spec.id == "codex-acp+gpt-5.6-sol")
+        binary, argv = authoring_adapters.resolve_authoring_command(
+            acp.binary,
+            acp.argv,
+            {"PATH": os.environ["PATH"]},
+        )
+        self.assertTrue(binary.lower().endswith("node.exe"), binary)
+        self.assertTrue(argv[0].lower().endswith("npx-cli.js"), argv)
+        self.assertEqual(argv[1:], acp.argv)
+
+    @unittest.skipUnless(os.name == "nt", "Windows dsh shim resolution")
+    def test_deepseek_harness_shim_resolves_to_owned_node_process_without_a_shell(self):
+        from app.config import AUTHORING_ADAPTER_SPECS
+
+        deepseek = next(spec for spec in AUTHORING_ADAPTER_SPECS if spec.id == "deepseek-harness+headless")
+        binary, argv = authoring_adapters.resolve_authoring_command(
+            deepseek.binary,
+            deepseek.argv,
+            {"PATH": os.environ["PATH"]},
+        )
+        self.assertTrue(binary.lower().endswith("node.exe"), binary)
+        self.assertTrue(argv[0].lower().endswith("@deepseek-ai\\dsh\\lib\\bin.js"), argv)
+        self.assertEqual(argv[1:], deepseek.argv)
+
+    def test_cursor_backend_is_visible_but_ineligible_without_api_key(self):
+        from app.config import AUTHORING_ADAPTER_SPECS
+
+        backend = next(spec for spec in AUTHORING_ADAPTER_SPECS if spec.id == "cursor-backend+default")
+        with patch.dict(os.environ, {}, clear=True):
+            status = asyncio.run(authoring_adapters.authoring_adapter_status(backend))
+        self.assertTrue(status.available)
+        self.assertFalse(status.eligible)
+        self.assertEqual(status.reason, "authentication_required")
+
+    @unittest.skipUnless(os.name == "nt" and os.environ.get("LOCALAPPDATA"), "Windows Cursor shim resolution")
+    def test_cursor_windows_shim_resolves_to_owned_node_process_without_a_shell(self):
+        from app.config import AUTHORING_ADAPTER_SPECS
+
+        cursor = next(spec for spec in AUTHORING_ADAPTER_SPECS if spec.id == "cursor+default")
+        binary, argv = authoring_adapters.resolve_authoring_command(
+            cursor.binary,
+            cursor.argv,
+            {"LOCALAPPDATA": os.environ["LOCALAPPDATA"]},
+        )
+        self.assertTrue(binary.lower().endswith("node.exe"), binary)
+        self.assertTrue(argv[0].lower().endswith("index.js"), argv)
+        self.assertEqual(argv[1:], cursor.argv)
 
     def test_custom_requires_current_all_six_enforced_controls(self):
         spec = _spec(kind="custom")

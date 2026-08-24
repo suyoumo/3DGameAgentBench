@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.config import AuthoringAdapterSpec, Settings
 from app.database import Base, get_db
 from app.main import app
-from app.services.authoring_adapters import AuthoringAdapterProbe
+from app.services.authoring_adapters import AuthoringAdapterAvailability, AuthoringAdapterProbe
 from app.services.authoring_lanes import settings as lane_settings
 
 
@@ -232,6 +232,126 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
         self.assertEqual(stale.status_code, 409, stale.text)
         self.assertEqual(len(projection.json()["lanes"][0]["attempts"]), 1)
 
+    def test_cursor_backend_runs_without_starting_a_local_cli(self):
+        backend = dataclasses.replace(
+            self.adapter,
+            id="cursor-backend+default",
+            display_name="Cursor Backend + Default Model",
+            kind="remote_api",
+            binary="https://api.cursor.com",
+            argv=(),
+            environment_policy_id="cursor-cloud-api-v1",
+            environment_allowlist=("CURSOR_API_KEY",),
+            version_probe_argv=(),
+            execution_mode="cursor_cloud",
+        )
+        availability = AuthoringAdapterAvailability(
+            backend, True, True, "Cursor Cloud Agents API v1", None,
+        )
+
+        async def fake_run(workspace, prompt, position, max_bytes, log_max_bytes, on_output, on_remote):
+            self.assertIn("ROUND-ONE-EXACT-PROMPT", prompt)
+            target = workspace / "rounds" / f"cp{position}"
+            target.mkdir(parents=True)
+            (target / "index.html").write_text("<!doctype html><title>backend</title>", encoding="utf-8")
+            line = json.dumps({"type": "result", "is_error": False, "result": "Built with Cursor Backend."})
+            on_output(([line], 1, len(line.encode()) + 1, False))
+            return 0, [line], 1, len(line.encode()) + 1, False
+
+        with patch("app.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (backend,)), patch(
+            "app.services.authoring_adapters.authoring_adapter_status", new=AsyncMock(return_value=availability),
+        ), patch("app.services.cursor_cloud.run_round", new=fake_run), patch(
+            "app.services.authoring_execution._run_owned_process", new=AsyncMock(side_effect=AssertionError("local CLI must not run")),
+        ):
+            draft = self.client.post("/api/drafts").json()
+            rounds = [{
+                "turn_type": "build",
+                "prompt": f"Perform task {position} and observe result {position}. " + ("ROUND-ONE-EXACT-PROMPT" if position == 1 else f"ROUND-{position}"),
+                "scoring_points": [{"point_id": f"P-{position}", "category": "new", "operation": f"Perform task {position}", "expected_result": f"observe result {position}"}],
+            } for position in range(1, 6)]
+            saved = self.client.put(
+                f"/api/drafts/{draft['id']}/snapshot",
+                json={"base_revision": draft["revision"], "title": "Backend fixture", "rounds": rounds},
+            ).json()
+            lane_response = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets",
+                json={"base_revision": saved["revision"], "selections": [{"adapter_id": backend.id, "generation_parameters": {}}]},
+            )
+            self.assertEqual(lane_response.status_code, 201, lane_response.text)
+            lane_set = lane_response.json()
+            lane = lane_set["lanes"][0]
+            started = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+                json={"expected_draft_revision": saved["revision"], "expected_state_generation": 0},
+            )
+            self.assertEqual(started.status_code, 202, started.text)
+            terminal = self.wait_for_lane_status(saved, lane_set, lane["id"])
+            self.assertEqual(terminal["status"], "succeeded")
+            self.assertEqual(terminal["checkpoints"][0]["entry_path"], "rounds/cp1/index.html")
+
+    def test_acp_backend_receives_user_prompt_and_uses_lane_state(self):
+        acp = dataclasses.replace(
+            self.adapter,
+            id="codex-acp+gpt-5.6-sol",
+            display_name="Codex ACP + GPT-5.6-Sol",
+            binary="agent",
+            argv=("acp",),
+            execution_mode="acp_process",
+            acp_model_id="gpt-5.6-sol",
+            acp_mode_id="agent-full-access",
+        )
+        availability = AuthoringAdapterAvailability(acp, True, True, "ACP test agent 1.0", None)
+        observed = {}
+
+        async def fake_run(**kwargs):
+            observed.update(kwargs)
+            target = kwargs["workspace"] / "rounds" / "cp1"
+            target.mkdir(parents=True)
+            (target / "index.html").write_text("<!doctype html><title>acp</title>", encoding="utf-8")
+            kwargs["on_event"]({
+                "type": "acp_session_update",
+                "session_id": "session-1",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "messageId": "message-1",
+                    "content": {"type": "text", "text": "Built through ACP."},
+                },
+            })
+            return "end_turn"
+
+        with patch("app.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (acp,)), patch(
+            "app.services.authoring_adapters.authoring_adapter_status", new=AsyncMock(return_value=availability),
+        ), patch("app.services.acp_provider.run_round", new=fake_run), patch(
+            "app.services.authoring_execution._run_owned_process", new=AsyncMock(side_effect=AssertionError("direct CLI must not run")),
+        ):
+            draft = self.client.post("/api/drafts").json()
+            rounds = [{
+                "turn_type": "build",
+                "prompt": f"Perform task {position} and observe result {position}. " + ("ACP-EXACT-USER-MESSAGE" if position == 1 else f"ROUND-{position}"),
+                "scoring_points": [{"point_id": f"P-{position}", "category": "new", "operation": f"Perform task {position}", "expected_result": f"observe result {position}"}],
+            } for position in range(1, 6)]
+            saved = self.client.put(
+                f"/api/drafts/{draft['id']}/snapshot",
+                json={"base_revision": draft["revision"], "title": "ACP fixture", "rounds": rounds},
+            ).json()
+            lane_set = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets",
+                json={"base_revision": saved["revision"], "selections": [{"adapter_id": acp.id, "generation_parameters": {}}]},
+            ).json()
+            lane = lane_set["lanes"][0]
+            started = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+                json={"expected_draft_revision": saved["revision"], "expected_state_generation": 0},
+            )
+            self.assertEqual(started.status_code, 202, started.text)
+            terminal = self.wait_for_lane_status(saved, lane_set, lane["id"])
+            self.assertEqual(terminal["status"], "succeeded")
+
+        self.assertIn("ACP-EXACT-USER-MESSAGE", observed["prompt"])
+        self.assertEqual(observed["model_id"], "gpt-5.6-sol")
+        self.assertEqual(observed["mode_id"], "agent-full-access")
+        self.assertEqual(observed["state_directory"].name, "state")
+
 
 class AuthoringExecutionProjectionDefaultsTests(_AuthoringExecutionFixture):
     def test_never_run_lane_projects_ready_defaults_over_http(self):
@@ -271,6 +391,26 @@ class AuthoringExecutionProjectionDefaultsTests(_AuthoringExecutionFixture):
 
 
 class AuthoringPromptIsolationTests(_AuthoringExecutionFixture):
+    def test_acp_agent_message_chunks_are_retained_for_later_rounds(self):
+        from app.services import authoring_execution
+
+        lines = [
+            json.dumps({"type": "acp_session_update", "session_id": "session-1", "update": {"sessionUpdate": "agent_message_chunk", "messageId": "message-1", "content": {"type": "text", "text": "Built "}}}),
+            json.dumps({"type": "acp_session_update", "session_id": "session-1", "update": {"sessionUpdate": "tool_call", "toolCallId": "tool-1", "title": "write file"}}),
+            json.dumps({"type": "acp_session_update", "session_id": "session-1", "update": {"sessionUpdate": "agent_message_chunk", "messageId": "message-1", "content": {"type": "text", "text": "round one."}}}),
+        ]
+        self.assertEqual(authoring_execution._agent_history(lines), ["Built round one."])
+
+    def test_cursor_stream_json_assistant_deltas_are_retained_for_later_rounds(self):
+        from app.services import authoring_execution
+
+        lines = [
+            json.dumps({"type": "assistant", "session_id": "cursor-1", "message": {"content": [{"type": "text", "text": "Built "}]}}),
+            json.dumps({"type": "tool_call", "subtype": "completed", "call_id": "tool-1", "tool_call": {"writeToolCall": {"args": {"path": "index.html"}}}}),
+            json.dumps({"type": "assistant", "session_id": "cursor-1", "message": {"content": [{"type": "text", "text": "round one."}]}}),
+        ]
+        self.assertEqual(authoring_execution._agent_history(lines), ["Built round one."])
+
     def test_frozen_snapshot_resolves_all_structured_prompt_transports(self):
         from app.services import authoring_execution
 
@@ -965,7 +1105,7 @@ class AuthoringExecutionStateMachineTests(_AuthoringExecutionFixture):
         self.assertEqual(second.status_code, 202, second.text)
         self.wait_for_lane_status(draft, lane_set, lane["id"])
         record = json.loads(self.record_path.read_text(encoding="utf-8"))
-        self.assertIn("## Previous round 1 Codex messages", record["stdin"])
+        self.assertIn("## Previous round 1 Agent messages", record["stdin"])
         self.assertIn("Round one implementation summary.", record["stdin"])
 
     def test_later_round_rejects_and_restores_modified_prior_round_output(self):

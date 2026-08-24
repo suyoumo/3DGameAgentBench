@@ -116,6 +116,7 @@ class AuthoringExportWorkspaceTracerTests(unittest.TestCase):
                 if (path.endsWith('/export/preflight')) return response({state: 'ready_to_freeze', source_fingerprint_sha256: 'f'.repeat(64), blockers: [], warnings: []});
                 if (path.endsWith('/export/freeze')) return response(version, 201);
                 if (path.endsWith('/export/version-1/build')) return response({...version, state: 'ready', state_generation: 2, archive_sha256: 'z'.repeat(64), archive_size_bytes: 123, manifest_sha256: 'q'.repeat(64), download_name: 'author-kit-version-1.zip'});
+                if (path.endsWith('/task-package/export')) return response({package_id: 'package-1', draft_id: draft.id, folder_path: '/exports/package-1', zip_name: 'export-task.zip', zip_size_bytes: 456, build_count: 1, checkpoint_count: 1, manifest_sha256: 'p'.repeat(64), file_count: 12, total_bytes: 3456}, 201);
                 return response(draft);
             };
         })()""")
@@ -160,6 +161,33 @@ class AuthoringExportWorkspaceTracerTests(unittest.TestCase):
                 "/api/drafts/export-draft/lane-sets/export-set/export/freeze",
                 "/api/drafts/export-draft/lane-sets/export-set/export/version-1/build",
             ])
+        finally:
+            context.close()
+
+    def test_complete_task_package_exposes_folder_and_zip_download(self):
+        context, page = self._page()
+        try:
+            self.assertEqual(
+                page.locator("[data-ui='harness-build-item-summary'] .lane-state-chip").inner_text(),
+                "第 1 轮：已完成",
+            )
+            workspace = page.locator("[data-ui='task-package-workspace']")
+            self.assertEqual(workspace.count(), 1)
+            workspace.get_by_role("button", name="导出整套任务包（文件夹 + ZIP）").click()
+            result = workspace.locator("[data-ui='task-package-result']")
+            result.wait_for()
+            self.assertIn("/exports/package-1", result.inner_text())
+            self.assertIn("1 个 Build，1 个 Checkpoint", workspace.inner_text())
+            link = result.get_by_role("link", name="下载整套任务包 ZIP")
+            self.assertEqual(link.get_attribute("download"), "export-task.zip")
+            self.assertTrue(link.get_attribute("href").endswith(
+                "/api/drafts/export-draft/task-package/package-1/download"
+            ))
+            requests = page.evaluate("window.__exportRequests")
+            self.assertTrue(any(
+                request["method"] == "POST" and request["path"].endswith("/task-package/export")
+                for request in requests
+            ))
         finally:
             context.close()
 

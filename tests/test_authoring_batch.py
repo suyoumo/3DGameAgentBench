@@ -1,0 +1,204 @@
+import asyncio
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.database import Base, get_db
+from app.main import app
+from app.models import AuthoringBatchSource, AuthoringBatchTarget
+from app.services import authoring_adapters, authoring_batch
+
+
+def _write_game(root: Path, name: str, *, family: str = "round") -> Path:
+    game = root / name
+    game.mkdir(parents=True)
+    for position in range(1, 6):
+        filename = (
+            f"round{position}_prompt.md"
+            if family == "round"
+            else f"c{position}_model_input.md"
+        )
+        (game / filename).write_text(
+            f"Round {position}: build in C:\\legacy\\{name}\\round{position}",
+            encoding="utf-8",
+        )
+    (game / "00_design.md").write_text("Shared design context", encoding="utf-8")
+    (game / "root-input.json").write_text('{"fixture": true}', encoding="utf-8")
+    (game / "assets").mkdir()
+    (game / "assets" / "sprite.bin").write_bytes(b"sprite")
+    (game / "seed").mkdir()
+    (game / "seed" / "index.html").write_text("seed", encoding="utf-8")
+    return game
+
+
+class AuthoringBatchScannerTests(unittest.TestCase):
+    def test_scanner_normalizes_both_prompt_families_and_preserves_payloads(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "prompt-root"
+            root.mkdir()
+            first = _write_game(root, "alpha", family="round")
+            _write_game(root, "beta", family="change")
+            before = {
+                path.relative_to(root).as_posix(): path.read_bytes()
+                for path in root.rglob("*")
+                if path.is_file()
+            }
+
+            resolved, collection_key, games = authoring_batch.scan_source_root(str(root))
+
+            self.assertEqual(resolved, root.resolve())
+            self.assertEqual(len(collection_key), 64)
+            self.assertEqual([game.game_key for game in games], ["alpha", "beta"])
+            self.assertEqual([game.round_count for game in games], [5, 5])
+            self.assertEqual(games[0].prompt_files[0].relative, "round1_prompt.md")
+            self.assertEqual(games[1].prompt_files[-1].relative, "c5_model_input.md")
+            self.assertEqual(games[0].context_files[0].relative, "00_design.md")
+            self.assertEqual(
+                {item.relative for item in games[0].payload_files},
+                {"root-input.json", "assets/sprite.bin", "seed/index.html"},
+            )
+            self.assertEqual(games[0].workspace_roots, ("assets", "root-input.json"))
+            self.assertEqual(games[0].seed_root, "seed")
+            self.assertEqual(games[0].warnings, ("legacy_workspace_paths",))
+            self.assertTrue(first.is_dir())
+            after = {
+                path.relative_to(root).as_posix(): path.read_bytes()
+                for path in root.rglob("*")
+                if path.is_file()
+            }
+            self.assertEqual(after, before)
+
+    def test_scanner_rejects_gaps_before_creating_any_bundle(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "prompt-root"
+            game = root / "gap"
+            game.mkdir(parents=True)
+            for position in (1, 2, 4, 5, 6):
+                (game / f"round{position}_prompt.md").write_text("prompt", encoding="utf-8")
+
+            with self.assertRaisesRegex(authoring_batch.AuthoringBatchError, "source_round_sequence_invalid"):
+                authoring_batch.scan_source_root(str(root))
+
+
+class AuthoringBatchAPITests(unittest.TestCase):
+    def setUp(self):
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary_directory.name)
+        self.source_root = self.root / "prompt-root"
+        self.source_root.mkdir()
+        _write_game(self.source_root, "alpha")
+        _write_game(self.source_root, "beta", family="change")
+        self.engine = create_async_engine(f"sqlite+aiosqlite:///{self.root / 'batch.db'}")
+        self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
+
+        async def setup_database():
+            async with self.engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+
+        async def override_get_db():
+            async with self.sessions() as session:
+                yield session
+
+        asyncio.run(setup_database())
+        app.dependency_overrides[get_db] = override_get_db
+        self.batch_session_patch = patch.object(authoring_batch, "async_session", self.sessions)
+        self.batch_session_patch.start()
+        self.client = TestClient(app)
+
+    def tearDown(self):
+        self.client.close()
+        self.batch_session_patch.stop()
+        app.dependency_overrides.pop(get_db, None)
+        asyncio.run(self.engine.dispose())
+        self.temporary_directory.cleanup()
+
+    def test_start_freezes_sources_and_creates_game_harness_matrix(self):
+        sandbox = self.root / "sandbox"
+        with patch.object(authoring_batch.settings, "sandbox_dir", sandbox), patch.object(
+            authoring_batch, "_adapter_is_eligible", new=AsyncMock(return_value=True)
+        ), patch.object(authoring_batch, "schedule_batch") as schedule:
+            response = self.client.post("/api/drafts/batches", json={
+                "root_path": str(self.source_root),
+                "parser_adapter_id": "fixture-parser",
+                "target_adapter_ids": ["fixture-one", "fixture-two"],
+                "game_keys": ["alpha", "beta"],
+                "concurrency": 2,
+            })
+
+        self.assertEqual(response.status_code, 201, response.text)
+        body = response.json()
+        self.assertEqual(body["status"], "queued")
+        self.assertEqual(len(body["targets"]), 4)
+        self.assertEqual(
+            {(item["game_key"], item["adapter_id"]) for item in body["targets"]},
+            {
+                ("alpha", "fixture-one"), ("alpha", "fixture-two"),
+                ("beta", "fixture-one"), ("beta", "fixture-two"),
+            },
+        )
+        schedule.assert_called_once_with(body["id"])
+
+        async def inspect_sources():
+            async with self.sessions() as session:
+                return list((await session.execute(select(AuthoringBatchSource))).scalars())
+
+        sources = asyncio.run(inspect_sources())
+        self.assertEqual(len(sources), 2)
+        for source in sources:
+            bundle = Path(source.bundle_path)
+            self.assertTrue((bundle / "bundle.json").is_file())
+            manifest = json.loads((bundle / "bundle.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["source_fingerprint"], source.source_fingerprint)
+            self.assertTrue((bundle / "content" / "root-input.json").is_file())
+        self.assertFalse(any(path.name.startswith(".arena") for path in self.source_root.rglob("*")))
+
+    def test_batch_failure_marks_all_nonterminal_targets(self):
+        async def exercise():
+            async with self.sessions() as session:
+                with patch.object(authoring_batch.settings, "sandbox_dir", self.root / "sandbox"), patch.object(
+                    authoring_batch, "_adapter_is_eligible", new=AsyncMock(return_value=True)
+                ), patch.object(authoring_batch, "schedule_batch"):
+                    created = await authoring_batch.start_batch(session, authoring_batch.AuthoringBatchStartRequest(
+                        root_path=str(self.source_root),
+                        parser_adapter_id="fixture-parser",
+                        target_adapter_ids=["fixture-one"],
+                        game_keys=["alpha"],
+                        concurrency=1,
+                    ))
+            with patch.object(
+                authoring_batch,
+                "_prepare_game_targets",
+                new=AsyncMock(side_effect=authoring_batch.AuthoringBatchError("fixture_failure")),
+            ):
+                await authoring_batch._run_batch(created["id"])
+            async with self.sessions() as session:
+                batch = await authoring_batch.get_batch(session, created["id"])
+                target = await session.scalar(select(AuthoringBatchTarget))
+                return batch, target
+
+        batch, target = asyncio.run(exercise())
+        self.assertEqual(batch["status"], "failed")
+        self.assertEqual(batch["error_code"], "fixture_failure")
+        self.assertEqual(target.status, "failed")
+        self.assertEqual(target.error_code, "fixture_failure")
+
+
+class GeminiAuthoringAdapterTests(unittest.TestCase):
+    def test_gemini_cli_is_registered_for_authoring_only(self):
+        spec = authoring_adapters.get_authoring_adapter_spec("geminicli+default")
+        self.assertIsNotNone(spec)
+        self.assertEqual(spec.binary, "gemini")
+        self.assertEqual(spec.prompt_transport, "argv_after_flag")
+        self.assertEqual(spec.prompt_flag, "-p")
+        self.assertIn("--output-format", spec.argv)
+        self.assertIn("GEMINI_API_KEY", spec.environment_allowlist)
+
+
+if __name__ == "__main__":
+    unittest.main()

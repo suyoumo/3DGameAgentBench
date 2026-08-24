@@ -736,6 +736,19 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
         finally:
             context.close()
 
+    def test_task_package_import_controls_offer_zip_and_local_folder(self):
+        context, page = self._page(drafts=[], open_first=False)
+        try:
+            self.assertTrue(page.get_by_role("button", name="导入任务包 ZIP").is_visible())
+            folder = page.get_by_label("任务包文件夹路径")
+            folder_button = page.get_by_role("button", name="导入文件夹")
+            self.assertTrue(folder.is_visible())
+            self.assertTrue(folder_button.is_disabled())
+            folder.fill("C:\\exports\\arena-task-package")
+            self.assertTrue(folder_button.is_enabled())
+        finally:
+            context.close()
+
     def test_authoring_chrome_is_compact_and_reaches_primary_work_above_fold(self):
         context, page = self._page(drafts=[self._draft("compact-draft", "Compact draft")], open_first=False)
         try:

@@ -200,6 +200,79 @@ class AuthoringImportResponse(AuthoringImportDocument):
     adapter_version: str
 
 
+class AuthoringBatchScanRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    root_path: str = Field(min_length=1, max_length=4096)
+
+
+class AuthoringBatchScanGameResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    game_key: str
+    source_fingerprint: str
+    round_count: int
+    prompt_files: list[str]
+    context_files: list[str]
+    payload_file_count: int
+    payload_bytes: int
+    warnings: list[str] = Field(default_factory=list)
+    source_id: str | None = None
+    draft_id: str | None = None
+
+
+class AuthoringBatchScanResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    root_path: str
+    collection_key: str
+    game_count: int
+    round_count: int
+    games: list[AuthoringBatchScanGameResponse]
+
+
+class AuthoringBatchStartRequest(AuthoringBatchScanRequest):
+    parser_adapter_id: str = Field(min_length=1, max_length=200)
+    target_adapter_ids: list[str] = Field(min_length=1, max_length=10)
+    game_keys: list[str] = Field(default_factory=list, max_length=200)
+    concurrency: int = Field(default=2, ge=1, le=3)
+
+
+class AuthoringBatchTargetResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    game_key: str
+    source_fingerprint: str
+    adapter_id: str
+    status: str
+    draft_id: str | None = None
+    lane_set_id: str | None = None
+    lane_id: str | None = None
+    current_round: int
+    total_rounds: int
+    error_code: str | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+
+
+class AuthoringBatchResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    source_root: str
+    parser_adapter_id: str
+    target_adapter_ids: list[str]
+    concurrency: int
+    status: str
+    cancel_requested: bool
+    error_code: str | None = None
+    created_at: datetime
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    targets: list[AuthoringBatchTargetResponse]
+
+
 class DraftRevisionPayload(BaseModel):
     base_revision: int
 
@@ -250,12 +323,24 @@ class DraftSnapshotResponse(DraftSummaryResponse):
     issues: list[DraftIssueResponse]
 
 
+class AuthoringAdapterSetupGuideResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    harness_label: str
+    install_commands: list[str] = Field(default_factory=list)
+    configuration_steps: list[str] = Field(default_factory=list)
+    verification_commands: list[str] = Field(default_factory=list)
+    docs_url: str | None = None
+    notes: list[str] = Field(default_factory=list)
+
+
 class AuthoringAdapterStatusResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str
     display_name: str
     kind: str
+    checked: bool = True
     available: bool
     eligible: bool = False
     execution_eligible: bool = False
@@ -263,6 +348,7 @@ class AuthoringAdapterStatusResponse(BaseModel):
     reason: str | None = None
     version: str | None = None
     capabilities: dict[str, bool] = Field(default_factory=dict)
+    setup: AuthoringAdapterSetupGuideResponse
 
 
 class AuthoringAdapterDiscoveryResponse(BaseModel):
@@ -291,7 +377,14 @@ class AuthoringLaneSetupRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     base_revision: int
-    selections: list[AuthoringLaneSelection] = Field(min_length=1, max_length=2)
+    selections: list[AuthoringLaneSelection] = Field(min_length=1, max_length=10)
+
+
+class AuthoringHarnessBuildRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    base_revision: int
+    selection: AuthoringLaneSelection
 
 
 class AuthoringLaneAdapterResponse(BaseModel):
@@ -680,3 +773,34 @@ class AuthoringExportHandoffResponse(BaseModel):
     source_fingerprint_sha256: str
     task: AuthoringExportHandoffTaskResponse
     lanes: list[AuthoringExportHandoffLaneResponse]
+
+
+class AuthoringTaskPackageExportResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    package_id: str
+    draft_id: str
+    folder_path: str
+    zip_name: str
+    zip_size_bytes: int
+    build_count: int
+    checkpoint_count: int
+    manifest_sha256: str
+    file_count: int
+    total_bytes: int
+
+
+class AuthoringTaskPackageFolderImportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    folder_path: str = Field(min_length=1, max_length=4096)
+
+
+class AuthoringTaskPackageImportResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    package_id: str
+    draft_id: str
+    title: str
+    build_count: int
+    checkpoint_count: int

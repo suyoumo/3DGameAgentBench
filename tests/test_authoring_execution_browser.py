@@ -128,7 +128,7 @@ class AuthoringExecutionPublicContractBrowserTests(unittest.TestCase):
             )
             page.get_by_role("button", name="\u914d\u7f6e Harness \u4e0e Model").click()
             page.locator("article.execution-lane-card[data-lane='lane-1']").wait_for()
-            page.get_by_role("heading", name="Lane 1 · Fixture Built-in").wait_for()
+            page.get_by_role("heading", name="Harness Build 1 · Fixture Built-in").wait_for()
             self.assertEqual(page.locator("article.execution-lane-card").count(), 1)
             self.assertEqual(page.locator("[data-ui='start-round']").count(), 1)
             rendered = page.locator("body").inner_text()
@@ -224,6 +224,39 @@ class AuthoringExecutionWorkspaceBrowserTests(AuthoringExecutionPublicContractBr
                         self.assertIn("第 1 轮构建失败", conversation.locator("[data-ui='conversation-result']").inner_text())
                 finally:
                     context.close()
+
+    def test_build_conversation_renders_cursor_stream_json(self):
+        lane_set = self._public_lane_set()
+        lane_set["lanes"][0]["adapter"].update({"id": "cursor+default", "display_name": "Cursor + Default Model"})
+        execution = {
+            "status": "succeeded", "next_round_position": 2,
+            "attempts": [{
+                "id": "cursor-attempt", "attempt_ordinal": 1, "round_position": 1, "status": "succeeded",
+                "log_tail": [
+                    json.dumps({"type": "assistant", "session_id": "cursor-session", "message": {"content": [{"type": "text", "text": "Built "}]}}),
+                    json.dumps({"type": "tool_call", "subtype": "started", "call_id": "cursor-tool", "tool_call": {"writeToolCall": {"args": {"path": "index.html", "fileText": "<html>"}}}}),
+                    json.dumps({"type": "tool_call", "subtype": "completed", "call_id": "cursor-tool", "tool_call": {"writeToolCall": {"args": {"path": "index.html"}, "result": {"success": {"path": "index.html"}}}}}),
+                    json.dumps({"type": "assistant", "session_id": "cursor-session", "message": {"content": [{"type": "text", "text": "with Cursor."}]}}),
+                    json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "Built with Cursor.", "session_id": "cursor-session"}),
+                ],
+            }],
+            "checkpoints": [],
+        }
+        context, page = self._page(lane_set=lane_set, execution=execution, adapters=self._public_adapters())
+        try:
+            draft = self._draft()
+            page.evaluate("([key, value]) => localStorage.setItem(key, JSON.stringify(value))", [
+                f"authoring-lane-set:{draft['id']}:{draft['revision']}",
+                {"version": 1, "lane_set_id": lane_set["id"], "expected_lane_count": 1, "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": ["cursor+default"]},
+            ])
+            page.get_by_role("button", name="配置 Harness 与 Model").click()
+            conversation = page.locator("[data-ui='build-conversation']"); conversation.wait_for()
+            self.assertIn("Built with Cursor.", conversation.inner_text())
+            self.assertEqual(conversation.locator("[data-message-role='assistant'] .build-message-badge").inner_text(), "Cursor")
+            self.assertEqual(conversation.locator("[data-event-id='cursor-tool']").count(), 1)
+            self.assertIn("Edit · index.html", conversation.locator("[data-event-id='cursor-tool'] summary").inner_text())
+        finally:
+            context.close()
 
     def test_history_conversation_switching_and_checkpoint_rebuild_controls(self):
         lane_set = self._public_lane_set()

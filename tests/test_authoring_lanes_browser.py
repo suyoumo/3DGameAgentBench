@@ -23,7 +23,7 @@ UI_CONSIDERATIONS_MATRIX = (
     {"id": "UI2-01", "viewport": {"width": 1280, "height": 800}, "fixture": {"selection": 0}, "actions": ["open"], "observable": "unselected lane", "expectation": "primary disabled", "negative": {"selection": 1}},
     {"id": "UI2-02", "viewport": {"width": 1280, "height": 800}, "fixture": {"registry": "unavailable"}, "actions": ["open"], "observable": "unavailable registry", "expectation": "没有可用于初始化的适配器", "negative": {"registry": "available"}},
     {"id": "UI2-03", "viewport": {"width": 1280, "height": 800}, "fixture": {"scoring": "missing"}, "actions": ["open"], "observable": "incomplete scoring", "expectation": "评分点信息不完整", "negative": {"scoring": "many"}},
-    {"id": "UI2-04", "viewport": {"width": 1280, "height": 800}, "fixture": {"hold": "adapters"}, "actions": ["open"], "observable": "adapter loading", "expectation": "正在检查已注册适配器与安全能力…", "negative": {"hold": None}},
+    {"id": "UI2-04", "viewport": {"width": 1280, "height": 800}, "fixture": {"hold": "adapters"}, "actions": ["open"], "observable": "adapter loading", "expectation": "正在读取 Harness 与 Model 清单…", "negative": {"hold": None}},
     {"id": "UI2-05", "viewport": {"width": 1280, "height": 800}, "fixture": {"hold": "setup"}, "actions": ["select", "initialize"], "observable": "setup loading", "expectation": "正在为 1 个适配器创建独立工作区并记录来源…", "negative": {"hold": None}},
     {"id": "UI2-06", "viewport": {"width": 1280, "height": 800}, "fixture": {"hold": "adapters", "reset_on_return": False}, "actions": ["open", "return"], "observable": "preserved lane", "expectation": "session preserved", "negative": {"hold": None, "reset_on_return": True}},
     {"id": "UI2-07", "viewport": {"width": 1280, "height": 800}, "fixture": {"error": "adapters"}, "actions": ["open"], "observable": "adapter error", "expectation": "不会创建任何 Lane", "negative": {"error": None}},
@@ -38,7 +38,7 @@ UI_CONSIDERATIONS_MATRIX = (
     {"id": "UI2-16", "viewport": {"width": 680, "height": 800}, "fixture": {"long": "collections"}, "actions": ["open"], "observable": "contained collections", "expectation": "no page overflow", "negative": {"long": None}},
     {"id": "UI2-17", "viewport": {"width": 680, "height": 800}, "fixture": {"long": "structured"}, "actions": ["open", "details"], "observable": "contained values", "expectation": "Fixture Built-in long", "negative": {"long": None}},
     {"id": "UI2-18", "viewport": {"width": 680, "height": 800}, "fixture": {"rounds": 12}, "actions": ["open"], "observable": "narrow rail", "expectation": "第 12 轮", "negative": {"rounds": 1}},
-    {"id": "UI2-19", "viewport": {"width": 1280, "height": 800}, "fixture": {"selection": 3}, "actions": ["select"], "observable": "selection limit", "expectation": "最多只能比较 2 个适配器", "negative": {"selection": 2}},
+    {"id": "UI2-19", "viewport": {"width": 1280, "height": 800}, "fixture": {"selection": 3}, "actions": ["select"], "observable": "selection limit", "expectation": "初始化只显示 1 个构建配置", "negative": {"selection": 0}},
     {"id": "UI2-20", "viewport": {"width": 1280, "height": 800}, "fixture": {"lanes": 2}, "actions": ["open"], "observable": "lane cardinality", "expectation": "Lane 2", "negative": {"lanes": 1}},
     {"id": "UI2-21", "viewport": {"width": 1280, "height": 800}, "fixture": {"points": "zero-one-many"}, "actions": ["open"], "observable": "point cardinality", "expectation": "预期可观察结果", "negative": {"points": "zero"}},
     {"id": "UI2-22", "viewport": {"width": 680, "height": 800}, "fixture": {"long": "identity"}, "actions": ["select"], "observable": "long identity", "expectation": "fixture-cli", "negative": {"long": None}},
@@ -117,7 +117,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             }],
         }
 
-    def _page(self, *, draft=None, drafts=None, lane_set=None, lane_sets=None, adapters=None, hold=None, responses=None):
+    def _page(self, *, draft=None, drafts=None, lane_set=None, lane_sets=None, lane_history=None, history_executions=None, adapters=None, hold=None, responses=None):
         context = self.browser.new_context(viewport={"width": 1280, "height": 800})
         page = context.new_page()
         document = draft or self._draft()
@@ -126,6 +126,8 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
         page.add_init_script("window.__laneDrafts = " + json.dumps({item["id"]: item for item in documents}))
         page.add_init_script("window.__laneSet = " + json.dumps(lane_set or self._lane_set()))
         page.add_init_script("window.__laneSets = " + json.dumps(lane_sets or {}))
+        page.add_init_script("window.__laneHistory = " + json.dumps(lane_history or []))
+        page.add_init_script("window.__laneHistoryExecutions = " + json.dumps(history_executions or {}))
         page.add_init_script("window.__laneHold = " + json.dumps(hold))
         page.add_init_script("window.__laneResponses = " + json.dumps(responses or {}))
         if adapters is not None:
@@ -156,16 +158,30 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
                     const activeDraft = draftMatch && window.__laneDrafts[draftMatch[1]];
                     if (activeDraft && !draftMatch[2]) return response(activeDraft);
                     if (activeDraft && draftMatch[2] === 'history') return response({items: [], has_more: false});
+                    if (activeDraft && draftMatch[2] === 'lane-set-history') return response(window.__laneHistory);
                     if (path === '/api/drafts/validate') return response([]);
                     const laneSet = window.__laneSets[activeDraft?.id] || window.__laneSet;
                     const defaultAdapters = {registry_status: 'available', adapters: [{id: 'fixture-built-in', display_name: 'Fixture Built-in', kind: 'built_in', available: true, eligible: true, version: 'fixture-cli 1.0', argv: ['--safe'], prompt_transport: 'stdin', cwd_binding: 'workspace', version_probe_argv: ['--version'], generation_parameters: {temperature: {min: 0, max: 1, step: 0.1}}, capabilities: {network: false}, environment_policy_id: 'fixture-policy', environment_allowlist: ['FIXTURE_MODE']} ]};
-                    const configured = kind => window.__laneResponses[kind] && new Response(JSON.stringify(window.__laneResponses[kind].body || {}), {status: window.__laneResponses[kind].status, headers: {'Content-Type': 'application/json'}});
+                    const configured = kind => {
+                        const configuredResponse = window.__laneResponses[kind];
+                        if (!configuredResponse) return null;
+                        return new Response(configuredResponse.status === 204 ? null : JSON.stringify(configuredResponse.body || {}), {status: configuredResponse.status, headers: {'Content-Type': 'application/json'}});
+                    };
+                    if (activeDraft && draftMatch[2]?.startsWith('adapters/')) {
+                        const adapterId = decodeURIComponent(draftMatch[2].slice('adapters/'.length));
+                        const source = (window.__laneAdapters || defaultAdapters).adapters.find(item => item.id === adapterId);
+                        return configured('adapter') || (source ? response({...source, checked: true}) : new Response('', {status: 404}));
+                    }
                     if (activeDraft && draftMatch[2] === 'adapters' && configured('adapters')) return configured('adapters');
                     if (activeDraft && draftMatch[2] === 'lane-sets' && options.method !== 'POST' && configured('current')) return configured('current');
                     if (activeDraft && draftMatch[2] === 'lane-sets' && options.method === 'POST' && configured('setup')) return configured('setup');
+                    if (activeDraft && draftMatch[2]?.startsWith('lane-sets/') && draftMatch[2].endsWith('/builds') && options.method === 'POST' && configured('add_build')) return configured('add_build');
+                    if (activeDraft && draftMatch[2]?.match(/^lane-sets\\/[^/]+\\/lanes\\/[^/]+$/) && options.method === 'DELETE' && configured('delete_build')) return configured('delete_build');
                     if (activeDraft && draftMatch[2]?.startsWith('lane-sets/') && configured('reopen')) return configured('reopen');
                     if (activeDraft && draftMatch[2] === 'adapters') return maybeHold('adapters', window.__laneAdapters || defaultAdapters) || response(window.__laneAdapters || defaultAdapters);
                     if (activeDraft && draftMatch[2] === 'lane-sets' && options.method === 'POST') return maybeHold('setup', laneSet) || response(laneSet);
+                    const executionMatch = activeDraft && draftMatch[2]?.match(/^lane-sets\\/([^/]+)\\/execution$/);
+                    if (executionMatch && window.__laneHistoryExecutions[executionMatch[1]]) return response(window.__laneHistoryExecutions[executionMatch[1]]);
                     if (activeDraft && draftMatch[2]?.startsWith('lane-sets/')) return maybeHold('reopen', laneSet) || response(laneSet);
                     return new Response('', {status: 404});
                 };
@@ -176,6 +192,14 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
         page.get_by_role("button", name=document["title"], exact=True).click()
         page.get_by_role("button", name="配置 Harness 与 Model").wait_for()
         return context, page
+
+    @staticmethod
+    def _expand_harness_build(page, lane_id="lane-1"):
+        item = page.locator(f"[data-ui='harness-build-item'][data-lane='{lane_id}']")
+        item.wait_for()
+        if not item.evaluate("element => element.open"):
+            item.locator(":scope > [data-ui='harness-build-item-summary']").click()
+        return item
 
     @staticmethod
     def _saved_ready_draft():
@@ -224,7 +248,51 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
         finally:
             context.close()
 
-    def test_codex_harness_exposes_models_as_separate_choices_for_both_configurations(self):
+    def test_build_stage_lists_registry_immediately_and_probes_only_selected_adapter(self):
+        unchecked = {
+            "registry_status": "available",
+            "adapters": [{
+                "id": "fixture-built-in",
+                "display_name": "Fixture Built-in",
+                "kind": "built_in",
+                "checked": False,
+                "available": False,
+                "eligible": False,
+                "execution_eligible": False,
+                "reason": "not_checked",
+                "capabilities": {"network": False},
+            }],
+        }
+        checked = {
+            **unchecked["adapters"][0],
+            "checked": True,
+            "available": True,
+            "eligible": True,
+            "execution_eligible": True,
+            "reason": None,
+            "version": "fixture-cli 1.0",
+        }
+        context, page = self._page(
+            adapters=unchecked,
+            responses={"adapter": {"status": 200, "body": checked}},
+        )
+        try:
+            page.get_by_role("button", name="配置 Harness 与 Model").click()
+            harness = page.locator("[data-ui='lane-harness-select-1']")
+            harness.wait_for()
+            initial_requests = page.evaluate("window.__laneRequests.map(item => item.url)")
+            self.assertTrue(any("probe=false" in url for url in initial_requests))
+            self.assertFalse(any("/adapters/fixture-built-in" in url for url in initial_requests))
+
+            harness.select_option("fixture-built-in")
+            page.get_by_text("Fixture Built-in 检测通过。").wait_for()
+            requests = page.evaluate("window.__laneRequests.map(item => item.url)")
+            self.assertEqual(sum("/adapters/fixture-built-in" in url for url in requests), 1)
+            self.assertFalse(page.get_by_role("button", name="开始构建").is_disabled())
+        finally:
+            context.close()
+
+    def test_codex_harness_exposes_models_in_the_single_initial_configuration(self):
         adapters = {"registry_status": "available", "adapters": [
             {**self._two_adapters()["adapters"][0], "id": "codex+gpt-5.6-sol", "display_name": "Codex + GPT-5.6-Sol"},
             {**self._two_adapters()["adapters"][1], "id": "codex+gpt-5.5", "display_name": "Codex + GPT-5.5"},
@@ -237,35 +305,250 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             self.assertIn("GPT-5.6-Sol", page.locator("[data-ui='lane-adapter-select-1']").inner_text())
             self.assertIn("GPT-5.5", page.locator("[data-ui='lane-adapter-select-1']").inner_text())
 
-            page.locator("[data-ui='lane-harness-select-2']").select_option("codex")
-            self.assertEqual(page.locator("[data-ui='lane-harness-select-2']").input_value(), "codex")
-            self.assertEqual(page.locator("[data-ui='lane-adapter-select-2']").input_value(), "codex+gpt-5.5")
-            self.assertEqual(page.evaluate("draftState.laneSelection"), ["codex+gpt-5.6-sol", "codex+gpt-5.5"])
+            self.assertEqual(page.locator("[data-ui='lane-harness-select-2']").count(), 0)
+            self.assertEqual(page.locator("[data-ui='lane-adapter-select-2']").count(), 0)
         finally:
             context.close()
 
-    def test_two_lane_selection_initializes_reloads_and_server_get_reopens(self):
-        context, page = self._page(lane_set=self._two_lane_set(), adapters=self._two_adapters())
+    def test_cursor_cli_and_backend_are_separate_harness_choices(self):
+        adapters = {"registry_status": "available", "adapters": [
+            {**self._two_adapters()["adapters"][0], "id": "codex+gpt-5.6-sol", "display_name": "Codex + GPT-5.6-Sol"},
+            {**self._two_adapters()["adapters"][1], "id": "cursor+default", "display_name": "Cursor CLI + Default Model"},
+            {**self._two_adapters()["adapters"][1], "id": "cursor-backend+default", "display_name": "Cursor Backend + Default Model"},
+        ]}
+        context, page = self._page(adapters=adapters)
+        try:
+            page.get_by_role("button", name="配置 Harness 与 Model").click()
+            page.locator("[data-ui='lane-harness-select-1']").select_option("cursor")
+            self.assertEqual(page.locator("[data-ui='lane-adapter-select-1']").input_value(), "cursor+default")
+            self.assertIn("Default Model", page.locator("[data-ui='lane-adapter-select-1']").inner_text())
+            self.assertEqual(page.evaluate("draftState.laneSelection"), ["cursor+default"])
+            page.locator("[data-ui='lane-harness-select-1']").select_option("cursor-backend")
+            self.assertEqual(page.locator("[data-ui='lane-adapter-select-1']").input_value(), "cursor-backend+default")
+            self.assertEqual(page.evaluate("draftState.laneSelection"), ["cursor-backend+default"])
+        finally:
+            context.close()
+
+    def test_single_lane_selection_initializes_reloads_and_server_get_reopens(self):
+        context, page = self._page(lane_set=self._lane_set(), adapters=self._two_adapters())
         try:
             page.get_by_role("button", name="配置 Harness 与 Model").click()
             page.locator("[data-ui='lane-adapter-select-1']").select_option("fixture-built-in")
-            page.locator("[data-ui='lane-adapter-select-2']").select_option("fixture-second")
-            page.get_by_role("button", name="开始 2 套对比构建").click()
-            page.locator("article.execution-lane-card[data-lane='lane-2']").wait_for()
+            page.get_by_role("button", name="开始构建").click()
+            self._expand_harness_build(page)
+            page.locator("article.execution-lane-card[data-lane='lane-1']").wait_for()
             post = next(request for request in page.evaluate("window.__laneRequests") if request["method"] == "POST" and request["path"].endswith("/lane-sets"))
-            self.assertEqual([item["adapter_id"] for item in json.loads(post["body"])["selections"]], ["fixture-built-in", "fixture-second"])
+            self.assertEqual([item["adapter_id"] for item in json.loads(post["body"])["selections"]], ["fixture-built-in"])
             raw_binding = page.evaluate("localStorage.getItem('authoring-lane-set:lane-draft:7')")
             self.assertTrue(raw_binding.startswith("{"), "setup must persist an explicit versioned binding")
             binding = json.loads(raw_binding)
-            self.assertEqual(binding["expected_lane_count"], 2)
-            self.assertEqual(binding["adapter_ids"], ["fixture-built-in", "fixture-second"])
-            self.assertEqual(page.locator("article.execution-lane-card").count(), 2)
+            self.assertEqual(binding["expected_lane_count"], 1)
+            self.assertEqual(binding["adapter_ids"], ["fixture-built-in"])
+            self.assertEqual(page.locator("article.execution-lane-card").count(), 1)
             page.reload(wait_until="networkidle")
             page.get_by_role("button", name="构建题目").click()
             page.get_by_role("button", name="Lane-ready task").click()
             page.get_by_role("button", name="配置 Harness 与 Model").click()
-            page.locator("article.execution-lane-card[data-lane='lane-2']").wait_for()
+            self._expand_harness_build(page)
+            page.locator("article.execution-lane-card[data-lane='lane-1']").wait_for()
+            self.assertEqual(page.locator("article.execution-lane-card").count(), 1)
+        finally:
+            context.close()
+
+    def test_existing_build_can_add_second_harness_build_without_restarting_first(self):
+        context, page = self._page(
+            lane_set=self._lane_set(),
+            adapters=self._two_adapters(),
+            responses={"add_build": {"status": 200, "body": self._two_lane_set()}},
+        )
+        try:
+            page.get_by_role("button", name="配置 Harness 与 Model").click()
+            page.locator("[data-ui='lane-adapter-select-1']").select_option("fixture-built-in")
+            page.get_by_role("button", name="开始构建").click()
+            page.locator("[data-ui='harness-build-item-summary']", has_text="Harness Build 1 · fixture-built-in").wait_for()
+
+            build_list = page.locator("[data-ui='harness-build-list']")
+            self.assertEqual(build_list.locator(":scope > *").count(), 2)
+            self.assertEqual(build_list.locator(":scope > *").last.get_attribute("data-ui"), "harness-build-controls")
+            page.get_by_role("button", name="新建 Harness Build").click()
+            self.assertEqual(build_list.locator(":scope > *").last.get_attribute("data-ui"), "harness-build-controls")
+            page.locator("[data-ui='new-build-harness-select']").select_option("fixture-second")
+            self.assertEqual(page.locator("[data-ui='new-build-model-select']").input_value(), "fixture-second")
+            page.locator("[data-ui='create-harness-build']").click()
+            page.locator("[data-ui='harness-build-item-summary']", has_text="Harness Build 2 · fixture-second").wait_for()
+
             self.assertEqual(page.locator("article.execution-lane-card").count(), 2)
+            self._expand_harness_build(page, "lane-2")
+            self.assertIn("第 1 / 5 轮", page.locator("article.execution-lane-card[data-lane='lane-2']").inner_text())
+            request = next(item for item in page.evaluate("window.__laneRequests") if item["method"] == "POST" and item["path"].endswith("/builds"))
+            self.assertEqual(json.loads(request["body"])["selection"]["adapter_id"], "fixture-second")
+            binding = page.evaluate("JSON.parse(localStorage.getItem('authoring-lane-set:lane-draft:7'))")
+            self.assertEqual(binding["adapter_ids"], ["fixture-built-in", "fixture-second"])
+        finally:
+            context.close()
+
+    def test_previous_revision_build_stays_visible_before_the_current_build(self):
+        draft = self._draft()
+        draft["round_count"] = 8
+        draft["rounds"] = [{
+            "id": f"round-{index}", "turn_type": "build", "prompt": f"Operate {index}",
+            "scoring_points": [{"id": f"point-{index}", "point_id": f"P-{index}", "category": "new", "operation": f"Operate {index}", "expected_result": f"Observe {index}"}],
+        } for index in range(1, 9)]
+        current = self._lane_set()
+        current.update({"id": "lane-set-current", "created_at": "2026-08-24T08:20:19Z"})
+        current["lanes"][0]["created_at"] = "2026-08-24T08:20:19Z"
+
+        historical = json.loads(json.dumps(current))
+        historical.update({"id": "lane-set-history", "draft_revision": 6, "created_at": "2026-08-22T18:41:55Z"})
+        historical["frozen_snapshot"].update({"revision": 6, "rounds": draft["rounds"]})
+        historical["lanes"][0].update({"id": "lane-history", "created_at": "2026-08-22T18:41:55Z"})
+        checkpoints = [{
+            "id": f"checkpoint-{index}", "round_position": index, "attempt_id": f"attempt-{index}",
+            "prompt_sha256": "a" * 64, "manifest_sha256": "b" * 64, "artifact_sha256": f"{index:x}" * 64,
+            "entry_path": f"rounds/cp{index}/index.html", "file_count": index, "publish_state": "ready",
+            "preview_url": f"http://127.0.0.1:8401/authoring-checkpoints/lane-set-history/lane-history/checkpoint-{index}/rounds/cp{index}/index.html",
+        } for index in range(1, 9)]
+        historical_execution = {
+            "lane_set_id": historical["id"], "draft_id": draft["id"], "draft_revision": 6,
+            "lanes": [{
+                "lane_id": "lane-history", "status": "succeeded", "next_round_position": 9,
+                "state_generation": 8, "active_attempt_id": None, "attempts": [], "checkpoints": checkpoints,
+                "available_actions": [], "blocking_reason": None, "preview_url": checkpoints[-1]["preview_url"],
+            }],
+        }
+        context, page = self._page(
+            draft=draft,
+            lane_set=current,
+            lane_history=[historical, current],
+            history_executions={historical["id"]: historical_execution},
+            adapters=self._two_adapters(),
+            responses={"current": {"status": 200, "body": current}},
+        )
+        try:
+            page.get_by_role("button", name="配置 Harness 与 Model").click()
+            page.locator("[data-ui='harness-build-item-summary']", has_text="Harness Build 1 · fixture-built-in").wait_for()
+            page.locator("[data-ui='harness-build-item-summary']", has_text="Harness Build 2 · fixture-built-in").wait_for()
+            self._expand_harness_build(page, "lane-history")
+            self._expand_harness_build(page, "lane-1")
+            headings = page.locator("article.execution-lane-card h3").all_inner_texts()
+            self.assertEqual(headings, ["Harness Build 1 · fixture-built-in", "Harness Build 2 · fixture-built-in"])
+            first = page.locator("article.execution-lane-card").first
+            self.assertIn("修订版 6 · 已完成 8 / 8 轮", first.inner_text())
+            self.assertIn("历史记录 · 8 个 Checkpoint", first.inner_text())
+            self.assertEqual(first.locator("[data-ui='checkpoint-card']").count(), 8)
+            self.assertIn("Harness Builds（2）", page.locator("[data-ui='harness-build-list']").locator("xpath=preceding-sibling::*[1]").inner_text())
+            self.assertEqual(page.get_by_role("button", name="新建 Harness Build").count(), 1)
+        finally:
+            context.close()
+
+    def test_each_harness_build_is_a_collapsible_deletable_second_level_item(self):
+        context, page = self._page(
+            lane_set=self._lane_set(),
+            adapters=self._two_adapters(),
+            responses={"delete_build": {"status": 204}},
+        )
+        try:
+            page.get_by_role("button", name="配置 Harness 与 Model").click()
+            page.locator("[data-ui='lane-adapter-select-1']").select_option("fixture-built-in")
+            page.get_by_role("button", name="开始构建").click()
+            item = page.locator("[data-ui='harness-build-item']")
+            item.wait_for()
+            self.assertTrue(item.evaluate("element => element.open"))
+            self.assertTrue(item.locator("article.execution-lane-card").is_visible())
+
+            item.locator("[data-ui='harness-build-item-summary']").click()
+            self.assertFalse(item.evaluate("element => element.open"))
+            self.assertFalse(item.locator("article.execution-lane-card").is_visible())
+            item.locator("[data-ui='harness-build-item-summary']").click()
+            item.locator("[data-ui='delete-harness-build']").click()
+            dialog = page.locator("[data-ui='delete-harness-build-dialog']")
+            self.assertIn("Workspace、Attempt、Checkpoint 和人工复核都会被删除", dialog.inner_text())
+            dialog.get_by_role("button", name="确认删除 Build").click()
+            page.wait_for_function("() => window.__laneRequests.some(item => item.method === 'DELETE')")
+            deletion = next(item for item in page.evaluate("window.__laneRequests") if item["method"] == "DELETE")
+            self.assertEqual(deletion["path"], "/api/drafts/lane-draft/lane-sets/lane-set-1/lanes/lane-1")
+        finally:
+            context.close()
+
+    def test_new_build_picker_keeps_unavailable_harnesses_selectable_for_setup_help(self):
+        deepseek_setup = {
+            "harness_label": "DeepSeek Harness",
+            "install_commands": ["npm install -g @deepseek-ai/dsh"],
+            "configuration_steps": ["运行 dsh web，在 Web UI 中配置模型与凭据。"],
+            "verification_commands": ["dsh --version", 'dsh --profile headless "只回复 OK"'],
+            "docs_url": "https://github.com/deepseek-ai/deepseek-harness",
+            "notes": ["第二条验证命令会真实调用模型。"],
+        }
+        adapters = {"registry_status": "available", "adapters": [
+            self._two_adapters()["adapters"][0],
+            {**self._two_adapters()["adapters"][1], "id": "cursor+default", "display_name": "Cursor CLI + Default Model", "available": False, "eligible": False, "version": None, "reason": "version_probe_failed"},
+            {**self._two_adapters()["adapters"][1], "id": "cursor-backend+default", "display_name": "Cursor Backend + Default Model", "kind": "remote_api", "available": True, "eligible": False, "version": "Cursor Cloud Agents API v1", "reason": "authentication_required"},
+            {**self._two_adapters()["adapters"][1], "id": "deepseek-harness+headless", "display_name": "DeepSeek Harness + Headless", "available": False, "eligible": False, "version": None, "reason": "version_probe_failed", "setup": deepseek_setup},
+        ]}
+        context, page = self._page(lane_set=self._lane_set(), adapters=adapters)
+        try:
+            page.get_by_role("button", name="\u914d\u7f6e Harness \u4e0e Model").click()
+            page.locator("[data-ui='lane-adapter-select-1']").select_option("fixture-built-in")
+            page.get_by_role("button", name="\u5f00\u59cb\u6784\u5efa").click()
+            page.get_by_role("button", name="\u65b0\u5efa Harness Build").click()
+
+            picker = page.locator("[data-ui='new-build-harness-select']")
+            cursor_cli = picker.locator("option[value='cursor']")
+            cursor_backend = picker.locator("option[value='cursor-backend']")
+            self.assertEqual(cursor_cli.count(), 1)
+            self.assertEqual(cursor_backend.count(), 1)
+            self.assertFalse(cursor_cli.evaluate("option => option.disabled"))
+            self.assertFalse(cursor_backend.evaluate("option => option.disabled"))
+            self.assertIn("CURSOR_API_KEY", cursor_backend.inner_text())
+            picker.select_option("deepseek-harness")
+            guide = page.locator("[data-ui='adapter-setup-guide']")
+            guide.wait_for()
+            self.assertIn("如何配置 DeepSeek Harness", guide.inner_text())
+            self.assertIn("未找到 Harness 命令", guide.inner_text())
+            self.assertEqual(guide.locator("[data-ui='adapter-install-command']").inner_text(), "npm install -g @deepseek-ai/dsh")
+            self.assertIn("dsh --version", guide.inner_text())
+            self.assertEqual(page.locator("[data-ui='new-build-model-select']").input_value(), "deepseek-harness+headless")
+            self.assertTrue(page.locator("[data-ui='create-harness-build']").is_disabled())
+        finally:
+            context.close()
+
+    def test_new_harness_build_probes_only_the_selected_unchecked_adapter(self):
+        adapters = self._two_adapters()
+        for adapter in adapters["adapters"]:
+            adapter.update({
+                "checked": False,
+                "available": False,
+                "eligible": False,
+                "execution_eligible": False,
+                "reason": "not_checked",
+                "version": None,
+            })
+        checked = {
+            **adapters["adapters"][1],
+            "checked": True,
+            "available": True,
+            "eligible": True,
+            "execution_eligible": True,
+            "reason": None,
+            "version": "fixture-two 1.0",
+        }
+        lane_set = self._lane_set()
+        context, page = self._page(
+            lane_set=lane_set,
+            adapters=adapters,
+            responses={
+                "current": {"status": 200, "body": lane_set},
+                "adapter": {"status": 200, "body": checked},
+            },
+        )
+        try:
+            page.get_by_role("button", name="配置 Harness 与 Model").click()
+            page.get_by_role("button", name="新建 Harness Build").click()
+            page.locator("[data-ui='new-build-harness-select']").select_option("fixture-second")
+            page.get_by_text("Fixture Second 检测通过。").wait_for()
+            requests = page.evaluate("window.__laneRequests.map(item => item.url)")
+            self.assertEqual(sum("/adapters/fixture-second" in url for url in requests), 1)
+            self.assertFalse(page.locator("[data-ui='create-harness-build']").is_disabled())
         finally:
             context.close()
 
@@ -275,6 +558,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             page.get_by_role("button", name="配置 Harness 与 Model").click()
             page.locator("[data-ui='lane-adapter-select-1']").select_option("fixture-built-in")
             page.get_by_role("button", name="开始构建").click()
+            self._expand_harness_build(page)
             page.locator("article.execution-lane-card").wait_for()
             before = page.evaluate("""() => ({
                 adapterReads: window.__laneRequests.filter(item => item.path.endsWith('/adapters')).length,
@@ -286,6 +570,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
 
             page.locator("#authoring-task-tab").click()
             page.locator("#authoring-build-tab").click()
+            self._expand_harness_build(page)
             page.locator("article.execution-lane-card").wait_for()
             after = page.evaluate("""() => ({
                 adapterReads: window.__laneRequests.filter(item => item.path.endsWith('/adapters')).length,
@@ -309,6 +594,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             page.locator("[data-ui='lane-adapter-select-1']").select_option("fixture-built-in")
             self.assertTrue(page.get_by_role("button", name="开始构建").is_enabled(), "draft B must not inherit draft A's completed lane state")
             page.get_by_role("button", name="开始构建").click()
+            self._expand_harness_build(page)
             page.locator("article.execution-lane-card [data-ui='lane-status']").filter(has_text="第 1 轮：就绪").wait_for()
             page.locator("#authoring-task-tab").click()
             page.get_by_role("button", name="构建题目").click()
@@ -373,6 +659,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             page.get_by_role("button", name="配置 Harness 与 Model").click()
             page.locator("[data-ui='lane-adapter-select-1']").select_option("fixture-built-in")
             page.get_by_role("button", name="开始构建").click()
+            self._expand_harness_build(page)
             page.locator("article.execution-lane-card [data-ui='lane-status']").filter(has_text="第 1 轮：就绪").wait_for()
             self.assertEqual(page.locator("text=Lane 2").count(), 0)
             self.assertEqual(page.locator("text=opaque-state").count(), 1)
@@ -380,6 +667,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             page.get_by_role("button", name="\u6784\u5efa\u9898\u76ee").click()
             page.get_by_role("button", name="Lane-ready task").click()
             page.get_by_role("button", name="配置 Harness 与 Model").click()
+            self._expand_harness_build(page)
             page.locator("article.execution-lane-card [data-ui='lane-status']").filter(has_text="第 1 轮：就绪").wait_for()
             self.assertGreaterEqual(page.locator("text=fixture-cli 1.0").count(), 2)
         finally:
@@ -389,6 +677,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
         context, page = self._page(responses={"current": {"status": 200, "body": self._lane_set()}})
         try:
             page.get_by_role("button", name="配置 Harness 与 Model").click()
+            self._expand_harness_build(page)
             page.locator("article.execution-lane-card [data-ui='lane-status']").filter(has_text="第 1 轮：就绪").wait_for()
             binding = page.evaluate("JSON.parse(localStorage.getItem('authoring-lane-set:lane-draft:7'))")
             self.assertEqual(binding["lane_set_id"], "lane-set-1")
@@ -440,7 +729,10 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             # <summary> is not a stable `button` mapping across versions.
             page.locator("[data-ui='adapter-blocked-disclosure'] > summary").click()
             page.locator("[data-ui='adapter-blocked-list']").get_by_text("缺少隔离控制：network").wait_for()
-            self.assertIsNotNone(page.locator("[data-ui='lane-adapter-select-1'] option[value='custom']").get_attribute("disabled"))
+            custom = page.locator("[data-ui='lane-adapter-select-1'] option[value='custom']")
+            self.assertIsNone(custom.get_attribute("disabled"))
+            page.locator("[data-ui='lane-adapter-select-1']").select_option("custom")
+            self.assertTrue(page.get_by_role("button", name="开始构建").is_disabled())
             self.assertFalse(any(word in page.content() for word in ("强制启用", "忽略安全", "手动能力")))
         finally:
             context.close()
@@ -643,7 +935,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
                 page.get_by_role("button", name="配置 Harness 与 Model").click()
                 page.locator(".lane-workspace").wait_for()
                 if setup["fixture"].get("hold") != "adapters":
-                    page.wait_for_function("draftState.laneStatus !== '正在检查已注册适配器与安全能力…'")
+                    page.wait_for_function("draftState.laneStatus !== '正在读取 Harness 与 Model 清单…'")
                 if setup["fixture"].get("selection") and "select" not in actions:
                     lane_picker(1).wait_for()
                     lane_picker(1).select_option("fixture-built-in")
@@ -656,7 +948,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
                         open_lane(); opened = True
                     count = setup["fixture"].get("selection", 1)
                     lane_picker(1).wait_for()
-                    for ordinal, adapter_id in enumerate(eligible_ids[:min(count, 2)], start=1): lane_picker(ordinal).select_option(adapter_id)
+                    for ordinal, adapter_id in enumerate(eligible_ids[:min(count, 1)], start=1): lane_picker(ordinal).select_option(adapter_id)
                 elif action == "initialize":
                     if not opened:
                         open_lane(); opened = True
@@ -706,9 +998,9 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
                 "contained collections": lambda: expectation == "no page overflow" and "identity identity" in text and page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"),
                 "contained values": lambda: expectation in text and text.count(expectation) > 1 and page.locator("details[open]").count() == 1 and page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"),
                 "narrow rail": lambda: expectation in text,
-                # A third registered harness remains discoverable, but there is no configuration C.
-                # Model options are scoped to the selected harness, so cross-harness duplicates are absent.
-                "selection limit": lambda: expectation == "最多只能比较 2 个适配器" and page.locator("[data-ui^='lane-harness-select'] option[value='fixture-third']").count() == 2 and page.locator("select[data-ui^='lane-harness-select']").count() == 2 and page.locator("select[data-ui^='lane-adapter-select']").count() == 2,
+                # Additional registered harnesses remain discoverable inside the one initial picker;
+                # a second Build is created later from the existing-build workspace.
+                "selection limit": lambda: expectation == "初始化只显示 1 个构建配置" and page.locator("[data-ui^='lane-harness-select'] option[value='fixture-third']").count() == 1 and page.locator("select[data-ui^='lane-harness-select']").count() == 1 and page.locator("select[data-ui^='lane-adapter-select']").count() == 1,
                 "lane cardinality": lambda: expectation in text,
                 "point cardinality": lambda: expectation in text and page.locator(".lane-scoring-rail .lane-point").count() == 6 and setup["fixture"].get("points") == "zero-one-many",
                 "long identity": lambda: expectation in text and "identity identity" in text,

@@ -927,14 +927,16 @@ class AuthoringExportStartupWiringTests(unittest.TestCase):
                     main, "init_db", record("init_db"),
                 ), patch.object(main, "recover_authoring_lane_provisioning", record("lanes")), patch.object(
                     main, "recover_authoring_execution", record("execution"),
-                ), patch.object(main, "recover_export_publications", record("exports")), patch.object(
+                ), patch.object(main.authoring_batch, "recover_batches", record("batches")), patch.object(
+                    main, "recover_export_publications", record("exports"),
+                ), patch.object(
                     main.authoring_execution, "shutdown_authoring_execution", record("shutdown"),
                 ):
                     async with main.lifespan(main.app):
                         pass
 
         asyncio.run(start_and_stop())
-        self.assertEqual(recoveries, ["init_db", "lanes", "execution", "exports", "shutdown"])
+        self.assertEqual(recoveries, ["init_db", "lanes", "execution", "batches", "exports", "shutdown"])
 
 
 class AuthoringExportPublicationRecoveryTests(AuthoringExportTracerTests):

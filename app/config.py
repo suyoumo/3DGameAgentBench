@@ -30,6 +30,9 @@ class CommandProfile:
     environment_allowlist: tuple[str, ...] = ()
     version_probe_argv: tuple[str, ...] = ("--version",)
     kind: str = "local_trusted"
+    execution_mode: str = "local_process"
+    acp_model_id: str | None = None
+    acp_mode_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +65,21 @@ class AuthoringAdapterSpec:
     capabilities: dict[str, bool]
     prompt_flag: str | None = None
     cwd_flag: str | None = None
+    execution_mode: str = "local_process"
+    acp_model_id: str | None = None
+    acp_mode_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AuthoringAdapterSetupGuide:
+    """Public, secret-free setup help for one registered harness family."""
+
+    harness_label: str
+    install_commands: tuple[str, ...]
+    configuration_steps: tuple[str, ...]
+    verification_commands: tuple[str, ...]
+    docs_url: str | None = None
+    notes: tuple[str, ...] = ()
 
 
 LOCAL_TRUSTED_ENV = (
@@ -70,6 +88,165 @@ LOCAL_TRUSTED_ENV = (
     "DEEPSEEK_API_KEY", "QWEN_CODE_SUPPRESS_YOLO_WARNING",
     "QODER_MODEL_STREAM_IDLE_TIMEOUT_MS",
 )
+
+CURSOR_TRUSTED_ENV = LOCAL_TRUSTED_ENV + (
+    "CURSOR_API_KEY", "CURSOR_AUTH_TOKEN", "CURSOR_API_ENDPOINT",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "NODE_EXTRA_CA_CERTS", "NODE_USE_ENV_PROXY",
+)
+
+ACP_TRUSTED_ENV = LOCAL_TRUSTED_ENV + (
+    "CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_PATH", "MODEL_PROVIDER",
+    "DEFAULT_AUTH_REQUEST", "NO_BROWSER", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+    "NODE_EXTRA_CA_CERTS", "NODE_USE_ENV_PROXY",
+)
+
+GEMINI_TRUSTED_ENV = LOCAL_TRUSTED_ENV + (
+    "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_CLOUD_PROJECT",
+    "GOOGLE_CLOUD_LOCATION", "GOOGLE_APPLICATION_CREDENTIALS",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "NODE_EXTRA_CA_CERTS", "NODE_USE_ENV_PROXY",
+)
+
+CODEX_ACP_PACKAGE = "@agentclientprotocol/codex-acp@1.6.2"
+
+
+AUTHORING_ADAPTER_SETUP_GUIDES: dict[str, AuthoringAdapterSetupGuide] = {
+    "builtin-python": AuthoringAdapterSetupGuide(
+        harness_label="Built-in Python Probe",
+        install_commands=(),
+        configuration_steps=("无需安装或登录；该 Harness 随 Arena 服务内置。",),
+        verification_commands=("在本页点击“重新检测当前选择”",),
+        notes=("仅用于验证构建链路，不调用外部模型。",),
+    ),
+    "qwencli": AuthoringAdapterSetupGuide(
+        harness_label="QwenCLI",
+        install_commands=("npm install -g @qwen-code/qwen-code@latest",),
+        configuration_steps=(
+            "运行 qwen，在交互界面执行 /auth，配置 Coding Plan 或模型供应商凭据。",
+            "执行 /doctor，确认当前认证和运行环境正常。",
+        ),
+        verification_commands=("qwen --version",),
+        docs_url="https://qwenlm.github.io/qwen-code-docs/en/users/quickstart/",
+    ),
+    "opencode": AuthoringAdapterSetupGuide(
+        harness_label="OpenCode",
+        install_commands=("npm install -g opencode-ai",),
+        configuration_steps=(
+            "运行 opencode auth login，登录所选模型对应的 Provider。",
+            "确认所选模型能在 OpenCode 的模型列表中访问。",
+        ),
+        verification_commands=("opencode --version", "opencode auth list"),
+        docs_url="https://opencode.ai/docs/",
+    ),
+    "qodercli": AuthoringAdapterSetupGuide(
+        harness_label="QoderCLI",
+        install_commands=("npm install -g @qoder-ai/qodercli@latest",),
+        configuration_steps=("运行 qoder login，按浏览器提示登录 Qoder；也可在首次运行 qoder 时完成登录。",),
+        verification_commands=("qodercli --version",),
+        docs_url="https://docs.qoder.com/cli/installation",
+    ),
+    "qoderclicn": AuthoringAdapterSetupGuide(
+        harness_label="QoderCLI-CN",
+        install_commands=("npm install -g @qodercn-ai/qoderclicn@latest",),
+        configuration_steps=("运行 qodercn，按首次启动提示登录 Qoder CN。",),
+        verification_commands=("qoderclicn --version",),
+        docs_url="https://docs.qoder.cn/cli/installation",
+    ),
+    "codex": AuthoringAdapterSetupGuide(
+        harness_label="Codex",
+        install_commands=("npm install -g @openai/codex",),
+        configuration_steps=("运行 codex，并在首次启动时选择使用 ChatGPT 或 API Key 登录。",),
+        verification_commands=("codex --version", "codex login status"),
+        docs_url="https://developers.openai.com/codex/cli/",
+    ),
+    "codex-acp": AuthoringAdapterSetupGuide(
+        harness_label="Codex ACP",
+        install_commands=("安装 Node.js，并确认 npx 可用；ACP 包由 Arena 按固定版本自动获取。",),
+        configuration_steps=(
+            "先运行 codex 完成 ChatGPT 登录，或为 Arena 服务配置 CODEX_API_KEY / OPENAI_API_KEY。",
+            "修改环境变量后重启 Arena 服务，使后台进程继承新配置。",
+        ),
+        verification_commands=("node --version", "npx --version", f"npx --yes {CODEX_ACP_PACKAGE} --version"),
+        docs_url="https://github.com/agentclientprotocol/codex-acp",
+    ),
+    "opencode-acp": AuthoringAdapterSetupGuide(
+        harness_label="OpenCode ACP",
+        install_commands=("npm install -g opencode-ai",),
+        configuration_steps=(
+            "运行 opencode auth login，登录所选模型对应的 Provider。",
+            "ACP 使用与 OpenCode CLI 相同的凭据和模型配置。",
+        ),
+        verification_commands=("opencode --version", "opencode acp --help"),
+        docs_url="https://opencode.ai/docs/acp/",
+    ),
+    "cursor": AuthoringAdapterSetupGuide(
+        harness_label="Cursor CLI",
+        install_commands=("按 Cursor 官方文档安装 cursor-agent，并把它加入 Arena 服务的 PATH。",),
+        configuration_steps=(
+            "运行 cursor-agent login 完成浏览器登录，或为 Arena 服务配置 CURSOR_API_KEY。",
+            "运行 cursor-agent status 检查当前登录状态。",
+        ),
+        verification_commands=("cursor-agent --version", "cursor-agent status"),
+        docs_url="https://docs.cursor.com/en/cli/installation",
+        notes=("官方目前建议 Windows 用户通过 WSL 使用 Cursor CLI；本适配器要求 Arena 后台能直接启动 cursor-agent。",),
+    ),
+    "cursor-backend": AuthoringAdapterSetupGuide(
+        harness_label="Cursor Backend",
+        install_commands=(),
+        configuration_steps=(
+            "在 Cursor Dashboard 创建 Cloud Agents API Key。",
+            "把 CURSOR_API_KEY 配置到 Arena 服务环境并重启服务；不要把 Key 填入任务或 Prompt。",
+            "在 Cursor Cloud Agents 中连接任务要使用的代码仓库。",
+        ),
+        verification_commands=("在本页点击“重新检测当前选择”",),
+        docs_url="https://cursor.com/docs/cloud-agent/api/endpoints",
+        notes=("这是远程 Cloud Agents API，不需要安装 Cursor CLI。",),
+    ),
+    "kimi": AuthoringAdapterSetupGuide(
+        harness_label="Kimi CLI",
+        install_commands=("npm install -g @moonshot-ai/kimi-code",),
+        configuration_steps=("运行 kimi login，或在 kimi 交互界面执行 /login，完成 OAuth / API Key 配置。",),
+        verification_commands=("kimi --version", "kimi doctor"),
+        docs_url="https://www.kimi.com/code/docs/en/kimi-code-cli/guides/getting-started",
+    ),
+    "geminicli": AuthoringAdapterSetupGuide(
+        harness_label="Gemini CLI",
+        install_commands=("npm install -g @google/gemini-cli@0.56.0",),
+        configuration_steps=(
+            "运行 gemini 并完成 Google 登录，或为 Arena 服务配置 GEMINI_API_KEY / GOOGLE_API_KEY。",
+            "修改环境变量后重启 Arena 服务，使后台进程继承新配置。",
+        ),
+        verification_commands=("gemini --version", 'gemini -p "只回复 OK" --output-format json'),
+        docs_url="https://github.com/google-gemini/gemini-cli/blob/main/docs/get-started/authentication.mdx",
+        notes=("批量构建使用非交互模式；请先在服务账号环境中完成认证。",),
+    ),
+    "deepseek-harness": AuthoringAdapterSetupGuide(
+        harness_label="DeepSeek Harness",
+        install_commands=("npm install -g @deepseek-ai/dsh",),
+        configuration_steps=(
+            "运行 dsh web，在 Web UI 中配置模型与凭据；也可以为 Arena 服务配置 DEEPSEEK_API_KEY。",
+            "Headless Profile 首次运行会自动初始化，配置保存在 DSH_HOME（默认 ~/.dsh）。",
+        ),
+        verification_commands=("dsh --version", 'dsh --profile headless "只回复 OK"'),
+        docs_url="https://github.com/deepseek-ai/deepseek-harness",
+        notes=("DeepSeek Harness 仍处于 developer preview；第二条验证命令会真实调用模型。",),
+    ),
+}
+
+
+def get_authoring_adapter_setup_guide(spec: AuthoringAdapterSpec) -> AuthoringAdapterSetupGuide:
+    family = spec.id.split("+", 1)[0]
+    guide = AUTHORING_ADAPTER_SETUP_GUIDES.get(family)
+    if guide is not None:
+        return guide
+    return AuthoringAdapterSetupGuide(
+        harness_label=spec.display_name,
+        install_commands=(),
+        configuration_steps=(
+            "这是管理员注册的自定义 Harness；请按其内部文档安装命令、配置凭据和执行隔离策略。",
+        ),
+        verification_commands=("在本页点击“重新检测当前选择”",),
+        notes=("Arena 不会展示或接收该 Harness 的密钥值。",),
+    )
 
 
 def _profile(
@@ -140,6 +317,91 @@ def _codex_definition(adapter_id: str, display_name: str, model: str) -> Harness
     )
 
 
+def _cursor_definition() -> HarnessDefinition:
+    command = ("--print", "--force", "--trust", "--output-format", "stream-json", "--stream-partial-output")
+    return HarnessDefinition(
+        id="cursor+default",
+        display_name="Cursor CLI + Default Model",
+        binary="cursor-agent",
+        evaluation=None,
+        authoring=CommandProfile(
+            argv=command,
+            prompt_transport="argv_append",
+            environment_policy_id="local-trusted-cursor",
+            environment_allowlist=CURSOR_TRUSTED_ENV,
+            kind="local_trusted",
+        ),
+        capabilities={"filesystem": True, "network": True},
+    )
+
+
+def _cursor_backend_definition() -> HarnessDefinition:
+    return HarnessDefinition(
+        id="cursor-backend+default",
+        display_name="Cursor Backend + Default Model",
+        binary="https://api.cursor.com",
+        evaluation=None,
+        authoring=CommandProfile(
+            argv=(),
+            prompt_transport="stdin",
+            environment_policy_id="cursor-cloud-api-v1",
+            environment_allowlist=("CURSOR_API_KEY",),
+            version_probe_argv=(),
+            kind="remote_api",
+            execution_mode="cursor_cloud",
+        ),
+        capabilities={"filesystem": True, "network": True},
+    )
+
+
+def _gemini_definition() -> HarnessDefinition:
+    return HarnessDefinition(
+        id="geminicli+default",
+        display_name="Gemini CLI + Default Model",
+        binary="gemini",
+        evaluation=None,
+        authoring=CommandProfile(
+            argv=("--yolo", "--skip-trust", "--output-format", "stream-json", "-p"),
+            prompt_transport="argv_after_flag",
+            prompt_flag="-p",
+            environment_policy_id="local-trusted-gemini",
+            environment_allowlist=GEMINI_TRUSTED_ENV,
+            kind="local_trusted",
+        ),
+        capabilities={"filesystem": True, "network": True},
+    )
+
+
+def _acp_definition(
+    adapter_id: str,
+    display_name: str,
+    binary: str,
+    argv: tuple[str, ...],
+    model_id: str,
+    *,
+    version_probe_argv: tuple[str, ...] = ("--version",),
+    mode_id: str | None = None,
+) -> HarnessDefinition:
+    return HarnessDefinition(
+        id=adapter_id,
+        display_name=display_name,
+        binary=binary,
+        evaluation=None,
+        authoring=CommandProfile(
+            argv=argv,
+            prompt_transport="stdin",
+            environment_policy_id=f"local-trusted-acp-{binary}",
+            environment_allowlist=ACP_TRUSTED_ENV,
+            version_probe_argv=version_probe_argv,
+            kind="local_trusted",
+            execution_mode="acp_process",
+            acp_model_id=model_id,
+            acp_mode_id=mode_id,
+        ),
+        capabilities={"filesystem": True, "network": True},
+    )
+
+
 HARNESS_DEFINITIONS: tuple[HarnessDefinition, ...] = (
     HarnessDefinition(
         id="builtin-python",
@@ -170,6 +432,40 @@ HARNESS_DEFINITIONS: tuple[HarnessDefinition, ...] = (
     _codex_definition("codex+gpt-5.6-sol", "Codex + GPT-5.6-Sol", "gpt-5.6-sol"),
     _codex_definition("codex+gpt-5.6-terra", "Codex + GPT-5.6-Terra", "gpt-5.6-terra"),
     _codex_definition("codex+gpt-5.5", "Codex + GPT-5.5", "gpt-5.5"),
+    _acp_definition(
+        "codex-acp+gpt-5.6-sol",
+        "Codex ACP + GPT-5.6-Sol",
+        "npx",
+        ("--yes", CODEX_ACP_PACKAGE),
+        "gpt-5.6-sol",
+        version_probe_argv=("--yes", CODEX_ACP_PACKAGE, "--version"),
+        mode_id="agent-full-access",
+    ),
+    _acp_definition(
+        "codex-acp+gpt-5.6-terra",
+        "Codex ACP + GPT-5.6-Terra",
+        "npx",
+        ("--yes", CODEX_ACP_PACKAGE),
+        "gpt-5.6-terra",
+        version_probe_argv=("--yes", CODEX_ACP_PACKAGE, "--version"),
+        mode_id="agent-full-access",
+    ),
+    _acp_definition(
+        "codex-acp+gpt-5.5",
+        "Codex ACP + GPT-5.5",
+        "npx",
+        ("--yes", CODEX_ACP_PACKAGE),
+        "gpt-5.5",
+        version_probe_argv=("--yes", CODEX_ACP_PACKAGE, "--version"),
+        mode_id="agent-full-access",
+    ),
+    _acp_definition("opencode-acp+glm-5.2", "OpenCode ACP + GLM-5.2", "opencode", ("acp",), "zhipuai-coding-plan/glm-5.2"),
+    _acp_definition("opencode-acp+minimax-m3", "OpenCode ACP + MiniMax-M3", "opencode", ("acp",), "minimax-cn-coding-plan/MiniMax-M3"),
+    _acp_definition("opencode-acp+step-3.7-flash", "OpenCode ACP + Step-3.7-Flash", "opencode", ("acp",), "stepfun/step-3.7-flash"),
+    _acp_definition("opencode-acp+mimo-v2.5-pro", "OpenCode ACP + MiMo-V2.5-Pro", "opencode", ("acp",), "xiaomi-token-plan-cn/mimo-v2.5-pro"),
+    _cursor_definition(),
+    _cursor_backend_definition(),
+    _gemini_definition(),
     _definition(
         "kimi+kimi-k3",
         "Kimi CLI + K3",
@@ -249,11 +545,15 @@ AUTHORING_ADAPTER_SPECS: tuple[AuthoringAdapterSpec, ...] = tuple(
         generation_parameters=(
             {"temperature": {"min": 0.0, "max": 1.0, "step": 0.1}}
             if item.id == "builtin-python"
+            else {} if item.authoring.execution_mode == "acp_process"
             else GENERATION_PARAMETER_SPECS.get(item.binary, {})
         ),
         capabilities=item.capabilities,
         prompt_flag=item.authoring.prompt_flag,
         cwd_flag=item.authoring.cwd_flag,
+        execution_mode=item.authoring.execution_mode,
+        acp_model_id=item.authoring.acp_model_id,
+        acp_mode_id=item.authoring.acp_mode_id,
     )
     for item in HARNESS_DEFINITIONS
     if item.authoring is not None

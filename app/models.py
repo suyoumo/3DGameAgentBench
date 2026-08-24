@@ -462,3 +462,77 @@ class AuthoringExportEvent(Base):
     occurred_at: Mapped[datetime] = mapped_column(default=_now)
 
     export_version: Mapped["AuthoringExportVersion"] = relationship(back_populates="events")
+
+
+class AuthoringBatchSource(Base):
+    """One immutable snapshot of a game folder admitted by the batch scanner."""
+
+    __tablename__ = "authoring_batch_sources"
+    __table_args__ = (
+        UniqueConstraint(
+            "collection_key", "game_key", "source_fingerprint",
+            name="uq_authoring_batch_source_version",
+        ),
+        Index("ix_authoring_batch_sources_game", "collection_key", "game_key", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    collection_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_root: Mapped[str] = mapped_column(Text, nullable=False)
+    game_key: Mapped[str] = mapped_column(String(300), nullable=False)
+    source_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    manifest_json: Mapped[dict] = mapped_column(JSON, nullable=False)
+    bundle_path: Mapped[str] = mapped_column(Text, nullable=False)
+    draft_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    draft_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(default=_now)
+    updated_at: Mapped[datetime] = mapped_column(default=_now, onupdate=_now)
+
+
+class AuthoringBatch(Base):
+    """Durable user intent for importing games and running selected Harnesses."""
+
+    __tablename__ = "authoring_batches"
+    __table_args__ = (Index("ix_authoring_batches_status_updated", "status", "updated_at"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    source_root: Mapped[str] = mapped_column(Text, nullable=False)
+    collection_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    parser_adapter_id: Mapped[str] = mapped_column(String(200), nullable=False)
+    target_adapter_ids_json: Mapped[list] = mapped_column(JSON, nullable=False)
+    concurrency: Mapped[int] = mapped_column(Integer, nullable=False, default=2)
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="queued")
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(default=_now)
+    started_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(default=_now, onupdate=_now)
+
+
+class AuthoringBatchTarget(Base):
+    """One independently resumable game x Harness cell in a batch matrix."""
+
+    __tablename__ = "authoring_batch_targets"
+    __table_args__ = (
+        UniqueConstraint("batch_id", "game_key", "adapter_id", name="uq_authoring_batch_target"),
+        Index("ix_authoring_batch_targets_batch_status", "batch_id", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    batch_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    source_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    game_key: Mapped[str] = mapped_column(String(300), nullable=False)
+    source_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    adapter_id: Mapped[str] = mapped_column(String(200), nullable=False)
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="queued")
+    draft_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    lane_set_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    lane_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    current_round: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    total_rounds: Mapped[int] = mapped_column(Integer, nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(default=_now)
+    started_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(default=_now, onupdate=_now)

@@ -12,6 +12,7 @@ const SCORING_CATEGORY_OPTIONS = [
     ['regression', '\u56de\u5f52\u884c\u4e3a'],
     ['absence', '\u8981\u6c42\u7f3a\u5e2d'],
 ];
+const MAX_HARNESS_BUILDS_PER_LANE_SET = 10;
 let previewOrigin = `${window.location.protocol}//${window.location.hostname}:8401`;
 let harnesses = [];
 let currentTaskId = null;
@@ -24,13 +25,14 @@ let draftState = {
     openSequence: 0, historySequence: 0, listSequence: 0, longHorizonMode: null, authoringStage: 'tasks',
     blockedDeleteId: null, workspaceGeneration: 0,
     laneMode: false, laneSequence: 0, laneTargetId: null, laneTargetRevision: null, laneAdapters: [], laneSelection: [],
-    laneSet: null, laneBinding: null, laneExecution: null, laneEventGeneration: 0, laneStatus: '', lanePending: false, lanePendingById: {}, laneConversationAttemptById: {}, laneReadError: false, laneNeedsRefresh: false, lanePollTimer: null, laneEventSource: null,
-    authoringReview: null, authoringExport: null,
+    laneSet: null, laneBinding: null, laneExecution: null, laneHistory: [], laneHistoryReadError: false, laneEventGeneration: 0, laneStatus: '', lanePending: false, lanePendingById: {}, laneConversationAttemptById: {}, laneBuildExpandedById: {}, laneReadError: false, laneNeedsRefresh: false, lanePollTimer: null, laneEventSource: null, laneNewBuildOpen: false, laneNewBuildAdapterId: '', laneAdapterProbeSequence: 0, laneAdapterCheckingId: '',
+    authoringReview: null, authoringExport: null, taskPackage: null,
     validationExpanded: false, laneOpenRound: 1, listExpanded: false,
     openRoundActions: null, openPointIndex: 0,
     importExpanded: false, importAdapters: [], importAdapterId: '', importText: '',
-    importPending: false, importLoadingAdapters: false, importStatus: '', importSequence: 0, importAdapterSequence: 0,
+    importPending: false, importLoadingAdapters: false, importStatus: '', importAutosaveStatus: '', importSequence: 0, importAdapterSequence: 0,
 };
+let taskPackageImportState = {pending: false, folderPath: '', status: '', error: ''};
 let draftClientRoundSequence = 0;
 
 function draftRoundIdentity(round) {
@@ -48,6 +50,40 @@ function resetDraftImportState() {
     draftState.importPending = false;
     draftState.importLoadingAdapters = false;
     draftState.importStatus = '';
+    draftState.importAutosaveStatus = '';
+}
+
+function draftImportStorageKey(draft = draftState.active) {
+    return draft?.id ? `arena-authoring-import-draft:v1:${draft.id}` : '';
+}
+
+function restoreDraftImportText(draft) {
+    const key = draftImportStorageKey(draft);
+    if (!key) return;
+    try {
+        const stored = JSON.parse(localStorage.getItem(key) || 'null');
+        if (!stored || typeof stored.sourceText !== 'string' || !stored.sourceText) return;
+        draftState.importText = stored.sourceText;
+        draftState.importAutosaveStatus = '\u5df2\u6062\u590d\u6b64\u9898\u76ee\u5728\u672c\u6d4f\u89c8\u5668\u7684\u81ea\u52a8\u8349\u7a3f';
+    } catch (_) {
+        localStorage.removeItem(key);
+    }
+}
+
+function autosaveDraftImportText() {
+    const key = draftImportStorageKey();
+    if (!key) return;
+    try {
+        if (draftState.importText) {
+            localStorage.setItem(key, JSON.stringify({sourceText: draftState.importText, updatedAt: new Date().toISOString()}));
+            draftState.importAutosaveStatus = '\u5df2\u81ea\u52a8\u4fdd\u5b58\u5230\u6b64\u6d4f\u89c8\u5668';
+        } else {
+            localStorage.removeItem(key);
+            draftState.importAutosaveStatus = '\u81ea\u52a8\u8349\u7a3f\u5df2\u6e05\u7a7a';
+        }
+    } catch (_) {
+        draftState.importAutosaveStatus = '\u65e0\u6cd5\u81ea\u52a8\u4fdd\u5b58\uff1b\u8bf7\u4fdd\u7559\u5f53\u524d\u9875\u9762\u5185\u5bb9';
+    }
 }
 
 function replaceActiveDraft(draft) {
@@ -56,14 +92,17 @@ function replaceActiveDraft(draft) {
         || (draftState.laneTargetRevision != null && draftState.laneTargetRevision !== draft?.revision)
     )) resetLaneMode();
     draftState.workspaceGeneration += 1;
+    draftState.taskPackage = null;
     draftState.active = draft;
     draft?.rounds?.forEach(draftRoundIdentity);
     resetDraftImportState();
+    restoreDraftImportText(draft);
 }
 
 function clearActiveDraft() {
     if (draftState.laneMode) resetLaneMode();
     draftState.workspaceGeneration += 1;
+    draftState.taskPackage = null;
     draftState.active = null;
     resetDraftImportState();
 }
@@ -979,23 +1018,30 @@ async function enterLaneMode() {
     draftState.laneSet = null;
     draftState.laneBinding = null;
     draftState.laneExecution = null;
+    draftState.laneHistory = [];
+    draftState.laneHistoryReadError = false;
     draftState.laneEventGeneration = 0;
     draftState.lanePending = false;
     draftState.lanePendingById = {};
     draftState.laneConversationAttemptById = {};
+    draftState.laneBuildExpandedById = {};
     draftState.laneReadError = false;
     draftState.laneNeedsRefresh = false;
     draftState.laneSelection = [];
+    draftState.laneNewBuildOpen = false;
+    draftState.laneNewBuildAdapterId = '';
+    draftState.laneAdapterProbeSequence += 1;
+    draftState.laneAdapterCheckingId = '';
     draftState.laneMode = true;
     draftState.laneTargetId = draft.id;
     draftState.laneTargetRevision = draft.revision;
     draftState.laneSelection = draftState.laneSelection || [];
     draftState.laneAdapters = [];
-    draftState.laneStatus = '\u6b63\u5728\u68c0\u67e5\u5df2\u6ce8\u518c\u9002\u914d\u5668\u4e0e\u5b89\u5168\u80fd\u529b\u2026';
+    draftState.laneStatus = '\u6b63\u5728\u8bfb\u53d6 Harness \u4e0e Model \u6e05\u5355\u2026';
     renderLaneWorkspace();
     const sequence = ++draftState.laneSequence;
     try {
-        const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/adapters?revision=${encodeURIComponent(draft.revision)}`);
+        const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/adapters?revision=${encodeURIComponent(draft.revision)}&probe=false`);
         if (!laneOperationIsCurrent(sequence, draft)) return;
         if (!response.ok) throw new Error('adapter discovery failed');
         const data = await response.json();
@@ -1008,10 +1054,11 @@ async function enterLaneMode() {
             ? '\u5c1a\u672a\u6ce8\u518c\u9002\u914d\u5668\uff0c\u8bf7\u6ce8\u518c Codex \u540e\u91cd\u8bd5\u3002'
             : data.registry_status === 'unavailable'
             ? '\u6ca1\u6709\u53ef\u7528\u4e8e\u521d\u59cb\u5316\u7684\u9002\u914d\u5668\uff1b\u8bf7\u6ce8\u518c\u6216\u542f\u7528 Codex\uff0c\u4e5f\u53ef\u5237\u65b0\u67e5\u770b\u539f\u56e0\u3002'
-            : codex ? '\u5df2\u81ea\u52a8\u9009\u4e2d Codex\uff1b\u786e\u8ba4\u540e\u5373\u53ef\u521d\u59cb\u5316\u3002' : '\u672a\u627e\u5230\u53ef\u7528\u7684 Codex \u9002\u914d\u5668\u3002\u8bf7\u68c0\u67e5\u6ce8\u518c\u4e0e\u5b89\u5168\u80fd\u529b\u3002';
+            : codex ? '\u5df2\u81ea\u52a8\u9009\u4e2d Codex\uff1b\u786e\u8ba4\u540e\u5373\u53ef\u521d\u59cb\u5316\u3002' : '\u8bf7\u9009\u62e9 Harness \u548c Model\uff1b\u53ea\u4f1a\u68c0\u6d4b\u9009\u4e2d\u7684\u914d\u7f6e\u3002';
         const storedBinding = localStorage.getItem(laneStorageKey(draft));
         if (storedBinding) await reopenLaneSet(storedBinding, sequence, draft);
         else await recoverCurrentLaneSet(sequence, draft);
+        await loadLaneHistory(sequence, draft);
     } catch (_) {
         if (laneOperationIsCurrent(sequence, draft)) {
             draftState.laneNeedsRefresh = true;
@@ -1055,9 +1102,11 @@ async function reopenLaneSet(storedValue, sequence = ++draftState.laneSequence, 
         if (!laneOperationIsCurrent(sequence, draft)) return;
         if (!response.ok) throw new Error('lane reopen failed');
         const laneSet = await response.json();
-        const binding = persistedBinding || responseLaneBinding(laneSet, draft);
+        const responseBinding = responseLaneBinding(laneSet, draft);
+        const binding = persistedBinding && laneSetIsComplete(laneSet, persistedBinding, draft)
+            ? persistedBinding : responseBinding;
         if (!laneOperationIsCurrent(sequence, draft) || !laneSetIsComplete(laneSet, binding, draft)) throw new Error('incomplete lane reopen');
-        if (!persistedBinding) localStorage.setItem(laneStorageKey(draft), JSON.stringify(binding));
+        localStorage.setItem(laneStorageKey(draft), JSON.stringify(binding));
         draftState.laneSet = laneSet;
         draftState.laneBinding = binding;
         await loadLaneExecution(draft, sequence);
@@ -1085,6 +1134,34 @@ async function recoverCurrentLaneSet(sequence, draft) {
     await loadLaneExecution(draft, sequence);
     draftState.laneNeedsRefresh = false;
     draftState.laneStatus = '';
+    draftState.laneNewBuildOpen = false;
+    draftState.laneNewBuildAdapterId = '';
+    draftState.laneAdapterProbeSequence += 1;
+    draftState.laneAdapterCheckingId = '';
+}
+
+async function loadLaneHistory(sequence, draft) {
+    try {
+        const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/lane-set-history`);
+        if (!laneOperationIsCurrent(sequence, draft)) return;
+        if (!response.ok) throw new Error('lane history failed');
+        const laneSets = await response.json();
+        const historical = (Array.isArray(laneSets) ? laneSets : []).filter(laneSet =>
+            laneSet?.draft_id === draft.id && laneSet?.initialization_state === 'ready'
+            && laneSet.id !== draftState.laneSet?.id && Array.isArray(laneSet.lanes));
+        const records = await Promise.all(historical.map(async laneSet => {
+            const executionResponse = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/lane-sets/${encodeURIComponent(laneSet.id)}/execution`);
+            if (!executionResponse.ok) return null;
+            const execution = await executionResponse.json();
+            return execution?.draft_id === draft.id && execution?.lane_set_id === laneSet.id
+                ? {laneSet, execution} : null;
+        }));
+        if (!laneOperationIsCurrent(sequence, draft)) return;
+        draftState.laneHistory = records.filter(Boolean);
+        draftState.laneHistoryReadError = false;
+    } catch (_) {
+        if (laneOperationIsCurrent(sequence, draft)) draftState.laneHistoryReadError = true;
+    }
 }
 
 function resetLaneMode() {
@@ -1096,9 +1173,16 @@ function resetLaneMode() {
     draftState.laneSet = null;
     draftState.laneBinding = null;
     draftState.laneExecution = null;
+    draftState.laneHistory = [];
+    draftState.laneHistoryReadError = false;
     draftState.lanePending = false;
     draftState.laneNeedsRefresh = false;
     draftState.laneStatus = '';
+    draftState.laneNewBuildOpen = false;
+    draftState.laneNewBuildAdapterId = '';
+    draftState.laneBuildExpandedById = {};
+    draftState.laneAdapterProbeSequence += 1;
+    draftState.laneAdapterCheckingId = '';
     draftState.authoringReview = null;
     draftState.authoringExport = null;
 }
@@ -1111,8 +1195,6 @@ function leaveLaneMode() {
 }
 
 function laneSelections() {
-    // Index 0 is Lane 1 and index 1 is Lane 2, so the submitted `selections` order is the author's
-    // lane assignment rather than registry order.
     return draftState.laneSelection.map(id => draftState.laneAdapters.find(adapter => adapter.id === id)).filter(Boolean);
 }
 
@@ -1205,14 +1287,24 @@ function renderLaneScoringContext(draft) {
     return rail;
 }
 
-function laneStateFor(lane) {
-    return draftState.laneExecution?.lanes?.find(item => item.lane_id === lane.id)
+function laneStateFor(lane, execution = draftState.laneExecution) {
+    return execution?.lanes?.find(item => item.lane_id === lane.id)
         || {lane_id: lane.id, status: 'ready', attempts: [], checkpoints: [], available_actions: ['start'], next_round_position: 1, state_generation: 0};
 }
 
 function chineseLaneStatus(status, round) {
     const names = {ready: '\u5c31\u7eea', starting: '\u6b63\u5728\u542f\u52a8', running: '\u8fd0\u884c\u4e2d', cancelling: '\u6b63\u5728\u53d6\u6d88', publishing: '\u6b63\u5728\u53d1\u5e03', succeeded: '\u5df2\u5b8c\u6210', failed: '\u672a\u5b8c\u6210', cancelled: '\u5df2\u53d6\u6d88', timed_out: '\u8d85\u65f6', interrupted: '\u5df2\u4e2d\u65ad', blocked: '\u5df2\u963b\u6b62', stale: '\u72b6\u6001\u8fc7\u671f'};
     return `\u7b2c ${round} \u8f6e\uff1a${names[status] || '\u72b6\u6001\u672a\u77e5'}`;
+}
+
+function laneStatusRound(state) {
+    const checkpoints = Array.isArray(state?.checkpoints) ? state.checkpoints : [];
+    const completedRound = checkpoints.reduce((latest, checkpoint) => checkpoint.publish_state === 'ready'
+        ? Math.max(latest, Number(checkpoint.round_position) || 0) : latest, 0);
+    if (state?.status === 'succeeded' && completedRound > 0) return completedRound;
+    const attemptRound = Number(state?.attempts?.[0]?.round_position);
+    if (Number.isInteger(attemptRound) && attemptRound > 0) return attemptRound;
+    return Math.max(1, Number(state?.next_round_position) || 1);
 }
 
 function shortHash(value) {
@@ -1295,6 +1387,27 @@ function buildConversationItemState(eventType, item) {
     return 'running';
 }
 
+function cursorConversationTool(event) {
+    if (event?.cloud_tool && typeof event.cloud_tool === 'object' && !Array.isArray(event.cloud_tool)) {
+        const cloud = event.cloud_tool; const args = cloud.args && typeof cloud.args === 'object' ? cloud.args : {};
+        const name = String(cloud.name || 'tool');
+        let item = {type: name, arguments: args, result: cloud.result};
+        if (/shell|terminal|command/i.test(name)) item = {...item, type: 'command_execution', command: args.command || args.cmd || JSON.stringify(args)};
+        else if (/write|edit|delete/i.test(name)) item = {...item, type: 'file_change', changes: [{kind: name, path: args.path || args.file || ''}]};
+        return {kind: 'tool', id: String(event.call_id || `cursor-tool-${Date.now()}`), label: buildConversationToolLabel(item), state: event.subtype === 'completed' ? 'complete' : 'running', item};
+    }
+    const call = event?.tool_call;
+    if (!call || typeof call !== 'object' || Array.isArray(call)) return null;
+    const key = Object.keys(call)[0]; const payload = call[key];
+    if (!key || !payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+    const args = payload.args && typeof payload.args === 'object' ? payload.args : {};
+    const result = payload.result;
+    let item = {type: key.replace(/ToolCall$/, '_tool_call').replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`).replace(/^_/, ''), arguments: args, result};
+    if (/shell|terminal|command/i.test(key)) item = {...item, type: 'command_execution', command: args.command || args.cmd || args.script || JSON.stringify(args)};
+    else if (/write|edit|delete/i.test(key)) item = {...item, type: 'file_change', changes: [{kind: key.replace(/ToolCall$/, ''), path: args.path || args.file || ''}]};
+    return {kind: 'tool', id: String(event.call_id || `cursor-tool-${Date.now()}`), label: buildConversationToolLabel(item), state: event.subtype === 'completed' ? 'complete' : 'running', item};
+}
+
 function parseBuildConversation(lines) {
     const entries = []; const positions = new Map(); let parsedEvent = false;
     lines.forEach((line, eventNumber) => {
@@ -1315,11 +1428,29 @@ function parseBuildConversation(lines) {
             else { positions.set(id, entries.length); entries.push(entry); }
             return;
         }
-        if (['error', 'turn.failed'].includes(eventType)) entries.push({kind: 'error', text: String(event.message || event.error || 'Codex failed.')});
+        if (eventType === 'assistant') {
+            const content = event.message?.content; const delta = Array.isArray(content)
+                ? content.filter(part => part?.type === 'text' && typeof part.text === 'string').map(part => part.text).join('') : '';
+            if (!delta) return;
+            const id = `cursor-assistant-${event.session_id || 'session'}`;
+            if (positions.has(id)) entries[positions.get(id)].text += delta;
+            else { positions.set(id, entries.length); entries.push({kind: 'assistant', id, text: delta}); }
+            return;
+        }
+        if (eventType === 'tool_call') {
+            const entry = cursorConversationTool(event); if (!entry) return;
+            if (positions.has(entry.id)) entries[positions.get(entry.id)] = entry;
+            else { positions.set(entry.id, entries.length); entries.push(entry); }
+            return;
+        }
+        if (eventType === 'result' && typeof event.result === 'string' && event.result.trim()
+            && !entries.some(entry => entry.kind === 'assistant')) entries.push({kind: 'assistant', id: `cursor-result-${event.session_id || 'session'}`, text: event.result.trim()});
+        if (['error', 'turn.failed'].includes(eventType)) entries.push({kind: 'error', text: String(event.message || event.error || 'Agent failed.')});
+        else if (eventType === 'result' && event.is_error) entries.push({kind: 'error', text: String(event.result || 'Cursor failed.')});
         else if (eventType === 'goal.terminal') entries.push({kind: 'goal', state: event.goal_status === 'complete' ? 'complete' : 'error', text: String(event.message || `Goal ${event.goal_status || 'unknown'}`)});
     });
     if (!entries.length && lines.length) {
-        entries.push({kind: parsedEvent ? 'notice' : 'assistant', text: parsedEvent ? 'Codex session started. Waiting for Agent output...' : lines.join('\n'), legacy: !parsedEvent});
+        entries.push({kind: parsedEvent ? 'notice' : 'assistant', text: parsedEvent ? 'Agent session started. Waiting for output...' : lines.join('\n'), legacy: !parsedEvent});
     }
     return entries.length > 80 ? entries.slice(-80) : entries;
 }
@@ -1389,7 +1520,7 @@ function renderBuildConversation(draft, lane, attempt, checkpoint, roundPosition
         const item = document.createElement('li');
         if (entry.kind === 'assistant') {
             item.className = 'build-message build-message-assistant'; item.dataset.messageRole = 'assistant'; if (entry.legacy) item.dataset.format = 'legacy';
-            const badge = document.createElement('span'); badge.className = 'build-message-badge'; badge.textContent = entry.legacy ? 'Agent 输出' : 'Codex';
+            const badge = document.createElement('span'); badge.className = 'build-message-badge'; badge.textContent = entry.legacy ? 'Agent 输出' : laneAdapterConfiguration(lane.adapter).harnessLabel;
             const message = document.createElement('pre'); message.textContent = entry.text; item.append(badge, message);
         } else if (entry.kind === 'tool') { item.className = 'build-tool-row'; item.appendChild(renderBuildConversationTool(entry)); }
         else { item.className = `build-conversation-notice build-conversation-${entry.state || entry.kind}`; item.textContent = entry.text; }
@@ -1406,13 +1537,16 @@ function renderBuildConversation(draft, lane, attempt, checkpoint, roundPosition
     return section;
 }
 
-function renderExecutionLaneCard(draft, lane) {
-    const state = laneStateFor(lane); const round = Math.max(1, state.next_round_position || 1);
-    const total = draft.rounds.length; const attempts = Array.isArray(state.attempts) ? state.attempts : [];
+function renderExecutionLaneCard(draft, lane, options = {}) {
+    const laneSet = options.laneSet || draftState.laneSet;
+    const execution = options.execution || draftState.laneExecution;
+    const readOnly = Boolean(options.readOnly);
+    const sourceDraft = readOnly && laneSet?.frozen_snapshot ? laneSet.frozen_snapshot : draft;
+    const state = laneStateFor(lane, execution); const round = Math.max(1, state.next_round_position || 1);
+    const total = sourceDraft.rounds?.length || draft.rounds.length; const attempts = Array.isArray(state.attempts) ? state.attempts : [];
     const checkpoints = Array.isArray(state.checkpoints) ? state.checkpoints : [];
-    const attemptRound = Number(attempts[0]?.round_position);
     const completedRound = checkpoints.reduce((latest, checkpoint) => checkpoint.publish_state === 'ready' ? Math.max(latest, Number(checkpoint.round_position) || 0) : latest, 0);
-    const statusRound = Number.isInteger(attemptRound) && attemptRound > 0 ? attemptRound : state.status === 'succeeded' && completedRound > 0 ? completedRound : round;
+    const statusRound = laneStatusRound(state);
     const pending = Boolean(draftState.lanePendingById[lane.id]);
     const selectedAttemptId = draftState.laneConversationAttemptById[lane.id];
     const conversationAttempt = attempts.find(attempt => attempt.id === selectedAttemptId) || attempts[0] || null;
@@ -1421,32 +1555,34 @@ function renderExecutionLaneCard(draft, lane) {
     const nextConversation = conversationIndex > 0 ? attempts[conversationIndex - 1] : null;
     const card = document.createElement('article'); card.className = 'execution-lane-card'; card.dataset.ui = 'execution-lane'; card.dataset.lane = lane.id; card.dataset.laneId = lane.id; card.dataset.round = String(round); card.dataset.attempt = attempts[0]?.id || '';
     const header = document.createElement('header'); header.className = 'execution-lane-heading';
-    const title = document.createElement('h3'); title.textContent = `${lane.label} \u00b7 ${lane.adapter.display_name || lane.adapter.id}`;
-    const meta = document.createElement('p'); meta.className = 'lane-meta'; meta.textContent = `${lane.adapter.id} \u00b7 ${lane.adapter.version || '\u7248\u672c\u672a\u77e5'} \u00b7 \u7b2c ${round} / ${total} \u8f6e${attempts[0] ? ` \u00b7 Attempt ${attempts[0].attempt_ordinal || attempts.length}` : ''}`;
-    const status = document.createElement('p'); status.className = `lane-state-chip state-${state.status}`; status.dataset.ui = 'lane-status'; status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite'); status.setAttribute('aria-atomic', 'true');
-    status.textContent = chineseLaneStatus(state.status, statusRound); status.setAttribute('aria-label', `${lane.label}\uff1a${status.textContent}`);
+    const title = document.createElement('h3'); title.textContent = `Harness Build ${options.buildNumber || lane.ordinal} \u00b7 ${lane.adapter.display_name || lane.adapter.id}`;
+    const meta = document.createElement('p'); meta.className = 'lane-meta'; meta.textContent = readOnly
+        ? `${lane.adapter.id} \u00b7 ${lane.adapter.version || '\u7248\u672c\u672a\u77e5'} \u00b7 \u4fee\u8ba2\u7248 ${laneSet?.draft_revision ?? '?'} \u00b7 \u5df2\u5b8c\u6210 ${completedRound} / ${total} \u8f6e`
+        : `${lane.adapter.id} \u00b7 ${lane.adapter.version || '\u7248\u672c\u672a\u77e5'} \u00b7 \u7b2c ${round} / ${total} \u8f6e${attempts[0] ? ` \u00b7 Attempt ${attempts[0].attempt_ordinal || attempts.length}` : ''}`;
+    const status = document.createElement('p'); status.className = `lane-state-chip state-${readOnly ? 'history' : state.status}`; status.dataset.ui = 'lane-status'; status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite'); status.setAttribute('aria-atomic', 'true');
+    status.textContent = readOnly ? `\u5386\u53f2\u8bb0\u5f55 \u00b7 ${checkpoints.length} \u4e2a Checkpoint` : chineseLaneStatus(state.status, statusRound); status.setAttribute('aria-label', `${lane.label}\uff1a${status.textContent}`);
     const predecessorReady = round <= 1 || checkpoints.some(checkpoint => checkpoint.round_position === round - 1 && checkpoint.publish_state === 'ready' && checkpoint.preview_url);
     const source = document.createElement('p'); source.className = 'lane-source'; source.id = `lane-source-${lane.id}`; source.dataset.ui = 'round-source'; source.dataset.lane = lane.id; source.dataset.round = String(round);
-    source.textContent = round <= 1 ? '\u5df2\u521d\u59cb\u5316\u5de5\u4f5c\u533a' : predecessorReady ? `\u4ece cp${round - 1} \u7ee7\u7eed` : '\u7f3a\u5c11\u5df2\u9a8c\u8bc1\u7684\u4e0a\u4e00\u8f6e Checkpoint';
+    source.textContent = readOnly ? '\u53ea\u8bfb\u5386\u53f2 Build\uff1b\u9884\u89c8\u548c\u5bf9\u8bdd\u4e0d\u4f1a\u5f71\u54cd\u5f53\u524d Build' : round <= 1 ? '\u5df2\u521d\u59cb\u5316\u5de5\u4f5c\u533a' : predecessorReady ? `\u4ece cp${round - 1} \u7ee7\u7eed` : '\u7f3a\u5c11\u5df2\u9a8c\u8bc1\u7684\u4e0a\u4e00\u8f6e Checkpoint';
     const metaRow = document.createElement('div'); metaRow.className = 'lane-meta-row'; metaRow.append(meta, source);
     header.append(title, status, metaRow); card.appendChild(header);
-    if (state.status === 'blocked' || state.blocking_reason?.code === 'checkpoint_invalid' || !predecessorReady) {
+    if (!readOnly && (state.status === 'blocked' || state.blocking_reason?.code === 'checkpoint_invalid' || !predecessorReady)) {
         const blocked = document.createElement('p'); blocked.className = 'lane-read-error'; blocked.dataset.ui = 'blocked-round'; blocked.textContent = '\u65e0\u6cd5\u9a8c\u8bc1 Checkpoint\uff1b\u672a\u63d0\u4f9b\u9884\u89c8\u3002'; card.appendChild(blocked);
         const invalid = document.createElement('span'); invalid.dataset.ui = 'checkpoint-invalid'; invalid.textContent = '\u65e0\u6cd5\u9a8c\u8bc1 Checkpoint'; blocked.appendChild(invalid);
-    } else if (state.status === 'stale') {
+    } else if (!readOnly && state.status === 'stale') {
         const stale = document.createElement('p'); stale.className = 'lane-read-error'; stale.dataset.ui = 'stale-state'; stale.textContent = 'Lane \u72b6\u6001\u5df2\u53d8\u5316\u3002\u8bf7\u5237\u65b0\u540e\u518d\u6267\u884c\u64cd\u4f5c\u3002'; card.appendChild(stale);
     }
-    if (draftState.laneReadError) { const readError = document.createElement('p'); readError.className = 'lane-read-error'; readError.dataset.ui = 'lane-read-error'; readError.textContent = '\u65e0\u6cd5\u8bfb\u53d6 Lane \u6267\u884c\u72b6\u6001\u3002\u4e0d\u4f1a\u542f\u52a8\u6216\u8986\u76d6\u4efb\u4f55\u8f6e\u6b21\uff1b\u8bf7\u68c0\u67e5\u8fde\u63a5\u540e\u5237\u65b0\u3002'; card.appendChild(readError); }
+    if (!readOnly && draftState.laneReadError) { const readError = document.createElement('p'); readError.className = 'lane-read-error'; readError.dataset.ui = 'lane-read-error'; readError.textContent = '\u65e0\u6cd5\u8bfb\u53d6 Lane \u6267\u884c\u72b6\u6001\u3002\u4e0d\u4f1a\u542f\u52a8\u6216\u8986\u76d6\u4efb\u4f55\u8f6e\u6b21\uff1b\u8bf7\u68c0\u67e5\u8fde\u63a5\u540e\u5237\u65b0\u3002'; card.appendChild(readError); }
     const actions = document.createElement('div'); actions.className = 'execution-lane-actions';
     const refreshOnly = draftState.laneReadError || ['publishing', 'blocked', 'stale'].includes(state.status) || state.blocking_reason?.code === 'checkpoint_invalid' || !predecessorReady;
     const busy = ['starting', 'running', 'cancelling'].includes(state.status);
-    appendLaneAction(actions, '\u6253\u5f00 Workspace', 'open-workspace', source.id, trigger => openLaneWorkspace(draft, lane, trigger.currentTarget));
-    if (refreshOnly || state.available_actions?.includes('refresh_state')) appendLaneAction(actions, '\u5237\u65b0 Lane \u72b6\u6001', 'refresh-lane', source.id, () => loadLaneExecution(draft));
-    if (!refreshOnly && !pending && state.status !== 'cancelling' && state.available_actions?.includes('cancel')) appendLaneAction(actions, `\u53d6\u6d88\u7b2c ${round} \u8f6e`, 'cancel-round', source.id, trigger => showCancelDialog(trigger.currentTarget, lane, state, () => laneCommand(draft, lane, state, 'cancel')), true);
-    if (!refreshOnly && !pending && state.status === 'interrupted') appendLaneAction(actions, `\u6062\u590d\u7b2c ${round} \u8f6e`, 'resume-round', source.id, () => laneCommand(draft, lane, state, 'resume'));
-    else if (!refreshOnly && !pending && state.available_actions?.includes('retry')) appendLaneAction(actions, `\u91cd\u8bd5\u7b2c ${round} \u8f6e`, 'retry-round', source.id, () => laneCommand(draft, lane, state, 'retry'));
-    else if (!refreshOnly && !busy && !pending && state.available_actions?.includes('start') && lane.adapter.execution_eligible !== false) appendLaneAction(actions, `\u8fd0\u884c\u7b2c ${round} \u8f6e`, 'start-round', source.id, () => startLaneRound(draft, lane, state));
-    if (!refreshOnly && !busy && !pending && state.status === 'succeeded' && completedRound > 0 && lane.adapter.execution_eligible !== false) {
+    if (!readOnly) appendLaneAction(actions, '\u6253\u5f00 Workspace', 'open-workspace', source.id, trigger => openLaneWorkspace(draft, lane, trigger.currentTarget));
+    if (!readOnly && (refreshOnly || state.available_actions?.includes('refresh_state'))) appendLaneAction(actions, '\u5237\u65b0 Lane \u72b6\u6001', 'refresh-lane', source.id, () => loadLaneExecution(draft));
+    if (!readOnly && !refreshOnly && !pending && state.status !== 'cancelling' && state.available_actions?.includes('cancel')) appendLaneAction(actions, `\u53d6\u6d88\u7b2c ${round} \u8f6e`, 'cancel-round', source.id, trigger => showCancelDialog(trigger.currentTarget, lane, state, () => laneCommand(draft, lane, state, 'cancel')), true);
+    if (!readOnly && !refreshOnly && !pending && state.status === 'interrupted') appendLaneAction(actions, `\u6062\u590d\u7b2c ${round} \u8f6e`, 'resume-round', source.id, () => laneCommand(draft, lane, state, 'resume'));
+    else if (!readOnly && !refreshOnly && !pending && state.available_actions?.includes('retry')) appendLaneAction(actions, `\u91cd\u8bd5\u7b2c ${round} \u8f6e`, 'retry-round', source.id, () => laneCommand(draft, lane, state, 'retry'));
+    else if (!readOnly && !refreshOnly && !busy && !pending && state.available_actions?.includes('start') && lane.adapter.execution_eligible !== false) appendLaneAction(actions, `\u8fd0\u884c\u7b2c ${round} \u8f6e`, 'start-round', source.id, () => startLaneRound(draft, lane, state));
+    if (!readOnly && !refreshOnly && !busy && !pending && state.status === 'succeeded' && completedRound > 0 && lane.adapter.execution_eligible !== false) {
         const targetRound = completedRound;
         const predecessor = checkpoints.find(checkpoint => checkpoint.round_position === targetRound - 1 && checkpoint.publish_state === 'ready') || null;
         appendLaneAction(actions, `\u91cd\u6784\u5f53\u524d\u7b2c ${targetRound} \u8f6e`, 'rebuild-current-round', source.id, trigger => showRebuildDialog(
@@ -1454,7 +1590,7 @@ function renderExecutionLaneCard(draft, lane) {
             () => rebuildLaneRound(draft, lane, state, targetRound, predecessor),
         ));
     }
-    if (pending) { const pendingText = document.createElement('p'); pendingText.className = 'lane-pending'; pendingText.textContent = state.status === 'running' ? `\u6b63\u5728\u7ec8\u6b62\u7b2c ${round} \u8f6e\u7684\u5b8c\u6574\u8fdb\u7a0b\u6811\u2026` : `\u6b63\u5728\u542f\u52a8\u7b2c ${round} \u8f6e\u2026`; actions.appendChild(pendingText); }
+    if (!readOnly && pending) { const pendingText = document.createElement('p'); pendingText.className = 'lane-pending'; pendingText.textContent = state.status === 'running' ? `\u6b63\u5728\u7ec8\u6b62\u7b2c ${round} \u8f6e\u7684\u5b8c\u6574\u8fdb\u7a0b\u6811\u2026` : `\u6b63\u5728\u542f\u52a8\u7b2c ${round} \u8f6e\u2026`; actions.appendChild(pendingText); }
     card.appendChild(actions);
     let lines = (conversationAttempt?.log_tail || []).slice(-200); let omitted = Boolean(conversationAttempt?.bounded_log?.truncated);
     while (new TextEncoder().encode(lines.join('\n')).length > 24 * 1024) { lines = lines.slice(1); omitted = true; }
@@ -1463,7 +1599,7 @@ function renderExecutionLaneCard(draft, lane) {
     const matchingCheckpoint = checkpoints.find(checkpoint => checkpoint.publish_state === 'ready' && (
         checkpoint.attempt_id ? checkpoint.attempt_id === conversationAttempt?.id : checkpoint.round_position === conversationRound
     ));
-    card.appendChild(renderBuildConversation(draft, lane, conversationAttempt, matchingCheckpoint, conversationRound, lines, omitted, {
+    card.appendChild(renderBuildConversation(sourceDraft, lane, conversationAttempt, matchingCheckpoint, conversationRound, lines, omitted, {
         previous: previousConversation,
         next: nextConversation,
         onSelect: attemptId => { draftState.laneConversationAttemptById = {...draftState.laneConversationAttemptById, [lane.id]: attemptId}; renderLaneWorkspace(); },
@@ -1496,7 +1632,7 @@ function renderExecutionLaneCard(draft, lane) {
         if (canPreview) {
             const previewActions = document.createElement('div'); previewActions.className = 'checkpoint-actions';
             appendLaneAction(previewActions, `\u52a0\u8f7d cp${cpRound} \u9884\u89c8`, 'load-preview', source.id, () => mountCheckpointPreview(item, lane, checkpoint, checkpoint.preview_url));
-            if (!refreshOnly && !busy && !pending && cpRound < total && lane.adapter.execution_eligible !== false) appendLaneAction(previewActions, `\u57fa\u4e8e cp${cpRound} \u6784\u5efa\u7b2c ${cpRound + 1} \u8f6e`, 'build-from-checkpoint', source.id, trigger => showRebuildDialog(
+            if (!readOnly && !refreshOnly && !busy && !pending && cpRound < total && lane.adapter.execution_eligible !== false) appendLaneAction(previewActions, `\u57fa\u4e8e cp${cpRound} \u6784\u5efa\u7b2c ${cpRound + 1} \u8f6e`, 'build-from-checkpoint', source.id, trigger => showRebuildDialog(
                 trigger.currentTarget, lane, cpRound + 1, checkpoint,
                 () => rebuildLaneRound(draft, lane, state, cpRound + 1, checkpoint),
             ));
@@ -1517,10 +1653,89 @@ function mountCheckpointPreview(checkpointCard, lane, checkpoint, url) {
     preview.append(identity, frame, overlay); checkpointCard.appendChild(preview);
 }
 
+function harnessBuildEntries() {
+    const entries = draftState.laneHistory.flatMap(record => record.laneSet.lanes.map(lane => ({
+        lane, laneSet: record.laneSet, execution: record.execution, readOnly: true,
+        createdAt: lane.created_at || record.laneSet.created_at || '',
+    })));
+    if (draftState.laneSet) draftState.laneSet.lanes.forEach(lane => entries.push({
+        lane, laneSet: draftState.laneSet, execution: draftState.laneExecution, readOnly: false,
+        createdAt: lane.created_at || draftState.laneSet.created_at || '',
+    }));
+    return entries.sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.lane.ordinal - right.lane.ordinal)
+        .map((entry, index) => ({...entry, buildNumber: index + 1}));
+}
+
+function renderHarnessBuildItem(draft, entry) {
+    const state = laneStateFor(entry.lane, entry.execution);
+    const checkpoints = Array.isArray(state.checkpoints) ? state.checkpoints : [];
+    const item = document.createElement('details'); item.className = 'harness-build-item'; item.dataset.ui = 'harness-build-item'; item.dataset.lane = entry.lane.id;
+    item.open = Object.hasOwn(draftState.laneBuildExpandedById, entry.lane.id)
+        ? Boolean(draftState.laneBuildExpandedById[entry.lane.id])
+        : !entry.readOnly;
+    item.addEventListener('toggle', () => { draftState.laneBuildExpandedById[entry.lane.id] = item.open; });
+    const summary = document.createElement('summary'); summary.className = 'harness-build-item-summary'; summary.dataset.ui = 'harness-build-item-summary';
+    const identity = document.createElement('span'); identity.className = 'harness-build-item-identity'; identity.textContent = `Harness Build ${entry.buildNumber} · ${entry.lane.adapter.display_name || entry.lane.adapter.id}`;
+    const status = document.createElement('span'); status.className = `lane-state-chip state-${entry.readOnly ? 'history' : state.status}`;
+    status.textContent = entry.readOnly ? `历史记录 · ${checkpoints.length} 个 Checkpoint` : chineseLaneStatus(state.status, laneStatusRound(state));
+    const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'destructive harness-build-delete'; remove.dataset.ui = 'delete-harness-build'; remove.textContent = '删除 Build'; remove.disabled = Boolean(draftState.lanePendingById[entry.lane.id]);
+    remove.addEventListener('click', event => {
+        event.preventDefault(); event.stopPropagation();
+        showDeleteHarnessBuildDialog(remove, entry, () => deleteHarnessBuild(draft, entry));
+    });
+    summary.append(identity, status, remove); item.append(summary, renderExecutionLaneCard(draft, entry.lane, entry));
+    return item;
+}
+
 function renderExecutionLanes(draft) {
     const section = document.createElement('section'); section.className = 'execution-lanes';
-    draftState.laneSet.lanes.slice().sort((left, right) => left.ordinal - right.ordinal).forEach(lane => section.appendChild(renderExecutionLaneCard(draft, lane)));
+    harnessBuildEntries().forEach(entry => section.appendChild(renderHarnessBuildItem(draft, entry)));
     return section;
+}
+
+function showDeleteHarnessBuildDialog(returnFocus, entry, confirm) {
+    const host = document.createElement('div'); host.className = 'draft-dialog-backdrop';
+    const dialog = document.createElement('section'); dialog.className = 'draft-dialog'; dialog.dataset.ui = 'delete-harness-build-dialog'; dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal', 'true');
+    const title = document.createElement('h3'); title.id = 'delete-harness-build-title'; title.textContent = `删除 Harness Build ${entry.buildNumber}？`;
+    const body = document.createElement('p'); body.id = 'delete-harness-build-body'; body.textContent = '该 Build 的 Workspace、Attempt、Checkpoint 和人工复核都会被删除；其他 Build 与题目不会受影响。此操作无法撤销。';
+    dialog.setAttribute('aria-labelledby', title.id); dialog.setAttribute('aria-describedby', body.id);
+    const close = document.createElement('button'); close.type = 'button'; close.textContent = '取消';
+    const confirmButton = document.createElement('button'); confirmButton.type = 'button'; confirmButton.className = 'destructive'; confirmButton.textContent = '确认删除 Build';
+    const dismiss = () => { host.remove(); returnFocus?.focus(); };
+    close.addEventListener('click', dismiss); confirmButton.addEventListener('click', async () => { confirmButton.disabled = true; await confirm(); dismiss(); });
+    dialog.addEventListener('keydown', event => {
+        if (event.key === 'Escape') { event.preventDefault(); dismiss(); return; }
+        if (event.key === 'Tab') { event.preventDefault(); (document.activeElement === close ? confirmButton : close).focus(); }
+    });
+    dialog.append(title, body, close, confirmButton); host.appendChild(dialog); document.body.appendChild(host); close.focus();
+}
+
+async function deleteHarnessBuild(draft, entry) {
+    if (draftState.lanePendingById[entry.lane.id]) return;
+    draftState.lanePendingById[entry.lane.id] = true;
+    draftState.laneStatus = `正在删除 Harness Build ${entry.buildNumber}…`;
+    renderLaneWorkspace();
+    try {
+        const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/lane-sets/${encodeURIComponent(entry.laneSet.id)}/lanes/${encodeURIComponent(entry.lane.id)}`, {method: 'DELETE'});
+        if (!response.ok) {
+            const payload = await response.json().catch(() => ({}));
+            const code = payload?.detail?.code;
+            if (code === 'harness_build_active') throw new Error('active');
+            if (code === 'harness_build_exported') throw new Error('exported');
+            throw new Error('delete failed');
+        }
+        if (entry.laneSet.id === draftState.laneSet?.id) localStorage.removeItem(laneStorageKey(draft));
+        await enterLaneMode();
+    } catch (error) {
+        delete draftState.lanePendingById[entry.lane.id];
+        draftState.laneBuildExpandedById[entry.lane.id] = true;
+        draftState.laneStatus = error.message === 'active'
+            ? '该 Build 正在运行；请先取消当前轮次，再删除。'
+            : error.message === 'exported'
+            ? '该 Build 已用于冻结导出，为保留不可变来源，不能删除。'
+            : '删除 Build 失败；现有 Build 与 Checkpoint 未被修改。';
+        renderLaneWorkspace();
+    }
 }
 
 function showCancelDialog(returnFocus, lane, state, confirm) {
@@ -2369,8 +2584,76 @@ function laneAdapterTrustNotice(adapter) {
     return safety;
 }
 
+function laneAdapterUnavailableReason(adapter) {
+    if (adapter.checked === false || adapter.reason === 'not_checked') return '\u9009\u62e9\u540e\u68c0\u6d4b';
+    const reasons = {
+        version_probe_failed: '\u672a\u627e\u5230 Harness \u547d\u4ee4\uff0c\u6216\u7248\u672c\u68c0\u6d4b\u547d\u4ee4\u6267\u884c\u5931\u8d25',
+        version_probe_timeout: '\u7248\u672c\u68c0\u6d4b\u8d85\u65f6',
+        version_probe_output_limited: '\u7248\u672c\u68c0\u6d4b\u8f93\u51fa\u8d85\u8fc7\u9650\u5236',
+        isolation_unknown: '\u81ea\u5b9a\u4e49 Harness \u7684\u9694\u79bb\u8bc1\u636e\u4e0d\u5b8c\u6574',
+    };
+    if (adapter.reason === 'authentication_required') {
+        return adapter.id?.startsWith('cursor-backend+')
+            ? '\u9700\u8981\u4e3a Arena \u670d\u52a1\u914d\u7f6e CURSOR_API_KEY'
+            : '\u5df2\u5b89\u88c5\uff0c\u4f46\u5c1a\u672a\u767b\u5f55\u6216\u51ed\u636e\u65e0\u6548';
+    }
+    return reasons[adapter.reason] || adapter.reason;
+}
+
+function laneAdapterChecked(adapter) {
+    return adapter?.checked !== false && adapter?.reason !== 'not_checked';
+}
+
+function laneAdapterSelectable(adapter) {
+    return Boolean(adapter?.eligible || !laneAdapterChecked(adapter));
+}
+
 function laneAdapterIdentity(adapter) {
-    return `${adapter.id} \u00b7 ${adapter.version || adapter.reason || '\u4e0d\u53ef\u7528'}`;
+    if (draftState.laneAdapterCheckingId === adapter.id) return `${adapter.id} \u00b7 \u6b63\u5728\u68c0\u6d4b\u2026`;
+    const reason = laneAdapterUnavailableReason(adapter);
+    return `${adapter.id} \u00b7 ${adapter.version || reason || '\u4e0d\u53ef\u7528'}${adapter.version && reason ? ` \u00b7 ${reason}` : ''}`;
+}
+
+async function probeLaneAdapter(adapterId, focusSelector = '') {
+    const draft = draftState.active;
+    const adapter = draftState.laneAdapters.find(item => item.id === adapterId);
+    if (!draft || !adapter || draftState.laneAdapterCheckingId) return;
+    const laneSequence = draftState.laneSequence;
+    const probeSequence = ++draftState.laneAdapterProbeSequence;
+    draftState.laneAdapterCheckingId = adapterId;
+    draftState.laneStatus = `\u6b63\u5728\u68c0\u6d4b ${adapter.display_name || adapter.id}\u2026`;
+    renderLaneWorkspace();
+    try {
+        const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/adapters/${encodeURIComponent(adapterId)}?revision=${encodeURIComponent(draft.revision)}`);
+        if (!response.ok) throw new Error('adapter probe failed');
+        const checked = await response.json();
+        if (probeSequence !== draftState.laneAdapterProbeSequence || !laneOperationIsCurrent(laneSequence, draft)) return;
+        draftState.laneAdapters = draftState.laneAdapters.map(item => item.id === adapterId ? checked : item);
+        const reason = laneAdapterUnavailableReason(checked);
+        draftState.laneStatus = checked.eligible
+            ? `${checked.display_name || checked.id} \u68c0\u6d4b\u901a\u8fc7\u3002`
+            : `${checked.display_name || checked.id} \u4e0d\u53ef\u7528\uff1a${reason || '\u5f53\u524d\u4e0d\u53ef\u6267\u884c'}\u3002`;
+    } catch (_) {
+        if (probeSequence === draftState.laneAdapterProbeSequence && laneOperationIsCurrent(laneSequence, draft)) {
+            draftState.laneStatus = `\u65e0\u6cd5\u68c0\u6d4b ${adapter.display_name || adapter.id}\uff1b\u672a\u521b\u5efa\u4efb\u4f55 Build\u3002`;
+        }
+    } finally {
+        if (probeSequence === draftState.laneAdapterProbeSequence && laneOperationIsCurrent(laneSequence, draft)) {
+            draftState.laneAdapterCheckingId = '';
+            renderLaneWorkspace();
+            if (focusSelector) queueMicrotask(() => document.querySelector(focusSelector)?.focus());
+        }
+    }
+}
+
+function selectLaneAdapter(adapterId, focusSelector) {
+    draftState.laneSelection = adapterId ? [adapterId] : [];
+    const adapter = draftState.laneAdapters.find(item => item.id === adapterId);
+    if (adapter && !laneAdapterChecked(adapter)) probeLaneAdapter(adapter.id, focusSelector);
+    else {
+        renderLaneWorkspace();
+        if (focusSelector) document.querySelector(focusSelector)?.focus();
+    }
 }
 
 // The option label carries the same provenance the card used to show, so an unavailable harness
@@ -2401,6 +2684,38 @@ function renderLaneAdapterDetail(adapter) {
     detail.appendChild(disclosure); return detail;
 }
 
+function renderLaneAdapterSetupGuide(adapter) {
+    const guide = adapter?.setup;
+    if (!guide) return null;
+    const card = document.createElement('section'); card.className = 'lane-adapter-setup'; card.dataset.ui = 'adapter-setup-guide';
+    const heading = document.createElement('strong'); heading.textContent = `\u5982\u4f55\u914d\u7f6e ${guide.harness_label || laneAdapterConfiguration(adapter).harnessLabel}`; card.appendChild(heading);
+    const diagnostic = document.createElement('p'); diagnostic.className = adapter.eligible ? 'lane-adapter-setup-ready' : 'lane-adapter-setup-warning';
+    diagnostic.textContent = adapter.eligible
+        ? `\u5f53\u524d\u72b6\u6001\uff1a\u68c0\u6d4b\u901a\u8fc7\uff08${adapter.version || '\u7248\u672c\u672a\u77e5'}\uff09`
+        : `\u5f53\u524d\u72b6\u6001\uff1a${laneAdapterUnavailableReason(adapter) || '\u5f53\u524d\u4e0d\u53ef\u6267\u884c'}`;
+    card.appendChild(diagnostic);
+    const appendCommands = (title, commands, ui) => {
+        if (!commands?.length) return;
+        const label = document.createElement('span'); label.className = 'lane-adapter-setup-label'; label.textContent = title; card.appendChild(label);
+        commands.forEach(command => { const code = document.createElement('code'); code.dataset.ui = ui; code.textContent = command; card.appendChild(code); });
+    };
+    const appendSteps = (title, steps, className = '') => {
+        if (!steps?.length) return;
+        const label = document.createElement('span'); label.className = 'lane-adapter-setup-label'; label.textContent = title; card.appendChild(label);
+        const list = document.createElement('ol'); if (className) list.className = className;
+        steps.forEach(step => { const item = document.createElement('li'); item.textContent = step; list.appendChild(item); });
+        card.appendChild(list);
+    };
+    appendCommands('\u5b89\u88c5', guide.install_commands, 'adapter-install-command');
+    appendSteps('\u767b\u5f55 / \u914d\u7f6e', guide.configuration_steps);
+    appendCommands('\u9a8c\u8bc1', guide.verification_commands, 'adapter-verify-command');
+    if (guide.notes?.length) appendSteps('\u6ce8\u610f', guide.notes, 'lane-adapter-setup-notes');
+    if (guide.docs_url) {
+        const link = document.createElement('a'); link.href = guide.docs_url; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = '\u6253\u5f00\u5b98\u65b9\u914d\u7f6e\u6587\u6863'; card.appendChild(link);
+    }
+    return card;
+}
+
 function laneAdapterConfiguration(adapter) {
     const id = String(adapter?.id || '');
     const displayName = String(adapter?.display_name || id);
@@ -2423,67 +2738,62 @@ function laneAdapterConfiguration(adapter) {
     return {harnessId: id, harnessLabel: displayName, modelLabel: '\u9ed8\u8ba4\u6a21\u578b'};
 }
 
-function renderLaneAdapterChoice(ordinal, eligible, blocked) {
-    const index = ordinal - 1;
-    const chosen = draftState.laneSelection[index] || '';
+function renderLaneAdapterChoice(eligible, blocked) {
+    const chosen = draftState.laneSelection[0] || '';
     const adapter = chosen ? draftState.laneAdapters.find(item => item.id === chosen) : null;
     const configuration = adapter ? laneAdapterConfiguration(adapter) : null;
     const card = document.createElement('section'); card.className = 'lane-adapter-choice';
-    const caption = document.createElement('strong'); caption.className = 'lane-config-title'; caption.textContent = ordinal === 1 ? '\u914d\u7f6e A\uff08\u5fc5\u9009\uff09' : '\u914d\u7f6e B\uff08\u53ef\u9009\uff09'; card.appendChild(caption);
+    const caption = document.createElement('strong'); caption.className = 'lane-config-title'; caption.textContent = '\u6784\u5efa\u914d\u7f6e'; card.appendChild(caption);
     const harnessLabel = document.createElement('label'); harnessLabel.className = 'lane-config-field'; harnessLabel.textContent = 'Harness';
-    const harnessSelect = document.createElement('select'); harnessSelect.id = `lane-harness-select-${ordinal}`; harnessSelect.dataset.ui = `lane-harness-select-${ordinal}`;
-    const harnessPlaceholder = document.createElement('option'); harnessPlaceholder.value = ''; harnessPlaceholder.textContent = ordinal === 1 ? '\u8bf7\u9009\u62e9 Harness' : '\u4e0d\u542f\u7528\u914d\u7f6e B'; harnessSelect.appendChild(harnessPlaceholder);
+    const harnessSelect = document.createElement('select'); harnessSelect.id = 'lane-harness-select-1'; harnessSelect.dataset.ui = 'lane-harness-select-1';
+    const harnessPlaceholder = document.createElement('option'); harnessPlaceholder.value = ''; harnessPlaceholder.textContent = '\u8bf7\u9009\u62e9 Harness'; harnessSelect.appendChild(harnessPlaceholder);
     const harnesses = new Map();
     [...eligible, ...blocked].forEach(item => {
         const itemConfiguration = laneAdapterConfiguration(item);
-        if (!harnesses.has(itemConfiguration.harnessId)) harnesses.set(itemConfiguration.harnessId, {label: itemConfiguration.harnessLabel, eligible: false});
-        if (item.eligible) harnesses.get(itemConfiguration.harnessId).eligible = true;
+        if (!harnesses.has(itemConfiguration.harnessId)) harnesses.set(itemConfiguration.harnessId, {label: itemConfiguration.harnessLabel, selectable: false});
+        if (laneAdapterSelectable(item)) harnesses.get(itemConfiguration.harnessId).selectable = true;
     });
     harnesses.forEach((entry, harnessId) => {
-        const option = document.createElement('option'); option.value = harnessId; option.textContent = entry.label; option.disabled = !entry.eligible; harnessSelect.appendChild(option);
+        const option = document.createElement('option'); option.value = harnessId; option.textContent = entry.selectable ? entry.label : `${entry.label}\uff08\u9700\u914d\u7f6e\uff09`; harnessSelect.appendChild(option);
     });
     harnessSelect.value = configuration?.harnessId || '';
-    harnessSelect.disabled = ordinal === 2 && !draftState.laneSelection[0];
     harnessSelect.addEventListener('change', () => {
-        const next = [draftState.laneSelection[0] || '', draftState.laneSelection[1] || ''];
-        const other = next[index === 0 ? 1 : 0];
-        const firstAvailable = eligible.find(item => laneAdapterConfiguration(item).harnessId === harnessSelect.value && item.id !== other);
-        next[index] = firstAvailable?.id || '';
-        if (!next[0] || next[1] === next[0]) next[1] = '';
-        draftState.laneSelection = next.filter(Boolean);
-        renderLaneWorkspace(); document.getElementById(`lane-harness-select-${ordinal}`)?.focus();
+        const matches = [...eligible, ...blocked].filter(item => laneAdapterConfiguration(item).harnessId === harnessSelect.value);
+        const first = matches.find(laneAdapterSelectable) || matches[0];
+        selectLaneAdapter(first?.id || '', '[data-ui="lane-harness-select-1"]');
     });
     harnessLabel.appendChild(harnessSelect); card.appendChild(harnessLabel);
     const modelLabel = document.createElement('label'); modelLabel.className = 'lane-config-field'; modelLabel.textContent = 'Model';
-    const select = document.createElement('select'); select.id = `lane-adapter-select-${ordinal}`; select.dataset.ui = `lane-adapter-select-${ordinal}`;
-    const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = ordinal === 1 ? '\u8bf7\u9009\u62e9 Model' : '\u4e0d\u542f\u7528\u914d\u7f6e B'; select.appendChild(placeholder);
+    const select = document.createElement('select'); select.id = 'lane-adapter-select-1'; select.dataset.ui = 'lane-adapter-select-1';
+    const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = '\u8bf7\u9009\u62e9 Model'; select.appendChild(placeholder);
     const selectedHarness = configuration?.harnessId || '';
     const visibleEligible = selectedHarness ? eligible.filter(item => laneAdapterConfiguration(item).harnessId === selectedHarness) : eligible;
-    const visibleBlocked = selectedHarness ? blocked.filter(item => laneAdapterConfiguration(item).harnessId === selectedHarness) : blocked;
+    const visibleUnchecked = blocked.filter(item => !laneAdapterChecked(item) && (!selectedHarness || laneAdapterConfiguration(item).harnessId === selectedHarness));
+    const visibleBlocked = blocked.filter(item => laneAdapterChecked(item) && (!selectedHarness || laneAdapterConfiguration(item).harnessId === selectedHarness));
     const available = laneAdapterOptionGroup('\u53ef\u7528', visibleEligible, (option, item) => {
         option.textContent = laneAdapterConfiguration(item).modelLabel;
-        option.disabled = ordinal === 2 && item.id === draftState.laneSelection[0];
     });
     if (available) select.appendChild(available);
+    const unchecked = laneAdapterOptionGroup('\u9009\u62e9\u540e\u68c0\u6d4b', visibleUnchecked, (option, item) => {
+        option.textContent = laneAdapterConfiguration(item).modelLabel;
+    });
+    if (unchecked) select.appendChild(unchecked);
     const unavailable = laneAdapterOptionGroup('\u4e0d\u53ef\u7528', visibleBlocked, (option, item) => {
         const gap = laneAdapterIsolationGap(item);
         option.textContent = `${laneAdapterConfiguration(item).modelLabel} \u00b7 ${laneAdapterIdentity(item)}${gap ? ` \u00b7 ${gap}` : ''}`;
         option.disabled = true;
     });
     if (unavailable) select.appendChild(unavailable);
-    select.value = chosen; select.disabled = ordinal === 2 && !draftState.laneSelection[0];
-    const hint = document.createElement('span'); hint.className = 'lane-adapter-detail'; hint.id = `lane-adapter-hint-${ordinal}`;
-    hint.textContent = ordinal === 1 ? '\u5fc5\u9009\uff1a\u9009\u62e9 Harness \u540e\u6307\u5b9a\u6a21\u578b\u3002' : '\u53ef\u9009\uff1a\u7559\u7a7a\u5219\u53ea\u4f7f\u7528\u914d\u7f6e A\u3002';
+    select.value = chosen;
+    const hint = document.createElement('span'); hint.className = 'lane-adapter-detail'; hint.id = 'lane-adapter-hint-1';
+    hint.textContent = '\u9009\u62e9 Harness \u540e\u6307\u5b9a\u6a21\u578b\u3002\u9996\u4e2a Build \u521b\u5efa\u540e\uff0c\u53ef\u518d\u65b0\u5efa\u5176\u4ed6 Harness Build\u3002';
     select.setAttribute('aria-describedby', adapter ? `adapter-reason-${adapter.id}` : hint.id);
     select.addEventListener('change', () => {
-        const next = [draftState.laneSelection[0] || '', draftState.laneSelection[1] || ''];
-        next[index] = select.value;
-        if (!next[0] || next[1] === next[0]) next[1] = '';
-        draftState.laneSelection = next.filter(Boolean);
-        renderLaneWorkspace(); document.getElementById(`lane-adapter-select-${ordinal}`)?.focus();
+        selectLaneAdapter(select.value, '[data-ui="lane-adapter-select-1"]');
     });
     modelLabel.appendChild(select); card.append(modelLabel, hint);
     if (adapter) card.appendChild(renderLaneAdapterDetail(adapter));
+    const setupGuide = renderLaneAdapterSetupGuide(adapter); if (setupGuide) card.appendChild(setupGuide);
     return card;
 }
 
@@ -2506,6 +2816,140 @@ function renderLaneBlockedAdapters(blocked) {
     const reveal = document.createElement('summary'); reveal.textContent = `\u4e0d\u53ef\u9009\u9002\u914d\u5668\uff08${blocked.length}\uff09`;
     disclosure.append(reveal, list); return disclosure;
 }
+
+
+function renderNewHarnessBuildCreator(draft) {
+    const existing = new Set(draftState.laneSet.lanes.map(lane => lane.adapter.id));
+    const candidates = draftState.laneAdapters.filter(adapter => !existing.has(adapter.id));
+    const selectable = candidates.filter(laneAdapterSelectable);
+    const selected = candidates.find(adapter => adapter.id === draftState.laneNewBuildAdapterId) || null;
+    const selectedConfiguration = selected ? laneAdapterConfiguration(selected) : null;
+    const creator = document.createElement('section'); creator.className = 'new-harness-build'; creator.dataset.ui = 'new-harness-build';
+    const heading = document.createElement('h3'); heading.textContent = `新建 Harness Build ${draftState.laneSet.lanes.length + 1}`;
+    const note = document.createElement('p'); note.textContent = '新 Build 会使用独立 Workspace、Attempt 与 Checkpoint，并从第 1 轮开始；已有 Build 不会被修改。';
+    creator.append(heading, note);
+
+    const harnessLabel = document.createElement('label'); harnessLabel.className = 'lane-config-field'; harnessLabel.textContent = 'Harness';
+    const harnessSelect = document.createElement('select'); harnessSelect.dataset.ui = 'new-build-harness-select'; harnessSelect.disabled = Boolean(draftState.laneAdapterCheckingId);
+    const harnessPlaceholder = document.createElement('option'); harnessPlaceholder.value = ''; harnessPlaceholder.textContent = '请选择 Harness'; harnessSelect.appendChild(harnessPlaceholder);
+    const harnesses = new Map();
+    candidates.forEach(adapter => {
+        const configuration = laneAdapterConfiguration(adapter);
+        if (!harnesses.has(configuration.harnessId)) harnesses.set(configuration.harnessId, {label: configuration.harnessLabel, adapters: []});
+        harnesses.get(configuration.harnessId).adapters.push(adapter);
+    });
+    harnesses.forEach((group, id) => {
+        const option = document.createElement('option'); const canSelect = group.adapters.some(laneAdapterSelectable);
+        const reason = laneAdapterUnavailableReason(group.adapters[0]);
+        option.value = id;
+        option.textContent = canSelect ? group.label : `${group.label}（不可用：${reason || '当前不可执行'}）`;
+        harnessSelect.appendChild(option);
+    });
+    harnessSelect.value = selectedConfiguration?.harnessId || '';
+    harnessSelect.addEventListener('change', () => {
+        const matches = candidates.filter(adapter => laneAdapterConfiguration(adapter).harnessId === harnessSelect.value);
+        const first = matches.find(laneAdapterSelectable) || matches[0];
+        draftState.laneNewBuildAdapterId = first?.id || '';
+        if (first && !laneAdapterChecked(first)) probeLaneAdapter(first.id, '[data-ui="new-build-harness-select"]');
+        else { renderLaneWorkspace(); document.querySelector('[data-ui="new-build-harness-select"]')?.focus(); }
+    });
+    harnessLabel.appendChild(harnessSelect);
+
+    const modelLabel = document.createElement('label'); modelLabel.className = 'lane-config-field'; modelLabel.textContent = 'Model';
+    const modelSelect = document.createElement('select'); modelSelect.dataset.ui = 'new-build-model-select'; modelSelect.disabled = Boolean(draftState.laneAdapterCheckingId) || !selectedConfiguration?.harnessId;
+    const modelPlaceholder = document.createElement('option'); modelPlaceholder.value = ''; modelPlaceholder.textContent = '请选择 Model'; modelSelect.appendChild(modelPlaceholder);
+    candidates.filter(adapter => !selectedConfiguration?.harnessId || laneAdapterConfiguration(adapter).harnessId === selectedConfiguration.harnessId).forEach(adapter => {
+        const option = document.createElement('option'); const reason = laneAdapterUnavailableReason(adapter);
+        option.value = adapter.id;
+        option.textContent = adapter.eligible || !laneAdapterChecked(adapter)
+            ? `${laneAdapterConfiguration(adapter).modelLabel}${laneAdapterChecked(adapter) ? '' : '（选择后检测）'}`
+            : `${laneAdapterConfiguration(adapter).modelLabel}（不可用：${reason || '当前不可执行'}）`;
+        modelSelect.appendChild(option);
+    });
+    modelSelect.value = selected?.id || '';
+    modelSelect.addEventListener('change', () => {
+        draftState.laneNewBuildAdapterId = modelSelect.value;
+        const adapter = candidates.find(item => item.id === modelSelect.value);
+        if (adapter && !laneAdapterChecked(adapter)) probeLaneAdapter(adapter.id, '[data-ui="new-build-model-select"]');
+        else renderLaneWorkspace();
+    });
+    modelLabel.appendChild(modelSelect);
+    creator.append(harnessLabel, modelLabel);
+    const setupGuide = renderLaneAdapterSetupGuide(selected); if (setupGuide) creator.appendChild(setupGuide);
+
+    if (!selectable.length) { const empty = document.createElement('p'); empty.className = 'lane-read-error'; empty.textContent = candidates.length ? '其他 Harness 当前不可执行，请根据下拉框提示完成登录或配置。' : '当前没有其他 Harness / Model。'; creator.appendChild(empty); }
+    const actions = document.createElement('div'); actions.className = 'new-harness-build-actions';
+    const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = '取消'; cancel.disabled = draftState.lanePending; cancel.addEventListener('click', () => { draftState.laneNewBuildOpen = false; draftState.laneNewBuildAdapterId = ''; renderLaneWorkspace(); });
+    const recheck = document.createElement('button'); recheck.type = 'button'; recheck.textContent = draftState.laneAdapterCheckingId ? '正在检测…' : '重新检测当前选择'; recheck.disabled = draftState.lanePending || Boolean(draftState.laneAdapterCheckingId) || !selected; recheck.addEventListener('click', () => probeLaneAdapter(selected.id));
+    const create = document.createElement('button'); create.type = 'button'; create.className = 'primary'; create.dataset.ui = 'create-harness-build'; create.textContent = draftState.lanePending ? '正在创建…' : '创建 Harness Build'; create.disabled = draftState.lanePending || Boolean(draftState.laneAdapterCheckingId) || !selected?.eligible; create.addEventListener('click', () => createHarnessBuild(draft));
+    actions.append(cancel, recheck, create); creator.appendChild(actions);
+    return creator;
+}
+
+
+function renderHarnessBuildControls(draft) {
+    const controls = document.createElement('section'); controls.className = 'harness-build-controls'; controls.dataset.ui = 'harness-build-controls';
+    const currentCount = draftState.laneSet?.lanes?.length || 0;
+    if (currentCount < MAX_HARNESS_BUILDS_PER_LANE_SET && !draftState.laneNewBuildOpen) {
+        const add = document.createElement('button'); add.type = 'button'; add.className = 'primary'; add.dataset.ui = 'new-harness-build-button'; add.textContent = '新建 Harness Build'; add.disabled = draftState.lanePending;
+        add.addEventListener('click', () => { draftState.laneNewBuildOpen = true; draftState.laneNewBuildAdapterId = ''; renderLaneWorkspace(); });
+        controls.appendChild(add);
+    } else if (draftState.laneNewBuildOpen) controls.appendChild(renderNewHarnessBuildCreator(draft));
+    return controls;
+}
+
+
+function renderHarnessBuildWorkspace(draft) {
+    const section = document.createElement('section'); section.className = 'harness-build-workspace';
+    const header = document.createElement('div'); header.className = 'harness-build-list-header';
+    const count = harnessBuildEntries().length;
+    const heading = document.createElement('h2'); heading.textContent = `Harness Builds（${count}）`;
+    const summary = document.createElement('p'); summary.textContent = '每一项都是一套可独立访问、独立逐轮构建的记录。';
+    header.append(heading, summary);
+    const list = renderExecutionLanes(draft); list.classList.add('harness-build-list'); list.dataset.ui = 'harness-build-list';
+    if (draftState.laneSet && ((draftState.laneSet.lanes?.length || 0) < MAX_HARNESS_BUILDS_PER_LANE_SET || draftState.laneNewBuildOpen)) list.appendChild(renderHarnessBuildControls(draft));
+    if (draftState.laneHistoryReadError) { const warning = document.createElement('p'); warning.className = 'lane-read-error'; warning.textContent = '无法读取部分历史 Harness Build；当前 Build 未受影响。'; list.appendChild(warning); }
+    section.append(header, list);
+    return section;
+}
+
+
+function taskPackageState() {
+    if (!draftState.taskPackage) draftState.taskPackage = {pending: false, result: null, status: '', error: ''};
+    return draftState.taskPackage;
+}
+
+async function exportCompleteTaskPackage() {
+    const draft = draftState.active; const state = taskPackageState();
+    if (!draft?.id || state.pending) return;
+    const operation = captureWorkspaceOperation(); state.pending = true; state.error = ''; state.status = '\u6b63\u5728\u6821\u9a8c\u5168\u90e8 Harness Build\u3001Checkpoint\u3001\u5bf9\u8bdd\u548c\u8bc4\u5206\u8bb0\u5f55\u2026'; renderLaneWorkspace();
+    try {
+        const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/task-package/export`, {method: 'POST'});
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload?.detail?.code || '\u5bfc\u51fa\u5931\u8d25');
+        if (!workspaceOperationIsCurrent(operation)) return;
+        state.result = payload; state.status = `\u6574\u5957\u4efb\u52a1\u5305\u5df2\u751f\u6210\uff1a${payload.build_count} \u4e2a Build\uff0c${payload.checkpoint_count} \u4e2a Checkpoint\u3002`;
+    } catch (error) { if (workspaceOperationIsCurrent(operation)) state.error = `\u6574\u5957\u4efb\u52a1\u5305\u5bfc\u51fa\u5931\u8d25\uff1a${error.message}`; }
+    finally { state.pending = false; if (workspaceOperationIsCurrent(operation)) renderLaneWorkspace(); }
+}
+
+function renderTaskPackageWorkspace(draft) {
+    const state = taskPackageState(); const result = state.result;
+    const section = document.createElement('section'); section.className = 'authoring-export-workspace task-package-workspace'; section.dataset.ui = 'task-package-workspace';
+    exportText(section, 'h2', '\u6574\u5957\u4efb\u52a1\u5305');
+    exportText(section, 'p', '\u5305\u542b\u4efb\u52a1\u548c\u8bc4\u5206\u70b9\u3001Assets\u3001\u5168\u90e8\u5386\u53f2 Harness Builds\u3001\u6a21\u578b\u914d\u7f6e\u3001Token\u3001\u9010 Attempt \u5bf9\u8bdd/Logs\u3001Checkpoint \u548c\u4eba\u5de5\u8bc4\u5206\u3002\u5bfc\u5165\u65f6\u4f1a\u521b\u5efa\u65b0\u4efb\u52a1\uff0c\u4e0d\u8986\u76d6\u5df2\u6709\u6570\u636e\u3002');
+    const live = exportText(section, 'p', state.error || state.status, 'export-operation-status'); live.setAttribute('role', state.error ? 'alert' : 'status');
+    const build = document.createElement('button'); build.type = 'button'; build.className = 'primary'; build.dataset.ui = 'task-package-export'; build.disabled = state.pending; build.textContent = state.pending ? '\u6b63\u5728\u751f\u6210\u2026' : '\u5bfc\u51fa\u6574\u5957\u4efb\u52a1\u5305\uff08\u6587\u4ef6\u5939 + ZIP\uff09'; build.addEventListener('click', exportCompleteTaskPackage); section.appendChild(build);
+    if (result) {
+        const card = document.createElement('div'); card.className = 'export-card task-package-result'; card.dataset.ui = 'task-package-result';
+        exportText(card, 'p', `\u6587\u4ef6\u5939\uff1a${result.folder_path}`, 'task-package-folder');
+        exportText(card, 'p', `manifest SHA-256\uff1a${result.manifest_sha256}`, 'task-package-manifest');
+        exportText(card, 'p', `${result.file_count} \u4e2a\u6587\u4ef6 \u00b7 ${result.total_bytes} bytes \u00b7 ZIP ${result.zip_size_bytes} bytes`, 'task-package-size');
+        const download = document.createElement('a'); download.className = 'primary export-download'; download.dataset.ui = 'task-package-download'; download.href = `${API}/api/drafts/${encodeURIComponent(draft.id)}/task-package/${encodeURIComponent(result.package_id)}/download`; download.download = result.zip_name || ''; download.textContent = '\u4e0b\u8f7d\u6574\u5957\u4efb\u52a1\u5305 ZIP'; card.appendChild(download); section.appendChild(card);
+    }
+    return section;
+}
+
 
 function renderLaneWorkspace() {
     const workspace = document.getElementById('draft-workspace'); const draft = draftState.active;
@@ -2542,33 +2986,41 @@ function renderLaneWorkspace() {
             entries.forEach(entry => { const item = document.createElement('p'); item.textContent = entry; details.appendChild(item); });
             provenance.appendChild(details);
         });
-        body.append(renderLaneScoringContext(draft), renderExecutionLanes(draft), renderAuthoringExportWorkspace(draft), provenance); workspace.appendChild(body);
+        body.append(renderLaneScoringContext(draft), renderHarnessBuildWorkspace(draft), renderAuthoringExportWorkspace(draft), renderTaskPackageWorkspace(draft), provenance); workspace.appendChild(body);
         return;
     }
     body.append(renderLaneScoringContext(draft));
+    if (harnessBuildEntries().length) body.append(renderHarnessBuildWorkspace(draft));
     const selector = document.createElement('section'); selector.className = 'lane-selector';
     const heading = document.createElement('h3'); heading.textContent = 'Harness \u4e0e Model'; selector.appendChild(heading);
-    const codex = laneSelections().find(adapterIsCodex);
-    const codexStatus = document.createElement('p'); codexStatus.className = `codex-build-status ${codex ? 'is-ready' : 'is-blocked'}`; codexStatus.dataset.ui = 'codex-build-status';
-    codexStatus.textContent = codex ? `\u5df2\u9009\u4e2d ${codex.display_name || codex.id}\uff1b\u5c06\u4ece cp1 \u5f00\u59cb\u9010\u8f6e\u6784\u5efa\u3002` : '\u5f53\u524d\u672a\u9009\u4e2d Codex\uff1b\u8bf7\u68c0\u67e5\u6ce8\u518c\u72b6\u6001\uff0c\u6216\u9009\u62e9\u5176\u4ed6\u53ef\u7528 Harness\u3002';
+    const selectedAdapter = laneSelections()[0] || null;
+    const codexStatus = document.createElement('p'); codexStatus.className = `codex-build-status ${selectedAdapter?.eligible ? 'is-ready' : 'is-blocked'}`; codexStatus.dataset.ui = 'codex-build-status';
+    codexStatus.textContent = !selectedAdapter
+        ? '\u8bf7\u9009\u62e9 Harness \u548c Model\uff1b\u9009\u4e2d\u540e\u624d\u4f1a\u68c0\u6d4b\u3002'
+        : draftState.laneAdapterCheckingId === selectedAdapter.id
+        ? `\u6b63\u5728\u68c0\u6d4b ${selectedAdapter.display_name || selectedAdapter.id}\u2026`
+        : selectedAdapter.eligible
+        ? `\u5df2\u9009\u4e2d ${selectedAdapter.display_name || selectedAdapter.id}\uff1b\u5c06\u4ece cp1 \u5f00\u59cb\u9010\u8f6e\u6784\u5efa\u3002`
+        : `${selectedAdapter.display_name || selectedAdapter.id} \u4e0d\u53ef\u7528\uff1a${laneAdapterUnavailableReason(selectedAdapter) || '\u5f53\u524d\u4e0d\u53ef\u6267\u884c'}\u3002`;
     selector.appendChild(codexStatus);
-    const count = document.createElement('p'); count.className = 'lane-selection-count'; count.setAttribute('aria-live', 'polite'); count.textContent = `\u5df2\u9009\u62e9 ${laneSelections().length} / 2 \u5957\u6784\u5efa\u914d\u7f6e`; selector.appendChild(count);
-    const refresh = document.createElement('button'); refresh.type = 'button'; refresh.textContent = '\u5237\u65b0\u9002\u914d\u5668\u72b6\u6001'; refresh.disabled = draftState.lanePending; refresh.addEventListener('click', enterLaneMode); selector.appendChild(refresh);
-    const helper = document.createElement('p'); helper.textContent = '\u6bcf\u5957\u914d\u7f6e\u5148\u9009 Harness\uff0c\u518d\u9009 Model\u3002\u53ea\u9700\u5355\u8def\u6784\u5efa\u65f6\u7559\u7a7a\u914d\u7f6e B\u3002'; selector.appendChild(helper);
-    const choices = document.createElement('fieldset'); choices.disabled = draftState.lanePending || Boolean(draftState.laneSet); const legend = document.createElement('legend'); legend.textContent = '\u6784\u5efa\u914d\u7f6e'; choices.appendChild(legend);
+    const count = document.createElement('p'); count.className = 'lane-selection-count'; count.setAttribute('aria-live', 'polite'); count.textContent = selectedAdapter?.eligible ? '\u5df2\u9009\u62e9 1 \u5957\u53ef\u6267\u884c\u6784\u5efa\u914d\u7f6e' : '\u8bf7\u9009\u62e9\u5e76\u901a\u8fc7\u68c0\u6d4b'; selector.appendChild(count);
+    const refresh = document.createElement('button'); refresh.type = 'button'; refresh.textContent = '\u5237\u65b0\u9002\u914d\u5668\u72b6\u6001'; refresh.disabled = draftState.lanePending || Boolean(draftState.laneAdapterCheckingId); refresh.addEventListener('click', () => selectedAdapter ? probeLaneAdapter(selectedAdapter.id) : enterLaneMode()); selector.appendChild(refresh);
+    const helper = document.createElement('p'); helper.textContent = '\u9009\u62e9\u4e00\u4e2a Harness \u548c Model \u521b\u5efa\u9996\u4e2a Build\uff1b\u4e4b\u540e\u5982\u6709\u9700\u8981\uff0c\u518d\u5355\u72ec\u65b0\u5efa Harness Build\u3002'; selector.appendChild(helper);
+    const choices = document.createElement('fieldset'); choices.disabled = draftState.lanePending || Boolean(draftState.laneAdapterCheckingId) || Boolean(draftState.laneSet); const legend = document.createElement('legend'); legend.textContent = '\u6784\u5efa\u914d\u7f6e'; choices.appendChild(legend);
     if (!draftState.laneAdapters.length && !draftState.laneStatus) {
         const empty = document.createElement('p'); empty.textContent = '\u6ca1\u6709\u53ef\u7528\u4e8e\u521d\u59cb\u5316\u7684\u9002\u914d\u5668'; choices.appendChild(empty);
     }
     const eligibleAdapters = draftState.laneAdapters.filter(adapter => adapter.eligible);
-    const blockedAdapters = draftState.laneAdapters.filter(adapter => !adapter.eligible);
-    [1, 2].forEach(ordinal => choices.appendChild(renderLaneAdapterChoice(ordinal, eligibleAdapters, blockedAdapters)));
+    const uncheckedAdapters = draftState.laneAdapters.filter(adapter => !adapter.eligible && !laneAdapterChecked(adapter));
+    const blockedAdapters = draftState.laneAdapters.filter(adapter => !adapter.eligible && laneAdapterChecked(adapter));
+    choices.appendChild(renderLaneAdapterChoice(eligibleAdapters, [...uncheckedAdapters, ...blockedAdapters]));
     selector.appendChild(choices);
     // The primary follows the two selects directly, and the blocked disclosure goes after it. The button
     // stays a direct `.lane-selector` child so the 44px touch-target rule and the `.lane-selector
     // button.primary` lookups keep resolving; the disclosure stays after `choices` so the first
     // `details summary` on the page is still the picked adapter's structured-config disclosure.
-    const initialize = document.createElement('button'); initialize.type = 'button'; initialize.className = 'primary'; initialize.textContent = draftState.lanePending ? '\u6b63\u5728\u521b\u5efa\u2026' : laneSelections().length <= 1 ? '\u5f00\u59cb\u6784\u5efa' : `\u5f00\u59cb ${laneSelections().length} \u5957\u5bf9\u6bd4\u6784\u5efa`;
-    initialize.disabled = draftState.lanePending || draftState.laneNeedsRefresh || Boolean(draftState.laneSet) || !laneScoringIsComplete(draft) || laneSelections().length < 1 || laneSelections().length > 2; initialize.addEventListener('click', initializeLaneSet); selector.appendChild(initialize);
+    const initialize = document.createElement('button'); initialize.type = 'button'; initialize.className = 'primary'; initialize.textContent = draftState.lanePending ? '\u6b63\u5728\u521b\u5efa\u2026' : '\u5f00\u59cb\u6784\u5efa';
+    initialize.disabled = draftState.lanePending || Boolean(draftState.laneAdapterCheckingId) || draftState.laneNeedsRefresh || Boolean(draftState.laneSet) || !laneScoringIsComplete(draft) || !selectedAdapter?.eligible; initialize.addEventListener('click', initializeLaneSet); selector.appendChild(initialize);
     if (blockedAdapters.length) selector.appendChild(renderLaneBlockedAdapters(blockedAdapters));
     body.appendChild(selector); workspace.appendChild(body);
 }
@@ -2722,9 +3174,36 @@ async function startLaneRound(draft, lane, state) {
     }
 }
 
+async function createHarnessBuild(draft = draftState.active) {
+    const adapter = draftState.laneAdapters.find(item => item.id === draftState.laneNewBuildAdapterId && item.eligible);
+    if (!draft || !adapter || draftState.lanePending || !draftState.laneSet || draftState.laneSet.lanes.length >= MAX_HARNESS_BUILDS_PER_LANE_SET) return;
+    const sequence = ++draftState.laneSequence; draftState.lanePending = true;
+    draftState.laneStatus = `正在创建 Harness Build ${harnessBuildEntries().length + 1} 的独立工作区…`; renderLaneWorkspace();
+    try {
+        const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/lane-sets/${encodeURIComponent(draftState.laneSet.id)}/builds`, {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({base_revision: draft.revision, selection: {adapter_id: adapter.id, generation_parameters: {}}}),
+        });
+        if (!response.ok) throw new Error(response.status === 409 ? 'build conflict' : 'build creation failed');
+        const laneSet = await response.json(); if (!laneOperationIsCurrent(sequence, draft)) return;
+        const binding = responseLaneBinding(laneSet, draft);
+        if (!laneSetIsComplete(laneSet, binding, draft)) throw new Error('incomplete build creation');
+        draftState.laneSet = laneSet; draftState.laneBinding = binding;
+        draftState.laneNewBuildOpen = false; draftState.laneNewBuildAdapterId = '';
+        localStorage.setItem(laneStorageKey(draft), JSON.stringify(binding));
+        await loadLaneExecution(draft, sequence);
+        draftState.laneNeedsRefresh = false; draftState.laneStatus = '';
+    } catch (_) {
+        if (laneOperationIsCurrent(sequence, draft)) draftState.laneStatus = '无法创建新的 Harness Build；已有 Build 与 Checkpoint 未被修改。请刷新后重试。';
+    } finally {
+        if (laneOperationIsCurrent(sequence, draft)) { draftState.lanePending = false; renderLaneWorkspace(); }
+    }
+}
+
+
 async function initializeLaneSet() {
     const draft = draftState.active; const selections = laneSelections();
-    if (!draft || draftState.lanePending || selections.length < 1 || selections.length > 2) return;
+    if (!draft || draftState.lanePending || draftState.laneAdapterCheckingId || selections.length !== 1 || !selections[0].eligible) return;
     const sequence = ++draftState.laneSequence; draftState.lanePending = true; draftState.laneStatus = `\u6b63\u5728\u4e3a ${selections.length} \u4e2a\u9002\u914d\u5668\u521b\u5efa\u72ec\u7acb\u5de5\u4f5c\u533a\u5e76\u8bb0\u5f55\u6765\u6e90\u2026`; renderLaneWorkspace();
     try {
         const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/lane-sets`, {
@@ -2853,7 +3332,10 @@ async function importDraftText() {
 // import costs one ghost button instead of a card wrapped around one button.
 function renderDraftImportToggle() {
     const toggle = document.createElement('button');
-    toggle.type = 'button'; toggle.className = 'draft-import-toggle'; toggle.textContent = '\u5bfc\u5165\u957f\u6587\u672c';
+    toggle.type = 'button'; toggle.className = 'draft-import-toggle';
+    const icon = document.createElement('span'); icon.className = 'draft-import-toggle-icon'; icon.setAttribute('aria-hidden', 'true'); icon.textContent = '\u2726';
+    const label = document.createElement('span'); label.textContent = 'LLM \u667a\u80fd\u5bfc\u5165\u8bbe\u8ba1\u6848';
+    toggle.append(icon, label);
     toggle.setAttribute('aria-expanded', String(draftState.importExpanded));
     toggle.setAttribute('aria-controls', 'draft-import-panel');
     toggle.addEventListener('click', toggleDraftImport);
@@ -2866,8 +3348,15 @@ function renderDraftImportPanel() {
     panel.className = 'draft-import-panel';
     panel.id = 'draft-import-panel';
     panel.dataset.ui = 'draft-import';
+    const hero = document.createElement('div'); hero.className = 'draft-import-hero';
+    const heroIcon = document.createElement('div'); heroIcon.className = 'draft-import-ai-icon'; heroIcon.setAttribute('aria-hidden', 'true'); heroIcon.textContent = 'AI';
+    const heroCopy = document.createElement('div');
+    const heading = document.createElement('h3'); heading.textContent = 'LLM \u667a\u80fd\u5bfc\u5165\u8bbe\u8ba1\u6848';
+    const eyebrow = document.createElement('span'); eyebrow.textContent = 'AI STRUCTURED IMPORT';
+    heroCopy.append(eyebrow, heading); hero.append(heroIcon, heroCopy);
     const guidance = document.createElement('p');
-    guidance.textContent = '\u7c98\u8d34 Markdown \u6216\u957f\u9700\u6c42\u6587\u6863\uff1bHarness \u4f1a\u62c6\u6210 5\u201312 \u8f6e\u548c\u7ed3\u6784\u5316\u8bc4\u5206\u70b9\u3002\u7ed3\u679c\u4ec5\u66ff\u6362\u5f53\u524d\u672a\u4fdd\u5b58\u8349\u7a3f\uff0c\u4e0d\u4f1a\u81ea\u52a8\u6784\u5efa\u3002';
+    guidance.className = 'draft-import-guidance';
+    guidance.textContent = '\u7c98\u8d34 Markdown \u6216\u957f\u9700\u6c42\u6587\u6863\uff1bHarness \u4f1a\u62c6\u6210 5\u201312 \u8f6e\u548c\u7ed3\u6784\u5316\u8bc4\u5206\u70b9\u3002\u957f\u6587\u672c\u4f1a\u81ea\u52a8\u4fdd\u5b58\u5728\u6b64\u6d4f\u89c8\u5668\uff1b\u89e3\u6790\u7ed3\u679c\u4ec5\u66ff\u6362\u5f53\u524d\u672a\u4fdd\u5b58\u8349\u7a3f\uff0c\u4e0d\u4f1a\u81ea\u52a8\u6784\u5efa\u3002';
     const adapterLabel = document.createElement('label'); adapterLabel.textContent = '\u89e3\u6790 Harness';
     const adapter = document.createElement('select');
     adapter.disabled = draftState.importPending || draftState.importLoadingAdapters || !draftState.importAdapters.length;
@@ -2886,16 +3375,21 @@ function renderDraftImportPanel() {
     source.placeholder = '\u7c98\u8d34\u5305\u542b Round\u3001\u672c\u8f6e\u8981\u6c42\u548c\u8bc4\u5206\u8868\u7684\u5b8c\u6574\u6587\u6863\u2026';
     source.addEventListener('input', () => {
         draftState.importText = source.value;
+        autosaveDraftImportText();
+        autosaveStatus.textContent = draftState.importAutosaveStatus;
         submit.disabled = draftState.importPending || !draftState.importAdapterId || !draftState.importText.trim();
     });
     sourceLabel.appendChild(source);
+    const autosaveStatus = document.createElement('span'); autosaveStatus.className = 'draft-import-autosave'; autosaveStatus.dataset.ui = 'draft-import-autosave'; autosaveStatus.setAttribute('aria-live', 'polite');
+    autosaveStatus.textContent = draftState.importAutosaveStatus || '\u957f\u6587\u672c\u5c06\u81ea\u52a8\u4fdd\u5b58\u5728\u6b64\u6d4f\u89c8\u5668';
+    sourceLabel.appendChild(autosaveStatus);
     const submit = document.createElement('button');
     submit.type = 'button'; submit.className = 'primary';
     submit.textContent = draftState.importPending ? '\u6b63\u5728\u89e3\u6790\u2026' : '\u89e3\u6790\u5e76\u66ff\u6362\u5f53\u524d\u8349\u7a3f';
     submit.disabled = draftState.importPending || !draftState.importAdapterId || !draftState.importText.trim();
     submit.addEventListener('click', importDraftText);
     const status = document.createElement('p'); status.dataset.ui = 'draft-import-status'; status.setAttribute('aria-live', 'polite'); status.textContent = draftState.importStatus;
-    panel.append(guidance, adapterLabel, sourceLabel, submit, status);
+    panel.append(hero, guidance, adapterLabel, sourceLabel, submit, status);
     return panel;
 }
 
@@ -3363,8 +3857,18 @@ function renderDraftList() {
         draftState.listError = error.message;
         renderDraftList();
     }));
-    header.append(heading, create);
+    const packageTools = document.createElement('div'); packageTools.className = 'task-package-import-tools'; packageTools.dataset.ui = 'task-package-import-tools';
+    const zipInput = document.createElement('input'); zipInput.type = 'file'; zipInput.accept = '.zip,application/zip'; zipInput.className = 'hidden'; zipInput.id = 'task-package-zip-input';
+    const zipButton = document.createElement('button'); zipButton.type = 'button'; zipButton.textContent = '\u5bfc\u5165\u4efb\u52a1\u5305 ZIP'; zipButton.disabled = taskPackageImportState.pending; zipButton.addEventListener('click', () => zipInput.click());
+    zipInput.addEventListener('change', () => { const file = zipInput.files?.[0]; if (file) importTaskPackageZip(file); });
+    const folderInput = document.createElement('input'); folderInput.type = 'text'; folderInput.placeholder = '\u670d\u52a1\u5668\u672c\u5730\u4efb\u52a1\u5305\u6587\u4ef6\u5939\u8def\u5f84'; folderInput.setAttribute('aria-label', '\u4efb\u52a1\u5305\u6587\u4ef6\u5939\u8def\u5f84'); folderInput.value = taskPackageImportState.folderPath; folderInput.disabled = taskPackageImportState.pending; folderInput.addEventListener('input', () => { taskPackageImportState.folderPath = folderInput.value; });
+    const folderButton = document.createElement('button'); folderButton.type = 'button'; folderButton.textContent = '\u5bfc\u5165\u6587\u4ef6\u5939'; folderButton.disabled = taskPackageImportState.pending || !taskPackageImportState.folderPath.trim(); folderInput.addEventListener('input', () => { folderButton.disabled = taskPackageImportState.pending || !folderInput.value.trim(); }); folderButton.addEventListener('click', importTaskPackageFolder);
+    packageTools.append(zipInput, zipButton, folderInput, folderButton);
+    header.append(heading, create, packageTools);
     container.appendChild(header);
+    if (taskPackageImportState.status || taskPackageImportState.error) {
+        const packageStatus = document.createElement('p'); packageStatus.className = taskPackageImportState.error ? 'draft-error' : 'task-package-status'; packageStatus.dataset.ui = 'task-package-import-status'; packageStatus.setAttribute('role', taskPackageImportState.error ? 'alert' : 'status'); packageStatus.textContent = taskPackageImportState.error || taskPackageImportState.status; container.appendChild(packageStatus);
+    }
     if (draftState.listError) {
         const error = document.createElement('p');
         error.className = 'draft-error';
@@ -3482,6 +3986,35 @@ function renderDraftList() {
         card.append(open, actions);
         container.appendChild(card);
     });
+}
+
+async function finishTaskPackageImport(response) {
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload?.detail?.code || '\u5bfc\u5165\u5931\u8d25');
+    taskPackageImportState.status = `\u5df2\u5bfc\u5165\u201c${payload.title}\u201d\uff0c${payload.build_count} \u4e2a Build\uff0c${payload.checkpoint_count} \u4e2a Checkpoint\u3002`;
+    await loadDrafts();
+    await openDraft(payload.draft_id);
+}
+
+async function importTaskPackageZip(file) {
+    if (taskPackageImportState.pending) return;
+    taskPackageImportState.pending = true; taskPackageImportState.error = ''; taskPackageImportState.status = '\u6b63\u5728\u6821\u9a8c\u5e76\u5bfc\u5165 ZIP\u2026'; renderDraftList();
+    try {
+        const response = await fetch(`${API}/api/drafts/task-packages/import/zip`, {method: 'POST', headers: {'Content-Type': 'application/zip'}, body: file});
+        await finishTaskPackageImport(response);
+    } catch (error) { taskPackageImportState.error = `\u4efb\u52a1\u5305 ZIP \u5bfc\u5165\u5931\u8d25\uff1a${error.message}`; }
+    finally { taskPackageImportState.pending = false; renderDraftList(); }
+}
+
+async function importTaskPackageFolder() {
+    const folderPath = taskPackageImportState.folderPath.trim();
+    if (!folderPath || taskPackageImportState.pending) return;
+    taskPackageImportState.pending = true; taskPackageImportState.error = ''; taskPackageImportState.status = '\u6b63\u5728\u6821\u9a8c\u5e76\u5bfc\u5165\u6587\u4ef6\u5939\u2026'; renderDraftList();
+    try {
+        const response = await fetch(`${API}/api/drafts/task-packages/import/folder`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({folder_path: folderPath})});
+        await finishTaskPackageImport(response);
+    } catch (error) { taskPackageImportState.error = `\u4efb\u52a1\u5305\u6587\u4ef6\u5939\u5bfc\u5165\u5931\u8d25\uff1a${error.message}`; }
+    finally { taskPackageImportState.pending = false; renderDraftList(); }
 }
 
 // --- Harnesses ---

@@ -79,7 +79,7 @@ def _import_workspace() -> Path:
 
 
 
-def _resolved_invocation(spec: AuthoringAdapterSpec, workspace: Path):
+def _resolved_invocation(spec: AuthoringAdapterSpec, workspace: Path, prompt: str = IMPORT_PROMPT):
     env = {name: os.environ[name] for name in spec.environment_allowlist if name in os.environ}
     try:
         return resolve_command(
@@ -90,15 +90,15 @@ def _resolved_invocation(spec: AuthoringAdapterSpec, workspace: Path):
             cwd_binding=spec.cwd_binding,
             cwd_flag=spec.cwd_flag,
             workspace=workspace,
-            prompt=IMPORT_PROMPT,
+            prompt=prompt,
             env=env,
         )
     except (TypeError, ValueError) as error:
         raise AuthoringImportError("adapter_unavailable") from error
 
 
-async def _run_adapter(spec: AuthoringAdapterSpec, workspace: Path) -> None:
-    invocation = _resolved_invocation(spec, workspace)
+async def _run_adapter(spec: AuthoringAdapterSpec, workspace: Path, prompt: str = IMPORT_PROMPT) -> None:
+    invocation = _resolved_invocation(spec, workspace, prompt)
     tree = await owned_process.start_owned_process(owned_process.OwnedProcessSpec(
         binary=invocation.binary,
         argv=invocation.argv,
@@ -163,7 +163,16 @@ async def import_preview(db: AsyncSession, draft_id: str, request: AuthoringImpo
         raise AuthoringImportError("draft_not_found")
     if current_revision != request.base_revision:
         raise AuthoringImportError("stale_revision")
-    spec = authoring_adapters.get_authoring_adapter_spec(request.adapter_id)
+    result = await parse_document(request.adapter_id, request.source_text)
+    latest_revision = await db.scalar(select(DraftTask.revision).where(DraftTask.id == draft_id))
+    if latest_revision != request.base_revision:
+        raise AuthoringImportError("stale_revision")
+    return result
+
+
+async def parse_document(adapter_id: str, source_text: str, *, prompt: str = IMPORT_PROMPT) -> dict:
+    """Run one registered parser without coupling it to a mutable draft revision."""
+    spec = authoring_adapters.get_authoring_adapter_spec(adapter_id)
     if spec is None or spec.kind == "built_in" or not spec.capabilities.get("filesystem", False):
         raise AuthoringImportError("adapter_unavailable")
     availability = await authoring_adapters.authoring_adapter_status(spec)
@@ -172,17 +181,17 @@ async def import_preview(db: AsyncSession, draft_id: str, request: AuthoringImpo
 
     workspace = _import_workspace()
     try:
-        (workspace / "source.md").write_text(request.source_text, encoding="utf-8", newline="\n")
+        (workspace / "source.md").write_text(source_text, encoding="utf-8", newline="\n")
         try:
-            await _run_adapter(spec, workspace)
+            if prompt == IMPORT_PROMPT:
+                await _run_adapter(spec, workspace)
+            else:
+                await _run_adapter(spec, workspace, prompt)
         except AuthoringImportError:
             raise
         except (OSError, RuntimeError) as error:
             raise AuthoringImportError("process_failed") from error
         document = _read_result(workspace)
-        latest_revision = await db.scalar(select(DraftTask.revision).where(DraftTask.id == draft_id))
-        if latest_revision != request.base_revision:
-            raise AuthoringImportError("stale_revision")
         return {
             **document.model_dump(),
             "adapter_id": spec.id,
