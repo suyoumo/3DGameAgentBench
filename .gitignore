@@ -7,6 +7,8 @@ dist/
 build/
 .DS_Store
 .pytest_cache/
+# Local runtime logs
+/*.log
 probe_longhorizon/artifacts/task_audit/llm_cache/
 # 单题审计产物（task_admission --suite 的 per-suite 三件套，随手重跑即得）
 probe_longhorizon/artifacts/task_audit/AUDIT_TABLE.*.md
@@ -20,6 +22,7 @@ sandbox/*
 !sandbox/_selftest/
 # 数据库备份与浏览器端口标记
 data/arena.db.bak*
+/data/backups/
 app/services/.browser_port
 # 凭据：真 key 走 ARENA_ 前缀环境变量，绝不入库
 .env
@@ -28,7 +31,6 @@ app/services/.browser_port
 *.pem
 *.key
 # 误存的人审工作台导出
-/--json
 # 手工游戏的本地构建产物
 games/artifacts/
 # 实验用的裸仓库 GIT_DIR：跑完由 scripts/bundle_ws_git.py 折成 ws.bundle 入库，
