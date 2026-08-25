@@ -784,7 +784,8 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             self.assertEqual(page.locator(".lane-header").get_by_role("button", name="返回任务草稿").count(), 0)
             self.assertEqual(page.locator(".lane-workspace-body > .lane-summary").count(), 0)
             self.assertEqual(page.locator(".lane-scoring-rail").count(), 1)
-            self.assertEqual(page.locator("#lane-adapter-select-1").count(), 1)
+            self.assertEqual(page.locator("[data-ui='harness-batch-builder']").count(), 1)
+            self.assertEqual(page.locator("[data-ui='draft-batch-adapter-picker']").count(), 1)
         finally:
             context.close()
 

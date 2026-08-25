@@ -26,7 +26,7 @@ let draftState = {
     blockedDeleteId: null, workspaceGeneration: 0,
     laneMode: false, laneSequence: 0, laneTargetId: null, laneTargetRevision: null, laneAdapters: [], laneSelection: [],
     laneSet: null, laneBinding: null, laneExecution: null, laneHistory: [], laneHistoryReadError: false, laneEventGeneration: 0, laneStatus: '', lanePending: false, lanePendingById: {}, laneConversationAttemptById: {}, laneBuildExpandedById: {}, laneReadError: false, laneNeedsRefresh: false, lanePollTimer: null, laneEventSource: null, laneNewBuildOpen: false, laneNewBuildAdapterId: '', laneAdapterProbeSequence: 0, laneAdapterCheckingId: '',
-    laneBatch: null, laneBatchAdapterIds: [], laneBatchModelByHarness: {}, laneBatchThroughRound: null, laneBatchPending: false, laneBatchError: '', laneBatchPollTimer: null,
+    laneBatch: null, laneBatchAdapterIds: [], laneBatchModelByHarness: {}, laneBatchPickerAdapterId: '', laneBatchThroughRound: null, laneBatchPending: false, laneBatchError: '', laneBatchPollTimer: null,
     authoringReview: null, authoringExport: null, taskPackage: null,
     validationExpanded: false, laneOpenRound: 1, listExpanded: false,
     openRoundActions: null, openPointIndex: 0,
@@ -1041,6 +1041,7 @@ async function enterLaneMode() {
     draftState.laneBatch = null;
     draftState.laneBatchAdapterIds = [];
     draftState.laneBatchModelByHarness = {};
+    draftState.laneBatchPickerAdapterId = '';
     draftState.laneBatchThroughRound = null;
     draftState.laneBatchPending = false;
     draftState.laneBatchError = '';
@@ -1059,14 +1060,13 @@ async function enterLaneMode() {
         const data = await response.json();
         if (!laneOperationIsCurrent(sequence, draft)) return;
         draftState.laneAdapters = data.adapters || [];
-        const codex = draftState.laneAdapters.find(adapter => adapter.eligible && adapterIsCodex(adapter));
-        if (!draftState.laneSelection.length && codex) draftState.laneSelection = [codex.id];
+        const selectable = draftState.laneAdapters.filter(laneAdapterSelectable).length;
         draftState.laneNeedsRefresh = false;
         draftState.laneStatus = data.registry_status === 'empty'
             ? '\u5c1a\u672a\u6ce8\u518c\u9002\u914d\u5668\uff0c\u8bf7\u6ce8\u518c Codex \u540e\u91cd\u8bd5\u3002'
             : data.registry_status === 'unavailable'
             ? '\u6ca1\u6709\u53ef\u7528\u4e8e\u521d\u59cb\u5316\u7684\u9002\u914d\u5668\uff1b\u8bf7\u6ce8\u518c\u6216\u542f\u7528 Codex\uff0c\u4e5f\u53ef\u5237\u65b0\u67e5\u770b\u539f\u56e0\u3002'
-            : codex ? '\u5df2\u81ea\u52a8\u9009\u4e2d Codex\uff1b\u786e\u8ba4\u540e\u5373\u53ef\u521d\u59cb\u5316\u3002' : '\u8bf7\u9009\u62e9 Harness \u548c Model\uff1b\u53ea\u4f1a\u68c0\u6d4b\u9009\u4e2d\u7684\u914d\u7f6e\u3002';
+            : `\u5df2\u8bfb\u53d6 ${selectable} \u4e2a\u53ef\u9009\u914d\u7f6e\uff1b\u8bf7\u5728\u53f3\u4fa7\u9009\u62e9 Harness \u548c Model\u3002`;
         const storedBinding = localStorage.getItem(laneStorageKey(draft));
         if (storedBinding) await reopenLaneSet(storedBinding, sequence, draft);
         else await recoverCurrentLaneSet(sequence, draft);
@@ -1200,6 +1200,7 @@ function resetLaneMode() {
     draftState.laneBatch = null;
     draftState.laneBatchAdapterIds = [];
     draftState.laneBatchModelByHarness = {};
+    draftState.laneBatchPickerAdapterId = '';
     draftState.laneBatchThroughRound = null;
     draftState.laneBatchPending = false;
     draftState.laneBatchError = '';
@@ -2864,7 +2865,7 @@ function draftBatchHarnessGroups() {
     return [...groups.values()];
 }
 
-function draftBatchSetHarnessSelection(group, checked) {
+async function draftBatchSetHarnessSelection(group, checked) {
     const existing = draftState.laneBatchAdapterIds.filter(id => !group.adapters.some(adapter => adapter.id === id));
     if (!checked) {
         draftState.laneBatchAdapterIds = existing;
@@ -2872,36 +2873,89 @@ function draftBatchSetHarnessSelection(group, checked) {
         renderLaneWorkspace();
         return;
     }
-    const preferred = group.adapters.find(adapter => adapter.id === draftState.laneBatchModelByHarness[group.id] && adapter.eligible)
-        || group.adapters.find(adapter => adapter.eligible);
+    let preferred = group.adapters.find(adapter => adapter.id === draftState.laneBatchModelByHarness[group.id] && laneAdapterSelectable(adapter))
+        || group.adapters.find(laneAdapterSelectable);
     if (!preferred) return;
+    draftState.laneBatchModelByHarness[group.id] = preferred.id;
+    if (!laneAdapterChecked(preferred)) {
+        await probeLaneAdapter(preferred.id);
+        preferred = group.adapters.map(adapter => draftState.laneAdapters.find(item => item.id === adapter.id) || adapter)
+            .find(adapter => adapter.id === preferred.id);
+        if (!preferred?.eligible) return;
+    }
     const next = [...existing, preferred.id];
     if (!draftBatchHasCapacity(next)) {
         draftState.laneBatchError = `当前任务最多保留 ${MAX_HARNESS_BUILDS_PER_LANE_SET} 个 Harness Build。`;
         renderLaneWorkspace();
         return;
     }
-    draftState.laneBatchModelByHarness[group.id] = preferred.id;
     draftState.laneBatchAdapterIds = next;
     draftState.laneBatchError = '';
     renderLaneWorkspace();
 }
 
-function draftBatchSetModel(group, adapterId) {
+async function draftBatchSetModel(group, adapterId) {
     draftState.laneBatchModelByHarness[group.id] = adapterId;
-    if (draftState.laneBatchAdapterIds.some(id => group.adapters.some(adapter => adapter.id === id))) {
-        draftState.laneBatchAdapterIds = [
-            ...draftState.laneBatchAdapterIds.filter(id => !group.adapters.some(adapter => adapter.id === id)),
-            adapterId,
-        ];
+    const selected = draftState.laneBatchAdapterIds.some(id => group.adapters.some(adapter => adapter.id === id));
+    if (!selected) return;
+    let adapter = draftState.laneAdapters.find(item => item.id === adapterId);
+    if (!laneAdapterChecked(adapter)) {
+        await probeLaneAdapter(adapterId);
+        adapter = draftState.laneAdapters.find(item => item.id === adapterId);
+        if (!adapter?.eligible) return;
     }
+    const next = [...draftState.laneBatchAdapterIds.filter(id => !group.adapters.some(item => item.id === id)), adapterId];
+    if (!draftBatchHasCapacity(next)) {
+        draftState.laneBatchError = `当前任务最多保留 ${MAX_HARNESS_BUILDS_PER_LANE_SET} 个 Harness Build。`;
+        renderLaneWorkspace();
+        return;
+    }
+    draftState.laneBatchAdapterIds = next;
     draftState.laneBatchError = '';
     renderLaneWorkspace();
 }
 
+async function draftBatchAddPickedAdapter(adapterId) {
+    const adapter = draftState.laneAdapters.find(item => item.id === adapterId);
+    if (!adapter) return;
+    const configuration = laneAdapterConfiguration(adapter);
+    const group = draftBatchHarnessGroups().find(item => item.id === configuration.harnessId);
+    if (!group) return;
+    draftState.laneBatchModelByHarness[group.id] = adapter.id;
+    await draftBatchSetHarnessSelection(group, true);
+    if (draftState.laneBatchAdapterIds.includes(adapter.id)) {
+        draftState.laneBatchPickerAdapterId = '';
+        renderLaneWorkspace();
+    }
+}
+
+async function refreshDraftBatchAdapters(draft = draftState.active) {
+    if (!draft || draftState.laneAdapterCheckingId || draftState.laneBatchPending || draftBatchIsActive()) return;
+    const sequence = draftState.laneSequence;
+    draftState.laneAdapterCheckingId = '__all__';
+    draftState.laneStatus = '正在重新检测全部 Harness…';
+    renderLaneWorkspace();
+    try {
+        const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/adapters?revision=${encodeURIComponent(draft.revision)}&refresh=true`);
+        if (!response.ok) throw new Error('adapter refresh failed');
+        const data = await response.json();
+        if (!laneOperationIsCurrent(sequence, draft)) return;
+        draftState.laneAdapters = data.adapters || [];
+        const eligible = draftState.laneAdapters.filter(adapter => adapter.eligible).length;
+        draftState.laneStatus = `Harness 检测完成：${eligible} 个配置可执行。`;
+    } catch (_) {
+        if (laneOperationIsCurrent(sequence, draft)) draftState.laneStatus = '无法刷新 Harness 状态；现有 Build 与 Checkpoint 未受影响。';
+    } finally {
+        if (laneOperationIsCurrent(sequence, draft)) {
+            draftState.laneAdapterCheckingId = '';
+            renderLaneWorkspace();
+        }
+    }
+}
+
 async function adoptDraftBatchLaneSet(batch, draft) {
     const laneSetId = batch?.targets?.find(target => target.lane_set_id)?.lane_set_id;
-    if (!laneSetId || draftState.laneSet?.id === laneSetId || !draftBatchOperationIsCurrent(draft)) return;
+    if (!laneSetId || !draftBatchOperationIsCurrent(draft)) return;
     await reopenLaneSet(laneSetId, draftState.laneSequence, draft);
 }
 
@@ -3047,44 +3101,83 @@ function renderDraftBatchProgress() {
 function renderHarnessBatchBuilder(draft) {
     const selected = draftBatchSelectedAdapters();
     const effectiveRound = draftState.laneBatchThroughRound ?? draft.rounds.length;
-    const busy = draftState.laneBatchPending || draftBatchIsActive();
+    const busy = draftState.laneBatchPending || draftBatchIsActive() || Boolean(draftState.laneAdapterCheckingId);
     const section = document.createElement('section'); section.className = 'harness-batch-builder'; section.dataset.ui = 'harness-batch-builder';
     const heading = document.createElement('div'); heading.className = 'harness-batch-heading';
     const copy = document.createElement('div');
     const title = document.createElement('h2'); title.textContent = '批量 Harness 构建';
     const note = document.createElement('p'); note.textContent = '选择多个 Harness（每个 Harness 指定一个 Model），同时从各自缺失的轮次继续构建。';
     copy.append(title, note);
+    const headingActions = document.createElement('div'); headingActions.className = 'harness-batch-heading-actions';
     const concurrency = document.createElement('span'); concurrency.className = 'authoring-batch-status'; concurrency.textContent = selected.length ? `并发 ${selected.length}` : '请选择 Harness';
-    heading.append(copy, concurrency); section.appendChild(heading);
+    const refresh = document.createElement('button'); refresh.type = 'button'; refresh.dataset.ui = 'refresh-draft-batch-adapters'; refresh.textContent = draftState.laneAdapterCheckingId === '__all__' ? '正在检测…' : '刷新 Harness 状态'; refresh.disabled = busy; refresh.addEventListener('click', () => refreshDraftBatchAdapters(draft));
+    headingActions.append(concurrency, refresh); heading.append(copy, headingActions); section.appendChild(heading);
 
     const groups = draftBatchHarnessGroups();
-    const grid = document.createElement('div'); grid.className = 'harness-batch-grid';
+    const pickerPanel = document.createElement('div'); pickerPanel.className = 'harness-batch-picker';
+    const pickerLabel = document.createElement('label');
+    const pickerCaption = document.createElement('span'); pickerCaption.className = 'field-caption'; pickerCaption.textContent = 'Harness / Model';
+    const picker = document.createElement('select'); picker.dataset.ui = 'draft-batch-adapter-picker'; picker.setAttribute('aria-label', 'Harness / Model'); picker.disabled = busy;
+    const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = '请选择 Harness / Model'; picker.appendChild(placeholder);
     groups.forEach(group => {
-        const eligible = group.adapters.filter(adapter => adapter.eligible);
-        const selectedAdapter = group.adapters.find(adapter => draftState.laneBatchAdapterIds.includes(adapter.id));
-        const preferred = selectedAdapter || eligible.find(adapter => adapter.id === draftState.laneBatchModelByHarness[group.id]) || eligible[0] || group.adapters[0];
-        if (preferred) draftState.laneBatchModelByHarness[group.id] = preferred.id;
-        const card = document.createElement('div'); card.className = `harness-batch-option${eligible.length ? '' : ' is-unavailable'}`;
-        const choice = document.createElement('label'); choice.className = 'harness-batch-choice';
-        const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.dataset.ui = 'draft-batch-harness'; checkbox.dataset.harness = group.id; checkbox.checked = Boolean(selectedAdapter); checkbox.disabled = busy || !eligible.length;
-        checkbox.addEventListener('change', () => draftBatchSetHarnessSelection(group, checkbox.checked));
-        const label = document.createElement('span');
-        const strong = document.createElement('strong'); strong.textContent = group.label;
-        const meta = document.createElement('small'); meta.textContent = eligible.length ? `${eligible.length} 个可用 Model` : '当前不可用';
-        label.append(strong, meta); choice.append(checkbox, label); card.appendChild(choice);
-        const modelLabel = document.createElement('label'); modelLabel.className = 'harness-batch-model';
-        const caption = document.createElement('span'); caption.textContent = 'Model';
-        const model = document.createElement('select'); model.dataset.ui = 'draft-batch-model'; model.dataset.harness = group.id; model.disabled = busy || !eligible.length;
-        eligible.forEach(adapter => {
-            const option = document.createElement('option'); option.value = adapter.id; option.textContent = laneAdapterConfiguration(adapter).modelLabel;
-            if (draftState.laneSet?.lanes?.some(lane => lane.adapter.id === adapter.id)) option.textContent += ' · 已有 Build';
-            model.appendChild(option);
+        const optionGroup = document.createElement('optgroup'); optionGroup.label = group.label;
+        group.adapters.forEach(adapter => {
+            const configuration = laneAdapterConfiguration(adapter);
+            const option = document.createElement('option'); option.value = adapter.id; option.dataset.harness = group.id;
+            const reason = laneAdapterIsolationGap(adapter) || laneAdapterUnavailableReason(adapter);
+            const status = adapter.eligible ? '' : !laneAdapterChecked(adapter) ? ' · 选择后检测' : ` · 不可用${reason ? `：${reason}` : ''}`;
+            const existing = draftState.laneSet?.lanes?.some(lane => lane.adapter.id === adapter.id) ? ' · 已有 Build' : '';
+            option.textContent = `${configuration.harnessLabel} / ${configuration.modelLabel}${status}${existing}`;
+            optionGroup.appendChild(option);
         });
-        if (preferred?.eligible) model.value = preferred.id;
-        model.addEventListener('change', () => draftBatchSetModel(group, model.value));
-        modelLabel.append(caption, model); card.appendChild(modelLabel); grid.appendChild(card);
+        picker.appendChild(optionGroup);
     });
-    section.appendChild(grid);
+    if (draftState.laneAdapters.some(adapter => adapter.id === draftState.laneBatchPickerAdapterId)) picker.value = draftState.laneBatchPickerAdapterId;
+    else draftState.laneBatchPickerAdapterId = '';
+    picker.addEventListener('change', () => {
+        draftState.laneBatchPickerAdapterId = picker.value;
+        renderLaneWorkspace();
+        queueMicrotask(() => document.querySelector('[data-ui="draft-batch-adapter-picker"]')?.focus());
+    });
+    pickerLabel.append(pickerCaption, picker);
+
+    const picked = draftState.laneAdapters.find(adapter => adapter.id === draftState.laneBatchPickerAdapterId) || null;
+    const pickedConfiguration = picked ? laneAdapterConfiguration(picked) : null;
+    const pickedGroup = pickedConfiguration ? groups.find(group => group.id === pickedConfiguration.harnessId) : null;
+    const selectedInGroup = pickedGroup?.adapters.find(adapter => draftState.laneBatchAdapterIds.includes(adapter.id)) || null;
+    const candidateIds = pickedGroup
+        ? [...draftState.laneBatchAdapterIds.filter(id => !pickedGroup.adapters.some(adapter => adapter.id === id)), picked.id]
+        : draftState.laneBatchAdapterIds;
+    const add = document.createElement('button'); add.type = 'button'; add.className = 'primary'; add.dataset.ui = 'add-draft-batch-harness';
+    add.textContent = picked && !laneAdapterChecked(picked) ? '检测并添加' : selectedInGroup ? '更新 Model' : '添加 Harness';
+    add.disabled = busy || !picked || selectedInGroup?.id === picked.id || (laneAdapterChecked(picked) && !picked.eligible) || !draftBatchHasCapacity(candidateIds);
+    add.addEventListener('click', () => { if (picked) draftBatchAddPickedAdapter(picked.id); });
+    pickerPanel.append(pickerLabel, add);
+    if (picked) {
+        const status = document.createElement('p'); status.className = picked.eligible ? 'harness-batch-picker-status' : 'lane-read-error';
+        const reason = laneAdapterIsolationGap(picked) || laneAdapterUnavailableReason(picked);
+        status.textContent = picked.eligible
+            ? `${pickedConfiguration.harnessLabel} · ${pickedConfiguration.modelLabel} 可执行。`
+            : !laneAdapterChecked(picked) ? '添加时会先检测该配置。' : `当前不可用${reason ? `：${reason}` : ''}`;
+        pickerPanel.appendChild(status);
+        const setupGuide = renderLaneAdapterSetupGuide(picked); if (setupGuide && !picked.eligible) pickerPanel.appendChild(setupGuide);
+    }
+    section.appendChild(pickerPanel);
+
+    const selectedList = document.createElement('div'); selectedList.className = 'harness-batch-selected'; selectedList.dataset.ui = 'draft-batch-selected-list';
+    if (selected.length) {
+        const selectedTitle = document.createElement('p'); selectedTitle.textContent = `已选择 ${selected.length} 个 Harness`; selectedList.appendChild(selectedTitle);
+        selected.forEach(adapter => {
+            const configuration = laneAdapterConfiguration(adapter);
+            const row = document.createElement('div'); row.className = 'harness-batch-selected-row'; row.dataset.ui = 'draft-batch-selected-harness'; row.dataset.harness = configuration.harnessId;
+            const identity = document.createElement('span'); identity.textContent = `${configuration.harnessLabel} · ${configuration.modelLabel}`;
+            const remove = document.createElement('button'); remove.type = 'button'; remove.dataset.ui = 'remove-draft-batch-harness'; remove.textContent = '移除'; remove.disabled = busy;
+            remove.setAttribute('aria-label', `移除 ${configuration.harnessLabel}`);
+            remove.addEventListener('click', () => draftBatchSetHarnessSelection(groups.find(group => group.id === configuration.harnessId), false));
+            row.append(identity, remove); selectedList.appendChild(row);
+        });
+    }
+    section.appendChild(selectedList);
 
     const launch = document.createElement('div'); launch.className = 'authoring-batch-launch-row harness-batch-launch';
     const roundLabel = document.createElement('label');
@@ -3283,7 +3376,9 @@ function renderHarnessBuildWorkspace(draft) {
     const summary = document.createElement('p'); summary.textContent = '每一项都是一套可独立访问、独立逐轮构建的记录。';
     header.append(heading, summary);
     const list = renderExecutionLanes(draft); list.classList.add('harness-build-list'); list.dataset.ui = 'harness-build-list';
-    if (draftState.laneSet && ((draftState.laneSet.lanes?.length || 0) < MAX_HARNESS_BUILDS_PER_LANE_SET || draftState.laneNewBuildOpen)) list.appendChild(renderHarnessBuildControls(draft));
+    if (!count) {
+        const empty = document.createElement('p'); empty.className = 'lane-read-error'; empty.dataset.ui = 'harness-build-empty'; empty.textContent = '尚无 Harness Build；请从右侧选择 Harness 开始构建。'; list.appendChild(empty);
+    }
     if (draftState.laneHistoryReadError) { const warning = document.createElement('p'); warning.className = 'lane-read-error'; warning.textContent = '无法读取部分历史 Harness Build；当前 Build 未受影响。'; list.appendChild(warning); }
     section.append(header, list);
     return section;
@@ -3354,52 +3449,19 @@ function renderLaneWorkspace() {
         if (exportSafe) provenance.dataset.ui = 'export-safe-provenance';
         draftState.laneSet.lanes.forEach(lane => {
             const details = document.createElement('details'); const label = document.createElement('summary');
-            label.textContent = `${lane.label} · ${lane.adapter.display_name || lane.adapter.id} · ${lane.adapter.id} · ${lane.adapter.version || '版本未知'} · ${exportSafe ? '不可变公开标识' : '命名空间'}`;
+            label.textContent = `${lane.label} \u00b7 ${lane.adapter.display_name || lane.adapter.id} \u00b7 ${lane.adapter.id} \u00b7 ${lane.adapter.version || '\u7248\u672c\u672a\u77e5'} \u00b7 ${exportSafe ? '\u4e0d\u53ef\u53d8\u516c\u5f00\u6807\u8bc6' : '\u547d\u540d\u7a7a\u95f4'}`;
             details.appendChild(label);
             const entries = exportSafe
-                ? ((draftState.laneExecution?.lanes || []).find(item => item.lane_id === lane.id)?.checkpoints || []).map(checkpoint => `cp${checkpoint.round_position}: ${shortHash(checkpoint.id)} · ${shortHash(checkpoint.artifact_sha256 || '')}`)
+                ? ((draftState.laneExecution?.lanes || []).find(item => item.lane_id === lane.id)?.checkpoints || []).map(checkpoint => `cp${checkpoint.round_position}: ${shortHash(checkpoint.id)} \u00b7 ${shortHash(checkpoint.artifact_sha256 || '')}`)
                 : ['workspace', 'state', 'log', 'checkpoint'].map(kind => `${kind}: ${lane.namespaces[kind]}`);
             entries.forEach(entry => { const item = document.createElement('p'); item.textContent = entry; details.appendChild(item); });
             provenance.appendChild(details);
         });
-        body.append(renderLaneScoringContext(draft), renderHarnessBatchBuilder(draft), renderHarnessBuildWorkspace(draft), renderAuthoringExportWorkspace(draft), renderTaskPackageWorkspace(draft), provenance); workspace.appendChild(body);
+        body.append(renderLaneScoringContext(draft), renderHarnessBuildWorkspace(draft), renderHarnessBatchBuilder(draft), renderAuthoringExportWorkspace(draft), renderTaskPackageWorkspace(draft), provenance); workspace.appendChild(body);
         return;
     }
-    body.append(renderLaneScoringContext(draft));
-    body.append(renderHarnessBatchBuilder(draft));
-    if (harnessBuildEntries().length) body.append(renderHarnessBuildWorkspace(draft));
-    const selector = document.createElement('section'); selector.className = 'lane-selector';
-    const heading = document.createElement('h3'); heading.textContent = 'Harness \u4e0e Model'; selector.appendChild(heading);
-    const selectedAdapter = laneSelections()[0] || null;
-    const codexStatus = document.createElement('p'); codexStatus.className = `codex-build-status ${selectedAdapter?.eligible ? 'is-ready' : 'is-blocked'}`; codexStatus.dataset.ui = 'codex-build-status';
-    codexStatus.textContent = !selectedAdapter
-        ? '\u8bf7\u9009\u62e9 Harness \u548c Model\uff1b\u9009\u4e2d\u540e\u624d\u4f1a\u68c0\u6d4b\u3002'
-        : draftState.laneAdapterCheckingId === selectedAdapter.id
-        ? `\u6b63\u5728\u68c0\u6d4b ${selectedAdapter.display_name || selectedAdapter.id}\u2026`
-        : selectedAdapter.eligible
-        ? `\u5df2\u9009\u4e2d ${selectedAdapter.display_name || selectedAdapter.id}\uff1b\u5c06\u4ece cp1 \u5f00\u59cb\u9010\u8f6e\u6784\u5efa\u3002`
-        : `${selectedAdapter.display_name || selectedAdapter.id} \u4e0d\u53ef\u7528\uff1a${laneAdapterUnavailableReason(selectedAdapter) || '\u5f53\u524d\u4e0d\u53ef\u6267\u884c'}\u3002`;
-    selector.appendChild(codexStatus);
-    const count = document.createElement('p'); count.className = 'lane-selection-count'; count.setAttribute('aria-live', 'polite'); count.textContent = selectedAdapter?.eligible ? '\u5df2\u9009\u62e9 1 \u5957\u53ef\u6267\u884c\u6784\u5efa\u914d\u7f6e' : '\u8bf7\u9009\u62e9\u5e76\u901a\u8fc7\u68c0\u6d4b'; selector.appendChild(count);
-    const refresh = document.createElement('button'); refresh.type = 'button'; refresh.textContent = '\u5237\u65b0\u9002\u914d\u5668\u72b6\u6001'; refresh.disabled = draftState.lanePending || Boolean(draftState.laneAdapterCheckingId); refresh.addEventListener('click', () => selectedAdapter ? probeLaneAdapter(selectedAdapter.id) : enterLaneMode()); selector.appendChild(refresh);
-    const helper = document.createElement('p'); helper.textContent = '\u9009\u62e9\u4e00\u4e2a Harness \u548c Model \u521b\u5efa\u9996\u4e2a Build\uff1b\u4e4b\u540e\u5982\u6709\u9700\u8981\uff0c\u518d\u5355\u72ec\u65b0\u5efa Harness Build\u3002'; selector.appendChild(helper);
-    const choices = document.createElement('fieldset'); choices.disabled = draftState.lanePending || draftBatchIsActive() || Boolean(draftState.laneAdapterCheckingId) || Boolean(draftState.laneSet); const legend = document.createElement('legend'); legend.textContent = '\u6784\u5efa\u914d\u7f6e'; choices.appendChild(legend);
-    if (!draftState.laneAdapters.length && !draftState.laneStatus) {
-        const empty = document.createElement('p'); empty.textContent = '\u6ca1\u6709\u53ef\u7528\u4e8e\u521d\u59cb\u5316\u7684\u9002\u914d\u5668'; choices.appendChild(empty);
-    }
-    const eligibleAdapters = draftState.laneAdapters.filter(adapter => adapter.eligible);
-    const uncheckedAdapters = draftState.laneAdapters.filter(adapter => !adapter.eligible && !laneAdapterChecked(adapter));
-    const blockedAdapters = draftState.laneAdapters.filter(adapter => !adapter.eligible && laneAdapterChecked(adapter));
-    choices.appendChild(renderLaneAdapterChoice(eligibleAdapters, [...uncheckedAdapters, ...blockedAdapters]));
-    selector.appendChild(choices);
-    // The primary follows the two selects directly, and the blocked disclosure goes after it. The button
-    // stays a direct `.lane-selector` child so the 44px touch-target rule and the `.lane-selector
-    // button.primary` lookups keep resolving; the disclosure stays after `choices` so the first
-    // `details summary` on the page is still the picked adapter's structured-config disclosure.
-    const initialize = document.createElement('button'); initialize.type = 'button'; initialize.className = 'primary'; initialize.textContent = draftState.lanePending ? '\u6b63\u5728\u521b\u5efa\u2026' : '\u5f00\u59cb\u6784\u5efa';
-    initialize.disabled = draftState.lanePending || draftBatchIsActive() || Boolean(draftState.laneAdapterCheckingId) || draftState.laneNeedsRefresh || Boolean(draftState.laneSet) || !laneScoringIsComplete(draft) || !selectedAdapter?.eligible; initialize.addEventListener('click', initializeLaneSet); selector.appendChild(initialize);
-    if (blockedAdapters.length) selector.appendChild(renderLaneBlockedAdapters(blockedAdapters));
-    body.appendChild(selector); workspace.appendChild(body);
+    body.append(renderLaneScoringContext(draft), renderHarnessBuildWorkspace(draft), renderHarnessBatchBuilder(draft));
+    workspace.appendChild(body);
 }
 
 async function loadLaneExecution(draft = draftState.active, sequence = draftState.laneSequence) {
