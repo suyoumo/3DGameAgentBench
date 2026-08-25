@@ -18,6 +18,7 @@
         scan: null,
         selectedGames: new Set(),
         concurrency: 2,
+        throughRound: null,
         pending: false,
         adapterPending: false,
         message: '',
@@ -148,16 +149,18 @@
         state.message = '正在冻结输入快照并创建批量队列…';
         render();
         try {
+            const payload = {
+                root_path: state.scan.root_path,
+                parser_adapter_id: state.parserAdapterId,
+                target_adapter_ids: targets.map(item => item.id),
+                game_keys: [...state.selectedGames],
+                concurrency: state.concurrency,
+            };
+            if (state.throughRound !== null) payload.through_round = state.throughRound;
             const response = await fetch(`${API}/api/drafts/batches`, {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({
-                    root_path: state.scan.root_path,
-                    parser_adapter_id: state.parserAdapterId,
-                    target_adapter_ids: targets.map(item => item.id),
-                    game_keys: [...state.selectedGames],
-                    concurrency: state.concurrency,
-                }),
+                body: JSON.stringify(payload),
             });
             state.active = await responseBody(response);
             localStorage.setItem(ACTIVE_STORAGE_KEY, state.active.id);
@@ -408,17 +411,40 @@
 
         const launchRow = element('div', 'authoring-batch-launch-row');
         const concurrencyLabel = element('label'); concurrencyLabel.appendChild(element('span', 'field-caption', '并发 Harness'));
-        const concurrency = document.createElement('select');
-        [1, 2, 3].forEach(value => {
-            const option = element('option', '', String(value)); option.value = String(value); option.selected = value === state.concurrency; concurrency.appendChild(option);
+        const concurrency = document.createElement('input');
+        concurrency.type = 'number'; concurrency.min = '1'; concurrency.step = '1'; concurrency.value = String(state.concurrency);
+        concurrency.dataset.ui = 'authoring-batch-concurrency';
+        concurrency.addEventListener('change', () => {
+            const value = Number(concurrency.value);
+            if (Number.isInteger(value) && value >= 1) state.concurrency = value;
+            else concurrency.value = String(state.concurrency);
         });
-        concurrency.addEventListener('change', () => { state.concurrency = Number(concurrency.value); });
         concurrencyLabel.appendChild(concurrency);
+
+        const throughRoundLabel = element('label');
+        throughRoundLabel.appendChild(element('span', 'field-caption', '运行至轮次（留空 = 全部）'));
+        const throughRound = document.createElement('input');
+        throughRound.type = 'number'; throughRound.min = '1'; throughRound.step = '1'; throughRound.placeholder = '全部';
+        throughRound.dataset.ui = 'authoring-batch-through-round';
+        if (state.throughRound !== null) throughRound.value = String(state.throughRound);
+        throughRound.addEventListener('change', () => {
+            if (!throughRound.value.trim()) {
+                state.throughRound = null;
+                return;
+            }
+            const value = Number(throughRound.value);
+            if (Number.isInteger(value) && value >= 1) state.throughRound = value;
+            else {
+                state.throughRound = null;
+                throughRound.value = '';
+            }
+        });
+        throughRoundLabel.appendChild(throughRound);
         const start = element('button', 'primary', state.pending ? '正在创建批次…' : `开始批量构建（${state.selectedGames.size} 游戏 × ${selectedTargets().length} Harness）`);
         start.type = 'button';
         start.disabled = state.pending || !state.scan || !state.parserAdapterId || !state.selectedGames.size || !selectedTargets().length;
         start.addEventListener('click', startBatch);
-        launchRow.append(concurrencyLabel, start); body.appendChild(launchRow);
+        launchRow.append(concurrencyLabel, throughRoundLabel, start); body.appendChild(launchRow);
 
         const status = element('p', state.error ? 'draft-error' : 'authoring-batch-message', state.error || state.message);
         status.dataset.ui = 'authoring-batch-message'; status.setAttribute('aria-live', 'polite'); body.appendChild(status);

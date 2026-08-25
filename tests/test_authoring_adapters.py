@@ -271,6 +271,80 @@ while not stop.exists():
         self.assertEqual(status.version, "2026.08.11")
         self.assertEqual(status.reason, "authentication_required")
 
+    def test_cursor_model_listing_becomes_bounded_server_owned_adapter_specs(self):
+        cursor = replace(
+            _spec(adapter_id="cursor+default"),
+            display_name="Cursor CLI + Default Model",
+            binary="cursor-agent",
+            argv=("--print", "--force"),
+        )
+        output = b"""Available models
+
+auto - Auto (default)
+claude-opus-5-thinking-high - Claude Opus 5 1M Thinking
+gpt-5.6-sol-high - GPT-5.6 Sol 1M High
+../../bad - Must Not Be Registered
+claude-opus-5-thinking-high - Duplicate
+"""
+        specs = authoring_adapters._cursor_specs_from_output(cursor, output)
+        self.assertEqual(
+            [spec.id for spec in specs],
+            ["cursor+claude-opus-5-thinking-high", "cursor+gpt-5.6-sol-high"],
+        )
+        self.assertEqual(specs[0].display_name, "Cursor CLI + Claude Opus 5 1M Thinking")
+        self.assertEqual(specs[0].argv, ("--print", "--force", "--model", "claude-opus-5-thinking-high"))
+        self.assertEqual(specs[0].environment_policy_id, cursor.environment_policy_id)
+
+    def test_other_cli_catalogs_become_model_specific_invocations(self):
+        opencode = replace(
+            _spec(adapter_id="opencode+fallback"),
+            display_name="OpenCode + Fallback",
+            binary="opencode",
+            argv=("run", "--dangerously-skip-permissions", "-m", "fallback/model", "--"),
+        )
+        choices = authoring_adapters._opencode_choices(b"provider/alpha\nprovider/beta\nnoise\n")
+        specs = authoring_adapters._direct_specs_from_choices(opencode, choices)
+        self.assertEqual([spec.selected_model_id for spec in specs], ["provider/alpha", "provider/beta"])
+        self.assertEqual(specs[0].argv[-3:], ("-m", "provider/alpha", "--"))
+        self.assertTrue(specs[0].id.startswith("opencode+model-"))
+
+        qoder = replace(
+            _spec(adapter_id="qodercli+fallback"),
+            display_name="QoderCLI + Fallback",
+            binary="qodercli",
+            argv=("--print", "-m", "Fallback"),
+        )
+        choices = authoring_adapters._qoder_choices(b"Model | Description\nQwen3.8-Max | Frontier\nauto - Smart routing\n")
+        specs = authoring_adapters._direct_specs_from_choices(qoder, choices)
+        self.assertEqual([spec.selected_model_id for spec in specs], ["Qwen3.8-Max", "auto"])
+        self.assertEqual(specs[0].argv[-1], "Qwen3.8-Max")
+
+    def test_acp_choices_create_server_owned_model_identities(self):
+        acp = replace(
+            _spec(adapter_id="opencode-acp+fallback"),
+            display_name="OpenCode ACP + Fallback",
+            execution_mode="acp_process",
+            acp_model_id="fallback/model",
+        )
+        specs = authoring_adapters._acp_specs_from_choices(
+            acp,
+            (("provider/model", "Provider Model"),),
+        )
+        self.assertEqual(specs[0].acp_model_id, "provider/model")
+        self.assertEqual(specs[0].selected_model_id, "provider/model")
+        self.assertEqual(specs[0].display_name, "OpenCode ACP + Provider Model")
+
+    def test_authoritative_catalog_replaces_stale_presets_but_keeps_default_profiles(self):
+        stale = replace(_spec(adapter_id="opencode+stale"), display_name="OpenCode + Stale")
+        current = replace(_spec(adapter_id="opencode+current"), display_name="OpenCode + Current")
+        dsh_default = replace(_spec(adapter_id="deepseek-harness+headless"), display_name="DeepSeek Harness + Headless")
+        dsh_model = replace(_spec(adapter_id="deepseek-harness+model-current"), display_name="DeepSeek Harness + Current")
+        with patch.object(authoring_adapters, "AUTHORING_ADAPTER_SPECS", (stale, dsh_default)), patch.object(
+            authoring_adapters, "_dynamic_model_specs", {"opencode": (current,), "deepseek-harness": (dsh_model,)},
+        ), patch.object(authoring_adapters, "_cursor_model_specs", ()):
+            ids = [spec.id for spec in authoring_adapters.registered_authoring_adapters()]
+        self.assertEqual(ids, ["opencode+current", "deepseek-harness+headless", "deepseek-harness+model-current"])
+
     def test_every_evaluator_preset_has_one_authoring_projection(self):
         from app.config import AUTHORING_ADAPTER_SPECS, HARNESS_PRESETS
 

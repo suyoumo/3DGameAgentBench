@@ -57,11 +57,33 @@ class CursorCloudClient:
         await self._json("GET", "/v1/models", params={"limit": 1})
         return "Cursor Cloud Agents API v1"
 
-    async def create_agent(self, prompt: str) -> tuple[str, str]:
+    async def list_models(self) -> tuple[tuple[str, str], ...]:
+        payload = await self._json("GET", "/v1/models")
+        items = payload.get("items")
+        if not isinstance(items, list):
+            raise CursorCloudError("cursor_backend_response_invalid")
+        choices: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for item in items[:256]:
+            model_id = item.get("id") if isinstance(item, dict) else None
+            display_name = item.get("displayName") if isinstance(item, dict) else None
+            if (
+                isinstance(model_id, str) and model_id and len(model_id) <= 200
+                and isinstance(display_name, str) and display_name and len(display_name) <= 200
+                and model_id not in seen
+            ):
+                seen.add(model_id)
+                choices.append((model_id, display_name))
+        return tuple(choices)
+
+    async def create_agent(self, prompt: str, model_id: str | None = None) -> tuple[str, str]:
+        request = {"prompt": {"text": prompt}, "mode": "agent"}
+        if model_id is not None:
+            request["model"] = {"id": model_id}
         payload = await self._json(
             "POST",
             "/v1/agents",
-            json={"prompt": {"text": prompt}, "mode": "agent"},
+            json=request,
         )
         agent, run = payload.get("agent"), payload.get("run")
         agent_id = agent.get("id") if isinstance(agent, dict) else None
@@ -289,7 +311,7 @@ def _log_event(event_name: str, payload: object, agent_id: str) -> str | None:
     return None
 
 
-async def run_round(workspace: Path, prompt: str, position: int, max_bytes: int, log_max_bytes: int, on_output, on_remote) -> tuple[int, list[str], int, int, bool]:
+async def run_round(workspace: Path, prompt: str, position: int, max_bytes: int, log_max_bytes: int, on_output, on_remote, model_id: str | None = None) -> tuple[int, list[str], int, int, bool]:
     key = api_key()
     if key is None:
         raise CursorCloudError("authentication_required")
@@ -319,7 +341,7 @@ async def run_round(workspace: Path, prompt: str, position: int, max_bytes: int,
         agent_id = _read_agent_id(workspace)
         full_prompt = cloud_prompt(prompt, position)
         if agent_id is None:
-            agent_id, run_id = await client.create_agent(full_prompt)
+            agent_id, run_id = await client.create_agent(full_prompt, model_id)
             _write_agent_id(workspace, agent_id)
         else:
             run_id = await client.create_run(agent_id, full_prompt)

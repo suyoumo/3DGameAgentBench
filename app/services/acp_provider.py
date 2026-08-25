@@ -200,6 +200,79 @@ def _select_values(option: SessionConfigOptionSelect) -> set[str]:
     return values
 
 
+def _select_choices(option: SessionConfigOptionSelect) -> tuple[tuple[str, str], ...]:
+    choices: list[tuple[str, str]] = []
+    for item in option.options:
+        if hasattr(item, "value"):
+            choices.append((item.value, item.name))
+        else:
+            choices.extend((child.value, child.name) for child in item.options)
+    return tuple(choices)
+
+
+async def discover_models(
+    *,
+    binary: str,
+    argv: tuple[str, ...],
+    cwd: Path,
+    env: dict[str, str],
+    timeout_seconds: int = 15,
+) -> tuple[tuple[str, str], ...]:
+    """Read one ACP server's current model config without starting a prompt."""
+    tree = await start_owned_process(OwnedProcessSpec(
+        binary=binary,
+        argv=argv,
+        cwd=cwd,
+        env=env,
+        wall_timeout_seconds=timeout_seconds,
+        log_max_bytes=64 * 1024,
+    ))
+    process = tree.process
+    assert process.stdin is not None and process.stdout is not None and process.stderr is not None
+
+    async def drain_stderr() -> None:
+        while await process.stderr.read(4096):
+            pass
+
+    stderr_reader = asyncio.create_task(drain_stderr())
+    connection = None
+    try:
+        connection = connect_to_agent(_ArenaAcpClient(lambda _event: None), process.stdin, process.stdout)
+
+        async def inspect_session() -> tuple[tuple[str, str], ...]:
+            await connection.initialize(
+                protocol_version=PROTOCOL_VERSION,
+                client_capabilities=ClientCapabilities(),
+                client_info=Implementation(name="threejs-arena", title="Three.js Arena", version="0.1.0"),
+            )
+            response = await connection.new_session(cwd=str(cwd.resolve()), mcp_servers=[])
+            options = [
+                option for option in (response.config_options or [])
+                if isinstance(option, SessionConfigOptionSelect)
+                and (option.id == "model" or option.category == "model")
+            ]
+            seen: set[str] = set()
+            choices: list[tuple[str, str]] = []
+            for option in options:
+                for value, name in _select_choices(option):
+                    if value and value not in seen:
+                        seen.add(value)
+                        choices.append((value, name or value))
+            return tuple(choices[:256])
+
+        return await asyncio.wait_for(inspect_session(), timeout=timeout_seconds)
+    finally:
+        if connection is not None:
+            with contextlib.suppress(Exception):
+                await connection.close()
+        if not tree._closed:
+            with contextlib.suppress(Exception):
+                await tree.terminate_and_reap()
+        if not stderr_reader.done():
+            stderr_reader.cancel()
+        await asyncio.gather(stderr_reader, return_exceptions=True)
+
+
 async def _configure_session(connection, session_id: str, response, model_id: str | None, mode_id: str | None) -> None:
     if model_id is not None:
         model_options = [

@@ -17,6 +17,11 @@ class CursorCloudClientTests(unittest.TestCase):
 
         def handler(request: httpx.Request) -> httpx.Response:
             requests.append(request)
+            if request.url.path == "/v1/models":
+                return httpx.Response(200, json={"items": [
+                    {"id": "composer-2", "displayName": "Composer 2"},
+                    {"id": "claude-thinking", "displayName": "Claude Thinking"},
+                ]})
             if request.url.path == "/v1/agents":
                 return httpx.Response(200, json={
                     "agent": {"id": "bc-agent"},
@@ -40,7 +45,11 @@ class CursorCloudClientTests(unittest.TestCase):
                 transport=httpx.MockTransport(handler),
             )
             client = cursor_cloud.CursorCloudClient("secret", client=http)
-            agent_id, run_id = await client.create_agent("round one")
+            self.assertEqual(await client.list_models(), (
+                ("composer-2", "Composer 2"),
+                ("claude-thinking", "Claude Thinking"),
+            ))
+            agent_id, run_id = await client.create_agent("round one", "composer-2")
             self.assertEqual((agent_id, run_id), ("bc-agent", "run-one"))
             self.assertEqual(await client.create_run(agent_id, "round two"), "run-two")
             events = []
@@ -50,9 +59,10 @@ class CursorCloudClientTests(unittest.TestCase):
 
         events = asyncio.run(run())
         self.assertEqual([kind for kind, _ in events], ["assistant", "result", "done"])
-        create_payload = json.loads(requests[0].content)
+        create_payload = json.loads(next(request.content for request in requests if request.url.path == "/v1/agents"))
         self.assertNotIn("repos", create_payload)
         self.assertEqual(create_payload["mode"], "agent")
+        self.assertEqual(create_payload["model"], {"id": "composer-2"})
 
 
 class CursorCloudArtifactTests(unittest.TestCase):

@@ -565,6 +565,12 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .harness-build-item-identity { min-width: 0; flex: 1 1 auto; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
 .harness-build-delete { flex: 0 0 auto; min-height: 36px; background: #3c1a1a; color: #f44336; border: 1px solid #f44336; }
 .harness-build-item > .execution-lane-card { border: 0; border-top: 1px solid #333; border-radius: 0; }
+.review-build-selector { display: grid; gap: 10px; margin-bottom: 16px; }
+.review-build-selector > h2, .review-build-selector > p { margin: 0; }
+.review-build-list { display: grid; gap: 10px; }
+.review-build-list .harness-build-item.is-selected { border-color: #4a9eff; box-shadow: 0 0 0 1px #4a9eff inset; }
+.review-build-list .harness-build-item-summary { cursor: default; }
+.authoring-review-build-prompt { padding: 16px; border: 1px solid #66512a; border-radius: 8px; color: #ffcc80; background: #211b13; }
 .harness-build-controls { min-width: 0; background: #15191f; border: 1px dashed #4a9eff; border-radius: 8px; padding: 12px; display: grid; gap: 8px; }
 .harness-build-controls > button { justify-self: start; }
 .new-harness-build { display: grid; gap: 8px; }

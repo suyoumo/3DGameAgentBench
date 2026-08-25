@@ -463,13 +463,14 @@ async def _get_review_projection(
             )
         _review_round(lane_set.frozen_snapshot_json, round_position)
         selected_execution = next(item for item in execution["lanes"] if item["lane_id"] == lane_id)
+        selected_lanes = [selected_lane]
         return {
             "draft_id": draft_id,
             "lane_set_id": lane_set_id,
             "draft_revision": lane_set.draft_revision,
             "lanes": [
                 {"id": lane.id, "ordinal": lane.ordinal, "adapter_id": lane.adapter_id, "adapter_version": lane.adapter_version, "cells": []}
-                for lane in lanes
+                for lane in selected_lanes
             ],
             "active_key": {
                 "draft_id": draft_id,
@@ -484,11 +485,11 @@ async def _get_review_projection(
             },
             "selected_preview_url": selected_checkpoint["preview_url"],
             "ordinary_rows": await _project_original_round_rows(
-                db, lane_set, lanes, ready_checkpoints, cells_by_identity, round_position,
+                db, lane_set, selected_lanes, ready_checkpoints, cells_by_identity, round_position,
             ),
             "final_regression_rows": await _project_final_regression_rows(
                 lane_set,
-                lanes,
+                selected_lanes,
                 ready_checkpoints,
                 cells_by_identity,
                 round_position,

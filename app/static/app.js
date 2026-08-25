@@ -1777,6 +1777,7 @@ function showRebuildDialog(returnFocus, lane, roundPosition, predecessor, confir
 function reviewState() {
     if (!draftState.authoringReview) draftState.authoringReview = {
         generation: 0, activeKey: null, projection: null, selected: null, previewLoaded: false,
+        selectedBuildKey: '',
         forms: {}, pending: {}, stale: {}, reviewerName: '', reviewerError: '', status: '', statusKind: '', readError: false, loading: null, returnFocus: null,
     };
     return draftState.authoringReview;
@@ -2213,8 +2214,10 @@ function reviewActiveKeyEquals(left, right) {
 
 function reviewOperationIsCurrent(sequence, draft, key) {
     const review = reviewState();
+    const build = selectedAuthoringReviewBuild();
     return draftState.longHorizonMode !== 'history' && draftState.laneMode && laneOperationIsCurrent(draftState.laneSequence, draft)
-        && draftState.laneSet?.draft_revision === draft.revision && sequence === review.generation
+        && (!build || (key?.lane_set_id === build.laneSet.id && key?.frozen_revision === build.laneSet.draft_revision))
+        && sequence === review.generation
         && reviewActiveKeyEquals(key, review.activeKey || key);
 }
 
@@ -2237,13 +2240,56 @@ function reviewSelectionFromExecution() {
     return reviewTargetsFromExecution()[0] || null;
 }
 
+function authoringReviewBuildKey(entry) {
+    return `${entry.laneSet.id}:${entry.lane.id}`;
+}
+
+function selectedAuthoringReviewBuild() {
+    const key = reviewState().selectedBuildKey;
+    return key ? harnessBuildEntries().find(entry => authoringReviewBuildKey(entry) === key) || null : null;
+}
+
 function reviewTargetsFromExecution() {
-    return (draftState.laneExecution?.lanes || []).flatMap((lane, index) => (lane.checkpoints || [])
+    const build = selectedAuthoringReviewBuild();
+    const lanes = build
+        ? (build.execution?.lanes || []).filter(lane => lane.lane_id === build.lane.id)
+        : (draftState.laneExecution?.lanes || []);
+    return lanes.flatMap((lane, index) => (lane.checkpoints || [])
         .filter(checkpoint => checkpoint.publish_state === 'ready' && checkpoint.preview_url)
         .map(checkpoint => ({lane_id: lane.lane_id, lane_ordinal: lane.ordinal ?? index + 1,
             round_position: checkpoint.round_position, checkpoint_id: checkpoint.id})))
         .sort((left, right) => left.round_position - right.round_position
             || left.lane_ordinal - right.lane_ordinal || left.checkpoint_id.localeCompare(right.checkpoint_id));
+}
+
+function renderAuthoringReviewBuildSelector() {
+    const review = reviewState();
+    const section = document.createElement('section'); section.className = 'review-build-selector'; section.dataset.ui = 'review-build-selector';
+    appendReviewText(section, 'h2', '选择要人工复核的 Harness Build');
+    appendReviewText(section, 'p', '每次只复核一个 Build；其他 Build 尚未生成 Checkpoint 不会阻止复核。');
+    const list = document.createElement('div'); list.className = 'harness-build-list review-build-list';
+    harnessBuildEntries().forEach(entry => {
+        const state = laneStateFor(entry.lane, entry.execution);
+        const checkpoints = (state.checkpoints || []).filter(checkpoint => checkpoint.publish_state === 'ready' && checkpoint.preview_url);
+        const key = authoringReviewBuildKey(entry);
+        const item = document.createElement('article'); item.className = 'harness-build-item'; item.dataset.ui = 'review-build-item'; item.dataset.lane = entry.lane.id; item.classList.toggle('is-selected', review.selectedBuildKey === key);
+        const summary = document.createElement('div'); summary.className = 'harness-build-item-summary';
+        const identity = document.createElement('span'); identity.className = 'harness-build-item-identity'; identity.textContent = `Harness Build ${entry.buildNumber} · ${entry.lane.adapter.display_name || entry.lane.adapter.id}`;
+        const status = document.createElement('span'); status.className = `lane-state-chip state-${entry.readOnly ? 'history' : state.status}`; status.textContent = `${checkpoints.length} 个可复核 Checkpoint`;
+        const choose = document.createElement('button'); choose.type = 'button'; choose.dataset.ui = 'select-review-build'; choose.textContent = review.selectedBuildKey === key ? '已选择' : '复核这个 Build'; choose.disabled = !checkpoints.length || review.selectedBuildKey === key;
+        choose.addEventListener('click', () => selectAuthoringReviewBuild(entry, choose));
+        summary.append(identity, status, choose); item.appendChild(summary); list.appendChild(item);
+    });
+    section.appendChild(list); return section;
+}
+
+function selectAuthoringReviewBuild(entry, trigger) {
+    const review = reviewState(); const change = () => {
+        unloadAuthoringReviewPreview(false); review.generation += 1; review.selectedBuildKey = authoringReviewBuildKey(entry);
+        review.selected = null; review.projection = null; review.activeKey = null; review.forms = {}; review.stale = {}; review.readError = false; review.returnFocus = trigger;
+        review.selected = reviewSelectionFromExecution(); renderAuthoringReviewPage(); if (review.selected) loadAuthoringReview();
+    };
+    if (Object.values(review.forms).some(form => form.dirty)) showReviewDirtyDialog(trigger, change, '切换 Harness Build？', '存在未保存的人工结论。留在当前 Build，或丢弃本地修改后切换。'); else change();
 }
 
 function reviewSelectionMatchesActiveKey(selection, activeKey) {
@@ -2269,7 +2315,7 @@ function renderAuthoringReviewPage(draft = draftState.active) {
         appendReviewText(card, 'h3', title);
         appendReviewText(card, 'p', message);
         const action = document.createElement('button');
-        action.type = 'button'; action.textContent = '返回 Codex 构建';
+        action.type = 'button'; action.textContent = '返回 Harness 构建';
         action.addEventListener('click', () => returnToAuthoringBuild());
         card.appendChild(action); host.appendChild(card);
     };
@@ -2277,12 +2323,17 @@ function renderAuthoringReviewPage(draft = draftState.active) {
         prerequisite('先选择一个轮次任务', '选择并保存任务草稿后，才能初始化 Lane、生成 Checkpoint 并开始人工复核。');
         return;
     }
-    if (!draftState.laneMode || !draftState.laneSet) {
-        prerequisite('先初始化 Lane', 'Codex 构建工作区尚未初始化。先在第二步选择 harness 并初始化 Lane。');
+    if (!draftState.laneMode || !harnessBuildEntries().length) {
+        prerequisite('先初始化 Lane', 'Harness 构建工作区尚未初始化。先在第二步选择 Harness 并初始化 Lane。');
+        return;
+    }
+    host.appendChild(renderAuthoringReviewBuildSelector());
+    if (!selectedAuthoringReviewBuild()) {
+        appendReviewText(host, 'p', '请先从上面的 Build 列表选择一个已有可预览 Checkpoint 的 Build。', 'authoring-review-build-prompt');
         return;
     }
     if (!reviewSelectionFromExecution()) {
-        prerequisite('还没有已验证的 Checkpoint', '请在第二步完成至少一轮生成，并等待 Checkpoint 发布为可预览状态。');
+        appendReviewText(host, 'p', '所选 Build 还没有已验证的 Checkpoint。请返回构建并等待至少一个 Checkpoint 发布。', 'authoring-review-build-prompt');
         return;
     }
     host.appendChild(renderAuthoringReviewWorkspace(draft));
@@ -2319,18 +2370,18 @@ function returnToAuthoringBuild(laneId = '') {
 }
 
 async function loadAuthoringReview(draft = draftState.active) {
-    const review = reviewState(); const selected = review.selected || reviewSelectionFromExecution();
-    if (!draft || !selected || !draftState.laneSet) { review.readError = true; refreshAuthoringReviewSurface(draft); return; }
+    const review = reviewState(); const selected = review.selected || reviewSelectionFromExecution(); const build = selectedAuthoringReviewBuild();
+    if (!draft || !selected || !build) { review.readError = true; refreshAuthoringReviewSurface(draft); return; }
     review.selected = selected; review.readError = false; const sequence = ++review.generation; review.loading = sequence;
     const query = new URLSearchParams({lane_id: selected.lane_id, round_position: String(selected.round_position), checkpoint_id: selected.checkpoint_id});
     try {
-        const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/lane-sets/${encodeURIComponent(draftState.laneSet.id)}/review?${query}`);
+        const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/lane-sets/${encodeURIComponent(build.laneSet.id)}/review?${query}`);
         if (!response.ok) throw new Error('review projection failed');
         const projection = await response.json();
         if (!reviewOperationIsCurrent(sequence, draft, projection.active_key) || !reviewSelectionMatchesActiveKey(selected, projection.active_key)) return;
         review.projection = projection; review.activeKey = projection.active_key; review.status = ''; review.statusKind = ''; refreshAuthoringReviewSurface(draft);
     } catch (_) {
-        if (reviewOperationIsCurrent(sequence, draft, review.activeKey || {draft_id: draft.id, lane_set_id: draftState.laneSet?.id, frozen_revision: draft.revision, ...selected})) {
+        if (reviewOperationIsCurrent(sequence, draft, review.activeKey || {draft_id: draft.id, lane_set_id: build.laneSet.id, frozen_revision: build.laneSet.draft_revision, ...selected})) {
             review.readError = true; review.status = '无法读取复核工作区。不会加载其他 Lane 的文件，也不会覆盖已有人工结论；请检查连接后刷新。'; review.statusKind = 'error'; refreshAuthoringReviewSurface(draft);
         }
     } finally {
@@ -2338,11 +2389,11 @@ async function loadAuthoringReview(draft = draftState.active) {
     }
 }
 
-function showReviewDirtyDialog(trigger, proceed) {
+function showReviewDirtyDialog(trigger, proceed, titleText = '切换 Checkpoint？', bodyText = '存在未保存的人工结论。留在当前 Checkpoint，或丢弃本地修改后切换。') {
     const host = document.createElement('div'); host.className = 'draft-dialog-backdrop';
     const dialog = document.createElement('section'); dialog.className = 'draft-dialog'; dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal', 'true');
-    const title = document.createElement('h3'); title.id = 'review-switch-title'; title.textContent = '切换 Checkpoint？';
-    const body = document.createElement('p'); body.id = 'review-switch-body'; body.textContent = '存在未保存的人工结论。留在当前 Checkpoint，或丢弃本地修改后切换。'; dialog.setAttribute('aria-labelledby', title.id); dialog.setAttribute('aria-describedby', body.id);
+    const title = document.createElement('h3'); title.id = 'review-switch-title'; title.textContent = titleText;
+    const body = document.createElement('p'); body.id = 'review-switch-body'; body.textContent = bodyText; dialog.setAttribute('aria-labelledby', title.id); dialog.setAttribute('aria-describedby', body.id);
     const stay = document.createElement('button'); stay.type = 'button'; stay.textContent = '留在当前 Checkpoint';
     const discard = document.createElement('button'); discard.type = 'button'; discard.className = 'destructive'; discard.textContent = '丢弃并切换';
     const dismiss = () => { host.remove(); trigger?.focus(); };
@@ -2545,9 +2596,9 @@ function updateAuthoringReviewProgress(projection = reviewState().projection) {
 function renderAuthoringReviewWorkspace(draft, projection = reviewState().projection) {
     const review = reviewState(); if (projection) review.projection = projection;
     const section = document.createElement('section'); section.className = 'authoring-review-workspace'; section.dataset.ui = 'authoring-review-workspace'; appendReviewText(section, 'h2', 'Checkpoint 回放与人工复核');
-    const lanes = draftState.laneSet?.lanes || projection?.lanes || []; const laneCount = lanes.length; const header = document.createElement('header'); header.className = 'review-workspace-header'; header.dataset.ui = 'review-workspace-header';
+    const build = selectedAuthoringReviewBuild(); const lanes = build ? [build.lane] : (draftState.laneSet?.lanes || projection?.lanes || []); const laneCount = lanes.length; const header = document.createElement('header'); header.className = 'review-workspace-header'; header.dataset.ui = 'review-workspace-header';
     appendReviewText(header, 'p', '长程 Long-Horizon / 任务模式 / Checkpoint 回放与人工复核', 'review-breadcrumb');
-    appendReviewText(header, 'p', `冻结任务：${draft.title} · 修订版 ${draftState.laneSet?.draft_revision ?? draft.revision}`, 'review-frozen-task');
+    appendReviewText(header, 'p', `冻结任务：${draft.title} · 修订版 ${build?.laneSet?.draft_revision ?? draftState.laneSet?.draft_revision ?? draft.revision}`, 'review-frozen-task');
     appendReviewText(header, 'p', laneCount === 1 ? '1 Lane' : `${laneCount} Lanes`, 'review-lane-count');
     const workspaceStatus = appendReviewText(header, 'p', review.loading ? '复核工作区正在加载。' : (review.readError ? '复核工作区读取失败。' : '复核工作区已就绪。'), 'review-workspace-status'); workspaceStatus.setAttribute('role', 'status'); workspaceStatus.setAttribute('aria-live', 'polite'); section.appendChild(header);
     const selector = document.createElement('section'); selector.className = 'review-selector'; selector.dataset.ui = 'review-selector'; const selected = review.selected || reviewSelectionFromExecution(); renderReviewAttribution(selector); appendReviewText(selector, 'p', '选择 Lane、轮次和已发布 Checkpoint', 'review-selector-title');
@@ -2557,7 +2608,7 @@ function renderAuthoringReviewWorkspace(draft, projection = reviewState().projec
     review.activeKey = projection.active_key; if (review.status) { const status = appendReviewText(section, 'p', review.status, 'review-operation-status'); status.setAttribute('role', review.statusKind === 'error' ? 'alert' : 'status'); status.setAttribute('aria-live', review.statusKind === 'error' ? 'assertive' : 'polite'); }
     const lane = projection.lanes?.find(item => item.id === projection.active_key.lane_id);
     const checkpoint = {id: projection.active_key.checkpoint_id, round_position: projection.active_key.round_position, entry_path: projection.active_key.entry_path, lane_label: `Lane ${lane?.ordinal ?? projection.active_key.lane_ordinal ?? projection.active_key.lane_id}`};
-    const frozenRound = (draftState.laneSet?.frozen_snapshot?.rounds || []).find(round => round.position === checkpoint.round_position || round.id === projection.active_key.original_round_id);
+    const frozenRound = (build?.laneSet?.frozen_snapshot?.rounds || draftState.laneSet?.frozen_snapshot?.rounds || []).find(round => round.position === checkpoint.round_position || round.id === projection.active_key.original_round_id);
     const turnType = frozenRound?.turn_type || 'build'; const card = document.createElement('article'); card.className = 'round-card'; card.dataset.ui = 'authoring-review-round-card';
     const cardHeader = document.createElement('header'); cardHeader.className = 'round-header'; const cardTitle = document.createElement('div'); cardTitle.className = 'round-title';
     appendReviewText(cardTitle, 'span', `第 ${checkpoint.round_position} 轮`, 'round-no'); appendReviewText(cardTitle, 'span', TURN_LABEL[turnType] || turnType, `turn-badge turn-${turnType}`);

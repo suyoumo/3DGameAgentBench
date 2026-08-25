@@ -52,14 +52,15 @@ def _batch(status: str) -> dict:
 
 class AuthoringBatchCliTests(unittest.TestCase):
     def test_import_accepts_all_games_and_multiple_harnesses(self):
-        args = authoring_batch_cli.build_parser().parse_args([
+        parser = authoring_batch_cli.build_parser()
+        args = parser.parse_args([
             "import",
             "C:/prompts",
             "--harness",
             "geminicli+default",
             "codex+gpt-5.6-sol",
             "--concurrency",
-            "3",
+            "12",
             "--through-round",
             "1",
         ])
@@ -67,8 +68,18 @@ class AuthoringBatchCliTests(unittest.TestCase):
         self.assertEqual(args.command, "import")
         self.assertEqual(args.harnesses, ["geminicli+default", "codex+gpt-5.6-sol"])
         self.assertEqual(args.games, [])
-        self.assertEqual(args.concurrency, 3)
+        self.assertEqual(args.concurrency, 12)
         self.assertEqual(args.through_round, 1)
+        import_parser = next(
+            action for action in parser._actions
+            if isinstance(action, authoring_batch_cli.argparse._SubParsersAction)
+        ).choices["import"]
+        self.assertIn("after round N", import_parser.format_help())
+        self.assertNotIn("checkpoint N", import_parser.format_help())
+
+    def test_concurrency_rejects_values_below_one(self):
+        with self.assertRaises(authoring_batch_cli.argparse.ArgumentTypeError):
+            authoring_batch_cli._positive_int("0")
 
     def test_scan_calls_batch_service_directly(self):
         args = SimpleNamespace(root_path="C:/prompts", json=True)

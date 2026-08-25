@@ -449,6 +449,8 @@ def _snapshot_invocation(
     if workspace.is_symlink() or not workspace.is_dir():
         raise AuthoringExecutionError("workspace_invalid")
     env = {key: os.environ[key] for key in allowlist if key in os.environ}
+    selected_model_id = snapshot.get("selected_model_id")
+    selected_model_provider = snapshot.get("selected_model_provider")
     if snapshot.get("id", "").startswith("deepseek-harness+"):
         if not attempt_id:
             raise AuthoringExecutionError("adapter_unavailable")
@@ -456,16 +458,28 @@ def _snapshot_invocation(
         if not state_directory.is_relative_to(workspace.parent.resolve()):
             raise AuthoringExecutionError("workspace_invalid")
         state_directory.mkdir(parents=True, exist_ok=True)
-        dsh_patch = state_directory / f"dsh-attempt-{attempt_id}.patch.yml"
-        temporary = state_directory / f".{dsh_patch.name}-{os.getpid()}.tmp"
-        temporary.write_text(json.dumps([{
+        patch_rows = [{
             "id": "session-persistence-jsonl",
             "config": {
                 "root": str(_dsh_session_root(state_directory, attempt_id)),
                 "compression": "none",
                 "packChunks": False,
             },
-        }], ensure_ascii=False), encoding="utf-8")
+        }]
+        if selected_model_id is not None:
+            if (
+                not isinstance(selected_model_id, str) or not selected_model_id or len(selected_model_id) > 200
+                or not isinstance(selected_model_provider, str) or not selected_model_provider or len(selected_model_provider) > 200
+                or any(ord(character) < 32 for character in selected_model_id + selected_model_provider)
+            ):
+                raise AuthoringExecutionError("adapter_unavailable")
+            patch_rows.append({
+                "id": "agent-default-model",
+                "config": {"provider": selected_model_provider, "model": selected_model_id},
+            })
+        dsh_patch = state_directory / f"dsh-attempt-{attempt_id}.patch.yml"
+        temporary = state_directory / f".{dsh_patch.name}-{os.getpid()}.tmp"
+        temporary.write_text(json.dumps(patch_rows, ensure_ascii=False), encoding="utf-8")
         os.replace(temporary, dsh_patch)
         argv = [*argv, "--patch", str(dsh_patch)]
     explicit_parameters = {
@@ -867,6 +881,7 @@ async def _run_attempt(
     adapter_identity: str,
     acp_model_id: str | None,
     acp_mode_id: str | None,
+    selected_model_id: str | None,
     round_position: int,
     predecessor_checkpoint_id: str | None,
     prompt_sha256: str,
@@ -907,14 +922,16 @@ async def _run_attempt(
                 live.remote = remote
 
             try:
-                result = await cursor_cloud.run_round(
-                    workspace,
-                    prompt,
-                    round_position,
+                arguments = (
+                    workspace, prompt, round_position,
                     settings.authoring_checkpoint_max_bytes,
                     settings.authoring_log_max_bytes,
-                    set_output,
-                    set_remote,
+                    set_output, set_remote,
+                )
+                result = (
+                    await cursor_cloud.run_round(*arguments, model_id=selected_model_id)
+                    if selected_model_id is not None
+                    else await cursor_cloud.run_round(*arguments)
                 )
             except cursor_cloud.CursorCloudError as error:
                 raise AuthoringExecutionError(error.code) from error
@@ -1146,6 +1163,7 @@ async def start_round_attempt(db: AsyncSession, draft_id: str, lane_set_id: str,
         adapter_identity=f"{lane.adapter_id}@{lane.adapter_version}",
         acp_model_id=snapshot.get("acp_model_id"),
         acp_mode_id=snapshot.get("acp_mode_id"),
+        selected_model_id=snapshot.get("selected_model_id"),
         round_position=round_position,
         predecessor_checkpoint_id=attempt.predecessor_checkpoint_id,
         prompt_sha256=attempt.prompt_sha256,

@@ -722,7 +722,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             self.assertTrue(page.locator("#authoring-section").is_visible())
             self.assertEqual(page.get_by_role("tab").count(), 3)
             self.assertIn("轮次任务", page.locator("#authoring-task-tab").inner_text())
-            self.assertIn("Codex 构建与试玩", page.locator("#authoring-build-tab").inner_text())
+            self.assertIn("Harness 构建与试玩", page.locator("#authoring-build-tab").inner_text())
             self.assertIn("人工复核", page.locator("#authoring-review-tab").inner_text())
             page.locator("#authoring-build-tab").click()
             self.assertTrue(page.locator("#authoring-build-panel").is_visible())
@@ -1622,7 +1622,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             page.set_viewport_size({"width": width, "height": 800})
             page.get_by_role("button", name="构建题目").click()
             draft_mode = page.get_by_role("tab", name="轮次任务", exact=False)
-            history_mode = page.get_by_role("tab", name="Codex 构建与试玩", exact=False)
+            history_mode = page.get_by_role("tab", name="Harness 构建与试玩", exact=False)
             history_mode.focus()
             history_mode.press("Enter")
             history_active = "is-active" in (history_mode.get_attribute("class") or "")
@@ -1790,7 +1790,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
     def test_ui_61_mobile_mode_labels_contract(self):
         sample = self._sample_ui61_mode_labels()
         self.assertIn("轮次任务", sample["labels"][0])
-        self.assertIn("Codex 构建与试玩", sample["labels"][1])
+        self.assertIn("Harness 构建与试玩", sample["labels"][1])
         self.assertTrue(sample["history_active"] and sample["draft_active"] and sample["page_fits"])
         self.assertTrue(all(height >= 44 for height in sample["min_heights"]))
 
@@ -2077,7 +2077,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             surface = row["surface"]
             if surface == "modes":
                 draft_mode = page.get_by_role("tab", name="轮次任务", exact=False)
-                history_mode = page.get_by_role("tab", name="Codex 构建与试玩", exact=False)
+                history_mode = page.get_by_role("tab", name="Harness 构建与试玩", exact=False)
                 history_mode.focus()
                 return {
                     "draft_name": draft_mode.count() == 1,

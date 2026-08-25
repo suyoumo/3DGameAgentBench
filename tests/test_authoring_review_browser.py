@@ -110,6 +110,7 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
             draftState.active = {id: 'review-draft', title: 'Review task', revision: 7, rounds: [{id: 'round-1'}]};
             draftState.laneMode = true; draftState.laneTargetId = 'review-draft'; draftState.laneSequence += 1;
             draftState.laneSet = {id: 'review-set', draft_revision: 7, lanes: [{id: 'lane-1', ordinal: 1, label: 'Lane 1', adapter: {id: 'adapter-1', version: '1.0'}}]};
+            reviewState().selectedBuildKey = 'review-set:lane-1';
         }""")
         return context, page
 
@@ -209,6 +210,7 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
                     }],
                 }]};
                 const review = reviewState();
+                review.selectedBuildKey = 'review-set:lane-1';
                 review.projection = window.__reviewProjection;
                 review.activeKey = window.__reviewProjection.active_key;
                 review.selected = {lane_id: 'lane-1', round_position: 1, checkpoint_id: 'checkpoint-1'};
@@ -247,6 +249,51 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
         finally:
             context.close()
 
+    def test_review_selects_one_build_and_ignores_other_builds_without_checkpoints(self):
+        context, page = self._page()
+        try:
+            page.evaluate("""() => {
+                const round = {id: 'round-1', position: 1, turn_type: 'build', prompt: 'build', scoring_points: []};
+                const readyLane = {id: 'lane-1', ordinal: 1, label: 'Lane 1', created_at: '2026-08-14T00:00:00Z', adapter: {id: 'adapter-1', display_name: 'Codex', version: '1.0'}};
+                const emptyLane = {id: 'lane-empty', ordinal: 1, label: 'Lane 1', created_at: '2026-08-15T00:00:00Z', adapter: {id: 'adapter-2', display_name: 'Gemini', version: '1.0'}};
+                const readyExecution = {lanes: [{lane_id: 'lane-1', ordinal: 1, status: 'succeeded', state_generation: 1, checkpoints: [{id: 'checkpoint-1', round_position: 1, publish_state: 'ready', preview_url: 'http://127.0.0.1:8401/authoring-checkpoints/review-set/lane-1/checkpoint-1/index.html'}]}]};
+                draftState.active = {id: 'review-draft', title: 'Review task', revision: 7, validation_status: 'ready', issues: [], rounds: [round]};
+                draftState.laneHistory = [{laneSet: {id: 'review-set', draft_id: 'review-draft', draft_revision: 7, initialization_state: 'ready', created_at: '2026-08-14T00:00:00Z', frozen_snapshot: {rounds: [round]}, lanes: [readyLane]}, execution: readyExecution}];
+                draftState.laneSet = {id: 'current-set', draft_id: 'review-draft', draft_revision: 7, initialization_state: 'ready', created_at: '2026-08-15T00:00:00Z', frozen_snapshot: {rounds: [round]}, lanes: [emptyLane]};
+                draftState.laneExecution = {lanes: [{lane_id: 'lane-empty', ordinal: 1, status: 'idle', state_generation: 0, checkpoints: []}]};
+                draftState.authoringReview = null;
+                showViewNow('authoring');
+                setAuthoringStageNow('review');
+                window.__reviewUrls = [];
+                const originalFetch = window.fetch;
+                window.fetch = (url, options) => {
+                    if (String(url).includes('/review?')) {
+                        window.__reviewUrls.push(String(url));
+                        return Promise.resolve(new Response(JSON.stringify(window.__reviewProjection), {status: 200, headers: {'Content-Type': 'application/json'}}));
+                    }
+                    return originalFetch(url, options);
+                };
+                renderAuthoringReviewPage(draftState.active);
+            }""")
+
+            items = page.locator("[data-ui='review-build-item']")
+            self.assertEqual(items.count(), 2)
+            self.assertIn("Harness Build 1 · Codex", items.nth(0).inner_text())
+            self.assertIn("1 个可复核 Checkpoint", items.nth(0).inner_text())
+            self.assertIn("Harness Build 2 · Gemini", items.nth(1).inner_text())
+            self.assertTrue(items.nth(1).locator("[data-ui='select-review-build']").is_disabled())
+            self.assertIn("请先从上面的 Build 列表选择", page.locator("#authoring-review-host").inner_text())
+
+            items.nth(0).locator("[data-ui='select-review-build']").click()
+            page.locator("[data-ui='authoring-review-workspace']").wait_for()
+            self.assertEqual(page.evaluate("reviewState().selectedBuildKey"), "review-set:lane-1")
+            self.assertIn("/lane-sets/review-set/review?", page.evaluate("window.__reviewUrls[0]"))
+            page.locator("[data-ui='manual-verdict-cell']").wait_for()
+            self.assertEqual(page.locator("[data-ui='manual-verdict-cell']").count(), 1)
+            self.assertNotIn("lane-empty", page.locator("[data-ui='authoring-review-workspace']").inner_text())
+        finally:
+            context.close()
+
     def test_review_third_tab_prerequisites_reload_and_legacy_view_compatibility(self):
         context, page = self._page()
         try:
@@ -267,7 +314,7 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
             self.assertTrue(page.locator("#authoring-section").is_visible())
             self.assertTrue(page.locator("#authoring-review-tab").get_attribute("aria-selected") == "true")
             self.assertIn("先初始化 Lane", page.locator("#authoring-review-host").inner_text())
-            page.get_by_role("button", name="返回 Codex 构建").click()
+            page.get_by_role("button", name="返回 Harness 构建").click()
             self.assertTrue(page.locator("#authoring-build-tab").get_attribute("aria-selected") == "true")
         finally:
             context.close()
@@ -544,7 +591,7 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
         finally:
             context.close()
 
-    def test_checkpoint_selector_uses_task_round_then_server_lane_order(self):
+    def test_selected_build_checkpoint_targets_follow_round_order(self):
         context, page = self._page()
         try:
             page.evaluate("""() => {
@@ -558,16 +605,20 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
                         {id: 'checkpoint-a2', round_position: 2, publish_state: 'ready', preview_url: 'http://127.0.0.1:8401/authoring-checkpoints/review-set/lane-a/checkpoint-a2/index.html'},
                     ]},
                 ]};
+                draftState.laneSet.lanes = [
+                    {id: 'lane-z', ordinal: 1, label: 'Lane 1', adapter: {id: 'adapter-z', version: '1.0'}},
+                    {id: 'lane-a', ordinal: 2, label: 'Lane 2', adapter: {id: 'adapter-a', version: '1.0'}},
+                ];
+                reviewState().selectedBuildKey = 'review-set:lane-z';
                 document.body.appendChild(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection));
             }""")
             self.assertEqual(page.evaluate("reviewTargetsFromExecution().map(item => [item.round_position, item.lane_ordinal, item.checkpoint_id])"), [
-                [1, 1, "checkpoint-z1"], [1, 2, "checkpoint-a1"],
-                [2, 1, "checkpoint-z2"], [2, 2, "checkpoint-a2"],
+                [1, 1, "checkpoint-z1"], [2, 1, "checkpoint-z2"],
             ])
         finally:
             context.close()
 
-    def test_split_selectors_filter_lane_round_and_verified_checkpoint(self):
+    def test_selected_build_filters_round_and_verified_checkpoint(self):
         context, page = self._page()
         try:
             page.evaluate("""() => {
@@ -582,13 +633,17 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
                         {id: 'checkpoint-unready', round_position: 2, publish_state: 'pending', preview_url: 'http://127.0.0.1:8401/authoring-checkpoints/review-set/lane-a/checkpoint-unready/index.html'},
                     ]},
                 ]};
+                draftState.laneSet.lanes = [
+                    {id: 'lane-z', ordinal: 1, label: 'Lane 1', adapter: {id: 'adapter-z', version: '1.0'}},
+                    {id: 'lane-a', ordinal: 2, label: 'Lane 2', adapter: {id: 'adapter-a', version: '1.0'}},
+                ];
+                reviewState().selectedBuildKey = 'review-set:lane-z';
                 document.body.appendChild(renderAuthoringReviewWorkspace(draftState.active, window.__reviewProjection));
             }""")
-            self.assertEqual(page.locator("[data-ui='review-lane-selector'] option").all_text_contents(), ["Lane 1", "Lane 2"])
-            page.locator("[data-ui='review-lane-selector']").select_option("lane-a")
+            self.assertEqual(page.locator("[data-ui='review-lane-selector'] option").all_text_contents(), ["Lane 1"])
             self.assertEqual(page.locator("[data-ui='review-round-selector'] option").all_text_contents(), ["第 1 轮", "第 2 轮"])
             page.locator("[data-ui='review-round-selector']").select_option("2")
-            self.assertEqual(page.locator("[data-ui='review-checkpoint-selector'] option").all_text_contents(), ["cp2 · checkpoint-a…"])
+            self.assertEqual(page.locator("[data-ui='review-checkpoint-selector'] option").all_text_contents(), ["cp2 · checkpoint-z…"])
             self.assertNotIn("checkpoint-unready", page.locator("[data-ui='review-checkpoint-selector']").inner_text())
         finally:
             context.close()

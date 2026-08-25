@@ -112,6 +112,25 @@ class _FakeConnection:
 
 
 class AcpProviderTests(unittest.TestCase):
+    def test_model_discovery_reads_session_config_without_prompting(self):
+        async def exercise():
+            tree = _FakeTree()
+            connection = _FakeConnection(None, load=False)
+            with patch.object(acp_provider, "start_owned_process", new=AsyncMock(return_value=tree)), patch.object(
+                acp_provider, "connect_to_agent", return_value=connection,
+            ):
+                choices = await acp_provider.discover_models(
+                    binary="agent",
+                    argv=("acp",),
+                    cwd=Path.cwd(),
+                    env={"PATH": "safe"},
+                )
+            self.assertEqual(choices, (("gpt-5.5", "GPT-5.5"), ("gpt-5.6-sol", "GPT-5.6-Sol")))
+            self.assertEqual(connection.prompts, [])
+            self.assertTrue(tree._closed)
+
+        asyncio.run(exercise())
+
     def test_permission_policy_records_and_selects_allow_once(self):
         events = []
         client = acp_provider._ArenaAcpClient(events.append)

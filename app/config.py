@@ -68,6 +68,8 @@ class AuthoringAdapterSpec:
     execution_mode: str = "local_process"
     acp_model_id: str | None = None
     acp_mode_id: str | None = None
+    selected_model_id: str | None = None
+    selected_model_provider: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

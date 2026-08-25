@@ -129,13 +129,14 @@ class AuthoringBatchAPITests(unittest.TestCase):
                 "parser_adapter_id": "fixture-parser",
                 "target_adapter_ids": ["fixture-one", "fixture-two"],
                 "game_keys": ["alpha", "beta"],
-                "concurrency": 2,
+                "concurrency": 8,
                 "through_round": 1,
             })
 
         self.assertEqual(response.status_code, 201, response.text)
         body = response.json()
         self.assertEqual(body["status"], "queued")
+        self.assertEqual(body["concurrency"], 8)
         self.assertEqual(len(body["targets"]), 4)
         self.assertEqual({item["total_rounds"] for item in body["targets"]}, {1})
         self.assertEqual(
@@ -160,6 +161,16 @@ class AuthoringBatchAPITests(unittest.TestCase):
             self.assertEqual(manifest["source_fingerprint"], source.source_fingerprint)
             self.assertTrue((bundle / "content" / "root-input.json").is_file())
         self.assertFalse(any(path.name.startswith(".arena") for path in self.source_root.rglob("*")))
+
+    def test_start_rejects_concurrency_below_one(self):
+        response = self.client.post("/api/drafts/batches", json={
+            "root_path": str(self.source_root),
+            "parser_adapter_id": "fixture-parser",
+            "target_adapter_ids": ["fixture-one"],
+            "concurrency": 0,
+        })
+
+        self.assertEqual(response.status_code, 422, response.text)
 
     def test_batch_failure_marks_all_nonterminal_targets(self):
         async def exercise():

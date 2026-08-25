@@ -314,6 +314,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
         adapters = {"registry_status": "available", "adapters": [
             {**self._two_adapters()["adapters"][0], "id": "codex+gpt-5.6-sol", "display_name": "Codex + GPT-5.6-Sol"},
             {**self._two_adapters()["adapters"][1], "id": "cursor+default", "display_name": "Cursor CLI + Default Model"},
+            {**self._two_adapters()["adapters"][1], "id": "cursor+claude-opus-5-thinking-high", "display_name": "Cursor CLI + Claude Opus 5 1M Thinking"},
             {**self._two_adapters()["adapters"][1], "id": "cursor-backend+default", "display_name": "Cursor Backend + Default Model"},
         ]}
         context, page = self._page(adapters=adapters)
@@ -322,7 +323,9 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             page.locator("[data-ui='lane-harness-select-1']").select_option("cursor")
             self.assertEqual(page.locator("[data-ui='lane-adapter-select-1']").input_value(), "cursor+default")
             self.assertIn("Default Model", page.locator("[data-ui='lane-adapter-select-1']").inner_text())
-            self.assertEqual(page.evaluate("draftState.laneSelection"), ["cursor+default"])
+            self.assertIn("Claude Opus 5 1M Thinking", page.locator("[data-ui='lane-adapter-select-1']").inner_text())
+            page.locator("[data-ui='lane-adapter-select-1']").select_option("cursor+claude-opus-5-thinking-high")
+            self.assertEqual(page.evaluate("draftState.laneSelection"), ["cursor+claude-opus-5-thinking-high"])
             page.locator("[data-ui='lane-harness-select-1']").select_option("cursor-backend")
             self.assertEqual(page.locator("[data-ui='lane-adapter-select-1']").input_value(), "cursor-backend+default")
             self.assertEqual(page.evaluate("draftState.laneSelection"), ["cursor-backend+default"])
@@ -730,8 +733,8 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             page.locator("[data-ui='adapter-blocked-disclosure'] > summary").click()
             page.locator("[data-ui='adapter-blocked-list']").get_by_text("缺少隔离控制：network").wait_for()
             custom = page.locator("[data-ui='lane-adapter-select-1'] option[value='custom']")
-            self.assertIsNone(custom.get_attribute("disabled"))
-            page.locator("[data-ui='lane-adapter-select-1']").select_option("custom")
+            self.assertEqual(custom.get_attribute("disabled"), "")
+            self.assertEqual(page.locator("[data-ui='lane-adapter-select-1']").input_value(), "")
             self.assertTrue(page.get_by_role("button", name="开始构建").is_disabled())
             self.assertFalse(any(word in page.content() for word in ("强制启用", "忽略安全", "手动能力")))
         finally:

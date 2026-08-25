@@ -18,13 +18,6 @@ from app.services import authoring_batch, authoring_execution, authoring_lanes
 TERMINAL_BATCH_STATES = {"completed", "partial", "failed", "cancelled"}
 
 
-def _concurrency(value: str) -> int:
-    parsed = int(value)
-    if not 1 <= parsed <= 3:
-        raise argparse.ArgumentTypeError("concurrency must be between 1 and 3")
-    return parsed
-
-
 def _positive_int(value: str) -> int:
     parsed = int(value)
     if parsed < 1:
@@ -75,16 +68,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     import_command.add_argument(
         "--concurrency",
-        type=_concurrency,
+        type=_positive_int,
         default=2,
-        metavar="1-3",
+        metavar="N",
         help="Number of Harness targets to run concurrently (default: 2).",
     )
     import_command.add_argument(
         "--through-round",
         type=_positive_int,
         metavar="N",
-        help="Stop each selected game after checkpoint N; omit to run every round.",
+        help="Stop each selected game after round N; omit to run all rounds.",
     )
     import_command.add_argument("--json", action="store_true", help="Print only the final batch JSON.")
 

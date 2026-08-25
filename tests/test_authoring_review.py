@@ -29,7 +29,7 @@ PLAY_OWNER_TESTS = {
     "PLAY-02": "AuthoringReviewIdentityInvariantTests.test_one_and_two_lane_projection_retains_unsaved_cell_identity_dimensions",
     "PLAY-03": "AuthoringManualVerdictTests.test_append_only_cas_single_winner_and_failed_save_preserves_truth",
     "PLAY-04": "AuthoringReviewProvenanceTests.test_saved_provenance_comes_from_the_frozen_lane_set_snapshot",
-    "PLAY-05": "AuthoringReviewProjectionTests.test_two_lanes_project_one_ordered_cell_per_frozen_point",
+    "PLAY-05": "AuthoringReviewProjectionTests.test_selected_build_projects_only_its_own_review_cell",
     "PLAY-06": "AuthoringRegressionChecklistTests.test_final_round_appends_each_prior_point_against_its_exact_final_checkpoint",
     "PLAY-07": "AuthoringEvidenceSeparationTests.test_manual_writes_leave_legacy_tables_unchanged_and_project_empty_evidence",
 }
@@ -272,18 +272,18 @@ class AuthoringReviewProjectionTests(AuthoringReviewIdentityInvariantTests):
             f"lane_id={self.lane_id}&round_position=1&checkpoint_id={self.checkpoint_id}"
         )
 
-    def test_two_lanes_project_one_ordered_cell_per_frozen_point(self):
+    def test_selected_build_projects_only_its_own_review_cell(self):
         asyncio.run(self._seed_second_lane())
         with patch("app.services.authoring_execution._verify_checkpoint", return_value=True):
             response = self.client.get(self._review_path())
         self.assertEqual(response.status_code, 200, response.text)
         projection = response.json()
-        self.assertEqual([lane["ordinal"] for lane in projection["lanes"]], [1, 2])
+        self.assertEqual([lane["ordinal"] for lane in projection["lanes"]], [1])
         row = projection["ordinary_rows"][0]
         self.assertEqual(row["point"]["id"], self.point_id)
-        self.assertEqual([cell["lane_id"] for cell in row["cells"]], [self.lane_id, self.second_lane_id])
-        self.assertEqual([cell["checkpoint_id"] for cell in row["cells"]], [self.checkpoint_id, self.second_checkpoint_id])
-        self.assertEqual([cell["review_scope"] for cell in row["cells"]], ["original_round", "original_round"])
+        self.assertEqual([cell["lane_id"] for cell in row["cells"]], [self.lane_id])
+        self.assertEqual([cell["checkpoint_id"] for cell in row["cells"]], [self.checkpoint_id])
+        self.assertEqual([cell["review_scope"] for cell in row["cells"]], ["original_round"])
 
 
 class AuthoringRegressionChecklistTests(AuthoringReviewTracerTests):

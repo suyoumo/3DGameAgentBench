@@ -76,6 +76,11 @@ class AuthoringBatchBrowserTests(unittest.TestCase):
             self.assertEqual(page.get_by_label("结构解析 Harness").input_value(), "codex+gpt-5.6-sol")
             gemini = page.locator(".authoring-batch-harnesses label", has_text="Gemini CLI + Default Model").locator("input")
             self.assertTrue(gemini.is_checked())
+            page.locator("[data-ui='authoring-batch-concurrency']").fill("8")
+            through_round = page.locator("[data-ui='authoring-batch-through-round']")
+            self.assertIn("运行至轮次", through_round.locator("xpath=..").inner_text())
+            self.assertEqual(through_round.input_value(), "")
+            through_round.fill("3")
             page.get_by_role("button", name="开始批量构建", exact=False).click()
             page.locator("[data-ui='authoring-batch-progress']").wait_for()
 
@@ -84,6 +89,8 @@ class AuthoringBatchBrowserTests(unittest.TestCase):
             self.assertEqual(request["parser_adapter_id"], "codex+gpt-5.6-sol")
             self.assertEqual(request["target_adapter_ids"], ["geminicli+default"])
             self.assertEqual(set(request["game_keys"]), {"alpha", "beta"})
+            self.assertEqual(request["concurrency"], 8)
+            self.assertEqual(request["through_round"], 3)
             self.assertEqual(page.locator("[data-ui='authoring-batch-progress'] tbody tr").count(), 2)
             self.assertIn("0/5", page.locator("[data-ui='authoring-batch-progress']").inner_text())
         finally:

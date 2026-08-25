@@ -463,7 +463,7 @@ class AuthoringPromptIsolationTests(_AuthoringExecutionFixture):
         self.assertEqual(env["KIMI_MODEL_TEMPERATURE"], "0.4")
         self.assertIsNone(stdin)
 
-    def test_deepseek_session_persistence_is_lane_local_and_uncompressed(self):
+    def test_deepseek_selected_model_is_applied_with_lane_local_patch(self):
         from app.services import authoring_execution
 
         lane_root = self.root / "dsh-lane"
@@ -471,7 +471,7 @@ class AuthoringPromptIsolationTests(_AuthoringExecutionFixture):
         workspace.mkdir(parents=True)
         lane = SimpleNamespace(
             adapter_snapshot_json={
-                "id": "deepseek-harness+headless",
+                "id": "deepseek-harness+model-fixture",
                 "binary": "dsh",
                 "argv": ["--profile", "headless"],
                 "prompt_transport": "argv_append",
@@ -479,6 +479,8 @@ class AuthoringPromptIsolationTests(_AuthoringExecutionFixture):
                 "cwd_binding": "workspace",
                 "cwd_flag": None,
                 "environment_allowlist": [],
+                "selected_model_provider": "deepseek-official",
+                "selected_model_id": "deepseek-v4-pro",
             },
             generation_parameters_json={},
         )
@@ -488,14 +490,21 @@ class AuthoringPromptIsolationTests(_AuthoringExecutionFixture):
             )
         patch_path = Path(argv[argv.index("--patch") + 1])
         self.assertTrue(patch_path.is_relative_to(lane_root / "state"))
-        self.assertEqual(json.loads(patch_path.read_text(encoding="utf-8")), [{
-            "id": "session-persistence-jsonl",
-            "config": {
-                "root": str(lane_root / "state" / "dsh-sessions" / "attempt-123"),
-                "compression": "none",
-                "packChunks": False,
+        patch_rows = json.loads(patch_path.read_text(encoding="utf-8"))
+        self.assertEqual(patch_rows, [
+            {
+                "id": "session-persistence-jsonl",
+                "config": {
+                    "root": str(lane_root / "state" / "dsh-sessions" / "attempt-123"),
+                    "compression": "none",
+                    "packChunks": False,
+                },
             },
-        }])
+            {
+                "id": "agent-default-model",
+                "config": {"provider": "deepseek-official", "model": "deepseek-v4-pro"},
+            },
+        ])
         self.assertEqual(argv[-1], "build")
         self.assertIsNone(stdin)
 

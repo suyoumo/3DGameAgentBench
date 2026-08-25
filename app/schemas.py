@@ -235,7 +235,7 @@ class AuthoringBatchStartRequest(AuthoringBatchScanRequest):
     parser_adapter_id: str = Field(min_length=1, max_length=200)
     target_adapter_ids: list[str] = Field(min_length=1, max_length=10)
     game_keys: list[str] = Field(default_factory=list, max_length=200)
-    concurrency: int = Field(default=2, ge=1, le=3)
+    concurrency: int = Field(default=2, ge=1)
     through_round: int | None = Field(default=None, ge=1)
 
 

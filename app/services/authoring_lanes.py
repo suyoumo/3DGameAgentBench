@@ -247,8 +247,37 @@ def _clear_adapter_discovery_cache() -> None:
     _adapter_discovery_cache = None
 
 
+async def _checked_statuses(specs: tuple[AuthoringAdapterSpec, ...]) -> list[dict]:
+    """Probe each harness once, then project that result onto discovered model choices."""
+    dynamic_models = authoring_adapters.dynamic_authoring_adapter_ids()
+    directly_checked = [spec for spec in specs if spec.id not in dynamic_models]
+    checked = list(await asyncio.gather(*(_status(spec) for spec in directly_checked)))
+    by_id = {item["id"]: item for item in checked}
+    by_family: dict[str, dict] = {}
+    for item in checked:
+        by_family.setdefault(item["id"].split("+", 1)[0], item)
+    statuses: list[dict] = []
+    for spec in specs:
+        if spec.id not in dynamic_models:
+            statuses.append(by_id[spec.id])
+            continue
+        base = by_family.get(spec.id.split("+", 1)[0])
+        if base is None:
+            statuses.append(await _status(spec))
+            continue
+        statuses.append({
+            **base,
+            "id": spec.id,
+            "display_name": spec.display_name,
+            "capabilities": spec.capabilities,
+            "setup": _setup_guide(spec),
+        })
+    return statuses
+
+
 async def list_global_authoring_adapter_statuses(*, force_refresh: bool = False) -> dict:
     global _adapter_discovery_cache
+    await authoring_adapters.refresh_authoring_model_specs(force_refresh=force_refresh)
     specs = authoring_adapters.registered_authoring_adapters()
     cache_key = (
         specs,
@@ -264,7 +293,7 @@ async def list_global_authoring_adapter_statuses(*, force_refresh: bool = False)
     ):
         statuses = _copy_adapter_statuses(_adapter_discovery_cache[2])
     else:
-        statuses = list(await asyncio.gather(*(_status(spec) for spec in specs)))
+        statuses = await _checked_statuses(specs)
         _adapter_discovery_cache = (
             now + _ADAPTER_DISCOVERY_CACHE_SECONDS,
             cache_key,
@@ -295,6 +324,7 @@ async def list_registered_authoring_adapters(db: AsyncSession, draft_id: str, re
         raise LaneSetupError("draft_not_found")
     if draft.revision != revision:
         raise LaneSetupError("stale_revision")
+    await authoring_adapters.refresh_authoring_model_specs()
     statuses = [_unchecked_status(spec) for spec in authoring_adapters.registered_authoring_adapters()]
     return {"registry_status": "available" if statuses else "empty", "adapters": statuses}
 
@@ -598,6 +628,8 @@ def _adapter_snapshot(spec: AuthoringAdapterSpec, version: str) -> dict:
         "execution_mode": spec.execution_mode,
         "acp_model_id": spec.acp_model_id,
         "acp_mode_id": spec.acp_mode_id,
+        "selected_model_id": spec.selected_model_id,
+        "selected_model_provider": spec.selected_model_provider,
         "binary": spec.binary,
         "argv": list(spec.argv),
         "prompt_transport": spec.prompt_transport,
