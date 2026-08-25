@@ -667,7 +667,7 @@ class Settings(BaseSettings):
     judge_timeout: int = 3600
     max_concurrent_runs: int = 3
     cli_timeout: int = 3600
-    # Seconds allowed for one authoring harness attempt.
+    # Seconds an authoring harness may remain without assistant-output activity.
     authoring_attempt_wall_timeout_seconds: int = Field(default=3600, ge=1, le=86400)
     # Bytes retained from authoring harness output; the UI contract caps this at 24 KiB.
     authoring_log_max_bytes: int = Field(default=24576, ge=1024, le=24576)

@@ -132,6 +132,97 @@ _LIVE_ATTEMPTS: dict[str, _LiveAttempt] = {}
 _RUNNER_LOOP: asyncio.AbstractEventLoop | None = None
 _RUNNER_READY = threading.Event()
 _RUNNER_LOCK = threading.Lock()
+_DSH_ASSISTANT_EVENT_TYPES = frozenset({"assistant/chunk", "assistant/message"})
+
+
+class _InactivityHeartbeat:
+    def __init__(self) -> None:
+        self.last_activity = asyncio.get_running_loop().time()
+        self.generation = 0
+        self.changed = asyncio.Event()
+
+    def touch(self) -> None:
+        self.last_activity = asyncio.get_running_loop().time()
+        self.generation += 1
+        self.changed.set()
+
+
+def _dsh_session_root(state_directory: Path, attempt_id: str) -> Path:
+    root = (state_directory / "dsh-sessions" / attempt_id).resolve()
+    if not root.is_relative_to(state_directory.resolve()):
+        raise AuthoringExecutionError("workspace_invalid")
+    return root
+
+
+def _filesystem_path(path: Path) -> Path:
+    resolved = path.resolve()
+    if os.name == "nt" and not str(resolved).startswith("\\\\?\\"):
+        return Path("\\\\?\\" + str(resolved))
+    return resolved
+
+
+async def _monitor_dsh_assistant_activity(root: Path, heartbeat: _InactivityHeartbeat) -> None:
+    offsets: dict[Path, int] = {}
+    tails: dict[Path, bytes] = {}
+    scan_root = _filesystem_path(root)
+    resolved_root = scan_root.resolve()
+    while True:
+        try:
+            transcripts = list(scan_root.rglob("session.jsonl")) if scan_root.is_dir() and not scan_root.is_symlink() else []
+        except OSError:
+            transcripts = []
+        for transcript in transcripts:
+            try:
+                if transcript.is_symlink() or not transcript.is_file() or not transcript.resolve().is_relative_to(resolved_root):
+                    continue
+                size = transcript.stat().st_size
+                offset = offsets.get(transcript, 0)
+                if size < offset:
+                    offset, tails[transcript] = 0, b""
+                with transcript.open("rb") as stream:
+                    stream.seek(offset)
+                    appended = stream.read()
+                    offsets[transcript] = stream.tell()
+            except OSError:
+                continue
+            if not appended:
+                continue
+            records = (tails.get(transcript, b"") + appended).split(b"\n")
+            tails[transcript] = records.pop()
+            for record in records:
+                try:
+                    event = json.loads(record)
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    continue
+                if isinstance(event, dict) and event.get("type") in _DSH_ASSISTANT_EVENT_TYPES:
+                    heartbeat.touch()
+        await asyncio.sleep(0.2)
+
+
+async def _wait_until_complete_or_inactive(completion, heartbeat: _InactivityHeartbeat, timeout: float) -> None:
+    loop = asyncio.get_running_loop()
+    while not completion.done():
+        generation = heartbeat.generation
+        remaining = heartbeat.last_activity + timeout - loop.time()
+        if remaining <= 0:
+            raise asyncio.TimeoutError
+        heartbeat.changed.clear()
+        if heartbeat.generation != generation:
+            continue
+        changed = asyncio.create_task(heartbeat.changed.wait())
+        try:
+            done, _ = await asyncio.wait(
+                (completion, changed), timeout=remaining, return_when=asyncio.FIRST_COMPLETED,
+            )
+        finally:
+            if not changed.done():
+                changed.cancel()
+            await asyncio.gather(changed, return_exceptions=True)
+        if completion in done:
+            await completion
+            return
+        if not done and heartbeat.generation == generation:
+            raise asyncio.TimeoutError
 
 
 def _execution_runner_loop() -> asyncio.AbstractEventLoop:
@@ -340,7 +431,13 @@ async def _prompt_with_history(
     return "\n".join(sections)
 
 
-def _snapshot_invocation(lane: AuthoringLane, workspace: Path, prompt: str) -> tuple[str, list[str], dict[str, str], bytes | None]:
+def _snapshot_invocation(
+    lane: AuthoringLane,
+    workspace: Path,
+    prompt: str,
+    *,
+    attempt_id: str | None = None,
+) -> tuple[str, list[str], dict[str, str], bytes | None]:
     snapshot = lane.adapter_snapshot_json
     if not isinstance(snapshot, dict):
         raise AuthoringExecutionError("adapter_unavailable")
@@ -352,6 +449,25 @@ def _snapshot_invocation(lane: AuthoringLane, workspace: Path, prompt: str) -> t
     if workspace.is_symlink() or not workspace.is_dir():
         raise AuthoringExecutionError("workspace_invalid")
     env = {key: os.environ[key] for key in allowlist if key in os.environ}
+    if snapshot.get("id", "").startswith("deepseek-harness+"):
+        if not attempt_id:
+            raise AuthoringExecutionError("adapter_unavailable")
+        state_directory = (workspace.parent / "state").resolve()
+        if not state_directory.is_relative_to(workspace.parent.resolve()):
+            raise AuthoringExecutionError("workspace_invalid")
+        state_directory.mkdir(parents=True, exist_ok=True)
+        dsh_patch = state_directory / f"dsh-attempt-{attempt_id}.patch.yml"
+        temporary = state_directory / f".{dsh_patch.name}-{os.getpid()}.tmp"
+        temporary.write_text(json.dumps([{
+            "id": "session-persistence-jsonl",
+            "config": {
+                "root": str(_dsh_session_root(state_directory, attempt_id)),
+                "compression": "none",
+                "packChunks": False,
+            },
+        }], ensure_ascii=False), encoding="utf-8")
+        os.replace(temporary, dsh_patch)
+        argv = [*argv, "--patch", str(dsh_patch)]
     explicit_parameters = {
         name: item["value"]
         for name, item in lane.generation_parameters_json.items()
@@ -388,6 +504,7 @@ async def _run_owned_process(
     on_tree=None,
     on_output=None,
     line_sink=None,
+    assistant_activity_root: Path | None = None,
 ) -> tuple[int | None, list[str], int, int, bool]:
     """Run one explicitly-owned tree and expose it only to its live attempt."""
     spec = OwnedProcessSpec(
@@ -416,26 +533,38 @@ async def _run_owned_process(
         + ([prompt_secret] if prompt_secret else []),
         line_sink=line_sink,
     )
+    heartbeat = _InactivityHeartbeat()
 
     async def drain(stream) -> None:
         while chunk := await stream.read(4096):
             collector.feed(chunk)
+            if assistant_activity_root is None:
+                heartbeat.touch()
             if on_output is not None:
                 on_output(collector.snapshot())
 
     readers = [asyncio.create_task(drain(process.stdout)), asyncio.create_task(drain(process.stderr))]
+    activity_monitor = (
+        asyncio.create_task(_monitor_dsh_assistant_activity(assistant_activity_root, heartbeat))
+        if assistant_activity_root is not None
+        else None
+    )
+    completion = asyncio.gather(process.wait(), *readers)
     timed_out = False
     try:
-        await asyncio.wait_for(asyncio.gather(process.wait(), *readers), timeout=spec.wall_timeout_seconds)
+        await _wait_until_complete_or_inactive(completion, heartbeat, spec.wall_timeout_seconds)
     except asyncio.TimeoutError:
         timed_out = True
         await asyncio.shield(tree.terminate_and_reap())
-        await asyncio.gather(*readers, return_exceptions=True)
+        await asyncio.gather(completion, return_exceptions=True)
     except asyncio.CancelledError:
         await asyncio.shield(tree.terminate_and_reap())
-        await asyncio.gather(*readers, return_exceptions=True)
+        await asyncio.gather(completion, return_exceptions=True)
         raise
     finally:
+        if activity_monitor is not None:
+            activity_monitor.cancel()
+            await asyncio.gather(activity_monitor, return_exceptions=True)
         for reader in readers:
             if not reader.done():
                 reader.cancel()
@@ -836,6 +965,11 @@ async def _run_attempt(
                 set_output((lines, line_count, byte_count, truncated))
                 raise AuthoringExecutionError(error.code) from error
         else:
+            assistant_activity_root = (
+                _dsh_session_root(state_directory, attempt_id)
+                if adapter_identity.startswith("deepseek-harness+")
+                else None
+            )
             result = await _run_owned_process(
                 binary,
                 argv,
@@ -845,6 +979,7 @@ async def _run_attempt(
                 on_tree=set_tree,
                 on_output=set_output,
                 line_sink=write_full_log,
+                assistant_activity_root=assistant_activity_root,
             )
         if execution_mode == "cursor_cloud":
             for line in result[1]:
@@ -982,9 +1117,9 @@ async def start_round_attempt(db: AsyncSession, draft_id: str, lane_set_id: str,
     if execution_mode == "cursor_cloud":
         binary, argv, env, stdin = "", [], {}, None
     elif execution_mode == "local_process":
-        binary, argv, env, stdin = _snapshot_invocation(lane, workspace, prompt)
+        binary, argv, env, stdin = _snapshot_invocation(lane, workspace, prompt, attempt_id=attempt.id)
     elif execution_mode == "acp_process":
-        binary, argv, env, _ = _snapshot_invocation(lane, workspace, "")
+        binary, argv, env, _ = _snapshot_invocation(lane, workspace, "", attempt_id=attempt.id)
         stdin = None
     else:
         raise AuthoringExecutionError("adapter_unavailable")
