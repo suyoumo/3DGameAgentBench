@@ -1,0 +1,43 @@
+<!-- generated-by: gsd-doc-writer -->
+# CLI 跑题教程
+
+## 单个游戏跑题
+
+```powershell
+uv run arena-batch import "C:\Users\Admin\Documents\游戏题目" --harness geminicli+default --game "cat_cafe_manager_3d"
+```
+
+## 批量跑题
+
+```powershell
+uv run arena-batch import "C:\Users\Admin\Documents\游戏题目" --harness geminicli+default --concurrency 3
+```
+
+参数：
+
+- `ROOT_PATH`：必填；游戏根目录。每个一级子文件夹是一个游戏，每个游戏需要 5–12 个连续轮次。
+- `--harness ADAPTER [ADAPTER ...]`：必填；填写 1–10 个不重复的 Harness ID。
+
+  | Harness | `--harness` 参数格式 |
+  | --- | --- |
+  | Built-in Python Probe | `builtin-python` |
+  | Qwen CLI | `qwencli+<model>` |
+  | OpenCode | `opencode+<model>` |
+  | QoderCLI | `qodercli+<model>` |
+  | QoderCLI-CN | `qoderclicn+<model>` 或 `qoderclicn+default` |
+  | Codex | `codex+<model>` |
+  | Codex ACP | `codex-acp+<model>` |
+  | OpenCode ACP | `opencode-acp+<model>` |
+  | Cursor CLI | `cursor+<model>` 或 `cursor+default` |
+  | Cursor Cloud Backend | `cursor-backend+default` |
+  | Gemini CLI | `geminicli+default` |
+  | Kimi CLI | `kimi+kimi-k3` |
+  | DeepSeek Harness | `deepseek-harness+headless` 或 `deepseek-harness+model-<id>` |
+
+  动态模型 ID 不在本文展开。执行 `uv run arena-batch adapters --refresh` 可查看当前机器上完整且实时的 ID；只有探测结果为 `eligible` 的 Harness 才能运行。
+
+- `--parser ADAPTER`：可选；使用哪个 Harness 解析 Prompt。可填范围和 `--harness` 相同，默认使用第一个 `--harness`。
+- `--game GAME_FOLDER`：可选、最多重复 200 次；值必须是 `ROOT_PATH` 下的游戏文件夹名。省略时跑全部游戏。
+- `--concurrency N`：可选；同时运行的 Harness 任务数，默认 `2`。可填写任意整数 `>= 1`。
+- `--through-round N`：可选；每个游戏只跑到第 N 轮。N 必须 `>= 1`，且不能超过任一已选游戏的总轮数；省略时全部跑完。
+- `-h` / `--help`：可选开关，不需要填写值；显示 `import` 命令帮助。

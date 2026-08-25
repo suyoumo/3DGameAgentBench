@@ -79,7 +79,6 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="N",
         help="Stop each selected game after round N; omit to run all rounds.",
     )
-    import_command.add_argument("--json", action="store_true", help="Print only the final batch JSON.")
 
     status = commands.add_parser("status", help="Read a persisted batch status.")
     status.add_argument("batch_id")
@@ -189,16 +188,13 @@ async def _command_import(args: argparse.Namespace, stream: TextIO) -> int:
     )
     async with async_session() as db:
         batch = await authoring_batch.start_batch(db, request)
-    if not args.json:
-        print(f"Batch {batch['id']} started with {len(batch['targets'])} targets.", file=stream, flush=True)
+    print(f"Batch {batch['id']} started with {len(batch['targets'])} targets.", file=stream, flush=True)
     try:
-        batch = await _wait_for_terminal(batch["id"], stream=stream, quiet=args.json)
+        batch = await _wait_for_terminal(batch["id"], stream=stream, quiet=False)
     except asyncio.CancelledError:
         async with async_session() as db:
             await authoring_batch.cancel_batch(db, batch["id"])
         raise
-    if args.json:
-        _write_json(batch, stream)
     return 0 if batch["status"] == "completed" else 1
 
 

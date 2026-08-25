@@ -76,6 +76,7 @@ class AuthoringBatchCliTests(unittest.TestCase):
         ).choices["import"]
         self.assertIn("after round N", import_parser.format_help())
         self.assertNotIn("checkpoint N", import_parser.format_help())
+        self.assertNotIn("--json", import_parser.format_help())
 
     def test_concurrency_rejects_values_below_one(self):
         with self.assertRaises(authoring_batch_cli.argparse.ArgumentTypeError):
@@ -116,7 +117,6 @@ class AuthoringBatchCliTests(unittest.TestCase):
             games=[],
             concurrency=2,
             through_round=1,
-            json=True,
         )
         output = io.StringIO()
 
@@ -142,7 +142,8 @@ class AuthoringBatchCliTests(unittest.TestCase):
         self.assertEqual(request.game_keys, [])
         self.assertEqual(request.through_round, 1)
         wait.assert_awaited_once()
-        self.assertIn('"status": "completed"', output.getvalue())
+        self.assertFalse(wait.await_args.kwargs["quiet"])
+        self.assertIn("Batch batch-1 started with 1 targets.", output.getvalue())
 
 
 if __name__ == "__main__":
