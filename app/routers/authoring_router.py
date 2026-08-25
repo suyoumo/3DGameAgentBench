@@ -48,6 +48,7 @@ from app.schemas import (
     AuthoringBatchScanRequest,
     AuthoringBatchScanResponse,
     AuthoringBatchStartRequest,
+    AuthoringDraftBatchStartRequest,
     AuthoringBatchResponse,
 )
 from app.services import authoring_batch, authoring_execution, authoring_exports, authoring_imports, authoring_lanes, authoring_packages, authoring_review, task_authoring
@@ -128,6 +129,10 @@ def _batch_error(error: authoring_batch.AuthoringBatchError) -> HTTPException:
         "source_changed": 409,
         "parser_adapter_unavailable": 503,
         "target_adapter_unavailable": 503,
+        "draft_not_found": 404,
+        "stale_revision": 409,
+        "target_already_active": 409,
+        "build_capacity": 409,
     }
     return HTTPException(status_code=statuses.get(error.code, 422), detail={"code": error.code})
 
@@ -149,6 +154,18 @@ async def scan_authoring_batch(payload: AuthoringBatchScanRequest, db: AsyncSess
 async def start_authoring_batch(payload: AuthoringBatchStartRequest, db: AsyncSession = Depends(get_db)):
     try:
         return await authoring_batch.start_batch(db, payload)
+    except authoring_batch.AuthoringBatchError as error:
+        raise _batch_error(error) from error
+
+
+@router.post("/{draft_id}/batch-builds", response_model=AuthoringBatchResponse, status_code=status.HTTP_201_CREATED)
+async def start_draft_authoring_batch(
+    draft_id: str,
+    payload: AuthoringDraftBatchStartRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await authoring_batch.start_draft_batch(db, draft_id, payload)
     except authoring_batch.AuthoringBatchError as error:
         raise _batch_error(error) from error
 

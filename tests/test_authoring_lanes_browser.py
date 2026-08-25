@@ -151,9 +151,16 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
                 window.fetch = async (url, options = {}) => {
                     const path = new URL(url, location.href).pathname;
                     window.__laneRequests.push({url: String(url), path, method: options.method || 'GET', body: options.body || null});
+                    const configured = kind => {
+                        const configuredResponse = window.__laneResponses[kind];
+                        if (!configuredResponse) return null;
+                        return new Response(configuredResponse.status === 204 ? null : JSON.stringify(configuredResponse.body || {}), {status: configuredResponse.status, headers: {'Content-Type': 'application/json'}});
+                    };
                     if (path === '/api/runtime-config') return response({});
                     if (path === '/api/harnesses' || path === '/api/experiments') return response([]);
                     if (path === '/api/drafts') return response(Object.values(window.__laneDrafts).map(draft => ({id: draft.id, title: draft.title, revision: draft.revision, validation_status: 'ready', round_count: draft.round_count, created_at: draft.created_at, updated_at: draft.updated_at})));
+                    if (path.startsWith('/api/drafts/batches/') && path.endsWith('/cancel') && options.method === 'POST' && configured('batch_cancel')) return configured('batch_cancel');
+                    if (path.startsWith('/api/drafts/batches/') && !path.endsWith('/cancel') && configured('batch_poll')) return configured('batch_poll');
                     const draftMatch = path.match(/^\\/api\\/drafts\\/([^/]+)(?:\\/(.*))?$/);
                     const activeDraft = draftMatch && window.__laneDrafts[draftMatch[1]];
                     if (activeDraft && !draftMatch[2]) return response(activeDraft);
@@ -162,11 +169,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
                     if (path === '/api/drafts/validate') return response([]);
                     const laneSet = window.__laneSets[activeDraft?.id] || window.__laneSet;
                     const defaultAdapters = {registry_status: 'available', adapters: [{id: 'fixture-built-in', display_name: 'Fixture Built-in', kind: 'built_in', available: true, eligible: true, version: 'fixture-cli 1.0', argv: ['--safe'], prompt_transport: 'stdin', cwd_binding: 'workspace', version_probe_argv: ['--version'], generation_parameters: {temperature: {min: 0, max: 1, step: 0.1}}, capabilities: {network: false}, environment_policy_id: 'fixture-policy', environment_allowlist: ['FIXTURE_MODE']} ]};
-                    const configured = kind => {
-                        const configuredResponse = window.__laneResponses[kind];
-                        if (!configuredResponse) return null;
-                        return new Response(configuredResponse.status === 204 ? null : JSON.stringify(configuredResponse.body || {}), {status: configuredResponse.status, headers: {'Content-Type': 'application/json'}});
-                    };
+                    if (activeDraft && draftMatch[2] === 'batch-builds' && options.method === 'POST' && configured('batch_start')) return configured('batch_start');
                     if (activeDraft && draftMatch[2]?.startsWith('adapters/')) {
                         const adapterId = decodeURIComponent(draftMatch[2].slice('adapters/'.length));
                         const source = (window.__laneAdapters || defaultAdapters).adapters.find(item => item.id === adapterId);
@@ -231,6 +234,84 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             {"id": "fixture-built-in", "display_name": "Fixture Built-in", "kind": "built_in", "available": True, "eligible": True, "version": "fixture-cli 1.0", "argv": ["--safe"], "prompt_transport": "stdin", "cwd_binding": "workspace", "version_probe_argv": ["--version"], "environment_policy_id": "fixture-policy", "environment_allowlist": ["FIXTURE_MODE"]},
             {"id": "fixture-second", "display_name": "Fixture Second", "kind": "built_in", "available": True, "eligible": True, "version": "fixture-two 1.0", "argv": ["--safe-two"], "prompt_transport": "stdin", "cwd_binding": "workspace", "version_probe_argv": ["--version"], "environment_policy_id": "fixture-policy-two", "environment_allowlist": ["FIXTURE_TWO"]},
         ]}
+
+    @staticmethod
+    def _three_batch_adapters():
+        return {"registry_status": "available", "adapters": [
+            {"id": "codex+default", "display_name": "Codex + Default", "kind": "trusted_local", "available": True, "eligible": True, "version": "codex 1.0"},
+            {"id": "geminicli+default", "display_name": "Gemini CLI + Default", "kind": "trusted_local", "available": True, "eligible": True, "version": "gemini 1.0"},
+            {"id": "dsh+default", "display_name": "DSH + Default", "kind": "trusted_local", "available": True, "eligible": True, "version": "dsh 1.0"},
+        ]}
+
+    @staticmethod
+    def _three_batch_lane_set(draft):
+        adapters = AuthoringLaneBrowserTests._three_batch_adapters()["adapters"]
+        return {
+            "id": "lane-set-batch", "draft_id": draft["id"], "draft_revision": draft["revision"],
+            "frozen_snapshot": {"id": draft["id"], "title": draft["title"], "revision": draft["revision"], "rounds": draft["rounds"]},
+            "expected_lane_count": 3, "initialization_state": "ready", "created_at": "2026-08-25T00:00:01Z",
+            "lanes": [{
+                "id": f"lane-{index}", "ordinal": index, "label": f"Lane {index}", "created_at": "2026-08-25T00:00:01Z",
+                "adapter": {"id": adapter["id"], "display_name": adapter["display_name"], "kind": adapter["kind"], "version": adapter["version"], "execution_eligible": True},
+                "namespaces": {kind: f"opaque-{kind}-{index}" for kind in ("workspace", "state", "log", "checkpoint")},
+            } for index, adapter in enumerate(adapters, start=1)],
+        }
+
+    @staticmethod
+    def _completed_draft_batch(draft):
+        adapter_ids = [adapter["id"] for adapter in AuthoringLaneBrowserTests._three_batch_adapters()["adapters"]]
+        return {
+            "id": "batch-1", "source_root": f"draft://{draft['id']}", "parser_adapter_id": "__existing_draft__",
+            "target_adapter_ids": adapter_ids, "concurrency": 3, "status": "completed", "cancel_requested": False,
+            "error_code": None, "created_at": "2026-08-25T00:00:00Z", "started_at": "2026-08-25T00:00:00Z", "finished_at": "2026-08-25T00:08:00Z",
+            "targets": [{
+                "id": f"target-{index}", "game_key": draft["title"], "source_fingerprint": str(draft["revision"]),
+                "adapter_id": adapter_id, "status": "completed", "draft_id": draft["id"], "lane_set_id": "lane-set-batch", "lane_id": f"lane-{index}",
+                "current_round": 8, "total_rounds": 8, "error_code": None, "started_at": "2026-08-25T00:00:00Z", "finished_at": "2026-08-25T00:08:00Z",
+            } for index, adapter_id in enumerate(adapter_ids, start=1)],
+        }
+
+    def test_selected_task_can_batch_build_three_harnesses_through_eight_rounds(self):
+        draft = self._draft()
+        draft["round_count"] = 8
+        draft["rounds"] = [{
+            "id": f"round-{index}", "turn_type": "build", "prompt": f"Operate {index}",
+            "scoring_points": [{"id": f"point-{index}", "point_id": f"P-{index}", "category": "new", "operation": f"Operate {index}", "expected_result": f"Observe {index}"}],
+        } for index in range(1, 9)]
+        lane_set = self._three_batch_lane_set(draft)
+        batch = self._completed_draft_batch(draft)
+        context, page = self._page(
+            draft=draft,
+            lane_set=lane_set,
+            adapters=self._three_batch_adapters(),
+            responses={
+                "batch_start": {"status": 201, "body": batch},
+                "reopen": {"status": 200, "body": lane_set},
+            },
+        )
+        try:
+            page.get_by_role("button", name="配置 Harness 与 Model").click()
+            builder = page.locator("[data-ui='harness-batch-builder']")
+            builder.wait_for()
+            for harness_id in ("codex", "geminicli", "dsh"):
+                builder.locator(f"[data-ui='draft-batch-harness'][data-harness='{harness_id}']").check()
+            through_round = builder.locator("[data-ui='draft-batch-through-round']")
+            self.assertEqual(through_round.input_value(), "")
+            start = builder.locator("[data-ui='start-draft-batch']")
+            self.assertEqual(start.inner_text(), "批量构建（3 Harness × 8 轮）")
+            through_round.fill("8")
+            start.click()
+
+            page.locator("[data-ui='draft-batch-progress'] tbody tr").first.wait_for()
+            request = next(item for item in page.evaluate("window.__laneRequests") if item["method"] == "POST" and item["path"].endswith("/batch-builds"))
+            payload = json.loads(request["body"])
+            self.assertEqual(payload["target_adapter_ids"], ["codex+default", "geminicli+default", "dsh+default"])
+            self.assertEqual(payload["concurrency"], 3)
+            self.assertEqual(payload["through_round"], 8)
+            self.assertEqual(page.locator("[data-ui='draft-batch-progress'] tbody tr").count(), 3)
+            self.assertEqual(page.evaluate("draftState.laneSet.lanes.length"), 3)
+        finally:
+            context.close()
 
     def test_build_stage_prefers_eligible_codex_adapter_without_text_input(self):
         adapters = self._two_adapters()

@@ -1,4 +1,4 @@
-"""Durable batch import and Harness execution for folder-backed authoring tasks."""
+"""Durable batch Harness execution for folder-backed imports and existing drafts."""
 
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ from app.models import (
     DraftTask,
 )
 from app.schemas import (
+    AuthoringDraftBatchStartRequest,
     AuthoringBatchStartRequest,
     AuthoringLaneSelection,
     AuthoringLaneSetupRequest,
@@ -48,6 +49,7 @@ ACTIVE_TARGET_STATES = {"queued", "preparing", "running"}
 TERMINAL_ATTEMPT_STATES = {"failed", "cancelled", "timed_out", "interrupted"}
 ACTIVE_ATTEMPT_STATES = {"starting", "running", "publishing", "cancelling"}
 POLL_SECONDS = 1.0
+EXISTING_DRAFT_PARSER_ID = "__existing_draft__"
 
 BATCH_IMPORT_PROMPT = """You convert one folder-backed game task into a strict JSON draft.
 
@@ -375,6 +377,14 @@ async def _adapter_is_eligible(adapter_id: str, *, parser: bool = False) -> bool
     return bool(availability.eligible and availability.version)
 
 
+async def _draft_adapter_is_eligible(adapter_id: str) -> bool:
+    spec = authoring_adapters.get_authoring_adapter_spec(adapter_id)
+    if spec is None:
+        return False
+    availability = await authoring_adapters.authoring_adapter_status(spec)
+    return bool(availability.eligible and availability.version)
+
+
 async def start_batch(db: AsyncSession, request: AuthoringBatchStartRequest) -> dict:
     target_ids = list(dict.fromkeys(request.target_adapter_ids))
     if len(target_ids) != len(request.target_adapter_ids):
@@ -426,6 +436,65 @@ async def start_batch(db: AsyncSession, request: AuthoringBatchStartRequest) -> 
                 draft_id=source.draft_id,
                 total_rounds=request.through_round or game.round_count,
             ))
+    await db.commit()
+    schedule_batch(batch.id)
+    return await get_batch(db, batch.id)
+
+
+async def start_draft_batch(
+    db: AsyncSession,
+    draft_id: str,
+    request: AuthoringDraftBatchStartRequest,
+) -> dict:
+    target_ids = list(dict.fromkeys(request.target_adapter_ids))
+    if len(target_ids) != len(request.target_adapter_ids):
+        raise AuthoringBatchError("duplicate_adapter")
+    draft = await task_authoring._load_draft(db, draft_id)
+    if draft is None:
+        raise AuthoringBatchError("draft_not_found")
+    if draft.revision != request.base_revision:
+        raise AuthoringBatchError("stale_revision")
+    if draft.validation_status != "ready" or task_authoring.blocking_issues(task_authoring._issues_from_draft(draft)):
+        raise AuthoringBatchError("draft_not_ready")
+    total_rounds = request.through_round or len(draft.rounds)
+    if total_rounds > len(draft.rounds):
+        raise AuthoringBatchError("source_round_not_found")
+    for adapter_id in target_ids:
+        if not await _draft_adapter_is_eligible(adapter_id):
+            raise AuthoringBatchError("target_adapter_unavailable")
+    active = await db.scalar(select(AuthoringBatchTarget.id).where(
+        AuthoringBatchTarget.draft_id == draft_id,
+        AuthoringBatchTarget.adapter_id.in_(target_ids),
+        AuthoringBatchTarget.status.in_(ACTIVE_TARGET_STATES),
+    ))
+    if active is not None:
+        raise AuthoringBatchError("target_already_active")
+    lane_set = await _lane_set(db, draft_id, draft.revision)
+    existing_ids = {lane.adapter_id for lane in lane_set.lanes} if lane_set is not None else set()
+    if len(existing_ids | set(target_ids)) > 10:
+        raise AuthoringBatchError("build_capacity")
+
+    batch = AuthoringBatch(
+        source_root=f"draft://{draft.id}",
+        collection_key=_hash(f"{draft.id}:{draft.revision}".encode("utf-8")),
+        parser_adapter_id=EXISTING_DRAFT_PARSER_ID,
+        target_adapter_ids_json=target_ids,
+        concurrency=request.concurrency or len(target_ids),
+        status="queued",
+    )
+    db.add(batch)
+    await db.flush()
+    for adapter_id in target_ids:
+        db.add(AuthoringBatchTarget(
+            batch_id=batch.id,
+            source_id=draft.id,
+            game_key=draft.title,
+            source_fingerprint=str(draft.revision),
+            adapter_id=adapter_id,
+            status="queued",
+            draft_id=draft.id,
+            total_rounds=total_rounds,
+        ))
     await db.commit()
     schedule_batch(batch.id)
     return await get_batch(db, batch.id)
@@ -599,6 +668,67 @@ async def _prepare_game_targets(batch_id: str, source_id: str, target_ids: list[
         await db.commit()
 
 
+async def _prepare_draft_targets(batch_id: str, draft_id: str, target_ids: list[str]) -> None:
+    async with async_session() as db:
+        targets = (await db.execute(select(AuthoringBatchTarget).where(
+            AuthoringBatchTarget.batch_id == batch_id,
+            AuthoringBatchTarget.draft_id == draft_id,
+            AuthoringBatchTarget.adapter_id.in_(target_ids),
+        ))).scalars().all()
+        if not targets:
+            raise AuthoringBatchError("batch_target_not_found")
+        revisions = {int(target.source_fingerprint) for target in targets}
+        if len(revisions) != 1:
+            raise AuthoringBatchError("stale_revision")
+        revision = revisions.pop()
+        draft = await task_authoring._load_draft(db, draft_id)
+        if draft is None:
+            raise AuthoringBatchError("draft_not_found")
+        if draft.revision != revision:
+            raise AuthoringBatchError("stale_revision")
+        lane_set = await _lane_set(db, draft_id, revision)
+        if lane_set is None:
+            response = await authoring_lanes.initialize_lane_set(
+                db,
+                draft_id,
+                AuthoringLaneSetupRequest(
+                    base_revision=revision,
+                    selections=[
+                        AuthoringLaneSelection(adapter_id=adapter_id, generation_parameters={})
+                        for adapter_id in target_ids
+                    ],
+                ),
+            )
+            lane_set_id = response["id"]
+        else:
+            lane_set_id = lane_set.id
+            present = {lane.adapter_id for lane in lane_set.lanes}
+            if len(present | set(target_ids)) > 10:
+                raise AuthoringBatchError("build_capacity")
+            for adapter_id in target_ids:
+                if adapter_id not in present:
+                    response = await authoring_lanes.append_harness_build(
+                        db,
+                        draft_id,
+                        lane_set_id,
+                        _build_request(revision, adapter_id),
+                    )
+                    present = {lane["adapter"]["id"] for lane in response["lanes"]}
+        lane_set = await _lane_set(db, draft_id, revision)
+        if lane_set is None:
+            raise AuthoringBatchError("lane_set_unavailable")
+        lanes = {lane.adapter_id: lane.id for lane in lane_set.lanes}
+        for target in targets:
+            lane_id = lanes.get(target.adapter_id)
+            if lane_id is None:
+                raise AuthoringBatchError("lane_unavailable")
+            target.lane_set_id = lane_set.id
+            target.lane_id = lane_id
+            target.status = "queued"
+            target.error_code = None
+        await db.commit()
+
+
 def _build_request(revision: int, adapter_id: str):
     from app.schemas import AuthoringHarnessBuildRequest
     return AuthoringHarnessBuildRequest(
@@ -710,6 +840,7 @@ async def _run_batch(batch_id: str) -> None:
                 return
             batch.status = "preparing"
             batch.started_at = batch.started_at or _now()
+            existing_draft = batch.parser_adapter_id == EXISTING_DRAFT_PARSER_ID
             targets = (await db.execute(select(AuthoringBatchTarget).where(
                 AuthoringBatchTarget.batch_id == batch_id,
             ))).scalars().all()
@@ -725,7 +856,10 @@ async def _run_batch(batch_id: str) -> None:
         for source_id, group in groups.items():
             if await _cancel_requested(batch_id):
                 break
-            await _prepare_game_targets(batch_id, source_id, [item.adapter_id for item in group])
+            if existing_draft:
+                await _prepare_draft_targets(batch_id, source_id, [item.adapter_id for item in group])
+            else:
+                await _prepare_game_targets(batch_id, source_id, [item.adapter_id for item in group])
         async with async_session() as db:
             batch = await db.get(AuthoringBatch, batch_id)
             if batch is None:

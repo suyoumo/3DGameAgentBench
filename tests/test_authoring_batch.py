@@ -12,7 +12,13 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.database import Base, get_db
 from app.main import app
-from app.models import AuthoringBatchSource, AuthoringBatchTarget
+from app.models import (
+    AuthoringBatchSource,
+    AuthoringBatchTarget,
+    DraftRound,
+    DraftScoringPoint,
+    DraftTask,
+)
 from app.services import authoring_adapters, authoring_batch
 
 
@@ -118,6 +124,75 @@ class AuthoringBatchAPITests(unittest.TestCase):
         app.dependency_overrides.pop(get_db, None)
         asyncio.run(self.engine.dispose())
         self.temporary_directory.cleanup()
+
+    def _ready_draft(self, *, rounds: int = 8) -> DraftTask:
+        async def create():
+            async with self.sessions() as session:
+                draft = DraftTask(title="Fighting game", revision=7, validation_status="ready")
+                for position in range(1, rounds + 1):
+                    round_item = DraftRound(
+                        position=position,
+                        turn_type="build" if position == 1 else "add",
+                        prompt=f"Round {position}",
+                    )
+                    round_item.scoring_points.append(DraftScoringPoint(
+                        position=1,
+                        point_id=f"fight-r{position}-p1",
+                        category="new",
+                        operation=f"Operate {position}",
+                        expected_result=f"Observe {position}",
+                    ))
+                    draft.rounds.append(round_item)
+                session.add(draft)
+                await session.commit()
+                return draft
+
+        return asyncio.run(create())
+
+    def test_existing_draft_batch_runs_three_harnesses_through_all_eight_rounds(self):
+        draft = self._ready_draft()
+        with patch.object(
+            authoring_batch, "_draft_adapter_is_eligible", new=AsyncMock(return_value=True)
+        ), patch.object(authoring_batch, "schedule_batch") as schedule:
+            response = self.client.post(f"/api/drafts/{draft.id}/batch-builds", json={
+                "base_revision": 7,
+                "target_adapter_ids": ["codex", "geminicli", "dsh"],
+            })
+
+        self.assertEqual(response.status_code, 201, response.text)
+        body = response.json()
+        self.assertEqual(body["concurrency"], 3)
+        self.assertEqual(body["target_adapter_ids"], ["codex", "geminicli", "dsh"])
+        self.assertEqual(len(body["targets"]), 3)
+        self.assertEqual({target["draft_id"] for target in body["targets"]}, {draft.id})
+        self.assertEqual({target["total_rounds"] for target in body["targets"]}, {8})
+        schedule.assert_called_once_with(body["id"])
+
+    def test_existing_draft_batch_uses_draft_preparation_path(self):
+        draft = self._ready_draft()
+
+        async def exercise():
+            with patch.object(
+                authoring_batch, "_draft_adapter_is_eligible", new=AsyncMock(return_value=True)
+            ), patch.object(authoring_batch, "schedule_batch"):
+                async with self.sessions() as session:
+                    created = await authoring_batch.start_draft_batch(
+                        session,
+                        draft.id,
+                        authoring_batch.AuthoringDraftBatchStartRequest(
+                            base_revision=7,
+                            target_adapter_ids=["codex", "geminicli", "dsh"],
+                            through_round=8,
+                        ),
+                    )
+            with patch.object(
+                authoring_batch, "_prepare_draft_targets", new=AsyncMock()
+            ) as prepare, patch.object(authoring_batch, "_run_target", new=AsyncMock()):
+                await authoring_batch._run_batch(created["id"])
+            return created, prepare
+
+        created, prepare = asyncio.run(exercise())
+        prepare.assert_awaited_once_with(created["id"], draft.id, ["codex", "geminicli", "dsh"])
 
     def test_start_freezes_sources_and_creates_game_harness_matrix(self):
         sandbox = self.root / "sandbox"

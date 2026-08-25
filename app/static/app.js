@@ -26,6 +26,7 @@ let draftState = {
     blockedDeleteId: null, workspaceGeneration: 0,
     laneMode: false, laneSequence: 0, laneTargetId: null, laneTargetRevision: null, laneAdapters: [], laneSelection: [],
     laneSet: null, laneBinding: null, laneExecution: null, laneHistory: [], laneHistoryReadError: false, laneEventGeneration: 0, laneStatus: '', lanePending: false, lanePendingById: {}, laneConversationAttemptById: {}, laneBuildExpandedById: {}, laneReadError: false, laneNeedsRefresh: false, lanePollTimer: null, laneEventSource: null, laneNewBuildOpen: false, laneNewBuildAdapterId: '', laneAdapterProbeSequence: 0, laneAdapterCheckingId: '',
+    laneBatch: null, laneBatchAdapterIds: [], laneBatchModelByHarness: {}, laneBatchThroughRound: null, laneBatchPending: false, laneBatchError: '', laneBatchPollTimer: null,
     authoringReview: null, authoringExport: null, taskPackage: null,
     validationExpanded: false, laneOpenRound: 1, listExpanded: false,
     openRoundActions: null, openPointIndex: 0,
@@ -1000,6 +1001,10 @@ function laneStorageKey(draft) {
     return `authoring-lane-set:${draft.id}:${draft.revision}`;
 }
 
+function draftBatchStorageKey(draft) {
+    return `authoring-draft-batch:${draft.id}:${draft.revision}`;
+}
+
 function adapterIsCodex(adapter) {
     const identity = `${adapter?.id || ''} ${adapter?.display_name || ''}`.toLowerCase();
     return identity.includes('codex');
@@ -1015,6 +1020,7 @@ function laneOperationIsCurrent(sequence, draft) {
 async function enterLaneMode() {
     const draft = draftState.active;
     if (!draft || draftState.dirty || draft.validation_status !== 'ready' || blockingDraftIssues(draft).length) return;
+    stopDraftBatchUpdates();
     draftState.laneSet = null;
     draftState.laneBinding = null;
     draftState.laneExecution = null;
@@ -1032,6 +1038,12 @@ async function enterLaneMode() {
     draftState.laneNewBuildAdapterId = '';
     draftState.laneAdapterProbeSequence += 1;
     draftState.laneAdapterCheckingId = '';
+    draftState.laneBatch = null;
+    draftState.laneBatchAdapterIds = [];
+    draftState.laneBatchModelByHarness = {};
+    draftState.laneBatchThroughRound = null;
+    draftState.laneBatchPending = false;
+    draftState.laneBatchError = '';
     draftState.laneMode = true;
     draftState.laneTargetId = draft.id;
     draftState.laneTargetRevision = draft.revision;
@@ -1059,6 +1071,7 @@ async function enterLaneMode() {
         if (storedBinding) await reopenLaneSet(storedBinding, sequence, draft);
         else await recoverCurrentLaneSet(sequence, draft);
         await loadLaneHistory(sequence, draft);
+        await recoverDraftBatch(draft);
     } catch (_) {
         if (laneOperationIsCurrent(sequence, draft)) {
             draftState.laneNeedsRefresh = true;
@@ -1166,6 +1179,7 @@ async function loadLaneHistory(sequence, draft) {
 
 function resetLaneMode() {
     stopLaneExecutionUpdates();
+    stopDraftBatchUpdates();
     draftState.laneSequence += 1;
     draftState.laneMode = false;
     draftState.laneTargetId = null;
@@ -1183,6 +1197,12 @@ function resetLaneMode() {
     draftState.laneBuildExpandedById = {};
     draftState.laneAdapterProbeSequence += 1;
     draftState.laneAdapterCheckingId = '';
+    draftState.laneBatch = null;
+    draftState.laneBatchAdapterIds = [];
+    draftState.laneBatchModelByHarness = {};
+    draftState.laneBatchThroughRound = null;
+    draftState.laneBatchPending = false;
+    draftState.laneBatchError = '';
     draftState.authoringReview = null;
     draftState.authoringExport = null;
 }
@@ -1210,7 +1230,7 @@ function laneSetIsComplete(laneSet, binding, draft) {
     const opaqueNamespace = value => typeof value === 'string' && value.length > 0
         && !/[\\/]|^[A-Za-z]:|(^|\\.)\\.($|\\.)/.test(value);
     const frozen = laneSet?.frozen_snapshot;
-    if (!Number.isInteger(expectedCount) || expectedCount < 1 || expectedCount > 2
+    if (!Number.isInteger(expectedCount) || expectedCount < 1 || expectedCount > MAX_HARNESS_BUILDS_PER_LANE_SET
         || binding?.version !== 1 || binding?.draft_id !== draft?.id || binding?.draft_revision !== draft?.revision
         || binding?.lane_set_id !== laneSet?.id || !Array.isArray(binding?.adapter_ids)
         || binding.adapter_ids.length !== expectedCount || new Set(binding.adapter_ids).size !== expectedCount
@@ -2789,6 +2809,311 @@ function laneAdapterConfiguration(adapter) {
     return {harnessId: id, harnessLabel: displayName, modelLabel: '\u9ed8\u8ba4\u6a21\u578b'};
 }
 
+const TERMINAL_DRAFT_BATCH_STATES = new Set(['completed', 'partial', 'failed', 'cancelled']);
+const DRAFT_BATCH_STATUS_LABELS = {
+    queued: '排队中', preparing: '准备中', running: '运行中', completed: '已完成',
+    partial: '部分完成', failed: '失败', cancelled: '已停止', skipped: '已跳过',
+};
+
+function draftBatchOperationIsCurrent(draft) {
+    return Boolean(draft && draftState.laneMode && draftState.active?.id === draft.id
+        && draftState.active?.revision === draft.revision
+        && draftState.laneTargetId === draft.id && draftState.laneTargetRevision === draft.revision);
+}
+
+function draftBatchIsActive() {
+    return Boolean(draftState.laneBatch && !TERMINAL_DRAFT_BATCH_STATES.has(draftState.laneBatch.status));
+}
+
+function stopDraftBatchUpdates() {
+    if (draftState.laneBatchPollTimer !== null) clearTimeout(draftState.laneBatchPollTimer);
+    draftState.laneBatchPollTimer = null;
+}
+
+function scheduleDraftBatchPoll(draft, batchId = draftState.laneBatch?.id) {
+    stopDraftBatchUpdates();
+    if (!batchId || !draftBatchOperationIsCurrent(draft) || TERMINAL_DRAFT_BATCH_STATES.has(draftState.laneBatch?.status)) return;
+    draftState.laneBatchPollTimer = setTimeout(() => {
+        draftState.laneBatchPollTimer = null;
+        loadDraftBatch(batchId, draft);
+    }, 1500);
+}
+
+function draftBatchSelectedAdapters() {
+    return draftState.laneBatchAdapterIds
+        .map(id => draftState.laneAdapters.find(adapter => adapter.id === id && adapter.eligible))
+        .filter(Boolean);
+}
+
+function draftBatchHasCapacity(adapterIds = draftState.laneBatchAdapterIds) {
+    const existing = (draftState.laneSet?.lanes || []).map(lane => lane.adapter.id);
+    return new Set([...existing, ...adapterIds]).size <= MAX_HARNESS_BUILDS_PER_LANE_SET;
+}
+
+function draftBatchHarnessGroups() {
+    const groups = new Map();
+    draftState.laneAdapters.forEach(adapter => {
+        const configuration = laneAdapterConfiguration(adapter);
+        if (!groups.has(configuration.harnessId)) groups.set(configuration.harnessId, {
+            id: configuration.harnessId,
+            label: configuration.harnessLabel,
+            adapters: [],
+        });
+        groups.get(configuration.harnessId).adapters.push(adapter);
+    });
+    return [...groups.values()];
+}
+
+function draftBatchSetHarnessSelection(group, checked) {
+    const existing = draftState.laneBatchAdapterIds.filter(id => !group.adapters.some(adapter => adapter.id === id));
+    if (!checked) {
+        draftState.laneBatchAdapterIds = existing;
+        draftState.laneBatchError = '';
+        renderLaneWorkspace();
+        return;
+    }
+    const preferred = group.adapters.find(adapter => adapter.id === draftState.laneBatchModelByHarness[group.id] && adapter.eligible)
+        || group.adapters.find(adapter => adapter.eligible);
+    if (!preferred) return;
+    const next = [...existing, preferred.id];
+    if (!draftBatchHasCapacity(next)) {
+        draftState.laneBatchError = `当前任务最多保留 ${MAX_HARNESS_BUILDS_PER_LANE_SET} 个 Harness Build。`;
+        renderLaneWorkspace();
+        return;
+    }
+    draftState.laneBatchModelByHarness[group.id] = preferred.id;
+    draftState.laneBatchAdapterIds = next;
+    draftState.laneBatchError = '';
+    renderLaneWorkspace();
+}
+
+function draftBatchSetModel(group, adapterId) {
+    draftState.laneBatchModelByHarness[group.id] = adapterId;
+    if (draftState.laneBatchAdapterIds.some(id => group.adapters.some(adapter => adapter.id === id))) {
+        draftState.laneBatchAdapterIds = [
+            ...draftState.laneBatchAdapterIds.filter(id => !group.adapters.some(adapter => adapter.id === id)),
+            adapterId,
+        ];
+    }
+    draftState.laneBatchError = '';
+    renderLaneWorkspace();
+}
+
+async function adoptDraftBatchLaneSet(batch, draft) {
+    const laneSetId = batch?.targets?.find(target => target.lane_set_id)?.lane_set_id;
+    if (!laneSetId || draftState.laneSet?.id === laneSetId || !draftBatchOperationIsCurrent(draft)) return;
+    await reopenLaneSet(laneSetId, draftState.laneSequence, draft);
+}
+
+async function applyDraftBatch(batch, draft) {
+    const valid = batch?.parser_adapter_id === '__existing_draft__'
+        && Array.isArray(batch.targets) && batch.targets.length > 0
+        && batch.targets.every(target => target.draft_id === draft.id && Number(target.source_fingerprint) === draft.revision);
+    if (!valid) throw new Error('batch_mismatch');
+    draftState.laneBatch = batch;
+    draftState.laneBatchError = '';
+    localStorage.setItem(draftBatchStorageKey(draft), batch.id);
+    await adoptDraftBatchLaneSet(batch, draft);
+    if (!draftBatchOperationIsCurrent(draft)) return;
+    if (TERMINAL_DRAFT_BATCH_STATES.has(batch.status)) {
+        stopDraftBatchUpdates();
+        if (draftState.laneSet && batch.targets.some(target => target.lane_set_id === draftState.laneSet.id)) {
+            await loadLaneExecution(draft, draftState.laneSequence);
+        }
+    } else {
+        scheduleDraftBatchPoll(draft, batch.id);
+    }
+}
+
+async function loadDraftBatch(batchId, draft = draftState.active) {
+    if (!batchId || !draftBatchOperationIsCurrent(draft)) return;
+    try {
+        const response = await fetch(`${API}/api/drafts/batches/${encodeURIComponent(batchId)}`);
+        if (response.status === 404) {
+            localStorage.removeItem(draftBatchStorageKey(draft));
+            draftState.laneBatch = null;
+            draftState.laneBatchError = '';
+            renderLaneWorkspace();
+            return;
+        }
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload?.detail?.code || 'batch_read_failed');
+        await applyDraftBatch(payload, draft);
+    } catch (error) {
+        if (!draftBatchOperationIsCurrent(draft)) return;
+        draftState.laneBatchError = error.message === 'batch_mismatch'
+            ? '保存的批次不属于当前任务或修订版。'
+            : '暂时无法读取批量构建进度；稍后会自动重试。';
+        scheduleDraftBatchPoll(draft, batchId);
+    }
+    if (draftBatchOperationIsCurrent(draft)) renderLaneWorkspace();
+}
+
+async function recoverDraftBatch(draft) {
+    const batchId = localStorage.getItem(draftBatchStorageKey(draft));
+    if (batchId) await loadDraftBatch(batchId, draft);
+}
+
+async function startDraftBatch(draft = draftState.active) {
+    const adapters = draftBatchSelectedAdapters();
+    const throughRound = draftState.laneBatchThroughRound;
+    if (!draft || draftState.laneBatchPending || draftBatchIsActive() || !adapters.length
+        || !draftBatchHasCapacity() || (throughRound !== null && (throughRound < 1 || throughRound > draft.rounds.length))) return;
+    draftState.laneBatchPending = true;
+    draftState.laneBatchError = '';
+    renderLaneWorkspace();
+    try {
+        const payload = {
+            base_revision: draft.revision,
+            target_adapter_ids: adapters.map(adapter => adapter.id),
+            concurrency: adapters.length,
+        };
+        if (throughRound !== null) payload.through_round = throughRound;
+        const response = await fetch(`${API}/api/drafts/${encodeURIComponent(draft.id)}/batch-builds`, {
+            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload),
+        });
+        const batch = await response.json();
+        if (!response.ok) throw new Error(batch?.detail?.code || 'batch_start_failed');
+        if (!draftBatchOperationIsCurrent(draft)) return;
+        await applyDraftBatch(batch, draft);
+    } catch (error) {
+        if (draftBatchOperationIsCurrent(draft)) {
+            const messages = {
+                target_already_active: '所选 Harness 已在另一个批次中运行。',
+                build_capacity: `当前任务最多保留 ${MAX_HARNESS_BUILDS_PER_LANE_SET} 个 Harness Build。`,
+                stale_revision: '任务修订版已变化，请返回步骤 1 刷新后重试。',
+                target_adapter_unavailable: '所选 Harness 当前不可执行，请刷新 Harness 状态。',
+            };
+            draftState.laneBatchError = messages[error.message] || '无法启动批量构建；已有 Build 与 Checkpoint 未被修改。';
+        }
+    } finally {
+        if (draftBatchOperationIsCurrent(draft)) {
+            draftState.laneBatchPending = false;
+            renderLaneWorkspace();
+        }
+    }
+}
+
+async function cancelDraftBatch(draft = draftState.active) {
+    if (!draft || draftState.laneBatchPending || !draftBatchIsActive()) return;
+    draftState.laneBatchPending = true;
+    draftState.laneBatchError = '';
+    renderLaneWorkspace();
+    try {
+        const response = await fetch(`${API}/api/drafts/batches/${encodeURIComponent(draftState.laneBatch.id)}/cancel`, {method: 'POST'});
+        const batch = await response.json();
+        if (!response.ok) throw new Error(batch?.detail?.code || 'batch_cancel_failed');
+        if (draftBatchOperationIsCurrent(draft)) await applyDraftBatch(batch, draft);
+    } catch (_) {
+        if (draftBatchOperationIsCurrent(draft)) draftState.laneBatchError = '停止请求未送达；批次状态保持不变。';
+    } finally {
+        if (draftBatchOperationIsCurrent(draft)) {
+            draftState.laneBatchPending = false;
+            renderLaneWorkspace();
+        }
+    }
+}
+
+function renderDraftBatchProgress() {
+    const batch = draftState.laneBatch;
+    if (!batch) return null;
+    const section = document.createElement('section'); section.className = 'authoring-batch-progress harness-batch-progress'; section.dataset.ui = 'draft-batch-progress';
+    const head = document.createElement('div'); head.className = 'authoring-batch-progress-head';
+    const heading = document.createElement('h4'); heading.textContent = `批次 ${batch.id.slice(0, 8)}`;
+    const status = document.createElement('span'); status.className = `authoring-batch-status is-${batch.status}`; status.textContent = DRAFT_BATCH_STATUS_LABELS[batch.status] || batch.status;
+    head.append(heading, status);
+    if (!TERMINAL_DRAFT_BATCH_STATES.has(batch.status)) {
+        const cancel = document.createElement('button'); cancel.type = 'button'; cancel.className = 'destructive'; cancel.textContent = '停止批次'; cancel.disabled = draftState.laneBatchPending; cancel.addEventListener('click', () => cancelDraftBatch()); head.appendChild(cancel);
+    }
+    section.appendChild(head);
+    const wrap = document.createElement('div'); wrap.className = 'authoring-batch-table-wrap';
+    const table = document.createElement('table');
+    const tableHead = document.createElement('thead'); const headRow = document.createElement('tr');
+    ['Harness / Model', '轮次', '状态'].forEach(label => { const cell = document.createElement('th'); cell.textContent = label; headRow.appendChild(cell); });
+    tableHead.appendChild(headRow); table.appendChild(tableHead);
+    const body = document.createElement('tbody');
+    batch.targets.forEach(target => {
+        const adapter = draftState.laneAdapters.find(item => item.id === target.adapter_id);
+        const row = document.createElement('tr'); row.dataset.status = target.status;
+        const adapterCell = document.createElement('td'); adapterCell.textContent = adapter?.display_name || target.adapter_id;
+        const roundCell = document.createElement('td'); roundCell.textContent = `${target.current_round}/${target.total_rounds}`;
+        const statusCell = document.createElement('td'); statusCell.textContent = `${DRAFT_BATCH_STATUS_LABELS[target.status] || target.status}${target.error_code ? ` · ${target.error_code}` : ''}`;
+        row.append(adapterCell, roundCell, statusCell); body.appendChild(row);
+    });
+    table.appendChild(body); wrap.appendChild(table); section.appendChild(wrap);
+    return section;
+}
+
+function renderHarnessBatchBuilder(draft) {
+    const selected = draftBatchSelectedAdapters();
+    const effectiveRound = draftState.laneBatchThroughRound ?? draft.rounds.length;
+    const busy = draftState.laneBatchPending || draftBatchIsActive();
+    const section = document.createElement('section'); section.className = 'harness-batch-builder'; section.dataset.ui = 'harness-batch-builder';
+    const heading = document.createElement('div'); heading.className = 'harness-batch-heading';
+    const copy = document.createElement('div');
+    const title = document.createElement('h2'); title.textContent = '批量 Harness 构建';
+    const note = document.createElement('p'); note.textContent = '选择多个 Harness（每个 Harness 指定一个 Model），同时从各自缺失的轮次继续构建。';
+    copy.append(title, note);
+    const concurrency = document.createElement('span'); concurrency.className = 'authoring-batch-status'; concurrency.textContent = selected.length ? `并发 ${selected.length}` : '请选择 Harness';
+    heading.append(copy, concurrency); section.appendChild(heading);
+
+    const groups = draftBatchHarnessGroups();
+    const grid = document.createElement('div'); grid.className = 'harness-batch-grid';
+    groups.forEach(group => {
+        const eligible = group.adapters.filter(adapter => adapter.eligible);
+        const selectedAdapter = group.adapters.find(adapter => draftState.laneBatchAdapterIds.includes(adapter.id));
+        const preferred = selectedAdapter || eligible.find(adapter => adapter.id === draftState.laneBatchModelByHarness[group.id]) || eligible[0] || group.adapters[0];
+        if (preferred) draftState.laneBatchModelByHarness[group.id] = preferred.id;
+        const card = document.createElement('div'); card.className = `harness-batch-option${eligible.length ? '' : ' is-unavailable'}`;
+        const choice = document.createElement('label'); choice.className = 'harness-batch-choice';
+        const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.dataset.ui = 'draft-batch-harness'; checkbox.dataset.harness = group.id; checkbox.checked = Boolean(selectedAdapter); checkbox.disabled = busy || !eligible.length;
+        checkbox.addEventListener('change', () => draftBatchSetHarnessSelection(group, checkbox.checked));
+        const label = document.createElement('span');
+        const strong = document.createElement('strong'); strong.textContent = group.label;
+        const meta = document.createElement('small'); meta.textContent = eligible.length ? `${eligible.length} 个可用 Model` : '当前不可用';
+        label.append(strong, meta); choice.append(checkbox, label); card.appendChild(choice);
+        const modelLabel = document.createElement('label'); modelLabel.className = 'harness-batch-model';
+        const caption = document.createElement('span'); caption.textContent = 'Model';
+        const model = document.createElement('select'); model.dataset.ui = 'draft-batch-model'; model.dataset.harness = group.id; model.disabled = busy || !eligible.length;
+        eligible.forEach(adapter => {
+            const option = document.createElement('option'); option.value = adapter.id; option.textContent = laneAdapterConfiguration(adapter).modelLabel;
+            if (draftState.laneSet?.lanes?.some(lane => lane.adapter.id === adapter.id)) option.textContent += ' · 已有 Build';
+            model.appendChild(option);
+        });
+        if (preferred?.eligible) model.value = preferred.id;
+        model.addEventListener('change', () => draftBatchSetModel(group, model.value));
+        modelLabel.append(caption, model); card.appendChild(modelLabel); grid.appendChild(card);
+    });
+    section.appendChild(grid);
+
+    const launch = document.createElement('div'); launch.className = 'authoring-batch-launch-row harness-batch-launch';
+    const roundLabel = document.createElement('label');
+    const roundCaption = document.createElement('span'); roundCaption.className = 'field-caption'; roundCaption.textContent = '运行至轮次（留空 = 全部）';
+    const roundInput = document.createElement('input'); roundInput.type = 'number'; roundInput.min = '1'; roundInput.max = String(draft.rounds.length); roundInput.step = '1'; roundInput.placeholder = `全部 ${draft.rounds.length} 轮`; roundInput.dataset.ui = 'draft-batch-through-round';
+    if (draftState.laneBatchThroughRound !== null) roundInput.value = String(draftState.laneBatchThroughRound);
+    roundLabel.append(roundCaption, roundInput);
+    const start = document.createElement('button'); start.type = 'button'; start.className = 'primary'; start.dataset.ui = 'start-draft-batch';
+    const updateStart = () => {
+        const value = roundInput.value.trim();
+        const parsed = value ? Number(value) : null;
+        const valid = parsed === null || (Number.isInteger(parsed) && parsed >= 1 && parsed <= draft.rounds.length);
+        draftState.laneBatchThroughRound = valid ? parsed : draftState.laneBatchThroughRound;
+        const rounds = valid ? (parsed ?? draft.rounds.length) : effectiveRound;
+        start.textContent = draftState.laneBatchPending ? '正在创建批次…' : `批量构建（${selected.length} Harness × ${rounds} 轮）`;
+        start.disabled = busy || !selected.length || !valid || !draftBatchHasCapacity() || !laneScoringIsComplete(draft);
+    };
+    roundInput.disabled = busy;
+    roundInput.addEventListener('input', updateStart);
+    start.addEventListener('click', () => startDraftBatch(draft));
+    updateStart();
+    launch.append(roundLabel, start); section.appendChild(launch);
+    const message = document.createElement('p'); message.className = draftState.laneBatchError ? 'draft-error' : 'harness-batch-message'; message.setAttribute('aria-live', 'polite');
+    message.textContent = draftState.laneBatchError || (selected.length ? `将同时运行 ${selected.length} 个 Harness；已完成的轮次会自动跳过。` : '可选择 1–10 个 Harness；轮次默认跑完整任务。');
+    section.appendChild(message);
+    const progress = renderDraftBatchProgress(); if (progress) section.appendChild(progress);
+    return section;
+}
+
 function renderLaneAdapterChoice(eligible, blocked) {
     const chosen = draftState.laneSelection[0] || '';
     const adapter = chosen ? draftState.laneAdapters.find(item => item.id === chosen) : null;
@@ -2932,7 +3257,7 @@ function renderNewHarnessBuildCreator(draft) {
     const actions = document.createElement('div'); actions.className = 'new-harness-build-actions';
     const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = '取消'; cancel.disabled = draftState.lanePending; cancel.addEventListener('click', () => { draftState.laneNewBuildOpen = false; draftState.laneNewBuildAdapterId = ''; renderLaneWorkspace(); });
     const recheck = document.createElement('button'); recheck.type = 'button'; recheck.textContent = draftState.laneAdapterCheckingId ? '正在检测…' : '重新检测当前选择'; recheck.disabled = draftState.lanePending || Boolean(draftState.laneAdapterCheckingId) || !selected; recheck.addEventListener('click', () => probeLaneAdapter(selected.id));
-    const create = document.createElement('button'); create.type = 'button'; create.className = 'primary'; create.dataset.ui = 'create-harness-build'; create.textContent = draftState.lanePending ? '正在创建…' : '创建 Harness Build'; create.disabled = draftState.lanePending || Boolean(draftState.laneAdapterCheckingId) || !selected?.eligible; create.addEventListener('click', () => createHarnessBuild(draft));
+    const create = document.createElement('button'); create.type = 'button'; create.className = 'primary'; create.dataset.ui = 'create-harness-build'; create.textContent = draftState.lanePending ? '正在创建…' : '创建 Harness Build'; create.disabled = draftState.lanePending || draftBatchIsActive() || Boolean(draftState.laneAdapterCheckingId) || !selected?.eligible; create.addEventListener('click', () => createHarnessBuild(draft));
     actions.append(cancel, recheck, create); creator.appendChild(actions);
     return creator;
 }
@@ -2942,7 +3267,7 @@ function renderHarnessBuildControls(draft) {
     const controls = document.createElement('section'); controls.className = 'harness-build-controls'; controls.dataset.ui = 'harness-build-controls';
     const currentCount = draftState.laneSet?.lanes?.length || 0;
     if (currentCount < MAX_HARNESS_BUILDS_PER_LANE_SET && !draftState.laneNewBuildOpen) {
-        const add = document.createElement('button'); add.type = 'button'; add.className = 'primary'; add.dataset.ui = 'new-harness-build-button'; add.textContent = '新建 Harness Build'; add.disabled = draftState.lanePending;
+        const add = document.createElement('button'); add.type = 'button'; add.className = 'primary'; add.dataset.ui = 'new-harness-build-button'; add.textContent = '新建 Harness Build'; add.disabled = draftState.lanePending || draftBatchIsActive();
         add.addEventListener('click', () => { draftState.laneNewBuildOpen = true; draftState.laneNewBuildAdapterId = ''; renderLaneWorkspace(); });
         controls.appendChild(add);
     } else if (draftState.laneNewBuildOpen) controls.appendChild(renderNewHarnessBuildCreator(draft));
@@ -3037,10 +3362,11 @@ function renderLaneWorkspace() {
             entries.forEach(entry => { const item = document.createElement('p'); item.textContent = entry; details.appendChild(item); });
             provenance.appendChild(details);
         });
-        body.append(renderLaneScoringContext(draft), renderHarnessBuildWorkspace(draft), renderAuthoringExportWorkspace(draft), renderTaskPackageWorkspace(draft), provenance); workspace.appendChild(body);
+        body.append(renderLaneScoringContext(draft), renderHarnessBatchBuilder(draft), renderHarnessBuildWorkspace(draft), renderAuthoringExportWorkspace(draft), renderTaskPackageWorkspace(draft), provenance); workspace.appendChild(body);
         return;
     }
     body.append(renderLaneScoringContext(draft));
+    body.append(renderHarnessBatchBuilder(draft));
     if (harnessBuildEntries().length) body.append(renderHarnessBuildWorkspace(draft));
     const selector = document.createElement('section'); selector.className = 'lane-selector';
     const heading = document.createElement('h3'); heading.textContent = 'Harness \u4e0e Model'; selector.appendChild(heading);
@@ -3057,7 +3383,7 @@ function renderLaneWorkspace() {
     const count = document.createElement('p'); count.className = 'lane-selection-count'; count.setAttribute('aria-live', 'polite'); count.textContent = selectedAdapter?.eligible ? '\u5df2\u9009\u62e9 1 \u5957\u53ef\u6267\u884c\u6784\u5efa\u914d\u7f6e' : '\u8bf7\u9009\u62e9\u5e76\u901a\u8fc7\u68c0\u6d4b'; selector.appendChild(count);
     const refresh = document.createElement('button'); refresh.type = 'button'; refresh.textContent = '\u5237\u65b0\u9002\u914d\u5668\u72b6\u6001'; refresh.disabled = draftState.lanePending || Boolean(draftState.laneAdapterCheckingId); refresh.addEventListener('click', () => selectedAdapter ? probeLaneAdapter(selectedAdapter.id) : enterLaneMode()); selector.appendChild(refresh);
     const helper = document.createElement('p'); helper.textContent = '\u9009\u62e9\u4e00\u4e2a Harness \u548c Model \u521b\u5efa\u9996\u4e2a Build\uff1b\u4e4b\u540e\u5982\u6709\u9700\u8981\uff0c\u518d\u5355\u72ec\u65b0\u5efa Harness Build\u3002'; selector.appendChild(helper);
-    const choices = document.createElement('fieldset'); choices.disabled = draftState.lanePending || Boolean(draftState.laneAdapterCheckingId) || Boolean(draftState.laneSet); const legend = document.createElement('legend'); legend.textContent = '\u6784\u5efa\u914d\u7f6e'; choices.appendChild(legend);
+    const choices = document.createElement('fieldset'); choices.disabled = draftState.lanePending || draftBatchIsActive() || Boolean(draftState.laneAdapterCheckingId) || Boolean(draftState.laneSet); const legend = document.createElement('legend'); legend.textContent = '\u6784\u5efa\u914d\u7f6e'; choices.appendChild(legend);
     if (!draftState.laneAdapters.length && !draftState.laneStatus) {
         const empty = document.createElement('p'); empty.textContent = '\u6ca1\u6709\u53ef\u7528\u4e8e\u521d\u59cb\u5316\u7684\u9002\u914d\u5668'; choices.appendChild(empty);
     }
@@ -3071,7 +3397,7 @@ function renderLaneWorkspace() {
     // button.primary` lookups keep resolving; the disclosure stays after `choices` so the first
     // `details summary` on the page is still the picked adapter's structured-config disclosure.
     const initialize = document.createElement('button'); initialize.type = 'button'; initialize.className = 'primary'; initialize.textContent = draftState.lanePending ? '\u6b63\u5728\u521b\u5efa\u2026' : '\u5f00\u59cb\u6784\u5efa';
-    initialize.disabled = draftState.lanePending || Boolean(draftState.laneAdapterCheckingId) || draftState.laneNeedsRefresh || Boolean(draftState.laneSet) || !laneScoringIsComplete(draft) || !selectedAdapter?.eligible; initialize.addEventListener('click', initializeLaneSet); selector.appendChild(initialize);
+    initialize.disabled = draftState.lanePending || draftBatchIsActive() || Boolean(draftState.laneAdapterCheckingId) || draftState.laneNeedsRefresh || Boolean(draftState.laneSet) || !laneScoringIsComplete(draft) || !selectedAdapter?.eligible; initialize.addEventListener('click', initializeLaneSet); selector.appendChild(initialize);
     if (blockedAdapters.length) selector.appendChild(renderLaneBlockedAdapters(blockedAdapters));
     body.appendChild(selector); workspace.appendChild(body);
 }

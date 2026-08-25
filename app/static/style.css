@@ -573,6 +573,24 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .authoring-review-build-prompt { padding: 16px; border: 1px solid #66512a; border-radius: 8px; color: #ffcc80; background: #211b13; }
 .harness-build-controls { min-width: 0; background: #15191f; border: 1px dashed #4a9eff; border-radius: 8px; padding: 12px; display: grid; gap: 8px; }
 .harness-build-controls > button { justify-self: start; }
+.harness-batch-builder { min-width: 0; display: grid; gap: 14px; padding: 16px; border: 1px solid #35516f; border-radius: 10px; background: linear-gradient(145deg, #111d2a, #15171d); }
+.harness-batch-heading { display: flex; align-items: start; justify-content: space-between; gap: 12px; }
+.harness-batch-heading h2, .harness-batch-heading p { margin: 0; }
+.harness-batch-heading h2 { font-size: 1rem; }
+.harness-batch-heading p, .harness-batch-message { margin-top: 4px; color: #9aa9bb; font-size: 0.76rem; line-height: 1.5; }
+.harness-batch-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); gap: 8px; }
+.harness-batch-option { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(120px, .8fr); gap: 10px; align-items: end; padding: 10px; border: 1px solid #303d51; border-radius: 8px; background: rgba(10, 15, 24, .65); }
+.harness-batch-option.is-unavailable { opacity: .55; }
+.harness-batch-choice { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.harness-batch-choice > span { display: grid; gap: 2px; min-width: 0; }
+.harness-batch-choice strong { overflow-wrap: anywhere; }
+.harness-batch-choice small { color: #8fa0b8; }
+.harness-batch-model { display: grid; gap: 4px; min-width: 0; color: #8fa0b8; font-size: .72rem; }
+.harness-batch-model select { min-width: 0; }
+.harness-batch-launch { flex-wrap: wrap; }
+.harness-batch-launch label { width: min(18rem, 100%); }
+.harness-batch-message { margin: 0; }
+.harness-batch-progress { border-top-color: #35516f; }
 .new-harness-build { display: grid; gap: 8px; }
 .new-harness-build select { width: 100%; max-width: 100%; box-sizing: border-box; }
 .new-harness-build-actions { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -654,7 +672,7 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 @media (max-width: 1279px) { .lane-workspace-body { grid-template-columns: 264px minmax(0, 1fr); } .lane-summary { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; } }
 @media (max-width: 1023px) { .lane-workspace-body { grid-template-columns: 1fr; } .lane-scoring-rail { max-height: none; display: flex; gap: 8px; overflow-x: auto; overflow-y: visible; } .lane-scoring-rail > h3, .lane-scoring-rail > section { min-width: 220px; } .lane-summary { grid-column: auto; } .execution-lanes { grid-template-columns: 1fr; } }
 @media (max-width: 799px) { .lane-workspace { padding-left: 16px; padding-right: 16px; } .lane-execution-log { max-height: 176px; } }
-@media (max-width: 679px) { .lane-workspace { padding-left: 12px; padding-right: 12px; } .lane-header { gap: 8px; } .execution-lane-card { padding: 12px; } .execution-lane-actions, .checkpoint-actions { display: grid; } .execution-lane-actions button, .checkpoint-actions button, .preview-open { width: 100%; min-height: 44px; } .checkpoint-preview iframe { height: min(300px, calc(100vh - 160px)); } .lane-summary { grid-template-columns: 1fr; } .build-conversation { padding: 8px; } .build-message { width: 100%; } .build-tool-row { padding-left: 0; } }
+@media (max-width: 679px) { .lane-workspace { padding-left: 12px; padding-right: 12px; } .lane-header { gap: 8px; } .harness-batch-heading { flex-direction: column; } .harness-batch-option { grid-template-columns: 1fr; } .harness-batch-heading .authoring-batch-status { align-self: flex-start; } .execution-lane-card { padding: 12px; } .execution-lane-actions, .checkpoint-actions { display: grid; } .execution-lane-actions button, .checkpoint-actions button, .preview-open { width: 100%; min-height: 44px; } .checkpoint-preview iframe { height: min(300px, calc(100vh - 160px)); } .lane-summary { grid-template-columns: 1fr; } .build-conversation { padding: 8px; } .build-message { width: 100%; } .build-tool-row { padding-left: 0; } }
 @media (prefers-reduced-motion: reduce) { .pulse-dot { animation: none; } *, *::before, *::after { scroll-behavior: auto !important; } }
 
 /* ── Long-Horizon experiments ─────────────────────────────────────────── */

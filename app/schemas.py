@@ -239,6 +239,15 @@ class AuthoringBatchStartRequest(AuthoringBatchScanRequest):
     through_round: int | None = Field(default=None, ge=1)
 
 
+class AuthoringDraftBatchStartRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    base_revision: int = Field(ge=1)
+    target_adapter_ids: list[str] = Field(min_length=1, max_length=10)
+    concurrency: int | None = Field(default=None, ge=1)
+    through_round: int | None = Field(default=None, ge=1)
+
+
 class AuthoringBatchTargetResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
