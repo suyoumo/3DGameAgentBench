@@ -105,10 +105,21 @@ ACP_TRUSTED_ENV = LOCAL_TRUSTED_ENV + (
 GEMINI_TRUSTED_ENV = LOCAL_TRUSTED_ENV + (
     "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_CLOUD_PROJECT",
     "GOOGLE_CLOUD_LOCATION", "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_GEMINI_BASE_URL", "GOOGLE_VERTEX_BASE_URL", "GOOGLE_GENAI_API_VERSION",
+    "GEMINI_CLI_HOME", "GEMINI_CLI_CUSTOM_HEADERS",
     "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "NODE_EXTRA_CA_CERTS", "NODE_USE_ENV_PROXY",
 )
 
+MODELHUB_GEMINI_ENV = GEMINI_TRUSTED_ENV + (
+    "ARENA_GEMINI_API_KEY", "ARENA_GEMINI_API_POOL_FILE", "ARENA_GEMINI_API_NAME",
+    "ARENA_GEMINI_UPSTREAM_URL", "ARENA_GEMINI_MODEL", "ARENA_GEMINI_THINKING_BUDGET",
+    "ARENA_GEMINI_TIMEOUT_SECONDS", "ARENA_GEMINI_CLI_BIN", "ARENA_GEMINI_CLI_HOME",
+)
+
 CODEX_ACP_PACKAGE = "@agentclientprotocol/codex-acp@1.6.2"
+MODELHUB_GEMINI_WRAPPER = str(
+    Path(__file__).resolve().parents[1] / "scripts" / "gemini_cli_modelhub.py"
+)
 
 
 AUTHORING_ADAPTER_SETUP_GUIDES: dict[str, AuthoringAdapterSetupGuide] = {
@@ -236,6 +247,23 @@ AUTHORING_ADAPTER_SETUP_GUIDES: dict[str, AuthoringAdapterSetupGuide] = {
 
 
 def get_authoring_adapter_setup_guide(spec: AuthoringAdapterSpec) -> AuthoringAdapterSetupGuide:
+    if spec.id == "geminicli+gemini-3.1-p":
+        return AuthoringAdapterSetupGuide(
+            harness_label="Gemini CLI + Gemini 3.1 Pro (ModelHub)",
+            install_commands=(
+                "npm install --prefix ../.tools/gemini-cli @google/gemini-cli@0.56.0",
+            ),
+            configuration_steps=(
+                "复制 .env.example 为 .env，并配置 ARENA_GEMINI_API_KEY；也可通过 ARENA_GEMINI_API_POOL_FILE 复用已有 API_POOL。",
+                "办公网络把 ARENA_GEMINI_UPSTREAM_URL 的域名改为 aidp-i18ntt-sg.tiktok-row.net。",
+            ),
+            verification_commands=(
+                "python3 scripts/gemini_cli_modelhub.py --version",
+                'python3 scripts/gemini_cli_modelhub.py --skip-trust --output-format json -p "只回复 OK"',
+            ),
+            docs_url="https://github.com/google-gemini/gemini-cli/blob/main/docs/get-started/authentication.mdx",
+            notes=("协议桥只监听 127.0.0.1，ModelHub key 不会传入 Gemini CLI 子进程。",),
+        )
     family = spec.id.split("+", 1)[0]
     guide = AUTHORING_ADAPTER_SETUP_GUIDES.get(family)
     if guide is not None:
@@ -374,6 +402,34 @@ def _gemini_definition() -> HarnessDefinition:
     )
 
 
+def _modelhub_gemini_definition() -> HarnessDefinition:
+    return HarnessDefinition(
+        id="geminicli+gemini-3.1-p",
+        display_name="Gemini CLI + Gemini 3.1 Pro (ModelHub)",
+        binary=sys.executable,
+        evaluation=None,
+        authoring=CommandProfile(
+            argv=(
+                MODELHUB_GEMINI_WRAPPER,
+                "--approval-mode=yolo",
+                "--skip-trust",
+                "--model",
+                "gemini-3.1-p",
+                "--output-format",
+                "stream-json",
+                "-p",
+            ),
+            prompt_transport="argv_after_flag",
+            prompt_flag="-p",
+            environment_policy_id="local-trusted-gemini-modelhub",
+            environment_allowlist=MODELHUB_GEMINI_ENV,
+            version_probe_argv=(MODELHUB_GEMINI_WRAPPER, "--version"),
+            kind="local_trusted",
+        ),
+        capabilities={"filesystem": True, "network": True},
+    )
+
+
 def _acp_definition(
     adapter_id: str,
     display_name: str,
@@ -468,6 +524,7 @@ HARNESS_DEFINITIONS: tuple[HarnessDefinition, ...] = (
     _cursor_definition(),
     _cursor_backend_definition(),
     _gemini_definition(),
+    _modelhub_gemini_definition(),
     _definition(
         "kimi+kimi-k3",
         "Kimi CLI + K3",

@@ -1,5 +1,8 @@
 import asyncio
+import dataclasses
 import json
+import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -148,7 +151,11 @@ class AuthoringImportAPITests(unittest.TestCase):
         self.assertEqual(reopened["rounds"], self.draft["rounds"])
 
     def test_import_rejects_harness_output_with_extra_fields(self):
+        attempts = 0
+
         async def write_invalid_result(spec, workspace):
+            nonlocal attempts
+            attempts += 1
             document = self.imported_document()
             document["unexpected"] = "not allowed"
             (workspace / "draft.json").write_text(json.dumps(document), encoding="utf-8")
@@ -174,6 +181,152 @@ class AuthoringImportAPITests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 422, response.text)
         self.assertEqual(response.json()["detail"]["code"], "invalid_output")
+        self.assertEqual(attempts, authoring_imports.IMPORT_MAX_ATTEMPTS)
+
+    def test_parser_retries_invalid_output_then_returns_valid_document(self):
+        workspaces = []
+
+        async def write_flaky_result(spec, workspace):
+            workspaces.append(workspace)
+            document = self.imported_document()
+            if len(workspaces) == 1:
+                document["unexpected"] = "not allowed"
+            (workspace / "draft.json").write_text(json.dumps(document), encoding="utf-8")
+
+        spec = self.adapter()
+        availability = SimpleNamespace(eligible=True, version="fixture 1.0")
+        sandbox = Path(self.temporary_directory.name) / "sandbox"
+        with patch.object(authoring_imports.settings, "sandbox_dir", sandbox), patch.object(
+            authoring_imports.authoring_adapters, "get_authoring_adapter_spec", return_value=spec
+        ), patch.object(
+            authoring_imports.authoring_adapters,
+            "authoring_adapter_status",
+            new=AsyncMock(return_value=availability),
+        ), patch.object(authoring_imports, "_run_adapter", new=write_flaky_result):
+            parsed = asyncio.run(authoring_imports.parse_document(
+                spec.id, "# Round 1\nA task that needs one parser retry."
+            ))
+
+        self.assertEqual(parsed["title"], "Imported fighter task")
+        self.assertEqual(len(workspaces), 2)
+        self.assertTrue(all(not workspace.exists() for workspace in workspaces))
+        diagnostic_files = list((
+            sandbox / "authoring-imports" / "diagnostics"
+        ).glob("*.json"))
+        self.assertEqual(len(diagnostic_files), 1)
+        attempts = json.loads(diagnostic_files[0].read_text(encoding="utf-8"))["attempts"]
+        self.assertEqual([item["code"] for item in attempts], ["invalid_output", "success"])
+        self.assertEqual(attempts[0]["draft"]["state"], "present")
+
+    def test_parser_retries_process_failure_without_relaunching_after_success(self):
+        attempts = 0
+
+        async def fail_then_succeed(spec, workspace):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise authoring_imports.AuthoringImportError("process_failed")
+            (workspace / "draft.json").write_text(
+                json.dumps(self.imported_document()), encoding="utf-8"
+            )
+
+        spec = self.adapter()
+        availability = SimpleNamespace(eligible=True, version="fixture 1.0")
+        sandbox = Path(self.temporary_directory.name) / "sandbox"
+        with patch.object(authoring_imports.settings, "sandbox_dir", sandbox), patch.object(
+            authoring_imports.authoring_adapters, "get_authoring_adapter_spec", return_value=spec
+        ), patch.object(
+            authoring_imports.authoring_adapters,
+            "authoring_adapter_status",
+            new=AsyncMock(return_value=availability),
+        ), patch.object(authoring_imports, "_run_adapter", new=fail_then_succeed):
+            parsed = asyncio.run(authoring_imports.parse_document(
+                spec.id, "# Round 1\nA task that needs one process retry."
+            ))
+
+        self.assertEqual(parsed["title"], "Imported fighter task")
+        self.assertEqual(attempts, 2)
+
+    def test_parser_success_uses_exactly_one_attempt(self):
+        attempts = 0
+
+        async def write_result(spec, workspace):
+            nonlocal attempts
+            attempts += 1
+            (workspace / "draft.json").write_text(
+                json.dumps(self.imported_document()), encoding="utf-8"
+            )
+
+        spec = self.adapter()
+        availability = SimpleNamespace(eligible=True, version="fixture 1.0")
+        sandbox = Path(self.temporary_directory.name) / "sandbox"
+        with patch.object(authoring_imports.settings, "sandbox_dir", sandbox), patch.object(
+            authoring_imports.authoring_adapters, "get_authoring_adapter_spec", return_value=spec
+        ), patch.object(
+            authoring_imports.authoring_adapters,
+            "authoring_adapter_status",
+            new=AsyncMock(return_value=availability),
+        ), patch.object(authoring_imports, "_run_adapter", new=write_result):
+            parsed = asyncio.run(authoring_imports.parse_document(
+                spec.id, "# Round 1\nA task that succeeds immediately."
+            ))
+
+        self.assertEqual(parsed["title"], "Imported fighter task")
+        self.assertEqual(attempts, 1)
+        diagnostics = sandbox / "authoring-imports" / "diagnostics"
+        self.assertFalse(diagnostics.exists())
+
+    def test_exhausted_parser_failure_retains_only_bounded_redacted_diagnostics(self):
+        secret = "fixture-import-secret-9f2e"
+        source_text = "PRIVATE SOURCE BODY THAT MUST NOT PERSIST"
+        program = (
+            "import os, pathlib, sys; "
+            "print('PARSER-STDOUT-MARKER'); "
+            "print(pathlib.Path('source.md').read_text()); "
+            "print(os.environ['AUTHORING_IMPORT_TEST_SECRET'], file=sys.stderr); "
+            "print('x' * 10000); "
+            "pathlib.Path('draft.json').write_text(os.environ['AUTHORING_IMPORT_TEST_SECRET']); "
+            "raise SystemExit(7)"
+        )
+        spec = dataclasses.replace(
+            self.adapter(),
+            binary=sys.executable,
+            argv=("-c", program),
+            environment_allowlist=("PATH", "AUTHORING_IMPORT_TEST_SECRET"),
+        )
+        availability = SimpleNamespace(eligible=True, version="fixture 1.0")
+        sandbox = Path(self.temporary_directory.name) / "sandbox"
+        with patch.dict(os.environ, {"AUTHORING_IMPORT_TEST_SECRET": secret}), patch.object(
+            authoring_imports.settings, "sandbox_dir", sandbox
+        ), patch.object(
+            authoring_imports.settings, "authoring_log_max_bytes", 4096
+        ), patch.object(
+            authoring_imports.authoring_adapters, "get_authoring_adapter_spec", return_value=spec
+        ), patch.object(
+            authoring_imports.authoring_adapters,
+            "authoring_adapter_status",
+            new=AsyncMock(return_value=availability),
+        ):
+            with self.assertRaises(authoring_imports.AuthoringImportError) as raised:
+                asyncio.run(authoring_imports.parse_document(spec.id, source_text))
+
+        self.assertEqual(raised.exception.code, "process_failed")
+        diagnostic_files = list((
+            sandbox / "authoring-imports" / "diagnostics"
+        ).glob("*.json"))
+        self.assertEqual(len(diagnostic_files), 1)
+        diagnostic_bytes = diagnostic_files[0].read_bytes()
+        self.assertLessEqual(len(diagnostic_bytes), 4096)
+        rendered = diagnostic_bytes.decode("utf-8")
+        self.assertIn("PARSER-STDOUT-MARKER", rendered)
+        self.assertIn("[redacted]", rendered)
+        self.assertNotIn(secret, rendered)
+        self.assertNotIn(source_text, rendered)
+        payload = json.loads(rendered)
+        self.assertEqual(len(payload["attempts"]), authoring_imports.IMPORT_MAX_ATTEMPTS)
+        self.assertTrue(payload["diagnostics_truncated"])
+        retained_sources = list((sandbox / "authoring-imports").glob("*/source.md"))
+        self.assertEqual(retained_sources, [])
 
 
 if __name__ == "__main__":

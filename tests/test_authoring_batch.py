@@ -1,5 +1,6 @@
 import asyncio
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -365,6 +366,17 @@ class GeminiAuthoringAdapterTests(unittest.TestCase):
         self.assertIn("--approval-mode=yolo", spec.argv)
         self.assertIn("--output-format", spec.argv)
         self.assertIn("GEMINI_API_KEY", spec.environment_allowlist)
+
+    def test_modelhub_gemini_cli_is_a_separate_registered_adapter(self):
+        spec = authoring_adapters.get_authoring_adapter_spec(
+            "geminicli+gemini-3.1-p"
+        )
+        self.assertIsNotNone(spec)
+        self.assertEqual(spec.binary, sys.executable)
+        self.assertEqual(spec.prompt_transport, "argv_after_flag")
+        self.assertIn("scripts/gemini_cli_modelhub.py", spec.argv[0])
+        self.assertEqual(spec.argv[spec.argv.index("--model") + 1], "gemini-3.1-p")
+        self.assertIn("ARENA_GEMINI_API_POOL_FILE", spec.environment_allowlist)
 
 
 if __name__ == "__main__":

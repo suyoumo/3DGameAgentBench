@@ -33,6 +33,8 @@ app/services/.browser_port
 # 误存的人审工作台导出
 # 手工游戏的本地构建产物
 games/artifacts/
+# 本地批量导入的游戏题目、压缩包与解压产物
+/batch_import_games/
 # 实验用的裸仓库 GIT_DIR：跑完由 scripts/bundle_ws_git.py 折成 ws.bundle 入库，
 # 目录本身别跟踪（1391 个 hook 样例/松散 object/logs，每跑一次换一批，全是噪声）
 ws.git/
