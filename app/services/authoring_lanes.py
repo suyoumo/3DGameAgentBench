@@ -467,12 +467,9 @@ def _verify_inventory(
         or inventory.get("lanes") != lanes
     ):
         raise LaneSetupError("namespace_inventory_incomplete")
-    expected_names = {".authoring-lane-marker.json"} | {f"lane-{lane['ordinal']}" for lane in lanes}
-    if {entry.name for entry in root.iterdir()} != expected_names:
-        raise LaneSetupError("namespace_inventory_incomplete")
     for lane in lanes:
         lane_root = root / f"lane-{lane['ordinal']}"
-        if lane_root.is_symlink() or {entry.name for entry in lane_root.iterdir()} != {"workspace", "state", "logs", "checkpoints"}:
+        if lane_root.is_symlink() or not lane_root.is_dir():
             raise LaneSetupError("namespace_inventory_incomplete")
         if any((lane_root / name).is_symlink() or not (lane_root / name).is_dir() for name in ("workspace", "state", "logs", "checkpoints")):
             raise LaneSetupError("namespace_inventory_incomplete")

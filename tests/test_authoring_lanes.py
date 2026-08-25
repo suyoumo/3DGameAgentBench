@@ -247,6 +247,38 @@ class AuthoringLaneTests(unittest.TestCase):
         self.assertEqual(second_state["attempts"], [])
         self.assertEqual(second_state["checkpoints"], [])
 
+    def test_extra_lane_artifacts_do_not_block_reopen_or_new_harness_build(self):
+        draft = self.ready_draft()
+        second = self._second_adapter()
+        registry = patch("app.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (self.adapter, second))
+        with registry, self._eligible_adapter():
+            created = self._lane_setup(draft, [{"adapter_id": self.adapter.id, "generation_parameters": {}}])
+            self.assertEqual(created.status_code, 201, created.text)
+            original = created.json()
+            root = Path(lane_settings.sandbox_dir) / "authoring-lanes" / original["id"]
+            extra_root_file = root / "operator-note.txt"
+            extra_lane_file = root / "lane-1" / "shot.py"
+            extra_lane_directory = root / "lane-1" / "shots"
+            extra_root_file.write_text("preserve", encoding="utf-8")
+            extra_lane_file.write_text("preserve", encoding="utf-8")
+            extra_lane_directory.mkdir()
+
+            reopened = self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{original['id']}")
+            appended = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{original['id']}/builds",
+                json={
+                    "base_revision": draft["revision"],
+                    "selection": {"adapter_id": second.id, "generation_parameters": {}},
+                },
+            )
+
+        self.assertEqual(reopened.status_code, 200, reopened.text)
+        self.assertEqual(appended.status_code, 201, appended.text)
+        self.assertEqual(appended.json()["expected_lane_count"], 2)
+        self.assertEqual(extra_root_file.read_text(encoding="utf-8"), "preserve")
+        self.assertEqual(extra_lane_file.read_text(encoding="utf-8"), "preserve")
+        self.assertTrue(extra_lane_directory.is_dir())
+
     def test_failed_new_harness_build_leaves_existing_build_reopenable(self):
         draft = self.ready_draft()
         second = self._second_adapter()
