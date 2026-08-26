@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>REQUIEM BELOW / 地下挽歌</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #000;
+            font-family: 'Times New Roman', serif, 'Microsoft YaHei';
+        }
+        #ui-layer {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: #ccc;
+            pointer-events: none;
+            text-shadow: 1px 1px 2px #000;
+        }
+        #area-name {
+            font-size: 32px;
+            font-weight: bold;
+            color: #fff;
+            margin-bottom: 10px;
+            letter-spacing: 2px;
+        }
+        #instructions {
+            font-size: 16px;
+            line-height: 1.5;
+        }
+        .highlight {
+            color: #cfb53b;
+        }
+    </style>
+</head>
+<body>
+    <div id="ui-layer">
+        <div id="area-name">王家墓城</div>
+        <div id="instructions">
+            <span class="highlight">W A S D</span> 移动<br>
+            <span class="highlight">Q E</span> 旋转视角
+        </div>
+    </div>
+    <script type="module">
+        import * as THREE from '/assets/_shared/three/build/three.module.min.js';
+
+        // State initialization
+        window.__arena_state = {
+            gamePhase: 1,
+            area: "王家墓城",
+            playerPosition: { x: 0, y: 0, z: 0 },
+            moveSpeed: 6,
+            cameraYaw: 0
+        };
+
+        // Scene setup
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x050505);
+        scene.fog = new THREE.FogExp2(0x050505, 0.04);
+
+        // Camera setup
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 100);
+        window.__arena_state.cameraYaw = Math.PI;
+
+        // Renderer setup
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        document.body.appendChild(renderer.domElement);
+
+        // Lighting
+        const ambientLight = new THREE.AmbientLight(0x222222);
+        scene.add(ambientLight);
+
+        const dirLight = new THREE.DirectionalLight(0x555566, 1.5);
+        dirLight.position.set(-10, 20, 10);
+        dirLight.castShadow = true;
+        dirLight.shadow.camera.top = 25;
+        dirLight.shadow.camera.bottom = -25;
+        dirLight.shadow.camera.left = -20;
+        dirLight.shadow.camera.right = 20;
+        dirLight.shadow.bias = -0.001;
+        scene.add(dirLight);
+
+        const pointLight = new THREE.PointLight(0xffaa55, 1, 20);
+        pointLight.position.set(0, 5, 0);
+        scene.add(pointLight);
+
+        // Environment creation
+        const envGroup = new THREE.Group();
+        scene.add(envGroup);
+
+        // Floor (30x40)
+        const floorGeo = new THREE.BoxGeometry(30, 0.5, 40);
+        const floorMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.8 });
+        const floor = new THREE.Mesh(floorGeo, floorMat);
+        floor.position.y = -0.25;
+        floor.receiveShadow = true;
+        envGroup.add(floor);
+
+        // Stone Door
+        const doorGeo = new THREE.BoxGeometry(8, 6, 1);
+        const doorMat = new THREE.MeshStandardMaterial({ color: 0x2a2a2a, roughness: 0.9 });
+        const door = new THREE.Mesh(doorGeo, doorMat);
+        door.position.set(0, 3, -19.5);
+        door.castShadow = true;
+        door.receiveShadow = true;
+        envGroup.add(door);
+
+        // Sarcophagi and Tombstones
+        const sarcophagusGeo = new THREE.BoxGeometry(2, 1, 3.5);
+        const sarcophagusMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 0.7 });
+
+        const tombstoneGeo = new THREE.BoxGeometry(1.2, 2.5, 0.3);
+        const tombstoneMat = new THREE.MeshStandardMaterial({ color: 0xcfb53b, roughness: 0.4, metalness: 0.6 });
+
+        const zPositions = [-12, -4, 4, 12];
+        const xPositions = [-7, 7];
+
+        for (let x of xPositions) {
+            for (let z of zPositions) {
+                const sarc = new THREE.Mesh(sarcophagusGeo, sarcophagusMat);
+                sarc.position.set(x, 0.5, z);
+                sarc.castShadow = true;
+                sarc.receiveShadow = true;
+                envGroup.add(sarc);
+
+                const tomb = new THREE.Mesh(tombstoneGeo, tombstoneMat);
+                tomb.position.set(x, 1.25, z - 2);
+                tomb.castShadow = true;
+                tomb.receiveShadow = true;
+                envGroup.add(tomb);
+            }
+        }
+
+        // Player (Remains Hunter)
+        const player = new THREE.Group();
+        player.position.set(0, 0, 16);
+        scene.add(player);
+
+        // Player Body
+        const bodyGeo = new THREE.CapsuleGeometry(0.4, 1.0, 4, 16);
+        const bodyMat = new THREE.MeshStandardMaterial({ color: 0x333333, roughness: 0.6 });
+        const body = new THREE.Mesh(bodyGeo, bodyMat);
+        body.position.y = 0.9;
+        body.castShadow = true;
+        player.add(body);
+
+        // Player Head
+        const headGeo = new THREE.SphereGeometry(0.3, 16, 16);
+        const headMat = new THREE.MeshStandardMaterial({ color: 0xaaaaaa, roughness: 0.5 });
+        const head = new THREE.Mesh(headGeo, headMat);
+        head.position.y = 1.9;
+        head.castShadow = true;
+        player.add(head);
+
+        // Holy Relic Container (on back)
+        const relicGeo = new THREE.CylinderGeometry(0.2, 0.2, 1.4, 16);
+        const relicMat = new THREE.MeshStandardMaterial({ color: 0xcfb53b, roughness: 0.3, metalness: 0.8 });
+        const relic = new THREE.Mesh(relicGeo, relicMat);
+        relic.position.set(0, 1.1, 0.4);
+        relic.castShadow = true;
+        player.add(relic);
+
+        // Input handling
+        const keys = { w: false, a: false, s: false, d: false, q: false, e: false };
+        window.addEventListener('keydown', (e) => {
+            const k = e.key.toLowerCase();
+            if (keys.hasOwnProperty(k)) keys[k] = true;
+        });
+        window.addEventListener('keyup', (e) => {
+            const k = e.key.toLowerCase();
+            if (keys.hasOwnProperty(k)) keys[k] = false;
+        });
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // Game Loop
+        const clock = new THREE.Clock();
+        const moveSpeed = 6;
+        const camRotateSpeed = 2.0;
+        const playerRadius = 0.4;
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const dt = Math.min(clock.getDelta(), 0.1);
+
+            // Camera Rotation
+            if (keys.q) window.__arena_state.cameraYaw += camRotateSpeed * dt;
+            if (keys.e) window.__arena_state.cameraYaw -= camRotateSpeed * dt;
+
+            // Normalize camera yaw to keep it clean
+            const yaw = window.__arena_state.cameraYaw;
+
+            // Player Movement
+            let inputX = (keys.d ? 1 : 0) - (keys.a ? 1 : 0);
+            let inputZ = (keys.s ? 1 : 0) - (keys.w ? 1 : 0);
+
+            if (inputX !== 0 || inputZ !== 0) {
+                const dir = new THREE.Vector2(inputX, inputZ).normalize();
+
+                const moveX = dir.x * Math.cos(yaw) + dir.y * Math.sin(yaw);
+                const moveZ = -dir.x * Math.sin(yaw) + dir.y * Math.cos(yaw);
+
+                player.position.x += moveX * moveSpeed * dt;
+                player.position.z += moveZ * moveSpeed * dt;
+
+                // Player Rotation (smooth or instant)
+                player.rotation.y = Math.atan2(moveX, moveZ);
+            }
+
+            // Collision Constraints (30x40 area, centered at 0,0)
+            const minX = -15 + playerRadius;
+            const maxX = 15 - playerRadius;
+            const minZ = -20 + playerRadius;
+            const maxZ = 20 - playerRadius;
+
+            if (player.position.x < minX) player.position.x = minX;
+            if (player.position.x > maxX) player.position.x = maxX;
+            if (player.position.z < minZ) player.position.z = minZ;
+            if (player.position.z > maxZ) player.position.z = maxZ;
+
+            // Door Collision
+            const doorZ = -19;
+            const doorMaxX = 4 + playerRadius;
+            const doorMinX = -4 - playerRadius;
+            if (player.position.z < doorZ + playerRadius && player.position.x > doorMinX && player.position.x < doorMaxX) {
+                player.position.z = doorZ + playerRadius;
+            }
+
+            // Update Camera Position
+            const camDist = 8;
+            const camHeight = 4.5;
+            camera.position.x = player.position.x + camDist * Math.sin(yaw);
+            camera.position.z = player.position.z + camDist * Math.cos(yaw);
+            camera.position.y = player.position.y + camHeight;
+            camera.lookAt(player.position.x, player.position.y + 1.2, player.position.z);
+
+            // Export State
+            window.__arena_state.playerPosition.x = player.position.x;
+            window.__arena_state.playerPosition.y = player.position.y;
+            window.__arena_state.playerPosition.z = player.position.z;
+            window.__arena_state.cameraYaw = yaw;
+
+            renderer.render(scene, camera);
+        }
+
+        animate();
+    </script>
+</body>
+</html>
