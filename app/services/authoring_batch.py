@@ -385,10 +385,23 @@ async def _draft_adapter_is_eligible(adapter_id: str) -> bool:
     return bool(availability.eligible and availability.version)
 
 
+async def _ensure_dynamic_adapter_specs(adapter_ids: list[str]) -> None:
+    """Load the dynamic model catalog when a fresh process has none yet.
+
+    CLI invocations start with an empty dynamic-adapter cache; a plain refresh
+    adopts a running dsh web service, and a second force-refresh may start one
+    so requested model adapters resolve without a prior web-UI visit.
+    """
+    await authoring_adapters.refresh_authoring_model_specs()
+    if any(authoring_adapters.get_authoring_adapter_spec(adapter_id) is None for adapter_id in adapter_ids):
+        await authoring_adapters.refresh_authoring_model_specs(force_refresh=True)
+
+
 async def start_batch(db: AsyncSession, request: AuthoringBatchStartRequest) -> dict:
     target_ids = list(dict.fromkeys(request.target_adapter_ids))
     if len(target_ids) != len(request.target_adapter_ids):
         raise AuthoringBatchError("duplicate_adapter")
+    await _ensure_dynamic_adapter_specs([request.parser_adapter_id, *target_ids])
     if not await _adapter_is_eligible(request.parser_adapter_id, parser=True):
         raise AuthoringBatchError("parser_adapter_unavailable")
     for adapter_id in target_ids:
@@ -456,6 +469,7 @@ async def start_draft_batch(
         raise AuthoringBatchError("stale_revision")
     if draft.validation_status != "ready" or task_authoring.blocking_issues(task_authoring._issues_from_draft(draft)):
         raise AuthoringBatchError("draft_not_ready")
+    await _ensure_dynamic_adapter_specs(target_ids)
     total_rounds = request.through_round or len(draft.rounds)
     if total_rounds > len(draft.rounds):
         raise AuthoringBatchError("source_round_not_found")

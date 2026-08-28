@@ -70,6 +70,7 @@ class AuthoringAdapterSpec:
     acp_mode_id: str | None = None
     selected_model_id: str | None = None
     selected_model_provider: str | None = None
+    dsh_preset: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -671,6 +672,9 @@ class Settings(BaseSettings):
     cli_timeout: int = 3600
     # Seconds an authoring harness may remain without assistant-output activity.
     authoring_attempt_wall_timeout_seconds: int = Field(default=3600, ge=1, le=86400)
+    # Arena-owned ``dsh web`` service: persistent authoring conversations live there.
+    dsh_web_port: int = Field(default=3082, ge=1024, le=65535)
+    dsh_web_home: Path = Path("./data/dsh-web-home")
     # Bytes retained from authoring harness output; the UI contract caps this at 24 KiB.
     authoring_log_max_bytes: int = Field(default=24576, ge=1024, le=24576)
     # Aggregate regular-file bytes eligible for one published authoring checkpoint.

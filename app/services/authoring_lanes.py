@@ -627,6 +627,7 @@ def _adapter_snapshot(spec: AuthoringAdapterSpec, version: str) -> dict:
         "acp_mode_id": spec.acp_mode_id,
         "selected_model_id": spec.selected_model_id,
         "selected_model_provider": spec.selected_model_provider,
+        "dsh_preset": spec.dsh_preset,
         "binary": spec.binary,
         "argv": list(spec.argv),
         "prompt_transport": spec.prompt_transport,

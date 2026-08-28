@@ -475,23 +475,22 @@ async def _acp_choices(base: AuthoringAdapterSpec, argv: tuple[str, ...]) -> tup
         shutil.rmtree(probe_directory, ignore_errors=True)
 
 
-async def _dsh_specs(base: AuthoringAdapterSpec) -> tuple[AuthoringAdapterSpec, ...]:
-    url = os.environ.get("DSH_WEB_URL", "http://127.0.0.1:3081").rstrip("/")
-    request = {
-        "type": "client-request",
-        "rpcId": str(uuid.uuid4()),
-        "method": "llm.models",
-        "payload": {},
-    }
-    async with httpx.AsyncClient(timeout=CURSOR_MODEL_TIMEOUT_SECONDS, follow_redirects=False) as client:
-        response = await client.post(f"{url}/api/llm.models", json=request)
-        response.raise_for_status()
-        payload = response.json()
-    groups = payload.get("result", {}).get("value", {}).get("groups") if isinstance(payload, dict) else None
+DSH_PRESET_VARIANTS = (("standard", "标准"), ("minimal", "极简"))
+
+
+async def _dsh_specs(base: AuthoringAdapterSpec, *, allow_spawn: bool = False) -> tuple[AuthoringAdapterSpec, ...]:
+    from app.services import dsh_web
+
+    try:
+        client = await dsh_web.dsh_web_client(binary=base.binary, spawn=allow_spawn)
+        catalog = await client.model_catalog()
+    except dsh_web.DshWebError:
+        return ()
+    groups = catalog.get("groups") if isinstance(catalog, dict) else None
     if not isinstance(groups, list):
         return ()
     specs: list[AuthoringAdapterSpec] = []
-    seen: set[tuple[str, str]] = set()
+    seen: set[tuple[str, str, str]] = set()
     for group in groups:
         provider_id = group.get("id") if isinstance(group, dict) else None
         provider_name = group.get("name") if isinstance(group, dict) else None
@@ -506,17 +505,21 @@ async def _dsh_specs(base: AuthoringAdapterSpec) -> tuple[AuthoringAdapterSpec, 
             if choice is None or (provider_id, choice[0]) in seen:
                 continue
             model_id, label = choice
-            seen.add((provider_id, model_id))
-            identity = f"{provider_id}\0{model_id}"
-            specs.append(replace(
-                base,
-                id=f"deepseek-harness+model-{hashlib.sha256(identity.encode('utf-8')).hexdigest()[:16]}",
-                display_name=f"DeepSeek Harness + {provider_name or provider_id} / {label}",
-                selected_model_id=model_id,
-                selected_model_provider=provider_id,
-            ))
-            if len(specs) == 256:
-                return tuple(specs)
+            for preset_id, preset_label in DSH_PRESET_VARIANTS:
+                if (provider_id, model_id, preset_id) in seen:
+                    continue
+                seen.add((provider_id, model_id, preset_id))
+                identity = f"{provider_id}\0{model_id}\0{preset_id}"
+                specs.append(replace(
+                    base,
+                    id=f"deepseek-harness+model-{hashlib.sha256(identity.encode('utf-8')).hexdigest()[:16]}",
+                    display_name=f"DeepSeek Harness + {provider_name or provider_id} / {label}（{preset_label}）",
+                    selected_model_id=model_id,
+                    selected_model_provider=provider_id,
+                    dsh_preset=preset_id,
+                ))
+                if len(specs) == 256:
+                    return tuple(specs)
     return tuple(specs)
 
 
@@ -530,7 +533,8 @@ async def refresh_authoring_model_specs(*, force_refresh: bool = False) -> dict[
     cache_key = (
         configured,
         bool(cursor_cloud.api_key()),
-        os.environ.get("DSH_WEB_URL", ""),
+        settings.dsh_web_port,
+        str(settings.dsh_web_home),
         id(_start_owned_probe),
         id(acp_provider.discover_models),
     )
@@ -560,7 +564,9 @@ async def refresh_authoring_model_specs(*, force_refresh: bool = False) -> dict[
             tasks.append(safe(_acp_choices(by_family[family], command)))
     for family, factory in (
         ("codex", lambda: _codex_choices(by_family["codex"])),
-        ("deepseek-harness", lambda: _dsh_specs(by_family["deepseek-harness"])),
+        # A plain listing only adopts an already-running dsh web service; the
+        # explicit force-refresh path may start one so the picker can fill.
+        ("deepseek-harness", lambda: _dsh_specs(by_family["deepseek-harness"], allow_spawn=force_refresh)),
     ):
         if family in by_family:
             task_names.append(family)

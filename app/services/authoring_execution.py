@@ -3,6 +3,7 @@
 import asyncio
 import codecs
 from collections import deque
+import contextlib
 import hashlib
 import json
 import os
@@ -132,9 +133,6 @@ _LIVE_ATTEMPTS: dict[str, _LiveAttempt] = {}
 _RUNNER_LOOP: asyncio.AbstractEventLoop | None = None
 _RUNNER_READY = threading.Event()
 _RUNNER_LOCK = threading.Lock()
-_DSH_ASSISTANT_EVENT_TYPES = frozenset({"assistant/chunk", "assistant/message"})
-
-
 class _InactivityHeartbeat:
     def __init__(self) -> None:
         self.last_activity = asyncio.get_running_loop().time()
@@ -145,58 +143,6 @@ class _InactivityHeartbeat:
         self.last_activity = asyncio.get_running_loop().time()
         self.generation += 1
         self.changed.set()
-
-
-def _dsh_session_root(state_directory: Path, attempt_id: str) -> Path:
-    root = (state_directory / "dsh-sessions" / attempt_id).resolve()
-    if not root.is_relative_to(state_directory.resolve()):
-        raise AuthoringExecutionError("workspace_invalid")
-    return root
-
-
-def _filesystem_path(path: Path) -> Path:
-    resolved = path.resolve()
-    if os.name == "nt" and not str(resolved).startswith("\\\\?\\"):
-        return Path("\\\\?\\" + str(resolved))
-    return resolved
-
-
-async def _monitor_dsh_assistant_activity(root: Path, heartbeat: _InactivityHeartbeat) -> None:
-    offsets: dict[Path, int] = {}
-    tails: dict[Path, bytes] = {}
-    scan_root = _filesystem_path(root)
-    resolved_root = scan_root.resolve()
-    while True:
-        try:
-            transcripts = list(scan_root.rglob("session.jsonl")) if scan_root.is_dir() and not scan_root.is_symlink() else []
-        except OSError:
-            transcripts = []
-        for transcript in transcripts:
-            try:
-                if transcript.is_symlink() or not transcript.is_file() or not transcript.resolve().is_relative_to(resolved_root):
-                    continue
-                size = transcript.stat().st_size
-                offset = offsets.get(transcript, 0)
-                if size < offset:
-                    offset, tails[transcript] = 0, b""
-                with transcript.open("rb") as stream:
-                    stream.seek(offset)
-                    appended = stream.read()
-                    offsets[transcript] = stream.tell()
-            except OSError:
-                continue
-            if not appended:
-                continue
-            records = (tails.get(transcript, b"") + appended).split(b"\n")
-            tails[transcript] = records.pop()
-            for record in records:
-                try:
-                    event = json.loads(record)
-                except (UnicodeDecodeError, json.JSONDecodeError):
-                    continue
-                if isinstance(event, dict) and event.get("type") in _DSH_ASSISTANT_EVENT_TYPES:
-                    heartbeat.touch()
-        await asyncio.sleep(0.2)
 
 
 async def _wait_until_complete_or_inactive(completion, heartbeat: _InactivityHeartbeat, timeout: float) -> None:
@@ -252,6 +198,8 @@ def _submit_attempt(coroutine):
 
 async def shutdown_authoring_execution() -> None:
     """Stop every owned tree before the control service releases its data paths."""
+    from app.services.dsh_web import shutdown_dsh_web_service
+
     live_attempts = list(_LIVE_ATTEMPTS.values())
     for live in live_attempts:
         if live.tree is not None:
@@ -280,6 +228,8 @@ async def shutdown_authoring_execution() -> None:
     # concurrent.futures marks cancellation before the runner's finally block
     # has disposed its isolated SQLite handle; let that cleanup finish.
     await asyncio.sleep(0.1)
+    with contextlib.suppress(Exception):
+        await shutdown_dsh_web_service()
 
 
 def _now() -> datetime:
@@ -388,6 +338,8 @@ async def _prompt_with_history(
     lane_set: AuthoringLaneSet,
     lane_id: str,
     position: int,
+    *,
+    include_transcripts: bool = True,
 ) -> str:
     current = _round_prompt(lane_set, position)
     if position == 1:
@@ -411,22 +363,32 @@ async def _prompt_with_history(
         "do not edit, delete, rename, or add files inside those directories.",
         f"Create the new deliverable at rounds/cp{position}/index.html. You may read prior outputs "
         "and add files outside the immutable prior-round directories when the current task needs them.",
-        "Historical agent messages below are context only; the current-round task is authoritative.",
     ]
-    for previous_position in range(1, position):
-        sections.extend((
-            "",
-            f"## Previous round {previous_position} user task",
-            "",
-            _round_prompt(lane_set, previous_position),
-        ))
-        messages = _agent_history(attempts.get(previous_position).log_tail_json) if previous_position in attempts else []
-        sections.extend((
-            "",
-            f"## Previous round {previous_position} Agent messages",
-            "",
-            "\n\n".join(messages) if messages else "(No retained Agent message.)",
-        ))
+    if include_transcripts:
+        sections.append(
+            "Historical agent messages below are context only; the current-round task is authoritative."
+        )
+        for previous_position in range(1, position):
+            sections.extend((
+                "",
+                f"## Previous round {previous_position} user task",
+                "",
+                _round_prompt(lane_set, previous_position),
+            ))
+            messages = _agent_history(attempts.get(previous_position).log_tail_json) if previous_position in attempts else []
+            sections.extend((
+                "",
+                f"## Previous round {previous_position} Agent messages",
+                "",
+                "\n\n".join(messages) if messages else "(No retained Agent message.)",
+            ))
+    else:
+        # The live agent session already carries every previous round as real
+        # conversation history; only the checkpoint-restoration rules matter.
+        sections.append(
+            "This is one continuing conversation: earlier rounds remain in your own message history, "
+            "and the current-round task is authoritative."
+        )
     sections.extend(("", f"# Current round {position} task", "", current))
     return "\n".join(sections)
 
@@ -449,39 +411,13 @@ def _snapshot_invocation(
     if workspace.is_symlink() or not workspace.is_dir():
         raise AuthoringExecutionError("workspace_invalid")
     env = {key: os.environ[key] for key in allowlist if key in os.environ}
-    selected_model_id = snapshot.get("selected_model_id")
-    selected_model_provider = snapshot.get("selected_model_provider")
-    if snapshot.get("id", "").startswith("deepseek-harness+"):
-        if not attempt_id:
-            raise AuthoringExecutionError("adapter_unavailable")
-        state_directory = (workspace.parent / "state").resolve()
-        if not state_directory.is_relative_to(workspace.parent.resolve()):
-            raise AuthoringExecutionError("workspace_invalid")
-        state_directory.mkdir(parents=True, exist_ok=True)
-        patch_rows = [{
-            "id": "session-persistence-jsonl",
-            "config": {
-                "root": str(_dsh_session_root(state_directory, attempt_id)),
-                "compression": "none",
-                "packChunks": False,
-            },
-        }]
-        if selected_model_id is not None:
-            if (
-                not isinstance(selected_model_id, str) or not selected_model_id or len(selected_model_id) > 200
-                or not isinstance(selected_model_provider, str) or not selected_model_provider or len(selected_model_provider) > 200
-                or any(ord(character) < 32 for character in selected_model_id + selected_model_provider)
-            ):
-                raise AuthoringExecutionError("adapter_unavailable")
-            patch_rows.append({
-                "id": "agent-default-model",
-                "config": {"provider": selected_model_provider, "model": selected_model_id},
-            })
-        dsh_patch = state_directory / f"dsh-attempt-{attempt_id}.patch.yml"
-        temporary = state_directory / f".{dsh_patch.name}-{os.getpid()}.tmp"
-        temporary.write_text(json.dumps(patch_rows, ensure_ascii=False), encoding="utf-8")
-        os.replace(temporary, dsh_patch)
-        argv = [*argv, "--patch", str(dsh_patch)]
+    is_dsh = snapshot.get("id", "").startswith("deepseek-harness+")
+    if is_dsh:
+        # DeepSeek Harness rounds run through the arena-owned dsh web service
+        # (one persistent conversation per lane); no CLI process is spawned, so
+        # the invocation recorded here is provenance, not a launch command.
+        binary, argv = authoring_adapters.resolve_authoring_command(binary, list(argv), env)
+        return binary, argv, env, None
     explicit_parameters = {
         name: item["value"]
         for name, item in lane.generation_parameters_json.items()
@@ -518,7 +454,6 @@ async def _run_owned_process(
     on_tree=None,
     on_output=None,
     line_sink=None,
-    assistant_activity_root: Path | None = None,
 ) -> tuple[int | None, list[str], int, int, bool]:
     """Run one explicitly-owned tree and expose it only to its live attempt."""
     spec = OwnedProcessSpec(
@@ -552,17 +487,11 @@ async def _run_owned_process(
     async def drain(stream) -> None:
         while chunk := await stream.read(4096):
             collector.feed(chunk)
-            if assistant_activity_root is None:
-                heartbeat.touch()
+            heartbeat.touch()
             if on_output is not None:
                 on_output(collector.snapshot())
 
     readers = [asyncio.create_task(drain(process.stdout)), asyncio.create_task(drain(process.stderr))]
-    activity_monitor = (
-        asyncio.create_task(_monitor_dsh_assistant_activity(assistant_activity_root, heartbeat))
-        if assistant_activity_root is not None
-        else None
-    )
     completion = asyncio.gather(process.wait(), *readers)
     timed_out = False
     try:
@@ -576,9 +505,6 @@ async def _run_owned_process(
         await asyncio.gather(completion, return_exceptions=True)
         raise
     finally:
-        if activity_monitor is not None:
-            activity_monitor.cancel()
-            await asyncio.gather(activity_monitor, return_exceptions=True)
         for reader in readers:
             if not reader.done():
                 reader.cancel()
@@ -882,6 +808,8 @@ async def _run_attempt(
     acp_model_id: str | None,
     acp_mode_id: str | None,
     selected_model_id: str | None,
+    dsh_preset: str | None,
+    selected_model_provider: str | None,
     round_position: int,
     predecessor_checkpoint_id: str | None,
     prompt_sha256: str,
@@ -982,22 +910,88 @@ async def _run_attempt(
                 set_output((lines, line_count, byte_count, truncated))
                 raise AuthoringExecutionError(error.code) from error
         else:
-            assistant_activity_root = (
-                _dsh_session_root(state_directory, attempt_id)
-                if adapter_identity.startswith("deepseek-harness+")
-                else None
-            )
-            result = await _run_owned_process(
-                binary,
-                argv,
-                workspace,
-                env,
-                stdin,
-                on_tree=set_tree,
-                on_output=set_output,
-                line_sink=write_full_log,
-                assistant_activity_root=assistant_activity_root,
-            )
+            is_dsh = adapter_identity.startswith("deepseek-harness+")
+            if is_dsh:
+                from app.services import dsh_web
+
+                set_tree(None)
+                preset = dsh_preset or "standard"
+                session_id = dsh_web.lane_session_id(lane_id)
+                client = None
+                since_seq = -1
+                prompt_sent = False
+                turn = final_seq = None
+                trace: list[dict] = []
+                # One reconnect pass: the dsh web service is disposable (its
+                # sessions persist on disk), so a dead service is respawned and
+                # the same conversation continues instead of failing the round.
+                for reconnect in range(2):
+                    try:
+                        if client is None:
+                            client = await dsh_web.dsh_web_client(binary=binary or "dsh")
+                        await client.ensure_session(session_id, str(workspace.resolve()), preset)
+                        if selected_model_id and selected_model_provider:
+                            await client.select_model(session_id, selected_model_provider, selected_model_id)
+                        baseline = await client.session_row(session_id)
+                        baseline_seq = int(baseline.get("projections", {}).get("asOfSeq", -1)) if baseline else -1
+                        if not prompt_sent:
+                            if reconnect and baseline_seq > since_seq:
+                                # The earlier prompt reached the service before
+                                # the connection broke; never send it twice.
+                                prompt_sent = True
+                            else:
+                                since_seq = baseline_seq
+                                await client.prompt(session_id, prompt, request_id=f"arena-{attempt_id}")
+                                prompt_sent = True
+                        final_seq = await client.wait_turn(
+                            session_id,
+                            inactivity_seconds=settings.authoring_attempt_wall_timeout_seconds,
+                        )
+                        turn = await client.read_turn(session_id, final_seq)
+                        trace = await client.read_trace(session_id, final_seq, since_seq)
+                        break
+                    except dsh_web.DshWebError as error:
+                        if reconnect == 0 and error.code in {
+                            "service_unreachable", "service_not_running", "service_unauthorized",
+                        }:
+                            client = None
+                            continue
+                        raise AuthoringExecutionError(error.code) from error
+                    except asyncio.CancelledError:
+                        if client is not None:
+                            await client.cancel(session_id)
+                        raise
+                assert turn is not None and final_seq is not None
+                for entry in trace:
+                    write_full_log(json.dumps({"type": "arena_dsh_trace", **entry}, ensure_ascii=False))
+                write_full_log(json.dumps({
+                    "type": "arena_dsh_turn",
+                    "session_id": session_id,
+                    "preset": preset,
+                    "seq": final_seq,
+                    "reason": turn.reason,
+                }, ensure_ascii=False))
+                text = turn.text
+                log_lines = [text] if text else []
+                result = (
+                    0 if turn.reason == "completed" else 1,
+                    log_lines,
+                    len(text),
+                    len(text.encode("utf-8", errors="replace")),
+                    False,
+                )
+                set_output((log_lines, len(log_lines), len(text), False))
+            else:
+                result = await _run_owned_process(
+                    binary,
+                    argv,
+                    workspace,
+                    env,
+                    stdin,
+                    on_tree=set_tree,
+                    on_output=set_output,
+                    line_sink=write_full_log,
+                )
         if execution_mode == "cursor_cloud":
             for line in result[1]:
                 write_full_log(line)
@@ -1103,7 +1097,12 @@ async def start_round_attempt(db: AsyncSession, draft_id: str, lane_set_id: str,
         await db.flush()
     if execution.state_generation != expected_state_generation or execution.status not in {"ready", "succeeded", "failed", "cancelled", "timed_out", "interrupted"} or execution.next_round_position != round_position:
         raise AuthoringExecutionError("stale_state")
-    prompt = await _prompt_with_history(db, lane_set, lane.id, round_position)
+    lane_snapshot = lane.adapter_snapshot_json if isinstance(lane.adapter_snapshot_json, dict) else {}
+    dsh_history_in_session = str(lane_snapshot.get("id", "")).startswith("deepseek-harness+")
+    prompt = await _prompt_with_history(
+        db, lane_set, lane.id, round_position,
+        include_transcripts=not dsh_history_in_session,
+    )
     ordinal = (await db.scalar(select(func.count(AuthoringRoundAttempt.id)).where(AuthoringRoundAttempt.lane_id == lane.id, AuthoringRoundAttempt.round_position == round_position))) + 1
     predecessor = (await db.scalar(select(AuthoringCheckpoint).where(AuthoringCheckpoint.lane_id == lane.id, AuthoringCheckpoint.round_position == round_position - 1))) if round_position > 1 else None
     workspace, checkpoints = _lane_paths(lane_set.id, lane.ordinal)
@@ -1164,6 +1163,8 @@ async def start_round_attempt(db: AsyncSession, draft_id: str, lane_set_id: str,
         acp_model_id=snapshot.get("acp_model_id"),
         acp_mode_id=snapshot.get("acp_mode_id"),
         selected_model_id=snapshot.get("selected_model_id"),
+        dsh_preset=snapshot.get("dsh_preset"),
+        selected_model_provider=snapshot.get("selected_model_provider"),
         round_position=round_position,
         predecessor_checkpoint_id=attempt.predecessor_checkpoint_id,
         prompt_sha256=attempt.prompt_sha256,

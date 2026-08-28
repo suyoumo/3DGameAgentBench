@@ -463,7 +463,7 @@ class AuthoringPromptIsolationTests(_AuthoringExecutionFixture):
         self.assertEqual(env["KIMI_MODEL_TEMPERATURE"], "0.4")
         self.assertIsNone(stdin)
 
-    def test_deepseek_selected_model_is_applied_with_lane_local_patch(self):
+    def test_deepseek_invocation_records_provenance_without_a_spawned_process(self):
         from app.services import authoring_execution
 
         lane_root = self.root / "dsh-lane"
@@ -485,27 +485,17 @@ class AuthoringPromptIsolationTests(_AuthoringExecutionFixture):
             generation_parameters_json={},
         )
         with patch("app.services.authoring_adapters.resolve_authoring_command", side_effect=lambda binary, argv, env: (binary, argv)):
-            _, argv, _, stdin = authoring_execution._snapshot_invocation(
+            binary, argv, env, stdin = authoring_execution._snapshot_invocation(
                 lane, workspace, "build", attempt_id="attempt-123",
             )
-        patch_path = Path(argv[argv.index("--patch") + 1])
-        self.assertTrue(patch_path.is_relative_to(lane_root / "state"))
-        patch_rows = json.loads(patch_path.read_text(encoding="utf-8"))
-        self.assertEqual(patch_rows, [
-            {
-                "id": "session-persistence-jsonl",
-                "config": {
-                    "root": str(lane_root / "state" / "dsh-sessions" / "attempt-123"),
-                    "compression": "none",
-                    "packChunks": False,
-                },
-            },
-            {
-                "id": "agent-default-model",
-                "config": {"provider": "deepseek-official", "model": "deepseek-v4-pro"},
-            },
-        ])
-        self.assertEqual(argv[-1], "build")
+        # DeepSeek Harness rounds run through the arena-owned dsh web service:
+        # no patch overlay, no persistent flags, and no prompt on the argv — the
+        # recorded invocation is provenance only.
+        self.assertEqual(binary, "dsh")
+        self.assertEqual(argv, ["--profile", "headless"])
+        self.assertNotIn("--patch", argv)
+        self.assertNotIn("--persistent", argv)
+        self.assertNotIn("build", argv)
         self.assertIsNone(stdin)
 
     def test_argv_prompt_runs_to_a_published_checkpoint_without_stdin(self):
@@ -789,58 +779,62 @@ class AuthoringExecutionQuotaTests(unittest.TestCase):
         self.assertTrue(log_result[4])
         self.assertLessEqual(sum(len(line.encode("utf-8")) + 1 for line in log_result[1]), 1024)
 
-    def test_dsh_timeout_resets_only_on_assistant_events(self):
-        from app.services import authoring_execution
-
-        program = (
-            "import json, pathlib, sys, time\n"
-            "path = pathlib.Path(sys.argv[1]) / sys.argv[3] / 'session' / 'session.jsonl'\n"
-            "path.parent.mkdir(parents=True)\n"
-            "path.write_text(json.dumps({'type': 'session'}) + '\\n', encoding='utf-8')\n"
-            "for _ in range(6):\n"
-            " time.sleep(.25)\n"
-            " with path.open('a', encoding='utf-8') as stream:\n"
-            "  stream.write(json.dumps({'type': sys.argv[2]}) + '\\n')\n"
-            "time.sleep(.25)\n"
-        )
+    def test_dsh_web_watchdog_resets_on_event_progress_and_times_out_when_frozen(self):
+        from app.services import dsh_web
 
         async def run():
-            with tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                long_project_name = "project-" + "x" * 180
-                with patch.object(
-                    authoring_execution,
-                    "settings",
-                    SimpleNamespace(authoring_attempt_wall_timeout_seconds=1, authoring_log_max_bytes=1024),
-                    create=True,
-                ):
-                    assistant_result = await authoring_execution._run_owned_process(
-                        sys.executable,
-                        [
-                            "-c", program,
-                            str(authoring_execution._filesystem_path(root / "assistant")),
-                            "assistant/chunk", long_project_name,
-                        ],
-                        Path.cwd(), {}, b"",
-                        assistant_activity_root=root / "assistant",
-                    )
-                    tool_result = await authoring_execution._run_owned_process(
-                        sys.executable,
-                        [
-                            "-c", program,
-                            str(authoring_execution._filesystem_path(root / "tool")),
-                            "tool/result", long_project_name,
-                        ],
-                        Path.cwd(), {}, b"",
-                        assistant_activity_root=root / "tool",
-                    )
-                if os.name == "nt":
-                    shutil.rmtree(authoring_execution._filesystem_path(root))
-                return assistant_result, tool_result
+            client = dsh_web.DshWebClient.__new__(dsh_web.DshWebClient)
+            progress = [
+                {"running": True, "projections": {"asOfSeq": 10}},
+                {"running": True, "projections": {"asOfSeq": 11}},
+                {"running": False, "projections": {"asOfSeq": 12}},
+            ]
 
-        assistant_result, tool_result = asyncio.run(run())
-        self.assertEqual(assistant_result[0], 0)
-        self.assertIsNone(tool_result[0])
+            async def advancing(session_id):
+                return progress.pop(0)
+
+            client.session_row = advancing
+            with patch.object(dsh_web, "POLL_INTERVAL_SECONDS", 0.01):
+                final = await client.wait_turn("session-x", inactivity_seconds=5.0, quiet_seconds=0.0)
+                self.assertEqual(final, 12)
+
+            frozen = {"running": True, "projections": {"asOfSeq": 30}}
+
+            async def stalled(session_id):
+                return frozen
+
+            client.session_row = stalled
+            with patch.object(dsh_web, "POLL_INTERVAL_SECONDS", 0.01):
+                with self.assertRaises(dsh_web.DshWebError) as caught:
+                    await client.wait_turn("session-x", inactivity_seconds=0.05, quiet_seconds=0.0)
+                self.assertEqual(caught.exception.code, "wall_timeout")
+
+        asyncio.run(run())
+
+    def test_dsh_web_read_turn_extracts_last_assistant_text_and_reason(self):
+        from app.services import dsh_web
+
+        page = {
+            "records": [
+                {"type": "event", "event": {"type": "assistant/message", "data": {"message": {"content": [{"type": "text", "text": "partial"}]}}}},
+                {"type": "event", "event": {"type": "assistant/message", "data": {"message": {"content": [{"type": "text", "text": "final answer"}]}}}},
+                {"type": "event", "event": {"type": "turn/end", "data": {"reason": {"kind": "completed"}}}},
+            ]
+        }
+
+        async def run():
+            client = dsh_web.DshWebClient.__new__(dsh_web.DshWebClient)
+
+            async def rpc(namespace, method, args):
+                self.assertEqual((namespace, method), ("session", "page"))
+                return page
+
+            client.rpc = rpc
+            return await client.read_turn("session-x", 42)
+
+        turn = asyncio.run(run())
+        self.assertEqual(turn.text, "final answer")
+        self.assertEqual(turn.reason, "completed")
 
 
 class AuthoringExecutionLogSecurityTests(_AuthoringExecutionFixture):
@@ -1593,3 +1587,55 @@ class AuthoringRecoveryTests(_AuthoringExecutionFixture):
             self.assertEqual(statuses[second["id"]], "succeeded")
 
         asyncio.run(exercise())
+
+
+class DshWebTraceTests(unittest.TestCase):
+    def _page(self):
+        return {
+            "hasMore": False,
+            "records": [
+                {"type": "chunkrun", "startSeq": 5},
+                {"type": "event", "event": {"type": "tool/call", "seq": 4, "data": {
+                    "turn": 1, "step": 1, "name": "bash",
+                    "arguments": "{\"command\": \"ls\"}",
+                }}},
+                {"type": "event", "event": {"type": "tool/call", "seq": 10, "data": {
+                    "turn": 2, "step": 3, "name": "edit",
+                    "arguments": "x" * 2000,
+                }}},
+                {"type": "event", "event": {"type": "tool/result", "seq": 11, "data": {
+                    "turn": 2, "step": 3,
+                    "message": {"source": {"kind": "tool", "callId": "call-2"},
+                                "content": [{"type": "tool-result", "toolCallId": "call-2",
+                                             "content": [{"type": "text", "text": "done"}]}]},
+                }}},
+                {"type": "event", "event": {"type": "turn/end", "seq": 12, "data": {
+                    "reason": {"kind": "completed"},
+                }}},
+            ],
+        }
+
+    def test_trace_keeps_only_the_attempt_window_and_clips_payloads(self):
+        from app.services import dsh_web
+
+        page = self._page()
+
+        async def run():
+            client = dsh_web.DshWebClient.__new__(dsh_web.DshWebClient)
+
+            async def rpc(namespace, method, args):
+                self.assertEqual(args["request"]["throughSeq"], 12)
+                return page
+
+            client.rpc = rpc
+            return await client.read_trace("session-x", through_seq=12, since_seq=9, text_cap=100)
+
+        trace = asyncio.run(run())
+        kinds = [entry["event"] for entry in trace]
+        self.assertEqual(kinds, ["tool_call", "tool_result", "turn_end"])
+        self.assertEqual(trace[0]["name"], "edit")
+        self.assertTrue(trace[0]["arguments"].endswith("…"))
+        self.assertLessEqual(len(trace[0]["arguments"]), 101)
+        self.assertEqual(trace[1]["call_id"], "call-2")
+        self.assertEqual(trace[1]["result"], "done")
+        self.assertEqual(trace[2]["reason"], "completed")
