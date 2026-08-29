@@ -1,0 +1,23 @@
+"""Lightweight plugin metadata for hosts and package entry-point discovery."""
+
+from arena_authoring import __version__
+
+
+PLUGIN_ID = "arena-authoring"
+PROTOCOL_VERSION = 1
+
+
+def descriptor() -> dict:
+    return {
+        "id": PLUGIN_ID,
+        "version": __version__,
+        "kind": "sidecar-webapp",
+        "protocol_version": PROTOCOL_VERSION,
+        "capabilities": ["web-ui", "cli", "immutable-handoff"],
+        "serve_module": "arena_authoring.main",
+        "manifest_path": "/api/plugin/v1/manifest",
+        "health_path": "/api/plugin/v1/health",
+        "handoff_path_template": (
+            "/api/plugin/v1/handoffs/{draft_id}/{lane_set_id}/{version_id}"
+        ),
+    }

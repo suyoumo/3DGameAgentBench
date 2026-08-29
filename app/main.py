@@ -4,18 +4,15 @@ import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.config import resolve_control_origin, settings
-from app.database import async_session, get_db, init_db
-from app.routers import authoring_router, eval_router, model_router, leaderboard_router, suite_router, experiment_router
-from app.services.authoring_lanes import recover_authoring_lane_provisioning
-from app.services.authoring_execution import recover_authoring_execution
-from app.services.authoring_exports import recover_export_publications
-from app.services import authoring_batch, authoring_checkpoints, authoring_execution
+from app.config import settings
+from app.database import init_db
+from app.plugin_host import authoring_plugin
+from app.routers import eval_router, model_router, leaderboard_router, plugin_router, suite_router, experiment_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
@@ -47,11 +44,7 @@ async def lifespan(app: FastAPI):
     settings.sandbox_dir.mkdir(parents=True, exist_ok=True)
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     await init_db()
-    async with async_session() as db:
-        await recover_authoring_lane_provisioning(db, startup=True)
-        await recover_authoring_execution(db)
-    await authoring_batch.recover_batches()
-    await recover_export_publications(async_session)
+    await authoring_plugin.start()
     preview_server = None
     preview_thread = None
     if settings.preview_server_enabled:
@@ -83,8 +76,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
-        await authoring_batch.shutdown_batches()
-        await authoring_execution.shutdown_authoring_execution()
+        await authoring_plugin.stop()
         if preview_server and preview_thread:
             preview_server.should_exit = True
             await asyncio.to_thread(preview_thread.join, 5)
@@ -97,7 +89,7 @@ app.include_router(model_router.router)
 app.include_router(leaderboard_router.router)
 app.include_router(suite_router.router)
 app.include_router(experiment_router.router)
-app.include_router(authoring_router.router)
+app.include_router(plugin_router.router)
 
 
 @app.get("/api/runtime-config")
@@ -215,58 +207,6 @@ preview_app.add_api_route(
 )
 
 
-async def serve_authoring_checkpoint(
-    lane_set_id: str,
-    lane_id: str,
-    checkpoint_id: str,
-    file_path: str,
-    db=Depends(get_db),
-):
-    target = await authoring_checkpoints.resolve_checkpoint_file(
-        db,
-        lane_set_id,
-        lane_id,
-        checkpoint_id,
-        file_path,
-        lambda set_id, ordinal: authoring_execution._lane_paths(set_id, ordinal)[1],
-    )
-    if target is None:
-        return HTMLResponse("Not found", status_code=404)
-    media_types = {
-        ".html": "text/html", ".js": "application/javascript", ".mjs": "application/javascript",
-        ".css": "text/css", ".json": "application/json", ".png": "image/png", ".jpg": "image/jpeg",
-        ".jpeg": "image/jpeg", ".svg": "image/svg+xml", ".glb": "model/gltf-binary",
-        ".gltf": "model/gltf+json", ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".wav": "audio/wav",
-    }
-    # `frame-ancestors 'none'` made every published checkpoint unplayable: the control UI's
-    # sandboxed iframe got ERR_BLOCKED_BY_RESPONSE. Naming the control origin grants that one
-    # iframe framing permission and nothing else. Read per response so an operator can move the
-    # control port without an import-time constant.
-    #
-    # Inline script and style are permitted because a round's deliverable is a single
-    # `index.html`, and `default-src 'self'` refuses inline blocks outright, so an author's task
-    # could never execute. This concedes nothing that isolates the artifact: it is arbitrary
-    # untrusted code either way, and the same code in a sibling `.js` file would already run.
-    # Isolation rests on the separate origin, the parent's sandbox without `allow-same-origin`,
-    # and the network directives below, which stay at `'self'` so a checkpoint cannot reach any
-    # other host -- no exfiltration, no remote code.
-    policy = (
-        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
-        "base-uri 'none'; object-src 'none'; "
-        f"frame-ancestors {resolve_control_origin()}"
-    )
-    return FileResponse(
-        str(target),
-        media_type=media_types.get(target.suffix.lower(), "application/octet-stream"),
-        headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": policy},
-    )
-
-
-preview_app.add_api_route(
-    "/authoring-checkpoints/{lane_set_id}/{lane_id}/{checkpoint_id}/{file_path:path}",
-    serve_authoring_checkpoint,
-    methods=["GET", "HEAD"],
-)
 preview_app.include_router(experiment_router.files_router)
 preview_app.add_api_route("/assets/{file_path:path}", serve_assets, methods=["GET", "HEAD"])
 preview_app.add_api_route("/games", serve_games, methods=["GET", "HEAD"])
@@ -284,9 +224,6 @@ app.mount("/", StaticFiles(directory=str(static_dir), html=True), name="static")
 
 def cli():
     import uvicorn
-    # Uvicorn's Windows reload supervisor selects an event loop that cannot launch asyncio
-    # subprocesses. Authoring probes and builds require subprocess support, so the control
-    # service must run in the normal single-process event loop.
     uvicorn.run("app.main:app", host="0.0.0.0", port=settings.server_port, reload=False)
 
 

@@ -1,0 +1,25 @@
+{
+  "task_key": "3drpg_地下挽歌",
+  "title": "REQUIEM BELOW / 地下挽歌",
+  "branch": "test_1",
+  "adapter_id": "geminicli+gemini-3.1-p",
+  "adapter_version": "0.56.0",
+  "model": "gemini-3.1-p",
+  "environment_policy_id": "local-trusted-gemini-modelhub",
+  "batch_id": "5ece3d53-305c-4d47-ad11-2af8a7f55d42",
+  "target_id": "8454dbf3-dfe5-471a-9254-06eb5b2e7d5a",
+  "attempt_id": "0d0e0aee-fd28-4ef7-9637-68e5433c4059",
+  "checkpoint_id": "65cafd12-5add-4447-bacc-eed9d6e464aa",
+  "status": "succeeded",
+  "started_at_utc": "2026-08-25T14:20:03.835288Z",
+  "finished_at_utc": "2026-08-25T14:21:20.662864Z",
+  "exit_code": 0,
+  "completed_checkpoints": [
+    "cp1"
+  ],
+  "source_round_count": 7,
+  "archived_file_count": 1,
+  "original_html_sha256": "8a81f648e9062747477245978bed8a494a522a93ad2130b2456d1637087a24f7",
+  "archived_html_sha256": "ca511f28109cedb0565b7f6c96f62aa3d64ec429021402430eda50d296c73f7c",
+  "archive_normalization": "Replaced the run-local Three.js import with /assets/_shared/three/build/three.module.min.js, removed trailing whitespace, and added a final newline."
+}
