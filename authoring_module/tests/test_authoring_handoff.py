@@ -1,10 +1,12 @@
 import asyncio
 import json
+import tomllib
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from arena_authoring.services import authoring_exports
+from arena_authoring.plugin import descriptor
 from tests.test_authoring_export import AuthoringExportTracerTests
 
 
@@ -71,6 +73,26 @@ class AuthoringExportHandoffTracerTests(AuthoringExportTracerTests):
         self.assertNotIn("private_launch", json.dumps(payload, ensure_ascii=False))
         self.assertNotIn("frozen_source", payload)
 
+    def test_plugin_api_returns_verified_evaluation_handoff(self):
+        version_id = self._freeze_ready_version()
+        path = (
+            f"/api/plugin/v1/handoffs/{self.draft_id}/"
+            f"{self.lane_set_id}/{version_id}"
+        )
+        with patch(
+            "arena_authoring.services.authoring_exports.resolve_export_download",
+            new_callable=AsyncMock,
+            return_value=(Path("author-kit-safe.zip"), "author-kit-safe.zip"),
+        ):
+            response = self.client.get(path)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.assertEqual(payload["version_id"], version_id)
+        self.assertTrue(payload["evaluation_contract"]["display_title"])
+        self.assertIn("Round 1:", payload["evaluation_contract"]["prompt"])
+        self.assertTrue(payload["evaluation_contract"]["criteria"])
+
     def test_non_ready_or_wrong_aggregate_version_has_typed_recovery(self):
         version_id = self._freeze_ready_version()
 
@@ -105,11 +127,25 @@ class AuthoringExportHandoffTracerTests(AuthoringExportTracerTests):
 
 
 class AuthoringExportHandoffContractTests(unittest.TestCase):
+    def test_package_exposes_lightweight_plugin_descriptor(self):
+        root = Path(__file__).resolve().parents[1]
+        package = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+        self.assertEqual(
+            package["project"]["entry-points"]["arena.plugins"]["authoring"],
+            "arena_authoring.plugin:descriptor",
+        )
+        manifest = descriptor()
+        self.assertEqual(manifest["id"], "arena-authoring")
+        self.assertEqual(manifest["kind"], "sidecar-webapp")
+        self.assertEqual(manifest["protocol_version"], 1)
+
     def test_frontend_uses_host_event_instead_of_eval_database_coupling(self):
         root = Path(__file__).resolve().parents[1]
         source = (root / "arena_authoring" / "static" / "app.js").read_text(encoding="utf-8")
         models = (root / "arena_authoring" / "models.py").read_text(encoding="utf-8")
         self.assertIn("arena-authoring:handoff", source)
         self.assertIn("export_version_id", source)
+        self.assertIn("new URL(document.referrer).origin", source)
+        self.assertNotIn("postMessage({type: 'arena-authoring:handoff', ...detail}, '*')", source)
         self.assertNotIn("class EvalTask", models)
         self.assertNotIn("EvalTaskAuthoringSource", models)

@@ -50,10 +50,11 @@ uv run arena                                   # 起服务
 - **实验（longhorizon）**：看历史实验的逐轮详情——每一轮 AI 写的游戏都可以直接在浏览器里点开玩，直观感受它第 4 轮比第 1 轮退步了多少；
 - **排行榜**：各"模型 + CLI"组合的对比；
 - **判据评审**：看每道题的评分点长什么样。
+- **构建题目**：由本仓库的 `authoring_module` 插件提供；Arena 会自动启动 sidecar，页面通过 iframe 接入。
 
-跑真实评估需要对应 AI 的 CLI 已安装（qwen / opencode / qodercli / kimi / codex / dsh 等，统一定义在 `app/config.py::HARNESS_DEFINITIONS`，`HARNESS_PRESETS` 是兼容投影），judge 模型走 `ARENA_CLIPROXY_BASE_URL` 指定的 OpenAI 兼容代理（默认 `http://127.0.0.1:8317/v1`）。服务端口默认 8400，用 `ARENA_SERVER_PORT` 改。
+跑真实评估需要对应 AI 的 CLI 已安装（qwen / opencode / qodercli / kimi / codex / dsh 等，定义在 `app/config.py::HARNESS_PRESETS`），judge 模型走 `ARENA_CLIPROXY_BASE_URL` 指定的 OpenAI 兼容代理（默认 `http://127.0.0.1:8317/v1`）。服务端口默认 8400，用 `ARENA_SERVER_PORT` 改。
 
-Authoring Lane 会直接启用注册表中已安装且版本探测成功的本机 CLI；这些进程以当前用户权限运行。额外 CLI 可通过 `ARENA_AUTHORING_ADAPTER_CONFIG=<json 路径>` 注册，配置必须使用 argv 数组、明确的 `stdin` / `argv_append` / `argv_after_flag` prompt transport、版本探针和环境变量 allowlist，不能提供 shell 字符串。未提供完整隔离证据的 `custom` 适配器仍会被拒绝。官方 DeepSeek Harness 使用 `dsh --profile headless <task>`；ZCode 桌面程序没有 headless 退出/日志契约，因此不作为 Lane harness。
+造题器的 UI、CLI、Harness 注册表、数据库和 Preview 都在 `authoring_module/` 内维护。默认 sidecar 为 `http://127.0.0.1:8500`，可用 `ARENA_AUTHORING_PLUGIN_URL` 指向外部实例；完整接口见 [`authoring_module/docs/integration.md`](authoring_module/docs/integration.md)。
 
 ## 造题的常用命令
 

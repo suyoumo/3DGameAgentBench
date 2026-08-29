@@ -751,6 +751,20 @@ async def get_export_handoff(
     return _safe_handoff(version)
 
 
+async def get_plugin_handoff(
+    db: AsyncSession,
+    draft_id: str,
+    lane_set_id: str,
+    version_id: str,
+) -> dict:
+    handoff = await get_export_handoff(db, draft_id, lane_set_id, version_id)
+    version = await db.get(AuthoringExportVersion, version_id)
+    return {
+        **handoff,
+        "evaluation_contract": _normalized_evaluation_contract(version),
+    }
+
+
 def _normalized_evaluation_contract(version: AuthoringExportVersion) -> dict:
     source = version.frozen_source_json
     task = source["task"]

@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from arena_authoring import __version__
 from arena_authoring.config import resolve_control_origin, settings
 from arena_authoring.database import async_session, get_db, init_db
-from arena_authoring.routers import authoring_router
+from arena_authoring.routers import authoring_router, plugin_router
 from arena_authoring.services import authoring_batch, authoring_checkpoints, authoring_execution
 from arena_authoring.services.authoring_execution import recover_authoring_execution
 from arena_authoring.services.authoring_exports import recover_export_publications
@@ -149,6 +149,7 @@ async def lifespan(_app: FastAPI):
 
 def create_app() -> FastAPI:
     control = FastAPI(title="Arena Authoring", version=__version__, lifespan=lifespan)
+    control.include_router(plugin_router.router)
     control.include_router(authoring_router.router)
 
     @control.get("/api/runtime-config")

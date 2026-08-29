@@ -691,9 +691,9 @@ def resolve_authoring_command(binary: str, argv: tuple[str, ...], env: dict[str,
         reverse=True,
     )
     for version in candidates:
-        node = (version / "node.exe").resolve()
-        entry = (version / "index.js").resolve()
-        if node.is_file() and entry.is_file() and node.is_relative_to(root) and entry.is_relative_to(root):
+        node = version / "node.exe"
+        entry = version / "index.js"
+        if node.is_file() and entry.is_file() and not node.is_symlink() and not entry.is_symlink():
             return str(node), (str(entry), *argv)
     return binary, argv
 

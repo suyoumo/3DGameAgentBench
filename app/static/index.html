@@ -82,40 +82,10 @@
             <div id="task-list"></div>
         </section>
 
-        <!-- Human-authored long-horizon task builder -->
+        <!-- Authoring is provided by the standalone arena-authoring plugin. -->
         <section id="authoring-section" class="view hidden">
-            <div class="authoring-hero">
-                <div>
-                    <h2>构建题目</h2>
-                    <p class="authoring-lead">先定义每轮用户任务，再让 Codex 沿同一个工作区逐轮构建；每个 Checkpoint 都可直接在浏览器试玩。</p>
-                </div>
-            </div>
-            <div class="authoring-tabs" role="tablist" aria-label="构建题目步骤">
-                <button type="button" id="authoring-task-tab" class="authoring-tab is-active" role="tab" aria-selected="true" aria-controls="authoring-task-panel">
-                    <span class="authoring-tab-index">01</span>
-                    <span><strong>轮次任务</strong><small>输入每轮需求与人工评分点</small></span>
-                </button>
-                <button type="button" id="authoring-build-tab" class="authoring-tab" role="tab" aria-selected="false" aria-controls="authoring-build-panel" tabindex="-1">
-                    <span class="authoring-tab-index">02</span>
-                    <span><strong>Harness 构建与试玩</strong><small>逐轮生成并打开每个 Checkpoint</small></span>
-                </button>
-                <button type="button" id="authoring-review-tab" class="authoring-tab" role="tab" aria-selected="false" aria-controls="authoring-review-panel" tabindex="-1">
-                    <span class="authoring-tab-index">03</span>
-                    <span><strong>人工复核</strong><small>试玩 Checkpoint 并记录人工结论</small></span>
-                </button>
-            </div>
-            <div id="authoring-task-panel" class="authoring-panel" role="tabpanel" aria-labelledby="authoring-task-tab">
-                <div id="authoring-batch-host" aria-live="polite"></div>
-                <div id="draft-list" aria-live="polite"></div>
-                <div id="draft-workspace" class="hidden" aria-label="任务草稿编辑器"></div>
-            </div>
-            <div id="authoring-build-panel" class="authoring-panel hidden" role="tabpanel" aria-labelledby="authoring-build-tab">
-                <div id="authoring-build-empty" aria-live="polite"></div>
-            </div>
-            <div id="authoring-review-panel" class="authoring-panel hidden" role="tabpanel" aria-labelledby="authoring-review-tab">
-                <div id="authoring-review-host" aria-live="polite"></div>
-            </div>
-            <div id="draft-dialog" class="draft-dialog-host" aria-live="polite"></div>
+            <p id="authoring-plugin-status" class="plugin-status" role="status">正在连接造题插件…</p>
+            <iframe id="authoring-plugin-frame" class="plugin-frame" title="构建题目" hidden></iframe>
         </section>
 
         <!-- Long-Horizon experiment history (multi-round change suites) -->
@@ -213,6 +183,6 @@
     </main>
 
     <script src="/app.js"></script>
-    <script src="/authoring_batch.js"></script>
+    <script src="/plugin_host.js"></script>
 </body>
 </html>

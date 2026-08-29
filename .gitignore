@@ -21,6 +21,8 @@ probe_longhorizon/artifacts/*.log
 sandbox/*
 !sandbox/_selftest/
 # 数据库备份与浏览器端口标记
+/data/arena.db
+/data/authoring/
 data/arena.db.bak*
 /data/backups/
 app/services/.browser_port

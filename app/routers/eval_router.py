@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
 from app.database import get_db, async_session
-from app.models import EvalTask, EvalTaskAuthoringSource, ModelRun, JudgeResult
+from app.models import EvalTask, EvalTaskPluginSource, ModelRun, JudgeResult
 from app.schemas import (
     CreateEvalRequest,
     EvalTaskResponse,
@@ -28,7 +28,7 @@ from app.services.orchestrator import (
     run_rejudge,
 )
 from app.services.executor import cancel_run, continue_harness
-from app.services import authoring_exports
+from app.services import authoring_plugin
 from app.config import HARNESS_PRESETS, settings, validate_generation_parameters
 
 router = APIRouter(prefix="/api/eval", tags=["eval"])
@@ -59,17 +59,15 @@ async def create_eval(req: CreateEvalRequest, bg: BackgroundTasks, db: AsyncSess
         if error:
             raise HTTPException(400, error)
 
-    source_version = None
     source_contract = None
-    if req.authoring_export_version_id:
+    if req.authoring_source:
         if req.prompt is not None:
             raise HTTPException(422, "Version-backed evaluations must omit prompt")
+        if req.authoring_source.plugin_id != "arena-authoring":
+            raise HTTPException(422, "Unknown authoring plugin")
         try:
-            source_version, source_contract = await authoring_exports.resolve_export_evaluation_contract(
-                db,
-                req.authoring_export_version_id,
-            )
-        except authoring_exports.AuthoringExportError as error:
+            source_contract = await authoring_plugin.resolve_handoff(req.authoring_source)
+        except authoring_plugin.AuthoringPluginError as error:
             status_code = 404 if error.code == "not_found" else 409
             raise HTTPException(status_code, error.code) from error
     elif not req.prompt:
@@ -85,12 +83,13 @@ async def create_eval(req: CreateEvalRequest, bg: BackgroundTasks, db: AsyncSess
     db.add(task)
     await db.flush()
 
-    if source_version and source_contract:
-        db.add(EvalTaskAuthoringSource(
+    if req.authoring_source and source_contract:
+        db.add(EvalTaskPluginSource(
             eval_task_id=task.id,
-            authoring_export_version_id=source_version.id,
-            source_fingerprint_sha256=source_version.source_fingerprint_sha256,
-            normalized_contract_sha256=authoring_exports._hash(source_contract),
+            plugin_id=req.authoring_source.plugin_id,
+            source_version_id=req.authoring_source.version_id,
+            source_fingerprint_sha256=req.authoring_source.source_fingerprint_sha256,
+            normalized_contract_sha256=authoring_plugin.contract_hash(source_contract),
             normalized_contract_json=source_contract,
         ))
 

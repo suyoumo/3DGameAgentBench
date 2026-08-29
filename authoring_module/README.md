@@ -37,10 +37,16 @@ uv run arena-authoring-batch import ROOT_PATH --harness HARNESS_ID
 
 ## 嵌入宿主
 
-Python 宿主可以导入 `arena_authoring.main:create_app` 和
-`arena_authoring.main:create_preview_app`。前端在用户选择“交给评测模块”时发送
-`arena-authoring:handoff` 浏览器事件，并向父窗口发送同名 `postMessage`；宿主只需消费
-其中的不可变 `export_version_id`，不需要读取造题器数据库。
+安装后通过 `arena.plugins` entry point 发现插件。推荐由宿主启动独立 sidecar 进程，
+再用 iframe 打开其 Web UI；不要把造题器的 Router、SQLAlchemy Model 或 lifespan
+复制/挂载进宿主。稳定接口为：
+
+- `GET /api/plugin/v1/manifest`
+- `GET /api/plugin/v1/health`
+- `GET /api/plugin/v1/handoffs/{draft_id}/{lane_set_id}/{version_id}`
+
+前端在用户选择“交给评测模块”时发送 `arena-authoring:handoff`，父窗口按精确 origin
+接收；宿主通过 handoff API 复验不可变版本和指纹，再保存规范化评测契约。
 
 完整的 iframe、事件字段和 ASGI 生命周期边界见 [docs/integration.md](docs/integration.md)。
 

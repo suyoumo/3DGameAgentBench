@@ -19,6 +19,9 @@ dependencies = [
 arena-authoring = "arena_authoring.main:cli"
 arena-authoring-batch = "arena_authoring.cli:main"
 
+[project.entry-points."arena.plugins"]
+authoring = "arena_authoring.plugin:descriptor"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

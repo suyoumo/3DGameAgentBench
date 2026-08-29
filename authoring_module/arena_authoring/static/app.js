@@ -1943,7 +1943,12 @@ function openAuthoringExportHandoff() {
         source_fingerprint_sha256: state.version.source_fingerprint_sha256 || null,
     };
     window.dispatchEvent(new CustomEvent('arena-authoring:handoff', {detail}));
-    if (window.parent !== window) window.parent.postMessage({type: 'arena-authoring:handoff', ...detail}, '*');
+    if (window.parent !== window && document.referrer) {
+        window.parent.postMessage(
+            {type: 'arena-authoring:handoff', ...detail},
+            new URL(document.referrer).origin,
+        );
+    }
     state.status = '\u5df2\u5c06\u4e0d\u53ef\u53d8\u4efb\u52a1\u7248\u672c\u4ea4\u7ed9\u5bbf\u4e3b\u8bc4\u6d4b\u63a5\u53e3\u3002';
     renderLaneWorkspace();
 }

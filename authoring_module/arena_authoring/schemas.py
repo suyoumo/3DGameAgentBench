@@ -661,6 +661,41 @@ class AuthoringExportHandoffResponse(BaseModel):
     lanes: list[AuthoringExportHandoffLaneResponse]
 
 
+class PluginManifestResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    version: str
+    kind: Literal["sidecar-webapp"]
+    protocol_version: int
+    capabilities: list[str]
+    serve_module: str
+    manifest_path: str
+    health_path: str
+    handoff_path_template: str
+
+
+class AuthoringEvaluationCriterionResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    description: str
+    check_type: str
+    verification_hint: str
+
+
+class AuthoringEvaluationContractResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    display_title: str
+    prompt: str
+    criteria: list[AuthoringEvaluationCriterionResponse]
+
+
+class AuthoringPluginHandoffResponse(AuthoringExportHandoffResponse):
+    evaluation_contract: AuthoringEvaluationContractResponse
+
+
 class AuthoringTaskPackageExportResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
