@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from arena_authoring.database import Base, get_db
 from arena_authoring.main import app
 from arena_authoring.models import (
+    AuthoringBatch,
     AuthoringBatchSource,
     AuthoringBatchTarget,
     DraftRound,
@@ -300,6 +301,76 @@ class AuthoringBatchAPITests(unittest.TestCase):
         self.assertEqual(batch["status"], "cancelled")
         self.assertEqual(batch["targets"][0]["status"], "cancelled")
         self.assertEqual(batch["targets"][0]["error_code"], "batch_cancelled")
+
+    def test_interrupted_batch_target_resumes_instead_of_restarting_the_round(self):
+        async def exercise():
+            async with self.sessions() as session:
+                batch = AuthoringBatch(
+                    source_root=str(self.source_root),
+                    collection_key="fixture",
+                    parser_adapter_id="fixture-parser",
+                    target_adapter_ids_json=["fixture-one"],
+                    concurrency=1,
+                    status="running",
+                )
+                session.add(batch)
+                await session.flush()
+                target = AuthoringBatchTarget(
+                    batch_id=batch.id,
+                    source_id="source",
+                    game_key="alpha",
+                    source_fingerprint="0" * 64,
+                    adapter_id="fixture-one",
+                    status="running",
+                    draft_id="draft",
+                    lane_set_id="lane-set",
+                    lane_id="lane",
+                    total_rounds=1,
+                )
+                session.add(target)
+                await session.commit()
+
+            interrupted = {
+                "draft_revision": 4,
+                "lanes": [{
+                    "lane_id": "lane",
+                    "status": "interrupted",
+                    "next_round_position": 1,
+                    "state_generation": 2,
+                    "attempts": [{"terminal_reason": "interrupted"}],
+                    "checkpoints": [],
+                }],
+            }
+            completed = {
+                "draft_revision": 4,
+                "lanes": [{
+                    "lane_id": "lane",
+                    "status": "succeeded",
+                    "next_round_position": 2,
+                    "state_generation": 3,
+                    "attempts": [],
+                    "checkpoints": [{
+                        "round_position": 1,
+                        "publish_state": "ready",
+                        "preview_url": "/preview",
+                    }],
+                }],
+            }
+            with patch.object(authoring_batch, "_cancel_requested", new=AsyncMock(return_value=False)), patch.object(
+                authoring_batch.authoring_execution,
+                "get_execution_projection",
+                new=AsyncMock(side_effect=(interrupted, completed)),
+            ), patch.object(
+                authoring_batch.authoring_execution, "resume_lane", new=AsyncMock()
+            ) as resume, patch.object(
+                authoring_batch.authoring_execution, "start_round_attempt", new=AsyncMock()
+            ) as start, patch.object(authoring_batch, "POLL_SECONDS", 0):
+                await authoring_batch._run_target(target.id, asyncio.Semaphore(1))
+            return resume.await_count, start.await_count
+
+        resume_count, start_count = asyncio.run(exercise())
+        self.assertEqual(resume_count, 1)
+        self.assertEqual(start_count, 0)
 
     def test_prepare_reuses_lane_interface_after_transaction_rollback_and_seeds_bundle(self):
         async def exercise():

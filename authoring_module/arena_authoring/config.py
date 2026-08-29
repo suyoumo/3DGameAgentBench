@@ -771,6 +771,8 @@ class Settings(BaseSettings):
     cli_timeout: int = 3600
     # Seconds an authoring harness may remain without assistant-output activity.
     authoring_attempt_wall_timeout_seconds: int = Field(default=3600, ge=1, le=86400)
+    # Automatic continuation attempts after a transient harness interruption.
+    authoring_attempt_retry_count: int = Field(default=3, ge=0, le=10)
     # Arena-owned ``dsh web`` service: persistent authoring conversations live there.
     dsh_web_port: int = Field(default=3082, ge=1024, le=65535)
     dsh_web_home: Path = Path("./data/dsh-web-home")

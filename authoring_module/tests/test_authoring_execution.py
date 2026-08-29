@@ -33,12 +33,14 @@ class AuthoringExecutionQuotaSettingsTests(unittest.TestCase):
     def test_exact_defaults_and_arena_environment_names(self):
         settings = self._settings()
         self.assertEqual(settings.authoring_attempt_wall_timeout_seconds, 3600)
+        self.assertEqual(settings.authoring_attempt_retry_count, 3)
         self.assertEqual(settings.authoring_log_max_bytes, 24576)
         self.assertEqual(settings.authoring_checkpoint_max_bytes, 536870912)
 
     def test_inclusive_boundaries_and_invalid_overrides_fail_validation(self):
         fields = (
             ("authoring_attempt_wall_timeout_seconds", "ARENA_AUTHORING_ATTEMPT_WALL_TIMEOUT_SECONDS", 1, 86400),
+            ("authoring_attempt_retry_count", "ARENA_AUTHORING_ATTEMPT_RETRY_COUNT", 0, 10),
             ("authoring_log_max_bytes", "ARENA_AUTHORING_LOG_MAX_BYTES", 1024, 24576),
             ("authoring_checkpoint_max_bytes", "ARENA_AUTHORING_CHECKPOINT_MAX_BYTES", 1048576, 4294967296),
         )
@@ -1464,6 +1466,45 @@ class AuthoringAttemptLedgerTests(_AuthoringExecutionFixture):
         self.assertEqual(attempt["exit_code"], 3)
         self.assertIn("HARNESS: usage limit reached", " ".join(attempt["log_tail"]))
 
+    def test_native_session_retries_three_times_with_a_continuation_prompt(self):
+        from arena_authoring.services import authoring_execution
+
+        retrying = self.root / "retrying_harness.py"
+        retrying.write_text(
+            "import json, os, pathlib, sys\n"
+            "record = pathlib.Path(os.environ['AUTHORING_EXECUTION_RECORD'])\n"
+            "rows = json.loads(record.read_text(encoding='utf-8')) if record.exists() else []\n"
+            "rows.append(sys.stdin.buffer.read().decode())\n"
+            "record.write_text(json.dumps(rows), encoding='utf-8')\n"
+            "if len(rows) < 4: sys.exit(7)\n"
+            "workspace = pathlib.Path.cwd()\n"
+            "(workspace / 'index.html').write_text('<!doctype html>', encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        self.adapter = dataclasses.replace(
+            self.adapter,
+            argv=(str(retrying),),
+            execution_mode="native_cli_session",
+            session_id_flag="--session-id",
+        )
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        with patch.object(authoring_execution, "_retry_pause", new=AsyncMock()):
+            started = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+                json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+            )
+            self.assertEqual(started.status_code, 202, started.text)
+            terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
+
+        self.assertEqual(terminal["status"], "succeeded", terminal)
+        prompts = json.loads(self.record_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(prompts), 4)
+        self.assertIn("ROUND-ONE-EXACT-PROMPT", prompts[0])
+        for prompt in prompts[1:]:
+            self.assertIn("The previous turn was interrupted", prompt)
+            self.assertIn("ROUND-ONE-EXACT-PROMPT", prompt)
+
     def test_duplicate_and_stale_commands_are_inert(self):
         draft, lane_set = self.ready_lane()
         lane = lane_set["lanes"][0]
@@ -1536,6 +1577,65 @@ class AuthoringRecoveryTests(_AuthoringExecutionFixture):
         projection = asyncio.run(seed_and_recover())
         self.assertEqual(projection["lanes"][0]["status"], "interrupted")
         self.assertEqual(projection["lanes"][0]["next_round_position"], 1)
+
+    def test_interrupted_resume_keeps_partial_workspace_and_uses_continuation_prompt(self):
+        from arena_authoring.models import AuthoringLaneExecution, AuthoringRoundAttempt
+        from arena_authoring.services import authoring_execution
+
+        self.adapter = dataclasses.replace(
+            self.adapter,
+            execution_mode="native_cli_session",
+            session_id_flag="--session-id",
+        )
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        workspace, _ = authoring_execution._lane_paths(lane_set["id"], lane["ordinal"])
+        partial = workspace / "partial-work.txt"
+        partial.write_text("keep me", encoding="utf-8")
+
+        async def seed_and_recover():
+            async with self.sessions() as session:
+                execution = await session.get(AuthoringLaneExecution, lane["id"])
+                if execution is None:
+                    execution = AuthoringLaneExecution(lane_id=lane["id"])
+                    session.add(execution)
+                execution.status = "running"
+                execution.active_attempt_id = "orphan-resume"
+                execution.state_generation = 1
+                session.add(AuthoringRoundAttempt(
+                    id="orphan-resume",
+                    lane_id=lane["id"],
+                    round_position=1,
+                    attempt_ordinal=1,
+                    status="running",
+                    prompt_sha256="0" * 64,
+                    adapter_id=self.adapter.id,
+                    adapter_version="fixture-cli 1.0",
+                    environment_policy_id="fixture-policy",
+                    owner_token="owner",
+                ))
+                await session.commit()
+            async with self.sessions() as session:
+                await authoring_execution.recover_authoring_execution(session)
+                projection = await authoring_execution.get_execution_projection(session, draft["id"], lane_set["id"])
+                return projection["lanes"][0]
+
+        interrupted = asyncio.run(seed_and_recover())
+        self.assertEqual(interrupted["status"], "interrupted")
+        resumed = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/resume",
+            json={
+                "expected_draft_revision": draft["revision"],
+                "expected_state_generation": interrupted["state_generation"],
+            },
+        )
+        self.assertEqual(resumed.status_code, 202, resumed.text)
+        terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
+        self.assertEqual(terminal["status"], "succeeded", terminal)
+        self.assertEqual(partial.read_text(encoding="utf-8"), "keep me")
+        prompt = json.loads(self.record_path.read_text(encoding="utf-8"))["stdin"]
+        self.assertIn("The previous turn was interrupted", prompt)
+        self.assertIn("ROUND-ONE-EXACT-PROMPT", prompt)
 
     def test_invalid_required_checkpoint_blocks_cursor_with_typed_reason_and_no_mutation_adoption(self):
         from arena_authoring.services import authoring_execution

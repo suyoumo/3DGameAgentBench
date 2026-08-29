@@ -455,6 +455,21 @@ def _snapshot_invocation(
     return binary, list(argv), resolved.env, resolved.stdin_payload
 
 
+def _interrupted_continuation_prompt(original_prompt: str) -> str:
+    return "\n".join((
+        "The previous turn was interrupted. Continue that same turn from the current native session and workspace.",
+        "Do not repeat work that is already complete. If the earlier request was not received, complete it now.",
+        "",
+        "# Original turn request",
+        "",
+        original_prompt,
+    ))
+
+
+async def _retry_pause(retry_number: int) -> None:
+    await asyncio.sleep(min(2 ** (retry_number - 1), 4))
+
+
 async def _run_owned_process(
     binary: str,
     argv: list[str],
@@ -811,8 +826,11 @@ async def _run_attempt(
     argv: list[str],
     env: dict[str, str],
     stdin: bytes | None,
+    retry_invocation: tuple[str, list[str], dict[str, str], bytes | None] | None,
     execution_mode: str,
     prompt: str,
+    retry_prompt: str,
+    resume_interrupted: bool,
     state_directory: Path,
     adapter_identity: str,
     acp_model_id: str | None,
@@ -855,24 +873,40 @@ async def _run_attempt(
         def set_output(snapshot: tuple[list[str], int, int, bool]) -> None:
             live.log_snapshot = snapshot
 
+        async def record_retry(retry_number: int, reason: str) -> None:
+            write_full_log(json.dumps({
+                "type": "arena_retry",
+                "retry_number": retry_number,
+                "retry_limit": settings.authoring_attempt_retry_count,
+                "reason": reason,
+            }, ensure_ascii=False))
+            await _retry_pause(retry_number)
+
         if execution_mode == "cursor_cloud":
             def set_remote(remote: tuple[str, str, str] | None) -> None:
                 live.remote = remote
 
-            try:
-                arguments = (
-                    workspace, prompt, round_position,
-                    settings.authoring_checkpoint_max_bytes,
-                    settings.authoring_log_max_bytes,
-                    set_output, set_remote,
-                )
-                result = (
-                    await cursor_cloud.run_round(*arguments, model_id=selected_model_id)
-                    if selected_model_id is not None
-                    else await cursor_cloud.run_round(*arguments)
-                )
-            except cursor_cloud.CursorCloudError as error:
-                raise AuthoringExecutionError(error.code) from error
+            for retry_number in range(settings.authoring_attempt_retry_count + 1):
+                current_prompt = prompt if retry_number == 0 else retry_prompt
+                try:
+                    arguments = (
+                        workspace, current_prompt, round_position,
+                        settings.authoring_checkpoint_max_bytes,
+                        settings.authoring_log_max_bytes,
+                        set_output, set_remote,
+                    )
+                    result = (
+                        await cursor_cloud.run_round(*arguments, model_id=selected_model_id)
+                        if selected_model_id is not None
+                        else await cursor_cloud.run_round(*arguments)
+                    )
+                    break
+                except cursor_cloud.CursorCloudError as error:
+                    if retry_number >= settings.authoring_attempt_retry_count or error.code not in {
+                        "cursor_backend_request_failed", "cursor_backend_run_failed", "wall_timeout",
+                    }:
+                        raise AuthoringExecutionError(error.code) from error
+                    await record_retry(retry_number + 1, error.code)
         elif execution_mode == "acp_process":
             collector = _BoundedRedactingLogCollector(
                 settings.authoring_log_max_bytes,
@@ -888,37 +922,45 @@ async def _run_attempt(
             def set_acp(handle: acp_provider.AcpRunHandle | None) -> None:
                 live.acp = handle
 
-            try:
-                await acp_provider.run_round(
-                    binary=binary,
-                    argv=argv,
-                    workspace=workspace,
-                    state_directory=state_directory,
-                    env=env,
-                    prompt=prompt,
-                    round_position=round_position,
-                    adapter_identity=adapter_identity,
-                    model_id=acp_model_id,
-                    mode_id=acp_mode_id,
-                    wall_timeout_seconds=settings.authoring_attempt_wall_timeout_seconds,
-                    log_max_bytes=settings.authoring_log_max_bytes,
-                    on_event=record_event,
-                    on_handle=set_acp,
-                )
-                lines, line_count, byte_count, truncated = collector.finish()
-                result = (0, lines, line_count, byte_count, truncated)
-                set_output((lines, line_count, byte_count, truncated))
-            except acp_provider.AcpProviderError as error:
-                lines, line_count, byte_count, truncated = collector.finish()
-                result = (
-                    None if error.code == "wall_timeout" else 1,
-                    lines,
-                    line_count,
-                    byte_count,
-                    truncated,
-                )
-                set_output((lines, line_count, byte_count, truncated))
-                raise AuthoringExecutionError(error.code) from error
+            for retry_number in range(settings.authoring_attempt_retry_count + 1):
+                try:
+                    await acp_provider.run_round(
+                        binary=binary,
+                        argv=argv,
+                        workspace=workspace,
+                        state_directory=state_directory,
+                        env=env,
+                        prompt=prompt if retry_number == 0 else retry_prompt,
+                        round_position=round_position,
+                        adapter_identity=adapter_identity,
+                        model_id=acp_model_id,
+                        mode_id=acp_mode_id,
+                        wall_timeout_seconds=settings.authoring_attempt_wall_timeout_seconds,
+                        log_max_bytes=settings.authoring_log_max_bytes,
+                        on_event=record_event,
+                        on_handle=set_acp,
+                        resume_interrupted=resume_interrupted or retry_number > 0,
+                    )
+                    lines, line_count, byte_count, truncated = collector.finish()
+                    result = (0, lines, line_count, byte_count, truncated)
+                    set_output((lines, line_count, byte_count, truncated))
+                    break
+                except acp_provider.AcpProviderError as error:
+                    if retry_number < settings.authoring_attempt_retry_count and error.code in {
+                        "acp_request_failed", "wall_timeout", "process_failed",
+                    }:
+                        await record_retry(retry_number + 1, error.code)
+                        continue
+                    lines, line_count, byte_count, truncated = collector.finish()
+                    result = (
+                        None if error.code == "wall_timeout" else 1,
+                        lines,
+                        line_count,
+                        byte_count,
+                        truncated,
+                    )
+                    set_output((lines, line_count, byte_count, truncated))
+                    raise AuthoringExecutionError(error.code) from error
         else:
             is_dsh = adapter_identity.startswith("deepseek-harness+")
             if is_dsh:
@@ -956,6 +998,7 @@ async def _run_attempt(
                         final_seq = await client.wait_turn(
                             session_id,
                             inactivity_seconds=settings.authoring_attempt_wall_timeout_seconds,
+                            retry_count=settings.authoring_attempt_retry_count,
                         )
                         turn = await client.read_turn(session_id, final_seq)
                         trace = await client.read_trace(session_id, final_seq, since_seq)
@@ -992,16 +1035,29 @@ async def _run_attempt(
                 )
                 set_output((log_lines, len(log_lines), len(text), False))
             else:
-                result = await _run_owned_process(
-                    binary,
-                    argv,
-                    workspace,
-                    env,
-                    stdin,
-                    on_tree=set_tree,
-                    on_output=set_output,
-                    line_sink=write_full_log,
-                )
+                invocation = (binary, argv, env, stdin)
+                retry_limit = settings.authoring_attempt_retry_count if execution_mode == "native_cli_session" else 0
+                for retry_number in range(retry_limit + 1):
+                    current = invocation if retry_number == 0 else retry_invocation
+                    assert current is not None
+                    current_binary, current_argv, current_env, current_stdin = current
+                    result = await _run_owned_process(
+                        current_binary,
+                        current_argv,
+                        workspace,
+                        current_env,
+                        current_stdin,
+                        on_tree=set_tree,
+                        on_output=set_output,
+                        line_sink=write_full_log,
+                    )
+                    exit_code = result[0]
+                    if exit_code == 0 or retry_number >= retry_limit:
+                        break
+                    await record_retry(
+                        retry_number + 1,
+                        "wall_timeout" if exit_code is None else "process_failed",
+                    )
         if execution_mode == "cursor_cloud":
             for line in result[1]:
                 write_full_log(line)
@@ -1087,7 +1143,18 @@ async def _run_attempt(
         await engine.dispose()
 
 
-async def start_round_attempt(db: AsyncSession, draft_id: str, lane_set_id: str, lane_id: str, round_position: int, expected_draft_revision: int, expected_state_generation: int, *, workspace_prepared: bool = False) -> dict:
+async def start_round_attempt(
+    db: AsyncSession,
+    draft_id: str,
+    lane_set_id: str,
+    lane_id: str,
+    round_position: int,
+    expected_draft_revision: int,
+    expected_state_generation: int,
+    *,
+    workspace_prepared: bool = False,
+    resume_interrupted: bool = False,
+) -> dict:
     lane_set, lane = await _load_lane(db, draft_id, lane_set_id, lane_id)
     if lane_set.draft_revision != expected_draft_revision:
         raise AuthoringExecutionError("stale_revision")
@@ -1110,10 +1177,13 @@ async def start_round_attempt(db: AsyncSession, draft_id: str, lane_set_id: str,
         lane_snapshot.get("execution_mode") in {"acp_process", "cursor_cloud", "native_cli_session"}
         or str(lane_snapshot.get("id", "")).startswith("deepseek-harness+")
     )
-    prompt = await _prompt_with_history(
+    resume_interrupted = resume_interrupted and history_in_session
+    base_prompt = await _prompt_with_history(
         db, lane_set, lane.id, round_position,
         include_transcripts=not history_in_session,
     )
+    retry_prompt = _interrupted_continuation_prompt(base_prompt)
+    prompt = retry_prompt if resume_interrupted else base_prompt
     ordinal = (await db.scalar(select(func.count(AuthoringRoundAttempt.id)).where(AuthoringRoundAttempt.lane_id == lane.id, AuthoringRoundAttempt.round_position == round_position))) + 1
     predecessor = (await db.scalar(select(AuthoringCheckpoint).where(AuthoringCheckpoint.lane_id == lane.id, AuthoringCheckpoint.round_position == round_position - 1))) if round_position > 1 else None
     workspace, checkpoints = _lane_paths(lane_set.id, lane.ordinal)
@@ -1134,13 +1204,14 @@ async def start_round_attempt(db: AsyncSession, draft_id: str, lane_set_id: str,
             raise
         except OSError as error:
             raise AuthoringExecutionError("workspace_invalid") from error
-    attempt = AuthoringRoundAttempt(lane_id=lane.id, round_position=round_position, attempt_ordinal=ordinal, status="starting", predecessor_checkpoint_id=predecessor.id if predecessor else None, prompt_sha256=_hash_bytes(prompt.encode("utf-8")), adapter_id=lane.adapter_id, adapter_version=lane.adapter_version, generation_parameters_json=lane.generation_parameters_json, environment_policy_id=lane.environment_policy_id, owner_token=secrets.token_hex(16), started_at=_now())
+    attempt = AuthoringRoundAttempt(lane_id=lane.id, round_position=round_position, attempt_ordinal=ordinal, status="starting", predecessor_checkpoint_id=predecessor.id if predecessor else None, prompt_sha256=_hash_bytes(base_prompt.encode("utf-8")), adapter_id=lane.adapter_id, adapter_version=lane.adapter_version, generation_parameters_json=lane.generation_parameters_json, environment_policy_id=lane.environment_policy_id, owner_token=secrets.token_hex(16), started_at=_now())
     db.add(attempt)
     await db.flush()
     execution.status, execution.active_attempt_id, execution.state_generation = "starting", attempt.id, execution.state_generation + 1
     await _append_event(db, attempt, "admitted", execution.state_generation, to_status="starting")
     snapshot = lane.adapter_snapshot_json if isinstance(lane.adapter_snapshot_json, dict) else {}
     execution_mode = snapshot.get("execution_mode", "local_process")
+    retry_invocation = None
     if execution_mode == "cursor_cloud":
         binary, argv, env, stdin = "", [], {}, None
     elif execution_mode in {"local_process", "native_cli_session"}:
@@ -1152,6 +1223,10 @@ async def start_round_attempt(db: AsyncSession, draft_id: str, lane_set_id: str,
         binary, argv, env, stdin = _snapshot_invocation(
             lane, workspace, prompt, attempt_id=attempt.id, native_session_id=native_session_id,
         )
+        if execution_mode == "native_cli_session":
+            retry_invocation = _snapshot_invocation(
+                lane, workspace, retry_prompt, attempt_id=attempt.id, native_session_id=native_session_id,
+            )
     elif execution_mode == "acp_process":
         binary, argv, env, _ = _snapshot_invocation(lane, workspace, "", attempt_id=attempt.id)
         stdin = None
@@ -1174,8 +1249,11 @@ async def start_round_attempt(db: AsyncSession, draft_id: str, lane_set_id: str,
         argv=argv,
         env=env,
         stdin=stdin,
+        retry_invocation=retry_invocation,
         execution_mode=execution_mode,
         prompt=prompt,
+        retry_prompt=retry_prompt,
+        resume_interrupted=resume_interrupted,
         state_directory=state_directory,
         adapter_identity=f"{lane.adapter_id}@{lane.adapter_version}",
         acp_model_id=snapshot.get("acp_model_id"),
@@ -1196,7 +1274,13 @@ async def retry_attempt(db: AsyncSession, draft_id: str, lane_set_id: str, attem
     if attempt is None or attempt.status not in {"failed", "cancelled", "timed_out", "interrupted"}:
         raise AuthoringExecutionError("stale_state")
     lane_set, lane = await _load_lane(db, draft_id, lane_set_id, attempt.lane_id)
-    return await start_round_attempt(db, draft_id, lane_set.id, lane.id, attempt.round_position, expected_draft_revision, expected_state_generation)
+    resume_interrupted = attempt.status in {"timed_out", "interrupted"}
+    return await start_round_attempt(
+        db, draft_id, lane_set.id, lane.id, attempt.round_position,
+        expected_draft_revision, expected_state_generation,
+        workspace_prepared=resume_interrupted,
+        resume_interrupted=resume_interrupted,
+    )
 
 
 async def resume_lane(db: AsyncSession, draft_id: str, lane_set_id: str, lane_id: str, expected_draft_revision: int, expected_state_generation: int) -> dict:
@@ -1204,7 +1288,13 @@ async def resume_lane(db: AsyncSession, draft_id: str, lane_set_id: str, lane_id
     execution = lane.execution
     if execution is None:
         raise AuthoringExecutionError("stale_state")
-    return await start_round_attempt(db, draft_id, lane_set.id, lane.id, execution.next_round_position, expected_draft_revision, expected_state_generation)
+    resume_interrupted = execution.status in {"timed_out", "interrupted"}
+    return await start_round_attempt(
+        db, draft_id, lane_set.id, lane.id, execution.next_round_position,
+        expected_draft_revision, expected_state_generation,
+        workspace_prepared=resume_interrupted,
+        resume_interrupted=resume_interrupted,
+    )
 
 
 async def rebuild_round(

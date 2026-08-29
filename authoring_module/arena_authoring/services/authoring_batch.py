@@ -829,15 +829,21 @@ async def _run_target(target_id: str, semaphore: asyncio.Semaphore) -> None:
                 return
             try:
                 async with async_session() as db:
-                    await authoring_execution.start_round_attempt(
-                        db,
-                        draft_id,
-                        lane_set_id,
-                        lane_id,
-                        next_round,
-                        projection["draft_revision"],
-                        lane["state_generation"],
-                    )
+                    if status == "interrupted":
+                        await authoring_execution.resume_lane(
+                            db, draft_id, lane_set_id, lane_id,
+                            projection["draft_revision"], lane["state_generation"],
+                        )
+                    else:
+                        await authoring_execution.start_round_attempt(
+                            db,
+                            draft_id,
+                            lane_set_id,
+                            lane_id,
+                            next_round,
+                            projection["draft_revision"],
+                            lane["state_generation"],
+                        )
                 launched = True
             except authoring_execution.AuthoringExecutionError as error:
                 if error.code != "stale_state":

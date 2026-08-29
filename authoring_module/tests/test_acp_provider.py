@@ -219,14 +219,14 @@ class AcpProviderTests(unittest.TestCase):
                 state = root / "state"
                 workspace.mkdir()
                 connections = []
-                trees = [_FakeTree(), _FakeTree()]
+                trees = [_FakeTree(), _FakeTree(), _FakeTree()]
 
                 def connect(client, stdin, stdout):
                     connection = _FakeConnection(client, load=bool(connections))
                     connections.append(connection)
                     return connection
 
-                async def run(position, prompt):
+                async def run(position, prompt, *, resume_interrupted=False):
                     return await acp_provider.run_round(
                         binary="agent",
                         argv=["acp"],
@@ -242,6 +242,7 @@ class AcpProviderTests(unittest.TestCase):
                         log_max_bytes=8192,
                         on_event=lambda _event: None,
                         on_handle=lambda _handle: None,
+                        resume_interrupted=resume_interrupted,
                     )
 
                 with patch.object(acp_provider, "start_owned_process", new=AsyncMock(side_effect=trees)), patch.object(
@@ -251,12 +252,19 @@ class AcpProviderTests(unittest.TestCase):
                     await acp_provider.shutdown_sessions()
                     self.assertEqual(await run(2, "round two"), "end_turn")
                     await acp_provider.shutdown_sessions()
+                    self.assertEqual(
+                        await run(2, "continue round two", resume_interrupted=True),
+                        "end_turn",
+                    )
+                    await acp_provider.shutdown_sessions()
 
-                self.assertEqual(len(connections), 2)
+                self.assertEqual(len(connections), 3)
                 self.assertEqual(connections[0].new_calls, 1)
                 self.assertEqual(connections[1].new_calls, 0)
                 self.assertEqual(connections[1].load_calls, ["session-1"])
                 self.assertEqual(connections[1].prompts[0]["prompt"][0].text, "round two")
+                self.assertEqual(connections[2].load_calls, ["session-1"])
+                self.assertEqual(connections[2].prompts[0]["prompt"][0].text, "continue round two")
 
         asyncio.run(exercise())
 

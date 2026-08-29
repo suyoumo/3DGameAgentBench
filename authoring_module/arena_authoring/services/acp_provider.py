@@ -354,6 +354,7 @@ async def _start_session(
     mode_id: str | None,
     wall_timeout_seconds: int,
     log_max_bytes: int,
+    resume_interrupted: bool,
 ) -> _AcpSession:
     tree = await start_owned_process(OwnedProcessSpec(
         binary=binary,
@@ -374,11 +375,19 @@ async def _start_session(
             client_capabilities=ClientCapabilities(),
             client_info=Implementation(name="threejs-arena", title="Three.js Arena", version="0.1.0"),
         )
-        saved_session_id = _read_session_id(
-            state_directory,
-            adapter_identity,
-            round_position - 1,
-        )
+        saved_session_id = None
+        if resume_interrupted:
+            saved_session_id = _read_session_id(
+                state_directory,
+                adapter_identity,
+                round_position,
+            )
+        if saved_session_id is None:
+            saved_session_id = _read_session_id(
+                state_directory,
+                adapter_identity,
+                round_position - 1,
+            )
         if saved_session_id is not None:
             capabilities = initialized.agent_capabilities
             if capabilities is None or not capabilities.load_session:
@@ -446,6 +455,7 @@ async def run_round(
     log_max_bytes: int,
     on_event: Callable[[dict[str, Any]], None],
     on_handle: Callable[[AcpRunHandle | None], None],
+    resume_interrupted: bool = False,
 ) -> str:
     """Send one prompt on the Lane's live native ACP conversation."""
     key = str(state_directory.resolve())
@@ -455,7 +465,11 @@ async def run_round(
             session.closed
             or session.adapter_identity != adapter_identity
             or session.workspace != workspace.resolve()
-            or session.round_position != round_position - 1
+            or session.round_position not in (
+                {round_position - 1, round_position}
+                if resume_interrupted
+                else {round_position - 1}
+            )
         ):
             _SESSIONS.pop(key, None)
             await session.close()
@@ -473,6 +487,7 @@ async def run_round(
                 mode_id=mode_id,
                 wall_timeout_seconds=wall_timeout_seconds,
                 log_max_bytes=log_max_bytes,
+                resume_interrupted=resume_interrupted,
             )
             _SESSIONS[key] = session
         session.client.set_event_sink(on_event)

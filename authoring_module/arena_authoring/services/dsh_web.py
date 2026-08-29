@@ -155,6 +155,7 @@ class DshWebClient:
         session_id: str,
         *,
         inactivity_seconds: float,
+        retry_count: int = 3,
         quiet_seconds: float = 2.0,
         on_activity=None,
     ) -> int:
@@ -172,7 +173,7 @@ class DshWebClient:
             try:
                 row = await self.session_row(session_id)
             except DshWebError as error:
-                if transient_failures < 3 and error.code in {
+                if transient_failures < retry_count and error.code in {
                     "service_unreachable", "service_not_running", "service_unauthorized",
                 }:
                     transient_failures += 1
