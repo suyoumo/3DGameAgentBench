@@ -54,14 +54,17 @@ class AuthoringExecutionQuotaSettingsTests(unittest.TestCase):
 
 
 class AuthoringCodexConversationConfigTests(unittest.TestCase):
-    def test_registered_codex_json_authoring_profiles_emit_json_events(self):
+    def test_registered_codex_authoring_profiles_use_acp_sessions(self):
         from arena_authoring.config import AUTHORING_ADAPTER_SPECS
 
-        codex_profiles = [spec for spec in AUTHORING_ADAPTER_SPECS if spec.binary == "codex"]
+        codex_profiles = [spec for spec in AUTHORING_ADAPTER_SPECS if spec.id.startswith("codex+")]
         self.assertTrue(codex_profiles)
         for profile in codex_profiles:
             with self.subTest(adapter=profile.id):
-                self.assertIn("--json", profile.argv)
+                self.assertEqual(profile.execution_mode, "acp_process")
+                self.assertEqual(profile.binary, "npx")
+                self.assertEqual(profile.prompt_transport, "stdin")
+                self.assertIsNotNone(profile.acp_model_id)
 
 
 class _AuthoringExecutionFixture(unittest.TestCase):
@@ -302,11 +305,11 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
             acp_mode_id="agent-full-access",
         )
         availability = AuthoringAdapterAvailability(acp, True, True, "ACP test agent 1.0", None)
-        observed = {}
+        observed = []
 
         async def fake_run(**kwargs):
-            observed.update(kwargs)
-            target = kwargs["workspace"] / "rounds" / "cp1"
+            observed.append(kwargs)
+            target = kwargs["workspace"] / "rounds" / f"cp{kwargs['round_position']}"
             target.mkdir(parents=True)
             (target / "index.html").write_text("<!doctype html><title>acp</title>", encoding="utf-8")
             kwargs["on_event"]({
@@ -345,13 +348,24 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
                 json={"expected_draft_revision": saved["revision"], "expected_state_generation": 0},
             )
             self.assertEqual(started.status_code, 202, started.text)
+            first = self.wait_for_lane_status(saved, lane_set, lane["id"])
+            self.assertEqual(first["status"], "succeeded")
+            continued = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/2/attempts",
+                json={"expected_draft_revision": saved["revision"], "expected_state_generation": first["state_generation"]},
+            )
+            self.assertEqual(continued.status_code, 202, continued.text)
             terminal = self.wait_for_lane_status(saved, lane_set, lane["id"])
             self.assertEqual(terminal["status"], "succeeded")
 
-        self.assertIn("ACP-EXACT-USER-MESSAGE", observed["prompt"])
-        self.assertEqual(observed["model_id"], "gpt-5.6-sol")
-        self.assertEqual(observed["mode_id"], "agent-full-access")
-        self.assertEqual(observed["state_directory"].name, "state")
+        self.assertEqual(len(observed), 2)
+        self.assertIn("ACP-EXACT-USER-MESSAGE", observed[0]["prompt"])
+        self.assertNotIn("ACP-EXACT-USER-MESSAGE", observed[1]["prompt"])
+        self.assertNotIn("Previous round 1", observed[1]["prompt"])
+        self.assertIn("This is one continuing conversation", observed[1]["prompt"])
+        self.assertEqual(observed[0]["model_id"], "gpt-5.6-sol")
+        self.assertEqual(observed[0]["mode_id"], "agent-full-access")
+        self.assertEqual(observed[0]["state_directory"].name, "state")
 
 
 class AuthoringExecutionProjectionDefaultsTests(_AuthoringExecutionFixture):
@@ -435,6 +449,21 @@ class AuthoringPromptIsolationTests(_AuthoringExecutionFixture):
                 _, argv, _, stdin = authoring_execution._snapshot_invocation(lane, workspace, "prompt")
                 self.assertEqual(argv, expected_argv)
                 self.assertEqual(stdin, expected_stdin)
+
+        native_lane = SimpleNamespace(
+            adapter_snapshot_json={
+                **common,
+                "argv": ["--print"],
+                "prompt_transport": "argv_append",
+                "prompt_flag": None,
+                "session_id_flag": "--session-id",
+            },
+            generation_parameters_json={},
+        )
+        _, argv, _, _ = authoring_execution._snapshot_invocation(
+            native_lane, workspace, "prompt", native_session_id="session-123",
+        )
+        self.assertEqual(argv, ["--print", "--session-id", "session-123", "prompt"])
 
     def test_frozen_generation_parameters_materialize_for_authoring_cli(self):
         from arena_authoring.services import authoring_execution

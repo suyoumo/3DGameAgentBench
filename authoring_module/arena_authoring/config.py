@@ -1,6 +1,6 @@
 import json
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from pydantic import Field
 from pydantic_settings import BaseSettings
@@ -33,6 +33,7 @@ class CommandProfile:
     execution_mode: str = "local_process"
     acp_model_id: str | None = None
     acp_mode_id: str | None = None
+    session_id_flag: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,6 +46,7 @@ class HarnessDefinition:
     evaluation: CommandProfile | None
     authoring: CommandProfile | None
     capabilities: dict[str, bool]
+    authoring_binary: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +70,7 @@ class AuthoringAdapterSpec:
     execution_mode: str = "local_process"
     acp_model_id: str | None = None
     acp_mode_id: str | None = None
+    session_id_flag: str | None = None
     selected_model_id: str | None = None
     selected_model_provider: str | None = None
     dsh_preset: str | None = None
@@ -198,10 +201,10 @@ AUTHORING_ADAPTER_SETUP_GUIDES: dict[str, AuthoringAdapterSetupGuide] = {
         install_commands=("按 Cursor 官方文档安装 cursor-agent，并把它加入 Arena 服务的 PATH。",),
         configuration_steps=(
             "运行 cursor-agent login 完成浏览器登录，或为 Arena 服务配置 CURSOR_API_KEY。",
-            "运行 cursor-agent status 检查当前登录状态。",
+            "运行 cursor-agent status 检查当前登录状态；造题通过 cursor-agent acp 复用原生会话。",
         ),
-        verification_commands=("cursor-agent --version", "cursor-agent status"),
-        docs_url="https://docs.cursor.com/en/cli/installation",
+        verification_commands=("cursor-agent --version", "cursor-agent status", "cursor-agent acp --help"),
+        docs_url="https://cursor.com/docs/cli/acp",
         notes=("官方目前建议 Windows 用户通过 WSL 使用 Cursor CLI；本适配器要求 Arena 后台能直接启动 cursor-agent。",),
     ),
     "cursor-backend": AuthoringAdapterSetupGuide(
@@ -301,6 +304,36 @@ def _profile(
     )
 
 
+def _acp_profile(
+    argv: tuple[str, ...],
+    model_id: str | None,
+    *,
+    policy: str,
+    environment_allowlist: tuple[str, ...] = ACP_TRUSTED_ENV,
+    version_probe_argv: tuple[str, ...] = ("--version",),
+    mode_id: str | None = None,
+) -> CommandProfile:
+    return CommandProfile(
+        argv=argv,
+        prompt_transport="stdin",
+        environment_policy_id=policy,
+        environment_allowlist=environment_allowlist,
+        version_probe_argv=version_probe_argv,
+        kind="local_trusted",
+        execution_mode="acp_process",
+        acp_model_id=model_id,
+        acp_mode_id=mode_id,
+    )
+
+
+def _native_cli_session_profile(argv: tuple[str, ...], *, policy: str) -> CommandProfile:
+    return replace(
+        _profile(argv, "argv_append", policy=policy),
+        execution_mode="native_cli_session",
+        session_id_flag="--session-id",
+    )
+
+
 def _definition(
     adapter_id: str,
     display_name: str,
@@ -336,33 +369,34 @@ def _definition(
 
 
 def _codex_definition(adapter_id: str, display_name: str, model: str) -> HarnessDefinition:
-    return _definition(
+    return replace(_definition(
         adapter_id,
         display_name,
         "codex",
         ("exec", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "-m", model),
         "argv_append",
-        authoring=_profile(
-            ("exec", "--json", "--skip-git-repo-check", "--ignore-user-config", "-s", "danger-full-access", "-m", model),
-            "stdin",
-            policy="local-trusted-codex",
+        authoring=_acp_profile(
+            ("--yes", CODEX_ACP_PACKAGE),
+            model,
+            policy="local-trusted-acp-codex",
+            version_probe_argv=("--yes", CODEX_ACP_PACKAGE, "--version"),
+            mode_id="agent-full-access",
         ),
-    )
+    ), authoring_binary="npx")
 
 
 def _cursor_definition() -> HarnessDefinition:
-    command = ("--print", "--force", "--trust", "--output-format", "stream-json", "--stream-partial-output")
     return HarnessDefinition(
         id="cursor+default",
         display_name="Cursor CLI + Default Model",
         binary="cursor-agent",
         evaluation=None,
-        authoring=CommandProfile(
-            argv=command,
-            prompt_transport="argv_append",
-            environment_policy_id="local-trusted-cursor",
+        authoring=_acp_profile(
+            ("acp",),
+            None,
+            policy="local-trusted-acp-cursor",
             environment_allowlist=CURSOR_TRUSTED_ENV,
-            kind="local_trusted",
+            mode_id="agent",
         ),
         capabilities={"filesystem": True, "network": True},
     )
@@ -393,13 +427,11 @@ def _gemini_definition() -> HarnessDefinition:
         display_name="Gemini CLI + Default Model",
         binary="gemini",
         evaluation=None,
-        authoring=CommandProfile(
-            argv=("--approval-mode=yolo", "--skip-trust", "--output-format", "stream-json", "-p"),
-            prompt_transport="argv_after_flag",
-            prompt_flag="-p",
-            environment_policy_id="local-trusted-gemini",
+        authoring=_acp_profile(
+            ("--acp",),
+            None,
+            policy="local-trusted-acp-gemini",
             environment_allowlist=GEMINI_TRUSTED_ENV,
-            kind="local_trusted",
         ),
         capabilities={"filesystem": True, "network": True},
     )
@@ -411,23 +443,17 @@ def _modelhub_gemini_definition() -> HarnessDefinition:
         display_name="Gemini CLI + Gemini 3.1 Pro (ModelHub)",
         binary=sys.executable,
         evaluation=None,
-        authoring=CommandProfile(
-            argv=(
+        authoring=_acp_profile(
+            (
                 MODELHUB_GEMINI_WRAPPER,
-                "--approval-mode=yolo",
-                "--skip-trust",
                 "--model",
                 "gemini-3.1-p",
-                "--output-format",
-                "stream-json",
-                "-p",
+                "--acp",
             ),
-            prompt_transport="argv_after_flag",
-            prompt_flag="-p",
-            environment_policy_id="local-trusted-gemini-modelhub",
+            None,
+            policy="local-trusted-acp-gemini-modelhub",
             environment_allowlist=MODELHUB_GEMINI_ENV,
             version_probe_argv=(MODELHUB_GEMINI_WRAPPER, "--version"),
-            kind="local_trusted",
         ),
         capabilities={"filesystem": True, "network": True},
     )
@@ -448,16 +474,12 @@ def _acp_definition(
         display_name=display_name,
         binary=binary,
         evaluation=None,
-        authoring=CommandProfile(
-            argv=argv,
-            prompt_transport="stdin",
-            environment_policy_id=f"local-trusted-acp-{binary}",
-            environment_allowlist=ACP_TRUSTED_ENV,
+        authoring=_acp_profile(
+            argv,
+            model_id,
+            policy=f"local-trusted-acp-{binary}",
             version_probe_argv=version_probe_argv,
-            kind="local_trusted",
-            execution_mode="acp_process",
-            acp_model_id=model_id,
-            acp_mode_id=mode_id,
+            mode_id=mode_id,
         ),
         capabilities={"filesystem": True, "network": True},
     )
@@ -478,18 +500,18 @@ HARNESS_DEFINITIONS: tuple[HarnessDefinition, ...] = (
         ),
         capabilities={"filesystem": True, "network": False},
     ),
-    _definition("qwencli+qwen3.7-plus", "QwenCLI + Qwen3.7+", "qwen", ("-p", "-m", "qwen3.7-plus", "-o", "stream-json"), "argv_after_flag", prompt_flag="-p"),
-    _definition("qwencli+qwen3-coder-plus", "QwenCLI + Qwen3-Coder+", "qwen", ("-p", "-m", "qwen3-coder-plus", "-o", "stream-json"), "argv_after_flag", prompt_flag="-p"),
-    _definition("qwencli+qwen3-max", "QwenCLI + Qwen3-Max", "qwen", ("-p", "-m", "qwen3-max", "-o", "stream-json"), "argv_after_flag", prompt_flag="-p"),
-    _definition("opencode+glm-5.2", "OpenCode + GLM-5.2", "opencode", ("run", "--dangerously-skip-permissions", "-m", "zhipuai-coding-plan/glm-5.2", "--"), "argv_append", cwd_flag="--dir"),
-    _definition("opencode+minimax-m3", "OpenCode + MiniMax-M3", "opencode", ("run", "--dangerously-skip-permissions", "-m", "minimax-cn-coding-plan/MiniMax-M3", "--"), "argv_append", cwd_flag="--dir"),
-    _definition("opencode+step-3.7-flash", "OpenCode + Step-3.7-Flash", "opencode", ("run", "--dangerously-skip-permissions", "-m", "stepfun/step-3.7-flash", "--"), "argv_append", cwd_flag="--dir"),
-    _definition("opencode+mimo-v2.5-pro", "OpenCode + MiMo-V2.5-Pro", "opencode", ("run", "--dangerously-skip-permissions", "-m", "xiaomi-token-plan-cn/mimo-v2.5-pro", "--"), "argv_append", cwd_flag="--dir"),
-    _definition("qodercli+qwen3.8-max-preview", "QoderCLI + Qwen3.8-Max-Preview", "qodercli", ("--print", "--dangerously-skip-permissions", "-m", "Qwen3.8-Max-Preview"), "argv_append"),
-    _definition("qodercli+qwen3.7-max", "QoderCLI + Qwen3.7-Max", "qodercli", ("--print", "--dangerously-skip-permissions", "-m", "Qwen3.7-Max"), "argv_append"),
-    _definition("qoderclicn+qwen3.8-max-preview", "QoderCLI-CN + Qwen3.8-Max-Preview", "qoderclicn", ("--print", "--dangerously-skip-permissions", "-m", "Qwen3.8-Max-Preview"), "argv_append"),
-    _definition("qoderclicn+default", "QoderCLI-CN + Default Model", "qoderclicn", ("--print", "--dangerously-skip-permissions"), "argv_append"),
-    _definition("qoderclicn+qwen3.7-max", "QoderCLI-CN + Qwen3.7-Max", "qoderclicn", ("--print", "--dangerously-skip-permissions", "-m", "Qwen3.7-Max"), "argv_append"),
+    _definition("qwencli+qwen3.7-plus", "QwenCLI + Qwen3.7+", "qwen", ("-p", "-m", "qwen3.7-plus", "-o", "stream-json"), "argv_after_flag", prompt_flag="-p", authoring=_acp_profile(("--acp",), "qwen3.7-plus", policy="local-trusted-acp-qwen", environment_allowlist=LOCAL_TRUSTED_ENV)),
+    _definition("qwencli+qwen3-coder-plus", "QwenCLI + Qwen3-Coder+", "qwen", ("-p", "-m", "qwen3-coder-plus", "-o", "stream-json"), "argv_after_flag", prompt_flag="-p", authoring=_acp_profile(("--acp",), "qwen3-coder-plus", policy="local-trusted-acp-qwen", environment_allowlist=LOCAL_TRUSTED_ENV)),
+    _definition("qwencli+qwen3-max", "QwenCLI + Qwen3-Max", "qwen", ("-p", "-m", "qwen3-max", "-o", "stream-json"), "argv_after_flag", prompt_flag="-p", authoring=_acp_profile(("--acp",), "qwen3-max", policy="local-trusted-acp-qwen", environment_allowlist=LOCAL_TRUSTED_ENV)),
+    _definition("opencode+glm-5.2", "OpenCode + GLM-5.2", "opencode", ("run", "--dangerously-skip-permissions", "-m", "zhipuai-coding-plan/glm-5.2", "--"), "argv_append", cwd_flag="--dir", authoring=_acp_profile(("acp",), "zhipuai-coding-plan/glm-5.2", policy="local-trusted-acp-opencode")),
+    _definition("opencode+minimax-m3", "OpenCode + MiniMax-M3", "opencode", ("run", "--dangerously-skip-permissions", "-m", "minimax-cn-coding-plan/MiniMax-M3", "--"), "argv_append", cwd_flag="--dir", authoring=_acp_profile(("acp",), "minimax-cn-coding-plan/MiniMax-M3", policy="local-trusted-acp-opencode")),
+    _definition("opencode+step-3.7-flash", "OpenCode + Step-3.7-Flash", "opencode", ("run", "--dangerously-skip-permissions", "-m", "stepfun/step-3.7-flash", "--"), "argv_append", cwd_flag="--dir", authoring=_acp_profile(("acp",), "stepfun/step-3.7-flash", policy="local-trusted-acp-opencode")),
+    _definition("opencode+mimo-v2.5-pro", "OpenCode + MiMo-V2.5-Pro", "opencode", ("run", "--dangerously-skip-permissions", "-m", "xiaomi-token-plan-cn/mimo-v2.5-pro", "--"), "argv_append", cwd_flag="--dir", authoring=_acp_profile(("acp",), "xiaomi-token-plan-cn/mimo-v2.5-pro", policy="local-trusted-acp-opencode")),
+    _definition("qodercli+qwen3.8-max-preview", "QoderCLI + Qwen3.8-Max-Preview", "qodercli", ("--print", "--dangerously-skip-permissions", "-m", "Qwen3.8-Max-Preview"), "argv_append", authoring=_native_cli_session_profile(("--print", "--dangerously-skip-permissions", "-m", "Qwen3.8-Max-Preview"), policy="local-trusted-qoder")),
+    _definition("qodercli+qwen3.7-max", "QoderCLI + Qwen3.7-Max", "qodercli", ("--print", "--dangerously-skip-permissions", "-m", "Qwen3.7-Max"), "argv_append", authoring=_native_cli_session_profile(("--print", "--dangerously-skip-permissions", "-m", "Qwen3.7-Max"), policy="local-trusted-qoder")),
+    _definition("qoderclicn+qwen3.8-max-preview", "QoderCLI-CN + Qwen3.8-Max-Preview", "qoderclicn", ("--print", "--dangerously-skip-permissions", "-m", "Qwen3.8-Max-Preview"), "argv_append", authoring=_native_cli_session_profile(("--print", "--dangerously-skip-permissions", "-m", "Qwen3.8-Max-Preview"), policy="local-trusted-qoder")),
+    _definition("qoderclicn+default", "QoderCLI-CN + Default Model", "qoderclicn", ("--print", "--dangerously-skip-permissions"), "argv_append", authoring=_native_cli_session_profile(("--print", "--dangerously-skip-permissions"), policy="local-trusted-qoder")),
+    _definition("qoderclicn+qwen3.7-max", "QoderCLI-CN + Qwen3.7-Max", "qoderclicn", ("--print", "--dangerously-skip-permissions", "-m", "Qwen3.7-Max"), "argv_append", authoring=_native_cli_session_profile(("--print", "--dangerously-skip-permissions", "-m", "Qwen3.7-Max"), policy="local-trusted-qoder")),
     _codex_definition("codex+gpt-5.6-sol", "Codex + GPT-5.6-Sol", "gpt-5.6-sol"),
     _codex_definition("codex+gpt-5.6-terra", "Codex + GPT-5.6-Terra", "gpt-5.6-terra"),
     _codex_definition("codex+gpt-5.5", "Codex + GPT-5.5", "gpt-5.5"),
@@ -535,7 +557,7 @@ HARNESS_DEFINITIONS: tuple[HarnessDefinition, ...] = (
         ("-p",),
         "argv_after_flag",
         prompt_flag="-p",
-        authoring=_profile(("-p",), "argv_after_flag", prompt_flag="-p", policy="local-trusted-kimi"),
+        authoring=_acp_profile(("acp",), None, policy="local-trusted-acp-kimi", environment_allowlist=LOCAL_TRUSTED_ENV),
     ),
     _definition("deepseek-harness+headless", "DeepSeek Harness + Headless", "dsh", ("--profile", "headless"), "argv_append"),
 )
@@ -597,7 +619,7 @@ AUTHORING_ADAPTER_SPECS: tuple[AuthoringAdapterSpec, ...] = tuple(
         id=item.id,
         display_name=item.display_name,
         kind=item.authoring.kind,
-        binary=item.binary,
+        binary=item.authoring_binary or item.binary,
         argv=item.authoring.argv,
         prompt_transport=item.authoring.prompt_transport,
         cwd_binding=item.authoring.cwd_binding,
@@ -607,8 +629,8 @@ AUTHORING_ADAPTER_SPECS: tuple[AuthoringAdapterSpec, ...] = tuple(
         generation_parameters=(
             {"temperature": {"min": 0.0, "max": 1.0, "step": 0.1}}
             if item.id == "builtin-python"
-            else {} if item.authoring.execution_mode == "acp_process"
-            else GENERATION_PARAMETER_SPECS.get(item.binary, {})
+            else GENERATION_PARAMETER_SPECS.get(item.binary, {}) if item.evaluation is not None
+            else {}
         ),
         capabilities=item.capabilities,
         prompt_flag=item.authoring.prompt_flag,
@@ -616,6 +638,7 @@ AUTHORING_ADAPTER_SPECS: tuple[AuthoringAdapterSpec, ...] = tuple(
         execution_mode=item.authoring.execution_mode,
         acp_model_id=item.authoring.acp_model_id,
         acp_mode_id=item.authoring.acp_mode_id,
+        session_id_flag=item.authoring.session_id_flag,
     )
     for item in HARNESS_DEFINITIONS
     if item.authoring is not None
@@ -636,6 +659,7 @@ def load_authoring_adapter_specs(path: Path | None) -> tuple[AuthoringAdapterSpe
         "id", "display_name", "binary", "argv", "prompt_transport", "prompt_flag",
         "cwd_binding", "cwd_flag", "environment_policy_id", "environment_allowlist",
         "version_probe_argv", "generation_parameters", "capabilities",
+        "execution_mode", "acp_model_id", "acp_mode_id", "session_id_flag",
     }
     required = {
         "id", "display_name", "binary", "argv", "prompt_transport",
@@ -668,8 +692,20 @@ def load_authoring_adapter_specs(path: Path | None) -> tuple[AuthoringAdapterSpe
             raise ValueError(f"adapter transport flags do not match their strategies at index {index}")
         generation = item.get("generation_parameters", {})
         capabilities = item.get("capabilities", {"filesystem": True, "network": True})
+        execution_mode = item.get("execution_mode", "local_process")
+        acp_model_id = item.get("acp_model_id")
+        acp_mode_id = item.get("acp_mode_id")
+        session_id_flag = item.get("session_id_flag")
         if not isinstance(generation, dict) or not isinstance(capabilities, dict):
             raise ValueError(f"adapter maps are invalid at index {index}")
+        if execution_mode not in {"local_process", "acp_process", "native_cli_session"}:
+            raise ValueError(f"invalid adapter execution mode at index {index}")
+        if any(value is not None and (not isinstance(value, str) or not value) for value in (acp_model_id, acp_mode_id, session_id_flag)):
+            raise ValueError(f"invalid session adapter metadata at index {index}")
+        if execution_mode != "acp_process" and (acp_model_id is not None or acp_mode_id is not None):
+            raise ValueError(f"ACP options require acp_process at index {index}")
+        if (execution_mode == "native_cli_session") != (session_id_flag is not None):
+            raise ValueError(f"session_id_flag requires native_cli_session at index {index}")
         if any(not isinstance(name, str) or not isinstance(value, bool) for name, value in capabilities.items()):
             raise ValueError(f"adapter capabilities must map strings to booleans at index {index}")
         if generation:
@@ -689,6 +725,10 @@ def load_authoring_adapter_specs(path: Path | None) -> tuple[AuthoringAdapterSpe
             version_probe_argv=tuple(item["version_probe_argv"]),
             generation_parameters=generation,
             capabilities=capabilities,
+            execution_mode=execution_mode,
+            acp_model_id=acp_model_id,
+            acp_mode_id=acp_mode_id,
+            session_id_flag=session_id_flag,
         ))
     return tuple(specs)
 

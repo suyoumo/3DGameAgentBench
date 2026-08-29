@@ -228,6 +228,10 @@ async def shutdown_authoring_execution() -> None:
     # concurrent.futures marks cancellation before the runner's finally block
     # has disposed its isolated SQLite handle; let that cleanup finish.
     await asyncio.sleep(0.1)
+    shutdown = asyncio.run_coroutine_threadsafe(
+        acp_provider.shutdown_sessions(), _execution_runner_loop(),
+    )
+    await asyncio.wrap_future(shutdown)
     with contextlib.suppress(Exception):
         await shutdown_dsh_web_service()
 
@@ -399,6 +403,7 @@ def _snapshot_invocation(
     prompt: str,
     *,
     attempt_id: str | None = None,
+    native_session_id: str | None = None,
 ) -> tuple[str, list[str], dict[str, str], bytes | None]:
     snapshot = lane.adapter_snapshot_json
     if not isinstance(snapshot, dict):
@@ -411,6 +416,11 @@ def _snapshot_invocation(
     if workspace.is_symlink() or not workspace.is_dir():
         raise AuthoringExecutionError("workspace_invalid")
     env = {key: os.environ[key] for key in allowlist if key in os.environ}
+    session_id_flag = snapshot.get("session_id_flag")
+    if native_session_id is not None:
+        if not isinstance(session_id_flag, str) or not session_id_flag:
+            raise AuthoringExecutionError("adapter_unavailable")
+        argv = [*argv, session_id_flag, native_session_id]
     is_dsh = snapshot.get("id", "").startswith("deepseek-harness+")
     if is_dsh:
         # DeepSeek Harness rounds run through the arena-owned dsh web service
@@ -1047,8 +1057,6 @@ async def _run_attempt(
     except asyncio.CancelledError:
         raise
     except AuthoringExecutionError as error:
-        if execution_mode == "acp_process":
-            acp_provider.clear_session_state(state_directory)
         async with sessions() as db:
             await _write_terminal(
                 db,
@@ -1098,10 +1106,13 @@ async def start_round_attempt(db: AsyncSession, draft_id: str, lane_set_id: str,
     if execution.state_generation != expected_state_generation or execution.status not in {"ready", "succeeded", "failed", "cancelled", "timed_out", "interrupted"} or execution.next_round_position != round_position:
         raise AuthoringExecutionError("stale_state")
     lane_snapshot = lane.adapter_snapshot_json if isinstance(lane.adapter_snapshot_json, dict) else {}
-    dsh_history_in_session = str(lane_snapshot.get("id", "")).startswith("deepseek-harness+")
+    history_in_session = (
+        lane_snapshot.get("execution_mode") in {"acp_process", "cursor_cloud", "native_cli_session"}
+        or str(lane_snapshot.get("id", "")).startswith("deepseek-harness+")
+    )
     prompt = await _prompt_with_history(
         db, lane_set, lane.id, round_position,
-        include_transcripts=not dsh_history_in_session,
+        include_transcripts=not history_in_session,
     )
     ordinal = (await db.scalar(select(func.count(AuthoringRoundAttempt.id)).where(AuthoringRoundAttempt.lane_id == lane.id, AuthoringRoundAttempt.round_position == round_position))) + 1
     predecessor = (await db.scalar(select(AuthoringCheckpoint).where(AuthoringCheckpoint.lane_id == lane.id, AuthoringCheckpoint.round_position == round_position - 1))) if round_position > 1 else None
@@ -1132,8 +1143,15 @@ async def start_round_attempt(db: AsyncSession, draft_id: str, lane_set_id: str,
     execution_mode = snapshot.get("execution_mode", "local_process")
     if execution_mode == "cursor_cloud":
         binary, argv, env, stdin = "", [], {}, None
-    elif execution_mode == "local_process":
-        binary, argv, env, stdin = _snapshot_invocation(lane, workspace, prompt, attempt_id=attempt.id)
+    elif execution_mode in {"local_process", "native_cli_session"}:
+        native_session_id = (
+            lane.id
+            if execution_mode == "native_cli_session"
+            else None
+        )
+        binary, argv, env, stdin = _snapshot_invocation(
+            lane, workspace, prompt, attempt_id=attempt.id, native_session_id=native_session_id,
+        )
     elif execution_mode == "acp_process":
         binary, argv, env, _ = _snapshot_invocation(lane, workspace, "", attempt_id=attempt.id)
         stdin = None

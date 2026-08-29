@@ -129,7 +129,7 @@ def registered_authoring_adapters() -> tuple[AuthoringAdapterSpec, ...]:
     for spec in specs:
         if spec.kind not in {"built_in", "custom", "local_trusted", "remote_api"}:
             raise ValueError("invalid authoring adapter kind")
-        if spec.execution_mode not in {"local_process", "cursor_cloud", "acp_process"}:
+        if spec.execution_mode not in {"local_process", "cursor_cloud", "acp_process", "native_cli_session"}:
             raise ValueError("invalid authoring adapter execution mode")
         if (spec.kind == "remote_api") != (spec.execution_mode == "cursor_cloud"):
             raise ValueError("remote authoring adapter metadata is inconsistent")
@@ -171,12 +171,17 @@ def _cursor_specs_from_output(base: AuthoringAdapterSpec, output: bytes) -> tupl
         if not label or len(label) > 200 or any(ord(character) < 32 for character in label):
             continue
         seen.add(model_id)
+        model_profile = (
+            {"acp_model_id": model_id}
+            if base.execution_mode == "acp_process"
+            else {"argv": (*base.argv, "--model", model_id)}
+        )
         models.append(replace(
             base,
             id=f"cursor+{model_id}",
             display_name=f"Cursor CLI + {label}",
-            argv=(*base.argv, "--model", model_id),
             selected_model_id=model_id,
+            **model_profile,
         ))
         if len(models) == 256:
             break
@@ -324,6 +329,15 @@ def _acp_specs_from_choices(
     return tuple(specs)
 
 
+def _model_specs_from_choices(
+    base: AuthoringAdapterSpec,
+    choices: tuple[tuple[str, str], ...],
+) -> tuple[AuthoringAdapterSpec, ...]:
+    if base.execution_mode == "acp_process":
+        return _acp_specs_from_choices(base, choices)
+    return _direct_specs_from_choices(base, choices)
+
+
 async def _run_catalog_command(base: AuthoringAdapterSpec, argv: tuple[str, ...]) -> bytes:
     probe_directory = _probe_directory()
     if probe_directory is None:
@@ -396,7 +410,7 @@ async def _codex_choices(base: AuthoringAdapterSpec) -> tuple[tuple[str, str], .
     stderr_reader = None
     try:
         env = {name: os.environ[name] for name in base.environment_allowlist if name in os.environ}
-        binary, argv = resolve_authoring_command(base.binary, ("app-server", "--listen", "stdio://"), env)
+        binary, argv = resolve_authoring_command("codex", ("app-server", "--listen", "stdio://"), env)
         tree = await start_owned_process(OwnedProcessSpec(
             binary=binary,
             argv=argv,
@@ -586,17 +600,17 @@ async def refresh_authoring_model_specs(*, force_refresh: bool = False) -> dict[
     discovered: dict[str, tuple[AuthoringAdapterSpec, ...]] = {}
     if "opencode" in raw:
         choices = _opencode_choices(raw["opencode"])
-        discovered["opencode"] = _direct_specs_from_choices(by_family["opencode"], choices)
+        discovered["opencode"] = _model_specs_from_choices(by_family["opencode"], choices)
         if "opencode-acp" in by_family:
             discovered["opencode-acp"] = _acp_specs_from_choices(by_family["opencode-acp"], choices)
     for family in ("qodercli", "qoderclicn"):
         if family in raw:
-            discovered[family] = _direct_specs_from_choices(by_family[family], _qoder_choices(raw[family]))
+            discovered[family] = _model_specs_from_choices(by_family[family], _qoder_choices(raw[family]))
     for family in ("kimi", "geminicli", "qwencli"):
         if family in raw:
-            discovered[family] = _direct_specs_from_choices(by_family[family], raw[family])
+            discovered[family] = _model_specs_from_choices(by_family[family], raw[family])
     if "codex" in raw:
-        discovered["codex"] = _direct_specs_from_choices(by_family["codex"], raw["codex"])
+        discovered["codex"] = _model_specs_from_choices(by_family["codex"], raw["codex"])
         if "codex-acp" in by_family:
             discovered["codex-acp"] = _acp_specs_from_choices(by_family["codex-acp"], raw["codex"])
     if "deepseek-harness" in raw:

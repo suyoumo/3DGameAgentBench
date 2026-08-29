@@ -295,6 +295,11 @@ claude-opus-5-thinking-high - Duplicate
         self.assertEqual(specs[0].argv, ("--print", "--force", "--model", "claude-opus-5-thinking-high"))
         self.assertEqual(specs[0].environment_policy_id, cursor.environment_policy_id)
 
+        acp_cursor = replace(cursor, argv=("acp",), execution_mode="acp_process")
+        acp_specs = authoring_adapters._cursor_specs_from_output(acp_cursor, output)
+        self.assertEqual(acp_specs[0].argv, ("acp",))
+        self.assertEqual(acp_specs[0].acp_model_id, "claude-opus-5-thinking-high")
+
     def test_other_cli_catalogs_become_model_specific_invocations(self):
         opencode = replace(
             _spec(adapter_id="opencode+fallback"),
@@ -357,8 +362,9 @@ claude-opus-5-thinking-high - Duplicate
         cursor = next(spec for spec in AUTHORING_ADAPTER_SPECS if spec.id == "cursor+default")
         self.assertEqual(cursor.display_name, "Cursor CLI + Default Model")
         self.assertEqual(cursor.binary, "cursor-agent")
-        self.assertEqual(cursor.argv, ("--print", "--force", "--trust", "--output-format", "stream-json", "--stream-partial-output"))
-        self.assertEqual(cursor.prompt_transport, "argv_append")
+        self.assertEqual(cursor.argv, ("acp",))
+        self.assertEqual(cursor.execution_mode, "acp_process")
+        self.assertEqual(cursor.acp_mode_id, "agent")
         self.assertIn("CURSOR_API_KEY", cursor.environment_allowlist)
         backend = next(spec for spec in AUTHORING_ADAPTER_SPECS if spec.id == "cursor-backend+default")
         self.assertEqual(backend.display_name, "Cursor Backend + Default Model")
@@ -406,6 +412,29 @@ claude-opus-5-thinking-high - Duplicate
         self.assertEqual(opencode.execution_mode, "acp_process")
         self.assertEqual(opencode.argv, ("acp",))
         self.assertEqual(opencode.acp_model_id, "zhipuai-coding-plan/glm-5.2")
+
+    def test_acp_capable_primary_harnesses_all_use_native_sessions(self):
+        from arena_authoring.config import AUTHORING_ADAPTER_SPECS
+
+        expected = {
+            "codex+gpt-5.6-sol": ("npx", "gpt-5.6-sol"),
+            "opencode+glm-5.2": ("opencode", "zhipuai-coding-plan/glm-5.2"),
+            "qwencli+qwen3.7-plus": ("qwen", "qwen3.7-plus"),
+            "kimi+kimi-k3": ("kimi", None),
+            "geminicli+default": ("gemini", None),
+            "cursor+default": ("cursor-agent", None),
+        }
+        by_id = {spec.id: spec for spec in AUTHORING_ADAPTER_SPECS}
+        for adapter_id, (binary, model_id) in expected.items():
+            with self.subTest(adapter=adapter_id):
+                spec = by_id[adapter_id]
+                self.assertEqual(spec.execution_mode, "acp_process")
+                self.assertEqual(spec.binary, binary)
+                self.assertEqual(spec.acp_model_id, model_id)
+
+        qoder = by_id["qodercli+qwen3.8-max-preview"]
+        self.assertEqual(qoder.execution_mode, "native_cli_session")
+        self.assertEqual(qoder.session_id_flag, "--session-id")
 
     @unittest.skipUnless(os.name == "nt", "Windows npx shim resolution")
     def test_acp_npx_shim_resolves_to_owned_node_process_without_a_shell(self):
@@ -495,42 +524,60 @@ claude-opus-5-thinking-high - Duplicate
         self.assertFalse(status.eligible)
         self.assertEqual(status.reason, "isolation_unknown")
 
-    def test_registered_codex_adapter_reads_its_prompt_from_stdin(self):
-        """codex exec takes the prompt on stdin only when no prompt argument is passed."""
-        from arena_authoring.config import AUTHORING_ADAPTER_SPECS
+    def test_registered_codex_adapter_uses_the_native_acp_session(self):
+        from arena_authoring.config import AUTHORING_ADAPTER_SPECS, get_harness_spec
 
-        codex = next(spec for spec in AUTHORING_ADAPTER_SPECS if spec.binary == "codex")
+        codex = next(spec for spec in AUTHORING_ADAPTER_SPECS if spec.id == "codex+gpt-5.6-sol")
         self.assertEqual(codex.kind, "local_trusted")
+        self.assertEqual(codex.execution_mode, "acp_process")
+        self.assertEqual(codex.binary, "npx")
         self.assertEqual(codex.prompt_transport, "stdin")
         self.assertEqual(codex.cwd_binding, "workspace")
-        self.assertEqual(codex.argv[0], "exec")
+        self.assertIn("codex-acp", codex.argv[-1])
+        self.assertEqual(codex.acp_model_id, "gpt-5.6-sol")
+        self.assertEqual(codex.acp_mode_id, "agent-full-access")
         self.assertIn("PATH", codex.environment_allowlist)
-        # Without SystemDrive a Windows component expands %SystemDrive% to the empty string and
-        # writes its cache into the lane workspace, which publication then copies and hashes.
         self.assertIn("SystemDrive", codex.environment_allowlist)
-        # The declared sandbox mode has to be the one codex will really run in; `workspace-write`
-        # comes back as `read-only` on Windows and a read-only round cannot write index.html.
-        self.assertEqual(codex.argv[codex.argv.index("-s") + 1], "danger-full-access")
+        self.assertEqual(get_harness_spec(codex.id).binary, "codex")
 
     def test_operator_config_loads_only_structured_trusted_local_profiles(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             path = Path(temporary_directory) / "adapters.json"
-            path.write_text(json.dumps([{
-                "id": "fixture-external",
-                "display_name": "Fixture External",
-                "binary": "fixture-cli",
-                "argv": ["run", "--yes"],
-                "prompt_transport": "argv_append",
-                "environment_policy_id": "fixture-external-policy",
-                "environment_allowlist": ["PATH"],
-                "version_probe_argv": ["--version"],
-            }]), encoding="utf-8")
+            path.write_text(json.dumps([
+                {
+                    "id": "fixture-external",
+                    "display_name": "Fixture External",
+                    "binary": "fixture-cli",
+                    "argv": ["run", "--yes"],
+                    "prompt_transport": "argv_append",
+                    "environment_policy_id": "fixture-external-policy",
+                    "environment_allowlist": ["PATH"],
+                    "version_probe_argv": ["--version"],
+                },
+                {
+                    "id": "fixture-acp+model",
+                    "display_name": "Fixture ACP",
+                    "binary": "fixture-acp",
+                    "argv": ["--acp"],
+                    "prompt_transport": "stdin",
+                    "environment_policy_id": "fixture-acp-policy",
+                    "environment_allowlist": ["PATH"],
+                    "version_probe_argv": ["--version"],
+                    "execution_mode": "acp_process",
+                    "acp_model_id": "provider/model",
+                    "acp_mode_id": "agent",
+                },
+            ]), encoding="utf-8")
             with patch.object(authoring_adapters.settings, "authoring_adapter_config", path):
                 loaded = authoring_adapters.registered_authoring_adapters()
         external = next(spec for spec in loaded if spec.id == "fixture-external")
         self.assertEqual(external.kind, "local_trusted")
         self.assertEqual(external.argv, ("run", "--yes"))
         self.assertEqual(external.prompt_transport, "argv_append")
+        acp = next(spec for spec in loaded if spec.id == "fixture-acp+model")
+        self.assertEqual(acp.execution_mode, "acp_process")
+        self.assertEqual(acp.acp_model_id, "provider/model")
+        self.assertEqual(acp.acp_mode_id, "agent")
 
     def test_operator_config_rejects_shell_strings_and_duplicate_ids(self):
         with tempfile.TemporaryDirectory() as temporary_directory:

@@ -361,10 +361,10 @@ class GeminiAuthoringAdapterTests(unittest.TestCase):
         spec = authoring_adapters.get_authoring_adapter_spec("geminicli+default")
         self.assertIsNotNone(spec)
         self.assertEqual(spec.binary, "gemini")
-        self.assertEqual(spec.prompt_transport, "argv_after_flag")
-        self.assertEqual(spec.prompt_flag, "-p")
-        self.assertIn("--approval-mode=yolo", spec.argv)
-        self.assertIn("--output-format", spec.argv)
+        self.assertEqual(spec.execution_mode, "acp_process")
+        self.assertEqual(spec.prompt_transport, "stdin")
+        self.assertIsNone(spec.prompt_flag)
+        self.assertEqual(spec.argv, ("--acp",))
         self.assertIn("GEMINI_API_KEY", spec.environment_allowlist)
 
     def test_modelhub_gemini_cli_is_a_separate_registered_adapter(self):
@@ -373,9 +373,11 @@ class GeminiAuthoringAdapterTests(unittest.TestCase):
         )
         self.assertIsNotNone(spec)
         self.assertEqual(spec.binary, sys.executable)
-        self.assertEqual(spec.prompt_transport, "argv_after_flag")
+        self.assertEqual(spec.execution_mode, "acp_process")
+        self.assertEqual(spec.prompt_transport, "stdin")
         self.assertIn("scripts/gemini_cli_modelhub.py", spec.argv[0])
         self.assertEqual(spec.argv[spec.argv.index("--model") + 1], "gemini-3.1-p")
+        self.assertIn("--acp", spec.argv)
         self.assertIn("ARENA_GEMINI_API_POOL_FILE", spec.environment_allowlist)
 
 

@@ -35,25 +35,25 @@ class AcpProviderError(ValueError):
 
 
 class AcpRunHandle:
-    """The only live ACP resources cancellation is allowed to reach."""
+    """The current turn's cancellable view of a lane-owned ACP session."""
 
-    def __init__(self, tree: OwnedProcessTree) -> None:
-        self.tree = tree
-        self.connection = None
-        self.session_id: str | None = None
+    def __init__(self, session: "_AcpSession") -> None:
+        self._session = session
+        self.tree = session.tree
+        self.connection = session.connection
+        self.session_id = session.session_id
 
     async def cancel(self) -> None:
-        if self.connection is not None and self.session_id is not None:
-            with contextlib.suppress(Exception):
-                await self.connection.cancel(session_id=self.session_id)
-        if not self.tree._closed:
-            await self.tree.terminate_and_reap()
+        await self._session.cancel()
 
 
 class _ArenaAcpClient(Client):
     """Capture every structured update and apply Arena's permission policy."""
 
     def __init__(self, emit: Callable[[dict[str, Any]], None]) -> None:
+        self._emit = emit
+
+    def set_event_sink(self, emit: Callable[[dict[str, Any]], None]) -> None:
         self._emit = emit
 
     async def request_permission(
@@ -147,12 +147,7 @@ def _state_file(state_directory: Path) -> Path:
     return state_directory / "acp-session.json"
 
 
-def clear_session_state(state_directory: Path) -> None:
-    with contextlib.suppress(OSError):
-        _state_file(state_directory).unlink(missing_ok=True)
-
-
-def _consume_session_id(
+def _read_session_id(
     state_directory: Path,
     adapter_identity: str,
     expected_round_position: int,
@@ -162,8 +157,6 @@ def _consume_session_id(
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    finally:
-        path.unlink(missing_ok=True)
     if (
         payload.get("adapter_identity") != adapter_identity
         or payload.get("round_position") != expected_round_position
@@ -297,6 +290,146 @@ async def _configure_session(connection, session_id: str, response, model_id: st
             await connection.set_session_mode(session_id=session_id, mode_id=mode_id)
 
 
+class _AcpSession:
+    """One ACP child, connection, and native conversation owned by one Lane."""
+
+    def __init__(
+        self,
+        *,
+        tree: OwnedProcessTree,
+        client: _ArenaAcpClient,
+        connection,
+        session_id: str,
+        workspace: Path,
+        adapter_identity: str,
+        round_position: int,
+    ) -> None:
+        self.tree = tree
+        self.client = client
+        self.connection = connection
+        self.session_id = session_id
+        self.workspace = workspace.resolve()
+        self.adapter_identity = adapter_identity
+        self.round_position = round_position
+        self.stderr_reader: asyncio.Task | None = None
+        self.closed = False
+
+    def emit(self, event: dict[str, Any]) -> None:
+        self.client._emit(event)
+
+    async def cancel(self) -> None:
+        if not self.closed:
+            with contextlib.suppress(Exception):
+                await self.connection.cancel(session_id=self.session_id)
+
+    async def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        self.client.set_event_sink(lambda _event: None)
+        with contextlib.suppress(Exception):
+            await self.connection.close()
+        if not self.tree._closed:
+            with contextlib.suppress(Exception):
+                await self.tree.terminate_and_reap()
+        if self.stderr_reader is not None and not self.stderr_reader.done():
+            self.stderr_reader.cancel()
+        if self.stderr_reader is not None:
+            await asyncio.gather(self.stderr_reader, return_exceptions=True)
+
+
+_SESSIONS: dict[str, _AcpSession] = {}
+
+
+async def _start_session(
+    *,
+    binary: str,
+    argv: list[str],
+    workspace: Path,
+    state_directory: Path,
+    env: dict[str, str],
+    round_position: int,
+    adapter_identity: str,
+    model_id: str | None,
+    mode_id: str | None,
+    wall_timeout_seconds: int,
+    log_max_bytes: int,
+) -> _AcpSession:
+    tree = await start_owned_process(OwnedProcessSpec(
+        binary=binary,
+        argv=tuple(argv),
+        cwd=workspace,
+        env=env,
+        wall_timeout_seconds=wall_timeout_seconds,
+        log_max_bytes=log_max_bytes,
+    ))
+    process = tree.process
+    assert process.stdin is not None and process.stdout is not None and process.stderr is not None
+    client = _ArenaAcpClient(lambda _event: None)
+    connection = connect_to_agent(client, process.stdin, process.stdout)
+    session: _AcpSession | None = None
+    try:
+        initialized = await connection.initialize(
+            protocol_version=PROTOCOL_VERSION,
+            client_capabilities=ClientCapabilities(),
+            client_info=Implementation(name="threejs-arena", title="Three.js Arena", version="0.1.0"),
+        )
+        saved_session_id = _read_session_id(
+            state_directory,
+            adapter_identity,
+            round_position - 1,
+        )
+        if saved_session_id is not None:
+            capabilities = initialized.agent_capabilities
+            if capabilities is None or not capabilities.load_session:
+                raise AcpProviderError("acp_session_resume_unsupported")
+            response = await connection.load_session(
+                cwd=str(workspace.resolve()),
+                session_id=saved_session_id,
+                mcp_servers=[],
+            )
+            session_id = saved_session_id
+        else:
+            if round_position != 1:
+                raise AcpProviderError("acp_session_missing")
+            response = await connection.new_session(cwd=str(workspace.resolve()), mcp_servers=[])
+            session_id = response.session_id
+        await _configure_session(connection, session_id, response, model_id, mode_id)
+        session = _AcpSession(
+            tree=tree,
+            client=client,
+            connection=connection,
+            session_id=session_id,
+            workspace=workspace,
+            adapter_identity=adapter_identity,
+            round_position=round_position - 1,
+        )
+
+        async def drain_stderr() -> None:
+            while chunk := await process.stderr.read(4096):
+                session.emit({"type": "acp_stderr", "text": chunk.decode("utf-8", errors="replace")})
+
+        session.stderr_reader = asyncio.create_task(drain_stderr())
+        return session
+    except Exception:
+        if session is not None:
+            await session.close()
+        else:
+            with contextlib.suppress(Exception):
+                await connection.close()
+            if not tree._closed:
+                with contextlib.suppress(Exception):
+                    await tree.terminate_and_reap()
+        raise
+
+
+async def shutdown_sessions() -> None:
+    """Close every Lane-owned ACP process on plugin shutdown."""
+    sessions = list(_SESSIONS.values())
+    _SESSIONS.clear()
+    await asyncio.gather(*(session.close() for session in sessions), return_exceptions=True)
+
+
 async def run_round(
     *,
     binary: str,
@@ -314,93 +447,72 @@ async def run_round(
     on_event: Callable[[dict[str, Any]], None],
     on_handle: Callable[[AcpRunHandle | None], None],
 ) -> str:
-    """Run exactly one user prompt through an ACP server and retain its session ID."""
-    spec = OwnedProcessSpec(
-        binary=binary,
-        argv=tuple(argv),
-        cwd=workspace,
-        env=env,
-        wall_timeout_seconds=wall_timeout_seconds,
-        log_max_bytes=log_max_bytes,
-    )
-    tree = await start_owned_process(spec)
-    handle = AcpRunHandle(tree)
-    on_handle(handle)
-    process = tree.process
-    assert process.stdin is not None and process.stdout is not None and process.stderr is not None
-
-    async def drain_stderr() -> None:
-        while chunk := await process.stderr.read(4096):
-            on_event({"type": "acp_stderr", "text": chunk.decode("utf-8", errors="replace")})
-
-    stderr_reader = asyncio.create_task(drain_stderr())
-    connection = None
+    """Send one prompt on the Lane's live native ACP conversation."""
+    key = str(state_directory.resolve())
+    session = _SESSIONS.get(key)
     try:
-        connection = connect_to_agent(_ArenaAcpClient(on_event), process.stdin, process.stdout)
-        handle.connection = connection
-        initialized = await connection.initialize(
-            protocol_version=PROTOCOL_VERSION,
-            client_capabilities=ClientCapabilities(),
-            client_info=Implementation(name="threejs-arena", title="Three.js Arena", version="0.1.0"),
-        )
-        saved_session_id = _consume_session_id(
-            state_directory,
-            adapter_identity,
-            round_position - 1,
-        )
-        response = None
-        if saved_session_id and initialized.agent_capabilities and initialized.agent_capabilities.load_session:
-            try:
-                response = await connection.load_session(
-                    cwd=str(workspace.resolve()),
-                    session_id=saved_session_id,
-                    mcp_servers=[],
-                )
-                session_id = saved_session_id
-            except RequestError:
-                response = None
-        if response is None:
-            created = await connection.new_session(cwd=str(workspace.resolve()), mcp_servers=[])
-            response = created
-            session_id = created.session_id
-        handle.session_id = session_id
-        await _configure_session(connection, session_id, response, model_id, mode_id)
+        if session is not None and (
+            session.closed
+            or session.adapter_identity != adapter_identity
+            or session.workspace != workspace.resolve()
+            or session.round_position != round_position - 1
+        ):
+            _SESSIONS.pop(key, None)
+            await session.close()
+            session = None
+        if session is None:
+            session = await _start_session(
+                binary=binary,
+                argv=argv,
+                workspace=workspace,
+                state_directory=state_directory,
+                env=env,
+                round_position=round_position,
+                adapter_identity=adapter_identity,
+                model_id=model_id,
+                mode_id=mode_id,
+                wall_timeout_seconds=wall_timeout_seconds,
+                log_max_bytes=log_max_bytes,
+            )
+            _SESSIONS[key] = session
+        session.client.set_event_sink(on_event)
+        handle = AcpRunHandle(session)
+        on_handle(handle)
         result = await asyncio.wait_for(
-            connection.prompt(session_id=session_id, prompt=[text_block(prompt)]),
+            session.connection.prompt(session_id=session.session_id, prompt=[text_block(prompt)]),
             timeout=wall_timeout_seconds,
         )
         on_event({
             "type": "acp_turn_complete",
-            "session_id": session_id,
+            "session_id": session.session_id,
             "stop_reason": result.stop_reason,
         })
         if result.stop_reason == "cancelled":
             raise AcpProviderError("process_failed")
+        session.round_position = round_position
         _write_session_id(
             state_directory,
             adapter_identity,
-            session_id,
+            session.session_id,
             round_position,
         )
         return result.stop_reason
     except asyncio.TimeoutError as error:
-        await asyncio.shield(handle.cancel())
+        if session is not None:
+            await asyncio.shield(session.cancel())
         raise AcpProviderError("wall_timeout") from error
     except asyncio.CancelledError:
-        await asyncio.shield(handle.cancel())
+        if session is not None:
+            await asyncio.shield(session.cancel())
         raise
     except AcpProviderError:
         raise
     except Exception as error:
+        if session is not None:
+            _SESSIONS.pop(key, None)
+            await session.close()
         raise AcpProviderError("acp_request_failed") from error
     finally:
-        if connection is not None:
-            with contextlib.suppress(Exception):
-                await connection.close()
-        if not tree._closed:
-            with contextlib.suppress(Exception):
-                await tree.terminate_and_reap()
-        if not stderr_reader.done():
-            stderr_reader.cancel()
-        await asyncio.gather(stderr_reader, return_exceptions=True)
+        if session is not None and not session.closed:
+            session.client.set_event_sink(lambda _event: None)
         on_handle(None)

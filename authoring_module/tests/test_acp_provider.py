@@ -72,6 +72,7 @@ class _FakeConnection:
         self.prompts = []
         self.config_calls = []
         self.mode_calls = []
+        self.closed = False
 
     async def initialize(self, **kwargs):
         return InitializeResponse(
@@ -108,7 +109,7 @@ class _FakeConnection:
         return PromptResponse(stop_reason="end_turn")
 
     async def close(self):
-        return None
+        self.closed = True
 
 
 class AcpProviderTests(unittest.TestCase):
@@ -150,7 +151,7 @@ class AcpProviderTests(unittest.TestCase):
         self.assertEqual(response.outcome.option_id, "allow")
         self.assertEqual(events[0]["decision"], "allow_once")
 
-    def test_round_persists_and_reloads_session_while_streaming_structured_updates(self):
+    def test_rounds_share_one_live_native_session(self):
         async def exercise():
             with tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
@@ -160,16 +161,17 @@ class AcpProviderTests(unittest.TestCase):
                 events = []
                 handles = []
                 connections = []
+                tree = _FakeTree()
 
                 def connect(client, stdin, stdout):
-                    connection = _FakeConnection(client, load=bool(connections))
+                    connection = _FakeConnection(client, load=False)
                     connections.append(connection)
                     return connection
 
-                with patch.object(acp_provider, "start_owned_process", new=AsyncMock(side_effect=[_FakeTree(), _FakeTree(), _FakeTree()])), patch.object(
+                with patch.object(acp_provider, "start_owned_process", new=AsyncMock(return_value=tree)) as start, patch.object(
                     acp_provider, "connect_to_agent", new=connect,
                 ):
-                    for position, prompt in ((1, "round one"), (2, "round two"), (2, "round two retry")):
+                    for position, prompt in ((1, "round one"), (2, "round two"), (3, "round three")):
                         stop_reason = await acp_provider.run_round(
                             binary="agent",
                             argv=["acp"],
@@ -188,20 +190,73 @@ class AcpProviderTests(unittest.TestCase):
                         )
                         self.assertEqual(stop_reason, "end_turn")
 
+                    self.assertEqual(start.await_count, 1)
+                    self.assertFalse(tree._closed)
+                    await acp_provider.shutdown_sessions()
+
                 state_payload = json.loads((state / "acp-session.json").read_text(encoding="utf-8"))
                 self.assertEqual(state_payload["session_id"], "session-1")
-                self.assertEqual(state_payload["round_position"], 2)
+                self.assertEqual(state_payload["round_position"], 3)
                 self.assertEqual(connections[0].new_calls, 1)
-                self.assertEqual(connections[1].load_calls, ["session-1"])
-                self.assertEqual(connections[1].new_calls, 0)
-                self.assertEqual(connections[2].load_calls, [])
-                self.assertEqual(connections[2].new_calls, 1)
+                self.assertEqual(connections[0].load_calls, [])
                 self.assertEqual(connections[0].prompts[0]["prompt"][0].text, "round one")
-                self.assertEqual(connections[1].prompts[0]["prompt"][0].text, "round two")
+                self.assertEqual(connections[0].prompts[1]["prompt"][0].text, "round two")
+                self.assertEqual(connections[0].prompts[2]["prompt"][0].text, "round three")
                 self.assertEqual(connections[0].config_calls[0]["value"], "gpt-5.6-sol")
                 self.assertEqual(connections[0].mode_calls[0]["mode_id"], "agent-full-access")
                 self.assertTrue(any(event.get("type") == "acp_session_update" for event in events))
                 self.assertIsNone(handles[-1])
+                self.assertTrue(tree._closed)
+                self.assertTrue(connections[0].closed)
+
+        asyncio.run(exercise())
+
+    def test_process_restart_loads_the_native_session(self):
+        async def exercise():
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                workspace = root / "workspace"
+                state = root / "state"
+                workspace.mkdir()
+                connections = []
+                trees = [_FakeTree(), _FakeTree()]
+
+                def connect(client, stdin, stdout):
+                    connection = _FakeConnection(client, load=bool(connections))
+                    connections.append(connection)
+                    return connection
+
+                async def run(position, prompt):
+                    return await acp_provider.run_round(
+                        binary="agent",
+                        argv=["acp"],
+                        workspace=workspace,
+                        state_directory=state,
+                        env={"PATH": "safe"},
+                        prompt=prompt,
+                        round_position=position,
+                        adapter_identity="agent-acp+model@1.0",
+                        model_id="gpt-5.6-sol",
+                        mode_id="agent-full-access",
+                        wall_timeout_seconds=5,
+                        log_max_bytes=8192,
+                        on_event=lambda _event: None,
+                        on_handle=lambda _handle: None,
+                    )
+
+                with patch.object(acp_provider, "start_owned_process", new=AsyncMock(side_effect=trees)), patch.object(
+                    acp_provider, "connect_to_agent", new=connect,
+                ):
+                    self.assertEqual(await run(1, "round one"), "end_turn")
+                    await acp_provider.shutdown_sessions()
+                    self.assertEqual(await run(2, "round two"), "end_turn")
+                    await acp_provider.shutdown_sessions()
+
+                self.assertEqual(len(connections), 2)
+                self.assertEqual(connections[0].new_calls, 1)
+                self.assertEqual(connections[1].new_calls, 0)
+                self.assertEqual(connections[1].load_calls, ["session-1"])
+                self.assertEqual(connections[1].prompts[0]["prompt"][0].text, "round two")
 
         asyncio.run(exercise())
 
