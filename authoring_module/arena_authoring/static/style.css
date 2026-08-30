@@ -633,8 +633,14 @@ button.destructive { background: #3c1a1a; color: #f44336; border: 1px solid #f44
 .build-conversation-arrows { gap: 4px; }
 .build-conversation-arrows button { width: 36px; min-height: 32px; padding: 0; border: 1px solid #35516f; background: #132238; color: #9fc6ff; font-size: 18px; line-height: 1; }
 .build-conversation-arrows button:disabled { border-color: #292929; background: #171717; color: #555; }
-.build-conversation-timeline { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.build-conversation-rounds { display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: 2px; }
+.build-conversation-rounds button { min-height: 30px; padding: 5px 10px; border-color: #343d48; background: #171b20; color: #9eabb8; }
+.build-conversation-rounds button[aria-current="true"] { border-color: #4f82b8; background: #172739; color: #d8ebff; }
+.build-conversation-timeline { list-style: none; margin: 0; padding: 0 6px 0 0; display: grid; gap: 8px; max-height: min(72vh, 860px); overflow-y: auto; scroll-behavior: smooth; }
 .build-conversation-timeline > li { position: relative; min-width: 0; }
+.build-conversation-round-start { scroll-margin-top: 8px; margin-top: 10px; border-top: 1px solid #314151; }
+.build-conversation-round-start:first-child { margin-top: 0; }
+.build-conversation-raw { padding-bottom: 8px; border-bottom: 1px solid #252a30; }
 .build-message { width: min(92%, 760px); min-width: 0; display: grid; gap: 6px; border: 1px solid #333; border-radius: 10px; padding: 10px 12px; overflow-wrap: anywhere; }
 .build-message-user { justify-self: end; border-color: #355b82; background: #132238; }
 .build-message-assistant { justify-self: start; background: #191919; }

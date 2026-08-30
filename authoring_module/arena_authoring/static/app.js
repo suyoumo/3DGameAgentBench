@@ -1400,6 +1400,37 @@ function cursorConversationTool(event) {
     return {kind: 'tool', id: String(event.call_id || `cursor-tool-${Date.now()}`), label: buildConversationToolLabel(item), state: event.subtype === 'completed' ? 'complete' : 'running', item};
 }
 
+function acpConversationTool(update, previous = null) {
+    const rawInput = update.rawInput ?? previous?.item?.arguments ?? null;
+    const rawOutput = update.rawOutput ?? previous?.item?.result ?? null;
+    const kind = String(update.kind || previous?.item?.acpKind || 'tool');
+    const title = String(update.title || previous?.item?.title || '');
+    const command = rawInput?.command || rawInput?.cmd || title;
+    let item = {
+        ...(previous?.item || {}), type: kind, acpKind: kind, title,
+        status: update.status ?? previous?.item?.status,
+        arguments: rawInput, result: rawOutput,
+    };
+    if (/execute|shell|terminal|command/i.test(kind) || command) {
+        item = {...item, type: 'command_execution', command};
+    } else if (/write|edit|delete|file/i.test(kind)) {
+        const path = rawInput?.path || rawInput?.file || '';
+        item = {...item, type: 'file_change', changes: [{kind, path}]};
+    }
+    if (rawOutput && typeof rawOutput === 'object' && !Array.isArray(rawOutput)) {
+        item.aggregated_output = rawOutput.formatted_output ?? item.aggregated_output;
+        item.exit_code = rawOutput.exit_code ?? item.exit_code;
+    }
+    const state = buildConversationItemState(
+        String(update.sessionUpdate || ''),
+        {...item, status: update.status ?? item.status},
+    );
+    return {
+        kind: 'tool', id: String(update.toolCallId || previous?.id || 'acp-tool'),
+        label: title || previous?.label || buildConversationToolLabel(item), state, item,
+    };
+}
+
 function parseBuildConversation(lines) {
     const entries = []; const positions = new Map(); let parsedEvent = false;
     lines.forEach((line, eventNumber) => {
@@ -1419,6 +1450,28 @@ function parseBuildConversation(lines) {
             if (positions.has(id)) entries[positions.get(id)] = entry;
             else { positions.set(id, entries.length); entries.push(entry); }
             return;
+        }
+        if (eventType === 'acp_session_update') {
+            const update = event.update;
+            if (!update || typeof update !== 'object' || Array.isArray(update)) return;
+            const updateType = String(update.sessionUpdate || '');
+            if (updateType === 'agent_message_chunk') {
+                const delta = update.content?.type === 'text' && typeof update.content.text === 'string'
+                    ? update.content.text : '';
+                if (!delta) return;
+                const id = String(update.messageId || 'acp-agent-message');
+                if (positions.has(id)) entries[positions.get(id)].text += delta;
+                else { positions.set(id, entries.length); entries.push({kind: 'assistant', id, text: delta}); }
+                return;
+            }
+            if (['tool_call', 'tool_call_update'].includes(updateType) && update.toolCallId) {
+                const id = String(update.toolCallId);
+                const previous = positions.has(id) ? entries[positions.get(id)] : null;
+                const entry = acpConversationTool(update, previous);
+                if (positions.has(id)) entries[positions.get(id)] = entry;
+                else { positions.set(id, entries.length); entries.push(entry); }
+                return;
+            }
         }
         if (eventType === 'assistant') {
             const content = event.message?.content; const delta = Array.isArray(content)
@@ -1444,7 +1497,7 @@ function parseBuildConversation(lines) {
     if (!entries.length && lines.length) {
         entries.push({kind: parsedEvent ? 'notice' : 'assistant', text: parsedEvent ? 'Agent session started. Waiting for output...' : lines.join('\n'), legacy: !parsedEvent});
     }
-    return entries.length > 80 ? entries.slice(-80) : entries;
+    return entries;
 }
 
 function appendBuildCode(parent, value, className = '') {
@@ -1529,6 +1582,131 @@ function renderBuildConversation(draft, lane, attempt, checkpoint, roundPosition
     return section;
 }
 
+function renderBuildSessionConversation(draft, lane, attempts, checkpoints, fallbackRound, selectedAttemptId, onSelect) {
+    const ordered = [...attempts].sort((left, right) => (
+        (Number(left.round_position) || 0) - (Number(right.round_position) || 0)
+        || (Number(left.attempt_ordinal) || 0) - (Number(right.attempt_ordinal) || 0)
+        || String(left.created_at || '').localeCompare(String(right.created_at || ''))
+    ));
+    if (!ordered.length) ordered.push({
+        id: `pending-round-${fallbackRound}`, round_position: fallbackRound,
+        attempt_ordinal: 1, status: 'ready', log_tail: [], bounded_log: {},
+    });
+    const selected = ordered.find(attempt => attempt.id === selectedAttemptId) || ordered[ordered.length - 1];
+    const selectedIndex = ordered.findIndex(attempt => attempt.id === selected.id);
+    const section = document.createElement('section');
+    section.className = 'build-conversation build-session-conversation';
+    section.dataset.ui = 'build-conversation';
+    section.setAttribute('aria-label', `${lane.label} 完整 Build conversation`);
+
+    const parsedByAttempt = new Map(ordered.map(attempt => [
+        attempt.id, parseBuildConversation(Array.isArray(attempt.log_tail) ? attempt.log_tail : []),
+    ]));
+    const assistantCount = [...parsedByAttempt.values()].flat().filter(entry => entry.kind === 'assistant').length;
+    const toolCount = [...parsedByAttempt.values()].flat().filter(entry => entry.kind === 'tool').length;
+    const heading = document.createElement('div'); heading.className = 'build-conversation-heading';
+    const titleRow = document.createElement('div'); titleRow.className = 'build-conversation-title-row';
+    const title = document.createElement('h4'); title.textContent = 'Build conversation'; titleRow.appendChild(title);
+    const arrows = document.createElement('div'); arrows.className = 'build-conversation-arrows'; arrows.setAttribute('aria-label', '跳转 Build conversation');
+    const appendArrow = (label, ui, direction) => {
+        const button = document.createElement('button'); button.type = 'button'; button.textContent = label;
+        button.dataset.ui = ui; button.dataset.direction = String(direction);
+        button.disabled = selectedIndex + direction < 0 || selectedIndex + direction >= ordered.length;
+        button.setAttribute('aria-label', `${label === '←' ? '上一条' : '下一条'} Build conversation`);
+        button.title = button.getAttribute('aria-label');
+        button.addEventListener('click', () => {
+            const currentId = roundNavigation.querySelector('[aria-current="true"]')?.dataset.conversationAttempt;
+            const currentIndex = ordered.findIndex(attempt => attempt.id === currentId);
+            const target = ordered[currentIndex + direction]; if (target) onSelect?.(target.id);
+        });
+        arrows.appendChild(button);
+    };
+    appendArrow('←', 'conversation-previous', -1);
+    appendArrow('→', 'conversation-next', 1);
+    titleRow.appendChild(arrows);
+    const count = document.createElement('span');
+    count.textContent = `${ordered.length} 个 Attempt · ${assistantCount} 条 Agent 回复 · ${toolCount} 个工具调用`;
+    heading.append(titleRow, count); section.appendChild(heading);
+
+    const roundNavigation = document.createElement('nav');
+    roundNavigation.className = 'build-conversation-rounds'; roundNavigation.setAttribute('aria-label', '按轮次跳转');
+    ordered.forEach(attempt => {
+        const button = document.createElement('button'); button.type = 'button'; button.dataset.ui = 'conversation-round-jump';
+        button.dataset.conversationAttempt = attempt.id; button.dataset.round = String(attempt.round_position || fallbackRound);
+        button.textContent = `第 ${attempt.round_position || fallbackRound} 轮${Number(attempt.attempt_ordinal) > 1 ? ` · Retry ${attempt.attempt_ordinal}` : ''}`;
+        button.setAttribute('aria-current', String(attempt.id === selected.id));
+        button.addEventListener('click', () => onSelect?.(attempt.id)); roundNavigation.appendChild(button);
+    });
+    section.appendChild(roundNavigation);
+
+    const timeline = document.createElement('ol'); timeline.className = 'build-conversation-timeline';
+    ordered.forEach(attempt => {
+        const roundPosition = Number(attempt.round_position) || fallbackRound;
+        const prompt = draft.rounds[roundPosition - 1]?.prompt || '暂无可显示的提示词';
+        const userItem = document.createElement('li');
+        userItem.className = 'build-message build-message-user build-conversation-round-start';
+        userItem.dataset.ui = 'conversation-round-start'; userItem.dataset.messageRole = 'user';
+        userItem.dataset.conversationAttempt = attempt.id; userItem.dataset.round = String(roundPosition);
+        const userBadge = document.createElement('span'); userBadge.className = 'build-message-badge';
+        userBadge.textContent = `用户 · 第 ${roundPosition} 轮${Number(attempt.attempt_ordinal) > 1 ? ` · Attempt ${attempt.attempt_ordinal}` : ''}`;
+        const preview = document.createElement('p'); preview.textContent = prompt.length > 280 ? `${prompt.slice(0, 277)}...` : prompt;
+        const fullInput = document.createElement('details'); fullInput.className = 'lane-prompt conversation-full-input';
+        const fullSummary = document.createElement('summary'); fullSummary.textContent = `查看完整输入 · ${prompt.length.toLocaleString()} 字符`;
+        const fullText = document.createElement('pre'); fullText.textContent = prompt; fullInput.append(fullSummary, fullText);
+        userItem.append(userBadge, preview, fullInput); timeline.appendChild(userItem);
+
+        (parsedByAttempt.get(attempt.id) || []).forEach(entry => {
+            const item = document.createElement('li'); item.dataset.conversationAttempt = attempt.id;
+            if (entry.kind === 'assistant') {
+                item.className = 'build-message build-message-assistant'; item.dataset.messageRole = 'assistant';
+                if (entry.legacy) item.dataset.format = 'legacy';
+                const badge = document.createElement('span'); badge.className = 'build-message-badge';
+                badge.textContent = entry.legacy ? 'Agent 输出' : laneAdapterConfiguration(lane.adapter).harnessLabel;
+                const message = document.createElement('pre'); message.textContent = entry.text; item.append(badge, message);
+            } else if (entry.kind === 'tool') {
+                item.className = 'build-tool-row'; item.appendChild(renderBuildConversationTool(entry));
+            } else {
+                item.className = `build-conversation-notice build-conversation-${entry.state || entry.kind}`; item.textContent = entry.text;
+            }
+            timeline.appendChild(item);
+        });
+
+        const result = document.createElement('li');
+        result.className = `build-conversation-result result-${attempt.status || 'ready'}`;
+        result.dataset.ui = 'conversation-result'; result.dataset.conversationAttempt = attempt.id;
+        result.setAttribute('role', 'status');
+        const resultTitle = document.createElement('strong'); resultTitle.textContent = buildAttemptResultText(attempt, roundPosition); result.appendChild(resultTitle);
+        const checkpoint = checkpoints.find(item => item.publish_state === 'ready' && (
+            item.attempt_id ? item.attempt_id === attempt.id : Number(item.round_position) === roundPosition
+        ));
+        if (checkpoint) {
+            const published = document.createElement('span'); published.dataset.ui = 'conversation-checkpoint';
+            published.textContent = `cp${roundPosition} · 已发布 · ${checkpoint.file_count ?? 0} 个文件 · ${shortHash(checkpoint.artifact_sha256)}`;
+            result.appendChild(published);
+        }
+        timeline.appendChild(result);
+
+        const allLines = Array.isArray(attempt.log_tail) ? attempt.log_tail : [];
+        let rawLines = allLines.slice(-200); let omitted = Boolean(attempt.bounded_log?.truncated);
+        while (rawLines.length && new TextEncoder().encode(rawLines.join('\n')).length > 24 * 1024) { rawLines = rawLines.slice(1); omitted = true; }
+        const rawItem = document.createElement('li'); rawItem.className = 'build-conversation-raw'; rawItem.dataset.conversationAttempt = attempt.id;
+        const raw = document.createElement('details'); raw.className = 'raw-build-log'; raw.dataset.ui = 'raw-build-log';
+        const rawSummary = document.createElement('summary');
+        rawSummary.textContent = `第 ${roundPosition} 轮原始日志 · ${attempt.bounded_log?.line_count ?? allLines.length} 行${omitted ? ' · 已截断' : ''}`;
+        raw.appendChild(rawSummary);
+        if (omitted) {
+            const notice = document.createElement('p'); notice.className = 'lane-log-truncated';
+            notice.textContent = `原始日志较早输出已省略；上方 conversation 仍按当前保留的结构化消息展示。`; raw.appendChild(notice);
+        }
+        const log = document.createElement('pre'); log.className = 'lane-execution-log'; log.dataset.ui = 'live-log';
+        log.tabIndex = 0; log.setAttribute('role', 'log'); log.setAttribute('aria-live', 'off');
+        log.setAttribute('aria-label', `${lane.label} 第 ${roundPosition} 轮的原始输出`);
+        log.textContent = rawLines.length ? rawLines.join('\n') : `正在等待第 ${roundPosition} 轮输出…`;
+        raw.appendChild(log); rawItem.appendChild(raw); timeline.appendChild(rawItem);
+    });
+    section.appendChild(timeline); return section;
+}
+
 function renderExecutionLaneCard(draft, lane, options = {}) {
     const laneSet = options.laneSet || draftState.laneSet;
     const execution = options.execution || draftState.laneExecution;
@@ -1540,11 +1718,7 @@ function renderExecutionLaneCard(draft, lane, options = {}) {
     const completedRound = checkpoints.reduce((latest, checkpoint) => checkpoint.publish_state === 'ready' ? Math.max(latest, Number(checkpoint.round_position) || 0) : latest, 0);
     const statusRound = laneStatusRound(state);
     const pending = Boolean(draftState.lanePendingById[lane.id]);
-    const selectedAttemptId = draftState.laneConversationAttemptById[lane.id];
-    const conversationAttempt = attempts.find(attempt => attempt.id === selectedAttemptId) || attempts[0] || null;
-    const conversationIndex = conversationAttempt ? attempts.findIndex(attempt => attempt.id === conversationAttempt.id) : -1;
-    const previousConversation = conversationIndex >= 0 && conversationIndex < attempts.length - 1 ? attempts[conversationIndex + 1] : null;
-    const nextConversation = conversationIndex > 0 ? attempts[conversationIndex - 1] : null;
+    const selectedAttemptId = draftState.laneConversationAttemptById[lane.id] || attempts[0]?.id || null;
     const card = document.createElement('article'); card.className = 'execution-lane-card'; card.dataset.ui = 'execution-lane'; card.dataset.lane = lane.id; card.dataset.laneId = lane.id; card.dataset.round = String(round); card.dataset.attempt = attempts[0]?.id || '';
     const header = document.createElement('header'); header.className = 'execution-lane-heading';
     const title = document.createElement('h3'); title.textContent = `Harness Build ${options.buildNumber || lane.ordinal} \u00b7 ${lane.adapter.display_name || lane.adapter.id}`;
@@ -1584,18 +1758,33 @@ function renderExecutionLaneCard(draft, lane, options = {}) {
     }
     if (!readOnly && pending) { const pendingText = document.createElement('p'); pendingText.className = 'lane-pending'; pendingText.textContent = state.status === 'running' ? `\u6b63\u5728\u7ec8\u6b62\u7b2c ${round} \u8f6e\u7684\u5b8c\u6574\u8fdb\u7a0b\u6811\u2026` : `\u6b63\u5728\u542f\u52a8\u7b2c ${round} \u8f6e\u2026`; actions.appendChild(pendingText); }
     card.appendChild(actions);
-    let lines = (conversationAttempt?.log_tail || []).slice(-200); let omitted = Boolean(conversationAttempt?.bounded_log?.truncated);
-    while (new TextEncoder().encode(lines.join('\n')).length > 24 * 1024) { lines = lines.slice(1); omitted = true; }
-    const selectedRound = Number(conversationAttempt?.round_position);
-    const conversationRound = Number.isInteger(selectedRound) && selectedRound > 0 ? selectedRound : round;
-    const matchingCheckpoint = checkpoints.find(checkpoint => checkpoint.publish_state === 'ready' && (
-        checkpoint.attempt_id ? checkpoint.attempt_id === conversationAttempt?.id : checkpoint.round_position === conversationRound
-    ));
-    card.appendChild(renderBuildConversation(sourceDraft, lane, conversationAttempt, matchingCheckpoint, conversationRound, lines, omitted, {
-        previous: previousConversation,
-        next: nextConversation,
-        onSelect: attemptId => { draftState.laneConversationAttemptById = {...draftState.laneConversationAttemptById, [lane.id]: attemptId}; renderLaneWorkspace(); },
-    }));
+    let conversation;
+    const selectConversationAttempt = attemptId => {
+        draftState.laneConversationAttemptById = {...draftState.laneConversationAttemptById, [lane.id]: attemptId};
+        if (!conversation) return;
+        conversation.querySelectorAll('[data-ui="conversation-round-jump"]').forEach(button => {
+            button.setAttribute('aria-current', String(button.dataset.conversationAttempt === attemptId));
+        });
+        const orderedAttempts = [...attempts].sort((left, right) => (
+            (Number(left.round_position) || 0) - (Number(right.round_position) || 0)
+            || (Number(left.attempt_ordinal) || 0) - (Number(right.attempt_ordinal) || 0)
+        ));
+        const selectedIndex = orderedAttempts.findIndex(attempt => attempt.id === attemptId);
+        const previous = conversation.querySelector('[data-ui="conversation-previous"]');
+        const next = conversation.querySelector('[data-ui="conversation-next"]');
+        if (previous) previous.disabled = selectedIndex <= 0;
+        if (next) next.disabled = selectedIndex < 0 || selectedIndex >= orderedAttempts.length - 1;
+        card.querySelectorAll('[data-ui="view-build-conversation"]').forEach(button => {
+            button.setAttribute('aria-pressed', String(button.dataset.conversationAttempt === attemptId));
+        });
+        const target = [...conversation.querySelectorAll('[data-ui="conversation-round-start"]')]
+            .find(item => item.dataset.conversationAttempt === attemptId);
+        target?.scrollIntoView({behavior: 'smooth', block: 'start'});
+    };
+    conversation = renderBuildSessionConversation(
+        sourceDraft, lane, attempts, checkpoints, round, selectedAttemptId, selectConversationAttempt,
+    );
+    card.appendChild(conversation);
     // Attempts and checkpoints are short lists that read as a pair; side by side they cost one screen
     // section instead of two.
     const columns = document.createElement('div'); columns.className = 'lane-card-columns'; card.appendChild(columns);
@@ -1608,8 +1797,8 @@ function renderExecutionLaneCard(draft, lane, options = {}) {
         const time = attempt.finished_at || attempt.started_at || attempt.created_at || '';
         const label = document.createElement('span'); label.textContent = `Attempt ${attempt.attempt_ordinal || attempts.length - index}\uff1a${chineseLaneStatus(attempt.status, attempt.round_position || round)}${time ? ` \u00b7 ${time}` : ''}${attempt.terminal_reason ? ` \u00b7 ${attempt.terminal_reason}` : ''}`;
         const view = document.createElement('button'); view.type = 'button'; view.dataset.ui = 'view-build-conversation'; view.dataset.conversationAttempt = attempt.id; view.textContent = `\u67e5\u770b\u7b2c ${attempt.round_position || round} \u8f6e\u5bf9\u8bdd`;
-        view.setAttribute('aria-pressed', String(conversationAttempt?.id === attempt.id));
-        view.addEventListener('click', () => { draftState.laneConversationAttemptById = {...draftState.laneConversationAttemptById, [lane.id]: attempt.id}; renderLaneWorkspace(); });
+        view.setAttribute('aria-pressed', String(selectedAttemptId === attempt.id));
+        view.addEventListener('click', () => selectConversationAttempt(attempt.id));
         item.append(label, view); ledger.appendChild(item);
     }); ledgerColumn.appendChild(ledger);
     const checkpointColumn = document.createElement('section'); checkpointColumn.className = 'lane-card-column'; columns.appendChild(checkpointColumn);

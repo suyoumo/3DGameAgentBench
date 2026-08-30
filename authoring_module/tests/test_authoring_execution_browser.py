@@ -258,6 +258,71 @@ class AuthoringExecutionWorkspaceBrowserTests(AuthoringExecutionPublicContractBr
         finally:
             context.close()
 
+    def test_acp_rounds_render_as_one_conversation_with_round_anchors(self):
+        lane_set = self._public_lane_set()
+        execution = {
+            "status": "succeeded", "next_round_position": 3,
+            "attempts": [
+                {
+                    "id": "attempt-2", "attempt_ordinal": 1, "round_position": 2,
+                    "status": "succeeded", "log_tail": [
+                        json.dumps({"type": "acp_session_update", "session_id": "native-session", "update": {
+                            "sessionUpdate": "agent_message_chunk", "messageId": "message-2",
+                            "content": {"type": "text", "text": "ACP round 2 reply."},
+                        }}),
+                        json.dumps({"type": "acp_session_update", "session_id": "native-session", "update": {
+                            "sessionUpdate": "tool_call", "toolCallId": "tool-2", "kind": "execute",
+                            "status": "in_progress", "title": "node --check game.js",
+                            "rawInput": {"command": "node --check game.js"},
+                        }}),
+                        json.dumps({"type": "acp_session_update", "session_id": "native-session", "update": {
+                            "sessionUpdate": "tool_call_update", "toolCallId": "tool-2", "status": "completed",
+                            "rawOutput": {"formatted_output": "syntax ok", "exit_code": 0},
+                        }}),
+                    ],
+                },
+                {
+                    "id": "attempt-1", "attempt_ordinal": 1, "round_position": 1,
+                    "status": "succeeded", "log_tail": [
+                        json.dumps({"type": "acp_session_update", "session_id": "native-session", "update": {
+                            "sessionUpdate": "agent_message_chunk", "messageId": "message-1",
+                            "content": {"type": "text", "text": "ACP round 1 reply."},
+                        }}),
+                    ],
+                },
+            ],
+            "checkpoints": [],
+        }
+        context, page = self._page(lane_set=lane_set, execution=execution, adapters=self._public_adapters())
+        try:
+            draft = self._draft()
+            page.evaluate("([key, value]) => localStorage.setItem(key, JSON.stringify(value))", [
+                f"authoring-lane-set:{draft['id']}:{draft['revision']}", self._lane_binding(draft, lane_set),
+            ])
+            page.get_by_role("button", name="\u914d\u7f6e Harness \u4e0e Model").click()
+            conversation = page.locator("[data-ui='build-conversation']"); conversation.wait_for()
+            self.assertEqual(conversation.locator(".build-conversation-timeline").count(), 1)
+            self.assertEqual(conversation.locator("[data-message-role='user']").count(), 2)
+            self.assertIn("Operate 1", conversation.inner_text())
+            self.assertIn("Operate 2", conversation.inner_text())
+            self.assertIn("ACP round 1 reply.", conversation.inner_text())
+            self.assertIn("ACP round 2 reply.", conversation.inner_text())
+            self.assertEqual(conversation.locator("[data-event-id='tool-2']").count(), 1)
+            conversation.locator("[data-event-id='tool-2'] summary").click()
+            self.assertIn("syntax ok", conversation.locator("[data-event-id='tool-2']").inner_text())
+
+            timeline = conversation.locator(".build-conversation-timeline")
+            timeline.evaluate("node => { node.dataset.identity = 'continuous-session'; }")
+            round_one = conversation.locator("[data-ui='conversation-round-jump'][data-conversation-attempt='attempt-1']")
+            round_one.click()
+            self.assertEqual(round_one.get_attribute("aria-current"), "true")
+            self.assertEqual(timeline.get_attribute("data-identity"), "continuous-session")
+            self.assertEqual(
+                conversation.locator("[data-ui='conversation-round-start'][data-conversation-attempt='attempt-1']").count(), 1,
+            )
+        finally:
+            context.close()
+
     def test_history_conversation_switching_and_checkpoint_rebuild_controls(self):
         lane_set = self._public_lane_set()
         execution = {
