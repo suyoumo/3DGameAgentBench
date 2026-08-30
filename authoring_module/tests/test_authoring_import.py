@@ -183,6 +183,54 @@ class AuthoringImportAPITests(unittest.TestCase):
         self.assertEqual(response.json()["detail"]["code"], "invalid_output")
         self.assertEqual(attempts, authoring_imports.IMPORT_MAX_ATTEMPTS)
 
+    def test_acp_parser_uses_native_session_instead_of_raw_process(self):
+        observed = {}
+
+        async def run_round(**kwargs):
+            observed.update(kwargs)
+            (kwargs["workspace"] / "draft.json").write_text(
+                json.dumps(self.imported_document()), encoding="utf-8"
+            )
+            return "end_turn"
+
+        spec = dataclasses.replace(
+            self.adapter("fixture-acp"),
+            binary="fixture-acp-server",
+            argv=("serve",),
+            execution_mode="acp_process",
+            acp_model_id="fixture-model",
+            acp_mode_id="agent",
+        )
+        availability = SimpleNamespace(eligible=True, version="fixture ACP 1.0")
+        sandbox = Path(self.temporary_directory.name) / "sandbox"
+        with patch.object(authoring_imports.settings, "sandbox_dir", sandbox), patch.object(
+            authoring_imports.authoring_adapters, "get_authoring_adapter_spec", return_value=spec
+        ), patch.object(
+            authoring_imports.authoring_adapters,
+            "authoring_adapter_status",
+            new=AsyncMock(return_value=availability),
+        ), patch.object(
+            authoring_imports.acp_provider, "run_round", new=run_round
+        ), patch.object(
+            authoring_imports.acp_provider, "close_session", new=AsyncMock()
+        ) as close_session, patch.object(
+            authoring_imports.owned_process,
+            "start_owned_process",
+            new=AsyncMock(side_effect=AssertionError("ACP parser must not use raw stdin process")),
+        ):
+            parsed = asyncio.run(authoring_imports.parse_document(
+                spec.id, "# Round 1\nParse through the native ACP session."
+            ))
+
+        self.assertEqual(parsed["title"], "Imported fighter task")
+        self.assertEqual(observed["binary"], "fixture-acp-server")
+        self.assertEqual(observed["argv"], ["serve"])
+        self.assertEqual(observed["round_position"], 1)
+        self.assertEqual(observed["adapter_identity"], spec.id)
+        self.assertEqual(observed["model_id"], "fixture-model")
+        self.assertEqual(observed["mode_id"], "agent")
+        close_session.assert_awaited_once_with(observed["state_directory"])
+
     def test_parser_retries_invalid_output_then_returns_valid_document(self):
         workspaces = []
 

@@ -730,15 +730,37 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             context.close()
 
     def test_task_package_import_controls_offer_zip_and_local_folder(self):
-        context, page = self._page(drafts=[], open_first=False)
+        imported = self._draft("imported-package", "Imported package")
+        context, page = self._page(drafts=[imported], open_first=False)
         try:
+            page.evaluate("""() => {
+                const inheritedFetch = window.fetch;
+                const response = (value, status = 200) => new Response(JSON.stringify(value), {
+                    status, headers: {'Content-Type': 'application/json'},
+                });
+                window.__folderImportRequests = [];
+                window.fetch = async (url, options = {}) => {
+                    const parsed = new URL(url, location.href);
+                    if (parsed.pathname === '/api/drafts/folder-picker') {
+                        window.__folderImportRequests.push([parsed.pathname, JSON.parse(options.body)]);
+                        return response({path: 'C:\\\\exports\\\\arena-task-package'});
+                    }
+                    if (parsed.pathname === '/api/drafts/task-packages/import/folder') {
+                        window.__folderImportRequests.push([parsed.pathname, JSON.parse(options.body)]);
+                        return response({package_id: 'package', draft_id: 'imported-package', title: 'Imported package', build_count: 1, checkpoint_count: 2}, 201);
+                    }
+                    return inheritedFetch(url, options);
+                };
+            }""")
+
             self.assertTrue(page.get_by_role("button", name="导入任务包 ZIP").is_visible())
-            folder = page.get_by_label("任务包文件夹路径")
-            folder_button = page.get_by_role("button", name="导入文件夹")
-            self.assertTrue(folder.is_visible())
-            self.assertTrue(folder_button.is_disabled())
-            folder.fill("C:\\exports\\arena-task-package")
-            self.assertTrue(folder_button.is_enabled())
+            self.assertEqual(page.get_by_label("任务包文件夹路径").count(), 0)
+            page.locator("[data-ui='task-package-folder-import']").click()
+            page.wait_for_function("() => window.__folderImportRequests.length === 2")
+            self.assertEqual(page.evaluate("window.__folderImportRequests"), [
+                ["/api/drafts/folder-picker", {"initial_path": None}],
+                ["/api/drafts/task-packages/import/folder", {"folder_path": "C:\\exports\\arena-task-package"}],
+            ])
         finally:
             context.close()
 

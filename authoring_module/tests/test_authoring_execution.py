@@ -329,6 +329,9 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
             "arena_authoring.services.authoring_adapters.authoring_adapter_status", new=AsyncMock(return_value=availability),
         ), patch("arena_authoring.services.acp_provider.run_round", new=fake_run), patch(
             "arena_authoring.services.authoring_execution._run_owned_process", new=AsyncMock(side_effect=AssertionError("direct CLI must not run")),
+        ), patch(
+            "arena_authoring.services.authoring_execution._restore_checkpoint",
+            side_effect=AssertionError("native session continuation must keep its live workspace"),
         ):
             draft = self.client.post("/api/drafts").json()
             rounds = [{

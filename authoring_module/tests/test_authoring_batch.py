@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from arena_authoring.database import Base, get_db
 from arena_authoring.main import app
+from arena_authoring.routers import authoring_router
 from arena_authoring.models import (
     AuthoringBatch,
     AuthoringBatchSource,
@@ -94,6 +95,36 @@ class AuthoringBatchScannerTests(unittest.TestCase):
             with self.assertRaisesRegex(authoring_batch.AuthoringBatchError, "source_round_sequence_invalid"):
                 authoring_batch.scan_source_root(str(root))
 
+    def test_terminal_projection_explains_parser_failure_and_recovery(self):
+        batch = AuthoringBatch(
+            id="batch-terminal",
+            source_root="C:\\prompts",
+            collection_key="fixture",
+            parser_adapter_id="fixture-parser",
+            target_adapter_ids_json=["fixture-target"],
+            concurrency=1,
+            status="failed",
+            error_code="process_failed",
+        )
+        target = AuthoringBatchTarget(
+            id="target-terminal",
+            batch_id=batch.id,
+            source_id="source",
+            game_key="alpha",
+            source_fingerprint="a" * 64,
+            adapter_id="fixture-target",
+            status="failed",
+            current_round=0,
+            total_rounds=5,
+            error_code="process_failed",
+        )
+
+        lines, steps = authoring_batch._terminal_projection(batch, [target], {})
+
+        self.assertIn("  parser retry=3/3 draft.json=missing", lines)
+        self.assertIn("[FAILED] stage=draft_parse code=process_failed", lines)
+        self.assertTrue(any("重新检测 Harness" in step for step in steps))
+
 
 class AuthoringBatchAPITests(unittest.TestCase):
     def setUp(self):
@@ -150,6 +181,19 @@ class AuthoringBatchAPITests(unittest.TestCase):
                 return draft
 
         return asyncio.run(create())
+
+    def test_folder_picker_returns_selection_and_preserves_cancel(self):
+        with patch.object(authoring_router, "_pick_local_directory", return_value=str(self.source_root)):
+            selected = self.client.post("/api/drafts/folder-picker", json={"initial_path": None})
+        with patch.object(authoring_router, "_pick_local_directory", return_value=None):
+            cancelled = self.client.post("/api/drafts/folder-picker", json={
+                "initial_path": str(self.source_root),
+            })
+
+        self.assertEqual(selected.status_code, 200, selected.text)
+        self.assertEqual(selected.json(), {"path": str(self.source_root)})
+        self.assertEqual(cancelled.status_code, 200, cancelled.text)
+        self.assertEqual(cancelled.json(), {"path": None})
 
     def test_existing_draft_batch_runs_three_harnesses_through_all_eight_rounds(self):
         draft = self._ready_draft()
@@ -278,6 +322,8 @@ class AuthoringBatchAPITests(unittest.TestCase):
         self.assertEqual(batch["error_code"], "fixture_failure")
         self.assertEqual(target.status, "failed")
         self.assertEqual(target.error_code, "fixture_failure")
+        self.assertIn("[FAILED] stage=draft_parse code=fixture_failure", batch["terminal_log"])
+        self.assertTrue(any("重新检测 Harness" in step for step in batch["recovery_steps"]))
 
     def test_startup_recovery_finishes_a_previously_cancelled_batch(self):
         async def exercise():

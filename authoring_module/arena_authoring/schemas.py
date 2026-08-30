@@ -82,6 +82,18 @@ class AuthoringBatchScanRequest(BaseModel):
     root_path: str = Field(min_length=1, max_length=4096)
 
 
+class AuthoringFolderPickerRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    initial_path: str | None = Field(default=None, max_length=4096)
+
+
+class AuthoringFolderPickerResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str | None
+
+
 class AuthoringBatchScanGameResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -157,6 +169,8 @@ class AuthoringBatchResponse(BaseModel):
     started_at: datetime | None = None
     finished_at: datetime | None = None
     targets: list[AuthoringBatchTargetResponse]
+    terminal_log: list[str] = Field(default_factory=list)
+    recovery_steps: list[str] = Field(default_factory=list)
 
 
 class DraftRevisionPayload(BaseModel):

@@ -17,13 +17,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from arena_authoring.config import settings
+from arena_authoring.config import get_authoring_adapter_setup_guide, settings
 from arena_authoring.database import async_session
 from arena_authoring.models import (
     AuthoringBatch,
     AuthoringBatchSource,
     AuthoringBatchTarget,
     AuthoringLaneSet,
+    AuthoringRoundAttempt,
     DraftEditEvent,
     DraftRound,
     DraftScoringPoint,
@@ -1048,6 +1049,74 @@ def _target_response(target: AuthoringBatchTarget) -> dict:
     }
 
 
+def _failure_stage(targets: list[AuthoringBatchTarget]) -> str:
+    if any(target.error_code and target.draft_id is None for target in targets):
+        return "draft_parse"
+    if any(target.error_code and target.lane_id is None for target in targets):
+        return "lane_setup"
+    return "harness_round"
+
+
+def _terminal_projection(
+    batch: AuthoringBatch,
+    targets: list[AuthoringBatchTarget],
+    attempts: dict[str, AuthoringRoundAttempt],
+) -> tuple[list[str], list[str]]:
+    lines = [
+        f"$ arena-batch {batch.id[:8]} --parser {batch.parser_adapter_id}",
+        f"[BATCH] status={batch.status} targets={len(targets)} concurrency={batch.concurrency}",
+    ]
+    for target in targets:
+        lines.append(
+            f"[{target.status.upper()}] {target.game_key} | {target.adapter_id} | "
+            f"round {target.current_round}/{target.total_rounds}"
+        )
+        attempt = attempts.get(target.lane_id or "")
+        if attempt is not None:
+            lines.append(
+                f"  attempt round={attempt.round_position} ordinal={attempt.attempt_ordinal} "
+                f"status={attempt.status} exit={attempt.exit_code}"
+            )
+            lines.extend(f"  {line}" for line in attempt.log_tail_json[-20:] if isinstance(line, str))
+        elif target.error_code and target.draft_id is None:
+            lines.append(
+                f"  parser retry={authoring_imports.IMPORT_MAX_ATTEMPTS}/"
+                f"{authoring_imports.IMPORT_MAX_ATTEMPTS} draft.json=missing"
+            )
+        if target.error_code:
+            lines.append(f"  ERROR {target.error_code}")
+
+    error_code = batch.error_code or next((target.error_code for target in targets if target.error_code), None)
+    if error_code is None:
+        return lines[-200:], []
+
+    stage = _failure_stage(targets)
+    lines.append(f"[FAILED] stage={stage} code={error_code}")
+    if stage == "draft_parse":
+        steps = ["点击“重新检测 Harness”，确认结构解析 Harness 显示可用。"]
+        spec = authoring_adapters.get_authoring_adapter_spec(batch.parser_adapter_id)
+        if spec is not None:
+            guide = get_authoring_adapter_setup_guide(spec)
+            probe = " ".join((spec.binary, *spec.version_probe_argv))
+            commands = dict.fromkeys((probe, *guide.verification_commands))
+            steps.extend(f"在终端运行：{command}" for command in commands if command)
+        steps.extend((
+            "若命令提示未登录或缺少环境变量，完成配置后重启造题器。",
+            "修复后重新创建批次；失败批次会保留为历史记录。",
+        ))
+    elif stage == "lane_setup":
+        steps = [
+            "重新检测目标 Harness，确认它仍可用且模型可被当前账号访问。",
+            "修复 Harness 配置后重新创建批次。",
+        ]
+    else:
+        steps = [
+            "查看终端日志末尾的 Harness 原生错误；日志已截断并脱敏。",
+            "修复登录、模型权限或网络问题后，从失败轮次重新运行。",
+        ]
+    return lines[-200:], steps
+
+
 async def get_batch(db: AsyncSession, batch_id: str) -> dict:
     batch = await db.get(AuthoringBatch, batch_id)
     if batch is None:
@@ -1055,6 +1124,15 @@ async def get_batch(db: AsyncSession, batch_id: str) -> dict:
     targets = (await db.execute(select(AuthoringBatchTarget).where(
         AuthoringBatchTarget.batch_id == batch_id,
     ).order_by(AuthoringBatchTarget.game_key, AuthoringBatchTarget.adapter_id))).scalars().all()
+    lane_ids = [target.lane_id for target in targets if target.lane_id]
+    latest_attempts: dict[str, AuthoringRoundAttempt] = {}
+    if lane_ids:
+        attempts = (await db.execute(select(AuthoringRoundAttempt).where(
+            AuthoringRoundAttempt.lane_id.in_(lane_ids),
+        ).order_by(AuthoringRoundAttempt.created_at.desc()))).scalars().all()
+        for attempt in attempts:
+            latest_attempts.setdefault(attempt.lane_id, attempt)
+    terminal_log, recovery_steps = _terminal_projection(batch, targets, latest_attempts)
     return {
         "id": batch.id,
         "source_root": batch.source_root,
@@ -1068,4 +1146,6 @@ async def get_batch(db: AsyncSession, batch_id: str) -> dict:
         "started_at": batch.started_at,
         "finished_at": batch.finished_at,
         "targets": [_target_response(target) for target in targets],
+        "terminal_log": terminal_log,
+        "recovery_steps": recovery_steps,
     }

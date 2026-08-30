@@ -1,3 +1,5 @@
+import asyncio
+from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -42,6 +44,8 @@ from arena_authoring.schemas import (
     AuthoringTaskPackageExportResponse,
     AuthoringTaskPackageFolderImportRequest,
     AuthoringTaskPackageImportResponse,
+    AuthoringFolderPickerRequest,
+    AuthoringFolderPickerResponse,
     AuthoringBatchScanRequest,
     AuthoringBatchScanResponse,
     AuthoringBatchStartRequest,
@@ -134,9 +138,34 @@ def _batch_error(error: authoring_batch.AuthoringBatchError) -> HTTPException:
     return HTTPException(status_code=statuses.get(error.code, 422), detail={"code": error.code})
 
 
+def _pick_local_directory(initial_path: str | None) -> str | None:
+    import tkinter
+    from tkinter import filedialog
+
+    root = tkinter.Tk()
+    try:
+        root.withdraw()
+        root.attributes("-topmost", True)
+        options = {"parent": root, "title": "选择 Prompt 根目录", "mustexist": True}
+        if initial_path and Path(initial_path).expanduser().is_dir():
+            options["initialdir"] = initial_path
+        selected = filedialog.askdirectory(**options)
+        return str(Path(selected).resolve()) if selected else None
+    finally:
+        root.destroy()
+
+
 @router.get("/batch/adapters", response_model=AuthoringAdapterDiscoveryResponse)
 async def list_batch_authoring_adapters(refresh: bool = Query(default=False)):
     return await authoring_lanes.list_global_authoring_adapter_statuses(force_refresh=refresh)
+
+
+@router.post("/folder-picker", response_model=AuthoringFolderPickerResponse)
+async def pick_authoring_folder(payload: AuthoringFolderPickerRequest):
+    try:
+        return {"path": await asyncio.to_thread(_pick_local_directory, payload.initial_path)}
+    except Exception as error:
+        raise HTTPException(status_code=503, detail={"code": "folder_picker_unavailable"}) from error
 
 
 @router.post("/batch/scan", response_model=AuthoringBatchScanResponse)

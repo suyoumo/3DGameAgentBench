@@ -4251,9 +4251,8 @@ function renderDraftList() {
     const zipInput = document.createElement('input'); zipInput.type = 'file'; zipInput.accept = '.zip,application/zip'; zipInput.className = 'hidden'; zipInput.id = 'task-package-zip-input';
     const zipButton = document.createElement('button'); zipButton.type = 'button'; zipButton.textContent = '\u5bfc\u5165\u4efb\u52a1\u5305 ZIP'; zipButton.disabled = taskPackageImportState.pending; zipButton.addEventListener('click', () => zipInput.click());
     zipInput.addEventListener('change', () => { const file = zipInput.files?.[0]; if (file) importTaskPackageZip(file); });
-    const folderInput = document.createElement('input'); folderInput.type = 'text'; folderInput.placeholder = '\u670d\u52a1\u5668\u672c\u5730\u4efb\u52a1\u5305\u6587\u4ef6\u5939\u8def\u5f84'; folderInput.setAttribute('aria-label', '\u4efb\u52a1\u5305\u6587\u4ef6\u5939\u8def\u5f84'); folderInput.value = taskPackageImportState.folderPath; folderInput.disabled = taskPackageImportState.pending; folderInput.addEventListener('input', () => { taskPackageImportState.folderPath = folderInput.value; });
-    const folderButton = document.createElement('button'); folderButton.type = 'button'; folderButton.textContent = '\u5bfc\u5165\u6587\u4ef6\u5939'; folderButton.disabled = taskPackageImportState.pending || !taskPackageImportState.folderPath.trim(); folderInput.addEventListener('input', () => { folderButton.disabled = taskPackageImportState.pending || !folderInput.value.trim(); }); folderButton.addEventListener('click', importTaskPackageFolder);
-    packageTools.append(zipInput, zipButton, folderInput, folderButton);
+    const folderButton = document.createElement('button'); folderButton.type = 'button'; folderButton.textContent = '\u5bfc\u5165\u6587\u4ef6\u5939'; folderButton.dataset.ui = 'task-package-folder-import'; folderButton.disabled = taskPackageImportState.pending; folderButton.addEventListener('click', importTaskPackageFolder);
+    packageTools.append(zipInput, zipButton, folderButton);
     header.append(heading, create, packageTools);
     container.appendChild(header);
     if (taskPackageImportState.status || taskPackageImportState.error) {
@@ -4397,10 +4396,16 @@ async function importTaskPackageZip(file) {
 }
 
 async function importTaskPackageFolder() {
-    const folderPath = taskPackageImportState.folderPath.trim();
-    if (!folderPath || taskPackageImportState.pending) return;
-    taskPackageImportState.pending = true; taskPackageImportState.error = ''; taskPackageImportState.status = '\u6b63\u5728\u6821\u9a8c\u5e76\u5bfc\u5165\u6587\u4ef6\u5939\u2026'; renderDraftList();
+    if (taskPackageImportState.pending) return;
+    taskPackageImportState.pending = true; taskPackageImportState.error = ''; taskPackageImportState.status = '\u8bf7\u9009\u62e9\u4efb\u52a1\u5305\u6587\u4ef6\u5939\u2026'; renderDraftList();
     try {
+        const pickerResponse = await fetch(`${API}/api/drafts/folder-picker`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({initial_path: taskPackageImportState.folderPath || null})});
+        const selection = await pickerResponse.json().catch(() => ({}));
+        if (!pickerResponse.ok) throw new Error(selection?.detail?.code || '\u65e0\u6cd5\u6253\u5f00\u76ee\u5f55\u9009\u62e9\u5668');
+        if (!selection.path) { taskPackageImportState.status = ''; return; }
+        taskPackageImportState.folderPath = selection.path;
+        taskPackageImportState.status = '\u6b63\u5728\u6821\u9a8c\u5e76\u5bfc\u5165\u6587\u4ef6\u5939\u2026'; renderDraftList();
+        const folderPath = selection.path;
         const response = await fetch(`${API}/api/drafts/task-packages/import/folder`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({folder_path: folderPath})});
         await finishTaskPackageImport(response);
     } catch (error) { taskPackageImportState.error = `\u4efb\u52a1\u5305\u6587\u4ef6\u5939\u5bfc\u5165\u5931\u8d25\uff1a${error.message}`; }

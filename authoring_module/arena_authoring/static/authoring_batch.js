@@ -12,6 +12,7 @@ const API = window.ARENA_AUTHORING_API_BASE || '.';
     const state = {
         expanded: false,
         rootPath: localStorage.getItem(ROOT_STORAGE_KEY) || '',
+        folderPending: false,
         adapters: [],
         parserAdapterId: '',
         targetAdapterIds: new Set(),
@@ -49,11 +50,14 @@ const API = window.ARENA_AUTHORING_API_BASE || '.';
     }
 
     function preferredTarget(adapters) {
-        return adapters.find(item => adapterEligible(item) && item.id.startsWith('geminicli+')) || null;
+        return adapters.find(item => adapterEligible(item) && item.id.startsWith('geminicli+'))
+            || adapters.find(item => adapterEligible(item) && item.kind !== 'built_in')
+            || null;
     }
 
     function errorMessage(code) {
         const messages = {
+            folder_picker_unavailable: '无法打开系统目录选择器；仍可直接输入目录路径。',
             source_root_unavailable: '找不到输入根目录。',
             source_games_not_found: '目录下没有识别到游戏题目。',
             source_round_sequence_invalid: '某个游戏的轮次不是连续的 1–N，或不在 5–12 轮范围内。',
@@ -132,6 +136,35 @@ const API = window.ARENA_AUTHORING_API_BASE || '.';
             state.pending = false;
             render();
         }
+    }
+
+    async function pickSourceFolder() {
+        if (state.pending || state.folderPending) return;
+        state.folderPending = true;
+        state.error = '';
+        let selectedPath = '';
+        render();
+        try {
+            const response = await fetch(`${API}/api/drafts/folder-picker`, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({initial_path: state.rootPath.trim() || null}),
+            });
+            const payload = await responseBody(response);
+            if (payload.path) {
+                selectedPath = payload.path;
+                state.rootPath = payload.path;
+                state.scan = null;
+                state.selectedGames.clear();
+                localStorage.setItem(ROOT_STORAGE_KEY, payload.path);
+            }
+        } catch (error) {
+            state.error = errorMessage(error.message);
+        } finally {
+            state.folderPending = false;
+            render();
+        }
+        if (selectedPath) await scanSources();
     }
 
     function selectedTargets() {
@@ -345,6 +378,20 @@ const API = window.ARENA_AUTHORING_API_BASE || '.';
             body.appendChild(row);
         });
         table.appendChild(body); tableWrap.appendChild(table); section.appendChild(tableWrap);
+        const terminal = element('section', 'authoring-batch-terminal');
+        terminal.dataset.ui = 'authoring-batch-terminal';
+        terminal.appendChild(element('div', 'authoring-batch-terminal-title', 'TERMINAL LOG'));
+        const output = element('pre', '', (state.active.terminal_log || []).join('\n'));
+        terminal.appendChild(output);
+        if ((state.active.recovery_steps || []).length) {
+            const recovery = element('div', 'authoring-batch-recovery');
+            recovery.appendChild(element('strong', '', '怎么修复'));
+            const list = document.createElement('ol');
+            state.active.recovery_steps.forEach(step => list.appendChild(element('li', '', step)));
+            recovery.appendChild(list);
+            terminal.appendChild(recovery);
+        }
+        section.appendChild(terminal);
         return section;
     }
 
@@ -386,11 +433,14 @@ const API = window.ARENA_AUTHORING_API_BASE || '.';
             scan.disabled = state.pending || !state.rootPath.trim();
         });
         sourceLabel.appendChild(source);
+        const pick = element('button', '', state.folderPending ? '正在选择…' : '选择文件夹');
+        pick.type = 'button'; pick.dataset.ui = 'authoring-batch-folder-picker';
+        pick.disabled = state.pending || state.folderPending; pick.addEventListener('click', pickSourceFolder);
         const scan = element('button', 'primary', state.pending ? '处理中…' : '扫描目录');
         scan.type = 'button'; scan.disabled = state.pending || !state.rootPath.trim(); scan.addEventListener('click', scanSources);
         const refresh = element('button', '', '重新检测 Harness');
         refresh.type = 'button'; refresh.disabled = state.adapterPending || state.pending; refresh.addEventListener('click', () => loadAdapters(true));
-        sourceRow.append(sourceLabel, scan, refresh);
+        sourceRow.append(sourceLabel, pick, scan, refresh);
         body.append(guidance, sourceRow);
 
         const parserLabel = element('label', 'authoring-batch-parser');

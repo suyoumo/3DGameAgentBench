@@ -184,6 +184,13 @@ async def shutdown_sessions() -> None:
     await asyncio.gather(*(session.close() for session in sessions), return_exceptions=True)
 
 
+async def close_session(state_directory: Path) -> None:
+    """Close the ACP process owned by one state directory, if present."""
+    session = _SESSIONS.pop(str(state_directory.resolve()), None)
+    if session is not None:
+        await session.close()
+
+
 async def run_round(
     *,
     binary: str,

@@ -1201,6 +1201,14 @@ async def start_round_attempt(
                 _reset_workspace(workspace)
             elif predecessor is None:
                 raise AuthoringExecutionError("predecessor_missing")
+            elif history_in_session:
+                predecessor_root = _checkpoint_path(checkpoints, predecessor)
+                if workspace.is_symlink() or not workspace.is_dir():
+                    raise AuthoringExecutionError("workspace_invalid")
+                if not _verify_checkpoint(checkpoints, predecessor):
+                    raise AuthoringExecutionError("checkpoint_invalid")
+                if not _previous_round_outputs_unchanged(workspace, predecessor_root, round_position):
+                    raise AuthoringExecutionError("previous_round_modified")
             else:
                 _restore_checkpoint(workspace, checkpoints, predecessor, seed=True)
         except AuthoringExecutionError as error:

@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from arena_authoring.config import AuthoringAdapterSpec, settings
 from arena_authoring.models import DraftTask
 from arena_authoring.schemas import AuthoringImportDocument, AuthoringImportRequest, DraftDocumentPayload
-from arena_authoring.services import authoring_adapters, owned_process, task_authoring
+from arena_authoring.services import acp_provider, authoring_adapters, owned_process, task_authoring
 from arena_authoring.services.harness_invocation import resolve_command
 
 
@@ -102,7 +102,70 @@ def _resolved_invocation(spec: AuthoringAdapterSpec, workspace: Path, prompt: st
         raise AuthoringImportError("adapter_unavailable") from error
 
 
+async def _run_acp_adapter(spec: AuthoringAdapterSpec, workspace: Path, prompt: str) -> dict:
+    invocation = _resolved_invocation(spec, workspace, prompt)
+    binary, argv = authoring_adapters.resolve_authoring_command(
+        invocation.binary, invocation.argv, invocation.env
+    )
+
+    # Import diagnostics use the same bounded/redacted ACP event stream as Lane execution.
+    from arena_authoring.services.authoring_execution import _BoundedRedactingLogCollector
+
+    collector = _BoundedRedactingLogCollector(
+        settings.authoring_log_max_bytes,
+        200,
+        [*invocation.env.values(), str(workspace.resolve()), binary, *argv, prompt],
+    )
+
+    def record_event(event: dict) -> None:
+        collector.feed((json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8"))
+
+    state_directory = workspace / ".arena-acp-state"
+    state_directory.mkdir()
+    error_code = None
+    try:
+        await acp_provider.run_round(
+            binary=binary,
+            argv=list(argv),
+            workspace=workspace,
+            state_directory=state_directory,
+            env=invocation.env,
+            prompt=prompt,
+            round_position=1,
+            adapter_identity=spec.id,
+            model_id=spec.acp_model_id,
+            mode_id=spec.acp_mode_id,
+            wall_timeout_seconds=min(settings.authoring_attempt_wall_timeout_seconds, IMPORT_TIMEOUT_SECONDS),
+            log_max_bytes=settings.authoring_log_max_bytes,
+            on_event=record_event,
+            on_handle=lambda _handle: None,
+        )
+    except acp_provider.AcpProviderError as error:
+        error_code = "timed_out" if error.code == "wall_timeout" else "process_failed"
+    finally:
+        await acp_provider.close_session(state_directory)
+
+    lines, line_count, byte_count, truncated = collector.finish()
+    diagnostic = {
+        "returncode": 0 if error_code is None else None if error_code == "timed_out" else 1,
+        "timed_out": error_code == "timed_out",
+        "stdout_tail": lines,
+        "stderr_tail": [],
+        "stdout_line_count": line_count,
+        "stderr_line_count": 0,
+        "stdout_byte_count": byte_count,
+        "stderr_byte_count": 0,
+        "output_truncated": truncated,
+    }
+    if error_code is not None:
+        raise AuthoringImportError(error_code, diagnostic=diagnostic)
+    return diagnostic
+
+
 async def _run_adapter(spec: AuthoringAdapterSpec, workspace: Path, prompt: str = IMPORT_PROMPT) -> dict:
+    if spec.execution_mode == "acp_process":
+        return await _run_acp_adapter(spec, workspace, prompt)
+
     invocation = _resolved_invocation(spec, workspace, prompt)
     tree = await owned_process.start_owned_process(owned_process.OwnedProcessSpec(
         binary=invocation.binary,
