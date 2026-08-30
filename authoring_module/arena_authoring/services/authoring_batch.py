@@ -205,7 +205,12 @@ def scan_source_root(root_path: str) -> tuple[Path, str, list[ScannedGame]]:
             if any(part in IGNORED_DIRECTORIES for part in relative.parts):
                 continue
             if path.is_symlink():
-                raise AuthoringBatchError("source_path_invalid")
+                # A symlinked payload (e.g. a shared assets/_shared link) must
+                # neither abort the whole scan nor bundle through the link —
+                # copying through it could read files outside the game folder.
+                # Skip it; games that depend on linked payloads ship without
+                # them and surface the gap at run time.
+                continue
             if (
                 path.is_file()
                 and relative.as_posix() not in source_names
@@ -875,13 +880,26 @@ async def _run_batch(batch_id: str) -> None:
             for target in targets:
                 if target.status != "completed":
                     groups.setdefault(target.source_id, []).append(target)
-        for source_id, group in groups.items():
+        prepare_gate: asyncio.Semaphore | None = None if existing_draft else asyncio.Semaphore(min(8, max(1, len(groups))))
+
+        async def prepare_one(source_id: str, group: list[AuthoringBatchTarget]) -> None:
             if await _cancel_requested(batch_id):
-                break
+                return
             if existing_draft:
                 await _prepare_draft_targets(batch_id, source_id, [item.adapter_id for item in group])
             else:
                 await _prepare_game_targets(batch_id, source_id, [item.adapter_id for item in group])
+
+        async def gated_prepare(source_id: str, group: list[AuthoringBatchTarget]) -> None:
+            # Folder sources parse through a one-shot LLM call each; running
+            # them serially starves the round phase for hours on large batches.
+            if prepare_gate is None:
+                await prepare_one(source_id, group)
+            else:
+                async with prepare_gate:
+                    await prepare_one(source_id, group)
+
+        await asyncio.gather(*(gated_prepare(source_id, group) for source_id, group in groups.items()))
         async with async_session() as db:
             batch = await db.get(AuthoringBatch, batch_id)
             if batch is None:

@@ -157,17 +157,22 @@ class DshWebClient:
         inactivity_seconds: float,
         retry_count: int = 3,
         quiet_seconds: float = 2.0,
+        hard_cap_seconds: float = 4 * 3600,
         on_activity=None,
     ) -> int:
         """Wait until the session settles; return its final event seq.
 
         ``inactivity_seconds`` mirrors the owned-process heartbeat: the watch
         dog only fires after that long without any durable event progress.
-        Transient service hiccups are retried a few times before giving up so
-        the outer reconnect path can take over.
+        ``hard_cap_seconds`` bounds the total wait regardless of progress — a
+        server-side turn that stays "running" while writing nothing would
+        otherwise stall the lane forever. Transient service hiccups are
+        retried a few times before giving up so the outer reconnect path can
+        take over.
         """
+        started = time.monotonic()
         last_seq = -1
-        last_progress = time.monotonic()
+        last_progress = started
         transient_failures = 0
         while True:
             try:
@@ -195,6 +200,11 @@ class DshWebClient:
                 raise DshWebError(
                     "wall_timeout",
                     f"session {session_id} showed no event progress for {inactivity_seconds:.0f}s",
+                )
+            if now - started > hard_cap_seconds:
+                raise DshWebError(
+                    "turn_hard_cap",
+                    f"session {session_id} still running after {hard_cap_seconds:.0f}s hard cap",
                 )
             await asyncio.sleep(POLL_INTERVAL_SECONDS)
 

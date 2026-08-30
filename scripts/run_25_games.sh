@@ -1,6 +1,6 @@
 #!/bin/bash
 # Supervisor for the 25-game run. A first 20-game pass starts immediately at
-# 10-way concurrency alongside the already-running 5-game validation batch;
+# 5-way concurrency alongside the already-running 5-game validation batch;
 # later passes pick whatever is still unfinished and not locked by another
 # active batch, until all 25 are green. No 155-game launch. Sweeps leaked
 # agent browsers throughout.
