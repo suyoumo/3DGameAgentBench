@@ -664,6 +664,8 @@ class PluginManifestResponse(BaseModel):
     protocol_version: int
     capabilities: list[str]
     serve_module: str
+    data_dir_name: str
+    sandbox_dir_name: str
     manifest_path: str
     health_path: str
     handoff_path_template: str

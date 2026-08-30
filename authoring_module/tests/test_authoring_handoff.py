@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 from arena_authoring.services import authoring_exports
 from arena_authoring.plugin import descriptor
+from arena_authoring.schemas import PluginManifestResponse
 from tests.test_authoring_export import AuthoringExportTracerTests
 
 
@@ -138,6 +139,9 @@ class AuthoringExportHandoffContractTests(unittest.TestCase):
         self.assertEqual(manifest["id"], "arena-authoring")
         self.assertEqual(manifest["kind"], "sidecar-webapp")
         self.assertEqual(manifest["protocol_version"], 1)
+        self.assertEqual(manifest["data_dir_name"], "authoring")
+        self.assertEqual(manifest["sandbox_dir_name"], "authoring")
+        PluginManifestResponse.model_validate(manifest)
 
     def test_frontend_uses_host_event_instead_of_eval_database_coupling(self):
         root = Path(__file__).resolve().parents[1]
