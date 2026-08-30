@@ -1136,6 +1136,18 @@ async def _run_attempt(
                 process_result=result,
             )
     except Exception:
+        # The generic guard must leave the actual failure inspectable; the
+        # attempt log carries the traceback.
+        import traceback as _traceback
+        try:
+            if full_log is not None:
+                full_log.write(json.dumps({
+                    "type": "arena_runner_error",
+                    "error": _traceback.format_exc()[-8000:],
+                }, ensure_ascii=False) + "\n")
+                full_log.flush()
+        except Exception:
+            pass
         async with sessions() as db:
             await _write_terminal(
                 db,

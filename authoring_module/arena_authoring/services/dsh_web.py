@@ -52,9 +52,13 @@ class _TurnResult:
 class DshWebClient:
     """Typed RPC client for one running dsh web service."""
 
-    def __init__(self, base_url: str, cookie: str, http: httpx.AsyncClient):
+    def __init__(self, base_url: str, cookie: str, http: httpx.AsyncClient | None = None):
         self._base_url = base_url
         self._cookie = cookie
+        # Requests use per-call clients: this object is shared across event
+        # loops (adapter refresh on the main loop, attempts on the runner
+        # loop) and a pooled AsyncClient is bound to the loop that made it,
+        # which raises "Event is bound to a different event loop".
         self._http = http
 
     async def rpc(self, namespace: str, method: str, args: dict) -> dict:
@@ -66,12 +70,13 @@ class DshWebClient:
             "payload": {"args": args},
         }
         try:
-            response = await self._http.post(
-                f"{self._base_url}/api/{endpoint}",
-                json=body,
-                headers={"cookie": self._cookie},
-                timeout=RPC_TIMEOUT_SECONDS,
-            )
+            async with httpx.AsyncClient() as http:
+                response = await http.post(
+                    f"{self._base_url}/api/{endpoint}",
+                    json=body,
+                    headers={"cookie": self._cookie},
+                    timeout=RPC_TIMEOUT_SECONDS,
+                )
         except httpx.HTTPError as error:
             raise DshWebError("service_unreachable", f"{endpoint}: {error}") from error
         if response.status_code == 401:
