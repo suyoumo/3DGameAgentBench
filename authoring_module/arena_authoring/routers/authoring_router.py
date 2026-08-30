@@ -1,9 +1,7 @@
-﻿import json
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse
-from sse_starlette.sse import EventSourceResponse
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,7 +29,6 @@ from arena_authoring.schemas import (
     AuthoringAttemptCommandRequest,
     AuthoringResumeLaneRequest,
     AuthoringRebuildRoundRequest,
-    AuthoringExecutionEventsQuery,
     AuthoringExecutionReadQuery,
     AuthoringManualReviewCellResponse,
     AuthoringManualVerdictWriteRequest,
@@ -474,19 +471,6 @@ async def save_authoring_manual_verdict(
         )
     except authoring_review.AuthoringReviewError as error:
         raise _review_error(error) from error
-
-
-@router.get("/{draft_id}/lane-sets/{lane_set_id}/execution/events")
-async def authoring_execution_events(draft_id: str, lane_set_id: str, request: Request, db: AsyncSession = Depends(get_db)):
-    try:
-        query = AuthoringExecutionEventsQuery.model_validate(dict(request.query_params))
-    except ValidationError as error:
-        raise HTTPException(status_code=422, detail=error.errors()) from error
-    projection = await authoring_execution.get_execution_projection(db, draft_id, lane_set_id)
-    payload = {"event": "refresh", "data": json.dumps({"draft_id": projection["draft_id"], "draft_revision": projection["draft_revision"], "lane_set_id": projection["lane_set_id"], "after_event_sequence": query.after_event_sequence, "state_generation": max((lane["state_generation"] for lane in projection["lanes"]), default=0)})}
-    async def stream():
-        yield payload
-    return EventSourceResponse(stream())
 
 
 @router.post("/{draft_id}/lane-sets/{lane_set_id}/lanes/{lane_id}/rounds/{round_position}/attempts", status_code=status.HTTP_202_ACCEPTED)

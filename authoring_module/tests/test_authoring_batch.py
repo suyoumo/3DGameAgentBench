@@ -358,7 +358,7 @@ class AuthoringBatchAPITests(unittest.TestCase):
             }
             with patch.object(authoring_batch, "_cancel_requested", new=AsyncMock(return_value=False)), patch.object(
                 authoring_batch.authoring_execution,
-                "get_execution_projection",
+                "get_lane_execution_projection",
                 new=AsyncMock(side_effect=(interrupted, completed)),
             ), patch.object(
                 authoring_batch.authoring_execution, "resume_lane", new=AsyncMock()

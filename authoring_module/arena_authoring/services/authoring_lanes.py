@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 
 _ADAPTER_DISCOVERY_CACHE_SECONDS = 30.0
 _adapter_discovery_cache = None
+_adapter_discovery_lock = asyncio.Lock()
 
 
 def _fault_hook(_boundary: str) -> None:
@@ -275,7 +276,7 @@ async def _checked_statuses(specs: tuple[AuthoringAdapterSpec, ...]) -> list[dic
     return statuses
 
 
-async def list_global_authoring_adapter_statuses(*, force_refresh: bool = False) -> dict:
+async def _list_global_authoring_adapter_statuses(*, force_refresh: bool = False) -> dict:
     global _adapter_discovery_cache
     await authoring_adapters.refresh_authoring_model_specs(force_refresh=force_refresh)
     specs = authoring_adapters.registered_authoring_adapters()
@@ -301,6 +302,11 @@ async def list_global_authoring_adapter_statuses(*, force_refresh: bool = False)
         )
     registry_status = "empty" if not statuses else "available" if any(item["eligible"] for item in statuses) else "unavailable"
     return {"registry_status": registry_status, "adapters": statuses}
+
+
+async def list_global_authoring_adapter_statuses(*, force_refresh: bool = False) -> dict:
+    async with _adapter_discovery_lock:
+        return await _list_global_authoring_adapter_statuses(force_refresh=force_refresh)
 
 
 async def list_authoring_adapter_statuses(

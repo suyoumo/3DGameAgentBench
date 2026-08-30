@@ -6,7 +6,7 @@ import unittest
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from arena_authoring.services.browser_tool import _gpu_args
+from arena_runtime.browser import browser_launch_args
 from playwright.sync_api import sync_playwright
 
 
@@ -463,7 +463,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
         cls.origin = f"http://127.0.0.1:{cls.server.server_port}"
         cls.playwright = sync_playwright().start()
         try:
-            cls.browser = cls.playwright.chromium.launch(headless=True, args=_gpu_args())
+            cls.browser = cls.playwright.chromium.launch(headless=True, args=browser_launch_args())
         except Exception as error:
             cls.playwright.stop()
             cls.server.shutdown()

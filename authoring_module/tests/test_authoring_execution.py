@@ -510,6 +510,7 @@ class AuthoringPromptIsolationTests(_AuthoringExecutionFixture):
                 "cwd_binding": "workspace",
                 "cwd_flag": None,
                 "environment_allowlist": [],
+                "execution_mode": "dsh_session",
                 "selected_model_provider": "deepseek-official",
                 "selected_model_id": "deepseek-v4-pro",
             },

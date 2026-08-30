@@ -1,4 +1,4 @@
-﻿"""Durable, ID-only round execution for frozen authoring lanes."""
+"""Durable, ID-only round execution for frozen authoring lanes."""
 
 import asyncio
 import codecs
@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from sqlalchemy import delete, func, select, update
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
 from arena_authoring.models import (
@@ -30,10 +30,10 @@ from arena_authoring.models import (
     AuthoringManualReviewRevision,
     AuthoringRoundAttempt,
 )
-from arena_authoring.config import settings
+from arena_authoring.config import SESSION_EXECUTION_MODES, settings
 from arena_authoring.services import acp_provider, authoring_adapters, authoring_checkpoints, authoring_lanes, cursor_cloud
-from arena_authoring.services.harness_invocation import resolve_command
-from arena_authoring.services.owned_process import OwnedProcessSpec, OwnedProcessTree, start_owned_process
+from arena_runtime.harness_invocation import resolve_command
+from arena_runtime.owned_process import OwnedProcessSpec, OwnedProcessTree, start_owned_process
 
 
 class AuthoringExecutionError(ValueError):
@@ -421,8 +421,7 @@ def _snapshot_invocation(
         if not isinstance(session_id_flag, str) or not session_id_flag:
             raise AuthoringExecutionError("adapter_unavailable")
         argv = [*argv, session_id_flag, native_session_id]
-    is_dsh = snapshot.get("id", "").startswith("deepseek-harness+")
-    if is_dsh:
+    if snapshot.get("execution_mode") == "dsh_session":
         # DeepSeek Harness rounds run through the arena-owned dsh web service
         # (one persistent conversation per lane); no CLI process is spawned, so
         # the invocation recorded here is provenance, not a launch command.
@@ -464,6 +463,13 @@ def _interrupted_continuation_prompt(original_prompt: str) -> str:
         "",
         original_prompt,
     ))
+
+
+def _accepted_turn_continuation_prompt() -> str:
+    return (
+        "Continue the interrupted turn from the current native session and workspace. "
+        "Do not repeat work that is already complete."
+    )
 
 
 async def _retry_pause(retry_number: int) -> None:
@@ -675,11 +681,10 @@ async def _load_lane(db: AsyncSession, draft_id: str, lane_set_id: str, lane_id:
 
 
 def _runner_sessions(db: AsyncSession):
-    """Give the detached runner a fresh session, never the request session."""
+    """Give the detached runner fresh sessions on the request's existing engine."""
     if db.bind is None:
         raise AuthoringExecutionError("runner_unavailable")
-    engine = create_async_engine(str(db.bind.url))
-    return async_sessionmaker(engine, expire_on_commit=False), engine
+    return async_sessionmaker(db.bind, expire_on_commit=False)
 
 
 async def _set_running(db: AsyncSession, lane_id: str, attempt_id: str, owner_token: str, generation: int) -> bool:
@@ -814,7 +819,6 @@ async def _write_terminal(
 
 async def _run_attempt(
     sessions,
-    engine,
     *,
     lane_id: str,
     attempt_id: str,
@@ -914,8 +918,12 @@ async def _run_attempt(
                 [*env.values(), str(workspace.resolve()), binary, *argv, prompt],
                 line_sink=write_full_log,
             )
+            prompt_accepted = False
 
             def record_event(event: dict) -> None:
+                nonlocal prompt_accepted
+                if event.get("type") == "acp_session_update":
+                    prompt_accepted = True
                 collector.feed((json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8"))
                 set_output(collector.snapshot())
 
@@ -930,7 +938,11 @@ async def _run_attempt(
                         workspace=workspace,
                         state_directory=state_directory,
                         env=env,
-                        prompt=prompt if retry_number == 0 else retry_prompt,
+                        prompt=(
+                            prompt if retry_number == 0
+                            else _accepted_turn_continuation_prompt() if prompt_accepted
+                            else retry_prompt
+                        ),
                         round_position=round_position,
                         adapter_identity=adapter_identity,
                         model_id=acp_model_id,
@@ -962,8 +974,7 @@ async def _run_attempt(
                     set_output((lines, line_count, byte_count, truncated))
                     raise AuthoringExecutionError(error.code) from error
         else:
-            is_dsh = adapter_identity.startswith("deepseek-harness+")
-            if is_dsh:
+            if execution_mode == "dsh_session":
                 from arena_authoring.services import dsh_web
 
                 set_tree(None)
@@ -1140,7 +1151,6 @@ async def _run_attempt(
         if full_log is not None:
             full_log.close()
         _LIVE_ATTEMPTS.pop(attempt_id, None)
-        await engine.dispose()
 
 
 async def start_round_attempt(
@@ -1173,10 +1183,7 @@ async def start_round_attempt(
     if execution.state_generation != expected_state_generation or execution.status not in {"ready", "succeeded", "failed", "cancelled", "timed_out", "interrupted"} or execution.next_round_position != round_position:
         raise AuthoringExecutionError("stale_state")
     lane_snapshot = lane.adapter_snapshot_json if isinstance(lane.adapter_snapshot_json, dict) else {}
-    history_in_session = (
-        lane_snapshot.get("execution_mode") in {"acp_process", "cursor_cloud", "native_cli_session"}
-        or str(lane_snapshot.get("id", "")).startswith("deepseek-harness+")
-    )
+    history_in_session = lane_snapshot.get("execution_mode") in SESSION_EXECUTION_MODES
     resume_interrupted = resume_interrupted and history_in_session
     base_prompt = await _prompt_with_history(
         db, lane_set, lane.id, round_position,
@@ -1214,7 +1221,7 @@ async def start_round_attempt(
     retry_invocation = None
     if execution_mode == "cursor_cloud":
         binary, argv, env, stdin = "", [], {}, None
-    elif execution_mode in {"local_process", "native_cli_session"}:
+    elif execution_mode in {"local_process", "native_cli_session", "dsh_session"}:
         native_session_id = (
             lane.id
             if execution_mode == "native_cli_session"
@@ -1235,10 +1242,9 @@ async def start_round_attempt(
     await db.commit()
     live = _LiveAttempt()
     _LIVE_ATTEMPTS[attempt.id] = live
-    runner_sessions, runner_engine = _runner_sessions(db)
+    runner_sessions = _runner_sessions(db)
     live.task = _submit_attempt(_run_attempt(
         runner_sessions,
-        runner_engine,
         lane_id=lane.id,
         attempt_id=attempt.id,
         owner_token=attempt.owner_token,
@@ -1579,32 +1585,71 @@ def _checkpoint_projection(item: AuthoringCheckpoint) -> dict:
     return {"id": item.id, "attempt_id": item.attempt_id, "round_position": item.round_position, "prompt_sha256": item.prompt_sha256, "manifest_sha256": item.manifest_sha256, "artifact_sha256": item.artifact_sha256, "entry_path": item.entry_path, "file_count": item.file_count, "publish_state": item.publish_state, "published_at": item.published_at}
 
 
+def _projection_inconsistent(lane: AuthoringLane) -> bool:
+    if lane.execution is None or not lane.attempts:
+        return False
+    terminal_states = {"succeeded", "failed", "cancelled", "timed_out", "interrupted"}
+    active_states = {"starting", "running", "publishing", "cancelling"}
+    execution, latest = lane.execution, lane.attempts[-1]
+    return (
+        execution.status in terminal_states
+        and (
+            latest.status in active_states
+            or latest.status != execution.status
+            or execution.status != "succeeded" and latest.terminal_reason is None
+        )
+    )
+
+
+def _lane_projection(lane_set: AuthoringLaneSet, lane: AuthoringLane) -> dict:
+    execution = lane.execution or AuthoringLaneExecution(lane_id=lane.id, status="ready", next_round_position=1, state_generation=0)
+    blocked = execution.blocking_reason_code == "checkpoint_invalid"
+    action = (
+        ["refresh_state"] if blocked
+        else ["cancel"] if execution.status in {"starting", "running"}
+        else ["refresh_state"] if execution.status == "publishing"
+        else ["retry"] if execution.status in {"failed", "cancelled", "timed_out", "interrupted"}
+        else ["start"]
+    )
+    origin = settings.preview_origin or f"http://{settings.preview_host}:{settings.preview_port}"
+    checkpoints = []
+    for checkpoint in lane.checkpoints:
+        projection = _checkpoint_projection(checkpoint)
+        if checkpoint.publish_state == "ready":
+            # The preview endpoint verifies immutable checkpoint bytes before serving them.
+            projection["preview_url"] = f"{origin}/authoring-checkpoints/{lane_set.id}/{lane.id}/{checkpoint.id}/{checkpoint.entry_path}"
+        checkpoints.append(projection)
+    ready = next((item for item in reversed(checkpoints) if item.get("preview_url")), None)
+    attempts = []
+    for item in reversed(lane.attempts):
+        projection = _attempt_projection(item)
+        live = _LIVE_ATTEMPTS.get(item.id) if item.id == execution.active_attempt_id else None
+        if live is not None and item.status in {"starting", "running", "publishing"}:
+            lines, line_count, byte_count, truncated = live.log_snapshot
+            projection["log_tail"] = lines
+            projection["bounded_log"] = {
+                "line_count": line_count,
+                "byte_count": byte_count,
+                "truncated": truncated,
+            }
+        attempts.append(projection)
+    return {"lane_id": lane.id, "status": execution.status, "next_round_position": execution.next_round_position, "state_generation": execution.state_generation, "active_attempt_id": execution.active_attempt_id, "attempts": attempts, "checkpoints": checkpoints, "available_actions": action, "blocking_reason": {"code": "checkpoint_invalid", "message": "Checkpoint verification failed. Restore the verified checkpoint before continuing."} if blocked else None, "preview_url": ready["preview_url"] if ready else None}
+
+
 async def get_execution_projection(db: AsyncSession, draft_id: str, lane_set_id: str) -> dict:
     statement = select(AuthoringLaneSet).where(
         AuthoringLaneSet.id == lane_set_id,
         AuthoringLaneSet.draft_id == draft_id,
     ).options(
         selectinload(AuthoringLaneSet.lanes).selectinload(AuthoringLane.execution),
-        selectinload(AuthoringLaneSet.lanes).selectinload(AuthoringLane.attempts).selectinload(AuthoringRoundAttempt.events),
+        selectinload(AuthoringLaneSet.lanes).selectinload(AuthoringLane.attempts),
         selectinload(AuthoringLaneSet.lanes).selectinload(AuthoringLane.checkpoints),
     )
     result = await db.execute(statement)
     lane_set = result.unique().scalar_one_or_none()
     if lane_set is None:
         raise AuthoringExecutionError("not_found")
-    terminal_states = {"succeeded", "failed", "cancelled", "timed_out", "interrupted"}
-    active_states = {"starting", "running", "publishing", "cancelling"}
-    inconsistent = any(
-        lane.execution is not None
-        and lane.execution.status in terminal_states
-        and lane.attempts
-        and (
-            lane.attempts[-1].status in active_states
-            or lane.attempts[-1].status != lane.execution.status
-            or lane.execution.status != "succeeded" and lane.attempts[-1].terminal_reason is None
-        )
-        for lane in lane_set.lanes
-    )
+    inconsistent = any(_projection_inconsistent(lane) for lane in lane_set.lanes)
     if inconsistent:
         # The select-in loaders issue separate reads. A very fast process can commit between them,
         # exposing a terminal Lane with the preceding Attempt snapshot. Start a fresh read snapshot
@@ -1614,41 +1659,30 @@ async def get_execution_projection(db: AsyncSession, draft_id: str, lane_set_id:
         lane_set = result.unique().scalar_one_or_none()
         if lane_set is None:
             raise AuthoringExecutionError("not_found")
-    lanes = []
-    for lane in sorted(lane_set.lanes, key=lambda item: item.ordinal):
-        execution = lane.execution or AuthoringLaneExecution(lane_id=lane.id, status="ready", next_round_position=1, state_generation=0)
-        blocked = execution.blocking_reason_code == "checkpoint_invalid"
-        action = (
-            ["refresh_state"] if blocked
-            else ["cancel"] if execution.status in {"starting", "running"}
-            else ["refresh_state"] if execution.status == "publishing"
-            else ["retry"] if execution.status in {"failed", "cancelled", "timed_out", "interrupted"}
-            else ["start"]
-        )
-        origin = settings.preview_origin or f"http://{settings.preview_host}:{settings.preview_port}"
-        checkpoints_root = _lane_paths(lane_set.id, lane.ordinal)[1]
-        checkpoints = []
-        for checkpoint in lane.checkpoints:
-            projection = _checkpoint_projection(checkpoint)
-            if checkpoint.publish_state == "ready" and _verify_checkpoint(checkpoints_root, checkpoint):
-                # The stored entry is either the root entry name or `cp{int}/{entry name}`, already
-                # normalized by publication and required to be a manifest member, so it is appended
-                # verbatim; encoding the separator would break the route's path converter.
-                projection["preview_url"] = f"{origin}/authoring-checkpoints/{lane_set.id}/{lane.id}/{checkpoint.id}/{checkpoint.entry_path}"
-            checkpoints.append(projection)
-        ready = next((item for item in reversed(checkpoints) if item.get("preview_url")), None)
-        attempts = []
-        for item in reversed(lane.attempts):
-            projection = _attempt_projection(item)
-            live = _LIVE_ATTEMPTS.get(item.id) if item.id == execution.active_attempt_id else None
-            if live is not None and item.status in {"starting", "running", "publishing"}:
-                lines, line_count, byte_count, truncated = live.log_snapshot
-                projection["log_tail"] = lines
-                projection["bounded_log"] = {
-                    "line_count": line_count,
-                    "byte_count": byte_count,
-                    "truncated": truncated,
-                }
-            attempts.append(projection)
-        lanes.append({"lane_id": lane.id, "status": execution.status, "next_round_position": execution.next_round_position, "state_generation": execution.state_generation, "active_attempt_id": execution.active_attempt_id, "attempts": attempts, "checkpoints": checkpoints, "available_actions": action, "blocking_reason": {"code": "checkpoint_invalid", "message": "Checkpoint verification failed. Restore the verified checkpoint before continuing."} if blocked else None, "preview_url": ready["preview_url"] if ready else None})
+    lanes = [_lane_projection(lane_set, lane) for lane in sorted(lane_set.lanes, key=lambda item: item.ordinal)]
     return {"lane_set_id": lane_set.id, "draft_id": lane_set.draft_id, "draft_revision": lane_set.draft_revision, "lanes": lanes}
+
+
+async def get_lane_execution_projection(db: AsyncSession, draft_id: str, lane_set_id: str, lane_id: str) -> dict:
+    statement = select(AuthoringLane).join(AuthoringLaneSet).where(
+        AuthoringLane.id == lane_id,
+        AuthoringLane.lane_set_id == lane_set_id,
+        AuthoringLaneSet.draft_id == draft_id,
+    ).options(
+        selectinload(AuthoringLane.lane_set),
+        selectinload(AuthoringLane.execution),
+        selectinload(AuthoringLane.attempts),
+        selectinload(AuthoringLane.checkpoints),
+    )
+    result = await db.execute(statement)
+    lane = result.unique().scalar_one_or_none()
+    if lane is None:
+        raise AuthoringExecutionError("not_found")
+    if _projection_inconsistent(lane):
+        await db.rollback()
+        result = await db.execute(statement.execution_options(populate_existing=True))
+        lane = result.unique().scalar_one_or_none()
+        if lane is None:
+            raise AuthoringExecutionError("not_found")
+    lane_set = lane.lane_set
+    return {"lane_set_id": lane_set.id, "draft_id": lane_set.draft_id, "draft_revision": lane_set.draft_revision, "lanes": [_lane_projection(lane_set, lane)]}

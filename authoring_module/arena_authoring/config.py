@@ -88,6 +88,16 @@ class AuthoringAdapterSetupGuide:
     notes: tuple[str, ...] = ()
 
 
+AUTHORING_EXECUTION_MODES = frozenset({
+    "local_process",
+    "native_cli_session",
+    "acp_process",
+    "cursor_cloud",
+    "dsh_session",
+})
+SESSION_EXECUTION_MODES = AUTHORING_EXECUTION_MODES - {"local_process"}
+
+
 LOCAL_TRUSTED_ENV = (
     "PATH", "PATHEXT", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
     "TEMP", "TMP", "SystemRoot", "SystemDrive", "ComSpec", "CODEX_HOME", "DSH_HOME",
@@ -334,6 +344,13 @@ def _native_cli_session_profile(argv: tuple[str, ...], *, policy: str) -> Comman
     )
 
 
+def _dsh_session_profile(argv: tuple[str, ...]) -> CommandProfile:
+    return replace(
+        _profile(argv, "argv_append", policy="local-trusted-dsh"),
+        execution_mode="dsh_session",
+    )
+
+
 def _definition(
     adapter_id: str,
     display_name: str,
@@ -559,7 +576,14 @@ HARNESS_DEFINITIONS: tuple[HarnessDefinition, ...] = (
         prompt_flag="-p",
         authoring=_acp_profile(("acp",), None, policy="local-trusted-acp-kimi", environment_allowlist=LOCAL_TRUSTED_ENV),
     ),
-    _definition("deepseek-harness+headless", "DeepSeek Harness + Headless", "dsh", ("--profile", "headless"), "argv_append"),
+    _definition(
+        "deepseek-harness+headless",
+        "DeepSeek Harness + Headless",
+        "dsh",
+        ("--profile", "headless"),
+        "argv_append",
+        authoring=_dsh_session_profile(("--profile", "headless")),
+    ),
 )
 
 

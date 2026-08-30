@@ -792,7 +792,9 @@ async def _run_target(target_id: str, semaphore: asyncio.Semaphore) -> None:
                 return
             try:
                 async with async_session() as db:
-                    projection = await authoring_execution.get_execution_projection(db, draft_id, lane_set_id)
+                    projection = await authoring_execution.get_lane_execution_projection(
+                        db, draft_id, lane_set_id, lane_id,
+                    )
             except authoring_execution.AuthoringExecutionError as error:
                 await _set_target(target_id, status="failed", finished_at=_now(), error_code=error.code)
                 return

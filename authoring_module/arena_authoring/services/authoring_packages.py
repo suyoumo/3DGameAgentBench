@@ -158,15 +158,56 @@ def _attempt_payload(attempt: AuthoringRoundAttempt) -> dict:
     }
 
 
-def _usage_from_lines(lines: list[str]) -> list[dict]:
-    usage: list[dict] = []
+def _normalized_usage(value: dict) -> dict[str, int]:
+    aliases = {
+        "promptTokenCount": "input_tokens",
+        "prompt_tokens": "input_tokens",
+        "inputTokens": "input_tokens",
+        "candidatesTokenCount": "output_tokens",
+        "completion_tokens": "output_tokens",
+        "outputTokens": "output_tokens",
+        "cachedContentTokenCount": "cache_read_tokens",
+        "cacheReadTokens": "cache_read_tokens",
+        "cache_read_input_tokens": "cache_read_tokens",
+        "cached_tokens": "cache_read_tokens",
+        "cacheCreationTokens": "cache_write_tokens",
+        "cache_creation_input_tokens": "cache_write_tokens",
+        "cache_write_input_tokens": "cache_write_tokens",
+        "thoughtsTokenCount": "reasoning_tokens",
+        "totalTokenCount": "total_tokens",
+    }
+    normalized: dict[str, int] = {}
+    for key, item in value.items():
+        if isinstance(item, int) and not isinstance(item, bool):
+            normalized[aliases.get(key, key)] = item
+        elif isinstance(item, dict) and key in {"input_tokens_details", "output_tokens_details"}:
+            normalized.update(_normalized_usage(item))
+    return normalized
+
+
+def _event_usage(event: dict) -> dict[str, int] | None:
+    for key, value in event.items():
+        if key in {"usage", "usageMetadata"} and isinstance(value, dict):
+            normalized = _normalized_usage(value)
+            if normalized:
+                return normalized
+        if isinstance(value, dict):
+            nested = _event_usage(value)
+            if nested:
+                return nested
+    return None
+
+
+def _usage_from_lines(lines: list[str]) -> list[dict[str, int]]:
+    usage: list[dict[str, int]] = []
     for line in lines:
         try:
             event = json.loads(line)
         except (TypeError, json.JSONDecodeError):
             continue
-        if isinstance(event, dict) and isinstance(event.get("usage"), dict):
-            usage.append(event["usage"])
+        selected = _event_usage(event) if isinstance(event, dict) else None
+        if selected:
+            usage.append(selected)
     return usage
 
 

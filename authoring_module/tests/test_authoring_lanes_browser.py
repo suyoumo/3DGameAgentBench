@@ -7,7 +7,7 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-from arena_authoring.services.browser_tool import _gpu_args
+from arena_runtime.browser import browser_launch_args
 
 
 _SECRET = "fixture-secret"
@@ -83,7 +83,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
         cls.thread.start()
         cls.origin = f"http://127.0.0.1:{cls.server.server_port}"
         cls.playwright = sync_playwright().start()
-        cls.browser = cls.playwright.chromium.launch(headless=True, args=_gpu_args())
+        cls.browser = cls.playwright.chromium.launch(headless=True, args=browser_launch_args())
 
     @classmethod
     def tearDownClass(cls):

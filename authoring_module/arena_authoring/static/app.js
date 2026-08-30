@@ -24,7 +24,7 @@ let draftState = {
     openSequence: 0, historySequence: 0, listSequence: 0, longHorizonMode: null, authoringStage: 'tasks',
     blockedDeleteId: null, workspaceGeneration: 0,
     laneMode: false, laneSequence: 0, laneTargetId: null, laneTargetRevision: null, laneAdapters: [], laneSelection: [],
-    laneSet: null, laneBinding: null, laneExecution: null, laneHistory: [], laneHistoryReadError: false, laneEventGeneration: 0, laneStatus: '', lanePending: false, lanePendingById: {}, laneConversationAttemptById: {}, laneBuildExpandedById: {}, laneReadError: false, laneNeedsRefresh: false, lanePollTimer: null, laneEventSource: null, laneNewBuildOpen: false, laneNewBuildAdapterId: '', laneAdapterProbeSequence: 0, laneAdapterCheckingId: '',
+    laneSet: null, laneBinding: null, laneExecution: null, laneHistory: [], laneHistoryReadError: false, laneEventGeneration: 0, laneStatus: '', lanePending: false, lanePendingById: {}, laneConversationAttemptById: {}, laneBuildExpandedById: {}, laneReadError: false, laneNeedsRefresh: false, lanePollTimer: null, laneNewBuildOpen: false, laneNewBuildAdapterId: '', laneAdapterProbeSequence: 0, laneAdapterCheckingId: '',
     laneBatch: null, laneBatchAdapterIds: [], laneBatchModelByHarness: {}, laneBatchPickerAdapterId: '', laneBatchThroughRound: null, laneBatchPending: false, laneBatchError: '', laneBatchPollTimer: null,
     authoringReview: null, authoringExport: null, taskPackage: null,
     validationExpanded: false, laneOpenRound: 1, listExpanded: false,
@@ -3465,27 +3465,11 @@ function subscribeLaneExecution(draft, projection) {
         draftState.lanePollTimer = null;
         if (laneOperationIsCurrent(sequence, draft)) loadLaneExecution(draft, sequence);
     }, 1000);
-    const source = new EventSource(`${API}/api/drafts/${encodeURIComponent(draft.id)}/lane-sets/${encodeURIComponent(projection.lane_set_id)}/execution/events?after_event_sequence=0`);
-    draftState.laneEventSource = source;
-    source.onmessage = event => {
-        try {
-            const payload = JSON.parse(event.data);
-            if (payload.draft_id !== draft.id || payload.draft_revision !== draft.revision || payload.lane_set_id !== draftState.laneSet?.id || !laneOperationIsCurrent(draftState.laneSequence, draft) || !Number.isInteger(payload.state_generation) || payload.state_generation <= (draftState.laneEventGeneration || 0)) return;
-            draftState.laneEventGeneration = payload.state_generation;
-            stopLaneExecutionUpdates(); loadLaneExecution(draft, sequence);
-        } catch (_) { return; }
-    };
-    source.onerror = () => {
-        source.close();
-        if (draftState.laneEventSource === source) draftState.laneEventSource = null;
-    };
 }
 
 function stopLaneExecutionUpdates() {
     if (draftState.lanePollTimer !== null) clearTimeout(draftState.lanePollTimer);
     draftState.lanePollTimer = null;
-    if (draftState.laneEventSource) draftState.laneEventSource.close();
-    draftState.laneEventSource = null;
 }
 
 async function openLaneWorkspace(draft, lane, button) {

@@ -1,4 +1,4 @@
-﻿"""Registered authoring-adapter lookup and bounded version probes."""
+"""Registered authoring-adapter lookup and bounded version probes."""
 
 import asyncio
 from dataclasses import dataclass, replace
@@ -16,15 +16,16 @@ from pathlib import Path
 
 from arena_authoring.config import (
     AUTHORING_ADAPTER_SPECS,
+    AUTHORING_EXECUTION_MODES,
     AuthoringAdapterSpec,
     load_authoring_adapter_specs,
     settings,
 )
-from arena_authoring.services.harness_invocation import CWD_BINDINGS, PROMPT_TRANSPORTS
+from arena_runtime.harness_invocation import CWD_BINDINGS, PROMPT_TRANSPORTS
 import httpx
 
 from arena_authoring.services import acp_provider, cursor_cloud
-from arena_authoring.services.owned_process import (
+from arena_runtime.owned_process import (
     CREATE_SUSPENDED,
     OwnedProcessSpec,
     OwnedProcessTree,
@@ -65,6 +66,7 @@ _cursor_model_cache_key = None
 _dynamic_model_specs: dict[str, tuple[AuthoringAdapterSpec, ...]] = {}
 _model_catalog_cache_expires = 0.0
 _model_catalog_cache_key = None
+_model_catalog_lock = asyncio.Lock()
 MODEL_CATALOG_REPLACES_PRESETS = {
     "qwencli", "opencode", "qodercli", "qoderclicn", "codex", "codex-acp", "opencode-acp",
 }
@@ -129,7 +131,7 @@ def registered_authoring_adapters() -> tuple[AuthoringAdapterSpec, ...]:
     for spec in specs:
         if spec.kind not in {"built_in", "custom", "local_trusted", "remote_api"}:
             raise ValueError("invalid authoring adapter kind")
-        if spec.execution_mode not in {"local_process", "cursor_cloud", "acp_process", "native_cli_session"}:
+        if spec.execution_mode not in AUTHORING_EXECUTION_MODES:
             raise ValueError("invalid authoring adapter execution mode")
         if (spec.kind == "remote_api") != (spec.execution_mode == "cursor_cloud"):
             raise ValueError("remote authoring adapter metadata is inconsistent")
@@ -537,8 +539,7 @@ async def _dsh_specs(base: AuthoringAdapterSpec, *, allow_spawn: bool = False) -
     return tuple(specs)
 
 
-async def refresh_authoring_model_specs(*, force_refresh: bool = False) -> dict[str, tuple[AuthoringAdapterSpec, ...]]:
-    """Refresh every supported account-scoped model catalog without changing saved builds."""
+async def _refresh_authoring_model_specs(*, force_refresh: bool = False) -> dict[str, tuple[AuthoringAdapterSpec, ...]]:
     global _dynamic_model_specs, _model_catalog_cache_expires, _model_catalog_cache_key
     configured = (*AUTHORING_ADAPTER_SPECS, *load_authoring_adapter_specs(settings.authoring_adapter_config))
     by_family: dict[str, AuthoringAdapterSpec] = {}
@@ -627,6 +628,12 @@ async def refresh_authoring_model_specs(*, force_refresh: bool = False) -> dict[
     _model_catalog_cache_key = cache_key
     _model_catalog_cache_expires = time.monotonic() + CURSOR_MODEL_CACHE_SECONDS
     return dict(discovered)
+
+
+async def refresh_authoring_model_specs(*, force_refresh: bool = False) -> dict[str, tuple[AuthoringAdapterSpec, ...]]:
+    """Refresh account-scoped model catalogs once for concurrent callers."""
+    async with _model_catalog_lock:
+        return await _refresh_authoring_model_specs(force_refresh=force_refresh)
 
 
 def get_authoring_adapter_spec(adapter_id: str) -> AuthoringAdapterSpec | None:

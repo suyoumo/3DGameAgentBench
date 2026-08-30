@@ -331,12 +331,6 @@ class AuthoringExecutionReadQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class AuthoringExecutionEventsQuery(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    after_event_sequence: int | None = Field(default=None, ge=0)
-
-
 class AuthoringBoundedLogResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
     line_count: int

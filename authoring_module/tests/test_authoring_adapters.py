@@ -50,12 +50,12 @@ class AuthoringAdapterTests(unittest.TestCase):
 
     def test_probe_and_round_share_owned_process_factory(self):
         self.assertIsNotNone(
-            importlib.util.find_spec("arena_authoring.services.owned_process"),
+            importlib.util.find_spec("arena_runtime.owned_process"),
             "adapter probes and authoring rounds need one shared owned-process factory",
         )
 
     def test_completed_posix_process_reaps_without_windows_ownership_error(self):
-        from arena_authoring.services import owned_process
+        from arena_runtime import owned_process
 
         class CompletedProcess:
             returncode = 0
@@ -395,6 +395,9 @@ claude-opus-5-thinking-high - Duplicate
         )
         self.assertIn("npm install -g @deepseek-ai/dsh", deepseek.install_commands)
         self.assertIn("dsh --version", deepseek.verification_commands)
+
+        deepseek_spec = next(spec for spec in AUTHORING_ADAPTER_SPECS if spec.id == "deepseek-harness+headless")
+        self.assertEqual(deepseek_spec.execution_mode, "dsh_session")
 
     def test_acp_adapters_are_separate_pinned_authoring_choices(self):
         from arena_authoring.config import AUTHORING_ADAPTER_SPECS, CODEX_ACP_PACKAGE

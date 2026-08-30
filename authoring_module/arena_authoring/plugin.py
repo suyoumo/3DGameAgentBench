@@ -15,6 +15,8 @@ def descriptor() -> dict:
         "protocol_version": PROTOCOL_VERSION,
         "capabilities": ["web-ui", "cli", "immutable-handoff"],
         "serve_module": "arena_authoring.main",
+        "data_dir_name": "authoring",
+        "sandbox_dir_name": "authoring",
         "manifest_path": "/api/plugin/v1/manifest",
         "health_path": "/api/plugin/v1/health",
         "handoff_path_template": (

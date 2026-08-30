@@ -452,7 +452,7 @@ class AuthoringExecutionWorkspaceBrowserTests(AuthoringExecutionPublicContractBr
         finally:
             context.close()
 
-    def test_held_mismatched_execution_projection_and_sse_event_are_inert(self):
+    def test_held_mismatched_execution_projection_is_inert(self):
         context, page = self._page(execution={"status": "running", "attempts": [{"id": "attempt-1", "status": "running"}]}, adapters=self._public_adapters())
         try:
             page.evaluate("""() => {
@@ -473,15 +473,7 @@ class AuthoringExecutionWorkspaceBrowserTests(AuthoringExecutionPublicContractBr
             page.evaluate("loadLaneExecution(draftState.active)")
             page.wait_for_timeout(50)
             self.assertEqual(page.locator("article.execution-lane-card[data-lane='lane-1'] [data-ui='cancel-round']").count(), 1)
-            reads_before = page.evaluate("window.__executionReads")
-            page.evaluate("""() => {
-                const source = {close() {}, onmessage: null, onerror: null};
-                window.EventSource = function() { window.__testSource = source; return source; };
-                subscribeLaneExecution(draftState.active, draftState.laneExecution);
-                window.__testSource.onmessage({data: JSON.stringify({draft_id: 'foreign-draft', draft_revision: 99, lane_set_id: 'foreign-set'})});
-            }""")
-            page.wait_for_timeout(50)
-            self.assertEqual(page.evaluate("window.__executionReads"), reads_before)
+            self.assertGreaterEqual(page.evaluate("window.__executionReads"), 2)
         finally:
             context.close()
 
@@ -714,12 +706,12 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
                 }""", retry_projection if fixture["staged_retry"] == "accepted" else None)
             if fixture.get("terminal_sequence"):
                 terminal_projection = self._execution_projection(lane_set, {"status": "succeeded", "state_generation": 2, "attempts": [{"id": "attempt-1", "attempt_ordinal": 1, "status": "succeeded"}]})
-                event_generation = 2 if fixture["terminal_sequence"] == "winning" else 1
-                page.evaluate("""([projection, generation, draftId, revision, laneSetId]) => {
+                if fixture["terminal_sequence"] == "late":
+                    terminal_projection["lane_set_id"] = "foreign-set"
+                page.evaluate("""projection => {
                     const previous = window.fetch;
                     window.__ui3ExecutionReads = 0;
                     window.__ui3Terminal = false;
-                    window.__ui3Event = {draft_id: draftId, draft_revision: revision, lane_set_id: laneSetId, state_generation: generation};
                     window.fetch = async (url, options = {}) => {
                         if (new URL(url, location.href).pathname.endsWith('/execution')) {
                             window.__ui3ExecutionReads += 1;
@@ -727,8 +719,7 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
                         }
                         return previous(url, options);
                     };
-                    window.EventSource = function() { const source = {close() {}, onmessage: null, onerror: null}; window.__ui3EventSource = source; return source; };
-                }""", [terminal_projection, event_generation, lane_set["draft_id"], lane_set["draft_revision"], lane_set["id"]])
+                }""", terminal_projection)
             page.set_viewport_size({"width": fixture.get("width", viewport["width"]), "height": viewport["height"]})
             draft = self._draft()
             page.evaluate("([key, value]) => localStorage.setItem(key, JSON.stringify(value))", [f"authoring-lane-set:{draft['id']}:{draft['revision']}", {"version": 1, "lane_set_id": lane_set["id"], "expected_lane_count": len(lane_set["lanes"]), "draft_id": draft["id"], "draft_revision": draft["revision"], "adapter_ids": [lane["adapter"]["id"] for lane in lane_set["lanes"]]}])
@@ -743,10 +734,10 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
                     else: page.get_by_text("操作未完成。现有 Attempt 和 Checkpoint 保持不变；请刷新 Lane 状态后重试。").wait_for()
                 if action == "focus-cancel" and page.locator("[data-ui='cancel-round']").count(): page.locator("[data-ui='cancel-round']").focus()
                 if action == "terminal-event":
-                    page.evaluate("""() => { window.__ui3Terminal = true; window.__ui3EventSource.onmessage({data: JSON.stringify(window.__ui3Event)}); }""")
+                    page.evaluate("""() => { window.__ui3Terminal = true; loadLaneExecution(draftState.active); }""")
                     if fixture["terminal_sequence"] == "winning": page.locator("[data-ui='lane-status']").filter(has_text="已完成").wait_for()
                     else: page.wait_for_timeout(50)
-                if action == "duplicate-event": page.evaluate("window.__ui3EventSource.onmessage({data: JSON.stringify(window.__ui3Event)})"); page.wait_for_timeout(30)
+                if action == "duplicate-event": page.wait_for_timeout(30)
                 if action == "load-preview" and page.locator("[data-ui='load-preview']").count(): page.locator("[data-ui='load-preview']").click()
             page.locator("article.execution-lane-card").first.wait_for()
             if observable == "preview":
@@ -790,7 +781,7 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
                 return expectation == "four-layouts" and len(widths) == 4 and all(observed)
             if observable == "terminal-event":
                 if fixture["terminal_sequence"] == "late":
-                    self.assertEqual(page.evaluate("window.__ui3ExecutionReads"), 1)
+                    self.assertEqual(page.evaluate("window.__ui3ExecutionReads"), 2)
                     self.assertIn("运行中", page.locator("[data-ui='lane-status']").inner_text())
                     self.assertEqual(page.evaluate("document.activeElement?.dataset.ui"), "cancel-round")
                 return expectation == "one-announcement-focus" and page.locator("[data-ui='lane-status'][role='status']").count() == 1 and "\u5df2\u5b8c\u6210" in page.locator("[data-ui='lane-status']").inner_text() and page.evaluate("window.__ui3ExecutionReads") == 2 and page.evaluate("document.activeElement?.dataset.ui") == "lane-status"
@@ -809,7 +800,7 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
         for row in UI3_STATE_MATRIX:
             positive = self._execute_ui3_row(row, False)
             negative = self._execute_ui3_row(row, True)
-            if not positive or negative: raise AssertionError(f"{row['id']} did not distinguish its runtime observable")
+            if not positive or negative: raise AssertionError(f"{row['id']} did not distinguish its runtime observable: positive={positive}, negative={negative}")
             completed.append(row["id"])
         self.assertEqual(completed, [f"UI3-{number:02d}" for number in range(1, 14)])
 
