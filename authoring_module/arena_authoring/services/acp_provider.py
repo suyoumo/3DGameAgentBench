@@ -10,7 +10,7 @@ from typing import Any, Callable
 from acp import PROTOCOL_VERSION, connect_to_agent, text_block
 from acp.schema import ClientCapabilities, Implementation
 
-from arena_runtime.acp import (
+from arena_authoring.services.acp_runtime import (
     AcpProviderError,
     ArenaAcpClient as _ArenaAcpClient,
     configure_session as _configure_session,
@@ -19,7 +19,7 @@ from arena_runtime.acp import (
     write_session_id as _write_session_id,
 )
 
-from arena_runtime.owned_process import OwnedProcessSpec, OwnedProcessTree, start_owned_process
+from arena_authoring.services.owned_process import OwnedProcessSpec, OwnedProcessTree, start_owned_process
 
 
 class AcpRunHandle:

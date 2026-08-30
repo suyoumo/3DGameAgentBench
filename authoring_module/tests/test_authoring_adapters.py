@@ -50,12 +50,12 @@ class AuthoringAdapterTests(unittest.TestCase):
 
     def test_probe_and_round_share_owned_process_factory(self):
         self.assertIsNotNone(
-            importlib.util.find_spec("arena_runtime.owned_process"),
+            importlib.util.find_spec("arena_authoring.services.owned_process"),
             "adapter probes and authoring rounds need one shared owned-process factory",
         )
 
     def test_completed_posix_process_reaps_without_windows_ownership_error(self):
-        from arena_runtime import owned_process
+        from arena_authoring.services import owned_process
 
         class CompletedProcess:
             returncode = 0

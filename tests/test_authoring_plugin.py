@@ -68,7 +68,7 @@ class AuthoringPluginEvalTests(unittest.TestCase):
                 return response, provenance
 
         with patch(
-            "app.routers.eval_router.authoring_plugin.resolve_handoff",
+            "app.routers.eval_router.plugin_registry.resolve_handoff",
             new_callable=AsyncMock,
             return_value=CONTRACT,
         ) as resolve:

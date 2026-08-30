@@ -16,7 +16,7 @@ from app.config import (
     settings,
     validate_generation_parameters,
 )
-from app.services.harness_invocation import resolve_command
+from arena_runtime.harness_invocation import resolve_command
 
 log = logging.getLogger(__name__)
 

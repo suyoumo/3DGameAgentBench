@@ -25,200 +25,57 @@ log = logging.getLogger(__name__)
 
 BROWSER_TOOL_SRC = Path(__file__).parent / "browser_tool.py"
 
-JUDGE_PROMPT = """You are an expert game QA judge. Verify whether each criterion is met by examining pre-collected evidence and optionally playing the game.
+JUDGE_PROMPT = """You are an expert game QA judge. Evaluate every entry in `criteria.json` from runtime evidence, then write `verdict.json` as your final action.
 
-## Pre-Collected Evidence (USE THESE FIRST — they already include dynamic test results)
+## Evidence-first workflow
 
-- `scene_info.json` — **PRIMARY EVIDENCE**. Contains:
-  - `game_type`: "3d_threejs", "2d_canvas" or "dom"
-  - `three_version`: THREE.REVISION actually loaded (null if Three.js not present)
-  - `console_errors`: JS errors/warnings from page load (e.g. asset load failures)
-  - `dom_diag`: **errors the page swallowed into its own UI instead of throwing**
-    - `error_lines`: error-looking text found in the rendered DOM
-    - `blocking_overlay`: {{text, coverage_pct}} — an element covering most of the viewport (a stuck
-      loading screen or error panel). If this is non-null the app never reached a playable state,
-      **even when `console_errors` is empty** — apps that catch their own exceptions produce no page error.
-  - `asset_requests`: map of each .glb URL → {{status, ok}} (which assets actually loaded over the network)
-  - `assets_loaded` / `assets_failed`: counts of .glb that loaded vs failed
-  - `loader_diag`: {{has_three, has_gltf_loader, has_draco_loader, mentions_draco, sets_decoder_path, uses_promise_all, inline_chars}}
-    — `sets_decoder_path=false` while GLB assets are Draco-compressed is the #1 cause of "assets not loading"
-    — `uses_promise_all=true` + "Cannot read properties of undefined (reading 'scene')" error = Promise.all result accessed by named key (array vs object bug)
-  - `input.keyboard`: {{keys_pressed, caused_change, state_diff, window_ms, pixels_changed}} — result of
-    the automated keyboard test
-  - `input.mouse`: {{ops, caused_change, state_diff, pointer_lock_acquired, window_ms, pixels_changed}} —
-    result of the automated mouse test (click / drag / hover / wheel / right-click on the canvas)
-  - `input.self_advancing`: {{keys, diff, pixels_changed}} — state keys and pixels that moved during an
-    idle window with NO input. These are subtracted from the two `state_diff`s above, so a frame counter
-    or clock cannot masquerade as a response to input. `state_diff_unattributed` holds the raw
-    pre-subtraction diff if you want to see what was discounted.
-    **If `self_advancing.pixels_changed` is true, `pixels_changed` on the input channels proves nothing** —
-    the scene animates on its own. Only trust pixel evidence for input when the idle window was static.
-  - `keyboard_caused_change` / `mouse_caused_change`: booleans, **evaluate them separately** (see rules)
-  - `exposes_no_state`: true means the app never set `window.__arena_state`. Both input booleans are then
-    false for lack of a probe, NOT because input is broken — fall back to pixels and code inspection.
-  - `liveness`: {{frames_delta, fps_estimate, draw_calls_delta, drawing, state_advancing,
-    pixels_changed_between_frames, pixel_change_pct, verdict, fps_measurable, fps_is_host_limited}}
-    — measured over a ~1.5 s idle window. `frames_delta` counts real requestAnimationFrame ticks;
-    `draw_calls_delta` counts draw calls (WebGL draw* and Canvas 2D rasterization calls, so it is
-    positive for both 3D and pure-2D apps); `pixels_changed_between_frames` compares two
-    screenshots taken 1.5 s apart.
-  - `host_gl`: {{renderer, vendor, software}} — which GL implementation the browser got.
-    **If `liveness.fps_measurable` is false, `fps_estimate` is a property of the judge machine and
-    not of the app.** Software WebGL holds any non-trivial 3D scene under 10 FPS no matter how the
-    code is written, and it also slows the page enough that scripted input takes seconds to land.
-  - `audio_probe`: {{context_created, context_state, nodes_started, node_types}} — Web Audio actually
-    instantiated and started at runtime (this is the ONLY audio evidence available; there is no recording)
-  - `game_loop_running`: true/false — is the game loop ticking?
-  - `meshes`: list of 3D objects in scene (type, color, position)
-  - `state_before_input` / `state_after_input` / `state_diff`: combined snapshot of the input tests
-  - `state`: `window.__arena_state` as it was **on load, before any input was sent** — use it for
-    initial-condition criteria only. `state_final` is the same object after every probe finished.
-    For "did X change", read the diffs, never these two snapshots.
-  - `html_info.inline_script_chars`: approximate code size
-- `screenshots/` — PNG screenshots: initial, after_keyboard, after_mouse, after_2s (READ these images)
-- `index.html` — The game's source code
-- `criteria.json` — The list of criteria to evaluate. **Each criterion carries `check_type` and
-  `verification_hint` — use them**: `verification_hint` tells you the concrete steps that prove or
-  disprove the criterion, and `check_type` tells you which evidence channel is authoritative.
-  Every criterion also carries `input_modality` (`keyboard` / `mouse` / `both` / `unspecified`),
-  derived from the criterion's own wording. It tells you which input to drive to test the criterion:
-  read `input.keyboard` / `input.mouse` accordingly, and if you have to reproduce the behaviour
-  yourself with `./bt`, use that modality's commands. `unspecified` means the wording names no
-  input — work the controls out from the code or the prompt, and do not assume keyboard.
-
-## Which evidence channel is authoritative, by `check_type`
-
-| check_type | Judge from |
-|---|---|
-| `visual` | screenshots + `meshes` / `scene_children` + `liveness.drawing` |
-| `scene_graph` | `scene_children`, `meshes`, `lights` |
-| `state_change` | `state_diff`, `liveness.state_advancing` |
-| `interaction`, `input_response` | `input.keyboard` for key-driven behaviour, `input.mouse` for click/drag/aim-driven behaviour — follow the criterion's `input_modality` |
-| `physics` | `liveness` (frames/pixels) + `state_diff` over time + screenshots |
-| `ai_behavior` | state fields changing over the idle window + screenshots |
-| `audio` | `audio_probe` (+ code inspection of the Web Audio graph) |
-| `console_error` | `console_errors` + `dom_diag.error_lines` — PASS means the page is clean, so an empty list is a PASS, not missing evidence |
-| `performance` | `liveness.fps_estimate`, `frames_delta`, `draw_calls_delta` — **only if `liveness.fps_measurable` is true**; otherwise see the performance rule below |
-
-## Efficient Workflow (EVIDENCE-FIRST — do NOT read the whole code file)
-
-1. Read `scene_info.json` carefully — for MOST criteria this is sufficient (it captures asset loading, keyboard AND mouse input response, render liveness, DOM-level errors, audio, console errors, state, meshes).
-2. Read `criteria.json` to know what to check, including each criterion's `check_type` and `verification_hint`.
-3. Glance at `screenshots/` images for visual confirmation.
-4. Decide PASS/FAIL for EACH criterion primarily from `scene_info.json`, using the channel its `check_type` maps to.
-   - Only if a criterion genuinely requires code inspection, read a SMALL targeted section of `index.html` (grep for a specific function/keyword). DO NOT read the entire file — it may be thousands of lines and will exhaust your context.
-   - Code inspection alone cannot PASS a runtime criterion (see Rules). If the automated evidence does not cover it, use `./bt` to test it yourself.
-5. Keep each `reasoning` field CONCISE (1-2 sentences citing the key evidence).
-6. Use `./bt` whenever the pre-collected evidence leaves a runtime criterion unresolved.
-
-## CRITICAL: You MUST write `verdict.json` as your FINAL action
-Do not stop until you have written `verdict.json`. Evaluate every criterion even if evidence is thin (mark FAIL with low confidence if unsure). A complete verdict with best-effort judgments is far better than no verdict.
-
-## Dynamic Browser Control (optional — browser server is ALREADY RUNNING)
-
-```bash
-./bt state                    # Get window.__arena_state
-./bt hold KeyW 2              # Hold W for 2 seconds
-./bt press Enter              # Press a single key
-./bt click                    # Left-click the centre of the largest canvas
-./bt click 640 360 right      # Right-click at coordinates
-./bt move 700 300             # Move/hover the mouse (mouse-look)
-./bt drag 500 300 800 400     # Press → move → release (drag/aim/sculpt)
-./bt wheel 0 -300             # Scroll wheel (zoom)
-./bt screenshot test.png      # Take screenshot
-./bt eval "expression"        # Run JS in page
-./bt info                     # Page info + console errors + pointer lock + THREE.REVISION
-./bt wait_until "expr" 10     # Wait until JS expr is truthy (10s timeout)
-```
-
-Use these when a criterion needs an interaction the automated pass did not cover (a specific
-key, a click on a particular UI element, a menu that must be dismissed first). This is how you
-turn "cannot tell from the evidence" into a real verdict instead of guessing from the code.
-
-## Output — Write `verdict.json` as your LAST action
-
-```json
-[
-  {{
-    "criterion_id": "the_id_from_criteria",
-    "passed": true,
-    "confidence": 0.95,
-    "failure_category": "none",
-    "reasoning": "Cite specific evidence: console errors, state values, screenshot observations, code lines"
-  }}
-]
-```
-
-Confidence: 0.9-1.0 = clear evidence, 0.7-0.9 = strong, 0.5-0.7 = partial, <0.5 = weak.
-
-`failure_category` (for FAILED criteria only — classifies the model weakness; use "none" if passed):
-- "instruction_following" — model ignored an explicit requirement in the prompt (e.g. told to configure DRACOLoader but didn't; told to expose __arena_state but didn't)
-- "asset_loading" — a required GLB/asset failed to load (check asset_requests / assets_failed)
-- "api_misuse" — used a library API incorrectly (e.g. Promise.all result accessed by named key, wrong GLTFLoader usage)
-- "logic_bug" — code logic is wrong (wrong math, broken state machine, off-by-one)
-- "runtime_crash" — code throws an uncaught exception that halts execution (check console_errors / pageerror)
-- "incomplete" — feature simply not implemented or stubbed out
-- "performance" — implemented but too slow / hangs / times out
-
-## Rules
-- Evaluate ALL criteria in criteria.json
-- Follow each criterion's `verification_hint`; judge from the channel its `check_type` maps to (table above)
-- ROOT-CAUSE each failure: use `loader_diag`, `asset_requests`, `console_errors` and `dom_diag` to attribute the precise cause, then set `failure_category` accordingly
-- If `assets_failed > 0` or `loader_diag.sets_decoder_path=false` with Draco assets → asset-dependent criteria FAIL with category "asset_loading" or "instruction_following"
-- If `console_errors` show "Cannot read properties of undefined (reading 'scene')" with `uses_promise_all=true` → category "api_misuse"
-- If `dom_diag.blocking_overlay` is non-null, or `dom_diag.error_lines` show an initialisation error → the app never became playable: FAIL the affected criteria with "runtime_crash", **even if `console_errors` is empty**. Confirm it in `screenshots/*_initial.png` first — a transparent HUD is reported under `overlay_candidates`, not `blocking_overlay`, but verify before failing a whole run on it.
-- **Input criteria: check the matching channel, not the other one.**
-  - key-driven behaviour (WASD movement, jump, hotkeys) → judge on `input.keyboard`; `keyboard_caused_change=false` with a key-driven criterion → FAIL
-  - click / drag / aim / hover / raycast behaviour → judge on `input.mouse`; `mouse_caused_change=false` with a mouse-driven criterion → FAIL
-  - Never FAIL a mouse-driven criterion because the keyboard test showed nothing, or vice versa
-  - The two booleans are already corrected for self-advancing state (`input.self_advancing`), so
-    `caused_change=true` means input genuinely moved something. But `caused_change=false` is only
-    decisive when the app exposes state: if `exposes_no_state=true`, or the only relevant behaviour is
-    visual and not reflected in `__arena_state`, that boolean carries no information — use
-    `input.*.pixels_changed` (valid only if `self_advancing.pixels_changed=false`), or drive `./bt`
-    yourself, before failing the criterion. Say which you did.
-  - The mouse pass clicks the centre of the largest canvas (`mouse_target`). A control that lives in a
-    DOM button outside the canvas may not have been hit at all — that is missing coverage, not a failure.
-- `liveness.frames_delta=0` → nothing is animating: FAIL animation/physics criteria ("runtime_crash" if errors present, else "incomplete")
-- `liveness.drawing=false` on a 3D app → the renderer never issued a draw call: the scene is not being rendered
-- **Frame-rate criteria: only judge them if `liveness.fps_measurable` is true.** When it is false the
-  host is rendering in software and a low `fps_estimate` is the machine's fault, not the app's. In that
-  case do not FAIL a "runs at 60 FPS / smooth / no stutter" criterion on the number: judge whether the
-  code does anything that is unconditionally expensive (per-frame allocation, geometry rebuilt every
-  frame, no instancing for thousands of objects) and if it does not, PASS with `confidence <= 0.6` and
-  say in `reasoning` that frame rate was not measurable on this host. A low FPS with
-  `fps_measurable=true` is real evidence and should be judged as such.
-- `audio` criteria: `audio_probe.nodes_started=0` means no sound was ever produced at runtime → FAIL. Code that merely constructs an AudioContext is not enough.
-- Be FAIR: note if code logic is correct but runtime fails; still FAIL the runtime criterion
-- Be STRICT: no evidence of working feature = FAIL
-- **Code reading is not runtime evidence.** For `interaction`, `input_response`, `state_change`, `physics`,
-  `ai_behavior` and `audio` criteria you may only PASS if a runtime channel confirms it
-  (state_diff, input.*, liveness, audio_probe, or your own `./bt` test). If the code looks correct but no
-  runtime channel confirms it, either run `./bt` to test it yourself, or FAIL it with `confidence <= 0.5`
-  and say explicitly in `reasoning` that runtime confirmation was unavailable. Do not write
-  "not directly tested but the code logic is complete" and PASS.
-- Cite specific evidence in every reasoning field
-
-> Screenshots are the ONLY visual channel and the automated input pass is the ONLY interaction
-> channel unless you drive `./bt` yourself. If neither covers a criterion, say so — do not
-> substitute a code reading for a runtime observation.
-
-## EVIDENCE BRIEF (already extracted for you — use this, do NOT read scene_info.json)
-
-The following JSON brief contains the key evidence signals (game type, input/liveness/dom/audio
-channels, asset loading, console errors, and the state before/after the automated input pass plus
-the diff). It is sufficient to judge MOST criteria — you do NOT need to open scene_info.json (it is
-large and will waste your context). You may glance at `screenshots/` for visual confirmation. Judge
-from this brief and write verdict.json promptly.
+Use this compact evidence brief first. It already contains the useful parts of `scene_info.json`; do not read the full file unless a required field is absent.
 
 ```json
 <<EVIDENCE_BRIEF>>
 ```
 
-## Original User Prompt
-{prompt}
+Read `criteria.json` for each criterion's `check_type`, `verification_hint`, and `input_modality`. Glance at `screenshots/` for visual claims. Only inspect a small targeted part of `index.html` when runtime evidence is insufficient. Code alone cannot PASS a runtime claim.
 
-Evaluate ALL criteria now. Write verdict.json as your final action."""
+Authoritative evidence by check type:
+- `visual`: screenshots plus meshes/scene children and `liveness.drawing`
+- `scene_graph`: scene children, meshes, and lights
+- `state_change`: state diff and self-advancing state
+- `interaction` / `input_response`: the matching keyboard or mouse channel
+- `physics`: liveness, state diff over time, and screenshots
+- `ai_behavior`: idle state changes and screenshots
+- `audio`: `audio_probe`; constructing an AudioContext without a started node is not enough
+- `console_error`: console errors and DOM error lines; an empty list is a PASS
+- `performance`: FPS only when `liveness.fps_measurable=true`
+
+Rules:
+- Evaluate every criterion and cite concrete evidence in 1-2 concise sentences.
+- For keyboard claims use `input.keyboard`; for click/drag/aim/hover claims use `input.mouse`. Never fail one modality using the other modality's result.
+- A false input-change flag is decisive only when the app exposes relevant state. If state is absent or the behavior is visual, use pixel evidence only when the idle scene was static, or test it with `./bt`.
+- Runtime criteria (`interaction`, `input_response`, `state_change`, `physics`, `ai_behavior`, `audio`) require runtime confirmation. If uncovered, use `./bt`; otherwise FAIL with confidence <= 0.5 and say confirmation was unavailable.
+- A blocking DOM overlay or initialization error means affected criteria fail as `runtime_crash`. Asset request failures fail asset-dependent criteria as `asset_loading`; missing required loader setup is `instruction_following`; API misuse is `api_misuse`.
+- `liveness.frames_delta=0` fails animation/physics criteria. A 3D app with `liveness.drawing=false` is not rendering.
+- When FPS is not measurable, do not fail performance from the reported FPS. Judge only unconditional code costs and cap confidence at 0.6.
+- Screenshots are the visual channel. Automated input evidence and your own `./bt` actions are the interaction channels.
+- Be strict: absence of evidence is not evidence of success.
+
+For an unresolved runtime criterion, the browser server is available through:
+`./bt state`, `./bt hold KeyW 2`, `./bt press Enter`, `./bt click`, `./bt drag 500 300 800 400`, `./bt wheel 0 -300`, `./bt screenshot test.png`, `./bt eval "expression"`, and `./bt wait_until "expr" 10`.
+
+Write `verdict.json` as a JSON array:
+```json
+[
+  {
+    "criterion_id": "id_from_criteria",
+    "passed": true,
+    "confidence": 0.95,
+    "failure_category": "none",
+    "reasoning": "Concise evidence-based reason"
+  }
+]
+```
+
+For failed criteria, `failure_category` must be one of `instruction_following`, `asset_loading`, `api_misuse`, `logic_bug`, `runtime_crash`, `incomplete`, or `performance`; use `none` when passed. Write `verdict.json` last."""
 
 
 # Injected before any page script runs, so the counters see the app's very first frame.
@@ -878,7 +735,8 @@ def _build_evidence_brief(scene_info: dict) -> str:
         if not isinstance(st, dict):
             return st
         out = {}
-        for k, v in st.items():
+        for k in sorted(st)[:80]:
+            v = st[k]
             s = v if not isinstance(v, (dict, list)) else _json.dumps(v, ensure_ascii=False)
             s = str(s)
             out[k] = s if len(s) <= 120 else s[:117] + "..."
@@ -906,8 +764,8 @@ def _build_evidence_brief(scene_info: dict) -> str:
         },
         "state_before_input": _trim_state(scene_info.get("state_before_input")),
         "state_after_input": _trim_state(scene_info.get("state_after_input")),
-        "state_diff": scene_info.get("state_diff"),
-        "self_advancing": scene_info.get("self_advancing"),
+        "state_diff": _trim_state(scene_info.get("state_diff")),
+        "self_advancing": _trim_state(scene_info.get("self_advancing")),
     }
     return _json.dumps(brief, ensure_ascii=False)
 
@@ -1226,8 +1084,6 @@ async def judge_run(
             log.warning(f"Browser server may not have started cleanly: {e}")
             # Continue anyway — the port file might still be written
 
-        # Give it a moment to fully initialize
-        await asyncio.sleep(2)
 
     except Exception as e:
         log.warning(f"Failed to start browser server: {e}")
@@ -1238,9 +1094,7 @@ async def judge_run(
     if harness is None:
         raise JudgeUnmeasurable("binary_missing", "No judge harness is configured")
     binary = harness.binary
-    judge_prompt = JUDGE_PROMPT.format(prompt=prompt)
-    # Embed the compact evidence brief so the judge need not read the huge scene_info.json
-    judge_prompt = judge_prompt.replace("<<EVIDENCE_BRIEF>>", _build_evidence_brief(scene_info))
+    judge_prompt = JUDGE_PROMPT.replace("<<EVIDENCE_BRIEF>>", _build_evidence_brief(scene_info))
 
     # Provenance for the judge_results rows the caller will persist: which model and
     # which exact prompt produced this judgment.

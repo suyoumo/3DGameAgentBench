@@ -7,7 +7,7 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-from arena_runtime.browser import browser_launch_args
+from arena_authoring.services.browser import browser_launch_args
 
 
 _SECRET = "fixture-secret"

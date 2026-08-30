@@ -32,8 +32,8 @@ from arena_authoring.models import (
 )
 from arena_authoring.config import SESSION_EXECUTION_MODES, settings
 from arena_authoring.services import acp_provider, authoring_adapters, authoring_checkpoints, authoring_lanes, cursor_cloud
-from arena_runtime.harness_invocation import resolve_command
-from arena_runtime.owned_process import OwnedProcessSpec, OwnedProcessTree, start_owned_process
+from arena_authoring.services.harness_invocation import resolve_command
+from arena_authoring.services.owned_process import OwnedProcessSpec, OwnedProcessTree, start_owned_process
 
 
 class AuthoringExecutionError(ValueError):

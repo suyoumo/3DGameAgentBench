@@ -8,8 +8,8 @@
 - 浏览器 Checkpoint 试玩和人工 `pass / fail / untested` 复核；
 - 单题及批量 CLI。
 
-它与宿主共用 `../runtime_module`（ACP 协议、命令解析和进程树管理）；导出或发布时同时带上
-`authoring_module/` 与 `runtime_module/`，即可保持单一实现，不需要在宿主和插件各维护一份。
+ACP、命令解析和进程树管理都包含在本目录内；单独复制或发布 `authoring_module/`
+即可安装运行，不依赖 3DGameAgentBench 宿主源码。
 
 ## 独立启动
 

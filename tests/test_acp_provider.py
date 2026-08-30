@@ -22,6 +22,7 @@ from acp.schema import (
     TextContentBlock,
     ToolCallProgress,
 )
+from arena_runtime import acp as runtime_acp
 
 from app.services import acp_provider
 
@@ -116,8 +117,8 @@ class AcpProviderTests(unittest.TestCase):
         async def exercise():
             tree = _FakeTree()
             connection = _FakeConnection(None, load=False)
-            with patch.object(acp_provider, "start_owned_process", new=AsyncMock(return_value=tree)), patch.object(
-                acp_provider, "connect_to_agent", return_value=connection,
+            with patch.object(runtime_acp, "start_owned_process", new=AsyncMock(return_value=tree)), patch.object(
+                runtime_acp, "connect_to_agent", return_value=connection,
             ):
                 choices = await acp_provider.discover_models(
                     binary="agent",

@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.database import init_db
-from app.plugin_host import authoring_plugin
+from app.plugin_host import plugin_registry
 from app.routers import eval_router, model_router, leaderboard_router, plugin_router, suite_router, experiment_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -44,7 +44,7 @@ async def lifespan(app: FastAPI):
     settings.sandbox_dir.mkdir(parents=True, exist_ok=True)
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     await init_db()
-    await authoring_plugin.start()
+    await plugin_registry.start_all()
     preview_server = None
     preview_thread = None
     if settings.preview_server_enabled:
@@ -76,7 +76,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
-        await authoring_plugin.stop()
+        await plugin_registry.stop_all()
         if preview_server and preview_thread:
             preview_server.should_exit = True
             await asyncio.to_thread(preview_thread.join, 5)

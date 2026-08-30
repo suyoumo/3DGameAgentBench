@@ -17,9 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from arena_authoring.config import AuthoringAdapterSpec, settings
 from arena_authoring.models import DraftTask
 from arena_authoring.schemas import AuthoringImportDocument, AuthoringImportRequest, DraftDocumentPayload
-from arena_authoring.services import authoring_adapters, task_authoring
-from arena_runtime import owned_process
-from arena_runtime.harness_invocation import resolve_command
+from arena_authoring.services import authoring_adapters, owned_process, task_authoring
+from arena_authoring.services.harness_invocation import resolve_command
 
 
 IMPORT_OUTPUT_MAX_BYTES = 2 * 1024 * 1024

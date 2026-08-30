@@ -22,7 +22,7 @@ from app.services.executor import (
     _workspace_signature,
     build_harness_invocation,
 )
-from app.services.harness_invocation import resolve_command
+from arena_runtime.harness_invocation import resolve_command
 from app.services.orchestrator import (
     EVENT_QUEUE_MAX,
     _load_task_criteria,

@@ -22,7 +22,7 @@ from acp.schema import (
     TextContentBlock,
     ToolCallProgress,
 )
-from arena_runtime import acp as runtime_acp
+from arena_authoring.services import acp_runtime as runtime_acp
 
 from arena_authoring.services import acp_provider
 

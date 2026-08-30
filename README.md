@@ -54,7 +54,7 @@ uv run arena                                   # 起服务
 
 跑真实评估需要对应 AI 的 CLI 已安装（qwen / opencode / qodercli / kimi / codex / dsh 等，定义在 `app/config.py::HARNESS_PRESETS`），judge 模型走 `ARENA_CLIPROXY_BASE_URL` 指定的 OpenAI 兼容代理（默认 `http://127.0.0.1:8317/v1`）。服务端口默认 8400，用 `ARENA_SERVER_PORT` 改。
 
-造题器的 UI、CLI、Harness 注册表、数据库和 Preview 都在 `authoring_module/` 内维护。默认 sidecar 为 `http://127.0.0.1:8500`，可用 `ARENA_AUTHORING_PLUGIN_URL` 指向外部实例；完整接口见 [`authoring_module/docs/integration.md`](authoring_module/docs/integration.md)。
+造题器的 UI、CLI、Harness 注册表、数据库、Preview、ACP 和进程运行时都在 `authoring_module/` 内维护，可独立安装运行。根目录的 `runtime_module/` 仅供宿主内部复用，不是造题模块的依赖。默认 sidecar 为 `http://127.0.0.1:8500`，可用 `ARENA_AUTHORING_PLUGIN_URL` 指向外部实例；完整接口见 [`authoring_module/docs/integration.md`](authoring_module/docs/integration.md)。
 
 ## 造题的常用命令
 

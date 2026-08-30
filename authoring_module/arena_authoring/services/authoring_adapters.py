@@ -21,11 +21,11 @@ from arena_authoring.config import (
     load_authoring_adapter_specs,
     settings,
 )
-from arena_runtime.harness_invocation import CWD_BINDINGS, PROMPT_TRANSPORTS
+from arena_authoring.services.harness_invocation import CWD_BINDINGS, PROMPT_TRANSPORTS
 import httpx
 
 from arena_authoring.services import acp_provider, cursor_cloud
-from arena_runtime.owned_process import (
+from arena_authoring.services.owned_process import (
     CREATE_SUSPENDED,
     OwnedProcessSpec,
     OwnedProcessTree,

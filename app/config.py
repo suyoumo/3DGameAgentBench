@@ -1,8 +1,8 @@
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 from pydantic_settings import BaseSettings
+from arena_runtime.browser import browser_launch_args as _runtime_browser_launch_args
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +152,7 @@ class Settings(BaseSettings):
     control_origin: str | None = None
     preview_server_enabled: bool = True
     authoring_plugin_url: str = "http://127.0.0.1:8500"
+    plugin_origins: dict[str, str] = {}
     authoring_plugin_auto_start: bool = True
 
     model_config = {"env_prefix": "ARENA_"}
@@ -162,14 +163,7 @@ def resolve_control_origin() -> str:
 
 
 def browser_launch_args() -> list[str]:
-    if not settings.playwright_gpu:
-        return []
-    common = ["--enable-gpu", "--ignore-gpu-blocklist", "--enable-unsafe-webgpu"]
-    if sys.platform == "darwin":
-        return ["--use-gl=angle", "--use-angle=metal", *common]
-    if sys.platform.startswith("linux"):
-        return ["--use-gl=angle", "--use-angle=gl", "--enable-features=Vulkan", *common]
-    return common
+    return _runtime_browser_launch_args(settings.playwright_gpu)
 
 
 settings = Settings()

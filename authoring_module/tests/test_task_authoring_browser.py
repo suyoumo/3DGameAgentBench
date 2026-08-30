@@ -6,7 +6,7 @@ import unittest
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from arena_runtime.browser import browser_launch_args
+from arena_authoring.services.browser import browser_launch_args
 from playwright.sync_api import sync_playwright
 
 

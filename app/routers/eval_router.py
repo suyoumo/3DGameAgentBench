@@ -28,7 +28,7 @@ from app.services.orchestrator import (
     run_rejudge,
 )
 from app.services.executor import cancel_run, continue_harness
-from app.services import authoring_plugin
+from app.plugin_host import PluginError, contract_hash, plugin_registry
 from app.config import HARNESS_PRESETS, settings, validate_generation_parameters
 
 router = APIRouter(prefix="/api/eval", tags=["eval"])
@@ -63,12 +63,12 @@ async def create_eval(req: CreateEvalRequest, bg: BackgroundTasks, db: AsyncSess
     if req.authoring_source:
         if req.prompt is not None:
             raise HTTPException(422, "Version-backed evaluations must omit prompt")
-        if req.authoring_source.plugin_id != "arena-authoring":
-            raise HTTPException(422, "Unknown authoring plugin")
         try:
-            source_contract = await authoring_plugin.resolve_handoff(req.authoring_source)
-        except authoring_plugin.AuthoringPluginError as error:
-            status_code = 404 if error.code == "not_found" else 409
+            source_contract = await plugin_registry.resolve_handoff(
+                req.authoring_source.plugin_id, req.authoring_source,
+            )
+        except PluginError as error:
+            status_code = 422 if error.code == "unknown_plugin" else 404 if error.code == "not_found" else 409
             raise HTTPException(status_code, error.code) from error
     elif not req.prompt:
         raise HTTPException(422, "prompt is required without an authoring export version")
@@ -89,7 +89,7 @@ async def create_eval(req: CreateEvalRequest, bg: BackgroundTasks, db: AsyncSess
             plugin_id=req.authoring_source.plugin_id,
             source_version_id=req.authoring_source.version_id,
             source_fingerprint_sha256=req.authoring_source.source_fingerprint_sha256,
-            normalized_contract_sha256=authoring_plugin.contract_hash(source_contract),
+            normalized_contract_sha256=contract_hash(source_contract),
             normalized_contract_json=source_contract,
         ))
 
