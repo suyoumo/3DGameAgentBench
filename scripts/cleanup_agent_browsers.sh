@@ -15,11 +15,18 @@ ARENA_SANDBOX_PREFIX="file:///Users/yuanhang.xiao/Desktop/deepseek_augument/thre
 kill_dsh_descendant_browsers() {
   local dsh_pids targets pid ancestor dead
   dsh_pids=$(pgrep -f "apps/cli/lib/bin.js web" 2>/dev/null)
-  [ -z "$dsh_pids" ] && return 0
   targets=$(pgrep -f "chrome-headless-shell|ms-playwright/chromium|playwright/driver" 2>/dev/null)
   [ -z "$targets" ] && return 0
   for pid in $targets; do
-    ancestor=$pid
+    ancestor=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+    # Orphaned agent browsers (their dsh web parent died and launchd adopted
+    # them) have no ancestry to walk; arena's own judge browsers always keep
+    # their python parent, so reparented-to-1 headless shells are safe to kill.
+    if [ "$ancestor" = "1" ]; then
+      kill "$pid" 2>/dev/null
+      continue
+    fi
+    [ -z "$dsh_pids" ] && continue
     for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
       ancestor=$(ps -o ppid= -p "$ancestor" 2>/dev/null | tr -d ' ')
       [ -z "$ancestor" ] || [ "$ancestor" = "0" ] || [ "$ancestor" = "1" ] && break
