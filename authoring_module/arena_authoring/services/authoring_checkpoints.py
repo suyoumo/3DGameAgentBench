@@ -121,6 +121,10 @@ def _walk_regular_files(root: Path, *, excluded: set[str] | None = None) -> list
     seen_folded: set[str] = set()
     for current, directories, names in os.walk(root, followlinks=False):
         current_path = Path(current)
+        # node_modules is a reproducible dependency tree (npm install restores
+        # it) whose .bin directory is full of symlinks; archiving it would both
+        # bloat every checkpoint and fail the no-symlink publication rule.
+        directories[:] = [d for d in directories if d != "node_modules"]
         for directory in directories:
             if _is_unsafe(current_path / directory):
                 raise CheckpointPublicationError("checkpoint_invalid")

@@ -574,6 +574,8 @@ def _round_output_state(root: Path, position: int) -> list[tuple[str, int, str]]
         return [("<invalid-round-output>", -1, "")]
     state = []
     for path in sorted(output.rglob("*")):
+        if any(part == "node_modules" for part in path.relative_to(output).parts):
+            continue
         if path.is_symlink() or not path.is_file():
             if path.is_symlink():
                 return [("<invalid-round-output>", -1, "")]
