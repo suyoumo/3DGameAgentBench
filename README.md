@@ -56,6 +56,9 @@ uv run arena                                   # 起服务
 
 造题器的 UI、CLI、Harness 注册表、数据库、Preview、ACP 和进程运行时都在 `authoring_module/` 内维护，可独立安装运行。根目录的 `runtime_module/` 仅供宿主内部复用，不是造题模块的依赖。默认 sidecar 为 `http://127.0.0.1:8500`，可用 `ARENA_AUTHORING_PLUGIN_URL` 指向外部实例；完整接口见 [`authoring_module/docs/integration.md`](authoring_module/docs/integration.md)。
 
+只启动造题器时，Windows 可双击 `authoring_module/启动造题器.bat`；macOS/Linux 可运行
+`sh ./authoring_module/启动造题器.sh`。造题数据库和 Sandbox 保存在造题模块目录内。
+
 ## 造题的常用命令
 
 ```bash

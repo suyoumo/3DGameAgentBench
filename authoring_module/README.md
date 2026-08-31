@@ -13,10 +13,18 @@ ACP、命令解析和进程树管理都包含在本目录内；单独复制或�
 
 ## 独立启动
 
+Windows 可双击 `启动造题器.bat`；macOS/Linux 可在终端运行：
+
+```bash
+sh ./启动造题器.sh
+```
+
+两个脚本都会在本目录按 `uv.lock` 准备依赖并启动造题器。也可以手动运行：
+
 ```powershell
 cd authoring_module
-uv sync
-uv run arena-authoring
+uv sync --frozen --no-dev
+uv run --frozen --no-dev arena-authoring
 ```
 
 默认控制页面为 `http://127.0.0.1:8400/`，Checkpoint Preview 为
