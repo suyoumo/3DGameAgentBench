@@ -317,6 +317,14 @@ class AuthoringLaneTests(unittest.TestCase):
             seeded = workspace / "vendor" / "three" / name
             self.assertTrue(seeded.is_file(), seeded)
             self.assertEqual(seeded.read_bytes(), source.read_bytes(), name)
+        for relative, source in authoring_lanes.WORKSPACE_ADDON_SOURCES.items():
+            for addon_root in (
+                workspace / "assets" / "_shared" / "three" / "jsm",
+                workspace / "vendor" / "three" / "addons",
+            ):
+                seeded = addon_root / relative
+                self.assertTrue(seeded.is_file(), seeded)
+                self.assertEqual(seeded.read_bytes(), source.read_bytes(), relative)
         note = workspace / authoring_lanes.WORKSPACE_NOTE_NAME
         self.assertTrue(note.is_file(), note)
         payload = note.read_bytes()
