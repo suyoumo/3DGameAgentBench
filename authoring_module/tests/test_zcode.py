@@ -176,6 +176,38 @@ class ZcodeTraceTests(unittest.TestCase):
 
 
 class ZcodeConcurrencyTests(unittest.TestCase):
+    def test_service_clients_are_scoped_to_event_loop(self):
+        manager = zcode._ZcodeServiceManager()
+        created = []
+
+        class FakeClient:
+            alive = True
+
+            async def close(self):
+                self.alive = False
+
+        async def fake_start(_cls, _binary, _runtime, _environment):
+            client = FakeClient()
+            created.append(client)
+            return client
+
+        async def acquire():
+            return await manager.client(
+                binary="zcode",
+                provider_key="zai-coding",
+                model_id="GLM-5.3-Flash",
+                environment={},
+            )
+
+        with patch.object(zcode.ZcodeClient, "start", new=classmethod(fake_start)):
+            first = asyncio.run(acquire())
+            second = asyncio.run(acquire())
+
+        self.assertIsNot(first, second)
+        self.assertEqual(len(created), 2)
+        self.assertEqual(len(manager._clients), 2)
+        manager._clients.clear()
+
     def test_same_lane_is_serial_while_different_lanes_overlap(self):
         async def exercise():
             client = zcode.ZcodeClient.__new__(zcode.ZcodeClient)

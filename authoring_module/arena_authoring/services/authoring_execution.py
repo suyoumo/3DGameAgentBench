@@ -1669,6 +1669,9 @@ async def recover_authoring_execution(db: AsyncSession) -> None:
         )
         if recoverable_publication_attempt is not None:
             try:
+                # Refresh framework-provided offline dependencies before
+                # republishing a checkpoint produced before the current seed.
+                authoring_lanes.seed_lane_workspace(workspace)
                 checkpoint_id, manifest_sha, artifact_sha, entry_path, file_count = _publish_checkpoint(
                     workspace, checkpoints, recoverable_publication_attempt,
                 )

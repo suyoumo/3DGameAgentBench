@@ -900,9 +900,19 @@ class ZcodeClient:
 
 class _ZcodeServiceManager:
     def __init__(self) -> None:
-        self._lock = asyncio.Lock()
-        self._client: ZcodeClient | None = None
-        self._signature: tuple[str, str] | None = None
+        # A client owns asyncio tasks, futures, and locks, so it cannot be
+        # shared between event loops. Parsing runs on the control loop while
+        # detached rounds run on the execution loop; keep one client per loop.
+        self._clients: dict[asyncio.AbstractEventLoop, tuple[ZcodeClient, tuple[str, str]]] = {}
+        self._locks: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
+
+    def _loop_lock(self) -> tuple[asyncio.AbstractEventLoop, asyncio.Lock]:
+        loop = asyncio.get_running_loop()
+        lock = self._locks.get(loop)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[loop] = lock
+        return loop, lock
 
     async def client(
         self,
@@ -914,30 +924,38 @@ class _ZcodeServiceManager:
     ) -> ZcodeClient:
         runtime = _runtime_configuration(provider_key, model_id, environment)
         signature = (binary, runtime.signature)
-        async with self._lock:
-            if self._client is not None and self._client.alive and self._signature == signature:
-                return self._client
-            previous, self._client = self._client, None
-            self._signature = None
+        loop, lock = self._loop_lock()
+        async with lock:
+            current = self._clients.get(loop)
+            if current is not None and current[0].alive and current[1] == signature:
+                return current[0]
+            previous = current[0] if current is not None else None
+            self._clients.pop(loop, None)
             if previous is not None:
                 await previous.close()
-            self._client = await ZcodeClient.start(binary, runtime, environment)
-            self._signature = signature
-            return self._client
+            client = await ZcodeClient.start(binary, runtime, environment)
+            self._clients[loop] = (client, signature)
+            return client
 
     async def restart(self, client: ZcodeClient) -> None:
-        async with self._lock:
-            if self._client is client:
-                self._client = None
-                self._signature = None
-                await client.close()
+        loop, lock = self._loop_lock()
+        async with lock:
+            current = self._clients.get(loop)
+            if current is not None and current[0] is client:
+                self._clients.pop(loop, None)
+            await client.close()
 
     async def shutdown(self) -> None:
-        async with self._lock:
-            client, self._client = self._client, None
-            self._signature = None
-        if client is not None:
-            await client.close()
+        current_loop = asyncio.get_running_loop()
+        entries = list(self._clients.items())
+        self._clients.clear()
+        self._locks.clear()
+        for owner_loop, (client, _signature) in entries:
+            if owner_loop is current_loop:
+                await client.close()
+            elif not owner_loop.is_closed():
+                future = asyncio.run_coroutine_threadsafe(client.close(), owner_loop)
+                await asyncio.wrap_future(future)
 
 
 _manager = _ZcodeServiceManager()

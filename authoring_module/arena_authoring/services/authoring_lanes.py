@@ -35,15 +35,20 @@ def _fault_hook(_boundary: str) -> None:
 
 # Every lane workspace is seeded with the repository's already-vendored three.js so a published
 # checkpoint is playable under the preview origin's `default-src 'self'`, which blocks a CDN.
-# Only the core build is seeded: `build/three.module.min.js` opens with
-# `import{...}from"./three.core.min.js"`, a relative specifier, so the two files must stay in the
-# same directory. The ~400-file `jsm/` addons tree is deliberately not seeded.
+# The small addon set below is also seeded because the benchmark's GLB tasks explicitly import
+# GLTFLoader/SkeletonUtils from the offline `assets/_shared/three/jsm/` tree.
 WORKSPACE_VENDOR_DIR = "vendor/three"
 _THREE_SOURCE_ROOT = Path(__file__).parent.parent / "vendor" / "three"
+_THREE_ADDON_SOURCE_ROOT = Path(__file__).resolve().parents[3] / "benchmarks" / "_shared" / "three" / "jsm"
 WORKSPACE_VENDOR_SOURCES = {
     "three.module.min.js": _THREE_SOURCE_ROOT / "build" / "three.module.min.js",
     "three.core.min.js": _THREE_SOURCE_ROOT / "build" / "three.core.min.js",
     "LICENSE": _THREE_SOURCE_ROOT / "LICENSE",
+}
+WORKSPACE_ADDON_SOURCES = {
+    "loaders/GLTFLoader.js": _THREE_ADDON_SOURCE_ROOT / "loaders" / "GLTFLoader.js",
+    "utils/BufferGeometryUtils.js": _THREE_ADDON_SOURCE_ROOT / "utils" / "BufferGeometryUtils.js",
+    "utils/SkeletonUtils.js": _THREE_ADDON_SOURCE_ROOT / "utils" / "SkeletonUtils.js",
 }
 WORKSPACE_NOTE_NAME = "AGENTS.md"
 SOURCE_BUNDLE_DIR = "source-bundle"
@@ -73,8 +78,8 @@ WORKSPACE_NOTE = (
     "- `./vendor/three/three.core.min.js` - imported by the build above and must stay beside it.\n"
     "- `./vendor/three/LICENSE` - the upstream license.\n"
     "\n"
-    "The `examples/jsm` addons (OrbitControls, GLTFLoader, the post-processing passes and the\n"
-    "rest) are not available here.\n"
+    "The offline GLB helpers are also available at `./assets/_shared/three/jsm/`: GLTFLoader.js,\n"
+    "utils/BufferGeometryUtils.js, and utils/SkeletonUtils.js.\n"
     "\n"
     "Do not edit, move or delete anything under `vendor/`.\n"
 )
@@ -110,6 +115,14 @@ def seed_lane_workspace(workspace: Path) -> None:
         target = vendor / name
         if not _seeded_file_matches(target, source.stat().st_size):
             shutil.copyfile(source, target)
+    for relative, source in WORKSPACE_ADDON_SOURCES.items():
+        # Keep both the benchmark's historical asset path and the workspace-local
+        # vendor path usable; prompts in the corpus use both forms.
+        for addon_root in (workspace / "assets" / "_shared" / "three" / "jsm", vendor / "addons"):
+            target = addon_root / relative
+            if not _seeded_file_matches(target, source.stat().st_size):
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target)
     note = WORKSPACE_NOTE.encode("utf-8")
     if not _seeded_file_matches(workspace / WORKSPACE_NOTE_NAME, len(note)):
         (workspace / WORKSPACE_NOTE_NAME).write_bytes(note)

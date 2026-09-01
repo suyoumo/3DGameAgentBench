@@ -225,9 +225,9 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
             time.sleep(0.02)
         self.assertEqual(body["lanes"][0]["status"], "succeeded")
         self.assertEqual(body["lanes"][0]["checkpoints"][0]["entry_path"], "index.html")
-        # Two fixture files plus the four seeded into every lane workspace: the environment note
-        # and the three vendored three.js files that let a checkpoint play without the network.
-        self.assertEqual(body["lanes"][0]["checkpoints"][0]["file_count"], 6)
+        # Two fixture files plus the environment note, three core three.js files, and the six
+        # offline GLB addon copies seeded into every lane workspace.
+        self.assertEqual(body["lanes"][0]["checkpoints"][0]["file_count"], 12)
         checkpoint = body["lanes"][0]["checkpoints"][0]
         self.assertTrue(checkpoint["preview_url"].endswith(f"/{checkpoint['id']}/index.html"))
         stale = self.client.post(
