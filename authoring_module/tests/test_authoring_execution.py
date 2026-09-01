@@ -372,6 +372,113 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
         self.assertEqual(observed[0]["mode_id"], "agent-full-access")
         self.assertEqual(observed[0]["state_directory"].name, "state")
 
+    def test_zcode_backend_reuses_session_client_and_records_turn_trace(self):
+        from arena_authoring.services import zcode
+
+        adapter = dataclasses.replace(
+            self.adapter,
+            id="zcode+glm-5.3-flash",
+            display_name="ZCode + GLM-5.3-Flash",
+            binary="zcode",
+            argv=(),
+            prompt_transport="argv_append",
+            environment_policy_id="local-trusted-zcode",
+            environment_allowlist=(),
+            execution_mode="zcode_session",
+            selected_model_id="GLM-5.3-Flash",
+            selected_model_provider="builtin:bigmodel",
+        )
+        availability = AuthoringAdapterAvailability(adapter, True, True, "0.16.5", None)
+        observed = []
+
+        class FakeClient:
+            async def run_round(self, **kwargs):
+                observed.append(kwargs)
+                target = kwargs["workspace"] / "rounds" / f"cp{len(observed)}"
+                target.mkdir(parents=True)
+                (target / "index.html").write_text(
+                    f"<!doctype html><title>zcode round {len(observed)}</title>",
+                    encoding="utf-8",
+                )
+                return zcode.ZcodeTurn(
+                    text=f"Built through ZCode round {len(observed)}.",
+                    reason="success",
+                    session_id="sess_fixture_zcode",
+                    final_seq=len(observed) * 10,
+                    trace=({
+                        "seq": len(observed) * 10 - 1,
+                        "event": "tool.updated",
+                        "name": "write",
+                    },),
+                    token_count=100 + len(observed),
+                    history_round_count=len(observed),
+                    context_used=1000 * len(observed),
+                    context_window=1000000,
+                )
+
+        fake_client = FakeClient()
+        with patch("arena_authoring.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (adapter,)), patch(
+            "arena_authoring.services.authoring_adapters.authoring_adapter_status",
+            new=AsyncMock(return_value=availability),
+        ), patch("arena_authoring.services.zcode.zcode_client", new=AsyncMock(return_value=fake_client)), patch(
+            "arena_authoring.services.authoring_execution._run_owned_process",
+            new=AsyncMock(side_effect=AssertionError("direct CLI must not run")),
+        ):
+            draft = self.client.post("/api/drafts").json()
+            rounds = [{
+                "turn_type": "build",
+                "prompt": (
+                    f"Perform task {position} and observe result {position}. "
+                    + ("ZCODE-EXACT-FIRST-MESSAGE" if position == 1 else f"ZCODE-ROUND-{position}")
+                ),
+                "scoring_points": [{
+                    "point_id": f"P-{position}",
+                    "category": "new",
+                    "operation": f"Perform task {position}",
+                    "expected_result": f"observe result {position}",
+                }],
+            } for position in range(1, 6)]
+            saved = self.client.put(
+                f"/api/drafts/{draft['id']}/snapshot",
+                json={"base_revision": draft["revision"], "title": "ZCode fixture", "rounds": rounds},
+            ).json()
+            lane_set = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets",
+                json={
+                    "base_revision": saved["revision"],
+                    "selections": [{"adapter_id": adapter.id, "generation_parameters": {}}],
+                },
+            ).json()
+            lane = lane_set["lanes"][0]
+            started = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+                json={"expected_draft_revision": saved["revision"], "expected_state_generation": 0},
+            )
+            self.assertEqual(started.status_code, 202, started.text)
+            first = self.wait_for_lane_status(saved, lane_set, lane["id"])
+            self.assertEqual(first["status"], "succeeded")
+            continued = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/2/attempts",
+                json={
+                    "expected_draft_revision": saved["revision"],
+                    "expected_state_generation": first["state_generation"],
+                },
+            )
+            self.assertEqual(continued.status_code, 202, continued.text)
+            terminal = self.wait_for_lane_status(saved, lane_set, lane["id"])
+            self.assertEqual(terminal["status"], "succeeded")
+
+        self.assertEqual(len(observed), 2)
+        self.assertIn("ZCODE-EXACT-FIRST-MESSAGE", observed[0]["prompt"])
+        self.assertNotIn("ZCODE-EXACT-FIRST-MESSAGE", observed[1]["prompt"])
+        self.assertIn("This is one continuing conversation", observed[1]["prompt"])
+        self.assertEqual(observed[0]["state_directory"].name, "state")
+        for attempt in terminal["attempts"]:
+            log_path = self.root / "sandbox" / "authoring-lanes" / lane_set["id"] / "lane-1" / "logs" / f"attempt-{attempt['id']}.jsonl"
+            log = log_path.read_text(encoding="utf-8")
+            self.assertIn('"type": "arena_zcode_trace"', log)
+            self.assertIn('"session_id": "sess_fixture_zcode"', log)
+
 
 class AuthoringExecutionProjectionDefaultsTests(_AuthoringExecutionFixture):
     def test_never_run_lane_projects_ready_defaults_over_http(self):

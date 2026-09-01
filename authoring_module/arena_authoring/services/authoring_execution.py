@@ -199,6 +199,7 @@ def _submit_attempt(coroutine):
 async def shutdown_authoring_execution() -> None:
     """Stop every owned tree before the control service releases its data paths."""
     from arena_authoring.services.dsh_web import shutdown_dsh_web_service
+    from arena_authoring.services.zcode import shutdown_zcode_service
 
     live_attempts = list(_LIVE_ATTEMPTS.values())
     for live in live_attempts:
@@ -232,6 +233,10 @@ async def shutdown_authoring_execution() -> None:
         acp_provider.shutdown_sessions(), _execution_runner_loop(),
     )
     await asyncio.wrap_future(shutdown)
+    zcode_shutdown = asyncio.run_coroutine_threadsafe(
+        shutdown_zcode_service(), _execution_runner_loop(),
+    )
+    await asyncio.wrap_future(zcode_shutdown)
     with contextlib.suppress(Exception):
         await shutdown_dsh_web_service()
 
@@ -421,10 +426,9 @@ def _snapshot_invocation(
         if not isinstance(session_id_flag, str) or not session_id_flag:
             raise AuthoringExecutionError("adapter_unavailable")
         argv = [*argv, session_id_flag, native_session_id]
-    if snapshot.get("execution_mode") == "dsh_session":
-        # DeepSeek Harness rounds run through the arena-owned dsh web service
-        # (one persistent conversation per lane); no CLI process is spawned, so
-        # the invocation recorded here is provenance, not a launch command.
+    if snapshot.get("execution_mode") in {"dsh_session", "zcode_session"}:
+        # Session-backed rounds run through one arena-owned service process;
+        # the invocation recorded here is provenance, not a per-round launch.
         binary, argv = authoring_adapters.resolve_authoring_command(binary, list(argv), env)
         return binary, argv, env, None
     explicit_parameters = {
@@ -976,7 +980,63 @@ async def _run_attempt(
                     set_output((lines, line_count, byte_count, truncated))
                     raise AuthoringExecutionError(error.code) from error
         else:
-            if execution_mode == "dsh_session":
+            if execution_mode == "zcode_session":
+                from arena_authoring.services import zcode
+
+                set_tree(None)
+                provider_key = selected_model_provider or "builtin:bigmodel"
+                model_id = selected_model_id or "GLM-5.3-Flash"
+                turn = None
+                client = None
+                for reconnect in range(2):
+                    try:
+                        client = await zcode.zcode_client(
+                            binary=binary,
+                            provider_key=provider_key,
+                            model_id=model_id,
+                            environment=env,
+                        )
+                        turn = await client.run_round(
+                            lane_id=lane_id,
+                            attempt_id=attempt_id,
+                            workspace=workspace,
+                            state_directory=state_directory,
+                            prompt=prompt,
+                            inactivity_seconds=settings.authoring_attempt_wall_timeout_seconds,
+                        )
+                        break
+                    except zcode.ZcodeError as error:
+                        if reconnect == 0 and error.code in {"service_unreachable", "zcode_protocol_timeout"}:
+                            if client is not None:
+                                await zcode.restart_zcode_service(client)
+                            continue
+                        raise AuthoringExecutionError(error.code) from error
+                assert turn is not None
+                for entry in turn.trace:
+                    write_full_log(json.dumps({"type": "arena_zcode_trace", **entry}, ensure_ascii=False))
+                write_full_log(json.dumps({
+                    "type": "arena_zcode_turn",
+                    "session_id": turn.session_id,
+                    "provider": provider_key,
+                    "model": model_id,
+                    "seq": turn.final_seq,
+                    "reason": turn.reason,
+                    "token_count": turn.token_count,
+                    "history_round_count": turn.history_round_count,
+                    "context_used": turn.context_used,
+                    "context_window": turn.context_window,
+                }, ensure_ascii=False))
+                text = turn.text
+                log_lines = [text] if text else []
+                result = (
+                    0 if turn.succeeded else 1,
+                    log_lines,
+                    len(log_lines),
+                    len(text.encode("utf-8", errors="replace")),
+                    False,
+                )
+                set_output((log_lines, len(log_lines), len(text.encode("utf-8", errors="replace")), False))
+            elif execution_mode == "dsh_session":
                 from arena_authoring.services import dsh_web
 
                 set_tree(None)
@@ -1243,7 +1303,7 @@ async def start_round_attempt(
     retry_invocation = None
     if execution_mode == "cursor_cloud":
         binary, argv, env, stdin = "", [], {}, None
-    elif execution_mode in {"local_process", "native_cli_session", "dsh_session"}:
+    elif execution_mode in {"local_process", "native_cli_session", "dsh_session", "zcode_session"}:
         native_session_id = (
             lane.id
             if execution_mode == "native_cli_session"

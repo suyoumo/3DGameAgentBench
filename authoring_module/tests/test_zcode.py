@@ -1,0 +1,188 @@
+import asyncio
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from arena_authoring.services import zcode
+
+
+class ZcodeConfigurationTests(unittest.TestCase):
+    def test_runtime_model_uses_environment_reference_instead_of_secret(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "config.json"
+            config.write_text(json.dumps({
+                "provider": {
+                    "builtin:bigmodel": {
+                        "name": "Bigmodel - API Key",
+                        "kind": "anthropic",
+                        "options": {
+                            "apiKey": "fixture-secret-must-not-leak",
+                            "baseURL": "https://example.invalid/api/anthropic",
+                        },
+                        "models": {
+                            "GLM-5.3-Flash": {
+                                "limit": {"context": 1000000, "output": 131072},
+                            },
+                        },
+                    },
+                },
+            }), encoding="utf-8")
+            runtime = zcode._runtime_configuration(
+                "builtin:bigmodel",
+                "GLM-5.3-Flash",
+                {"ARENA_ZCODE_CONFIG": str(config)},
+            )
+
+        serialized = json.dumps(runtime.runtime_model)
+        self.assertNotIn("fixture-secret-must-not-leak", serialized)
+        self.assertEqual(runtime.api_key, "fixture-secret-must-not-leak")
+        provider = runtime.runtime_model["provider"]
+        self.assertEqual(provider["apiKey"], {
+            "source": "env",
+            "name": zcode.RUNTIME_API_KEY_ENV,
+        })
+        self.assertEqual(runtime.runtime_model["model"]["modelId"], "GLM-5.3-Flash")
+        self.assertEqual(provider["models"][0]["contextWindow"], 1000000)
+
+    def test_lane_session_mapping_is_model_and_workspace_scoped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = root / "workspace"
+            state = root / "state"
+            workspace.mkdir()
+            client = zcode.ZcodeClient.__new__(zcode.ZcodeClient)
+            client._runtime_model = {
+                "model": {"providerId": "provider-one", "modelId": "GLM-5.3-Flash"},
+            }
+            client._save_session("lane-one", "sess_fixture", workspace, state)
+            self.assertEqual(
+                client._saved_session("lane-one", workspace, state),
+                "sess_fixture",
+            )
+            client._runtime_model = {
+                "model": {"providerId": "provider-one", "modelId": "another-model"},
+            }
+            self.assertIsNone(client._saved_session("lane-one", workspace, state))
+
+
+class ZcodeTraceTests(unittest.TestCase):
+    def test_tool_payloads_are_clipped_and_compaction_is_explicit(self):
+        tool = zcode.normalize_trace_event({
+            "type": "tool.updated",
+            "seq": 12,
+            "turnId": "turn-1",
+            "payload": {
+                "kind": "result",
+                "toolCallId": "call-1",
+                "toolName": "bash",
+                "result": "x" * 200,
+            },
+        }, text_cap=20)
+        compact = zcode.normalize_trace_event({
+            "type": "part.upserted",
+            "seq": 13,
+            "turnId": "turn-1",
+            "payload": {"part": {
+                "type": "timeline",
+                "timelineType": "context_compaction",
+                "trigger": "auto",
+                "preCompactTokenCount": 900000,
+                "postCompactTokenCount": 120000,
+            }},
+        })
+        self.assertEqual(tool["event"], "tool.updated")
+        self.assertTrue(tool["result"].endswith("…"))
+        self.assertLessEqual(len(tool["result"]), 21)
+        self.assertEqual(compact["event"], "context_compaction")
+        self.assertEqual(compact["trigger"], "auto")
+        self.assertEqual(compact["pre_tokens"], 900000)
+
+
+class ZcodeConcurrencyTests(unittest.TestCase):
+    def test_same_lane_is_serial_while_different_lanes_overlap(self):
+        async def exercise():
+            client = zcode.ZcodeClient.__new__(zcode.ZcodeClient)
+            client._lane_locks = {}
+            client._runtime_model = {"model": {"providerId": "p", "modelId": "m"}}
+            inputs = {}
+            active = {}
+            max_per_session = {}
+            total_active = 0
+            max_total = 0
+            sequence = 0
+
+            async def ensure_session(lane_id, workspace, state_directory):
+                return f"sess_{lane_id}"
+
+            async def events(session_id, after_seq=None):
+                nonlocal total_active, sequence
+                if after_seq is None:
+                    return []
+                await asyncio.sleep(0.02)
+                sequence += 1
+                return [{
+                    "type": "turn.completed",
+                    "seq": sequence,
+                    "turnId": f"turn-{sequence}",
+                    "payload": {
+                        "inputId": inputs[session_id],
+                        "response": session_id,
+                        "resultType": "success",
+                        "tokenCount": 1,
+                    },
+                }]
+
+            async def request(method, params, **kwargs):
+                nonlocal total_active, max_total
+                if method == "session/send":
+                    session_id = params["sessionId"]
+                    inputs[session_id] = params["inputId"]
+                    active[session_id] = active.get(session_id, 0) + 1
+                    max_per_session[session_id] = max(max_per_session.get(session_id, 0), active[session_id])
+                    total_active += 1
+                    max_total = max(max_total, total_active)
+                return {}
+
+            async def snapshot(session_id):
+                nonlocal total_active
+                active[session_id] -= 1
+                total_active -= 1
+                return {"projection": {"contextUsed": 10, "contextWindow": 100}}
+
+            async def cancel(session_id):
+                return None
+
+            client.ensure_session = ensure_session
+            client._events = events
+            client.request = request
+            client._snapshot = snapshot
+            client.cancel = cancel
+            root = Path(tempfile.gettempdir())
+
+            async def run(lane, attempt):
+                return await client.run_round(
+                    lane_id=lane,
+                    attempt_id=attempt,
+                    workspace=root,
+                    state_directory=root,
+                    prompt="fixture",
+                    inactivity_seconds=1,
+                )
+
+            turns = await asyncio.gather(
+                run("lane-a", "one"),
+                run("lane-a", "two"),
+                run("lane-b", "three"),
+            )
+            return turns, max_per_session, max_total
+
+        turns, max_per_session, max_total = asyncio.run(exercise())
+        self.assertTrue(all(turn.succeeded for turn in turns))
+        self.assertEqual(max_per_session["sess_lane-a"], 1)
+        self.assertEqual(max_per_session["sess_lane-b"], 1)
+        self.assertGreaterEqual(max_total, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

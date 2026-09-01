@@ -1,0 +1,697 @@
+"""Persistent ZCode Protocol sessions for authoring lanes.
+
+One arena-owned ``zcode app-server`` process multiplexes every lane.  Each
+lane keeps one persisted ZCode session across rounds, so ZCode owns the real
+conversation history and performs its normal context compaction.  Different
+lanes may run concurrently; a per-lane lock keeps the rounds within one
+conversation strictly serial.
+
+ZCode Desktop and its bundled headless runtime do not currently share a live
+model catalog.  The bridge therefore reads the selected Desktop provider once,
+passes its key to the child through a private environment variable, and sends
+only an environment reference in the protocol ``runtimeModel`` object.  The
+key is never written to an arena log or protocol trace.
+"""
+
+import asyncio
+import contextlib
+import hashlib
+import json
+import logging
+import os
+import shutil
+import time
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+log = logging.getLogger(__name__)
+
+POLL_INTERVAL_SECONDS = 0.5
+PROTOCOL_TIMEOUT_SECONDS = 60.0
+EVENT_LIMIT = 2000
+TRACE_TEXT_CAP = 800
+RUNTIME_API_KEY_ENV = "ARENA_ZCODE_RUNTIME_API_KEY"
+DEFAULT_CONFIG_PATH = Path("~/.zcode/v2/config.json")
+
+
+class ZcodeError(RuntimeError):
+    """One stable arena-facing ZCode configuration or protocol failure."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass(frozen=True, slots=True)
+class ZcodeTurn:
+    text: str
+    reason: str
+    session_id: str
+    final_seq: int
+    trace: tuple[dict, ...]
+    token_count: int = 0
+    history_round_count: int | None = None
+    context_used: int | None = None
+    context_window: int | None = None
+
+    @property
+    def succeeded(self) -> bool:
+        return self.reason == "success"
+
+
+@dataclass(frozen=True, slots=True)
+class _RuntimeConfiguration:
+    runtime_model: dict
+    api_key: str
+    signature: str
+
+
+def _config_path(environment: dict[str, str]) -> Path:
+    configured = environment.get("ARENA_ZCODE_CONFIG") or os.environ.get("ARENA_ZCODE_CONFIG")
+    return Path(configured).expanduser().resolve() if configured else DEFAULT_CONFIG_PATH.expanduser().resolve()
+
+
+def _positive_int(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def _runtime_configuration(
+    provider_key: str,
+    model_id: str,
+    environment: dict[str, str] | None = None,
+) -> _RuntimeConfiguration:
+    """Build a secret-free runtimeModel plus the child-only API key."""
+    source_environment = environment or {}
+    provider_key = source_environment.get("ARENA_ZCODE_PROVIDER", provider_key)
+    path = _config_path(source_environment)
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as error:
+        raise ZcodeError("zcode_config_missing", f"ZCode provider config not found: {path}") from error
+    except (OSError, ValueError) as error:
+        raise ZcodeError("zcode_config_invalid", f"Cannot read ZCode provider config: {path}") from error
+    providers = payload.get("provider") if isinstance(payload, dict) else None
+    provider = providers.get(provider_key) if isinstance(providers, dict) else None
+    if not isinstance(provider, dict):
+        raise ZcodeError("zcode_provider_missing", f"ZCode provider {provider_key!r} is not configured")
+    options = provider.get("options") if isinstance(provider.get("options"), dict) else {}
+    models = provider.get("models") if isinstance(provider.get("models"), dict) else {}
+    model = models.get(model_id)
+    if not isinstance(model, dict):
+        raise ZcodeError("zcode_model_missing", f"ZCode provider {provider_key!r} has no model {model_id!r}")
+    api_key = source_environment.get("ZCODE_BENCH_API_KEY") or options.get("apiKey")
+    if not isinstance(api_key, str) or not api_key:
+        raise ZcodeError("authentication_required", f"ZCode provider {provider_key!r} has no API key")
+    base_url = options.get("baseURL")
+    kind = provider.get("kind")
+    if kind not in {"anthropic", "openai", "openai-compatible"} or not isinstance(base_url, str) or not base_url:
+        raise ZcodeError("zcode_provider_invalid", f"ZCode provider {provider_key!r} is not headless-compatible")
+
+    limits = model.get("limit") if isinstance(model.get("limit"), dict) else {}
+    model_entry: dict[str, object] = {
+        "modelId": model_id,
+        "label": model.get("name") if isinstance(model.get("name"), str) else model_id,
+        "supportsTools": True,
+    }
+    context_window = _positive_int(limits.get("context"))
+    max_output_tokens = _positive_int(limits.get("output"))
+    if context_window is not None:
+        model_entry["contextWindow"] = context_window
+    if max_output_tokens is not None:
+        model_entry["maxOutputTokens"] = max_output_tokens
+
+    provider_id = f"arena-zcode-{hashlib.sha256(provider_key.encode('utf-8')).hexdigest()[:12]}"
+    model_ref = {"providerId": provider_id, "modelId": model_id}
+    protocol_provider: dict[str, object] = {
+        "providerId": provider_id,
+        "kind": kind,
+        "label": provider.get("name") if isinstance(provider.get("name"), str) else provider_key,
+        "source": "ephemeral",
+        "baseURL": base_url,
+        "apiKey": {"source": "env", "name": RUNTIME_API_KEY_ENV},
+        "apiKeyRequired": True,
+        "models": [model_entry],
+    }
+    if kind == "anthropic":
+        protocol_provider["apiFormat"] = "anthropic-messages"
+    elif kind in {"openai", "openai-compatible"}:
+        protocol_provider["apiFormat"] = "openai-chat-completions"
+    public_fingerprint = json.dumps(
+        {"provider": protocol_provider, "model": model_ref},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    revision = hashlib.sha256(public_fingerprint.encode("utf-8")).hexdigest()
+    runtime_model = {
+        "revision": revision,
+        "generatedAt": int(time.time() * 1000),
+        "model": model_ref,
+        "provider": protocol_provider,
+    }
+    signature = hashlib.sha256(
+        (revision + "\0" + hashlib.sha256(api_key.encode("utf-8")).hexdigest()).encode("utf-8")
+    ).hexdigest()
+    return _RuntimeConfiguration(runtime_model, api_key, signature)
+
+
+def validate_configuration(provider_key: str, model_id: str, environment: dict[str, str] | None = None) -> None:
+    """Validate Desktop provider material without starting ZCode or exposing its key."""
+    _runtime_configuration(provider_key, model_id, environment)
+
+
+def _resolved_binary(binary: str, environment: dict[str, str]) -> str:
+    candidate = Path(binary).expanduser()
+    if candidate.is_file():
+        return str(candidate.resolve())
+    resolved = shutil.which(binary, path=environment.get("PATH"))
+    if resolved is None:
+        raise ZcodeError("zcode_binary_missing", f"ZCode CLI {binary!r} was not found")
+    return resolved
+
+
+def _workspace(path: Path) -> dict[str, str]:
+    resolved = str(path.resolve())
+    return {"workspacePath": resolved, "workspaceKey": resolved}
+
+
+def _clip(value: object, cap: int = TRACE_TEXT_CAP) -> str:
+    if isinstance(value, str):
+        text = value
+    else:
+        try:
+            text = json.dumps(value, ensure_ascii=False, sort_keys=True)
+        except (TypeError, ValueError):
+            text = str(value)
+    return text if len(text) <= cap else text[:cap] + "…"
+
+
+def normalize_trace_event(event: dict, *, text_cap: int = TRACE_TEXT_CAP) -> dict | None:
+    """Project one raw protocol event into a bounded, durable arena trace row."""
+    event_type = event.get("type")
+    payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+    base = {
+        "seq": event.get("seq"),
+        "event": event_type,
+        "turn_id": event.get("turnId"),
+    }
+    if event_type == "tool.updated":
+        row = {
+            **base,
+            "kind": payload.get("kind"),
+            "tool_call_id": payload.get("toolCallId"),
+            "name": payload.get("toolName"),
+        }
+        for key in ("input", "result", "error", "stdoutTail", "stderrTail"):
+            if key in payload:
+                row[key] = _clip(payload[key], text_cap)
+        return row
+    if event_type in {"turn.started", "turn.completed", "turn.failed"}:
+        row = {**base, "input_id": payload.get("inputId")}
+        for key in ("resultType", "tokenCount", "toolCallCount", "historyRoundCount", "duration", "usage", "error"):
+            if key in payload:
+                row[key] = payload[key] if key not in {"usage", "error"} else _clip(payload[key], text_cap)
+        return row
+    if event_type in {"part.started", "part.upserted"}:
+        part = payload.get("part") if isinstance(payload.get("part"), dict) else {}
+        if part.get("type") == "timeline" and part.get("timelineType") == "context_compaction":
+            return {
+                **base,
+                "event": "context_compaction",
+                "trigger": part.get("trigger"),
+                "phase": part.get("phase"),
+                "pre_tokens": part.get("preCompactTokenCount"),
+                "post_tokens": part.get("postCompactTokenCount"),
+                "boundary_id": part.get("boundaryId"),
+            }
+    if event_type == "checkpoint.created":
+        return base
+    return None
+
+
+class ZcodeClient:
+    """Concurrent request multiplexer for one ZCode Protocol stdio process."""
+
+    def __init__(
+        self,
+        process: asyncio.subprocess.Process,
+        runtime_model: dict,
+        redactions: tuple[str, ...],
+    ):
+        self._process = process
+        self._runtime_model = runtime_model
+        self._redactions = redactions
+        self._pending: dict[str, asyncio.Future] = {}
+        self._write_lock = asyncio.Lock()
+        self._lane_locks: dict[str, asyncio.Lock] = {}
+        self._active_sessions: set[str] = set()
+        self._prepared_workspaces: set[str] = set()
+        self._reader_task = asyncio.create_task(self._read_stdout())
+        self._stderr_task = asyncio.create_task(self._drain_stderr())
+
+    @classmethod
+    async def start(
+        cls,
+        binary: str,
+        runtime: _RuntimeConfiguration,
+        environment: dict[str, str],
+    ) -> "ZcodeClient":
+        child_environment = {
+            name: os.environ[name]
+            for name in (
+                "PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP",
+                "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+                "NODE_EXTRA_CA_CERTS", "NODE_USE_ENV_PROXY", "SSL_CERT_FILE",
+            )
+            if name in os.environ
+        }
+        child_environment.update(environment)
+        child_environment[RUNTIME_API_KEY_ENV] = runtime.api_key
+        resolved = _resolved_binary(binary, child_environment)
+        try:
+            process = await asyncio.create_subprocess_exec(
+                resolved,
+                "app-server",
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=child_environment,
+            )
+        except OSError as error:
+            raise ZcodeError("service_spawn_failed", f"Cannot start ZCode app-server: {error}") from error
+        return cls(process, runtime.runtime_model, (runtime.api_key,))
+
+    @property
+    def alive(self) -> bool:
+        return self._process.returncode is None and not self._reader_task.done()
+
+    async def _read_stdout(self) -> None:
+        assert self._process.stdout is not None
+        failure: ZcodeError | None = None
+        try:
+            while True:
+                line = await self._process.stdout.readline()
+                if not line:
+                    failure = ZcodeError("service_unreachable", "ZCode app-server closed stdout")
+                    return
+                try:
+                    message = json.loads(line)
+                except (UnicodeDecodeError, ValueError):
+                    continue
+                request_id = str(message.get("id")) if isinstance(message, dict) and "id" in message else None
+                future = self._pending.pop(request_id, None) if request_id is not None else None
+                if future is None and request_id is not None and isinstance(message.get("method"), str):
+                    await self._answer_host_request(request_id, message["method"])
+                    continue
+                if future is None or future.done():
+                    continue
+                error = message.get("error")
+                if isinstance(error, dict):
+                    code = "session_unavailable" if error.get("code") == -32004 else "zcode_protocol"
+                    future.set_exception(ZcodeError(code, str(error.get("message", code))))
+                else:
+                    future.set_result(message.get("result"))
+        finally:
+            failure = failure or ZcodeError("service_unreachable", "ZCode app-server reader stopped")
+            for future in self._pending.values():
+                if not future.done():
+                    future.set_exception(failure)
+            self._pending.clear()
+
+    async def _answer_host_request(self, request_id: str, method: str) -> None:
+        """Answer the small non-interactive host surface required by app-server."""
+        if method == "session/requestRuntimePreferences":
+            response = {
+                "id": request_id,
+                "result": {
+                    "nativeSearchEnhancementsEnabled": True,
+                    "memoryEnabled": False,
+                    "askUserQuestionAutoResolutionEnabled": True,
+                    "modelContextBudgetStrategy": "preflight-v1",
+                },
+            }
+        elif method == "interaction/requestPermission":
+            response = {
+                "id": request_id,
+                "result": {"decision": "deny", "reason": "batch runner is non-interactive"},
+            }
+        elif method == "interaction/requestUserInput":
+            response = {
+                "id": request_id,
+                "result": {"action": "cancel", "reason": "batch runner is non-interactive"},
+            }
+        elif method == "interaction/requestProviderRuntimeHeaders":
+            response = {"id": request_id, "result": {"headersApplied": False}}
+        else:
+            response = {
+                "id": request_id,
+                "error": {"code": -32601, "message": f"Unsupported host method: {method}"},
+            }
+        if self._process.stdin is None:
+            return
+        body = json.dumps(response, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
+        async with self._write_lock:
+            self._process.stdin.write(body)
+            await self._process.stdin.drain()
+
+    async def _drain_stderr(self) -> None:
+        assert self._process.stderr is not None
+        with contextlib.suppress(asyncio.CancelledError):
+            while True:
+                line = await self._process.stderr.readline()
+                if not line:
+                    return
+                text = line.decode("utf-8", errors="replace").rstrip()
+                for value in self._redactions:
+                    text = text.replace(value, "[redacted]")
+                if text:
+                    log.debug("zcode app-server: %s", text[:1000])
+
+    async def request(self, method: str, params: dict, *, timeout: float = PROTOCOL_TIMEOUT_SECONDS) -> object:
+        if not self.alive or self._process.stdin is None:
+            raise ZcodeError("service_unreachable", "ZCode app-server is not running")
+        request_id = str(uuid.uuid4())
+        future = asyncio.get_running_loop().create_future()
+        self._pending[request_id] = future
+        body = json.dumps(
+            {"id": request_id, "method": method, "params": params},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8") + b"\n"
+        try:
+            async with self._write_lock:
+                self._process.stdin.write(body)
+                await self._process.stdin.drain()
+            return await asyncio.wait_for(future, timeout=timeout)
+        except TimeoutError as error:
+            raise ZcodeError("zcode_protocol_timeout", f"ZCode method {method} timed out") from error
+        except (BrokenPipeError, ConnectionError, OSError) as error:
+            raise ZcodeError("service_unreachable", f"ZCode method {method} failed: {error}") from error
+        finally:
+            self._pending.pop(request_id, None)
+
+    async def _prepare_workspace(self, workspace: Path) -> dict[str, str]:
+        identity = _workspace(workspace)
+        if identity["workspaceKey"] not in self._prepared_workspaces:
+            await self.request("workspace/updateInteractionPreferences", {
+                "workspace": identity,
+                "preferences": {"askUserQuestionAutoResolutionEnabled": True},
+            })
+            self._prepared_workspaces.add(identity["workspaceKey"])
+        return identity
+
+    def _state_path(self, state_directory: Path) -> Path:
+        return state_directory.resolve() / "zcode-session.json"
+
+    def _saved_session(self, lane_id: str, workspace: Path, state_directory: Path) -> str | None:
+        path = self._state_path(state_directory)
+        if not path.is_file() or path.is_symlink():
+            return None
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        model_ref = self._runtime_model["model"]
+        if (
+            state.get("lane_id") != lane_id
+            or state.get("workspace") != str(workspace.resolve())
+            or state.get("provider_id") != model_ref["providerId"]
+            or state.get("model_id") != model_ref["modelId"]
+        ):
+            return None
+        session_id = state.get("session_id")
+        return session_id if isinstance(session_id, str) and session_id.startswith("sess_") else None
+
+    def _save_session(self, lane_id: str, session_id: str, workspace: Path, state_directory: Path) -> None:
+        state_directory = state_directory.resolve()
+        state_directory.mkdir(parents=True, exist_ok=True)
+        if state_directory.is_symlink():
+            raise ZcodeError("workspace_invalid", "ZCode state directory may not be a symlink")
+        path = self._state_path(state_directory)
+        model_ref = self._runtime_model["model"]
+        state = {
+            "version": 1,
+            "lane_id": lane_id,
+            "session_id": session_id,
+            "workspace": str(workspace.resolve()),
+            "provider_id": model_ref["providerId"],
+            "model_id": model_ref["modelId"],
+        }
+        temporary = state_directory / f".zcode-session-{os.getpid()}-{uuid.uuid4().hex}.tmp"
+        try:
+            temporary.write_text(json.dumps(state, sort_keys=True), encoding="utf-8")
+            os.replace(temporary, path)
+        except OSError as error:
+            with contextlib.suppress(OSError):
+                temporary.unlink()
+            raise ZcodeError("workspace_invalid", f"Cannot persist ZCode session state: {error}") from error
+
+    async def ensure_session(
+        self,
+        lane_id: str,
+        workspace: Path,
+        state_directory: Path,
+    ) -> str:
+        identity = await self._prepare_workspace(workspace)
+        saved = self._saved_session(lane_id, workspace, state_directory)
+        if saved in self._active_sessions:
+            return saved
+        if saved is not None:
+            try:
+                await self.request("session/resume", {
+                    "sessionId": saved,
+                    "workspace": identity,
+                    "runtimeModel": self._runtime_model,
+                })
+                self._active_sessions.add(saved)
+                return saved
+            except ZcodeError as error:
+                if error.code != "session_unavailable":
+                    raise
+        result = await self.request("session/create", {
+            "workspace": identity,
+            "mode": "yolo",
+            "model": self._runtime_model["model"],
+            "runtimeModel": self._runtime_model,
+            "persistence": "immediate",
+            "titleGenerationEnabled": False,
+        })
+        session = result.get("session") if isinstance(result, dict) else None
+        session_id = session.get("sessionId") if isinstance(session, dict) else None
+        if not isinstance(session_id, str) or not session_id.startswith("sess_"):
+            raise ZcodeError("service_protocol", "ZCode session/create returned no session id")
+        self._save_session(lane_id, session_id, workspace, state_directory)
+        self._active_sessions.add(session_id)
+        return session_id
+
+    async def _events(self, session_id: str, after_seq: int | None = None) -> list[dict]:
+        params: dict[str, object] = {"sessionId": session_id, "limit": EVENT_LIMIT}
+        if after_seq is not None and after_seq >= 0:
+            params["afterSeq"] = after_seq
+        result = await self.request("session/events", params)
+        events = result.get("events") if isinstance(result, dict) else None
+        if not isinstance(events, list):
+            raise ZcodeError("service_protocol", "ZCode session/events returned no event list")
+        return [event for event in events if isinstance(event, dict)]
+
+    async def _snapshot(self, session_id: str) -> dict:
+        result = await self.request("session/read", {"sessionId": session_id, "messageLimit": 4})
+        return result if isinstance(result, dict) else {}
+
+    @staticmethod
+    def _matches_turn(event: dict, input_id: str, turn_id: str | None) -> bool:
+        payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+        event_input = payload.get("inputId")
+        event_turn = event.get("turnId")
+        return event_input == input_id or (turn_id is not None and event_turn == turn_id)
+
+    async def run_round(
+        self,
+        *,
+        lane_id: str,
+        attempt_id: str,
+        workspace: Path,
+        state_directory: Path,
+        prompt: str,
+        inactivity_seconds: float,
+        hard_cap_seconds: float = 4 * 3600,
+    ) -> ZcodeTurn:
+        lock = self._lane_locks.setdefault(lane_id, asyncio.Lock())
+        async with lock:
+            session_id = await self.ensure_session(lane_id, workspace, state_directory)
+            input_id = f"arena-{attempt_id}"
+            existing = await self._events(session_id)
+            matching = [event for event in existing if self._matches_turn(event, input_id, None)]
+            turn_id = next((str(event.get("turnId")) for event in matching if event.get("turnId")), None)
+            if turn_id is not None:
+                matching = [event for event in existing if self._matches_turn(event, input_id, turn_id)]
+            terminal = next(
+                (event for event in reversed(matching) if event.get("type") in {"turn.completed", "turn.failed"}),
+                None,
+            )
+            if matching:
+                since_seq = min(int(event.get("seq", 0)) for event in matching) - 1
+            else:
+                since_seq = max((int(event.get("seq", -1)) for event in existing), default=-1)
+            cursor = max((int(event.get("seq", -1)) for event in existing), default=-1)
+            trace_rows = [
+                row
+                for event in existing
+                if int(event.get("seq", -1)) > since_seq
+                if (row := normalize_trace_event(event)) is not None
+            ]
+            if terminal is None and not matching:
+                await self.request("session/send", {
+                    "sessionId": session_id,
+                    "inputId": input_id,
+                    "content": prompt,
+                    "runtimeModel": self._runtime_model,
+                })
+            started = last_activity = time.monotonic()
+            try:
+                while terminal is None:
+                    events = await self._events(session_id, cursor)
+                    if events:
+                        last_activity = time.monotonic()
+                    for event in events:
+                        cursor = max(cursor, int(event.get("seq", cursor)))
+                        if event.get("type") == "turn.started" and turn_id is None:
+                            payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+                            if payload.get("inputId") in {None, input_id} and event.get("turnId"):
+                                turn_id = str(event["turnId"])
+                        row = normalize_trace_event(event)
+                        if row is not None:
+                            trace_rows.append(row)
+                        if self._matches_turn(event, input_id, turn_id) and event.get("type") in {
+                            "turn.completed", "turn.failed",
+                        }:
+                            terminal = event
+                        if event.get("type") in {"permission.requested", "userInput.requested"} and self._matches_turn(event, input_id, turn_id):
+                            await self.cancel(session_id)
+                            raise ZcodeError("zcode_interaction_required", "ZCode requested interactive input during a batch round")
+                    now = time.monotonic()
+                    if terminal is not None:
+                        break
+                    if now - last_activity > inactivity_seconds:
+                        await self.cancel(session_id)
+                        raise ZcodeError("wall_timeout", f"ZCode session showed no event progress for {inactivity_seconds:.0f}s")
+                    if now - started > hard_cap_seconds:
+                        await self.cancel(session_id)
+                        raise ZcodeError("turn_hard_cap", f"ZCode turn exceeded the {hard_cap_seconds:.0f}s hard cap")
+                    await asyncio.sleep(POLL_INTERVAL_SECONDS)
+            except asyncio.CancelledError:
+                await self.cancel(session_id)
+                raise
+
+            payload = terminal.get("payload") if isinstance(terminal.get("payload"), dict) else {}
+            if terminal.get("type") == "turn.completed":
+                text = str(payload.get("response") or "")
+                reason = str(payload.get("resultType") or "success")
+            else:
+                error = payload.get("error") if isinstance(payload.get("error"), dict) else {}
+                text = str(error.get("message") or "")
+                reason = str(error.get("code") or "failed")
+            snapshot = await self._snapshot(session_id)
+            projection = snapshot.get("projection") if isinstance(snapshot.get("projection"), dict) else {}
+            return ZcodeTurn(
+                text=text,
+                reason=reason,
+                session_id=session_id,
+                final_seq=max(cursor, int(terminal.get("seq", cursor))),
+                trace=tuple(row for row in trace_rows if int(row.get("seq") or -1) > since_seq),
+                token_count=int(payload.get("tokenCount") or 0),
+                history_round_count=(
+                    int(payload["historyRoundCount"])
+                    if isinstance(payload.get("historyRoundCount"), int)
+                    else None
+                ),
+                context_used=(int(projection["contextUsed"]) if isinstance(projection.get("contextUsed"), int) else None),
+                context_window=(int(projection["contextWindow"]) if isinstance(projection.get("contextWindow"), int) else None),
+            )
+
+    async def cancel(self, session_id: str) -> None:
+        with contextlib.suppress(ZcodeError):
+            await self.request("session/stop", {"sessionId": session_id})
+
+    async def close(self) -> None:
+        if self._process.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                self._process.terminate()
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._process.wait(), timeout=10)
+            if self._process.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    self._process.kill()
+        for task in (self._reader_task, self._stderr_task):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(self._reader_task, self._stderr_task, return_exceptions=True)
+
+
+class _ZcodeServiceManager:
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self._client: ZcodeClient | None = None
+        self._signature: tuple[str, str] | None = None
+
+    async def client(
+        self,
+        *,
+        binary: str,
+        provider_key: str,
+        model_id: str,
+        environment: dict[str, str],
+    ) -> ZcodeClient:
+        runtime = _runtime_configuration(provider_key, model_id, environment)
+        signature = (binary, runtime.signature)
+        async with self._lock:
+            if self._client is not None and self._client.alive and self._signature == signature:
+                return self._client
+            previous, self._client = self._client, None
+            self._signature = None
+            if previous is not None:
+                await previous.close()
+            self._client = await ZcodeClient.start(binary, runtime, environment)
+            self._signature = signature
+            return self._client
+
+    async def restart(self, client: ZcodeClient) -> None:
+        async with self._lock:
+            if self._client is client:
+                self._client = None
+                self._signature = None
+                await client.close()
+
+    async def shutdown(self) -> None:
+        async with self._lock:
+            client, self._client = self._client, None
+            self._signature = None
+        if client is not None:
+            await client.close()
+
+
+_manager = _ZcodeServiceManager()
+
+
+async def zcode_client(
+    *,
+    binary: str,
+    provider_key: str,
+    model_id: str,
+    environment: dict[str, str],
+) -> ZcodeClient:
+    return await _manager.client(
+        binary=binary,
+        provider_key=provider_key,
+        model_id=model_id,
+        environment=environment,
+    )
+
+
+async def restart_zcode_service(client: ZcodeClient) -> None:
+    await _manager.restart(client)
+
+
+async def shutdown_zcode_service() -> None:
+    await _manager.shutdown()

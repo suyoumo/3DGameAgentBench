@@ -848,6 +848,18 @@ async def authoring_adapter_status(spec: AuthoringAdapterSpec) -> AuthoringAdapt
     probe = await result if inspect.isawaitable(result) else result
     if not probe.available or not probe.version:
         return AuthoringAdapterAvailability(spec, False, False, None, probe.reason or "version_probe_failed")
+    if spec.execution_mode == "zcode_session":
+        from arena_authoring.services import zcode
+
+        env = {name: os.environ[name] for name in spec.environment_allowlist if name in os.environ}
+        try:
+            zcode.validate_configuration(
+                spec.selected_model_provider or "builtin:bigmodel",
+                spec.selected_model_id or "GLM-5.3-Flash",
+                env,
+            )
+        except zcode.ZcodeError as error:
+            return AuthoringAdapterAvailability(spec, True, False, probe.version, error.code)
     if probe.reason == "authentication_required":
         return AuthoringAdapterAvailability(spec, True, False, probe.version, probe.reason)
     report = _default_isolation_report(spec) if spec.kind == "custom" else None
