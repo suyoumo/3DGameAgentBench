@@ -343,6 +343,16 @@ async def validate_rendered_checkpoint(
                     },
                 )
                 page = await context.new_page()
+                await page.add_init_script("""(() => {
+                    const originalGetContext = HTMLCanvasElement.prototype.getContext;
+                    const observedContexts = new WeakMap();
+                    window.__arena_browser_contexts = observedContexts;
+                    HTMLCanvasElement.prototype.getContext = function(type, ...args) {
+                        const context = originalGetContext.call(this, type, ...args);
+                        if (context) observedContexts.set(this, String(type).toLowerCase());
+                        return context;
+                    };
+                })()""")
                 page.on(
                     "console",
                     lambda message: console_errors.append(_clip(message.text, 300))
@@ -363,12 +373,9 @@ async def validate_rendered_checkpoint(
                 await page.goto(url, wait_until="load", timeout=timeout_ms)
                 await page.wait_for_function(
                     """() => [...document.querySelectorAll('canvas')].some(canvas => {
-                        if (canvas.width <= 0 || canvas.height <= 0) return false;
-                        try {
-                            if (canvas.getContext('webgl2') || canvas.getContext('webgl')) return true;
-                        } catch {}
-                        try { return !!(navigator.gpu && canvas.getContext('webgpu')); }
-                        catch { return false; }
+                        const contextType = window.__arena_browser_contexts?.get(canvas);
+                        return canvas.width > 0 && canvas.height > 0
+                            && ['webgl', 'webgl2', 'webgpu'].includes(contextType);
                     })""",
                     timeout=timeout_ms,
                 )
@@ -389,17 +396,15 @@ async def validate_rendered_checkpoint(
                 canvas = await page.evaluate("""() => {
                     const canvases = [...document.querySelectorAll('canvas')];
                     const backends = canvases.map(canvas => {
-                        try {
-                            if (canvas.getContext('webgl2') || canvas.getContext('webgl')) {
-                                return {canvas, backend: 'webgl'};
-                            }
-                        } catch {}
-                        try {
-                            if (navigator.gpu && canvas.getContext('webgpu')) {
-                                return {canvas, backend: 'webgpu'};
-                            }
-                        } catch {}
-                        return {canvas, backend: null};
+                        const contextType = window.__arena_browser_contexts?.get(canvas);
+                        return {
+                            canvas,
+                            backend: contextType === 'webgpu'
+                                ? 'webgpu'
+                                : ['webgl', 'webgl2'].includes(contextType)
+                                    ? 'webgl'
+                                    : null,
+                        };
                     });
                     const rendered = backends.find(item => item.backend);
                     const selected = rendered || backends.sort(
