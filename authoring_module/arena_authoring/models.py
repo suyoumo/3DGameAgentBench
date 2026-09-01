@@ -388,7 +388,7 @@ class AuthoringBatch(Base):
     collection_key: Mapped[str] = mapped_column(String(64), nullable=False)
     parser_adapter_id: Mapped[str] = mapped_column(String(200), nullable=False)
     target_adapter_ids_json: Mapped[list] = mapped_column(JSON, nullable=False)
-    concurrency: Mapped[int] = mapped_column(Integer, nullable=False, default=2)
+    concurrency: Mapped[int] = mapped_column(Integer, nullable=False, default=6)
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="queued")
     cancel_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)

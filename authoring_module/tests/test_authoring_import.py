@@ -376,6 +376,52 @@ class AuthoringImportAPITests(unittest.TestCase):
         retained_sources = list((sandbox / "authoring-imports").glob("*/source.md"))
         self.assertEqual(retained_sources, [])
 
+    def test_zcode_parser_uses_shared_session_service_instead_of_direct_cli(self):
+        from arena_authoring.services import zcode
+
+        spec = dataclasses.replace(
+            self.adapter("zcode+glm-5.3-flash"),
+            binary="/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs",
+            argv=(),
+            prompt_transport="argv_append",
+            execution_mode="zcode_session",
+            selected_model_id="GLM-5.3-Flash",
+            selected_model_provider="builtin:bigmodel",
+        )
+        observed = {}
+
+        class FakeClient:
+            async def run_round(self, **kwargs):
+                observed.update(kwargs)
+                return zcode.ZcodeTurn(
+                    text="draft written",
+                    reason="success",
+                    session_id="sess_import_fixture",
+                    final_seq=4,
+                    trace=({"seq": 3, "event": "tool.updated", "name": "write"},),
+                    token_count=42,
+                    history_round_count=1,
+                )
+
+        with tempfile.TemporaryDirectory() as directory, patch(
+            "arena_authoring.services.zcode.zcode_client",
+            new=AsyncMock(return_value=FakeClient()),
+        ), patch(
+            "arena_authoring.services.owned_process.start_owned_process",
+            new=AsyncMock(side_effect=AssertionError("direct CLI must not run")),
+        ):
+            diagnostic = asyncio.run(authoring_imports._run_adapter(
+                spec,
+                Path(directory),
+                "write draft.json",
+            ))
+
+        self.assertEqual(diagnostic["returncode"], 0)
+        self.assertEqual(observed["prompt"], "write draft.json")
+        self.assertEqual(observed["workspace"], Path(directory))
+        self.assertEqual(observed["state_directory"].name, ".arena-zcode-state")
+        self.assertTrue(any("arena_zcode_trace" in line for line in diagnostic["stdout_tail"]))
+
 
 if __name__ == "__main__":
     unittest.main()
