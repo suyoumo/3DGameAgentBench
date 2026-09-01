@@ -29,6 +29,7 @@ log = logging.getLogger(__name__)
 
 POLL_INTERVAL_SECONDS = 0.5
 PROTOCOL_TIMEOUT_SECONDS = 60.0
+PROTOCOL_LINE_LIMIT_BYTES = 32 * 1024 * 1024
 EVENT_LIMIT = 2000
 TRACE_TEXT_CAP = 800
 RUNTIME_API_KEY_ENV = "ARENA_ZCODE_RUNTIME_API_KEY"
@@ -277,6 +278,7 @@ class ZcodeClient:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=child_environment,
+                limit=PROTOCOL_LINE_LIMIT_BYTES,
             )
         except OSError as error:
             raise ZcodeError("service_spawn_failed", f"Cannot start ZCode app-server: {error}") from error
@@ -312,6 +314,11 @@ class ZcodeClient:
                     future.set_exception(ZcodeError(code, str(error.get("message", code))))
                 else:
                     future.set_result(message.get("result"))
+        except ValueError as error:
+            failure = ZcodeError(
+                "service_protocol_line_limit",
+                f"ZCode app-server emitted an oversized protocol line: {error}",
+            )
         finally:
             failure = failure or ZcodeError("service_unreachable", "ZCode app-server reader stopped")
             for future in self._pending.values():

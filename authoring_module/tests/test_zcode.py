@@ -1,8 +1,10 @@
 import asyncio
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 from arena_authoring.services import zcode
 
@@ -182,6 +184,38 @@ class ZcodeConcurrencyTests(unittest.TestCase):
         self.assertEqual(max_per_session["sess_lane-a"], 1)
         self.assertEqual(max_per_session["sess_lane-b"], 1)
         self.assertGreaterEqual(max_total, 2)
+
+
+class ZcodeProcessTests(unittest.TestCase):
+    def test_app_server_accepts_protocol_rows_larger_than_asyncio_default(self):
+        async def exercise():
+            stdout = asyncio.StreamReader()
+            stderr = asyncio.StreamReader()
+            stdout.feed_eof()
+            stderr.feed_eof()
+            process = type("FakeProcess", (), {
+                "returncode": 0,
+                "stdout": stdout,
+                "stderr": stderr,
+                "stdin": None,
+            })()
+            runtime = zcode._RuntimeConfiguration(
+                runtime_model={},
+                api_key="fixture-secret",
+                signature="fixture-signature",
+            )
+            spawn = AsyncMock(return_value=process)
+            with patch(
+                "arena_authoring.services.zcode.asyncio.create_subprocess_exec",
+                new=spawn,
+            ):
+                client = await zcode.ZcodeClient.start(sys.executable, runtime, {})
+                await asyncio.gather(client._reader_task, client._stderr_task)
+            return spawn.await_args.kwargs
+
+        kwargs = asyncio.run(exercise())
+        self.assertEqual(kwargs["limit"], zcode.PROTOCOL_LINE_LIMIT_BYTES)
+        self.assertGreater(kwargs["limit"], 64 * 1024)
 
 
 if __name__ == "__main__":
