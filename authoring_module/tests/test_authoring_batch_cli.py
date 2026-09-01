@@ -82,14 +82,14 @@ class AuthoringBatchCliTests(unittest.TestCase):
         with self.assertRaises(authoring_batch_cli.argparse.ArgumentTypeError):
             authoring_batch_cli._positive_int("0")
 
-    def test_import_default_concurrency_is_six(self):
+    def test_import_default_concurrency_is_eight(self):
         args = authoring_batch_cli.build_parser().parse_args([
             "import",
             "C:/prompts",
             "--harness",
             "geminicli+default",
         ])
-        self.assertEqual(args.concurrency, 6)
+        self.assertEqual(args.concurrency, 8)
 
     def test_scan_calls_batch_service_directly(self):
         args = SimpleNamespace(root_path="C:/prompts", json=True)

@@ -18,7 +18,7 @@ const API = window.ARENA_AUTHORING_API_BASE || '.';
         targetAdapterIds: new Set(),
         scan: null,
         selectedGames: new Set(),
-        concurrency: 6,
+        concurrency: 8,
         throughRound: null,
         pending: false,
         adapterPending: false,
