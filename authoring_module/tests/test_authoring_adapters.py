@@ -399,10 +399,10 @@ claude-opus-5-thinking-high - Duplicate
 
         deepseek_spec = next(spec for spec in AUTHORING_ADAPTER_SPECS if spec.id == "deepseek-harness+headless")
         self.assertEqual(deepseek_spec.execution_mode, "dsh_session")
-        zcode_spec = next(spec for spec in AUTHORING_ADAPTER_SPECS if spec.id == "zcode+glm-5.3-flash")
+        zcode_spec = next(spec for spec in AUTHORING_ADAPTER_SPECS if spec.id == "zcode+GLM-5.3-Flash")
         self.assertEqual(zcode_spec.execution_mode, "zcode_session")
         self.assertEqual(zcode_spec.selected_model_id, "GLM-5.3-Flash")
-        self.assertEqual(zcode_spec.selected_model_provider, "builtin:bigmodel")
+        self.assertEqual(zcode_spec.selected_model_provider, "zai-coding")
 
     def test_acp_adapters_are_separate_pinned_authoring_choices(self):
         from arena_authoring.config import AUTHORING_ADAPTER_SPECS, CODEX_ACP_PACKAGE

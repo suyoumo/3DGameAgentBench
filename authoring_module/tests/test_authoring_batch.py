@@ -325,6 +325,39 @@ class AuthoringBatchAPITests(unittest.TestCase):
         self.assertIn("[FAILED] stage=draft_parse code=fixture_failure", batch["terminal_log"])
         self.assertTrue(any("重新检测 Harness" in step for step in batch["recovery_steps"]))
 
+    def test_batch_starts_each_game_before_preparing_the_next_with_one_worker(self):
+        async def exercise():
+            async with self.sessions() as session:
+                with patch.object(authoring_batch.settings, "sandbox_dir", self.root / "sandbox"), patch.object(
+                    authoring_batch, "_adapter_is_eligible", new=AsyncMock(return_value=True)
+                ), patch.object(authoring_batch, "schedule_batch"):
+                    created = await authoring_batch.start_batch(session, authoring_batch.AuthoringBatchStartRequest(
+                        root_path=str(self.source_root),
+                        parser_adapter_id="fixture-parser",
+                        target_adapter_ids=["fixture-one"],
+                        game_keys=["alpha", "beta"],
+                        concurrency=1,
+                    ))
+            target_games = {item["id"]: item["game_key"] for item in created["targets"]}
+            events: list[str] = []
+
+            async def prepare(_batch_id, source_id, _adapter_ids):
+                async with self.sessions() as session:
+                    source = await session.get(AuthoringBatchSource, source_id)
+                    events.append(f"prepare:{source.game_key}")
+
+            async def run(target_id, _semaphore):
+                events.append(f"run:{target_games[target_id]}")
+
+            with patch.object(authoring_batch, "_prepare_game_targets", side_effect=prepare), patch.object(
+                authoring_batch, "_run_target", side_effect=run
+            ):
+                await authoring_batch._run_batch(created["id"])
+            return events
+
+        events = asyncio.run(exercise())
+        self.assertEqual(events, ["prepare:alpha", "run:alpha", "prepare:beta", "run:beta"])
+
     def test_startup_recovery_finishes_a_previously_cancelled_batch(self):
         async def exercise():
             with patch.object(authoring_batch.settings, "sandbox_dir", self.root / "sandbox"), patch.object(

@@ -620,11 +620,11 @@ HARNESS_DEFINITIONS: tuple[HarnessDefinition, ...] = (
         authoring=_dsh_session_profile(("--profile", "headless")),
     ),
     HarnessDefinition(
-        id="zcode+glm-5.3-flash",
+        id="zcode+GLM-5.3-Flash",
         display_name="ZCode + GLM-5.3-Flash",
         binary=ZCODE_CLI_BINARY,
         evaluation=None,
-        authoring=_zcode_session_profile("GLM-5.3-Flash", "builtin:bigmodel"),
+        authoring=_zcode_session_profile("GLM-5.3-Flash", "zai-coding"),
         capabilities={"filesystem": True, "network": True},
     ),
 )
@@ -855,6 +855,11 @@ class Settings(BaseSettings):
     authoring_export_build_timeout_seconds: int = Field(default=300, ge=10, le=3600)
     # Optional server-owned JSON registry for additional trusted-local command profiles.
     authoring_adapter_config: Path | None = None
+    # ZCode app-server cannot expose the CLI-only ``--browser-use=headless``
+    # backend, so ZCode checkpoints are rendered by the arena before publish.
+    zcode_browser_validation: bool = True
+    zcode_browser_executable: Path | None = None
+    zcode_browser_timeout_seconds: int = Field(default=30, ge=5, le=300)
     playwright_headless: bool = True
     playwright_viewport_width: int = 1280
     playwright_viewport_height: int = 720

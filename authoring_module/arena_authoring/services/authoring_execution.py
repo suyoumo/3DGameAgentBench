@@ -1158,6 +1158,24 @@ async def _run_attempt(
             if attempt is None:
                 return
             checkpoint_id, manifest_sha, artifact_sha, entry_path, file_count = _publish_checkpoint(workspace, checkpoints, attempt)
+            if execution_mode == "zcode_session":
+                from arena_authoring.services import zcode
+
+                checkpoint_root = checkpoints / f"cp-{round_position}-{attempt.id}"
+                try:
+                    render_evidence = await zcode.validate_rendered_checkpoint(
+                        checkpoint_root,
+                        entry_path,
+                        full_log_path.parent,
+                        attempt.id,
+                    )
+                except zcode.ZcodeError as error:
+                    authoring_checkpoints._remove_ineligible_final(checkpoint_root, attempt)
+                    raise AuthoringExecutionError(error.code) from error
+                write_full_log(json.dumps({
+                    "type": "arena_browser_validation",
+                    **render_evidence,
+                }, ensure_ascii=False))
             checkpoint = AuthoringCheckpoint(
                 id=checkpoint_id,
                 lane_id=lane_id,

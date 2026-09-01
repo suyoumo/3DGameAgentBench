@@ -15,15 +15,21 @@ key is never written to an arena log or protocol trace.
 
 import asyncio
 import contextlib
+from functools import partial
 import hashlib
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
 import os
 import shutil
+import threading
 import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+
+from arena_authoring.config import settings
+from arena_authoring.services.browser import browser_launch_args
 
 log = logging.getLogger(__name__)
 
@@ -33,7 +39,12 @@ PROTOCOL_LINE_LIMIT_BYTES = 32 * 1024 * 1024
 EVENT_LIMIT = 2000
 TRACE_TEXT_CAP = 800
 RUNTIME_API_KEY_ENV = "ARENA_ZCODE_RUNTIME_API_KEY"
-DEFAULT_CONFIG_PATH = Path("~/.zcode/v2/config.json")
+DEFAULT_CONFIG_PATH = Path("~/.zcode/cli/config.json")
+DEFAULT_BROWSER_EXECUTABLES = (
+    Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+    Path("/Applications/Chromium.app/Contents/MacOS/Chromium"),
+    Path("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+)
 
 
 class ZcodeError(RuntimeError):
@@ -101,7 +112,11 @@ def _runtime_configuration(
     model = models.get(model_id)
     if not isinstance(model, dict):
         raise ZcodeError("zcode_model_missing", f"ZCode provider {provider_key!r} has no model {model_id!r}")
-    api_key = source_environment.get("ZCODE_BENCH_API_KEY") or options.get("apiKey")
+    api_key = (
+        source_environment.get("ZCODE_BENCH_API_KEY")
+        or source_environment.get("ZCODE_API_KEY")
+        or options.get("apiKey")
+    )
     if not isinstance(api_key, str) or not api_key:
         raise ZcodeError("authentication_required", f"ZCode provider {provider_key!r} has no API key")
     base_url = options.get("baseURL")
@@ -172,6 +187,28 @@ def _resolved_binary(binary: str, environment: dict[str, str]) -> str:
     return resolved
 
 
+def _render_browser_executable() -> str:
+    configured = settings.zcode_browser_executable
+    if configured is not None:
+        candidate = configured.expanduser()
+        if not candidate.is_file():
+            raise ZcodeError(
+                "zcode_browser_missing",
+                f"Configured browser executable was not found: {candidate}",
+            )
+        return str(candidate.resolve())
+    bundled = next((path for path in DEFAULT_BROWSER_EXECUTABLES if path.is_file()), None)
+    if bundled is not None:
+        return str(bundled)
+    discovered = next(
+        (path for name in ("google-chrome", "chromium", "chromium-browser", "msedge") if (path := shutil.which(name))),
+        None,
+    )
+    if discovered is None:
+        raise ZcodeError("zcode_browser_missing", "No Chrome, Chromium, or Edge executable was found")
+    return discovered
+
+
 def _workspace(path: Path) -> dict[str, str]:
     resolved = str(path.resolve())
     return {"workspacePath": resolved, "workspaceKey": resolved}
@@ -229,6 +266,162 @@ def normalize_trace_event(event: dict, *, text_cap: int = TRACE_TEXT_CAP) -> dic
     if event_type == "checkpoint.created":
         return base
     return None
+
+
+class _QuietCheckpointHandler(SimpleHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802 - stdlib handler API
+        if self.path.split("?", 1)[0] == "/favicon.ico":
+            self.send_response(204)
+            self.end_headers()
+            return
+        super().do_GET()
+
+    def log_message(self, _format: str, *_args: object) -> None:
+        return
+
+
+async def validate_rendered_checkpoint(
+    checkpoint_root: Path,
+    entry_path: str,
+    evidence_directory: Path,
+    attempt_id: str,
+) -> dict:
+    """Render one immutable ZCode checkpoint in real Chrome before DB publication."""
+    if not settings.zcode_browser_validation:
+        return {"ok": True, "skipped": True}
+    browser_executable = _render_browser_executable()
+    evidence_directory.mkdir(parents=True, exist_ok=True)
+    screenshot_path = evidence_directory / f"render-{attempt_id}.png"
+    evidence_path = evidence_directory / f"render-{attempt_id}.json"
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", 0),
+        partial(_QuietCheckpointHandler, directory=str(checkpoint_root.resolve())),
+    )
+    server.daemon_threads = True
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+    port = int(server.server_address[1])
+    url = f"http://127.0.0.1:{port}/{entry_path}"
+    evidence: dict[str, object] = {
+        "ok": False,
+        "entry_path": entry_path,
+        "browser": Path(browser_executable).name,
+    }
+    try:
+        from playwright.async_api import async_playwright
+
+        console_errors: list[str] = []
+        page_errors: list[str] = []
+        failed_requests: list[str] = []
+        timeout_ms = settings.zcode_browser_timeout_seconds * 1000
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(
+                headless=True,
+                executable_path=browser_executable,
+                args=browser_launch_args(),
+            )
+            try:
+                context = await browser.new_context(
+                    viewport={
+                        "width": settings.playwright_viewport_width,
+                        "height": settings.playwright_viewport_height,
+                    },
+                )
+                page = await context.new_page()
+                page.on(
+                    "console",
+                    lambda message: console_errors.append(_clip(message.text, 300))
+                    if message.type == "error" else None,
+                )
+                page.on("pageerror", lambda error: page_errors.append(_clip(error, 300)))
+                page.on(
+                    "requestfailed",
+                    lambda request: failed_requests.append(
+                        _clip(f"{request.url}: {request.failure}", 300)
+                    ),
+                )
+                page.on(
+                    "response",
+                    lambda response: failed_requests.append(_clip(f"{response.status} {response.url}", 300))
+                    if response.status >= 400 else None,
+                )
+                await page.goto(url, wait_until="load", timeout=timeout_ms)
+                await page.wait_for_function(
+                    "() => window.__arena_state !== undefined",
+                    timeout=timeout_ms,
+                )
+                initial_state = await page.evaluate(
+                    "() => JSON.parse(JSON.stringify(window.__arena_state))",
+                )
+                canvas = await page.evaluate("""() => {
+                    const canvases = [...document.querySelectorAll('canvas')];
+                    const webgl = canvases.find(canvas => {
+                        try { return !!(canvas.getContext('webgl2') || canvas.getContext('webgl')); }
+                        catch { return false; }
+                    });
+                    const selected = webgl || canvases.sort((a, b) => b.width * b.height - a.width * a.height)[0];
+                    return selected ? {
+                        width: selected.width,
+                        height: selected.height,
+                        webgl: !!webgl,
+                        count: canvases.length,
+                    } : null;
+                }""")
+                frames = await page.evaluate("""() => new Promise(resolve => {
+                    let count = 0;
+                    const started = performance.now();
+                    const tick = () => {
+                        count += 1;
+                        performance.now() - started < 750 ? requestAnimationFrame(tick) : resolve(count);
+                    };
+                    requestAnimationFrame(tick);
+                })""")
+                await page.keyboard.down("KeyW")
+                await page.wait_for_timeout(300)
+                await page.keyboard.up("KeyW")
+                after_key_state = await page.evaluate(
+                    "() => JSON.parse(JSON.stringify(window.__arena_state))",
+                )
+                await page.screenshot(path=str(screenshot_path))
+                await context.close()
+            finally:
+                await browser.close()
+        evidence.update({
+            "ok": bool(
+                isinstance(canvas, dict)
+                and canvas.get("webgl")
+                and int(canvas.get("width") or 0) > 0
+                and int(canvas.get("height") or 0) > 0
+                and int(frames or 0) >= 5
+                and not console_errors
+                and not page_errors
+                and not failed_requests
+            ),
+            "canvas": canvas,
+            "frames_750ms": frames,
+            "state_initial": _clip(initial_state, 4000),
+            "state_after_w": _clip(after_key_state, 4000),
+            "console_errors": console_errors[:8],
+            "page_errors": page_errors[:8],
+            "failed_requests": failed_requests[:8],
+            "screenshot": screenshot_path.name,
+        })
+    except Exception as error:
+        evidence["fatal"] = _clip(error, 1000)
+    finally:
+        server.shutdown()
+        server.server_close()
+        server_thread.join(timeout=5)
+        evidence_path.write_text(
+            json.dumps(evidence, ensure_ascii=False, indent=2, sort_keys=True),
+            encoding="utf-8",
+        )
+    if not evidence["ok"]:
+        raise ZcodeError(
+            "browser_validation_failed",
+            f"Chrome could not verify {entry_path}; see {evidence_path.name}",
+        )
+    return evidence
 
 
 class ZcodeClient:

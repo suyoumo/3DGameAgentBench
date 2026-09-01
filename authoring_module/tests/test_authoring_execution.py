@@ -3,7 +3,6 @@ import dataclasses
 import inspect
 import json
 import os
-import shutil
 import sys
 import tempfile
 import threading
@@ -377,7 +376,7 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
 
         adapter = dataclasses.replace(
             self.adapter,
-            id="zcode+glm-5.3-flash",
+            id="zcode+GLM-5.3-Flash",
             display_name="ZCode + GLM-5.3-Flash",
             binary="zcode",
             argv=(),
@@ -421,6 +420,9 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
             "arena_authoring.services.authoring_adapters.authoring_adapter_status",
             new=AsyncMock(return_value=availability),
         ), patch("arena_authoring.services.zcode.zcode_client", new=AsyncMock(return_value=fake_client)), patch(
+            "arena_authoring.services.zcode.validate_rendered_checkpoint",
+            new=AsyncMock(return_value={"ok": True, "canvas": {"webgl": True}}),
+        ) as validate_render, patch(
             "arena_authoring.services.authoring_execution._run_owned_process",
             new=AsyncMock(side_effect=AssertionError("direct CLI must not run")),
         ):
@@ -473,11 +475,13 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
         self.assertNotIn("ZCODE-EXACT-FIRST-MESSAGE", observed[1]["prompt"])
         self.assertIn("This is one continuing conversation", observed[1]["prompt"])
         self.assertEqual(observed[0]["state_directory"].name, "state")
+        self.assertEqual(validate_render.await_count, 2)
         for attempt in terminal["attempts"]:
             log_path = self.root / "sandbox" / "authoring-lanes" / lane_set["id"] / "lane-1" / "logs" / f"attempt-{attempt['id']}.jsonl"
             log = log_path.read_text(encoding="utf-8")
             self.assertIn('"type": "arena_zcode_trace"', log)
             self.assertIn('"session_id": "sess_fixture_zcode"', log)
+            self.assertIn('"type": "arena_browser_validation"', log)
 
 
 class AuthoringExecutionProjectionDefaultsTests(_AuthoringExecutionFixture):

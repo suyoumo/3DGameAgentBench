@@ -380,7 +380,7 @@ class AuthoringImportAPITests(unittest.TestCase):
         from arena_authoring.services import zcode
 
         spec = dataclasses.replace(
-            self.adapter("zcode+glm-5.3-flash"),
+            self.adapter("zcode+GLM-5.3-Flash"),
             binary="/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs",
             argv=(),
             prompt_transport="argv_append",

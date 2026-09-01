@@ -47,6 +47,35 @@ class ZcodeConfigurationTests(unittest.TestCase):
         self.assertEqual(runtime.runtime_model["model"]["modelId"], "GLM-5.3-Flash")
         self.assertEqual(provider["models"][0]["contextWindow"], 1000000)
 
+    def test_runtime_model_accepts_official_zcode_api_key_environment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "config.json"
+            config.write_text(json.dumps({
+                "provider": {
+                    "zai-coding": {
+                        "name": "Z.AI Coding",
+                        "kind": "openai-compatible",
+                        "options": {
+                            "baseURL": "https://api.z.ai/api/coding/paas/v4",
+                            "apiKeyRequired": True,
+                        },
+                        "models": {"GLM-5.3-Flash": {"name": "GLM-5.3-Flash"}},
+                    },
+                },
+            }), encoding="utf-8")
+            runtime = zcode._runtime_configuration(
+                "zai-coding",
+                "GLM-5.3-Flash",
+                {
+                    "ARENA_ZCODE_CONFIG": str(config),
+                    "ZCODE_API_KEY": "fixture-environment-secret",
+                },
+            )
+
+        self.assertEqual(runtime.api_key, "fixture-environment-secret")
+        self.assertNotIn("fixture-environment-secret", json.dumps(runtime.runtime_model))
+        self.assertEqual(runtime.runtime_model["provider"]["kind"], "openai-compatible")
+
     def test_lane_session_mapping_is_model_and_workspace_scoped(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
