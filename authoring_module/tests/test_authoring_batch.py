@@ -381,6 +381,35 @@ class AuthoringBatchAPITests(unittest.TestCase):
         self.assertEqual(batch["targets"][0]["status"], "cancelled")
         self.assertEqual(batch["targets"][0]["error_code"], "batch_cancelled")
 
+    def test_startup_recovery_reloads_dynamic_adapter_catalog_before_scheduling(self):
+        async def exercise():
+            async with self.sessions() as session:
+                batch = AuthoringBatch(
+                    source_root=str(self.source_root),
+                    collection_key="fixture",
+                    parser_adapter_id="fixture-parser",
+                    target_adapter_ids_json=["zcode+GLM-5.3-Flash"],
+                    concurrency=6,
+                    status="running",
+                )
+                session.add(batch)
+                await session.commit()
+                batch_id = batch.id
+            with patch.object(
+                authoring_batch,
+                "_ensure_dynamic_adapter_specs",
+                new=AsyncMock(),
+            ) as ensure, patch.object(authoring_batch, "schedule_batch") as schedule:
+                await authoring_batch.recover_batches()
+            return batch_id, ensure.await_args, schedule.call_args
+
+        batch_id, adapter_args, schedule_args = asyncio.run(exercise())
+        self.assertEqual(
+            adapter_args.args[0],
+            ["fixture-parser", "zcode+GLM-5.3-Flash"],
+        )
+        self.assertEqual(schedule_args.args[0], batch_id)
+
     def test_interrupted_batch_target_resumes_instead_of_restarting_the_round(self):
         async def exercise():
             async with self.sessions() as session:

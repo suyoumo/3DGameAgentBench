@@ -1045,6 +1045,13 @@ async def recover_batches() -> None:
         for target in targets:
             target.status = "queued"
         await db.commit()
+    adapter_ids = list(dict.fromkeys(
+        adapter_id
+        for batch in batches
+        for adapter_id in (batch.parser_adapter_id, *batch.target_adapter_ids_json)
+    ))
+    if adapter_ids:
+        await _ensure_dynamic_adapter_specs(adapter_ids)
     for batch_id in ids:
         schedule_batch(batch_id)
 
