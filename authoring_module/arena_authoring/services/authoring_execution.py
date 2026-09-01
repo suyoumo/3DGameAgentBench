@@ -1647,14 +1647,18 @@ async def recover_authoring_execution(db: AsyncSession) -> None:
                     await _append_event(db, active, "recovery_blocked", execution.state_generation, reason_code="checkpoint_invalid")
             continue
         latest_attempt = lane.attempts[-1] if lane.attempts else None
-        legacy_index_attempt = (
+        recoverable_publication_attempt = (
             latest_attempt
             if execution.status == "failed"
             and execution.active_attempt_id is None
             and latest_attempt is not None
             and latest_attempt.status == "failed"
             and latest_attempt.exit_code == 0
-            and latest_attempt.terminal_reason == "index_missing"
+            and latest_attempt.terminal_reason in {"index_missing", "browser_validation_failed"}
+            and (
+                latest_attempt.terminal_reason == "index_missing"
+                or lane.adapter_snapshot_json.get("execution_mode") == "zcode_session"
+            )
             and latest_attempt.round_position == execution.next_round_position
             and not any(item.round_position == latest_attempt.round_position for item in lane.checkpoints)
             and (
@@ -1663,41 +1667,76 @@ async def recover_authoring_execution(db: AsyncSession) -> None:
             )
             else None
         )
-        if legacy_index_attempt is not None:
+        if recoverable_publication_attempt is not None:
             try:
                 checkpoint_id, manifest_sha, artifact_sha, entry_path, file_count = _publish_checkpoint(
-                    workspace, checkpoints, legacy_index_attempt,
+                    workspace, checkpoints, recoverable_publication_attempt,
                 )
             except AuthoringExecutionError:
                 pass
             else:
+                if recoverable_publication_attempt.terminal_reason == "browser_validation_failed":
+                    from arena_authoring.services import zcode
+
+                    checkpoint_root = (
+                        checkpoints
+                        / f"cp-{recoverable_publication_attempt.round_position}-{recoverable_publication_attempt.id}"
+                    )
+                    try:
+                        render_evidence = await zcode.validate_rendered_checkpoint(
+                            checkpoint_root,
+                            entry_path,
+                            _attempt_log_path(
+                                lane.lane_set_id,
+                                lane.ordinal,
+                                recoverable_publication_attempt.id,
+                            ).parent,
+                            recoverable_publication_attempt.id,
+                        )
+                    except zcode.ZcodeError:
+                        authoring_checkpoints._remove_ineligible_final(
+                            checkpoint_root,
+                            recoverable_publication_attempt,
+                        )
+                        continue
+                    with contextlib.suppress(OSError):
+                        with _attempt_log_path(
+                            lane.lane_set_id,
+                            lane.ordinal,
+                            recoverable_publication_attempt.id,
+                        ).open("a", encoding="utf-8") as log:
+                            log.write(json.dumps({
+                                "type": "arena_browser_validation_recovery",
+                                **render_evidence,
+                            }, ensure_ascii=False) + "\n")
                 db.add(AuthoringCheckpoint(
                     id=checkpoint_id,
                     lane_id=lane.id,
-                    round_position=legacy_index_attempt.round_position,
-                    attempt_id=legacy_index_attempt.id,
-                    predecessor_checkpoint_id=legacy_index_attempt.predecessor_checkpoint_id,
-                    prompt_sha256=legacy_index_attempt.prompt_sha256,
+                    round_position=recoverable_publication_attempt.round_position,
+                    attempt_id=recoverable_publication_attempt.id,
+                    predecessor_checkpoint_id=recoverable_publication_attempt.predecessor_checkpoint_id,
+                    prompt_sha256=recoverable_publication_attempt.prompt_sha256,
                     manifest_sha256=manifest_sha,
                     artifact_sha256=artifact_sha,
                     entry_path=entry_path,
                     file_count=file_count,
                     publish_state="ready",
                 ))
-                legacy_index_attempt.status = "succeeded"
-                legacy_index_attempt.terminal_reason = None
+                recovered_reason = recoverable_publication_attempt.terminal_reason
+                recoverable_publication_attempt.status = "succeeded"
+                recoverable_publication_attempt.terminal_reason = None
                 execution.status = "succeeded"
                 execution.blocking_reason_code = None
-                execution.next_round_position = legacy_index_attempt.round_position + 1
+                execution.next_round_position = recoverable_publication_attempt.round_position + 1
                 execution.state_generation += 1
                 await _append_event(
                     db,
-                    legacy_index_attempt,
+                    recoverable_publication_attempt,
                     "recovery_published",
                     execution.state_generation,
                     from_status="failed",
                     to_status="succeeded",
-                    reason_code="legacy_index_missing",
+                    reason_code=recovered_reason,
                 )
                 continue
         if execution.status in {"starting", "running", "publishing", "cancelling"}:

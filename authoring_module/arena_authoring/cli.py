@@ -71,7 +71,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=_positive_int,
         default=8,
         metavar="N",
-        help="Number of Harness targets to run concurrently (default: 6).",
+        help="Number of Harness targets to run concurrently (default: 8).",
     )
     import_command.add_argument(
         "--through-round",

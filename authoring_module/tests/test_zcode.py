@@ -97,6 +97,51 @@ class ZcodeConfigurationTests(unittest.TestCase):
             self.assertIsNone(client._saved_session("lane-one", workspace, state))
 
 
+class ZcodeBrowserValidationTests(unittest.TestCase):
+    def test_standard_webgl_page_does_not_require_private_arena_state(self):
+        chrome = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+        if not chrome.is_file():
+            self.skipTest("Google Chrome is not installed")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            checkpoint = root / "checkpoint"
+            evidence_directory = root / "evidence"
+            entry = checkpoint / "rounds" / "cp1" / "index.html"
+            entry.parent.mkdir(parents=True)
+            entry.write_text("""<!doctype html>
+<html><body><canvas id="game" width="640" height="360"></canvas><script>
+const canvas = document.querySelector('#game');
+const gl = canvas.getContext('webgl');
+if (!gl) throw new Error('WebGL unavailable');
+let red = 0;
+function render() {
+  red = (red + 0.01) % 1;
+  gl.clearColor(red, 0.2, 0.4, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  requestAnimationFrame(render);
+}
+render();
+</script></body></html>""", encoding="utf-8")
+            with (
+                patch.object(zcode.settings, "zcode_browser_validation", True),
+                patch.object(zcode.settings, "zcode_browser_executable", chrome),
+                patch.object(zcode.settings, "zcode_browser_timeout_seconds", 10),
+            ):
+                evidence = asyncio.run(zcode.validate_rendered_checkpoint(
+                    checkpoint,
+                    "rounds/cp1/index.html",
+                    evidence_directory,
+                    "fixture",
+                ))
+
+            self.assertTrue(evidence["ok"])
+            self.assertFalse(evidence["state_available"])
+            self.assertTrue(evidence["canvas"]["webgl"])
+            self.assertGreaterEqual(evidence["frames_750ms"], 5)
+            self.assertTrue((evidence_directory / "render-fixture.json").is_file())
+            self.assertTrue((evidence_directory / "render-fixture.png").is_file())
+
+
 class ZcodeTraceTests(unittest.TestCase):
     def test_tool_payloads_are_clipped_and_compaction_is_explicit(self):
         tool = zcode.normalize_trace_event({

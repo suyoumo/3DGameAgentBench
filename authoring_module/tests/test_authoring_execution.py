@@ -1701,6 +1701,57 @@ class AuthoringRecoveryTests(_AuthoringExecutionFixture):
         self.assertEqual(lane_projection["checkpoints"][0]["entry_path"], "rounds/cp1/index.html")
         self.assertIn("/rounds/cp1/index.html", lane_projection["checkpoints"][0]["preview_url"])
 
+    def test_restart_revalidates_browser_failure_without_rerunning_zcode(self):
+        from arena_authoring.models import AuthoringLane, AuthoringLaneExecution, AuthoringRoundAttempt
+        from arena_authoring.services import authoring_execution
+
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        workspace, _ = authoring_execution._lane_paths(lane_set["id"], lane["ordinal"])
+        entry = workspace / "rounds" / "cp1" / "index.html"
+        entry.parent.mkdir(parents=True)
+        entry.write_text("<!doctype html><canvas></canvas>", encoding="utf-8")
+
+        async def seed_and_recover():
+            async with self.sessions() as session:
+                stored_lane = await session.get(AuthoringLane, lane["id"])
+                stored_lane.adapter_snapshot_json = {
+                    **stored_lane.adapter_snapshot_json,
+                    "execution_mode": "zcode_session",
+                }
+                execution = AuthoringLaneExecution(
+                    lane_id=lane["id"], status="failed", next_round_position=1,
+                    active_attempt_id=None, state_generation=2,
+                )
+                attempt = AuthoringRoundAttempt(
+                    lane_id=lane["id"], round_position=1, attempt_ordinal=1,
+                    status="failed", prompt_sha256="0" * 64,
+                    adapter_id=self.adapter.id, adapter_version="fixture-cli 1.0",
+                    environment_policy_id="fixture-policy", owner_token="browser-owner",
+                    exit_code=0, terminal_reason="browser_validation_failed",
+                )
+                session.add_all((execution, attempt))
+                await session.commit()
+            with patch(
+                "arena_authoring.services.zcode.validate_rendered_checkpoint",
+                new=AsyncMock(return_value={"ok": True, "canvas": {"backend": "webgl"}}),
+            ) as validate:
+                async with self.sessions() as session:
+                    await authoring_execution.recover_authoring_execution(session)
+                self.assertEqual(validate.await_count, 1)
+            async with self.sessions() as session:
+                return await authoring_execution.get_execution_projection(
+                    session,
+                    draft["id"],
+                    lane_set["id"],
+                )
+
+        lane_projection = asyncio.run(seed_and_recover())["lanes"][0]
+        self.assertEqual(lane_projection["status"], "succeeded")
+        self.assertEqual(lane_projection["next_round_position"], 2)
+        self.assertEqual(lane_projection["attempts"][0]["status"], "succeeded")
+        self.assertEqual(len(lane_projection["checkpoints"]), 1)
+
     def test_restart_marks_orphan_interrupted_and_resumes_last_valid_checkpoint(self):
         from arena_authoring.models import AuthoringLaneExecution, AuthoringRoundAttempt
         from arena_authoring.services import authoring_execution

@@ -362,23 +362,55 @@ async def validate_rendered_checkpoint(
                 )
                 await page.goto(url, wait_until="load", timeout=timeout_ms)
                 await page.wait_for_function(
-                    "() => window.__arena_state !== undefined",
+                    """() => [...document.querySelectorAll('canvas')].some(canvas => {
+                        if (canvas.width <= 0 || canvas.height <= 0) return false;
+                        try {
+                            if (canvas.getContext('webgl2') || canvas.getContext('webgl')) return true;
+                        } catch {}
+                        try { return !!(navigator.gpu && canvas.getContext('webgpu')); }
+                        catch { return false; }
+                    })""",
                     timeout=timeout_ms,
                 )
-                initial_state = await page.evaluate(
-                    "() => JSON.parse(JSON.stringify(window.__arena_state))",
-                )
+                initial_state = await page.evaluate("""() => {
+                    if (window.__arena_state === undefined) {
+                        return {available: false, value: null, error: null};
+                    }
+                    try {
+                        return {
+                            available: true,
+                            value: JSON.parse(JSON.stringify(window.__arena_state)),
+                            error: null,
+                        };
+                    } catch (error) {
+                        return {available: true, value: null, error: String(error)};
+                    }
+                }""")
                 canvas = await page.evaluate("""() => {
                     const canvases = [...document.querySelectorAll('canvas')];
-                    const webgl = canvases.find(canvas => {
-                        try { return !!(canvas.getContext('webgl2') || canvas.getContext('webgl')); }
-                        catch { return false; }
+                    const backends = canvases.map(canvas => {
+                        try {
+                            if (canvas.getContext('webgl2') || canvas.getContext('webgl')) {
+                                return {canvas, backend: 'webgl'};
+                            }
+                        } catch {}
+                        try {
+                            if (navigator.gpu && canvas.getContext('webgpu')) {
+                                return {canvas, backend: 'webgpu'};
+                            }
+                        } catch {}
+                        return {canvas, backend: null};
                     });
-                    const selected = webgl || canvases.sort((a, b) => b.width * b.height - a.width * a.height)[0];
+                    const rendered = backends.find(item => item.backend);
+                    const selected = rendered || backends.sort(
+                        (a, b) => b.canvas.width * b.canvas.height - a.canvas.width * a.canvas.height
+                    )[0];
                     return selected ? {
-                        width: selected.width,
-                        height: selected.height,
-                        webgl: !!webgl,
+                        width: selected.canvas.width,
+                        height: selected.canvas.height,
+                        backend: selected.backend,
+                        webgl: selected.backend === 'webgl',
+                        webgpu: selected.backend === 'webgpu',
                         count: canvases.length,
                     } : null;
                 }""")
@@ -394,9 +426,20 @@ async def validate_rendered_checkpoint(
                 await page.keyboard.down("KeyW")
                 await page.wait_for_timeout(300)
                 await page.keyboard.up("KeyW")
-                after_key_state = await page.evaluate(
-                    "() => JSON.parse(JSON.stringify(window.__arena_state))",
-                )
+                after_key_state = await page.evaluate("""() => {
+                    if (window.__arena_state === undefined) {
+                        return {available: false, value: null, error: null};
+                    }
+                    try {
+                        return {
+                            available: true,
+                            value: JSON.parse(JSON.stringify(window.__arena_state)),
+                            error: null,
+                        };
+                    } catch (error) {
+                        return {available: true, value: null, error: String(error)};
+                    }
+                }""")
                 await page.screenshot(path=str(screenshot_path))
                 await context.close()
             finally:
@@ -404,7 +447,7 @@ async def validate_rendered_checkpoint(
         evidence.update({
             "ok": bool(
                 isinstance(canvas, dict)
-                and canvas.get("webgl")
+                and canvas.get("backend") in {"webgl", "webgpu"}
                 and int(canvas.get("width") or 0) > 0
                 and int(canvas.get("height") or 0) > 0
                 and int(frames or 0) >= 5
@@ -414,8 +457,14 @@ async def validate_rendered_checkpoint(
             ),
             "canvas": canvas,
             "frames_750ms": frames,
-            "state_initial": _clip(initial_state, 4000),
-            "state_after_w": _clip(after_key_state, 4000),
+            "state_available": bool(initial_state.get("available")),
+            "state_initial": _clip(initial_state.get("value"), 4000),
+            "state_after_w": _clip(after_key_state.get("value"), 4000),
+            "state_capture_errors": [
+                _clip(item, 300)
+                for item in (initial_state.get("error"), after_key_state.get("error"))
+                if item
+            ],
             "console_errors": console_errors[:8],
             "page_errors": page_errors[:8],
             "failed_requests": failed_requests[:8],
