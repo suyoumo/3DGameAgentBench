@@ -40,6 +40,17 @@ EVENT_LIMIT = 2000
 TRACE_TEXT_CAP = 800
 RUNTIME_API_KEY_ENV = "ARENA_ZCODE_RUNTIME_API_KEY"
 DEFAULT_CONFIG_PATH = Path("~/.zcode/cli/config.json")
+RETRYABLE_TURN_REASONS = frozenset({
+    "model_network_error",
+    "model_rate_limited",
+    "model_request_timeout",
+    "model_server_error",
+    "network_error",
+    "provider_overloaded",
+    "rate_limited",
+    "server_error",
+    "timeout",
+})
 DEFAULT_BROWSER_EXECUTABLES = (
     Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
     Path("/Applications/Chromium.app/Contents/MacOS/Chromium"),
@@ -70,6 +81,10 @@ class ZcodeTurn:
     @property
     def succeeded(self) -> bool:
         return self.reason == "success"
+
+    @property
+    def retryable(self) -> bool:
+        return self.reason.strip().lower() in RETRYABLE_TURN_REASONS
 
 
 @dataclass(frozen=True, slots=True)

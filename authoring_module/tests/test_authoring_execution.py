@@ -371,7 +371,7 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
         self.assertEqual(observed[0]["mode_id"], "agent-full-access")
         self.assertEqual(observed[0]["state_directory"].name, "state")
 
-    def test_zcode_backend_reuses_session_client_and_records_turn_trace(self):
+    def test_zcode_backend_reuses_session_client_retries_rate_limits_and_records_turn_trace(self):
         from arena_authoring.services import zcode
 
         adapter = dataclasses.replace(
@@ -391,16 +391,27 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
         observed = []
 
         class FakeClient:
+            successful_rounds = 0
+
             async def run_round(self, **kwargs):
                 observed.append(kwargs)
-                target = kwargs["workspace"] / "rounds" / f"cp{len(observed)}"
+                if len(observed) == 1:
+                    return zcode.ZcodeTurn(
+                        text="provider temporarily rate limited",
+                        reason="model_rate_limited",
+                        session_id="sess_fixture_zcode",
+                        final_seq=9,
+                        trace=({"seq": 9, "event": "turn.failed"},),
+                    )
+                self.successful_rounds += 1
+                target = kwargs["workspace"] / "rounds" / f"cp{self.successful_rounds}"
                 target.mkdir(parents=True)
                 (target / "index.html").write_text(
-                    f"<!doctype html><title>zcode round {len(observed)}</title>",
+                    f"<!doctype html><title>zcode round {self.successful_rounds}</title>",
                     encoding="utf-8",
                 )
                 return zcode.ZcodeTurn(
-                    text=f"Built through ZCode round {len(observed)}.",
+                    text=f"Built through ZCode round {self.successful_rounds}.",
                     reason="success",
                     session_id="sess_fixture_zcode",
                     final_seq=len(observed) * 10,
@@ -425,6 +436,9 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
         ) as validate_render, patch(
             "arena_authoring.services.authoring_execution._run_owned_process",
             new=AsyncMock(side_effect=AssertionError("direct CLI must not run")),
+        ), patch(
+            "arena_authoring.services.authoring_execution._retry_pause",
+            new=AsyncMock(),
         ):
             draft = self.client.post("/api/drafts").json()
             rounds = [{
@@ -470,10 +484,12 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
             terminal = self.wait_for_lane_status(saved, lane_set, lane["id"])
             self.assertEqual(terminal["status"], "succeeded")
 
-        self.assertEqual(len(observed), 2)
+        self.assertEqual(len(observed), 3)
         self.assertIn("ZCODE-EXACT-FIRST-MESSAGE", observed[0]["prompt"])
-        self.assertNotIn("ZCODE-EXACT-FIRST-MESSAGE", observed[1]["prompt"])
-        self.assertIn("This is one continuing conversation", observed[1]["prompt"])
+        self.assertIn("Continue the interrupted turn", observed[1]["prompt"])
+        self.assertTrue(observed[1]["attempt_id"].endswith("-retry-1"))
+        self.assertNotIn("ZCODE-EXACT-FIRST-MESSAGE", observed[2]["prompt"])
+        self.assertIn("This is one continuing conversation", observed[2]["prompt"])
         self.assertEqual(observed[0]["state_directory"].name, "state")
         self.assertEqual(validate_render.await_count, 2)
         for attempt in terminal["attempts"]:
@@ -482,6 +498,20 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
             self.assertIn('"type": "arena_zcode_trace"', log)
             self.assertIn('"session_id": "sess_fixture_zcode"', log)
             self.assertIn('"type": "arena_browser_validation"', log)
+        attempt_logs = [
+            (
+                self.root
+                / "sandbox"
+                / "authoring-lanes"
+                / lane_set["id"]
+                / "lane-1"
+                / "logs"
+                / f"attempt-{attempt['id']}.jsonl"
+            ).read_text(encoding="utf-8")
+            for attempt in terminal["attempts"]
+        ]
+        retry_log = next(log for log in attempt_logs if '"type": "arena_retry"' in log)
+        self.assertIn('"reason": "model_rate_limited"', retry_log)
 
 
 class AuthoringExecutionProjectionDefaultsTests(_AuthoringExecutionFixture):

@@ -476,8 +476,13 @@ def _accepted_turn_continuation_prompt() -> str:
     )
 
 
-async def _retry_pause(retry_number: int) -> None:
-    await asyncio.sleep(min(2 ** (retry_number - 1), 4))
+async def _retry_pause(
+    retry_number: int,
+    *,
+    base_seconds: int = 1,
+    maximum_seconds: int = 4,
+) -> None:
+    await asyncio.sleep(min(base_seconds * 2 ** (retry_number - 1), maximum_seconds))
 
 
 async def _run_owned_process(
@@ -883,14 +888,24 @@ async def _run_attempt(
         def set_output(snapshot: tuple[list[str], int, int, bool]) -> None:
             live.log_snapshot = snapshot
 
-        async def record_retry(retry_number: int, reason: str) -> None:
+        async def record_retry(
+            retry_number: int,
+            reason: str,
+            *,
+            base_seconds: int = 1,
+            maximum_seconds: int = 4,
+        ) -> None:
             write_full_log(json.dumps({
                 "type": "arena_retry",
                 "retry_number": retry_number,
                 "retry_limit": settings.authoring_attempt_retry_count,
                 "reason": reason,
             }, ensure_ascii=False))
-            await _retry_pause(retry_number)
+            await _retry_pause(
+                retry_number,
+                base_seconds=base_seconds,
+                maximum_seconds=maximum_seconds,
+            )
 
         if execution_mode == "cursor_cloud":
             def set_remote(remote: tuple[str, str, str] | None) -> None:
@@ -988,44 +1003,69 @@ async def _run_attempt(
                 model_id = selected_model_id or "GLM-5.3-Flash"
                 turn = None
                 client = None
-                for reconnect in range(2):
-                    try:
-                        client = await zcode.zcode_client(
-                            binary=binary,
-                            provider_key=provider_key,
-                            model_id=model_id,
-                            environment=env,
-                        )
-                        turn = await client.run_round(
-                            lane_id=lane_id,
-                            attempt_id=attempt_id,
-                            workspace=workspace,
-                            state_directory=state_directory,
-                            prompt=prompt,
-                            inactivity_seconds=settings.authoring_attempt_wall_timeout_seconds,
-                        )
+                for retry_number in range(settings.authoring_attempt_retry_count + 1):
+                    retry_attempt_id = (
+                        attempt_id
+                        if retry_number == 0
+                        else f"{attempt_id}-retry-{retry_number}"
+                    )
+                    retry_turn_prompt = (
+                        prompt
+                        if retry_number == 0
+                        else _accepted_turn_continuation_prompt()
+                    )
+                    for reconnect in range(2):
+                        try:
+                            client = await zcode.zcode_client(
+                                binary=binary,
+                                provider_key=provider_key,
+                                model_id=model_id,
+                                environment=env,
+                            )
+                            turn = await client.run_round(
+                                lane_id=lane_id,
+                                attempt_id=retry_attempt_id,
+                                workspace=workspace,
+                                state_directory=state_directory,
+                                prompt=retry_turn_prompt,
+                                inactivity_seconds=settings.authoring_attempt_wall_timeout_seconds,
+                            )
+                            break
+                        except zcode.ZcodeError as error:
+                            if reconnect == 0 and error.code in {"service_unreachable", "zcode_protocol_timeout"}:
+                                if client is not None:
+                                    await zcode.restart_zcode_service(client)
+                                continue
+                            raise AuthoringExecutionError(error.code) from error
+                    assert turn is not None
+                    for entry in turn.trace:
+                        write_full_log(json.dumps({"type": "arena_zcode_trace", **entry}, ensure_ascii=False))
+                    write_full_log(json.dumps({
+                        "type": "arena_zcode_turn",
+                        "session_id": turn.session_id,
+                        "provider": provider_key,
+                        "model": model_id,
+                        "seq": turn.final_seq,
+                        "reason": turn.reason,
+                        "retry_number": retry_number,
+                        "token_count": turn.token_count,
+                        "history_round_count": turn.history_round_count,
+                        "context_used": turn.context_used,
+                        "context_window": turn.context_window,
+                    }, ensure_ascii=False))
+                    if turn.succeeded or not turn.retryable or retry_number >= settings.authoring_attempt_retry_count:
                         break
-                    except zcode.ZcodeError as error:
-                        if reconnect == 0 and error.code in {"service_unreachable", "zcode_protocol_timeout"}:
-                            if client is not None:
-                                await zcode.restart_zcode_service(client)
-                            continue
-                        raise AuthoringExecutionError(error.code) from error
+                    # The official CLI already honors Retry-After and performs
+                    # its own model-request retries.  This outer retry is only
+                    # the exhausted-turn fallback, so wait longer and continue
+                    # inside the same persisted Lane conversation/workspace.
+                    await record_retry(
+                        retry_number + 1,
+                        turn.reason,
+                        base_seconds=5,
+                        maximum_seconds=60,
+                    )
                 assert turn is not None
-                for entry in turn.trace:
-                    write_full_log(json.dumps({"type": "arena_zcode_trace", **entry}, ensure_ascii=False))
-                write_full_log(json.dumps({
-                    "type": "arena_zcode_turn",
-                    "session_id": turn.session_id,
-                    "provider": provider_key,
-                    "model": model_id,
-                    "seq": turn.final_seq,
-                    "reason": turn.reason,
-                    "token_count": turn.token_count,
-                    "history_round_count": turn.history_round_count,
-                    "context_used": turn.context_used,
-                    "context_window": turn.context_window,
-                }, ensure_ascii=False))
                 text = turn.text
                 log_lines = [text] if text else []
                 result = (
