@@ -274,7 +274,7 @@ AUTHORING_ADAPTER_SETUP_GUIDES: dict[str, AuthoringAdapterSetupGuide] = {
         install_commands=("安装 ZCode Desktop；Arena 直接复用桌面应用内置的 zcode.cjs runtime。",),
         configuration_steps=(
             "在 ZCode Desktop 中选择 Bigmodel API Key Provider，并配置有效 API Key。",
-            "默认读取 ~/.zcode/v2/config.json；可用 ARENA_ZCODE_CONFIG 和 ARENA_ZCODE_PROVIDER 显式覆盖。",
+            "默认读取 ~/.zcode/cli/config.json；可用 ARENA_ZCODE_CONFIG 和 ARENA_ZCODE_PROVIDER 显式覆盖。",
         ),
         verification_commands=(f"{ZCODE_CLI_BINARY} version",),
         notes=("批量运行使用持久化 app-server 会话；不会把 API Key 写入 Prompt 或 trace。",),
