@@ -53,6 +53,11 @@ uv run arena-authoring-batch import ROOT_PATH --harness HARNESS_ID
 冻结为不可变 Checkpoint。`rounds/cpN/` 不是模型交付目录，另建逐轮页面或未修改现有
 产品都不会被接受为成功轮次。
 
+正常续轮始终沿用当前会话。重建历史轮次时，Arena 先把共享工作区恢复到所选前序
+Checkpoint，再创建新的会话分支，只向它重放该 Checkpoint 之前的有效对话，避免被
+已废弃的后续轮次污染。进程失败会恢复前序 Checkpoint，并在重试时采用同样的新分支；
+超时或服务重启造成的中断则保留现场和会话，以便续传未完成的同一轮。
+
 ## 嵌入宿主
 
 安装后通过 `arena.plugins` entry point 发现插件。推荐由宿主启动独立 sidecar 进程，

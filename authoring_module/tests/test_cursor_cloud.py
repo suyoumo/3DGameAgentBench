@@ -5,6 +5,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 
@@ -101,6 +102,35 @@ class CursorCloudArtifactTests(unittest.TestCase):
             for name in ("../../../escape.txt", "rounds/cp1/index.html"):
                 with self.subTest(name=name), self.assertRaises(cursor_cloud.CursorCloudError):
                     cursor_cloud.extract_round_artifact(self._archive({name: b"bad"}), workspace, 2, 1024)
+
+    def test_rebuild_forgets_the_old_agent_and_creates_a_fresh_one(self):
+        async def exercise():
+            with tempfile.TemporaryDirectory() as temporary:
+                workspace = Path(temporary) / "lane" / "workspace"
+                workspace.mkdir(parents=True)
+                cursor_cloud._write_agent_id(workspace, "bc-old-agent")
+                payload = self._archive({"index.html": b"rebuilt"})
+                client = MagicMock()
+                client.create_agent = AsyncMock(return_value=("bc-new-agent", "run-new"))
+                client.create_run = AsyncMock(side_effect=AssertionError("old Agent must not receive the rebuilt round"))
+                client.stream_run = AsyncMock(return_value="FINISHED")
+                client.download_round_artifact = AsyncMock(return_value=payload)
+                client.cancel_run = AsyncMock()
+                client.close = AsyncMock()
+                with patch.object(cursor_cloud, "api_key", return_value="secret"), patch.object(
+                    cursor_cloud, "CursorCloudClient", return_value=client,
+                ):
+                    result = await cursor_cloud.run_round(
+                        workspace, "replay through cp1", 2, 1024, 1024,
+                        lambda _output: None, lambda _remote: None,
+                        fresh_session=True,
+                    )
+                self.assertEqual(result[0], 0)
+                client.create_agent.assert_awaited_once()
+                client.create_run.assert_not_awaited()
+                self.assertEqual(cursor_cloud._read_agent_id(workspace), "bc-new-agent")
+
+        asyncio.run(exercise())
 
 
 if __name__ == "__main__":

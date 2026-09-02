@@ -227,6 +227,14 @@ def _write_agent_id(workspace: Path, agent_id: str) -> None:
     os.replace(temporary, state)
 
 
+def clear_session_state(workspace: Path) -> None:
+    """Forget the prior cloud Agent when a checkpoint rebuild starts a new branch."""
+    try:
+        _state_path(workspace).unlink(missing_ok=True)
+    except OSError as error:
+        raise CursorCloudError("cursor_backend_artifact_invalid") from error
+
+
 def extract_round_artifact(payload: bytes, workspace: Path, position: int, max_bytes: int) -> None:
     staging = workspace.parent / "state" / f"cursor-artifact-{uuid.uuid4().hex}"
     total = 0
@@ -312,7 +320,7 @@ def _log_event(event_name: str, payload: object, agent_id: str) -> str | None:
     return None
 
 
-async def run_round(workspace: Path, prompt: str, position: int, max_bytes: int, log_max_bytes: int, on_output, on_remote, model_id: str | None = None) -> tuple[int, list[str], int, int, bool]:
+async def run_round(workspace: Path, prompt: str, position: int, max_bytes: int, log_max_bytes: int, on_output, on_remote, model_id: str | None = None, fresh_session: bool = False) -> tuple[int, list[str], int, int, bool]:
     key = api_key()
     if key is None:
         raise CursorCloudError("authentication_required")
@@ -339,6 +347,8 @@ async def run_round(workspace: Path, prompt: str, position: int, max_bytes: int,
             on_output((list(lines), line_count, retained_bytes, truncated))
 
     try:
+        if fresh_session:
+            clear_session_state(workspace)
         agent_id = _read_agent_id(workspace)
         full_prompt = cloud_prompt(prompt, position)
         if agent_id is None:

@@ -13,6 +13,7 @@ from acp.schema import ClientCapabilities, Implementation
 from arena_authoring.services.acp_runtime import (
     AcpProviderError,
     ArenaAcpClient as _ArenaAcpClient,
+    clear_session_state as _clear_session_state,
     configure_session as _configure_session,
     discover_models,
     read_session_id as _read_session_id,
@@ -100,6 +101,7 @@ async def _start_session(
     wall_timeout_seconds: int,
     log_max_bytes: int,
     resume_interrupted: bool,
+    fresh_session: bool,
 ) -> _AcpSession:
     tree = await start_owned_process(OwnedProcessSpec(
         binary=binary,
@@ -121,13 +123,13 @@ async def _start_session(
             client_info=Implementation(name="threejs-arena", title="Three.js Arena", version="0.1.0"),
         )
         saved_session_id = None
-        if resume_interrupted:
+        if resume_interrupted and not fresh_session:
             saved_session_id = _read_session_id(
                 state_directory,
                 adapter_identity,
                 round_position,
             )
-        if saved_session_id is None:
+        if saved_session_id is None and not fresh_session:
             saved_session_id = _read_session_id(
                 state_directory,
                 adapter_identity,
@@ -144,7 +146,7 @@ async def _start_session(
             )
             session_id = saved_session_id
         else:
-            if round_position != 1:
+            if round_position != 1 and not fresh_session:
                 raise AcpProviderError("acp_session_missing")
             response = await connection.new_session(cwd=str(workspace.resolve()), mcp_servers=[])
             session_id = response.session_id
@@ -208,11 +210,18 @@ async def run_round(
     on_event: Callable[[dict[str, Any]], None],
     on_handle: Callable[[AcpRunHandle | None], None],
     resume_interrupted: bool = False,
+    fresh_session: bool = False,
 ) -> str:
     """Send one prompt on the Lane's live native ACP conversation."""
     key = str(state_directory.resolve())
     session = _SESSIONS.get(key)
     try:
+        if fresh_session:
+            if session is not None:
+                _SESSIONS.pop(key, None)
+                await session.close()
+                session = None
+            _clear_session_state(state_directory)
         if session is not None and (
             session.closed
             or session.adapter_identity != adapter_identity
@@ -240,6 +249,7 @@ async def run_round(
                 wall_timeout_seconds=wall_timeout_seconds,
                 log_max_bytes=log_max_bytes,
                 resume_interrupted=resume_interrupted,
+                fresh_session=fresh_session,
             )
             _SESSIONS[key] = session
         session.client.set_event_sink(on_event)

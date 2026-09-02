@@ -31,7 +31,7 @@ from arena_authoring.models import (
     AuthoringRoundAttempt,
 )
 from arena_authoring.config import SESSION_EXECUTION_MODES, settings
-from arena_authoring.services import acp_provider, authoring_adapters, authoring_checkpoints, authoring_lanes, cursor_cloud
+from arena_authoring.services import acp_provider, authoring_adapters, authoring_checkpoints, authoring_lanes, authoring_sessions, cursor_cloud
 from arena_authoring.services.harness_invocation import resolve_command
 from arena_authoring.services.owned_process import OwnedProcessSpec, OwnedProcessTree, start_owned_process
 
@@ -886,6 +886,8 @@ async def _run_attempt(
     prompt: str,
     retry_prompt: str,
     resume_interrupted: bool,
+    fresh_session: bool,
+    session_branch_id: str,
     state_directory: Path,
     adapter_identity: str,
     acp_model_id: str | None,
@@ -903,6 +905,23 @@ async def _run_attempt(
     # whatever the process produced before the failure instead of only its reason code.
     result: tuple[int | None, list[str], int, int, bool] | None = None
     full_log = None
+
+    async def restore_nonresumable_failure() -> None:
+        predecessor = None
+        if predecessor_checkpoint_id is not None:
+            async with sessions() as rollback_db:
+                predecessor = await rollback_db.scalar(select(AuthoringCheckpoint).where(
+                    AuthoringCheckpoint.id == predecessor_checkpoint_id,
+                    AuthoringCheckpoint.lane_id == lane_id,
+                    AuthoringCheckpoint.publish_state == "ready",
+                ))
+        if predecessor is not None:
+            _restore_checkpoint(workspace, checkpoints, predecessor, seed=True)
+        elif round_position == 1:
+            _reset_workspace(workspace)
+        if execution_mode in SESSION_EXECUTION_MODES:
+            authoring_sessions.rebase(state_directory, lane_id)
+
     try:
         full_log_path.parent.mkdir(parents=True, exist_ok=True)
         full_log = full_log_path.open("x", encoding="utf-8", newline="\n")
@@ -968,11 +987,10 @@ async def _run_attempt(
                         settings.authoring_log_max_bytes,
                         set_output, set_remote,
                     )
-                    result = (
-                        await cursor_cloud.run_round(*arguments, model_id=selected_model_id)
-                        if selected_model_id is not None
-                        else await cursor_cloud.run_round(*arguments)
-                    )
+                    optional = {"fresh_session": True} if fresh_session and retry_number == 0 else {}
+                    if selected_model_id is not None:
+                        optional["model_id"] = selected_model_id
+                    result = await cursor_cloud.run_round(*arguments, **optional)
                     break
                 except cursor_cloud.CursorCloudError as error:
                     if retry_number >= settings.authoring_attempt_retry_count or error.code not in {
@@ -1021,6 +1039,7 @@ async def _run_attempt(
                         on_event=record_event,
                         on_handle=set_acp,
                         resume_interrupted=resume_interrupted or retry_number > 0,
+                        fresh_session=fresh_session and retry_number == 0,
                     )
                     lines, line_count, byte_count, truncated = collector.finish()
                     result = (0, lines, line_count, byte_count, truncated)
@@ -1147,7 +1166,7 @@ async def _run_attempt(
 
                 set_tree(None)
                 preset = dsh_preset or "standard"
-                session_id = dsh_web.lane_session_id(lane_id)
+                session_id = dsh_web.lane_session_id(lane_id, session_branch_id)
                 client = None
                 since_seq = -1
                 prompt_sent = False
@@ -1303,7 +1322,7 @@ async def _run_attempt(
                 file_count=file_count,
                 publish_state="ready",
             )
-            await _write_terminal(
+            written = await _write_terminal(
                 db,
                 lane_id=lane_id,
                 attempt_id=attempt_id,
@@ -1315,9 +1334,15 @@ async def _run_attempt(
                 checkpoint=checkpoint,
                 process_result=result,
             )
+            if written:
+                with contextlib.suppress(OSError):
+                    authoring_sessions.mark_replayed(state_directory, lane_id, session_branch_id)
     except asyncio.CancelledError:
         raise
     except AuthoringExecutionError as error:
+        if error.code != "wall_timeout":
+            with contextlib.suppress(AuthoringExecutionError, OSError):
+                await restore_nonresumable_failure()
         async with sessions() as db:
             await _write_terminal(
                 db,
@@ -1342,6 +1367,8 @@ async def _run_attempt(
                 full_log.flush()
         except Exception:
             pass
+        with contextlib.suppress(AuthoringExecutionError, OSError):
+            await restore_nonresumable_failure()
         async with sessions() as db:
             await _write_terminal(
                 db,
@@ -1370,6 +1397,7 @@ async def start_round_attempt(
     *,
     workspace_prepared: bool = False,
     resume_interrupted: bool = False,
+    fresh_session: bool = False,
 ) -> dict:
     lane_set, lane = await _load_lane(db, draft_id, lane_set_id, lane_id)
     if lane_set.draft_revision != expected_draft_revision:
@@ -1391,16 +1419,23 @@ async def start_round_attempt(
     lane_snapshot = lane.adapter_snapshot_json if isinstance(lane.adapter_snapshot_json, dict) else {}
     history_in_session = lane_snapshot.get("execution_mode") in SESSION_EXECUTION_MODES
     resume_interrupted = resume_interrupted and history_in_session
+    state_directory = _lane_state_path(lane_set.id, lane.ordinal)
+    session_branch = (
+        authoring_sessions.rebase(state_directory, lane.id)
+        if fresh_session and history_in_session
+        else authoring_sessions.load(state_directory, lane.id)
+    )
+    replay_history = history_in_session and session_branch.replay_required and not resume_interrupted
+    fresh_session = replay_history
     base_prompt = await _prompt_with_history(
         db, lane_set, lane.id, round_position,
-        include_transcripts=not history_in_session,
+        include_transcripts=not history_in_session or replay_history,
     )
     retry_prompt = _interrupted_continuation_prompt(base_prompt)
     prompt = retry_prompt if resume_interrupted else base_prompt
     ordinal = (await db.scalar(select(func.count(AuthoringRoundAttempt.id)).where(AuthoringRoundAttempt.lane_id == lane.id, AuthoringRoundAttempt.round_position == round_position))) + 1
     predecessor = (await db.scalar(select(AuthoringCheckpoint).where(AuthoringCheckpoint.lane_id == lane.id, AuthoringCheckpoint.round_position == round_position - 1))) if round_position > 1 else None
     workspace, checkpoints = _lane_paths(lane_set.id, lane.ordinal)
-    state_directory = _lane_state_path(lane_set.id, lane.ordinal)
     if not workspace_prepared:
         try:
             if round_position == 1:
@@ -1437,7 +1472,7 @@ async def start_round_attempt(
         binary, argv, env, stdin = "", [], {}, None
     elif execution_mode in {"local_process", "native_cli_session", "dsh_session", "zcode_session"}:
         native_session_id = (
-            lane.id
+            session_branch.id
             if execution_mode == "native_cli_session"
             else None
         )
@@ -1474,6 +1509,8 @@ async def start_round_attempt(
         prompt=prompt,
         retry_prompt=retry_prompt,
         resume_interrupted=resume_interrupted,
+        fresh_session=fresh_session,
+        session_branch_id=session_branch.id,
         state_directory=state_directory,
         adapter_identity=f"{lane.adapter_id}@{lane.adapter_version}",
         acp_model_id=snapshot.get("acp_model_id"),
@@ -1610,7 +1647,9 @@ async def rebuild_round(
         raise AuthoringExecutionError("workspace_invalid") from error
     return await start_round_attempt(
         db, draft_id, lane_set.id, lane.id, round_position,
-        expected_draft_revision, expected_state_generation + 1, workspace_prepared=True,
+        expected_draft_revision, expected_state_generation + 1,
+        workspace_prepared=True,
+        fresh_session=(lane.adapter_snapshot_json or {}).get("execution_mode") in SESSION_EXECUTION_MODES,
     )
 
 
