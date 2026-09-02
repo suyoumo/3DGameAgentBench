@@ -1,0 +1,598 @@
+import asyncio
+import io
+import json
+import zipfile
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from annotator_app.bundle import UniqueNames, safe_segment
+from annotator_app.config import settings
+from annotator_app.database import Base, get_db
+from annotator_app.main import app, preview_app
+import annotator_app.routers.annotation as annotation_router
+
+
+@pytest.fixture()
+def annotation_clients(tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    packs_dir = data_dir / "annotation_packs"
+    evidence_dir = data_dir / "annotation_evidence"
+    data_dir.mkdir()
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/test.db")
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def setup():
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+    asyncio.run(setup())
+
+    async def override_db():
+        async with sessions() as session:
+            yield session
+
+    monkeypatch.setattr(settings, "data_dir", data_dir)
+    monkeypatch.setattr(annotation_router, "PACKS_DIR", packs_dir)
+    monkeypatch.setattr(annotation_router, "EVIDENCE_DIR", evidence_dir)
+    app.dependency_overrides[get_db] = override_db
+    try:
+        yield TestClient(app), TestClient(preview_app), packs_dir, evidence_dir
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        asyncio.run(engine.dispose())
+
+
+def sample_zip(*, task_names: tuple[str, ...] = ("task_demo",)) -> bytes:
+    build = "001-model-demo"
+    package = {
+        "format": "arena-authoring-task-package",
+        "builds": [{"adapter_id": "model+demo", "number": 1, "path": f"builds/{build}", "rounds": 1, "checkpoints": 1}],
+    }
+    rounds = {"rounds": [{
+        "id": "round-id", "position": 0, "prompt": "Build it", "turn_type": "build",
+        "scoring_points": [{
+            "id": "point-uuid", "point_id": "r1-play", "position": 0,
+            "category": "new", "operation": "Press W", "expected_result": "Player moves",
+        }],
+    }]}
+    checkpoint = {"entry_path": "rounds/cp1/index.html", "round_position": 1}
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as archive:
+        root = "交付包"
+
+        def add(name, data):
+            info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
+            archive.writestr(info, data)
+
+        for task in task_names:
+            add(f"{root}/{task}/package.json", json.dumps(package))
+            add(f"{root}/{task}/task.json", json.dumps({"title": f"Demo {task}"}))
+            add(f"{root}/{task}/rounds-and-scoring.json", json.dumps(rounds))
+            add(f"{root}/{task}/builds/{build}/checkpoints/cp1/checkpoint.json", json.dumps(checkpoint))
+            add(
+                f"{root}/{task}/builds/{build}/checkpoints/cp1/game/rounds/cp1/index.html",
+                "<html><body><canvas></canvas><script src='../../assets/_shared/three/build/three.min.js'></script></body></html>",
+            )
+            add(
+                f"{root}/{task}/builds/{build}/checkpoints/cp1/game/assets/_shared/three/build/three.min.js",
+                "window.THREE={};",
+            )
+            add(f"__MACOSX/{root}/{task}/._package.json", b"junk")
+        add(f"{root}/.DS_Store", b"junk")
+    return output.getvalue()
+
+
+def import_sample(client):
+    response = client.post(
+        "/api/annotation/import-zip",
+        files={"file": ("sample.zip", sample_zip(), "application/zip")},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_import_list_detail_and_duplicate(annotation_clients):
+    client, _, packs_dir, _ = annotation_clients
+    pack = import_sample(client)
+    assert pack["task_count"] == 1
+    assert pack["model_count"] == 1
+    assert not list(packs_dir.rglob(".DS_Store"))
+    assert not list(packs_dir.rglob("._*"))
+
+    rows = client.get("/api/annotation/packs").json()
+    assert [row["id"] for row in rows] == [pack["id"]]
+    detail = client.get(f"/api/annotation/packs/{pack['id']}").json()
+    model = detail["tasks"][0]["models"][0]
+    assert model["adapter_id"] == "model+demo"
+    assert model["rounds"][0]["scoring_points"][0]["point_id"] == "r1-play"
+
+    duplicate = client.post(
+        "/api/annotation/import-zip",
+        files={"file": ("again.zip", sample_zip(), "application/zip")},
+    )
+    assert duplicate.status_code == 409
+
+
+def test_preview_game_assets_recorder_and_traversal(annotation_clients):
+    client, preview, _, _ = annotation_clients
+    pack = import_sample(client)
+    base = f"/annot/{pack['id']}/task_demo/001-model-demo/checkpoints/cp1/game"
+    html = preview.get(f"{base}/rounds/cp1/index.html?record=1")
+    assert html.status_code == 200
+    assert html.headers["content-type"].startswith("text/html")
+    assert "/annot-recorder.js" in html.text
+    assert preview.get(f"{base}/assets/_shared/three/build/three.min.js").status_code == 200
+    recorder = preview.get("/annot-recorder.js")
+    assert recorder.status_code == 200
+    assert "target.captureStream(30)" in recorder.text
+    assert "annotation-evidence" in recorder.text
+    assert "arena-popup-scoring" in recorder.text
+    assert "annotation-verdict-submit" in recorder.text
+    assert "event.origin === controlOrigin" in recorder.text
+    assert "录制时间太短" in recorder.text
+    assert "不通过需要先附截图或合格录屏" in recorder.text
+    assert preview.get(f"{base}/..%2Fcheckpoint.json").status_code in (403, 404)
+    assert client.get(f"{base}/rounds/cp1/index.html").status_code == 404
+
+
+def test_annotation_frontend_has_resize_fullscreen_and_popup_protocol():
+    static_dir = annotation_router.RECORDER_PATH.parent
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    recorder_js = (static_dir / "annot-recorder.js").read_text(encoding="utf-8")
+
+    for preset in ("small", "medium", "large", "fluid"):
+        assert f'data-size="{preset}"' in html
+    assert "annotation-resize-handle" in html
+    assert "annotation-fullscreen-btn" in html
+    assert "arena-annotation-viewport-v1" in app_js
+    assert "pointer-events: none" in (static_dir / "style.css").read_text(encoding="utf-8")
+    assert "window.open(annotationArtifactUrl(true, true), '_blank')" in app_js
+    assert "annotationPopups.set(popup, session)" in app_js
+    assert "event.origin !== trustedPreviewOrigin()" in app_js
+    assert "annotation-popup-ready" in app_js
+    assert "arena-popup-scoring" in recorder_js
+    assert "arena-popup-scoring-collapsed" in recorder_js
+    assert "event.origin === controlOrigin" in recorder_js
+
+
+def test_verdict_evidence_progress_and_export(annotation_clients):
+    client, _, _, evidence_dir = annotation_clients
+    pack = import_sample(client)
+    coordinate = {
+        "pack_id": pack["id"], "task_id": "task_demo", "model_build": "001-model-demo",
+        "round_position": 0, "scoring_point_id": "r1-play", "annotator_name": "Alice",
+    }
+    saved = client.put("/api/annotation/verdict", json={**coordinate, "verdict": "pass", "note": "moves"})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["verdict"] == "pass"
+
+    query = {"pack": pack["id"], "task": "task_demo", "model": "001-model-demo", "annotator": "Alice"}
+    loaded = client.get("/api/annotation/verdicts", params=query).json()
+    assert loaded["verdicts"][0]["note"] == "moves"
+
+    evidence = client.post(
+        "/api/annotation/evidence",
+        data={**coordinate, "kind": "inputlog", "duration_ms": "1250"},
+        files={"file": ("input.json", b'{"events":[{"type":"keydown","key":"w"}]}', "application/json")},
+    )
+    assert evidence.status_code == 200, evidence.text
+    item = evidence.json()
+    assert item["kind"] == "inputlog"
+    assert len(list(evidence_dir.rglob("*.json"))) == 1
+    assert client.get(item["url"]).content == b'{"events":[{"type":"keydown","key":"w"}]}'
+
+    progress = client.get("/api/annotation/progress", params={"pack": pack["id"], "annotator": "Alice"}).json()
+    assert progress == {"evaluated": 1, "total": 1, "percent": 100.0}
+    exported = client.get("/api/annotation/export", params={"pack_id": pack["id"], "annotator": "Alice"})
+    assert exported.status_code == 200
+    payload = exported.json()
+    assert payload["format"] == "threejs-arena-annotation-v1"
+    point = payload["tasks"][0]["models"][0]["rounds"][0]["scoring_points"][0]
+    assert point["verdict"] == "pass"
+    assert [point[key] for key in ("pack_id", "task_id", "model_build", "round_position", "scoring_point_id", "annotator_name")] == [
+        pack["id"], "task_demo", "001-model-demo", 0, "r1-play", "Alice",
+    ]
+    assert point["evidence"][0]["kind"] == "inputlog"
+    assert point["evidence"][0]["file_path"]
+    assert point["evidence"][0]["abs_path"]
+
+
+def test_bundle_safe_names_and_collisions():
+    assert safe_segment("中文/题目") == "unnamed"
+    assert safe_segment("a b///c") == "a-b-c"
+    names = UniqueNames()
+    assert [names.allocate(value) for value in ("中文", "中文", "a/b", "a b")] == [
+        "unnamed", "unnamed-2", "a-b", "a-b-2",
+    ]
+
+
+def test_export_bundle_is_self_contained_and_tolerates_missing_evidence(annotation_clients):
+    client, _, _, evidence_dir = annotation_clients
+    pack = import_sample(client)
+    coordinate = {
+        "pack_id": pack["id"], "task_id": "task_demo", "model_build": "001-model-demo",
+        "round_position": 0, "scoring_point_id": "r1-play", "annotator_name": "Alice 测试",
+    }
+    screenshot = client.post(
+        "/api/annotation/evidence", data={**coordinate, "kind": "screenshot"},
+        files={"file": ("proof.png", b"png-proof", "image/png")},
+    )
+    assert screenshot.status_code == 200, screenshot.text
+    screenshot_path = evidence_dir / screenshot.json()["file_path"]
+    valid_log = client.post(
+        "/api/annotation/evidence", data={**coordinate, "kind": "inputlog", "duration_ms": "4000"},
+        files={"file": ("input.json", b'{"events":[{"type":"keydown","key":"w"}]}', "application/json")},
+    )
+    assert valid_log.status_code == 200, valid_log.text
+    video = client.post(
+        "/api/annotation/evidence", data={**coordinate, "kind": "video", "duration_ms": "4000"},
+        files={"file": ("video.webm", b"video-evidence", "video/webm")},
+    )
+    assert video.status_code == 200, video.text
+    verdict = client.put(
+        "/api/annotation/verdict",
+        json={**coordinate, "verdict": "fail", "note": "按下 W 后角色完全没有移动反馈"},
+    )
+    assert verdict.status_code == 200, verdict.text
+    shot = client.post(
+        "/api/annotation/subjective/evidence",
+        data={"pack_id": pack["id"], "task_id": "task_demo", "model_build": "001-model-demo", "annotator_name": "Alice 测试"},
+        files={"file": ("representative.png", b"subjective-png", "image/png")},
+    )
+    assert shot.status_code == 200, shot.text
+    subjective = client.put("/api/annotation/subjective", json={
+        "pack_id": pack["id"], "task_id": "task_demo", "annotator_name": "Alice 测试",
+        "game_category": "动作", "dimensions": {
+            "visual": {"scores": {"001-model-demo": 5}, "reason": "画面完整"},
+            "audio": {"scores": {"001-model-demo": None}, "reason": "没有音频"},
+            "gameplay": {"scores": {"001-model-demo": 4}, "reason": "玩法完整"},
+            "controls": {"scores": {"001-model-demo": 3}, "reason": "控制可用"},
+            "appeal": {"scores": {"001-model-demo": 4}, "reason": "有吸引力"},
+        },
+        "screenshots": {"001-model-demo": shot.json()},
+        "conclusion": {"best_model": "001-model-demo", "best_reason": "整体最好"},
+    })
+    assert subjective.status_code == 200, subjective.text
+
+    screenshot_path.unlink()
+    response = client.get(
+        "/api/annotation/export-bundle",
+        params={"pack_id": pack["id"], "annotator": "Alice 测试"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "application/zip"
+    assert response.headers["x-annotation-large-bundle"] == "false"
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        names = archive.namelist()
+        root = names[0].split("/", 1)[0]
+        prefix = f"{root}/task_demo/001-model-demo/cp1"
+        assert f"{root}/README.md" in names
+        assert f"{root}/SUMMARY.md" in names
+        assert f"{root}/annotation.json" in names
+        assert f"{root}/task_demo/_task.md" in names
+        assert f"{root}/task_demo/_subjective/001-model-demo.png" in names
+        assert f"{prefix}/_prompt.md" in names
+        assert f"{prefix}/_round.md" in names
+        assert f"{prefix}/01-r1-play/verdict.json" in names
+        assert f"{prefix}/01-r1-play/02-video.webm" in names
+        assert f"{prefix}/01-r1-play/02-input.json" in names
+        assert f"{prefix}/01-r1-play/01-screenshot.png" not in names
+        document = json.loads(archive.read(f"{root}/annotation.json"))
+        point = document["tasks"][0]["models"][0]["rounds"][0]["scoring_points"][0]
+        assert document["bundle_version"] == "annotation-bundle-v1"
+        assert point["operation"] == "Press W"
+        assert point["expected_result"] == "Player moves"
+        assert point["evidence"][0]["missing"] is True
+        assert point["evidence"][0]["rel_path"].endswith("01-r1-play/01-screenshot.png")
+        for item in point["evidence"]:
+            if not item["missing"]:
+                assert f"{root}/{item['rel_path']}" in names
+        summary = archive.read(f"{root}/SUMMARY.md").decode()
+        round_md = archive.read(f"{prefix}/_round.md").decode()
+        readme = archive.read(f"{root}/README.md").decode()
+        prompt = archive.read(f"{prefix}/_prompt.md").decode()
+        assert "证据文件缺失" in summary
+        assert "不通过" in round_md and "Press W" in round_md and "Player moves" in round_md
+        assert "无需安装或运行标注器" in readme
+        assert "Build it" in prompt
+
+
+def test_selective_exports_filter_tasks_and_self_describe_scope(annotation_clients):
+    client, _, _, _ = annotation_clients
+    response = client.post(
+        "/api/annotation/import-zip",
+        files={"file": ("multi.zip", sample_zip(task_names=("task_one", "task_two")), "application/zip")},
+    )
+    assert response.status_code == 200, response.text
+    pack = response.json()
+    coordinate = {
+        "pack_id": pack["id"], "task_id": "task_one", "model_build": "001-model-demo",
+        "round_position": 0, "scoring_point_id": "r1-play", "annotator_name": "Alice",
+    }
+    assert client.put("/api/annotation/verdict", json={**coordinate, "verdict": "pass"}).status_code == 200
+
+    full = client.get("/api/annotation/export", params={"pack_id": pack["id"], "annotator": "Alice"})
+    assert full.status_code == 200
+    full_doc = full.json()
+    assert {task["task_id"] for task in full_doc["tasks"]} == {"task_one", "task_two"}
+    assert full_doc["scope"] == {
+        "selected_tasks": ["task_one", "task_two"], "omitted_tasks": [],
+        "total_tasks_in_pack": 2, "partial": False,
+    }
+    assert full_doc["progress"] == {"evaluated": 1, "total": 2, "percent": 50.0}
+
+    subset = client.get(
+        "/api/annotation/export",
+        params=[("pack_id", pack["id"]), ("annotator", "Alice"), ("tasks", "task_one")],
+    )
+    assert subset.status_code == 200, subset.text
+    subset_doc = subset.json()
+    assert [task["task_id"] for task in subset_doc["tasks"]] == ["task_one"]
+    assert subset_doc["scope"]["partial"] is True
+    assert subset_doc["scope"]["omitted_tasks"] == ["task_two"]
+    assert subset_doc["progress"] == {"evaluated": 1, "total": 1, "percent": 100.0}
+    assert "1of2tasks" in subset.headers["content-disposition"]
+
+    bundle = client.get(
+        "/api/annotation/export-bundle",
+        params=[("pack_id", pack["id"]), ("annotator", "Alice"), ("tasks", "task_one")],
+    )
+    assert bundle.status_code == 200, bundle.text
+    with zipfile.ZipFile(io.BytesIO(bundle.content)) as archive:
+        root = archive.namelist()[0].split("/", 1)[0]
+        names = archive.namelist()
+        assert f"{root}/task_one/_task.md" in names
+        assert not any(name.startswith(f"{root}/task_two/") for name in names)
+        summary = archive.read(f"{root}/SUMMARY.md").decode()
+        readme = archive.read(f"{root}/README.md").decode()
+        document = json.loads(archive.read(f"{root}/annotation.json"))
+        assert "本次导出 **1 题**（数据包共 2 题，选择性导出）" in summary
+        assert "`task_two`" in summary and "不在本次交付范围内" in summary
+        assert "选择性导出" in readme
+        assert document["scope"]["selected_tasks"] == ["task_one"]
+        assert document["progress"]["total"] == 1
+
+    invalid = client.get(
+        "/api/annotation/export",
+        params=[("pack_id", pack["id"]), ("annotator", "Alice"), ("tasks", "missing")],
+    )
+    assert invalid.status_code == 422
+    assert "missing" in invalid.json()["detail"]
+    empty = client.get(
+        f"/api/annotation/export?pack_id={pack['id']}&annotator=Alice&tasks=",
+    )
+    assert empty.status_code == 422
+    progress = client.get(
+        "/api/annotation/progress/tasks", params={"pack": pack["id"], "annotator": "Alice"},
+    ).json()
+    assert [(row["task_id"], row["evaluated"], row["total"]) for row in progress["tasks"]] == [
+        ("task_one", 1, 1), ("task_two", 0, 1),
+    ]
+
+
+def test_verdict_quality_rules_and_legacy_na(annotation_clients):
+    client, _, _, _ = annotation_clients
+    pack = import_sample(client)
+    coordinate = {
+        "pack_id": pack["id"], "task_id": "task_demo", "model_build": "001-model-demo",
+        "round_position": 0, "scoring_point_id": "r1-play", "annotator_name": "Alice",
+    }
+
+    short = client.put("/api/annotation/verdict", json={**coordinate, "verdict": "fail", "note": "差"})
+    assert short.status_code == 422
+    assert "备注请具体描述" in short.json()["detail"]
+
+    missing_evidence = client.put(
+        "/api/annotation/verdict",
+        json={**coordinate, "verdict": "fail", "note": "按下 W 后角色完全没有移动反馈"},
+    )
+    assert missing_evidence.status_code == 422
+    assert "需要附一张截图或一段录屏" in missing_evidence.json()["detail"]
+
+    screenshot = client.post(
+        "/api/annotation/evidence",
+        data={**coordinate, "kind": "screenshot"},
+        files={"file": ("screen.png", b"not-empty-png", "image/png")},
+    )
+    assert screenshot.status_code == 200, screenshot.text
+    saved = client.put(
+        "/api/annotation/verdict",
+        json={**coordinate, "verdict": "fail", "note": "按下 W 后角色完全没有移动反馈"},
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["verdict"] == "fail"
+
+    unknown = client.put(
+        "/api/annotation/verdict",
+        json={
+            **coordinate, "verdict": "na", "note": "模型资产始终显示加载失败无法进行判断",
+            "note_category": "资源/资产加载问题导致无法判定",
+        },
+    )
+    assert unknown.status_code == 200, unknown.text
+    assert unknown.json()["verdict"] == "unknown"
+    assert unknown.json()["note_category"] == "资源/资产加载问题导致无法判定"
+
+
+def test_evidence_quality_rules(annotation_clients):
+    client, _, _, _ = annotation_clients
+    pack = import_sample(client)
+    coordinate = {
+        "pack_id": pack["id"], "task_id": "task_demo", "model_build": "001-model-demo",
+        "round_position": 0, "scoring_point_id": "r1-play", "annotator_name": "Alice",
+    }
+    too_short = client.post(
+        "/api/annotation/evidence",
+        data={**coordinate, "kind": "video", "duration_ms": "1000"},
+        files={"file": ("video.webm", b"video", "video/webm")},
+    )
+    assert too_short.status_code == 422
+    assert "录制时间太短" in too_short.json()["detail"]
+    empty_log = client.post(
+        "/api/annotation/evidence",
+        data={**coordinate, "kind": "inputlog", "duration_ms": "4000"},
+        files={"file": ("input.json", b'{"events":[]}', "application/json")},
+    )
+    assert empty_log.status_code == 422
+    assert "没有记录到键盘/鼠标操作" in empty_log.json()["detail"]
+    valid_log = client.post(
+        "/api/annotation/evidence",
+        data={**coordinate, "kind": "inputlog", "duration_ms": "4000"},
+        files={"file": ("input.json", b'{"events":[{"type":"click"}]}', "application/json")},
+    )
+    assert valid_log.status_code == 200, valid_log.text
+    video = client.post(
+        "/api/annotation/evidence",
+        data={**coordinate, "kind": "video", "duration_ms": "4000"},
+        files={"file": ("video.webm", b"video", "video/webm")},
+    )
+    assert video.status_code == 200, video.text
+
+
+def test_subjective_scoring_summary_screenshot_and_export(annotation_clients):
+    client, _, _, _ = annotation_clients
+    pack = import_sample(client)
+    base = {"pack_id": pack["id"], "task_id": "task_demo", "annotator_name": "Alice"}
+    screenshot = client.post(
+        "/api/annotation/subjective/evidence",
+        data={**base, "model_build": "001-model-demo", "note": "末轮完整画面"},
+        files={"file": ("representative.png", b"png", "image/png")},
+    )
+    assert screenshot.status_code == 200, screenshot.text
+    shot = screenshot.json()
+    dimensions = {
+        "visual": {"scores": {"001-model-demo": 5}, "reason": "画面最完整"},
+        "audio": {"scores": {"001-model-demo": None}, "reason": "本题没有音频"},
+        "gameplay": {"scores": {"001-model-demo": 4}, "reason": "核心流程完整"},
+        "controls": {"scores": {"001-model-demo": 3}, "reason": "操作基本顺畅"},
+        "appeal": {"scores": {"001-model-demo": 4}, "reason": "愿意继续体验"},
+    }
+    saved = client.put(
+        "/api/annotation/subjective",
+        json={
+            **base, "game_category": "动作", "dimensions": dimensions,
+            "screenshots": {"001-model-demo": {**shot, "note": "末轮完整画面"}},
+            "conclusion": {
+                "best_model": "001-model-demo", "best_reason": "整体完成度最高",
+                "other_weaknesses": "无其他模型", "objective_gap": "操作手感差异",
+                "other_notes": "",
+            },
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    payload = saved.json()
+    assert payload["summary"][0]["average"] == 4.0
+    assert payload["summary"][0]["rank"] == 1
+    assert payload["screenshots"]["001-model-demo"]["abs_path"]
+
+    exported = client.get("/api/annotation/export", params={"pack_id": pack["id"], "annotator": "Alice"})
+    assert exported.status_code == 200
+    document = exported.json()
+    assert document["evidence_root"]
+    assert document["pack_root"]
+    subjective = document["tasks"][0]["subjective"]
+    assert subjective["summary"][0]["average"] == 4.0
+    assert subjective["screenshots"]["001-model-demo"]["abs_path"]
+
+
+def test_scan_preplaced_pack(annotation_clients):
+    client, _, packs_dir, _ = annotation_clients
+    preplaced = packs_dir / "preplaced-pack"
+    with zipfile.ZipFile(io.BytesIO(sample_zip())) as archive:
+        archive.extractall(preplaced)
+    result = client.post("/api/annotation/scan")
+    assert result.status_code == 200, result.text
+    assert result.json()["registered"] == ["preplaced-pack"]
+    assert result.json()["updated"] == []
+    detail = client.get("/api/annotation/packs/preplaced-pack").json()
+    assert detail["task_count"] == 1
+    unchanged = client.post("/api/annotation/scan").json()
+    assert unchanged["registered"] == []
+    assert unchanged["updated"] == []
+    assert unchanged["skipped"] == [{"directory": "preplaced-pack", "reason": "unchanged pack preplaced-pack"}]
+
+
+def test_scan_refreshes_changed_metadata_and_preserves_annotations(annotation_clients):
+    client, _, packs_dir, evidence_dir = annotation_clients
+    preplaced = packs_dir / "refresh-pack"
+    with zipfile.ZipFile(io.BytesIO(sample_zip())) as archive:
+        archive.extractall(preplaced)
+    first = client.post("/api/annotation/scan").json()
+    assert first["registered"] == ["refresh-pack"]
+
+    coordinate = {
+        "pack_id": "refresh-pack", "task_id": "task_demo", "model_build": "001-model-demo",
+        "round_position": 0, "scoring_point_id": "r1-play", "annotator_name": "Alice",
+    }
+    verdict = client.put("/api/annotation/verdict", json={**coordinate, "verdict": "pass"})
+    assert verdict.status_code == 200, verdict.text
+    evidence = client.post(
+        "/api/annotation/evidence", data={**coordinate, "kind": "screenshot"},
+        files={"file": ("proof.png", b"png", "image/png")},
+    )
+    assert evidence.status_code == 200, evidence.text
+    subjective = client.put("/api/annotation/subjective", json={
+        "pack_id": "refresh-pack", "task_id": "task_demo", "annotator_name": "Alice",
+        "game_category": "动作", "dimensions": {}, "screenshots": {}, "conclusion": {},
+    })
+    assert subjective.status_code == 200, subjective.text
+
+    task_file = next(preplaced.rglob("task.json"))
+    task_doc = json.loads(task_file.read_text())
+    task_doc["title"] = "Refreshed task"
+    task_file.write_text(json.dumps(task_doc), encoding="utf-8")
+    rounds_file = next(preplaced.rglob("rounds-and-scoring.json"))
+    rounds_doc = json.loads(rounds_file.read_text())
+    rounds_doc["rounds"][0]["scoring_points"][0]["point_id"] = "r1-new"
+    rounds_file.write_text(json.dumps(rounds_doc), encoding="utf-8")
+
+    refreshed = client.post("/api/annotation/scan")
+    assert refreshed.status_code == 200, refreshed.text
+    payload = refreshed.json()
+    assert payload["registered"] == []
+    assert payload["skipped"] == []
+    assert len(payload["updated"]) == 1
+    assert payload["updated"][0]["id"] == "refresh-pack"
+    assert payload["updated"][0]["old_fingerprint"] != payload["updated"][0]["new_fingerprint"]
+    assert payload["updated"][0]["orphaned_verdicts"] == 1
+
+    detail = client.get("/api/annotation/packs/refresh-pack").json()
+    assert detail["tasks"][0]["title"] == "Refreshed task"
+    assert detail["tasks"][0]["models"][0]["rounds"][0]["scoring_points"][0]["point_id"] == "r1-new"
+    assert client.get("/api/annotation/progress", params={"pack": "refresh-pack", "annotator": "Alice"}).json()["evaluated"] == 0
+    assert len(list(evidence_dir.rglob("*.png"))) == 1
+    export = client.get("/api/annotation/export", params={"pack_id": "refresh-pack", "annotator": "Alice"}).json()
+    assert export["tasks"][0]["subjective"]["game_category"] == "动作"
+
+
+def test_zip_traversal_is_rejected(annotation_clients):
+    client, _, _, _ = annotation_clients
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as archive:
+        archive.writestr("../outside.txt", "bad")
+    response = client.post(
+        "/api/annotation/import-zip",
+        files={"file": ("bad.zip", output.getvalue(), "application/zip")},
+    )
+    assert response.status_code == 400
+    assert "Unsafe archive member" in response.json()["detail"]
+
+
+def test_raw_asset_zip_gets_helpful_conversion_skill_error(annotation_clients):
+    client, _, _, _ = annotation_clients
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as archive:
+        archive.writestr("raw/rouds/cp1/index.html", "<canvas></canvas>")
+        archive.writestr("raw/assets/model.glb", b"glb")
+    response = client.post(
+        "/api/annotation/import-zip",
+        files={"file": ("raw-assets.zip", output.getvalue(), "application/zip")},
+    )
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    assert "not a standard annotation package" in detail
+    assert "conversion skill" in detail
+    assert '"glb_count": 1' in detail
