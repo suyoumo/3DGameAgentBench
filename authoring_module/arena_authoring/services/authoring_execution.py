@@ -1038,7 +1038,20 @@ async def _run_attempt(
                 model_id = selected_model_id or "GLM-5.3-Flash"
                 turn = None
                 client = None
+                loop = asyncio.get_running_loop()
+                # A round may contain several continuation turns; cap their aggregate time.
+                zcode_round_cap_seconds = min(
+                    2 * 3600,
+                    max(
+                        0.1,
+                        float(getattr(settings, "zcode_turn_hard_cap_seconds", 4 * 3600)),
+                    ),
+                )
+                round_deadline = loop.time() + zcode_round_cap_seconds
                 for retry_number in range(settings.authoring_attempt_retry_count + 1):
+                    remaining_round_seconds = round_deadline - loop.time()
+                    if remaining_round_seconds <= 0:
+                        raise AuthoringExecutionError("turn_hard_cap")
                     retry_attempt_id = (
                         attempt_id
                         if retry_number == 0
@@ -1064,10 +1077,9 @@ async def _run_attempt(
                                 state_directory=state_directory,
                                 prompt=retry_turn_prompt,
                                 inactivity_seconds=settings.authoring_attempt_wall_timeout_seconds,
-                                hard_cap_seconds=getattr(
-                                    settings,
-                                    "zcode_turn_hard_cap_seconds",
-                                    4 * 3600,
+                                hard_cap_seconds=min(
+                                    remaining_round_seconds,
+                                    zcode_round_cap_seconds,
                                 ),
                             )
                             break
@@ -1102,11 +1114,17 @@ async def _run_attempt(
                     write_full_log(json.dumps(turn_log, ensure_ascii=False))
                     if turn.succeeded or not turn.retryable or retry_number >= settings.authoring_attempt_retry_count:
                         break
+                    remaining_round_seconds = round_deadline - loop.time()
+                    if remaining_round_seconds <= 0:
+                        raise AuthoringExecutionError("turn_hard_cap")
                     # ZCode does not expose dsh's provider retry RPC.  The
                     # exhausted turn is therefore continued with a new input
                     # id in the same persisted session/workspace, preserving
                     # all files and conversation history already produced.
-                    delay_seconds = _zcode_retry_delay_seconds(retry_number + 1, turn)
+                    delay_seconds = min(
+                        _zcode_retry_delay_seconds(retry_number + 1, turn),
+                        remaining_round_seconds,
+                    )
                     await record_retry(
                         retry_number + 1,
                         turn.reason,
