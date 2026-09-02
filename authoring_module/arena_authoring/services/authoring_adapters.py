@@ -46,6 +46,7 @@ ISOLATION_CONTROLS = (
     "network",
 )
 PROBE_TIMEOUT_SECONDS = 3
+ZCODE_PROBE_TIMEOUT_SECONDS = 10
 PROBE_OUTPUT_BYTES = 8 * 1024
 PROBE_TREE_REAP_SECONDS = 1
 CURSOR_MODEL_OUTPUT_BYTES = 64 * 1024
@@ -767,10 +768,14 @@ async def probe_authoring_adapter(spec: AuthoringAdapterSpec) -> AuthoringAdapte
     try:
         env = {name: os.environ[name] for name in spec.environment_allowlist if name in os.environ}
         tree = await _start_owned_probe(spec, cwd=probe_directory, env=env)
-        collected = await _collect_probe_output(
-            tree,
-            timeout_seconds=30 if spec.execution_mode == "acp_process" and spec.binary == "npx" else PROBE_TIMEOUT_SECONDS,
+        probe_timeout = (
+            30
+            if spec.execution_mode == "acp_process" and spec.binary == "npx"
+            else ZCODE_PROBE_TIMEOUT_SECONDS
+            if spec.execution_mode == "zcode_session"
+            else PROBE_TIMEOUT_SECONDS
         )
+        collected = await _collect_probe_output(tree, timeout_seconds=probe_timeout)
         if collected is None:
             return AuthoringAdapterProbe(available=False, reason="version_probe_timeout")
         stdout, stderr, returncode = collected
@@ -904,5 +909,12 @@ async def authoring_adapter_status(spec: AuthoringAdapterSpec) -> AuthoringAdapt
         if cached is not None and cached[0] > now:
             return cached[1]  # type: ignore[return-value]
         result = await _authoring_adapter_status_uncached(spec)
-        _zcode_status_cache[key] = (now + ZCODE_STATUS_CACHE_SECONDS, result)
+        # A failed version/configuration probe can be transient (especially
+        # while the shared ZCode app-server is busy).  Never fan one such
+        # false negative out to every queued target for the full positive
+        # cache TTL; the next caller must be able to re-check it.
+        if result.eligible:
+            _zcode_status_cache[key] = (now + ZCODE_STATUS_CACHE_SECONDS, result)
+        else:
+            _zcode_status_cache.pop(key, None)
         return result
