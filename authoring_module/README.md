@@ -46,6 +46,13 @@ uv run arena-authoring-batch import ROOT_PATH --harness HARNESS_ID
 所有运行数据默认保存在当前目录的 `data/` 与 `sandbox/`。可继续使用原有
 `ARENA_*` 环境变量配置端口、路径、Harness 和执行限制。
 
+## 多轮产物契约
+
+同一条 Lane 的所有轮次持续修改工作区根目录的同一份 `index.html` 及其配套资源。
+支持原生会话的 Harness 在各轮之间复用同一会话；每轮成功后，Arena 将当前完整工作区
+冻结为不可变 Checkpoint。`rounds/cpN/` 不是模型交付目录，另建逐轮页面或未修改现有
+产品都不会被接受为成功轮次。
+
 ## 嵌入宿主
 
 安装后通过 `arena.plugins` entry point 发现插件。推荐由宿主启动独立 sidecar 进程，

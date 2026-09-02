@@ -550,7 +550,8 @@ def _effective_prompt(source: AuthoringBatchSource, position: int, original: str
         "Work only in the current Harness workspace. Any absolute path from another machine in the",
         "source request is historical and means this current workspace; do not access that old path.",
         f"Bundled task inputs available in the workspace: {input_note}.",
-        f"Create the playable deliverable at rounds/cp{position}/index.html. Keep prior cp directories unchanged.",
+        "Build and continue modifying the single playable product at index.html in the workspace root.",
+        "Do not create per-round product copies; Arena snapshots the workspace after every successful turn.",
     ]
     if position == 1 and contexts:
         sections.extend(("", "# Shared task context", "", "\n\n".join(contexts)))
