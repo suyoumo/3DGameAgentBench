@@ -402,6 +402,10 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
                         session_id="sess_fixture_zcode",
                         final_seq=9,
                         trace=({"seq": 9, "event": "turn.failed"},),
+                        error_code="model_request_failed",
+                        error_message="HTTP 429: rate limit exceeded",
+                        error_status=429,
+                        provider_retry_after_ms=250,
                     )
                 self.successful_rounds += 1
                 target = kwargs["workspace"] / "rounds" / f"cp{self.successful_rounds}"
@@ -512,6 +516,8 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
         ]
         retry_log = next(log for log in attempt_logs if '"type": "arena_retry"' in log)
         self.assertIn('"reason": "model_rate_limited"', retry_log)
+        self.assertIn('"delay_seconds": 0.25', retry_log)
+        self.assertIn('"error_status": 429', retry_log)
 
 
 class AuthoringExecutionProjectionDefaultsTests(_AuthoringExecutionFixture):

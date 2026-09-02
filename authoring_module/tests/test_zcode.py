@@ -97,6 +97,71 @@ class ZcodeConfigurationTests(unittest.TestCase):
             }
             self.assertIsNone(client._saved_session("lane-one", workspace, state))
 
+    def test_wrapped_429_is_classified_as_retryable_with_bounded_hint(self):
+        code, message, status, retry_after_ms = zcode._failure_details({
+            "error": {
+                "code": "model_request_failed",
+                "message": "OpenAI-compatible API returned HTTP 429: rate limit exceeded",
+                "status": 429,
+                "retryAfter": 0.25,
+            },
+        })
+        reason = zcode._normalized_failure_reason(code, message, status)
+        turn = zcode.ZcodeTurn(
+            text=message,
+            reason=reason,
+            session_id="sess_fixture",
+            final_seq=12,
+            trace=(),
+            error_code=code,
+            error_message=message,
+            error_status=status,
+            provider_retry_after_ms=retry_after_ms,
+        )
+        self.assertEqual(reason, "model_rate_limited")
+        self.assertTrue(turn.rate_limited)
+        self.assertTrue(turn.retryable)
+        self.assertEqual(turn.retry_after_seconds, 0.25)
+
+    def test_run_round_surfaces_wrapped_provider_failure_metadata(self):
+        async def exercise():
+            client = zcode.ZcodeClient.__new__(zcode.ZcodeClient)
+            client._lane_locks = {}
+            client._runtime_model = {"model": {"providerId": "provider", "modelId": "model"}}
+            client.ensure_session = AsyncMock(return_value="sess-fixture")
+            client.request = AsyncMock(return_value={})
+            client._snapshot = AsyncMock(return_value={"projection": {}})
+            client.cancel = AsyncMock()
+            client._events = AsyncMock(side_effect=[
+                [],
+                [{
+                    "type": "turn.failed",
+                    "seq": 7,
+                    "turnId": "turn-1",
+                    "payload": {"inputId": "arena-attempt", "error": {
+                        "code": "model_request_failed",
+                        "message": "HTTP_429 rate limit",
+                        "status": 429,
+                        "providerRetryAfterMs": 400,
+                    }},
+                }],
+            ])
+            return await client.run_round(
+                lane_id="lane",
+                attempt_id="attempt",
+                workspace=Path.cwd(),
+                state_directory=Path.cwd(),
+                prompt="fixture",
+                inactivity_seconds=1,
+            )
+
+        turn = asyncio.run(exercise())
+        self.assertEqual(turn.reason, "model_rate_limited")
+        self.assertEqual(turn.error_code, "model_request_failed")
+        self.assertEqual(turn.error_status, 429)
+        self.assertEqual(turn.retry_after_seconds, 0.4)
+        self.assertTrue(turn.retryable)
+
 
 class ZcodeBrowserValidationTests(unittest.TestCase):
     def test_standard_webgl_page_does_not_require_private_arena_state(self):

@@ -21,6 +21,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
 import os
+import re
 import signal
 import shutil
 import sys
@@ -53,6 +54,12 @@ RETRYABLE_TURN_REASONS = frozenset({
     "server_error",
     "timeout",
 })
+RATE_LIMIT_REASONS = frozenset({
+    "model_rate_limited",
+    "rate_limited",
+    "rate_limit",
+    "too_many_requests",
+})
 DEFAULT_BROWSER_EXECUTABLES = (
     Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
     Path("/Applications/Chromium.app/Contents/MacOS/Chromium"),
@@ -81,6 +88,10 @@ class ZcodeTurn:
     history_round_count: int | None = None
     context_used: int | None = None
     context_window: int | None = None
+    error_code: str | None = None
+    error_message: str | None = None
+    error_status: int | None = None
+    provider_retry_after_ms: float | None = None
 
     @property
     def succeeded(self) -> bool:
@@ -88,7 +99,27 @@ class ZcodeTurn:
 
     @property
     def retryable(self) -> bool:
-        return self.reason.strip().lower() in RETRYABLE_TURN_REASONS
+        reason = self.reason.strip().lower().replace("-", "_")
+        code = (self.error_code or "").strip().lower().replace("-", "_")
+        if self.rate_limited:
+            return True
+        return reason in RETRYABLE_TURN_REASONS or code in RETRYABLE_TURN_REASONS
+
+    @property
+    def rate_limited(self) -> bool:
+        """Recognize provider 429s even when ZCode wraps them generically."""
+        reason = self.reason.strip().lower().replace("-", "_")
+        code = (self.error_code or "").strip().lower().replace("-", "_")
+        if self.error_status == 429 or reason in RATE_LIMIT_REASONS or code in RATE_LIMIT_REASONS:
+            return True
+        haystack = f"{self.error_code or ''} {self.error_message or ''}"
+        return bool(re.search(r"(?<!\d)429(?!\d)|rate[\s_-]*limit|too[\s_-]*many[\s_-]*requests", haystack, re.IGNORECASE))
+
+    @property
+    def retry_after_seconds(self) -> float | None:
+        if self.provider_retry_after_ms is None or self.provider_retry_after_ms <= 0:
+            return None
+        return self.provider_retry_after_ms / 1000.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,6 +136,54 @@ def _config_path(environment: dict[str, str]) -> Path:
 
 def _positive_int(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def _optional_int(value: object) -> int | None:
+    try:
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _optional_float(value: object) -> float | None:
+    try:
+        return float(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _failure_details(payload: dict) -> tuple[str, str, int | None, float | None]:
+    """Normalize ZCode/provider error fields without losing raw trace data."""
+    error = payload.get("error") if isinstance(payload.get("error"), dict) else {}
+    code = str(error.get("code") or payload.get("code") or "failed")
+    message = str(error.get("message") or payload.get("message") or "")
+    status = _optional_int(
+        error.get("status", error.get("statusCode", error.get("httpStatus", payload.get("status"))))
+    )
+    retry_after_ms = _optional_float(
+        error.get(
+            "providerRetryAfterMs",
+            error.get("retryAfterMs", error.get("retry_after_ms", payload.get("providerRetryAfterMs"))),
+        )
+    )
+    # Some OpenAI-compatible clients expose Retry-After in seconds rather
+    # than milliseconds.  Keep the protocol's canonical field in ms.
+    if retry_after_ms is None:
+        retry_after = _optional_float(error.get("retryAfter", payload.get("retryAfter")))
+        if retry_after is not None and retry_after > 0:
+            retry_after_ms = retry_after * 1000.0
+    return code, message, status, retry_after_ms
+
+
+def _normalized_failure_reason(code: str, message: str, status: int | None) -> str:
+    code_normalized = code.strip().lower().replace("-", "_")
+    if status == 429 or code_normalized in RATE_LIMIT_REASONS or re.search(
+        r"(?<!\d)429(?!\d)|rate[\s_-]*limit|too[\s_-]*many[\s_-]*requests",
+        f"{code} {message}",
+        re.IGNORECASE,
+    ):
+        return "model_rate_limited"
+    return code
 
 
 def _runtime_configuration(
@@ -925,10 +1004,12 @@ class ZcodeClient:
             if terminal.get("type") == "turn.completed":
                 text = str(payload.get("response") or "")
                 reason = str(payload.get("resultType") or "success")
+                error_code = error_message = None
+                error_status = provider_retry_after_ms = None
             else:
-                error = payload.get("error") if isinstance(payload.get("error"), dict) else {}
-                text = str(error.get("message") or "")
-                reason = str(error.get("code") or "failed")
+                error_code, error_message, error_status, provider_retry_after_ms = _failure_details(payload)
+                text = error_message
+                reason = _normalized_failure_reason(error_code, error_message, error_status)
             snapshot = await self._snapshot(session_id)
             projection = snapshot.get("projection") if isinstance(snapshot.get("projection"), dict) else {}
             return ZcodeTurn(
@@ -945,6 +1026,10 @@ class ZcodeClient:
                 ),
                 context_used=(int(projection["contextUsed"]) if isinstance(projection.get("contextUsed"), int) else None),
                 context_window=(int(projection["contextWindow"]) if isinstance(projection.get("contextWindow"), int) else None),
+                error_code=error_code,
+                error_message=error_message,
+                error_status=error_status,
+                provider_retry_after_ms=provider_retry_after_ms,
             )
 
     async def cancel(self, session_id: str) -> None:

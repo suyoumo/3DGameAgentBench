@@ -481,8 +481,35 @@ async def _retry_pause(
     *,
     base_seconds: int = 1,
     maximum_seconds: int = 4,
+    delay_seconds: float | None = None,
 ) -> None:
-    await asyncio.sleep(min(base_seconds * 2 ** (retry_number - 1), maximum_seconds))
+    delay = (
+        max(0.0, float(delay_seconds))
+        if delay_seconds is not None
+        else min(base_seconds * 2 ** (retry_number - 1), maximum_seconds)
+    )
+    await asyncio.sleep(delay)
+
+
+def _zcode_retry_delay_seconds(retry_number: int, turn) -> float:
+    """Bound the Arena continuation delay after ZCode exhausted a turn.
+
+    DSH uses a short provider retry window and then opens another turn over
+    the same durable history.  ZCode has no equivalent retry RPC, so the
+    execution layer sends a continuation prompt in the same persisted
+    session.  A provider hint is honored but capped to keep 429 recovery
+    responsive.
+    """
+    initial = max(0.1, float(getattr(settings, "zcode_retry_initial_delay_seconds", 1.0)))
+    maximum = max(initial, float(getattr(settings, "zcode_retry_max_delay_seconds", 15.0)))
+    hinted = getattr(turn, "retry_after_seconds", None)
+    try:
+        hinted = float(hinted) if hinted is not None else None
+    except (TypeError, ValueError):
+        hinted = None
+    if hinted is not None and hinted > 0:
+        return min(hinted, maximum)
+    return min(initial * 2 ** max(0, retry_number - 1), maximum)
 
 
 async def _run_owned_process(
@@ -894,17 +921,25 @@ async def _run_attempt(
             *,
             base_seconds: int = 1,
             maximum_seconds: int = 4,
+            delay_seconds: float | None = None,
+            details: dict | None = None,
         ) -> None:
-            write_full_log(json.dumps({
+            payload = {
                 "type": "arena_retry",
                 "retry_number": retry_number,
                 "retry_limit": settings.authoring_attempt_retry_count,
                 "reason": reason,
-            }, ensure_ascii=False))
+            }
+            if delay_seconds is not None:
+                payload["delay_seconds"] = round(max(0.0, float(delay_seconds)), 3)
+            if details:
+                payload.update(details)
+            write_full_log(json.dumps(payload, ensure_ascii=False))
             await _retry_pause(
                 retry_number,
                 base_seconds=base_seconds,
                 maximum_seconds=maximum_seconds,
+                delay_seconds=delay_seconds,
             )
 
         if execution_mode == "cursor_cloud":
@@ -1045,7 +1080,7 @@ async def _run_attempt(
                     assert turn is not None
                     for entry in turn.trace:
                         write_full_log(json.dumps({"type": "arena_zcode_trace", **entry}, ensure_ascii=False))
-                    write_full_log(json.dumps({
+                    turn_log = {
                         "type": "arena_zcode_turn",
                         "session_id": turn.session_id,
                         "provider": provider_key,
@@ -1057,18 +1092,31 @@ async def _run_attempt(
                         "history_round_count": turn.history_round_count,
                         "context_used": turn.context_used,
                         "context_window": turn.context_window,
-                    }, ensure_ascii=False))
+                    }
+                    for field in ("error_code", "error_status", "provider_retry_after_ms"):
+                        value = getattr(turn, field, None)
+                        if value is not None:
+                            turn_log[field] = value
+                    if getattr(turn, "error_message", None):
+                        turn_log["error_message"] = str(turn.error_message)[:800]
+                    write_full_log(json.dumps(turn_log, ensure_ascii=False))
                     if turn.succeeded or not turn.retryable or retry_number >= settings.authoring_attempt_retry_count:
                         break
-                    # The official CLI already honors Retry-After and performs
-                    # its own model-request retries.  This outer retry is only
-                    # the exhausted-turn fallback, so wait longer and continue
-                    # inside the same persisted Lane conversation/workspace.
+                    # ZCode does not expose dsh's provider retry RPC.  The
+                    # exhausted turn is therefore continued with a new input
+                    # id in the same persisted session/workspace, preserving
+                    # all files and conversation history already produced.
+                    delay_seconds = _zcode_retry_delay_seconds(retry_number + 1, turn)
                     await record_retry(
                         retry_number + 1,
                         turn.reason,
-                        base_seconds=5,
-                        maximum_seconds=60,
+                        delay_seconds=delay_seconds,
+                        details={
+                            "session_id": turn.session_id,
+                            "error_code": getattr(turn, "error_code", None),
+                            "error_status": getattr(turn, "error_status", None),
+                            "provider_retry_after_ms": getattr(turn, "provider_retry_after_ms", None),
+                        },
                     )
                 assert turn is not None
                 text = turn.text
