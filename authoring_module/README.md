@@ -24,8 +24,12 @@ sh ./启动造题器.sh
 ```powershell
 cd authoring_module
 uv sync --frozen --no-dev
+uv run --frozen --no-dev playwright install chromium
 uv run --frozen --no-dev arena-authoring
 ```
+
+启动脚本会自动准备 Chromium。每轮成功生成后，造题器会在发布 checkpoint 前
+真实启动页面，并拒绝启动异常、本地资源加载失败和运行时外部网络请求。
 
 默认控制页面为 `http://127.0.0.1:8400/`，Checkpoint Preview 为
 `http://127.0.0.1:8401/health`。

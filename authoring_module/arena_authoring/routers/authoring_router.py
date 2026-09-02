@@ -73,7 +73,7 @@ def _lane_error(error: authoring_lanes.LaneSetupError) -> HTTPException:
 
 
 def _execution_error(error: authoring_execution.AuthoringExecutionError) -> HTTPException:
-    statuses = {"not_found": 404, "stale_revision": 409, "stale_state": 409, "workspace_unavailable": 409, "workspace_open_failed": 500, "adapter_unavailable": 503}
+    statuses = {"not_found": 404, "stale_revision": 409, "stale_state": 409, "workspace_unavailable": 409, "workspace_open_failed": 500, "adapter_unavailable": 503, "cancellation_incomplete": 503, "workspace_recovery_failed": 503}
     return HTTPException(status_code=statuses.get(error.code, 422), detail={"code": error.code})
 
 

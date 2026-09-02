@@ -321,6 +321,63 @@ class AcpProviderTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
+    def test_fresh_rebuilt_session_can_resume_after_interruption_before_first_reply(self):
+        class InterruptingConnection(_FakeConnection):
+            async def prompt(self, **kwargs):
+                self.prompts.append(kwargs)
+                raise asyncio.CancelledError
+
+        async def exercise():
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                workspace = root / "workspace"
+                state = root / "state"
+                workspace.mkdir()
+                connections = []
+                trees = [_FakeTree(), _FakeTree()]
+
+                def connect(client, stdin, stdout):
+                    connection = (
+                        InterruptingConnection(client, load=False)
+                        if not connections else _FakeConnection(client, load=True)
+                    )
+                    connections.append(connection)
+                    return connection
+
+                async def run(*, fresh_session=False, resume_interrupted=False):
+                    return await acp_provider.run_round(
+                        binary="agent",
+                        argv=["acp"],
+                        workspace=workspace,
+                        state_directory=state,
+                        env={"PATH": "safe"},
+                        prompt="rebuilt round two",
+                        round_position=2,
+                        adapter_identity="agent-acp+model@1.0",
+                        model_id="gpt-5.6-sol",
+                        mode_id="agent-full-access",
+                        wall_timeout_seconds=5,
+                        log_max_bytes=8192,
+                        on_event=lambda _event: None,
+                        on_handle=lambda _handle: None,
+                        fresh_session=fresh_session,
+                        resume_interrupted=resume_interrupted,
+                    )
+
+                with patch.object(
+                    acp_provider, "start_owned_process", new=AsyncMock(side_effect=trees),
+                ), patch.object(acp_provider, "connect_to_agent", new=connect):
+                    with self.assertRaises(asyncio.CancelledError):
+                        await run(fresh_session=True)
+                    await acp_provider.shutdown_sessions()
+                    self.assertEqual(await run(resume_interrupted=True), "end_turn")
+                    await acp_provider.shutdown_sessions()
+
+                self.assertEqual(connections[1].load_calls, ["session-1"])
+                self.assertEqual(connections[1].new_calls, 0)
+
+        asyncio.run(exercise())
+
 
 if __name__ == "__main__":
     unittest.main()

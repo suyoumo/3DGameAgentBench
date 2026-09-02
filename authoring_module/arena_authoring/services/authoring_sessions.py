@@ -25,8 +25,10 @@ def _path(state_directory: Path) -> Path:
 def load(state_directory: Path, lane_id: str) -> ConversationBranch:
     try:
         payload = json.loads(_path(state_directory).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return ConversationBranch(lane_id, False)
+    except ValueError:
+        return rebase(state_directory, lane_id)
     if (
         not isinstance(payload, dict)
         or payload.get("version") != 1
@@ -34,7 +36,7 @@ def load(state_directory: Path, lane_id: str) -> ConversationBranch:
         or not payload["branch_id"]
         or not isinstance(payload.get("replay_required"), bool)
     ):
-        return ConversationBranch(lane_id, False)
+        return rebase(state_directory, lane_id)
     return ConversationBranch(payload["branch_id"], payload["replay_required"])
 
 
@@ -54,6 +56,10 @@ def rebase(state_directory: Path, lane_id: str) -> ConversationBranch:
     branch = ConversationBranch(f"{lane_id}-{uuid.uuid4()}", True)
     _write(state_directory, branch)
     return branch
+
+
+def save(state_directory: Path, branch: ConversationBranch) -> None:
+    _write(state_directory, branch)
 
 
 def mark_replayed(state_directory: Path, lane_id: str, branch_id: str) -> None:

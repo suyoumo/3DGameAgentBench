@@ -378,7 +378,7 @@ class AuthoringCheckpointPreviewAPITests(_AuthoringExecutionFixture):
 
 
 class AuthoringCheckpointNestedEntryPreviewTests(AuthoringCheckpointPreviewAPITests):
-    """A round that only delivers cp{N}/index.html is projected and served at that path."""
+    """New executions must edit the one root product; nested entries remain legacy-only."""
 
     def _nested_harness(self):
         # The script is read when the child process starts, so rewriting it here is enough to make
@@ -395,36 +395,19 @@ class AuthoringCheckpointNestedEntryPreviewTests(AuthoringCheckpointPreviewAPITe
             encoding="utf-8",
         )
 
-    def test_nested_entry_checkpoint_is_projected_and_served_from_the_preview_origin(self):
+    def test_new_round_cannot_publish_a_nested_replacement_product(self):
         self._nested_harness()
-        draft, lane_set, _, final = _publish_round_one(self)
-        projection = self.client.get(f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/execution")
-        self.assertEqual(projection.status_code, 200, projection.text)
-        lane = projection.json()["lanes"][0]
-        checkpoint = lane["checkpoints"][0]
-        self.assertEqual(checkpoint["entry_path"], "cp1/index.html")
-        self.assertTrue(checkpoint["preview_url"].endswith(f"/{checkpoint['id']}/cp1/index.html"), checkpoint["preview_url"])
-        self.assertEqual(lane["preview_url"], checkpoint["preview_url"])
-
-        path = f"/authoring-checkpoints/{lane_set['id']}/{lane['lane_id']}/{checkpoint['id']}"
-        preview = self.client.__class__(preview_app)
-        try:
-            entry = preview.get(f"{path}/cp1/index.html")
-            sibling = preview.get(f"{path}/cp1/assets/game.js")
-            control = self.client.get(f"{path}/cp1/index.html")
-            self.assertEqual(entry.status_code, 200, entry.text)
-            self.assertEqual(entry.content, (final / "cp1" / "index.html").read_bytes())
-            self.assertEqual(entry.headers["x-content-type-options"], "nosniff")
-            self.assertEqual(sibling.status_code, 200)
-            self.assertEqual(sibling.content, (final / "cp1" / "assets" / "game.js").read_bytes())
-            self.assertEqual(control.status_code, 404)
-            # resolve_checkpoint_file still refuses a traversal or a backslashed separator aimed
-            # past the checkpoint root, so widening the entry did not widen the preview boundary.
-            self.assertEqual(preview.get(f"{path}/%2e%2e/{authoring_checkpoints.MANIFEST_NAME}").status_code, 404)
-            self.assertEqual(preview.get(f"{path}/cp1%5Cindex.html").status_code, 404)
-            self.assertEqual(preview.get(f"{path}/{authoring_checkpoints.MANIFEST_NAME}").status_code, 404)
-        finally:
-            preview.close()
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        response = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+        )
+        self.assertEqual(response.status_code, 202, response.text)
+        projection = self.wait_for_lane_status(draft, lane_set, lane["id"])
+        self.assertEqual(projection["status"], "failed", projection)
+        self.assertEqual(projection["attempts"][0]["terminal_reason"], "index_missing")
+        self.assertEqual(projection["checkpoints"], [])
 
 
 class AuthoringCheckpointPreviewBrowserTests(AuthoringCheckpointPreviewAPITests):

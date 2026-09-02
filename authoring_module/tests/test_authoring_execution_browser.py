@@ -885,7 +885,9 @@ class AuthoringExecutionLiteralMatrixBrowserTests(AuthoringExecutionWorkspaceBro
             ])
             page.get_by_role("button", name="\u914d\u7f6e Harness \u4e0e Model").click()
             page.get_by_text("controlled failure").wait_for()
-            self.assertLessEqual(page.locator(".lane-execution-log").inner_text().count("line "), 200)
+            ledger_log = page.locator(".lane-execution-log").filter(has_text="line 50")
+            self.assertEqual(ledger_log.count(), 1)
+            self.assertLessEqual(ledger_log.inner_text().count("line "), 200)
             self.assertEqual(page.locator("[data-ui='retry-round']").count(), 1)
         finally:
             context.close()

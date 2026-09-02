@@ -121,8 +121,13 @@ class _AuthoringExecutionFixture(unittest.TestCase):
             "arena_authoring.services.authoring_adapters.probe_authoring_adapter",
             return_value=AuthoringAdapterProbe(available=True, version="fixture-cli 1.0"),
         )
+        self.browser_preflight_patch = patch(
+            "arena_authoring.services.browser_preflight.validate_workspace",
+            new=AsyncMock(return_value=None),
+        )
         self.adapter_registry_patch.start()
         self.adapter_probe_patch.start()
+        self.browser_preflight_patch.start()
         self.environment_patch = patch.dict(os.environ, {"AUTHORING_EXECUTION_RECORD": str(self.record_path)})
         self.environment_patch.start()
 
@@ -132,6 +137,7 @@ class _AuthoringExecutionFixture(unittest.TestCase):
         self.client.close()
         app.dependency_overrides.pop(get_db, None)
         self.environment_patch.stop()
+        self.browser_preflight_patch.stop()
         self.adapter_probe_patch.stop()
         self.adapter_registry_patch.stop()
         self.sandbox_patch.stop()
@@ -226,9 +232,8 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
             time.sleep(0.02)
         self.assertEqual(body["lanes"][0]["status"], "succeeded")
         self.assertEqual(body["lanes"][0]["checkpoints"][0]["entry_path"], "index.html")
-        # Two fixture files plus the environment note, three core three.js files, and the six
-        # offline GLB addon copies seeded into every lane workspace.
-        self.assertEqual(body["lanes"][0]["checkpoints"][0]["file_count"], 12)
+        # Two fixture files plus the environment note and three core three.js files.
+        self.assertEqual(body["lanes"][0]["checkpoints"][0]["file_count"], 6)
         checkpoint = body["lanes"][0]["checkpoints"][0]
         self.assertTrue(checkpoint["preview_url"].endswith(f"/{checkpoint['id']}/index.html"))
         stale = self.client.post(
@@ -237,6 +242,234 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
         )
         self.assertEqual(stale.status_code, 409, stale.text)
         self.assertEqual(len(projection.json()["lanes"][0]["attempts"]), 1)
+
+    def test_cancel_waits_for_the_owned_attempt_before_restoring_the_workspace(self):
+        from arena_authoring.services import authoring_execution
+
+        backend = dataclasses.replace(
+            self.adapter,
+            id="cursor-backend+default",
+            display_name="Cursor Backend + Default Model",
+            kind="remote_api",
+            binary="https://api.cursor.com",
+            argv=(),
+            environment_policy_id="cursor-cloud-api-v1",
+            environment_allowlist=("CURSOR_API_KEY",),
+            version_probe_argv=(),
+            execution_mode="cursor_cloud",
+        )
+        availability = AuthoringAdapterAvailability(
+            backend, True, True, "Cursor Cloud Agents API v1", None,
+        )
+        started = threading.Event()
+        observed_fresh_sessions = []
+
+        async def fake_run(
+            workspace, prompt, position, max_bytes, log_max_bytes, on_output, on_remote,
+            fresh_session=False,
+        ):
+            observed_fresh_sessions.append(fresh_session)
+            if len(observed_fresh_sessions) > 1:
+                (workspace / "index.html").write_text("<!doctype html><title>retry</title>", encoding="utf-8")
+                return 0, [], 0, 0, False
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                await asyncio.sleep(0.05)
+                (workspace / "late-write.txt").write_text("must be removed", encoding="utf-8")
+                raise
+
+        original_adapter, self.adapter = self.adapter, backend
+        try:
+            with patch(
+                "arena_authoring.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (backend,),
+            ), patch(
+                "arena_authoring.services.authoring_adapters.authoring_adapter_status",
+                new=AsyncMock(return_value=availability),
+            ), patch("arena_authoring.services.cursor_cloud.run_round", new=fake_run):
+                draft, lane_set = self.ready_lane()
+                lane = lane_set["lanes"][0]
+                launched = self.client.post(
+                    f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+                    json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+                )
+                self.assertEqual(launched.status_code, 202, launched.text)
+                self.assertTrue(started.wait(1))
+                cancelled = self.client.post(
+                    f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/attempts/{launched.json()['attempt_id']}/cancel",
+                    json={
+                        "expected_draft_revision": draft["revision"],
+                        "expected_state_generation": launched.json()["state_generation"],
+                    },
+                )
+                self.assertEqual(cancelled.status_code, 202, cancelled.text)
+                time.sleep(0.1)
+                workspace, _ = authoring_execution._lane_paths(lane_set["id"], lane["ordinal"])
+                self.assertFalse((workspace / "late-write.txt").exists())
+                retried = self.client.post(
+                    f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/attempts/{launched.json()['attempt_id']}/retry",
+                    json={
+                        "expected_draft_revision": draft["revision"],
+                        "expected_state_generation": cancelled.json()["state_generation"],
+                    },
+                )
+                self.assertEqual(retried.status_code, 202, retried.text)
+                terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
+                self.assertEqual(terminal["status"], "succeeded", terminal)
+                self.assertEqual(observed_fresh_sessions, [False, True])
+        finally:
+            self.adapter = original_adapter
+
+    def test_incomplete_cancellation_stays_pending_until_workspace_recovery_succeeds(self):
+        from arena_authoring.services import authoring_execution
+
+        backend = dataclasses.replace(
+            self.adapter,
+            id="cursor-backend+default",
+            display_name="Cursor Backend + Default Model",
+            kind="remote_api",
+            binary="https://api.cursor.com",
+            argv=(),
+            environment_policy_id="cursor-cloud-api-v1",
+            environment_allowlist=("CURSOR_API_KEY",),
+            version_probe_argv=(),
+            execution_mode="cursor_cloud",
+        )
+        availability = AuthoringAdapterAvailability(
+            backend, True, True, "Cursor Cloud Agents API v1", None,
+        )
+        started = threading.Event()
+
+        async def fake_run(workspace, *args, **kwargs):
+            (workspace / "partial.txt").write_text("dirty", encoding="utf-8")
+            started.set()
+            await asyncio.Event().wait()
+
+        original_adapter, self.adapter = self.adapter, backend
+        try:
+            with patch(
+                "arena_authoring.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (backend,),
+            ), patch(
+                "arena_authoring.services.authoring_adapters.authoring_adapter_status",
+                new=AsyncMock(return_value=availability),
+            ), patch("arena_authoring.services.cursor_cloud.run_round", new=fake_run):
+                draft, lane_set = self.ready_lane()
+                lane = lane_set["lanes"][0]
+                launched = self.client.post(
+                    f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+                    json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+                )
+                self.assertEqual(launched.status_code, 202, launched.text)
+                self.assertTrue(started.wait(1))
+                command = {
+                    "expected_draft_revision": draft["revision"],
+                    "expected_state_generation": launched.json()["state_generation"],
+                }
+                with patch.object(authoring_execution, "_reset_workspace", side_effect=OSError("disk busy")):
+                    first = self.client.post(
+                        f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/attempts/{launched.json()['attempt_id']}/cancel",
+                        json=command,
+                    )
+                self.assertEqual(first.status_code, 503, first.text)
+                self.assertEqual(first.json()["detail"]["code"], "cancellation_incomplete")
+                pending = self.client.get(
+                    f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/execution"
+                ).json()["lanes"][0]
+                self.assertEqual(pending["status"], "cancelling")
+                self.assertEqual(pending["active_attempt_id"], launched.json()["attempt_id"])
+                self.assertEqual(pending["available_actions"], ["cancel"])
+
+                finished = self.client.post(
+                    f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/attempts/{launched.json()['attempt_id']}/cancel",
+                    json=command,
+                )
+                self.assertEqual(finished.status_code, 202, finished.text)
+                terminal = self.client.get(
+                    f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/execution"
+                ).json()["lanes"][0]
+                self.assertEqual(terminal["status"], "cancelled")
+                workspace, _ = authoring_execution._lane_paths(lane_set["id"], lane["ordinal"])
+                self.assertFalse((workspace / "partial.txt").exists())
+        finally:
+            self.adapter = original_adapter
+
+    def test_remote_stop_failure_keeps_cancellation_retryable(self):
+        from arena_authoring.services import authoring_execution, cursor_cloud
+
+        backend = dataclasses.replace(
+            self.adapter,
+            id="cursor-backend+default",
+            display_name="Cursor Backend + Default Model",
+            kind="remote_api",
+            binary="https://api.cursor.com",
+            argv=(),
+            environment_policy_id="cursor-cloud-api-v1",
+            environment_allowlist=("CURSOR_API_KEY",),
+            version_probe_argv=(),
+            execution_mode="cursor_cloud",
+        )
+        availability = AuthoringAdapterAvailability(
+            backend, True, True, "Cursor Cloud Agents API v1", None,
+        )
+        started = threading.Event()
+
+        async def fake_run(workspace, *args, **kwargs):
+            (workspace / "partial.txt").write_text("dirty", encoding="utf-8")
+            started.set()
+            await asyncio.Event().wait()
+
+        original_adapter, self.adapter = self.adapter, backend
+        try:
+            with patch(
+                "arena_authoring.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (backend,),
+            ), patch(
+                "arena_authoring.services.authoring_adapters.authoring_adapter_status",
+                new=AsyncMock(return_value=availability),
+            ), patch("arena_authoring.services.cursor_cloud.run_round", new=fake_run), patch(
+                "arena_authoring.services.cursor_cloud.cancel_remote",
+                new=AsyncMock(side_effect=[RuntimeError("remote unavailable"), None]),
+            ):
+                draft, lane_set = self.ready_lane()
+                lane = lane_set["lanes"][0]
+                launched = self.client.post(
+                    f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+                    json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+                )
+                self.assertEqual(launched.status_code, 202, launched.text)
+                self.assertTrue(started.wait(1))
+                attempt_id = launched.json()["attempt_id"]
+                authoring_execution._LIVE_ATTEMPTS[attempt_id].remote = (
+                    "agent-id", "run-id", "https://api.cursor.com",
+                )
+                command = {
+                    "expected_draft_revision": draft["revision"],
+                    "expected_state_generation": launched.json()["state_generation"],
+                }
+
+                first = self.client.post(
+                    f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/attempts/{attempt_id}/cancel",
+                    json=command,
+                )
+                self.assertEqual(first.status_code, 503, first.text)
+                self.assertEqual(first.json()["detail"]["code"], "cancellation_incomplete")
+                pending = self.client.get(
+                    f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/execution"
+                ).json()["lanes"][0]
+                self.assertEqual(pending["status"], "cancelling")
+                self.assertIn(attempt_id, authoring_execution._LIVE_ATTEMPTS)
+
+                finished = self.client.post(
+                    f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/attempts/{attempt_id}/cancel",
+                    json=command,
+                )
+                self.assertEqual(finished.status_code, 202, finished.text)
+                terminal = self.client.get(
+                    f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/execution"
+                ).json()["lanes"][0]
+                self.assertEqual(terminal["status"], "cancelled")
+        finally:
+            self.adapter = original_adapter
 
     def test_cursor_backend_runs_without_starting_a_local_cli(self):
         backend = dataclasses.replace(
@@ -292,6 +525,175 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
             terminal = self.wait_for_lane_status(saved, lane_set, lane["id"])
             self.assertEqual(terminal["status"], "succeeded")
             self.assertEqual(terminal["checkpoints"][0]["entry_path"], "index.html")
+
+    def test_cursor_run_failure_waits_for_an_explicit_fresh_retry(self):
+        from arena_authoring.services import authoring_execution, cursor_cloud
+
+        backend = dataclasses.replace(
+            self.adapter,
+            id="cursor-backend+default",
+            display_name="Cursor Backend + Default Model",
+            kind="remote_api",
+            binary="https://api.cursor.com",
+            argv=(),
+            environment_policy_id="cursor-cloud-api-v1",
+            environment_allowlist=("CURSOR_API_KEY",),
+            version_probe_argv=(),
+            execution_mode="cursor_cloud",
+        )
+        availability = AuthoringAdapterAvailability(
+            backend, True, True, "Cursor Cloud Agents API v1", None,
+        )
+        calls = []
+
+        async def fake_run(workspace, prompt, position, max_bytes, log_max_bytes, on_output, on_remote):
+            calls.append(prompt)
+            (workspace / "dirty.txt").write_text("partial", encoding="utf-8")
+            raise cursor_cloud.CursorCloudError("cursor_backend_run_failed")
+
+        original_adapter, self.adapter = self.adapter, backend
+        try:
+            with patch(
+                "arena_authoring.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (backend,),
+            ), patch(
+                "arena_authoring.services.authoring_adapters.authoring_adapter_status",
+                new=AsyncMock(return_value=availability),
+            ), patch("arena_authoring.services.cursor_cloud.run_round", new=fake_run):
+                draft, lane_set = self.ready_lane()
+                lane = lane_set["lanes"][0]
+                launched = self.client.post(
+                    f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+                    json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+                )
+                self.assertEqual(launched.status_code, 202, launched.text)
+                terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
+                self.assertEqual(terminal["status"], "failed", terminal)
+                self.assertEqual(terminal["attempts"][0]["terminal_reason"], "cursor_backend_run_failed")
+                self.assertEqual(len(calls), 1)
+                workspace, _ = authoring_execution._lane_paths(lane_set["id"], lane["ordinal"])
+                self.assertFalse((workspace / "dirty.txt").exists())
+        finally:
+            self.adapter = original_adapter
+
+    def test_cursor_ambiguous_request_failure_never_auto_submits_the_round_twice(self):
+        from arena_authoring.services import cursor_cloud
+
+        backend = dataclasses.replace(
+            self.adapter,
+            id="cursor-backend+default",
+            display_name="Cursor Backend + Default Model",
+            kind="remote_api",
+            binary="https://api.cursor.com",
+            argv=(),
+            environment_policy_id="cursor-cloud-api-v1",
+            environment_allowlist=("CURSOR_API_KEY",),
+            version_probe_argv=(),
+            execution_mode="cursor_cloud",
+        )
+        availability = AuthoringAdapterAvailability(
+            backend, True, True, "Cursor Cloud Agents API v1", None,
+        )
+        calls = []
+
+        async def fake_run(*args, **kwargs):
+            calls.append("submitted")
+            raise cursor_cloud.CursorCloudError("cursor_backend_request_failed")
+
+        original_adapter, self.adapter = self.adapter, backend
+        try:
+            with patch(
+                "arena_authoring.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (backend,),
+            ), patch(
+                "arena_authoring.services.authoring_adapters.authoring_adapter_status",
+                new=AsyncMock(return_value=availability),
+            ), patch("arena_authoring.services.cursor_cloud.run_round", new=fake_run):
+                draft, lane_set = self.ready_lane()
+                lane = lane_set["lanes"][0]
+                launched = self.client.post(
+                    f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+                    json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+                )
+                self.assertEqual(launched.status_code, 202, launched.text)
+                terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
+
+            self.assertEqual(terminal["status"], "failed", terminal)
+            self.assertEqual(terminal["attempts"][0]["terminal_reason"], "cursor_backend_request_failed")
+            self.assertEqual(calls, ["submitted"])
+        finally:
+            self.adapter = original_adapter
+
+    def test_cursor_historical_rebuild_is_rejected_before_the_accepted_chain_is_mutated(self):
+        from arena_authoring.services import authoring_execution
+
+        backend = dataclasses.replace(
+            self.adapter,
+            id="cursor-backend+default",
+            display_name="Cursor Backend + Default Model",
+            kind="remote_api",
+            binary="https://api.cursor.com",
+            argv=(),
+            environment_policy_id="cursor-cloud-api-v1",
+            environment_allowlist=("CURSOR_API_KEY",),
+            version_probe_argv=(),
+            execution_mode="cursor_cloud",
+        )
+        availability = AuthoringAdapterAvailability(
+            backend, True, True, "Cursor Cloud Agents API v1", None,
+        )
+        calls = []
+
+        async def fake_run(workspace, prompt, position, *args, **kwargs):
+            calls.append(position)
+            (workspace / "index.html").write_text(
+                f"<!doctype html><title>cursor cp{position}</title>", encoding="utf-8",
+            )
+            return 0, [], 0, 0, False
+
+        original_adapter, self.adapter = self.adapter, backend
+        try:
+            with patch(
+                "arena_authoring.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (backend,),
+            ), patch(
+                "arena_authoring.services.authoring_adapters.authoring_adapter_status",
+                new=AsyncMock(return_value=availability),
+            ), patch("arena_authoring.services.cursor_cloud.run_round", new=fake_run):
+                draft, lane_set = self.ready_lane()
+                lane = lane_set["lanes"][0]
+                generation = 0
+                for position in (1, 2):
+                    started = self.client.post(
+                        f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/{position}/attempts",
+                        json={"expected_draft_revision": draft["revision"], "expected_state_generation": generation},
+                    )
+                    self.assertEqual(started.status_code, 202, started.text)
+                    terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
+                    self.assertEqual(terminal["status"], "succeeded", terminal)
+                    generation = terminal["state_generation"]
+                workspace, _ = authoring_execution._lane_paths(lane_set["id"], lane["ordinal"])
+                before_tree = authoring_execution._tree_state(workspace)
+                before_checkpoints = [item["id"] for item in terminal["checkpoints"]]
+                cp1 = terminal["checkpoints"][0]
+
+                rebuilt = self.client.post(
+                    f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/2/rebuild",
+                    json={
+                        "expected_draft_revision": draft["revision"],
+                        "expected_state_generation": generation,
+                        "predecessor_checkpoint_id": cp1["id"],
+                    },
+                )
+
+                self.assertEqual(rebuilt.status_code, 422, rebuilt.text)
+                self.assertEqual(rebuilt.json()["detail"]["code"], "cursor_rebuild_predecessor_unavailable")
+                unchanged = self.client.get(
+                    f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/execution"
+                ).json()["lanes"][0]
+                self.assertEqual([item["id"] for item in unchanged["checkpoints"]], before_checkpoints)
+                self.assertEqual(unchanged["state_generation"], generation)
+                self.assertEqual(authoring_execution._tree_state(workspace), before_tree)
+                self.assertEqual(calls, [1, 2])
+        finally:
+            self.adapter = original_adapter
 
     def test_acp_backend_receives_user_prompt_and_uses_lane_state(self):
         acp = dataclasses.replace(
@@ -407,9 +809,7 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
                         provider_retry_after_ms=250,
                     )
                 self.successful_rounds += 1
-                target = kwargs["workspace"] / "rounds" / f"cp{self.successful_rounds}"
-                target.mkdir(parents=True)
-                (target / "index.html").write_text(
+                (kwargs["workspace"] / "index.html").write_text(
                     f"<!doctype html><title>zcode round {self.successful_rounds}</title>",
                     encoding="utf-8",
                 )
@@ -518,6 +918,92 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
         self.assertIn('"delay_seconds": 0.25', retry_log)
         self.assertIn('"error_status": 429', retry_log)
 
+    def test_zcode_rebuild_uses_a_new_conversation_branch(self):
+        from arena_authoring.services import zcode
+
+        adapter = dataclasses.replace(
+            self.adapter,
+            id="zcode+GLM-5.3-Flash",
+            display_name="ZCode + GLM-5.3-Flash",
+            binary="zcode",
+            argv=(),
+            prompt_transport="argv_append",
+            environment_policy_id="local-trusted-zcode",
+            environment_allowlist=(),
+            execution_mode="zcode_session",
+            selected_model_id="GLM-5.3-Flash",
+            selected_model_provider="builtin:bigmodel",
+        )
+        availability = AuthoringAdapterAvailability(adapter, True, True, "0.16.5", None)
+        observed = []
+
+        class FakeClient:
+            async def run_round(self, **kwargs):
+                observed.append(kwargs)
+                (kwargs["workspace"] / "index.html").write_text(
+                    f"<!doctype html><title>call {len(observed)}</title>", encoding="utf-8",
+                )
+                return zcode.ZcodeTurn(
+                    text="complete", reason="success", session_id=f"sess_{len(observed)}",
+                    final_seq=len(observed), trace=(),
+                )
+
+        with patch("arena_authoring.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (adapter,)), patch(
+            "arena_authoring.services.authoring_adapters.authoring_adapter_status",
+            new=AsyncMock(return_value=availability),
+        ), patch(
+            "arena_authoring.services.zcode.zcode_client", new=AsyncMock(return_value=FakeClient()),
+        ), patch(
+            "arena_authoring.services.zcode.validate_rendered_checkpoint",
+            new=AsyncMock(return_value={"ok": True}),
+        ):
+            draft = self.client.post("/api/drafts").json()
+            rounds = [{
+                "turn_type": "build",
+                "prompt": f"ROUND-{position}-USER",
+                "scoring_points": [{
+                    "point_id": f"P-{position}", "category": "new",
+                    "operation": f"Perform task {position}", "expected_result": f"observe result {position}",
+                }],
+            } for position in range(1, 6)]
+            saved = self.client.put(
+                f"/api/drafts/{draft['id']}/snapshot",
+                json={"base_revision": draft["revision"], "title": "ZCode rebuild fixture", "rounds": rounds},
+            ).json()
+            lane_set = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets",
+                json={"base_revision": saved["revision"], "selections": [{"adapter_id": adapter.id, "generation_parameters": {}}]},
+            ).json()
+            lane = lane_set["lanes"][0]
+            state_generation = 0
+            for position in (1, 2, 3):
+                started = self.client.post(
+                    f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/{position}/attempts",
+                    json={"expected_draft_revision": saved["revision"], "expected_state_generation": state_generation},
+                )
+                self.assertEqual(started.status_code, 202, started.text)
+                terminal = self.wait_for_lane_status(saved, lane_set, lane["id"])
+                self.assertEqual(terminal["status"], "succeeded", terminal)
+                state_generation = terminal["state_generation"]
+
+            cp1 = next(item for item in terminal["checkpoints"] if item["round_position"] == 1)
+            rebuilt = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/2/rebuild",
+                json={
+                    "expected_draft_revision": saved["revision"],
+                    "expected_state_generation": state_generation,
+                    "predecessor_checkpoint_id": cp1["id"],
+                },
+            )
+            self.assertEqual(rebuilt.status_code, 202, rebuilt.text)
+            terminal = self.wait_for_lane_status(saved, lane_set, lane["id"])
+            self.assertEqual(terminal["status"], "succeeded", terminal)
+
+        self.assertEqual([item["lane_id"] for item in observed[:3]], [lane["id"]] * 3)
+        self.assertNotEqual(observed[3]["lane_id"], lane["id"])
+        self.assertIn("ROUND-1-USER", observed[3]["prompt"])
+        self.assertNotIn("ROUND-3-USER", observed[3]["prompt"])
+
     def test_rebuild_starts_a_fresh_acp_session_with_only_checkpoint_history(self):
         acp = dataclasses.replace(
             self.adapter,
@@ -538,6 +1024,18 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
             entry = workspace / "index.html"
             previous = entry.read_text(encoding="utf-8") if entry.exists() else "<!doctype html>"
             entry.write_text(previous + f"|call-{len(observed)}", encoding="utf-8")
+            if len(observed) == 1:
+                for index in range(260):
+                    text = "EARLY-AGENT-DESIGN-DECISION" if index == 0 else f"FILLER-{index:03d}"
+                    kwargs["on_event"]({
+                        "type": "acp_session_update",
+                        "session_id": "session-1",
+                        "update": {
+                            "sessionUpdate": "agent_message_chunk",
+                            "messageId": f"history-{index}",
+                            "content": {"type": "text", "text": text},
+                        },
+                    })
             kwargs["on_event"]({
                 "type": "acp_session_update",
                 "session_id": f"session-{len(observed)}",
@@ -598,6 +1096,7 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
         self.assertFalse(any(item.get("fresh_session", False) for item in observed[:3]))
         self.assertTrue(observed[3].get("fresh_session", False))
         self.assertIn("ROUND-1-USER", observed[3]["prompt"])
+        self.assertIn("EARLY-AGENT-DESIGN-DECISION", observed[3]["prompt"])
         self.assertIn("AGENT-ROUND-1-CALL-1", observed[3]["prompt"])
         self.assertIn("ROUND-2-USER", observed[3]["prompt"])
         self.assertNotIn("ROUND-3-USER", observed[3]["prompt"])
@@ -638,9 +1137,7 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
 
         with patch("arena_authoring.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (acp,)), patch(
             "arena_authoring.services.authoring_adapters.authoring_adapter_status", new=AsyncMock(return_value=availability),
-        ), patch("arena_authoring.services.acp_provider.run_round", new=fake_run), patch.object(
-            authoring_execution.settings, "authoring_attempt_retry_count", 0,
-        ):
+        ), patch("arena_authoring.services.acp_provider.run_round", new=fake_run):
             draft = self.client.post("/api/drafts").json()
             rounds = [{
                 "turn_type": "build",
@@ -1348,6 +1845,44 @@ class AuthoringLaneConcurrencyTests(_AuthoringExecutionFixture):
 
 
 class AuthoringExecutionStateMachineTests(_AuthoringExecutionFixture):
+    def test_checkpoint_restore_never_reseeds_over_an_authored_source_file(self):
+        from arena_authoring.services import authoring_execution, authoring_lanes
+
+        self.script_path.write_text(
+            "import pathlib, sys\n"
+            "sys.stdin.buffer.read()\n"
+            "starter = pathlib.Path('starter.txt')\n"
+            "starter.write_text(starter.read_text(encoding='utf-8') + '|round', encoding='utf-8')\n"
+            "pathlib.Path('index.html').write_text('<!doctype html><title>game</title>', encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+
+        def seed_original(workspace):
+            (workspace / "starter.txt").write_text("original", encoding="utf-8")
+
+        with patch.object(authoring_lanes, "_seed_lane_source_bundle", side_effect=seed_original):
+            draft, lane_set = self.ready_lane()
+            lane = lane_set["lanes"][0]
+            generation = 0
+            for position in (1, 2):
+                started = self.client.post(
+                    f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/{position}/attempts",
+                    json={
+                        "expected_draft_revision": draft["revision"],
+                        "expected_state_generation": generation,
+                    },
+                )
+                self.assertEqual(started.status_code, 202, started.text)
+                terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
+                self.assertEqual(terminal["status"], "succeeded", terminal)
+                generation = terminal["state_generation"]
+
+        workspace, _ = authoring_execution._lane_paths(lane_set["id"], lane["ordinal"])
+        self.assertEqual(
+            (workspace / "starter.txt").read_text(encoding="utf-8"),
+            "original|round|round",
+        )
+
     def test_round_one_start_failure_keeps_existing_lane_workspace_and_binding_reopenable(self):
         draft, lane_set = self.ready_lane()
         lane = lane_set["lanes"][0]
@@ -1588,6 +2123,89 @@ class AuthoringExecutionStateMachineTests(_AuthoringExecutionFixture):
         self.assertEqual((workspace / "index.html").read_text(encoding="utf-8"), "<!doctype html>round one")
         self.assertFalse((workspace / "rounds").exists())
 
+    def test_round_one_rejects_a_parallel_per_round_product(self):
+        from arena_authoring.services import authoring_execution
+
+        self.script_path.write_text(
+            "import pathlib, sys\n"
+            "sys.stdin.buffer.read()\n"
+            "pathlib.Path('index.html').write_text('<!doctype html>root product', encoding='utf-8')\n"
+            "fork = pathlib.Path('rounds/cp1/index.html')\n"
+            "fork.parent.mkdir(parents=True)\n"
+            "fork.write_text('<!doctype html>parallel product', encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        started = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+        )
+        self.assertEqual(started.status_code, 202, started.text)
+        terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
+        self.assertEqual(terminal["status"], "failed", terminal)
+        self.assertEqual(terminal["attempts"][0]["terminal_reason"], "shared_product_forked")
+        self.assertEqual(terminal["checkpoints"], [])
+        workspace, _ = authoring_execution._lane_paths(lane_set["id"], lane["ordinal"])
+        self.assertFalse((workspace / "rounds").exists())
+
+    def test_round_one_rejects_a_missing_local_script_dependency(self):
+        self.script_path.write_text(
+            "import pathlib, sys\n"
+            "sys.stdin.buffer.read()\n"
+            "pathlib.Path('index.html').write_text(\"<!doctype html><script src='assets/missing.js'></script>\", encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        started = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+        )
+        self.assertEqual(started.status_code, 202, started.text)
+        terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
+        self.assertEqual(terminal["status"], "failed", terminal)
+        self.assertEqual(terminal["attempts"][0]["terminal_reason"], "local_dependency_missing")
+        self.assertEqual(terminal["checkpoints"], [])
+
+    def test_round_one_rejects_an_external_runtime_dependency(self):
+        self.script_path.write_text(
+            "import pathlib, sys\n"
+            "sys.stdin.buffer.read()\n"
+            "pathlib.Path('index.html').write_text(\"<!doctype html><script src='https://cdn.example/game.js'></script>\", encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        started = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+        )
+        self.assertEqual(started.status_code, 202, started.text)
+        terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
+        self.assertEqual(terminal["status"], "failed", terminal)
+        self.assertEqual(terminal["attempts"][0]["terminal_reason"], "external_url_forbidden")
+        self.assertEqual(terminal["checkpoints"], [])
+
+    def test_browser_startup_failure_prevents_checkpoint_publication(self):
+        from arena_authoring.services import browser_preflight
+
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        with patch(
+            "arena_authoring.services.browser_preflight.validate_workspace",
+            new=AsyncMock(side_effect=browser_preflight.BrowserPreflightError("browser_startup_failed")),
+        ):
+            started = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+                json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+            )
+            self.assertEqual(started.status_code, 202, started.text)
+            terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
+        self.assertEqual(terminal["status"], "failed", terminal)
+        self.assertEqual(terminal["attempts"][0]["terminal_reason"], "browser_startup_failed")
+        self.assertEqual(terminal["checkpoints"], [])
+
     def test_later_round_edits_one_root_product_and_freezes_immutable_snapshots(self):
         from arena_authoring.services import authoring_execution
 
@@ -1624,6 +2242,38 @@ class AuthoringExecutionStateMachineTests(_AuthoringExecutionFixture):
         self.assertEqual((frozen[0] / "index.html").read_text(encoding="utf-8"), "<!doctype html>cp1")
         self.assertEqual((frozen[1] / "index.html").read_text(encoding="utf-8"), "<!doctype html>cp1cp2")
         self.assertEqual([item["entry_path"] for item in terminal["checkpoints"]], ["index.html", "index.html"])
+
+    def test_later_round_allows_an_intentional_compact_rewrite_without_size_heuristics(self):
+        self.script_path.write_text(
+            "import pathlib, sys\n"
+            "prompt = sys.stdin.buffer.read().decode()\n"
+            "entry = pathlib.Path('index.html')\n"
+            "if 'Current round 2 task' in prompt:\n"
+            "    entry.write_text('<!doctype html>' + 'x' * 1000, encoding='utf-8')\n"
+            "else:\n"
+            "    entry.write_text('<!doctype html>' + 'x' * 80000, encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        first = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+        )
+        self.assertEqual(first.status_code, 202, first.text)
+        first_state = self.wait_for_lane_status(draft, lane_set, lane["id"])
+        self.assertEqual(first_state["status"], "succeeded", first_state)
+        second = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/2/attempts",
+            json={
+                "expected_draft_revision": draft["revision"],
+                "expected_state_generation": first_state["state_generation"],
+            },
+        )
+        self.assertEqual(second.status_code, 202, second.text)
+        terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
+        self.assertEqual(terminal["status"], "succeeded", terminal)
+        self.assertEqual([item["round_position"] for item in terminal["checkpoints"]], [1, 2])
 
     def test_round_two_includes_prior_codex_agent_messages(self):
         from arena_authoring.models import AuthoringRoundAttempt
@@ -1888,6 +2538,262 @@ class AuthoringAttemptLedgerTests(_AuthoringExecutionFixture):
         self.assertEqual(len(terminal["attempts"]), 4)
         self.assertEqual(terminal["next_round_position"], 3)
 
+    def test_failed_rebuild_start_restores_the_original_database_chain_and_workspace(self):
+        from arena_authoring.services import authoring_execution
+
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        state_generation = 0
+        for position in (1, 2):
+            started = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/{position}/attempts",
+                json={"expected_draft_revision": draft["revision"], "expected_state_generation": state_generation},
+            )
+            self.assertEqual(started.status_code, 202, started.text)
+            terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
+            self.assertEqual(terminal["status"], "succeeded", terminal)
+            state_generation = terminal["state_generation"]
+
+        workspace, _ = authoring_execution._lane_paths(lane_set["id"], lane["ordinal"])
+        before = {
+            path.relative_to(workspace).as_posix(): path.read_bytes()
+            for path in workspace.rglob("*") if path.is_file()
+        }
+        cp1 = next(item for item in terminal["checkpoints"] if item["round_position"] == 1)
+        with patch.object(
+            authoring_execution,
+            "_snapshot_invocation",
+            side_effect=authoring_execution.AuthoringExecutionError("adapter_unavailable"),
+        ):
+            rebuilt = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/2/rebuild",
+                json={
+                    "expected_draft_revision": draft["revision"],
+                    "expected_state_generation": state_generation,
+                    "predecessor_checkpoint_id": cp1["id"],
+                },
+            )
+        self.assertEqual(rebuilt.status_code, 503, rebuilt.text)
+        unchanged = self.client.get(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/execution"
+        ).json()["lanes"][0]
+        self.assertEqual([item["round_position"] for item in unchanged["checkpoints"]], [1, 2])
+        after = {
+            path.relative_to(workspace).as_posix(): path.read_bytes()
+            for path in workspace.rglob("*") if path.is_file()
+        }
+        self.assertEqual(after, before)
+
+    def test_failed_rebuild_recovery_keeps_the_original_workspace_backup(self):
+        from arena_authoring.services import authoring_execution
+
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        state_generation = 0
+        for position in (1, 2):
+            started = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/{position}/attempts",
+                json={"expected_draft_revision": draft["revision"], "expected_state_generation": state_generation},
+            )
+            self.assertEqual(started.status_code, 202, started.text)
+            terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
+            self.assertEqual(terminal["status"], "succeeded", terminal)
+            state_generation = terminal["state_generation"]
+
+        workspace, _ = authoring_execution._lane_paths(lane_set["id"], lane["ordinal"])
+        original_entry = (workspace / "index.html").read_bytes()
+        cp1 = next(item for item in terminal["checkpoints"] if item["round_position"] == 1)
+        real_promote = authoring_execution._promote_workspace
+        promote_calls = 0
+
+        def fail_the_rollback(current, replacement):
+            nonlocal promote_calls
+            promote_calls += 1
+            if promote_calls == 2:
+                raise OSError("restore blocked")
+            return real_promote(current, replacement)
+
+        with patch.object(
+            authoring_execution,
+            "_snapshot_invocation",
+            side_effect=authoring_execution.AuthoringExecutionError("adapter_unavailable"),
+        ), patch.object(authoring_execution, "_promote_workspace", side_effect=fail_the_rollback):
+            rebuilt = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/2/rebuild",
+                json={
+                    "expected_draft_revision": draft["revision"],
+                    "expected_state_generation": state_generation,
+                    "predecessor_checkpoint_id": cp1["id"],
+                },
+            )
+
+        self.assertEqual(rebuilt.status_code, 503, rebuilt.text)
+        self.assertEqual(rebuilt.json()["detail"]["code"], "workspace_recovery_failed")
+        unchanged = self.client.get(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/execution"
+        ).json()["lanes"][0]
+        self.assertEqual([item["round_position"] for item in unchanged["checkpoints"]], [1, 2])
+        backups = list((workspace.parent / "state").glob("workspace.rebuild-rollback-*"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual((backups[0] / "index.html").read_bytes(), original_entry)
+
+    def test_rebuild_scheduler_failure_commits_one_recoverable_new_chain(self):
+        from arena_authoring.services import authoring_execution
+
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        state_generation = 0
+        for position in (1, 2):
+            started = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/{position}/attempts",
+                json={"expected_draft_revision": draft["revision"], "expected_state_generation": state_generation},
+            )
+            self.assertEqual(started.status_code, 202, started.text)
+            terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
+            self.assertEqual(terminal["status"], "succeeded", terminal)
+            state_generation = terminal["state_generation"]
+
+        cp1 = next(item for item in terminal["checkpoints"] if item["round_position"] == 1)
+        with patch.object(authoring_execution, "_submit_attempt", side_effect=RuntimeError("scheduler stopped")):
+            rebuilt = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/2/rebuild",
+                json={
+                    "expected_draft_revision": draft["revision"],
+                    "expected_state_generation": state_generation,
+                    "predecessor_checkpoint_id": cp1["id"],
+                },
+            )
+
+        self.assertEqual(rebuilt.status_code, 202, rebuilt.text)
+        projection = self.client.get(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/execution"
+        ).json()["lanes"][0]
+        rebuild_attempt = next(
+            item for item in projection["attempts"] if item["id"] == rebuilt.json()["attempt_id"]
+        )
+        self.assertEqual(projection["status"], "failed")
+        self.assertEqual(rebuild_attempt["terminal_reason"], "runner_unavailable")
+        self.assertEqual([item["round_position"] for item in projection["checkpoints"]], [1])
+        self.assertEqual(projection["next_round_position"], 2)
+        self.assertEqual(projection["available_actions"], ["retry"])
+        workspace, checkpoints = authoring_execution._lane_paths(lane_set["id"], lane["ordinal"])
+        predecessor_root = authoring_execution._checkpoint_path(
+            checkpoints,
+            SimpleNamespace(round_position=1, attempt_id=cp1["attempt_id"]),
+        )
+        self.assertEqual(authoring_execution._tree_state(workspace), authoring_execution._tree_state(predecessor_root))
+
+    def test_failed_rebuild_start_keeps_the_original_native_session_branch(self):
+        from arena_authoring.services import authoring_execution
+
+        recorder = self.root / "native_rebuild_rollback.py"
+        recorder.write_text(
+            "import json, os, pathlib, sys\n"
+            "record = pathlib.Path(os.environ['AUTHORING_EXECUTION_RECORD'])\n"
+            "rows = json.loads(record.read_text(encoding='utf-8')) if record.exists() else []\n"
+            "rows.append(sys.argv[1:])\n"
+            "record.write_text(json.dumps(rows), encoding='utf-8')\n"
+            "entry = pathlib.Path('index.html')\n"
+            "prior = entry.read_text(encoding='utf-8') if entry.exists() else '<!doctype html>'\n"
+            "entry.write_text(prior + '|round', encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        self.adapter = dataclasses.replace(
+            self.adapter,
+            argv=(str(recorder),),
+            execution_mode="native_cli_session",
+            session_id_flag="--session-id",
+        )
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        state_generation = 0
+        for position in (1, 2):
+            started = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/{position}/attempts",
+                json={"expected_draft_revision": draft["revision"], "expected_state_generation": state_generation},
+            )
+            self.assertEqual(started.status_code, 202, started.text)
+            terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
+            self.assertEqual(terminal["status"], "succeeded", terminal)
+            state_generation = terminal["state_generation"]
+
+        cp1 = next(item for item in terminal["checkpoints"] if item["round_position"] == 1)
+        with patch.object(
+            authoring_execution,
+            "_snapshot_invocation",
+            side_effect=authoring_execution.AuthoringExecutionError("adapter_unavailable"),
+        ):
+            rebuilt = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/2/rebuild",
+                json={
+                    "expected_draft_revision": draft["revision"],
+                    "expected_state_generation": state_generation,
+                    "predecessor_checkpoint_id": cp1["id"],
+                },
+            )
+        self.assertEqual(rebuilt.status_code, 503, rebuilt.text)
+        continued = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/3/attempts",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": state_generation},
+        )
+        self.assertEqual(continued.status_code, 202, continued.text)
+        terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
+        self.assertEqual(terminal["status"], "succeeded", terminal)
+        session_ids = [row[1] for row in json.loads(self.record_path.read_text(encoding="utf-8"))]
+        self.assertEqual(session_ids, [lane["id"], lane["id"], lane["id"]])
+
+    def test_corrupt_branch_metadata_starts_a_fresh_session_with_valid_prefix_history(self):
+        from arena_authoring.services import authoring_execution
+
+        recorder = self.root / "native_corrupt_branch.py"
+        recorder.write_text(
+            "import json, os, pathlib, sys\n"
+            "record = pathlib.Path(os.environ['AUTHORING_EXECUTION_RECORD'])\n"
+            "rows = json.loads(record.read_text(encoding='utf-8')) if record.exists() else []\n"
+            "prompt = sys.stdin.buffer.read().decode()\n"
+            "rows.append({'argv': sys.argv[1:], 'prompt': prompt})\n"
+            "record.write_text(json.dumps(rows), encoding='utf-8')\n"
+            "entry = pathlib.Path('index.html')\n"
+            "prior = entry.read_text(encoding='utf-8') if entry.exists() else '<!doctype html>'\n"
+            "entry.write_text(prior + '|round', encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        self.adapter = dataclasses.replace(
+            self.adapter,
+            argv=(str(recorder),),
+            execution_mode="native_cli_session",
+            session_id_flag="--session-id",
+        )
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        state_generation = 0
+        for position in (1, 2):
+            started = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/{position}/attempts",
+                json={"expected_draft_revision": draft["revision"], "expected_state_generation": state_generation},
+            )
+            self.assertEqual(started.status_code, 202, started.text)
+            terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
+            self.assertEqual(terminal["status"], "succeeded", terminal)
+            state_generation = terminal["state_generation"]
+
+        state_directory = authoring_execution._lane_state_path(lane_set["id"], lane["ordinal"])
+        (state_directory / "conversation-branch.json").write_text("not-json", encoding="utf-8")
+        continued = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/3/attempts",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": state_generation},
+        )
+        self.assertEqual(continued.status_code, 202, continued.text)
+        terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
+        self.assertEqual(terminal["status"], "succeeded", terminal)
+        rows = json.loads(self.record_path.read_text(encoding="utf-8"))
+        self.assertEqual(rows[0]["argv"][1], lane["id"])
+        self.assertEqual(rows[1]["argv"][1], lane["id"])
+        self.assertNotEqual(rows[2]["argv"][1], lane["id"])
+        self.assertIn("ROUND-ONE-EXACT-PROMPT", rows[2]["prompt"])
+        self.assertIn("ROUND-TWO-MUST-NOT-LEAK", rows[2]["prompt"])
+        self.assertNotIn("ROUND-FOUR-MUST-NOT-LEAK", rows[2]["prompt"])
+
     def test_rebuild_rejects_a_checkpoint_that_is_not_the_requested_predecessor(self):
         draft, lane_set = self.ready_lane()
         lane = lane_set["lanes"][0]
@@ -1950,7 +2856,7 @@ class AuthoringAttemptLedgerTests(_AuthoringExecutionFixture):
         self.assertEqual(attempt["exit_code"], 3)
         self.assertIn("HARNESS: usage limit reached", " ".join(attempt["log_tail"]))
 
-    def test_native_session_retries_three_times_with_a_continuation_prompt(self):
+    def test_native_session_process_failure_waits_for_an_explicit_fresh_retry(self):
         from arena_authoring.services import authoring_execution
 
         retrying = self.root / "retrying_harness.py"
@@ -1960,9 +2866,9 @@ class AuthoringAttemptLedgerTests(_AuthoringExecutionFixture):
             "rows = json.loads(record.read_text(encoding='utf-8')) if record.exists() else []\n"
             "rows.append(sys.stdin.buffer.read().decode())\n"
             "record.write_text(json.dumps(rows), encoding='utf-8')\n"
-            "if len(rows) < 4: sys.exit(7)\n"
             "workspace = pathlib.Path.cwd()\n"
-            "(workspace / 'index.html').write_text('<!doctype html>', encoding='utf-8')\n",
+            "(workspace / 'dirty.txt').write_text('partial', encoding='utf-8')\n"
+            "sys.exit(7)\n",
             encoding="utf-8",
         )
         self.adapter = dataclasses.replace(
@@ -1981,13 +2887,165 @@ class AuthoringAttemptLedgerTests(_AuthoringExecutionFixture):
             self.assertEqual(started.status_code, 202, started.text)
             terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
 
-        self.assertEqual(terminal["status"], "succeeded", terminal)
+        self.assertEqual(terminal["status"], "failed", terminal)
         prompts = json.loads(self.record_path.read_text(encoding="utf-8"))
-        self.assertEqual(len(prompts), 4)
+        self.assertEqual(len(prompts), 1)
         self.assertIn("ROUND-ONE-EXACT-PROMPT", prompts[0])
-        for prompt in prompts[1:]:
-            self.assertIn("The previous turn was interrupted", prompt)
-            self.assertIn("ROUND-ONE-EXACT-PROMPT", prompt)
+        workspace, _ = authoring_execution._lane_paths(lane_set["id"], lane["ordinal"])
+        self.assertFalse((workspace / "dirty.txt").exists())
+
+    def test_failed_rollback_is_visible_and_retry_recovers_before_running_again(self):
+        from arena_authoring.services import authoring_execution
+
+        marker = self.root / "cp2-failed-once"
+        retrying = self.root / "rollback_retry_harness.py"
+        retrying.write_text(
+            "import pathlib, sys\n"
+            "prompt = sys.stdin.buffer.read().decode()\n"
+            f"marker = pathlib.Path({str(marker)!r})\n"
+            "workspace = pathlib.Path.cwd()\n"
+            "entry = workspace / 'index.html'\n"
+            "if 'ROUND-TWO-MUST-NOT-LEAK' in prompt and not marker.exists():\n"
+            "    marker.write_text('failed', encoding='utf-8')\n"
+            "    (workspace / 'dirty.txt').write_text('partial cp2', encoding='utf-8')\n"
+            "    sys.exit(7)\n"
+            "prior = entry.read_text(encoding='utf-8') if entry.exists() else '<!doctype html>'\n"
+            "entry.write_text(prior + '|complete', encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        self.adapter = dataclasses.replace(
+            self.adapter,
+            argv=(str(retrying),),
+            execution_mode="native_cli_session",
+            session_id_flag="--session-id",
+        )
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+
+        first = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+        )
+        self.assertEqual(first.status_code, 202, first.text)
+        completed = self.wait_for_lane_status(draft, lane_set, lane["id"])
+        self.assertEqual(completed["status"], "succeeded", completed)
+
+        with patch.object(authoring_execution, "_restore_checkpoint", side_effect=OSError("disk busy")):
+            second = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/2/attempts",
+                json={
+                    "expected_draft_revision": draft["revision"],
+                    "expected_state_generation": completed["state_generation"],
+                },
+            )
+            self.assertEqual(second.status_code, 202, second.text)
+            failed = self.wait_for_lane_status(draft, lane_set, lane["id"])
+
+        self.assertEqual(failed["status"], "failed", failed)
+        failed_attempt = next(
+            item for item in failed["attempts"] if item["id"] == second.json()["attempt_id"]
+        )
+        self.assertEqual(failed_attempt["terminal_reason"], "workspace_recovery_failed")
+        workspace, _ = authoring_execution._lane_paths(lane_set["id"], lane["ordinal"])
+        dirty = workspace / "dirty.txt"
+        self.assertTrue(dirty.exists())
+
+        stale = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/attempts/{failed_attempt['id']}/retry",
+            json={
+                "expected_draft_revision": draft["revision"],
+                "expected_state_generation": failed["state_generation"] - 1,
+            },
+        )
+        self.assertEqual(stale.status_code, 409, stale.text)
+        self.assertTrue(dirty.exists())
+
+        retried = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/attempts/{failed_attempt['id']}/retry",
+            json={
+                "expected_draft_revision": draft["revision"],
+                "expected_state_generation": failed["state_generation"],
+            },
+        )
+        self.assertEqual(retried.status_code, 202, retried.text)
+        terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
+        self.assertEqual(terminal["status"], "succeeded", terminal)
+        self.assertEqual([item["round_position"] for item in terminal["checkpoints"]], [1, 2])
+        self.assertFalse(dirty.exists())
+
+    def test_round_one_recovery_retry_restores_the_starter_before_running_again(self):
+        from arena_authoring.services import authoring_execution
+
+        marker = self.root / "cp1-failed-once"
+        retrying = self.root / "cp1_rollback_retry_harness.py"
+        retrying.write_text(
+            "import pathlib, sys\n"
+            f"marker = pathlib.Path({str(marker)!r})\n"
+            "workspace = pathlib.Path.cwd()\n"
+            "entry = workspace / 'index.html'\n"
+            "if not marker.exists():\n"
+            "    marker.write_text('failed', encoding='utf-8')\n"
+            "    entry.write_text('partial cp1', encoding='utf-8')\n"
+            "    sys.exit(7)\n"
+            "if entry.read_text(encoding='utf-8') != '<!doctype html><title>starter</title>':\n"
+            "    sys.exit(9)\n"
+            "entry.write_text('<!doctype html><title>complete</title>', encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        self.adapter = dataclasses.replace(
+            self.adapter,
+            argv=(str(retrying),),
+            execution_mode="native_cli_session",
+            session_id_flag="--session-id",
+        )
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        workspace, _ = authoring_execution._lane_paths(lane_set["id"], lane["ordinal"])
+        bundle = workspace.parent / "state" / "source-bundle"
+        (bundle / "content" / "seed").mkdir(parents=True)
+        (bundle / "bundle.json").write_text(
+            json.dumps({"payload_files": [{"relative": "seed/index.html"}]}),
+            encoding="utf-8",
+        )
+        (bundle / "content" / "seed" / "index.html").write_text(
+            "<!doctype html><title>starter</title>", encoding="utf-8",
+        )
+
+        real_reset = authoring_execution._reset_workspace
+        reset_calls = 0
+
+        def fail_the_rollback(path):
+            nonlocal reset_calls
+            reset_calls += 1
+            if reset_calls == 2:
+                raise authoring_execution.authoring_lanes.LaneSetupError("source_bundle_invalid")
+            return real_reset(path)
+
+        with patch.object(authoring_execution, "_reset_workspace", side_effect=fail_the_rollback):
+            started = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+                json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+            )
+            self.assertEqual(started.status_code, 202, started.text)
+            failed = self.wait_for_lane_status(draft, lane_set, lane["id"])
+
+        failed_attempt = next(
+            item for item in failed["attempts"] if item["id"] == started.json()["attempt_id"]
+        )
+        self.assertEqual(failed_attempt["terminal_reason"], "workspace_recovery_failed")
+        self.assertEqual((workspace / "index.html").read_text(encoding="utf-8"), "partial cp1")
+
+        retried = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/attempts/{failed_attempt['id']}/retry",
+            json={
+                "expected_draft_revision": draft["revision"],
+                "expected_state_generation": failed["state_generation"],
+            },
+        )
+        self.assertEqual(retried.status_code, 202, retried.text)
+        terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
+        self.assertEqual(terminal["status"], "succeeded", terminal)
+        self.assertEqual((workspace / "index.html").read_text(encoding="utf-8"), "<!doctype html><title>complete</title>")
 
     def test_duplicate_and_stale_commands_are_inert(self):
         draft, lane_set = self.ready_lane()
@@ -2000,6 +3058,66 @@ class AuthoringAttemptLedgerTests(_AuthoringExecutionFixture):
 
 
 class AuthoringRecoveryTests(_AuthoringExecutionFixture):
+    def test_restart_finishes_durable_cancellation_before_exposing_terminal_state(self):
+        from arena_authoring.models import AuthoringLaneExecution, AuthoringRoundAttempt
+        from arena_authoring.services import authoring_execution
+
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        started = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+        )
+        self.assertEqual(started.status_code, 202, started.text)
+        completed = self.wait_for_lane_status(draft, lane_set, lane["id"])
+        self.assertEqual(completed["status"], "succeeded", completed)
+        predecessor_id = completed["checkpoints"][0]["id"]
+        workspace, _ = authoring_execution._lane_paths(lane_set["id"], lane["ordinal"])
+        dirty = workspace / "cancelled-partial.txt"
+        dirty.write_text("must not survive restart", encoding="utf-8")
+
+        async def seed_and_recover():
+            async with self.sessions() as session:
+                execution = await session.scalar(
+                    select(AuthoringLaneExecution).where(AuthoringLaneExecution.lane_id == lane["id"])
+                )
+                generation = execution.state_generation
+                execution.status = "cancelling"
+                execution.next_round_position = 2
+                execution.active_attempt_id = "orphan-cancellation"
+                session.add(AuthoringRoundAttempt(
+                    id="orphan-cancellation",
+                    lane_id=lane["id"],
+                    round_position=2,
+                    attempt_ordinal=1,
+                    status="cancelling",
+                    prompt_sha256="0" * 64,
+                    adapter_id=self.adapter.id,
+                    adapter_version="fixture-cli 1.0",
+                    environment_policy_id="fixture-policy",
+                    owner_token="owner",
+                    predecessor_checkpoint_id=predecessor_id,
+                ))
+                await session.commit()
+            async with self.sessions() as session:
+                await authoring_execution.recover_authoring_execution(session)
+                projection = await authoring_execution.get_execution_projection(
+                    session, draft["id"], lane_set["id"],
+                )
+                return generation, projection["lanes"][0]
+
+        generation, recovered = asyncio.run(seed_and_recover())
+        recovered_attempt = next(
+            item for item in recovered["attempts"] if item["id"] == "orphan-cancellation"
+        )
+        self.assertEqual(recovered["status"], "cancelled")
+        self.assertEqual(recovered_attempt["status"], "cancelled")
+        self.assertEqual(recovered_attempt["terminal_reason"], "cancelled")
+        self.assertEqual(recovered["state_generation"], generation + 1)
+        self.assertEqual(recovered["next_round_position"], 2)
+        self.assertIsNone(recovered["active_attempt_id"])
+        self.assertFalse(dirty.exists())
+
     def test_restart_recovers_exit_zero_legacy_index_missing_workspace(self):
         from arena_authoring.models import AuthoringLaneExecution, AuthoringRoundAttempt
         from arena_authoring.services import authoring_execution

@@ -151,6 +151,12 @@ async def _start_session(
             response = await connection.new_session(cwd=str(workspace.resolve()), mcp_servers=[])
             session_id = response.session_id
         await _configure_session(connection, session_id, response, model_id, mode_id)
+        _write_session_id(
+            state_directory,
+            adapter_identity,
+            session_id,
+            round_position,
+        )
         session = _AcpSession(
             tree=tree,
             client=client,
