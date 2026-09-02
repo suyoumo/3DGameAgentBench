@@ -73,24 +73,32 @@ class CursorCloudArtifactTests(unittest.TestCase):
                 archive.writestr(name, payload)
         return output.getvalue()
 
-    def test_only_selected_round_is_extracted(self):
+    def test_cloud_prompt_requires_one_shared_root_product(self):
+        prompt = cursor_cloud.cloud_prompt("add the next feature", 2)
+        self.assertIn("Modify index.html and its supporting assets in place", prompt)
+        self.assertIn("current product tree at the archive root", prompt)
+        self.assertNotIn("build this round at rounds/cp2", prompt)
+
+    def test_shared_product_replaces_the_local_workspace(self):
         with tempfile.TemporaryDirectory() as temporary:
             workspace = Path(temporary) / "lane" / "workspace"
-            (workspace / "rounds" / "cp1").mkdir(parents=True)
-            (workspace / "rounds" / "cp1" / "index.html").write_text("old", encoding="utf-8")
+            workspace.mkdir(parents=True)
+            (workspace / "index.html").write_text("old", encoding="utf-8")
+            (workspace / "removed.txt").write_text("old", encoding="utf-8")
             payload = self._archive({
-                "rounds/cp2/index.html": b"new",
-                "rounds/cp2/assets/game.js": b"game",
+                "index.html": b"new",
+                "assets/game.js": b"game",
             })
             cursor_cloud.extract_round_artifact(payload, workspace, 2, 1024)
-            self.assertEqual((workspace / "rounds" / "cp1" / "index.html").read_text(), "old")
-            self.assertEqual((workspace / "rounds" / "cp2" / "index.html").read_text(), "new")
+            self.assertEqual((workspace / "index.html").read_text(), "new")
+            self.assertEqual((workspace / "assets" / "game.js").read_text(), "game")
+            self.assertFalse((workspace / "removed.txt").exists())
 
     def test_parent_path_and_wrong_round_are_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:
             workspace = Path(temporary) / "lane" / "workspace"
             workspace.mkdir(parents=True)
-            for name in ("rounds/cp2/../../../escape.txt", "rounds/cp1/index.html"):
+            for name in ("../../../escape.txt", "rounds/cp1/index.html"):
                 with self.subTest(name=name), self.assertRaises(cursor_cloud.CursorCloudError):
                     cursor_cloud.extract_round_artifact(self._archive({name: b"bad"}), workspace, 2, 1024)
 

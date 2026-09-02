@@ -91,13 +91,14 @@ class _AuthoringExecutionFixture(unittest.TestCase):
         self.record_path = self.root / "harness-record.json"
         self.script_path = self.root / "fixture_harness.py"
         self.script_path.write_text(
-            "import json, os, pathlib, sys\n"
+            "import hashlib, json, os, pathlib, sys\n"
             "prompt = sys.stdin.buffer.read()\n"
             "record = pathlib.Path(os.environ['AUTHORING_EXECUTION_RECORD'])\n"
             "record.write_text(json.dumps({'stdin': prompt.decode(), 'cwd': os.getcwd(), 'argv': sys.argv[1:], 'env_keys': sorted(os.environ)}), encoding='utf-8')\n"
             "workspace = pathlib.Path.cwd()\n"
             "(workspace / 'assets').mkdir(exist_ok=True)\n"
-            "(workspace / 'index.html').write_text('<!doctype html><script src=\"assets/game.js\"></script>', encoding='utf-8')\n"
+            "digest = hashlib.sha256(prompt).hexdigest()\n"
+            "(workspace / 'index.html').write_text(f'<!doctype html><meta name=\"build\" content=\"{digest}\"><script src=\"assets/game.js\"></script>', encoding='utf-8')\n"
             "(workspace / 'assets' / 'game.js').write_bytes(b'fixture-game-bytes')\n",
             encoding="utf-8",
         )
@@ -256,9 +257,7 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
 
         async def fake_run(workspace, prompt, position, max_bytes, log_max_bytes, on_output, on_remote):
             self.assertIn("ROUND-ONE-EXACT-PROMPT", prompt)
-            target = workspace / "rounds" / f"cp{position}"
-            target.mkdir(parents=True)
-            (target / "index.html").write_text("<!doctype html><title>backend</title>", encoding="utf-8")
+            (workspace / "index.html").write_text("<!doctype html><title>backend</title>", encoding="utf-8")
             line = json.dumps({"type": "result", "is_error": False, "result": "Built with Cursor Backend."})
             on_output(([line], 1, len(line.encode()) + 1, False))
             return 0, [line], 1, len(line.encode()) + 1, False
@@ -292,7 +291,7 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
             self.assertEqual(started.status_code, 202, started.text)
             terminal = self.wait_for_lane_status(saved, lane_set, lane["id"])
             self.assertEqual(terminal["status"], "succeeded")
-            self.assertEqual(terminal["checkpoints"][0]["entry_path"], "rounds/cp1/index.html")
+            self.assertEqual(terminal["checkpoints"][0]["entry_path"], "index.html")
 
     def test_acp_backend_receives_user_prompt_and_uses_lane_state(self):
         acp = dataclasses.replace(
@@ -310,9 +309,9 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
 
         async def fake_run(**kwargs):
             observed.append(kwargs)
-            target = kwargs["workspace"] / "rounds" / f"cp{kwargs['round_position']}"
-            target.mkdir(parents=True)
-            (target / "index.html").write_text("<!doctype html><title>acp</title>", encoding="utf-8")
+            (kwargs["workspace"] / "index.html").write_text(
+                f"<!doctype html><title>acp {kwargs['round_position']}</title>", encoding="utf-8",
+            )
             kwargs["on_event"]({
                 "type": "acp_session_update",
                 "session_id": "session-1",
@@ -700,10 +699,12 @@ class AuthoringPromptIsolationTests(_AuthoringExecutionFixture):
         self.assertEqual(terminal["status"], "succeeded", terminal)
         record = json.loads(self.record_path.read_text(encoding="utf-8"))
         self.assertEqual(record["stdin"], "")
-        self.assertEqual(record["argv"], ["Perform task 1 and observe result 1. ROUND-ONE-EXACT-PROMPT"])
+        self.assertEqual(len(record["argv"]), 1)
+        self.assertIn("Build the playable product at index.html in the workspace root", record["argv"][0])
+        self.assertTrue(record["argv"][0].endswith("Perform task 1 and observe result 1. ROUND-ONE-EXACT-PROMPT"))
         self.assertEqual(len(terminal["checkpoints"]), 1)
 
-    def test_round_one_process_receives_exact_current_prompt_only(self):
+    def test_round_one_process_receives_workspace_contract_and_current_prompt_only(self):
         draft, lane_set = self.ready_lane()
         lane = lane_set["lanes"][0]
         response = self.client.post(
@@ -721,7 +722,8 @@ class AuthoringPromptIsolationTests(_AuthoringExecutionFixture):
             if status in {"succeeded", "failed", "cancelled", "timed_out"}:
                 break
             time.sleep(0.02)
-        self.assertEqual(record["stdin"], "Perform task 1 and observe result 1. ROUND-ONE-EXACT-PROMPT")
+        self.assertIn("Build the playable product at index.html in the workspace root", record["stdin"])
+        self.assertTrue(record["stdin"].endswith("Perform task 1 and observe result 1. ROUND-ONE-EXACT-PROMPT"))
         self.assertNotIn("ROUND-TWO-MUST-NOT-LEAK", record["stdin"])
         self.assertNotIn("ROUND-THREE-MUST-NOT-LEAK", record["stdin"])
         self.assertNotIn("User request:", record["stdin"])
@@ -1350,12 +1352,91 @@ class AuthoringExecutionStateMachineTests(_AuthoringExecutionFixture):
         self.assertIn("ROUND-ONE-EXACT-PROMPT", record["stdin"])
         self.assertIn("ROUND-TWO-MUST-NOT-LEAK", record["stdin"])
         self.assertNotIn("ROUND-THREE-MUST-NOT-LEAK", record["stdin"])
-        self.assertIn("Treat rounds/cp1 through rounds/cp1 as immutable read-only history", record["stdin"])
+        self.assertIn("Continue modifying the existing playable product at index.html", record["stdin"])
         self.assertTrue(record["stdin"].endswith("Perform task 2 and observe result 2. ROUND-TWO-MUST-NOT-LEAK"))
         self.assertFalse((workspace / "mutation.txt").exists())
         for name, source in authoring_lanes.WORKSPACE_VENDOR_SOURCES.items():
             self.assertEqual((workspace / "vendor" / "three" / name).read_bytes(), source.read_bytes(), name)
         self.assertTrue((workspace / authoring_lanes.WORKSPACE_NOTE_NAME).is_file())
+
+    def test_later_round_must_update_the_shared_root_product(self):
+        """A new per-round page must not pass while the playable product stays unchanged."""
+        from arena_authoring.services import authoring_execution
+
+        self.script_path.write_text(
+            "import pathlib, sys\n"
+            "prompt = sys.stdin.buffer.read().decode()\n"
+            "workspace = pathlib.Path.cwd()\n"
+            "if 'ROUND-ONE-EXACT-PROMPT' in prompt and 'Current round 2 task' not in prompt:\n"
+            "    (workspace / 'index.html').write_text('<!doctype html>round one', encoding='utf-8')\n"
+            "else:\n"
+            "    fork = workspace / 'rounds' / 'cp2' / 'index.html'\n"
+            "    fork.parent.mkdir(parents=True, exist_ok=True)\n"
+            "    fork.write_text('<!doctype html>round two fragment', encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        first = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+        )
+        self.assertEqual(first.status_code, 202, first.text)
+        first_state = self.wait_for_lane_status(draft, lane_set, lane["id"])
+        self.assertEqual(first_state["status"], "succeeded", first_state)
+
+        second = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/2/attempts",
+            json={
+                "expected_draft_revision": draft["revision"],
+                "expected_state_generation": first_state["state_generation"],
+            },
+        )
+        self.assertEqual(second.status_code, 202, second.text)
+        terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
+        self.assertEqual(terminal["status"], "failed", terminal)
+        self.assertEqual(terminal["attempts"][0]["terminal_reason"], "shared_product_unchanged")
+        self.assertEqual([checkpoint["round_position"] for checkpoint in terminal["checkpoints"]], [1])
+        workspace, _ = authoring_execution._lane_paths(lane_set["id"], 1)
+        self.assertEqual((workspace / "index.html").read_text(encoding="utf-8"), "<!doctype html>round one")
+        self.assertFalse((workspace / "rounds").exists())
+
+    def test_later_round_edits_one_root_product_and_freezes_immutable_snapshots(self):
+        from arena_authoring.services import authoring_execution
+
+        self.script_path.write_text(
+            "import pathlib, sys\n"
+            "prompt = sys.stdin.buffer.read().decode()\n"
+            "entry = pathlib.Path('index.html')\n"
+            "before = entry.read_text(encoding='utf-8') if entry.exists() else '<!doctype html>'\n"
+            "marker = 'cp2' if 'Current round 2 task' in prompt else 'cp1'\n"
+            "entry.write_text(before + marker, encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        state_generation = 0
+        for position in (1, 2):
+            started = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/{position}/attempts",
+                json={
+                    "expected_draft_revision": draft["revision"],
+                    "expected_state_generation": state_generation,
+                },
+            )
+            self.assertEqual(started.status_code, 202, started.text)
+            terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
+            self.assertEqual(terminal["status"], "succeeded", terminal)
+            state_generation = terminal["state_generation"]
+
+        workspace, checkpoints = authoring_execution._lane_paths(lane_set["id"], 1)
+        self.assertEqual((workspace / "index.html").read_text(encoding="utf-8"), "<!doctype html>cp1cp2")
+        self.assertFalse((workspace / "rounds").exists())
+        frozen = sorted(checkpoints.glob("cp-*-*"), key=lambda path: int(path.name.split("-", 2)[1]))
+        self.assertEqual(len(frozen), 2)
+        self.assertEqual((frozen[0] / "index.html").read_text(encoding="utf-8"), "<!doctype html>cp1")
+        self.assertEqual((frozen[1] / "index.html").read_text(encoding="utf-8"), "<!doctype html>cp1cp2")
+        self.assertEqual([item["entry_path"] for item in terminal["checkpoints"]], ["index.html", "index.html"])
 
     def test_round_two_includes_prior_codex_agent_messages(self):
         from arena_authoring.models import AuthoringRoundAttempt
@@ -1389,7 +1470,7 @@ class AuthoringExecutionStateMachineTests(_AuthoringExecutionFixture):
         self.assertIn("## Previous round 1 Agent messages", record["stdin"])
         self.assertIn("Round one implementation summary.", record["stdin"])
 
-    def test_later_round_rejects_and_restores_modified_prior_round_output(self):
+    def test_later_round_rejects_and_restores_a_forked_round_product(self):
         from arena_authoring.services import authoring_execution
 
         draft, lane_set = self.ready_lane()
@@ -1397,9 +1478,7 @@ class AuthoringExecutionStateMachineTests(_AuthoringExecutionFixture):
         self.script_path.write_text(
             "import pathlib, sys\n"
             "sys.stdin.buffer.read()\n"
-            "entry = pathlib.Path('rounds/cp1/index.html')\n"
-            "entry.parent.mkdir(parents=True, exist_ok=True)\n"
-            "entry.write_text('<!doctype html>original cp1', encoding='utf-8')\n",
+            "pathlib.Path('index.html').write_text('<!doctype html>original cp1', encoding='utf-8')\n",
             encoding="utf-8",
         )
         first = self.client.post(
@@ -1413,7 +1492,7 @@ class AuthoringExecutionStateMachineTests(_AuthoringExecutionFixture):
         self.script_path.write_text(
             "import pathlib, sys\n"
             "sys.stdin.buffer.read()\n"
-            "pathlib.Path('rounds/cp1/index.html').write_text('mutated', encoding='utf-8')\n"
+            "pathlib.Path('index.html').write_text('<!doctype html>updated cp2', encoding='utf-8')\n"
             "entry = pathlib.Path('rounds/cp2/index.html')\n"
             "entry.parent.mkdir(parents=True, exist_ok=True)\n"
             "entry.write_text('<!doctype html>cp2', encoding='utf-8')\n",
@@ -1426,11 +1505,11 @@ class AuthoringExecutionStateMachineTests(_AuthoringExecutionFixture):
         self.assertEqual(second.status_code, 202, second.text)
         terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
         self.assertEqual(terminal["status"], "failed", terminal)
-        self.assertEqual(terminal["attempts"][0]["terminal_reason"], "previous_round_modified")
+        self.assertEqual(terminal["attempts"][0]["terminal_reason"], "shared_product_forked")
         self.assertEqual([checkpoint["round_position"] for checkpoint in terminal["checkpoints"]], [1])
         workspace, _ = authoring_execution._lane_paths(lane_set["id"], 1)
-        self.assertEqual((workspace / "rounds" / "cp1" / "index.html").read_text(encoding="utf-8"), "<!doctype html>original cp1")
-        self.assertFalse((workspace / "rounds" / "cp2").exists())
+        self.assertEqual((workspace / "index.html").read_text(encoding="utf-8"), "<!doctype html>original cp1")
+        self.assertFalse((workspace / "rounds").exists())
 
     def test_restore_from_a_seedless_predecessor_still_leaves_the_workspace_seeded(self):
         """The round-1 round-trip would pass even without the re-seed; this case would not."""

@@ -191,17 +191,17 @@ class CursorCloudClient:
 
 def cloud_prompt(prompt: str, position: int) -> str:
     history = (
-        f"Treat only rounds/cp1 through rounds/cp{position - 1} as immutable history"
-        if position > 1 else "This round starts with no accepted prior-round output"
+        f"Continue the same product and conversation from the accepted cp{position - 1} state"
+        if position > 1 else "This round starts the single shared product"
     )
     return "\n".join((
         prompt,
         "",
         "# Cursor Backend publication contract",
         "This is a repository-less persistent Cursor Cloud Agent workspace. Do not clone, push, or create a pull request.",
-        f"Before building, delete any stale rounds/cp{position} and later round directories. Do not use their contents as context.",
-        f"{history}, then build this round at rounds/cp{position}/index.html.",
-        f"When complete, create artifacts/cp{position}.zip containing only the rounds/cp{position}/ tree, including index.html.",
+        f"{history}. Modify index.html and its supporting assets in place; do not create per-round product copies.",
+        f"When complete, create artifacts/cp{position}.zip containing the current product tree at the archive root, including index.html.",
+        "Exclude artifacts/, .git/, node_modules/, and any rounds/ directory from the ZIP.",
         "The ZIP must contain regular files only: no symlinks, absolute paths, or parent-directory paths.",
     ))
 
@@ -228,7 +228,6 @@ def _write_agent_id(workspace: Path, agent_id: str) -> None:
 
 
 def extract_round_artifact(payload: bytes, workspace: Path, position: int, max_bytes: int) -> None:
-    expected = PurePosixPath("rounds") / f"cp{position}"
     staging = workspace.parent / "state" / f"cursor-artifact-{uuid.uuid4().hex}"
     total = 0
     try:
@@ -238,7 +237,12 @@ def extract_round_artifact(payload: bytes, workspace: Path, position: int, max_b
                 raise CursorCloudError("cursor_backend_artifact_invalid")
             for info in infos:
                 path = PurePosixPath(info.filename.replace("\\", "/"))
-                if path.is_absolute() or ".." in path.parts or tuple(path.parts[:2]) != tuple(expected.parts):
+                if (
+                    path.is_absolute()
+                    or not path.parts
+                    or ".." in path.parts
+                    or path.parts[0] in {"artifacts", ".git", "node_modules", "rounds"}
+                ):
                     raise CursorCloudError("cursor_backend_artifact_invalid")
                 mode = info.external_attr >> 16
                 if stat.S_ISLNK(mode):
@@ -251,25 +255,22 @@ def extract_round_artifact(payload: bytes, workspace: Path, position: int, max_b
                     if total > max_bytes:
                         raise CursorCloudError("cursor_backend_artifact_too_large")
             archive.extractall(staging)
-        source = staging / "rounds" / f"cp{position}"
-        if not (source / "index.html").is_file() or (source / "index.html").is_symlink():
+        if not (staging / "index.html").is_file() or (staging / "index.html").is_symlink():
             raise CursorCloudError("cursor_backend_artifact_invalid")
-        target = workspace / "rounds" / f"cp{position}"
-        replacement = workspace.parent / "state" / f"cursor-round-{uuid.uuid4().hex}"
-        backup = workspace.parent / "state" / f"cursor-round-backup-{uuid.uuid4().hex}"
-        shutil.copytree(source, replacement)
-        target.parent.mkdir(parents=True, exist_ok=True)
+        replacement = workspace.parent / "state" / f"cursor-workspace-{uuid.uuid4().hex}"
+        backup = workspace.parent / "state" / f"cursor-workspace-backup-{uuid.uuid4().hex}"
+        shutil.copytree(staging, replacement)
         moved = False
         try:
-            if target.exists():
-                os.replace(target, backup)
+            if workspace.exists():
+                os.replace(workspace, backup)
                 moved = True
-            os.replace(replacement, target)
+            os.replace(replacement, workspace)
         except OSError:
-            if target.exists():
-                shutil.rmtree(target, ignore_errors=True)
+            if workspace.exists():
+                shutil.rmtree(workspace, ignore_errors=True)
             if moved and backup.exists():
-                os.replace(backup, target)
+                os.replace(backup, workspace)
             raise
         finally:
             shutil.rmtree(replacement, ignore_errors=True)

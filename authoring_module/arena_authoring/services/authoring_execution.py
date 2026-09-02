@@ -352,7 +352,18 @@ async def _prompt_with_history(
 ) -> str:
     current = _round_prompt(lane_set, position)
     if position == 1:
-        return current
+        return "\n".join((
+            "# Arena workspace contract",
+            "",
+            "Build the playable product at index.html in the workspace root. This file and its supporting",
+            "assets are the single product that every later round will continue modifying in place.",
+            "Do not create per-round copies such as rounds/cp1/index.html; Arena snapshots the workspace",
+            "after the turn completes.",
+            "",
+            "# Current round 1 task",
+            "",
+            current,
+        ))
     result = await db.execute(
         select(AuthoringRoundAttempt)
         .join(AuthoringCheckpoint, AuthoringCheckpoint.attempt_id == AuthoringRoundAttempt.id)
@@ -367,11 +378,10 @@ async def _prompt_with_history(
     sections = [
         f"# Long-horizon build context for round {position}",
         "",
-        f"The workspace was restored from the verified cp{position - 1} checkpoint.",
-        f"Treat rounds/cp1 through rounds/cp{position - 1} as immutable read-only history: "
-        "do not edit, delete, rename, or add files inside those directories.",
-        f"Create the new deliverable at rounds/cp{position}/index.html. You may read prior outputs "
-        "and add files outside the immutable prior-round directories when the current task needs them.",
+        f"The same workspace continues from the verified cp{position - 1} checkpoint.",
+        "Continue modifying the existing playable product at index.html in the workspace root and update",
+        "its supporting assets in place. Do not create a separate per-round product under rounds/cpN;",
+        "Arena snapshots the workspace after each successful turn.",
     ]
     if include_transcripts:
         sections.append(
@@ -602,35 +612,38 @@ def _verify_checkpoint(checkpoints: Path, checkpoint: AuthoringCheckpoint) -> bo
     return authoring_checkpoints.verify_checkpoint(checkpoints, checkpoint).valid
 
 
-def _round_output_state(root: Path, position: int) -> list[tuple[str, int, str]] | None:
-    output = root / "rounds" / f"cp{position}"
-    if not output.exists():
+def _tree_state(root: Path, *, exclude_rounds: bool = False) -> list[tuple[str, int, str]] | None:
+    """Hash the mutable workspace tree without checkpoint-only or reproducible cache files."""
+    if root.is_symlink() or not root.is_dir():
         return None
-    if output.is_symlink() or not output.is_dir():
-        return [("<invalid-round-output>", -1, "")]
     state = []
-    for path in sorted(output.rglob("*")):
-        if any(part == "node_modules" for part in path.relative_to(output).parts):
+    for path in sorted(root.rglob("*")):
+        relative = path.relative_to(root)
+        if path.name == authoring_checkpoints.MANIFEST_NAME or "node_modules" in relative.parts:
             continue
-        if path.is_symlink() or not path.is_file():
-            if path.is_symlink():
-                return [("<invalid-round-output>", -1, "")]
+        if exclude_rounds and relative.parts and relative.parts[0] == "rounds":
+            continue
+        if path.is_symlink():
+            return [("<invalid-workspace>", -1, "")]
+        if not path.is_file():
             continue
         payload = path.read_bytes()
-        state.append((path.relative_to(output).as_posix(), len(payload), _hash_bytes(payload)))
+        state.append((relative.as_posix(), len(payload), _hash_bytes(payload)))
     return state
 
 
-def _previous_round_outputs_unchanged(
-    workspace: Path,
-    predecessor_root: Path,
-    round_position: int,
-) -> bool:
-    for position in range(1, round_position):
-        expected = _round_output_state(predecessor_root, position)
-        if expected is not None and _round_output_state(workspace, position) != expected:
-            return False
-    return True
+def _shared_product_state(root: Path) -> list[tuple[str, int, str]] | None:
+    entry = root / authoring_checkpoints.ENTRY_NAME
+    if entry.is_symlink() or not entry.is_file():
+        return None
+    return _tree_state(root, exclude_rounds=True)
+
+
+def _round_history_state(root: Path) -> list[tuple[str, int, str]] | None:
+    rounds = root / "rounds"
+    if not rounds.exists():
+        return []
+    return _tree_state(rounds)
 
 
 def _promote_workspace(workspace: Path, replacement: Path) -> None:
@@ -1242,9 +1255,17 @@ async def _run_attempt(
                 verification = authoring_checkpoints.verify_checkpoint(checkpoints, predecessor) if predecessor else None
                 if verification is None or not verification.valid or verification.root is None:
                     raise AuthoringExecutionError("checkpoint_invalid")
-                if not _previous_round_outputs_unchanged(workspace, verification.root, round_position):
+                if _shared_product_state(workspace) is None:
                     _restore_checkpoint(workspace, checkpoints, predecessor, seed=True)
-                    raise AuthoringExecutionError("previous_round_modified")
+                    raise AuthoringExecutionError("index_missing")
+                if _shared_product_state(workspace) == _shared_product_state(verification.root):
+                    _restore_checkpoint(workspace, checkpoints, predecessor, seed=True)
+                    raise AuthoringExecutionError("shared_product_unchanged")
+                if _round_history_state(workspace) != _round_history_state(verification.root):
+                    _restore_checkpoint(workspace, checkpoints, predecessor, seed=True)
+                    raise AuthoringExecutionError("shared_product_forked")
+            elif _shared_product_state(workspace) is None:
+                raise AuthoringExecutionError("index_missing")
             if not await _claim_publication(db, lane_id, attempt_id, owner_token, generation):
                 return
             attempt = await db.scalar(select(AuthoringRoundAttempt).where(AuthoringRoundAttempt.id == attempt_id))
@@ -1392,8 +1413,8 @@ async def start_round_attempt(
                     raise AuthoringExecutionError("workspace_invalid")
                 if not _verify_checkpoint(checkpoints, predecessor):
                     raise AuthoringExecutionError("checkpoint_invalid")
-                if not _previous_round_outputs_unchanged(workspace, predecessor_root, round_position):
-                    raise AuthoringExecutionError("previous_round_modified")
+                if _tree_state(workspace) != _tree_state(predecessor_root):
+                    raise AuthoringExecutionError("workspace_modified")
             else:
                 _restore_checkpoint(workspace, checkpoints, predecessor, seed=True)
         except AuthoringExecutionError as error:
