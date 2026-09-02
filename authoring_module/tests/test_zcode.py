@@ -417,6 +417,77 @@ class ZcodeConcurrencyTests(unittest.TestCase):
         cancel.assert_awaited_once_with("sess-fixture")
         force_close.assert_awaited_once_with("sess-fixture")
 
+    def test_tool_watchdog_accepts_official_tool_call_lifecycle_events(self):
+        async def exercise():
+            client = zcode.ZcodeClient.__new__(zcode.ZcodeClient)
+            client._lane_locks = {}
+            client._active_sessions = set()
+            client._runtime_model = {"model": {"providerId": "provider", "modelId": "GLM-5.3-Flash"}}
+            event_batches = [
+                [],
+                [
+                    {
+                        "type": "turn.started",
+                        "seq": 1,
+                        "turnId": "turn-1",
+                        "payload": {"inputId": "arena-attempt"},
+                    },
+                    {
+                        "type": "tool.call.started",
+                        "seq": 2,
+                        "turnId": "turn-1",
+                        "toolCallId": "call-1",
+                    },
+                ],
+                [
+                    {
+                        "type": "tool.call.completed",
+                        "seq": 3,
+                        "turnId": "turn-1",
+                        "toolCallId": "call-1",
+                    },
+                    {
+                        "type": "turn.completed",
+                        "seq": 4,
+                        "turnId": "turn-1",
+                        "payload": {
+                            "inputId": "arena-attempt",
+                            "response": "done",
+                            "resultType": "success",
+                            "tokenCount": 1,
+                        },
+                    },
+                ],
+            ]
+
+            async def ensure_session(lane_id, workspace, state_directory):
+                return "sess-fixture"
+
+            async def events(session_id, after_seq=None):
+                return event_batches.pop(0) if event_batches else []
+
+            client.ensure_session = ensure_session
+            client._events = events
+            client.request = AsyncMock(return_value={})
+            client._snapshot = AsyncMock(return_value={"projection": {}})
+            client.cancel = AsyncMock()
+            client.force_close_session = AsyncMock()
+            with patch.object(zcode, "POLL_INTERVAL_SECONDS", 0):
+                return await client.run_round(
+                    lane_id="lane",
+                    attempt_id="attempt",
+                    workspace=Path.cwd(),
+                    state_directory=Path.cwd(),
+                    prompt="fixture",
+                    inactivity_seconds=300,
+                    hard_cap_seconds=600,
+                ), client.cancel, client.force_close_session
+
+        turn, cancel, force_close = asyncio.run(exercise())
+        self.assertTrue(turn.succeeded)
+        cancel.assert_not_awaited()
+        force_close.assert_not_awaited()
+
 
 class ZcodeProcessTests(unittest.TestCase):
     def test_app_server_accepts_protocol_rows_larger_than_asyncio_default(self):

@@ -957,14 +957,37 @@ class ZcodeClient:
                         row = normalize_trace_event(event)
                         if row is not None:
                             trace_rows.append(row)
-                        if event.get("type") == "tool.updated":
+                        event_type = event.get("type")
+                        if event_type == "tool.updated":
                             event_payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
                             tool_id = event_payload.get("toolCallId")
                             tool_kind = event_payload.get("kind")
-                            if isinstance(tool_id, str) and tool_kind in {"scheduled", "started", "progress"}:
-                                tool_started.setdefault(tool_id, time.monotonic())
-                            elif isinstance(tool_id, str) and tool_kind in {"result", "failed", "error", "completed"}:
-                                tool_started.pop(tool_id, None)
+                        elif event_type in {
+                            "tool.call.started",
+                            "tool.call.completed",
+                            "tool.call.failed",
+                            "tool.call.error",
+                        }:
+                            # The official app-server emits these lifecycle rows in
+                            # addition to (and for some background tools instead of)
+                            # the legacy ``tool.updated`` projection.  Treat both
+                            # shapes identically so a completed TaskOutput/Bash call
+                            # cannot remain in the watchdog's active-tool set.
+                            event_payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+                            context = event.get("context") if isinstance(event.get("context"), dict) else {}
+                            tool_id = event.get("toolCallId") or event_payload.get("toolCallId") or context.get("toolCallId")
+                            tool_kind = {
+                                "tool.call.started": "started",
+                                "tool.call.completed": "completed",
+                                "tool.call.failed": "failed",
+                                "tool.call.error": "error",
+                            }[event_type]
+                        else:
+                            tool_id = tool_kind = None
+                        if isinstance(tool_id, str) and tool_kind in {"scheduled", "started", "progress"}:
+                            tool_started.setdefault(tool_id, time.monotonic())
+                        elif isinstance(tool_id, str) and tool_kind in {"result", "failed", "error", "completed"}:
+                            tool_started.pop(tool_id, None)
                         if self._matches_turn(event, input_id, turn_id) and event.get("type") in {
                             "turn.completed", "turn.failed",
                         }:
