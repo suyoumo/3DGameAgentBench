@@ -293,11 +293,13 @@ class AuthoringBatchAPITests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 422, response.text)
 
-    def test_batch_failure_marks_all_nonterminal_targets(self):
+    def test_batch_prepare_failure_isolated_to_its_target(self):
         async def exercise():
             async with self.sessions() as session:
                 with patch.object(authoring_batch.settings, "sandbox_dir", self.root / "sandbox"), patch.object(
                     authoring_batch, "_adapter_is_eligible", new=AsyncMock(return_value=True)
+                ), patch.object(
+                    authoring_batch, "_ensure_dynamic_adapter_specs", new=AsyncMock()
                 ), patch.object(authoring_batch, "schedule_batch"):
                     created = await authoring_batch.start_batch(session, authoring_batch.AuthoringBatchStartRequest(
                         root_path=str(self.source_root),
@@ -318,12 +320,57 @@ class AuthoringBatchAPITests(unittest.TestCase):
                 return batch, target
 
         batch, target = asyncio.run(exercise())
-        self.assertEqual(batch["status"], "failed")
-        self.assertEqual(batch["error_code"], "fixture_failure")
+        self.assertEqual(batch["status"], "partial")
+        self.assertIsNone(batch["error_code"])
         self.assertEqual(target.status, "failed")
         self.assertEqual(target.error_code, "fixture_failure")
         self.assertIn("[FAILED] stage=draft_parse code=fixture_failure", batch["terminal_log"])
         self.assertTrue(any("重新检测 Harness" in step for step in batch["recovery_steps"]))
+
+    def test_batch_prepare_failure_does_not_abort_other_games(self):
+        async def exercise():
+            async with self.sessions() as session:
+                with patch.object(authoring_batch.settings, "sandbox_dir", self.root / "sandbox"), patch.object(
+                    authoring_batch, "_adapter_is_eligible", new=AsyncMock(return_value=True)
+                ), patch.object(
+                    authoring_batch, "_ensure_dynamic_adapter_specs", new=AsyncMock()
+                ), patch.object(authoring_batch, "schedule_batch"):
+                    created = await authoring_batch.start_batch(session, authoring_batch.AuthoringBatchStartRequest(
+                        root_path=str(self.source_root),
+                        parser_adapter_id="fixture-parser",
+                        target_adapter_ids=["fixture-one"],
+                        concurrency=2,
+                    ))
+            events = []
+
+            async def prepare(_batch_id, source_id, _adapter_ids):
+                async with self.sessions() as session:
+                    source = await session.get(AuthoringBatchSource, source_id)
+                    if source.game_key == "alpha":
+                        raise authoring_batch.AuthoringBatchError("fixture_failure")
+
+            async def run(target_id, _semaphore):
+                events.append(target_id)
+                await authoring_batch._set_target(target_id, status="completed", finished_at=authoring_batch._now())
+
+            with patch.object(authoring_batch, "_prepare_game_targets", side_effect=prepare), patch.object(
+                authoring_batch, "_run_target", side_effect=run
+            ):
+                await authoring_batch._run_batch(created["id"])
+            async with self.sessions() as session:
+                targets = list((await session.execute(select(AuthoringBatchTarget).where(
+                    AuthoringBatchTarget.batch_id == created["id"],
+                ).order_by(AuthoringBatchTarget.game_key))).scalars())
+                batch = await authoring_batch.get_batch(session, created["id"])
+                return batch, targets, events
+
+        batch, targets, events = asyncio.run(exercise())
+        self.assertEqual(batch["status"], "partial")
+        self.assertEqual([(target.game_key, target.status, target.error_code) for target in targets], [
+            ("alpha", "failed", "fixture_failure"),
+            ("beta", "completed", None),
+        ])
+        self.assertEqual(len(events), 1)
 
     def test_batch_starts_each_game_before_preparing_the_next_with_one_worker(self):
         async def exercise():

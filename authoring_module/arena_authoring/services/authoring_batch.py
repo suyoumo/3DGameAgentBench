@@ -398,6 +398,25 @@ async def _ensure_dynamic_adapter_specs(adapter_ids: list[str]) -> None:
     adopts a running dsh web service, and a second force-refresh may start one
     so requested model adapters resolve without a prior web-UI visit.
     """
+    missing = [
+        adapter_id
+        for adapter_id in adapter_ids
+        if authoring_adapters.get_authoring_adapter_spec(adapter_id) is None
+    ]
+    if not missing:
+        # Static adapters (including ZCode) are already available from config;
+        # probing unrelated dynamic families here only adds startup latency and
+        # can make an otherwise valid batch depend on the optional DSH service.
+        return
+    dynamic_families = {
+        "codex", "codex-acp", "cursor", "deepseek-harness", "geminicli",
+        "kimi", "opencode", "opencode-acp", "qodercli", "qoderclicn",
+        "qwencli",
+    }
+    if not any(adapter_id.split("+", 1)[0] in dynamic_families for adapter_id in missing):
+        # Unknown IDs are rejected by the normal eligibility check.  Do not
+        # launch optional catalog services merely to discover that fact.
+        return
     await authoring_adapters.refresh_authoring_model_specs()
     if any(authoring_adapters.get_authoring_adapter_spec(adapter_id) is None for adapter_id in adapter_ids):
         await authoring_adapters.refresh_authoring_model_specs(force_refresh=True)
@@ -781,6 +800,43 @@ async def _set_target(target_id: str, **values) -> None:
         await db.commit()
 
 
+def _worker_error_code(error: Exception) -> str:
+    """Convert one worker exception into a durable, target-scoped code.
+
+    A single source import or lane setup can fail independently of every other
+    target in a batch.  Keep the failure attached to that source/target rather
+    than allowing it to abort the shared worker pool.
+    """
+    if isinstance(
+        error,
+        (
+            AuthoringBatchError,
+            authoring_imports.AuthoringImportError,
+            authoring_lanes.LaneSetupError,
+            authoring_execution.AuthoringExecutionError,
+        ),
+    ):
+        return error.code
+    return "batch_worker_failed"
+
+
+async def _set_group_failed(batch_id: str, target_ids: list[str], error_code: str) -> None:
+    """Fail only the targets belonging to one failed prepare job."""
+    if not target_ids:
+        return
+    async with async_session() as db:
+        targets = (await db.execute(select(AuthoringBatchTarget).where(
+            AuthoringBatchTarget.batch_id == batch_id,
+            AuthoringBatchTarget.id.in_(target_ids),
+            AuthoringBatchTarget.status.in_({"queued", "preparing", "running"}),
+        ))).scalars().all()
+        for target in targets:
+            target.status = "failed"
+            target.error_code = error_code
+            target.finished_at = _now()
+        await db.commit()
+
+
 async def _run_target(target_id: str, semaphore: asyncio.Semaphore) -> None:
     async with semaphore:
         launched = False
@@ -919,7 +975,22 @@ async def _run_batch(batch_id: str) -> None:
                 try:
                     if job_type == "prepare":
                         source_id, group = payload
-                        if await prepare_one(source_id, group):
+                        try:
+                            prepared = await prepare_one(source_id, group)
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as error:
+                            # Preparation is source-scoped.  One malformed
+                            # prompt or transient adapter failure must not
+                            # tear down the entire batch and mark unrelated
+                            # games as failed.
+                            await _set_group_failed(
+                                batch_id,
+                                [target.id for target in group],
+                                _worker_error_code(error),
+                            )
+                            prepared = False
+                        if prepared:
                             for target in group:
                                 # Prepared targets outrank more parsing work, so
                                 # the first six games flow directly into build.
@@ -927,7 +998,20 @@ async def _run_batch(batch_id: str) -> None:
                                 sequence += 1
                     else:
                         # The worker itself owns the global concurrency slot.
-                        await _run_target(payload, asyncio.Semaphore(1))
+                        try:
+                            await _run_target(payload, asyncio.Semaphore(1))
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as error:
+                            # A target runner is also isolated: preserve the
+                            # exception as target evidence and let the other
+                            # worker slots continue draining the queue.
+                            await _set_target(
+                                payload,
+                                status="failed",
+                                finished_at=_now(),
+                                error_code=_worker_error_code(error),
+                            )
                 finally:
                     queue.task_done()
 
