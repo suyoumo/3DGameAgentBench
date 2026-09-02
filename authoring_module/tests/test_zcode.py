@@ -393,6 +393,7 @@ class ZcodeConcurrencyTests(unittest.TestCase):
             client.request = AsyncMock(return_value={})
             client._snapshot = AsyncMock(return_value={})
             client.cancel = AsyncMock()
+            client.force_close_session = AsyncMock()
             with (
                 patch.object(zcode, "settings", SimpleNamespace(zcode_tool_timeout_seconds=30)),
                 patch.object(zcode, "POLL_INTERVAL_SECONDS", 0),
@@ -408,12 +409,13 @@ class ZcodeConcurrencyTests(unittest.TestCase):
                         inactivity_seconds=300,
                         hard_cap_seconds=600,
                     )
-            return caught.exception, client.cancel
+            return caught.exception, client.cancel, client.force_close_session
 
-        error, cancel = asyncio.run(exercise())
+        error, cancel, force_close = asyncio.run(exercise())
         self.assertEqual(error.code, "wall_timeout")
         self.assertIn("call-1", str(error))
         cancel.assert_awaited_once_with("sess-fixture")
+        force_close.assert_awaited_once_with("sess-fixture")
 
 
 class ZcodeProcessTests(unittest.TestCase):

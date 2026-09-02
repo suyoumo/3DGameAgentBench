@@ -971,6 +971,7 @@ class ZcodeClient:
                             terminal = event
                         if event.get("type") in {"permission.requested", "userInput.requested"} and self._matches_turn(event, input_id, turn_id):
                             await self.cancel(session_id)
+                            await self.force_close_session(session_id)
                             raise ZcodeError("zcode_interaction_required", "ZCode requested interactive input during a batch round")
                     now = time.monotonic()
                     if terminal is not None:
@@ -985,19 +986,23 @@ class ZcodeClient:
                     )
                     if expired_tool is not None:
                         await self.cancel(session_id)
+                        await self.force_close_session(session_id)
                         raise ZcodeError(
                             "wall_timeout",
                             f"ZCode tool call {expired_tool} exceeded the {tool_timeout_seconds:.0f}s hard timeout",
                         )
                     if now - last_activity > inactivity_seconds:
                         await self.cancel(session_id)
+                        await self.force_close_session(session_id)
                         raise ZcodeError("wall_timeout", f"ZCode session showed no event progress for {inactivity_seconds:.0f}s")
                     if now - started > hard_cap_seconds:
                         await self.cancel(session_id)
+                        await self.force_close_session(session_id)
                         raise ZcodeError("turn_hard_cap", f"ZCode turn exceeded the {hard_cap_seconds:.0f}s hard cap")
                     await asyncio.sleep(POLL_INTERVAL_SECONDS)
             except asyncio.CancelledError:
                 await self.cancel(session_id)
+                await self.force_close_session(session_id)
                 raise
 
             payload = terminal.get("payload") if isinstance(terminal.get("payload"), dict) else {}
@@ -1035,6 +1040,28 @@ class ZcodeClient:
     async def cancel(self, session_id: str) -> None:
         with contextlib.suppress(ZcodeError):
             await self.request("session/stop", {"sessionId": session_id})
+
+    async def force_close_session(self, session_id: str) -> None:
+        """Abort a detached legacy ``session/send`` and release its runtime.
+
+        The compatibility ``session/stop`` method only sees the legacy
+        ``activeAbortController``.  ``session/send`` is fire-and-forget in
+        current ZCode builds, so that controller can already be cleared while
+        the actual foreground execution is still running.  Closing the
+        persisted session invokes ZCode's runtime shutdown path and prevents a
+        hard-capped attempt from continuing to consume model/tool resources.
+        ``expectedPersistence`` keeps the durable conversation available for a
+        later ``session/resume``.
+        """
+        with contextlib.suppress(ZcodeError, asyncio.TimeoutError):
+            await asyncio.wait_for(
+                self.request(
+                    "session/close",
+                    {"sessionId": session_id, "expectedPersistence": "immediate"},
+                ),
+                timeout=5,
+            )
+        self._active_sessions.discard(session_id)
 
     async def close(self) -> None:
         # Stop persisted sessions before killing the transport.  This gives
