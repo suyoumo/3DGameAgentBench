@@ -10,7 +10,6 @@ import re
 import secrets
 import shutil
 import time
-import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -22,15 +21,11 @@ from arena_authoring.config import (
     settings,
 )
 from arena_authoring.services.harness_invocation import CWD_BINDINGS, PROMPT_TRANSPORTS
-import httpx
 
 from arena_authoring.services import acp_provider, cursor_cloud
 from arena_authoring.services.owned_process import (
-    CREATE_SUSPENDED,
     OwnedProcessSpec,
     OwnedProcessTree,
-    _assign_and_resume_windows_process,
-    _new_kill_on_close_job,
     start_owned_process,
 )
 
@@ -56,6 +51,7 @@ PROBE_TREE_REAP_SECONDS = 1
 CURSOR_MODEL_OUTPUT_BYTES = 64 * 1024
 CURSOR_MODEL_TIMEOUT_SECONDS = 10
 CURSOR_MODEL_CACHE_SECONDS = 30.0
+ZCODE_STATUS_CACHE_SECONDS = 30.0
 CURSOR_MODEL_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,112}")
 MODEL_VALUE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,199}")
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -67,6 +63,8 @@ _dynamic_model_specs: dict[str, tuple[AuthoringAdapterSpec, ...]] = {}
 _model_catalog_cache_expires = 0.0
 _model_catalog_cache_key = None
 _model_catalog_lock = asyncio.Lock()
+_zcode_status_cache: dict[tuple[object, ...], tuple[float, object]] = {}
+_zcode_status_locks: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
 MODEL_CATALOG_REPLACES_PRESETS = {
     "qwencli", "opencode", "qodercli", "qoderclicn", "codex", "codex-acp", "opencode-acp",
 }
@@ -830,7 +828,7 @@ def custom_adapter_is_eligible(
     return all(getattr(report, control) == "enforced" for control in ISOLATION_CONTROLS)
 
 
-async def authoring_adapter_status(spec: AuthoringAdapterSpec) -> AuthoringAdapterAvailability:
+async def _authoring_adapter_status_uncached(spec: AuthoringAdapterSpec) -> AuthoringAdapterAvailability:
     """Project one registered identity into fresh availability and safety evidence."""
     if spec.execution_mode == "cursor_cloud":
         key = cursor_cloud.api_key()
@@ -866,3 +864,45 @@ async def authoring_adapter_status(spec: AuthoringAdapterSpec) -> AuthoringAdapt
     if spec.kind == "custom" and not custom_adapter_is_eligible(spec, report):
         return AuthoringAdapterAvailability(spec, True, False, probe.version, "isolation_unknown", report)
     return AuthoringAdapterAvailability(spec, True, True, probe.version, None, report)
+
+
+def _zcode_status_key(spec: AuthoringAdapterSpec) -> tuple[object, ...]:
+    return (
+        spec.id,
+        spec.binary,
+        spec.version_probe_argv,
+        spec.selected_model_provider,
+        spec.selected_model_id,
+    )
+
+
+async def authoring_adapter_status(spec: AuthoringAdapterSpec) -> AuthoringAdapterAvailability:
+    """Return adapter availability, coalescing concurrent ZCode probes.
+
+    ``zcode.cjs version`` is a real process startup and is relatively slow on
+    macOS.  Probing it once per concurrent round caused six workers to hit the
+    three-second probe deadline together and falsely report the adapter as
+    unavailable.  A short cache is sufficient because the binary/configuration
+    snapshot is immutable for a running batch; a per-loop lock avoids sharing
+    asyncio primitives between the control and detached execution loops.
+    """
+    if spec.execution_mode != "zcode_session":
+        return await _authoring_adapter_status_uncached(spec)
+    key = _zcode_status_key(spec)
+    now = time.monotonic()
+    cached = _zcode_status_cache.get(key)
+    if cached is not None and cached[0] > now:
+        return cached[1]  # type: ignore[return-value]
+    loop = asyncio.get_running_loop()
+    lock = _zcode_status_locks.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _zcode_status_locks[loop] = lock
+    async with lock:
+        now = time.monotonic()
+        cached = _zcode_status_cache.get(key)
+        if cached is not None and cached[0] > now:
+            return cached[1]  # type: ignore[return-value]
+        result = await _authoring_adapter_status_uncached(spec)
+        _zcode_status_cache[key] = (now + ZCODE_STATUS_CACHE_SECONDS, result)
+        return result
