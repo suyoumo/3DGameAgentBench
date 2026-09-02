@@ -1029,6 +1029,11 @@ async def _run_attempt(
                                 state_directory=state_directory,
                                 prompt=retry_turn_prompt,
                                 inactivity_seconds=settings.authoring_attempt_wall_timeout_seconds,
+                                hard_cap_seconds=getattr(
+                                    settings,
+                                    "zcode_turn_hard_cap_seconds",
+                                    4 * 3600,
+                                ),
                             )
                             break
                         except zcode.ZcodeError as error:

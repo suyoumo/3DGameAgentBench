@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from arena_authoring.services import zcode
@@ -291,6 +292,64 @@ class ZcodeConcurrencyTests(unittest.TestCase):
         self.assertEqual(max_per_session["sess_lane-b"], 1)
         self.assertGreaterEqual(max_total, 2)
 
+    def test_tool_watchdog_cancels_a_stuck_tool_call(self):
+        async def exercise():
+            client = zcode.ZcodeClient.__new__(zcode.ZcodeClient)
+            client._lane_locks = {}
+            client._active_sessions = set()
+            client._runtime_model = {"model": {"providerId": "provider", "modelId": "GLM-5.3-Flash"}}
+            event_batches = [
+                [],
+                [
+                    {
+                        "type": "turn.started",
+                        "seq": 1,
+                        "turnId": "turn-1",
+                        "payload": {"inputId": "arena-attempt"},
+                    },
+                    {
+                        "type": "tool.updated",
+                        "seq": 2,
+                        "turnId": "turn-1",
+                        "payload": {"kind": "started", "toolCallId": "call-1", "toolName": "bash"},
+                    },
+                ],
+                [],
+            ]
+
+            async def ensure_session(lane_id, workspace, state_directory):
+                return "sess-fixture"
+
+            async def events(session_id, after_seq=None):
+                return event_batches.pop(0) if event_batches else []
+
+            client.ensure_session = ensure_session
+            client._events = events
+            client.request = AsyncMock(return_value={})
+            client._snapshot = AsyncMock(return_value={})
+            client.cancel = AsyncMock()
+            with (
+                patch.object(zcode, "settings", SimpleNamespace(zcode_tool_timeout_seconds=30)),
+                patch.object(zcode, "POLL_INTERVAL_SECONDS", 0),
+                patch.object(zcode.time, "monotonic", side_effect=[0.0, 0.0, 0.0, 31.0]),
+            ):
+                with self.assertRaises(zcode.ZcodeError) as caught:
+                    await client.run_round(
+                        lane_id="lane",
+                        attempt_id="attempt",
+                        workspace=Path.cwd(),
+                        state_directory=Path.cwd(),
+                        prompt="fixture",
+                        inactivity_seconds=300,
+                        hard_cap_seconds=600,
+                    )
+            return caught.exception, client.cancel
+
+        error, cancel = asyncio.run(exercise())
+        self.assertEqual(error.code, "wall_timeout")
+        self.assertIn("call-1", str(error))
+        cancel.assert_awaited_once_with("sess-fixture")
+
 
 class ZcodeProcessTests(unittest.TestCase):
     def test_app_server_accepts_protocol_rows_larger_than_asyncio_default(self):
@@ -300,6 +359,7 @@ class ZcodeProcessTests(unittest.TestCase):
             stdout.feed_eof()
             stderr.feed_eof()
             process = type("FakeProcess", (), {
+                "pid": 12345,
                 "returncode": 0,
                 "stdout": stdout,
                 "stderr": stderr,
@@ -322,6 +382,19 @@ class ZcodeProcessTests(unittest.TestCase):
         kwargs = asyncio.run(exercise())
         self.assertEqual(kwargs["limit"], zcode.PROTOCOL_LINE_LIMIT_BYTES)
         self.assertGreater(kwargs["limit"], 64 * 1024)
+        self.assertTrue(kwargs["start_new_session"])
+
+    def test_managed_playwright_browser_is_preferred_when_available(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fake_home = Path(directory)
+            managed = fake_home / "Library/Caches/ms-playwright/chromium-9999/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+            managed.parent.mkdir(parents=True)
+            managed.touch()
+            with (
+                patch.object(zcode.settings, "zcode_browser_executable", None),
+                patch.object(Path, "home", return_value=fake_home),
+            ):
+                self.assertEqual(zcode._render_browser_executable(), str(managed.resolve()))
 
 
 if __name__ == "__main__":

@@ -21,7 +21,9 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
 import os
+import signal
 import shutil
+import sys
 import threading
 import time
 import uuid
@@ -56,6 +58,8 @@ DEFAULT_BROWSER_EXECUTABLES = (
     Path("/Applications/Chromium.app/Contents/MacOS/Chromium"),
     Path("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
 )
+DEFAULT_ZCODE_TOOL_TIMEOUT_SECONDS = 600
+DEFAULT_ZCODE_TURN_HARD_CAP_SECONDS = 7200
 
 
 class ZcodeError(RuntimeError):
@@ -212,6 +216,32 @@ def _render_browser_executable() -> str:
                 f"Configured browser executable was not found: {candidate}",
             )
         return str(candidate.resolve())
+    # Prefer Playwright's browser-for-testing binary.  It is isolated from the
+    # user's normal Chrome app/profile, so headless validation cannot make
+    # LaunchServices route a GUI launch into a hidden test instance.
+    managed_candidates: list[Path] = []
+    if sys.platform == "darwin":
+        managed_candidates.extend(
+            Path.home().glob(
+                "Library/Caches/ms-playwright/chromium-*/chrome-mac-arm64/"
+                "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+            )
+        )
+    elif sys.platform.startswith("linux"):
+        for root in (
+            Path.home() / ".cache" / "ms-playwright",
+            Path.home() / ".local" / "share" / "ms-playwright",
+        ):
+            managed_candidates.extend(root.glob("chromium-*/chrome-linux/chrome"))
+    elif os.name == "nt":
+        managed_candidates.extend(
+            Path.home().glob(
+                "AppData/Local/ms-playwright/chromium-*/chrome-win/chrome.exe"
+            )
+        )
+    managed = next(iter(sorted((path for path in managed_candidates if path.is_file()), reverse=True)), None)
+    if managed is not None:
+        return str(managed.resolve())
     bundled = next((path for path in DEFAULT_BROWSER_EXECUTABLES if path.is_file()), None)
     if bundled is not None:
         return str(bundled)
@@ -503,6 +533,12 @@ class ZcodeClient:
         redactions: tuple[str, ...],
     ):
         self._process = process
+        # ``start_new_session=True`` makes the app-server the leader of an
+        # arena-owned process group.  ZCode may spawn MCP servers and tool
+        # helpers below it; closing only the direct child is insufficient.
+        self._process_group_id = (
+            process.pid if os.name != "nt" and isinstance(getattr(process, "pid", None), int) else None
+        )
         self._runtime_model = runtime_model
         self._redactions = redactions
         self._pending: dict[str, asyncio.Future] = {}
@@ -533,14 +569,19 @@ class ZcodeClient:
         child_environment[RUNTIME_API_KEY_ENV] = runtime.api_key
         resolved = _resolved_binary(binary, child_environment)
         try:
+            spawn_kwargs = {
+                "stdin": asyncio.subprocess.PIPE,
+                "stdout": asyncio.subprocess.PIPE,
+                "stderr": asyncio.subprocess.PIPE,
+                "env": child_environment,
+                "limit": PROTOCOL_LINE_LIMIT_BYTES,
+            }
+            if os.name != "nt":
+                spawn_kwargs["start_new_session"] = True
             process = await asyncio.create_subprocess_exec(
                 resolved,
                 "app-server",
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                env=child_environment,
-                limit=PROTOCOL_LINE_LIMIT_BYTES,
+                **spawn_kwargs,
             )
         except OSError as error:
             raise ZcodeError("service_spawn_failed", f"Cannot start ZCode app-server: {error}") from error
@@ -784,7 +825,7 @@ class ZcodeClient:
         state_directory: Path,
         prompt: str,
         inactivity_seconds: float,
-        hard_cap_seconds: float = 4 * 3600,
+        hard_cap_seconds: float = DEFAULT_ZCODE_TURN_HARD_CAP_SECONDS,
     ) -> ZcodeTurn:
         lock = self._lane_locks.setdefault(lane_id, asyncio.Lock())
         async with lock:
@@ -818,6 +859,11 @@ class ZcodeClient:
                     "runtimeModel": self._runtime_model,
                 })
             started = last_activity = time.monotonic()
+            tool_started: dict[str, float] = {}
+            tool_timeout_seconds = max(
+                30.0,
+                float(getattr(settings, "zcode_tool_timeout_seconds", DEFAULT_ZCODE_TOOL_TIMEOUT_SECONDS)),
+            )
             try:
                 while terminal is None:
                     events = await self._events(session_id, cursor)
@@ -832,6 +878,14 @@ class ZcodeClient:
                         row = normalize_trace_event(event)
                         if row is not None:
                             trace_rows.append(row)
+                        if event.get("type") == "tool.updated":
+                            event_payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+                            tool_id = event_payload.get("toolCallId")
+                            tool_kind = event_payload.get("kind")
+                            if isinstance(tool_id, str) and tool_kind in {"scheduled", "started", "progress"}:
+                                tool_started.setdefault(tool_id, time.monotonic())
+                            elif isinstance(tool_id, str) and tool_kind in {"result", "failed", "error", "completed"}:
+                                tool_started.pop(tool_id, None)
                         if self._matches_turn(event, input_id, turn_id) and event.get("type") in {
                             "turn.completed", "turn.failed",
                         }:
@@ -842,6 +896,20 @@ class ZcodeClient:
                     now = time.monotonic()
                     if terminal is not None:
                         break
+                    expired_tool = next(
+                        (
+                            tool_id
+                            for tool_id, tool_start in tool_started.items()
+                            if now - tool_start > tool_timeout_seconds
+                        ),
+                        None,
+                    )
+                    if expired_tool is not None:
+                        await self.cancel(session_id)
+                        raise ZcodeError(
+                            "wall_timeout",
+                            f"ZCode tool call {expired_tool} exceeded the {tool_timeout_seconds:.0f}s hard timeout",
+                        )
                     if now - last_activity > inactivity_seconds:
                         await self.cancel(session_id)
                         raise ZcodeError("wall_timeout", f"ZCode session showed no event progress for {inactivity_seconds:.0f}s")
@@ -884,14 +952,32 @@ class ZcodeClient:
             await self.request("session/stop", {"sessionId": session_id})
 
     async def close(self) -> None:
-        if self._process.returncode is None:
+        # Stop persisted sessions before killing the transport.  This gives
+        # ZCode/MCP a chance to cancel an in-flight tool and is bounded so a
+        # broken app-server cannot delay shutdown indefinitely.
+        if self._process.returncode is None and self._active_sessions:
+            await asyncio.gather(
+                *(
+                    asyncio.wait_for(self.cancel(session_id), timeout=2)
+                    for session_id in tuple(self._active_sessions)
+                ),
+                return_exceptions=True,
+            )
+        process_group_id = self._process_group_id
+        if process_group_id is not None:
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process_group_id, sig)
+                if sig == signal.SIGTERM:
+                    await asyncio.sleep(0.1)
+        elif self._process.returncode is None:
             with contextlib.suppress(ProcessLookupError):
                 self._process.terminate()
-            with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(self._process.wait(), timeout=10)
-            if self._process.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    self._process.kill()
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(self._process.wait(), timeout=10)
+        if self._process.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                self._process.kill()
         for task in (self._reader_task, self._stderr_task):
             if not task.done():
                 task.cancel()
