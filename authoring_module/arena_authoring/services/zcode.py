@@ -67,6 +67,11 @@ DEFAULT_BROWSER_EXECUTABLES = (
 )
 DEFAULT_ZCODE_TOOL_TIMEOUT_SECONDS = 600
 DEFAULT_ZCODE_TURN_HARD_CAP_SECONDS = 7200
+# ``TaskOutput`` waits on an agent-owned background process.  The official
+# app-server does not project its eventual completion as a ``tool.updated``
+# result, so the generic tool watchdog would mistake a healthy 10-minute wait
+# for a stuck call.  The turn inactivity/hard-cap watchdogs still bound it.
+WATCHDOG_EXEMPT_TOOL_NAMES = frozenset({"TaskOutput"})
 
 
 class ZcodeError(RuntimeError):
@@ -958,10 +963,12 @@ class ZcodeClient:
                         if row is not None:
                             trace_rows.append(row)
                         event_type = event.get("type")
+                        tool_name = None
                         if event_type == "tool.updated":
                             event_payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
                             tool_id = event_payload.get("toolCallId")
                             tool_kind = event_payload.get("kind")
+                            tool_name = event_payload.get("toolName")
                         elif event_type in {
                             "tool.call.started",
                             "tool.call.completed",
@@ -982,9 +989,14 @@ class ZcodeClient:
                                 "tool.call.failed": "failed",
                                 "tool.call.error": "error",
                             }[event_type]
+                            tool_name = event.get("toolName") or event_payload.get("toolName") or context.get("toolName")
                         else:
                             tool_id = tool_kind = None
-                        if isinstance(tool_id, str) and tool_kind in {"scheduled", "started", "progress"}:
+                        if (
+                            isinstance(tool_id, str)
+                            and tool_kind in {"scheduled", "started", "progress"}
+                            and tool_name not in WATCHDOG_EXEMPT_TOOL_NAMES
+                        ):
                             tool_started.setdefault(tool_id, time.monotonic())
                         elif isinstance(tool_id, str) and tool_kind in {"result", "failed", "error", "completed"}:
                             tool_started.pop(tool_id, None)
