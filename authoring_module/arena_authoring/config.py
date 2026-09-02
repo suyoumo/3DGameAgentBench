@@ -1,9 +1,12 @@
 import json
+import os
 import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
+
 from pydantic import Field
 from pydantic_settings import BaseSettings
+
 
 @dataclass(frozen=True, slots=True)
 class HarnessSpec:
@@ -34,6 +37,8 @@ class CommandProfile:
     acp_model_id: str | None = None
     acp_mode_id: str | None = None
     session_id_flag: str | None = None
+    selected_model_id: str | None = None
+    selected_model_provider: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,6 +99,7 @@ AUTHORING_EXECUTION_MODES = frozenset({
     "acp_process",
     "cursor_cloud",
     "dsh_session",
+    "zcode_session",
 })
 SESSION_EXECUTION_MODES = AUTHORING_EXECUTION_MODES - {"local_process"}
 
@@ -103,6 +109,7 @@ LOCAL_TRUSTED_ENV = (
     "TEMP", "TMP", "SystemRoot", "SystemDrive", "ComSpec", "CODEX_HOME", "DSH_HOME",
     "DEEPSEEK_API_KEY", "QWEN_CODE_SUPPRESS_YOLO_WARNING",
     "QODER_MODEL_STREAM_IDLE_TIMEOUT_MS",
+    "ARENA_ZCODE_CONFIG", "ARENA_ZCODE_PROVIDER", "ZCODE_API_KEY", "ZCODE_BENCH_API_KEY",
 )
 
 CURSOR_TRUSTED_ENV = LOCAL_TRUSTED_ENV + (
@@ -132,6 +139,10 @@ MODELHUB_GEMINI_ENV = GEMINI_TRUSTED_ENV + (
 )
 
 CODEX_ACP_PACKAGE = "@agentclientprotocol/codex-acp@1.6.2"
+ZCODE_CLI_BINARY = os.environ.get(
+    "ARENA_ZCODE_CLI",
+    "/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs",
+)
 MODELHUB_GEMINI_WRAPPER = (
     Path(__file__).resolve().parent / "scripts" / "gemini_cli_modelhub.py"
 ).as_posix()
@@ -258,6 +269,16 @@ AUTHORING_ADAPTER_SETUP_GUIDES: dict[str, AuthoringAdapterSetupGuide] = {
         docs_url="https://github.com/deepseek-ai/deepseek-harness",
         notes=("DeepSeek Harness 仍处于 developer preview；第二条验证命令会真实调用模型。",),
     ),
+    "zcode": AuthoringAdapterSetupGuide(
+        harness_label="ZCode",
+        install_commands=("安装 ZCode Desktop；Arena 直接复用桌面应用内置的 zcode.cjs runtime。",),
+        configuration_steps=(
+            "在 ZCode Desktop 中选择 Bigmodel API Key Provider，并配置有效 API Key。",
+            "默认读取 ~/.zcode/v2/config.json；可用 ARENA_ZCODE_CONFIG 和 ARENA_ZCODE_PROVIDER 显式覆盖。",
+        ),
+        verification_commands=(f"{ZCODE_CLI_BINARY} version",),
+        notes=("批量运行使用持久化 app-server 会话；不会把 API Key 写入 Prompt 或 trace。",),
+    ),
 }
 
 
@@ -348,6 +369,20 @@ def _dsh_session_profile(argv: tuple[str, ...]) -> CommandProfile:
     return replace(
         _profile(argv, "argv_append", policy="local-trusted-dsh"),
         execution_mode="dsh_session",
+    )
+
+
+def _zcode_session_profile(model_id: str, provider_key: str) -> CommandProfile:
+    return CommandProfile(
+        argv=(),
+        prompt_transport="argv_append",
+        environment_policy_id="local-trusted-zcode",
+        environment_allowlist=LOCAL_TRUSTED_ENV,
+        version_probe_argv=("version",),
+        kind="local_trusted",
+        execution_mode="zcode_session",
+        selected_model_id=model_id,
+        selected_model_provider=provider_key,
     )
 
 
@@ -584,6 +619,14 @@ HARNESS_DEFINITIONS: tuple[HarnessDefinition, ...] = (
         "argv_append",
         authoring=_dsh_session_profile(("--profile", "headless")),
     ),
+    HarnessDefinition(
+        id="zcode+GLM-5.3-Flash",
+        display_name="ZCode + GLM-5.3-Flash",
+        binary=ZCODE_CLI_BINARY,
+        evaluation=None,
+        authoring=_zcode_session_profile("GLM-5.3-Flash", "zai-coding"),
+        capabilities={"filesystem": True, "network": True},
+    ),
 )
 
 
@@ -663,6 +706,8 @@ AUTHORING_ADAPTER_SPECS: tuple[AuthoringAdapterSpec, ...] = tuple(
         acp_model_id=item.authoring.acp_model_id,
         acp_mode_id=item.authoring.acp_mode_id,
         session_id_flag=item.authoring.session_id_flag,
+        selected_model_id=item.authoring.selected_model_id,
+        selected_model_provider=item.authoring.selected_model_provider,
     )
     for item in HARNESS_DEFINITIONS
     if item.authoring is not None
@@ -810,6 +855,23 @@ class Settings(BaseSettings):
     authoring_export_build_timeout_seconds: int = Field(default=300, ge=10, le=3600)
     # Optional server-owned JSON registry for additional trusted-local command profiles.
     authoring_adapter_config: Path | None = None
+    # ZCode app-server cannot expose the CLI-only ``--browser-use=headless``
+    # backend, so ZCode checkpoints are rendered by the arena before publish.
+    zcode_browser_validation: bool = True
+    zcode_browser_executable: Path | None = None
+    zcode_browser_timeout_seconds: int = Field(default=30, ge=5, le=300)
+    # A single agent shell command must not hold a ZCode turn forever.  This is
+    # enforced by the arena from ``tool.updated`` events; the upstream CLI is
+    # intentionally left untouched.
+    zcode_tool_timeout_seconds: int = Field(default=600, ge=30, le=3600)
+    # Keep room for legitimate long authoring turns while bounding a broken
+    # tool/debug loop.  Inactivity timeout remains the first line of defense.
+    zcode_turn_hard_cap_seconds: int = Field(default=7200, ge=300, le=86400)
+    # ZCode's exhausted-turn continuation follows the same bounded backoff
+    # shape as dsh's retry plugin, while keeping the lane in its existing
+    # session/workspace.  Defaults avoid multi-minute 429 stalls.
+    zcode_retry_initial_delay_seconds: float = Field(default=1.0, ge=0.1, le=60.0)
+    zcode_retry_max_delay_seconds: float = Field(default=15.0, ge=0.1, le=300.0)
     playwright_headless: bool = True
     playwright_viewport_width: int = 1280
     playwright_viewport_height: int = 720

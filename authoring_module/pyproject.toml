@@ -12,6 +12,7 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.0",
     "aiosqlite>=0.20",
     "pydantic-settings>=2.0",
+    "playwright>=1.45",
     "sse-starlette>=2.0",
 ]
 
@@ -35,7 +36,6 @@ testpaths = ["tests"]
 
 [dependency-groups]
 dev = [
-    "playwright>=1.45",
     "pytest>=8.0",
     "pytest-asyncio>=0.24",
 ]

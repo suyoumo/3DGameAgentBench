@@ -3,7 +3,6 @@ import dataclasses
 import inspect
 import json
 import os
-import shutil
 import sys
 import tempfile
 import threading
@@ -226,9 +225,9 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
             time.sleep(0.02)
         self.assertEqual(body["lanes"][0]["status"], "succeeded")
         self.assertEqual(body["lanes"][0]["checkpoints"][0]["entry_path"], "index.html")
-        # Two fixture files plus the four seeded into every lane workspace: the environment note
-        # and the three vendored three.js files that let a checkpoint play without the network.
-        self.assertEqual(body["lanes"][0]["checkpoints"][0]["file_count"], 6)
+        # Two fixture files plus the environment note, three core three.js files, and the six
+        # offline GLB addon copies seeded into every lane workspace.
+        self.assertEqual(body["lanes"][0]["checkpoints"][0]["file_count"], 12)
         checkpoint = body["lanes"][0]["checkpoints"][0]
         self.assertTrue(checkpoint["preview_url"].endswith(f"/{checkpoint['id']}/index.html"))
         stale = self.client.post(
@@ -371,6 +370,154 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
         self.assertEqual(observed[0]["model_id"], "gpt-5.6-sol")
         self.assertEqual(observed[0]["mode_id"], "agent-full-access")
         self.assertEqual(observed[0]["state_directory"].name, "state")
+
+    def test_zcode_backend_reuses_session_client_retries_rate_limits_and_records_turn_trace(self):
+        from arena_authoring.services import zcode
+
+        adapter = dataclasses.replace(
+            self.adapter,
+            id="zcode+GLM-5.3-Flash",
+            display_name="ZCode + GLM-5.3-Flash",
+            binary="zcode",
+            argv=(),
+            prompt_transport="argv_append",
+            environment_policy_id="local-trusted-zcode",
+            environment_allowlist=(),
+            execution_mode="zcode_session",
+            selected_model_id="GLM-5.3-Flash",
+            selected_model_provider="builtin:bigmodel",
+        )
+        availability = AuthoringAdapterAvailability(adapter, True, True, "0.16.5", None)
+        observed = []
+
+        class FakeClient:
+            successful_rounds = 0
+
+            async def run_round(self, **kwargs):
+                observed.append(kwargs)
+                if len(observed) == 1:
+                    return zcode.ZcodeTurn(
+                        text="provider temporarily rate limited",
+                        reason="model_rate_limited",
+                        session_id="sess_fixture_zcode",
+                        final_seq=9,
+                        trace=({"seq": 9, "event": "turn.failed"},),
+                        error_code="model_request_failed",
+                        error_message="HTTP 429: rate limit exceeded",
+                        error_status=429,
+                        provider_retry_after_ms=250,
+                    )
+                self.successful_rounds += 1
+                target = kwargs["workspace"] / "rounds" / f"cp{self.successful_rounds}"
+                target.mkdir(parents=True)
+                (target / "index.html").write_text(
+                    f"<!doctype html><title>zcode round {self.successful_rounds}</title>",
+                    encoding="utf-8",
+                )
+                return zcode.ZcodeTurn(
+                    text=f"Built through ZCode round {self.successful_rounds}.",
+                    reason="success",
+                    session_id="sess_fixture_zcode",
+                    final_seq=len(observed) * 10,
+                    trace=({
+                        "seq": len(observed) * 10 - 1,
+                        "event": "tool.updated",
+                        "name": "write",
+                    },),
+                    token_count=100 + len(observed),
+                    history_round_count=len(observed),
+                    context_used=1000 * len(observed),
+                    context_window=1000000,
+                )
+
+        fake_client = FakeClient()
+        with patch("arena_authoring.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (adapter,)), patch(
+            "arena_authoring.services.authoring_adapters.authoring_adapter_status",
+            new=AsyncMock(return_value=availability),
+        ), patch("arena_authoring.services.zcode.zcode_client", new=AsyncMock(return_value=fake_client)), patch(
+            "arena_authoring.services.zcode.validate_rendered_checkpoint",
+            new=AsyncMock(return_value={"ok": True, "canvas": {"webgl": True}}),
+        ) as validate_render, patch(
+            "arena_authoring.services.authoring_execution._run_owned_process",
+            new=AsyncMock(side_effect=AssertionError("direct CLI must not run")),
+        ), patch(
+            "arena_authoring.services.authoring_execution._retry_pause",
+            new=AsyncMock(),
+        ):
+            draft = self.client.post("/api/drafts").json()
+            rounds = [{
+                "turn_type": "build",
+                "prompt": (
+                    f"Perform task {position} and observe result {position}. "
+                    + ("ZCODE-EXACT-FIRST-MESSAGE" if position == 1 else f"ZCODE-ROUND-{position}")
+                ),
+                "scoring_points": [{
+                    "point_id": f"P-{position}",
+                    "category": "new",
+                    "operation": f"Perform task {position}",
+                    "expected_result": f"observe result {position}",
+                }],
+            } for position in range(1, 6)]
+            saved = self.client.put(
+                f"/api/drafts/{draft['id']}/snapshot",
+                json={"base_revision": draft["revision"], "title": "ZCode fixture", "rounds": rounds},
+            ).json()
+            lane_set = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets",
+                json={
+                    "base_revision": saved["revision"],
+                    "selections": [{"adapter_id": adapter.id, "generation_parameters": {}}],
+                },
+            ).json()
+            lane = lane_set["lanes"][0]
+            started = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+                json={"expected_draft_revision": saved["revision"], "expected_state_generation": 0},
+            )
+            self.assertEqual(started.status_code, 202, started.text)
+            first = self.wait_for_lane_status(saved, lane_set, lane["id"])
+            self.assertEqual(first["status"], "succeeded")
+            continued = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/2/attempts",
+                json={
+                    "expected_draft_revision": saved["revision"],
+                    "expected_state_generation": first["state_generation"],
+                },
+            )
+            self.assertEqual(continued.status_code, 202, continued.text)
+            terminal = self.wait_for_lane_status(saved, lane_set, lane["id"])
+            self.assertEqual(terminal["status"], "succeeded")
+
+        self.assertEqual(len(observed), 3)
+        self.assertIn("ZCODE-EXACT-FIRST-MESSAGE", observed[0]["prompt"])
+        self.assertIn("Continue the interrupted turn", observed[1]["prompt"])
+        self.assertTrue(observed[1]["attempt_id"].endswith("-retry-1"))
+        self.assertNotIn("ZCODE-EXACT-FIRST-MESSAGE", observed[2]["prompt"])
+        self.assertIn("This is one continuing conversation", observed[2]["prompt"])
+        self.assertEqual(observed[0]["state_directory"].name, "state")
+        self.assertEqual(validate_render.await_count, 2)
+        for attempt in terminal["attempts"]:
+            log_path = self.root / "sandbox" / "authoring-lanes" / lane_set["id"] / "lane-1" / "logs" / f"attempt-{attempt['id']}.jsonl"
+            log = log_path.read_text(encoding="utf-8")
+            self.assertIn('"type": "arena_zcode_trace"', log)
+            self.assertIn('"session_id": "sess_fixture_zcode"', log)
+            self.assertIn('"type": "arena_browser_validation"', log)
+        attempt_logs = [
+            (
+                self.root
+                / "sandbox"
+                / "authoring-lanes"
+                / lane_set["id"]
+                / "lane-1"
+                / "logs"
+                / f"attempt-{attempt['id']}.jsonl"
+            ).read_text(encoding="utf-8")
+            for attempt in terminal["attempts"]
+        ]
+        retry_log = next(log for log in attempt_logs if '"type": "arena_retry"' in log)
+        self.assertIn('"reason": "model_rate_limited"', retry_log)
+        self.assertIn('"delay_seconds": 0.25', retry_log)
+        self.assertIn('"error_status": 429', retry_log)
 
 
 class AuthoringExecutionProjectionDefaultsTests(_AuthoringExecutionFixture):
@@ -1559,6 +1706,57 @@ class AuthoringRecoveryTests(_AuthoringExecutionFixture):
         self.assertEqual(len(lane_projection["checkpoints"]), 1)
         self.assertEqual(lane_projection["checkpoints"][0]["entry_path"], "rounds/cp1/index.html")
         self.assertIn("/rounds/cp1/index.html", lane_projection["checkpoints"][0]["preview_url"])
+
+    def test_restart_revalidates_browser_failure_without_rerunning_zcode(self):
+        from arena_authoring.models import AuthoringLane, AuthoringLaneExecution, AuthoringRoundAttempt
+        from arena_authoring.services import authoring_execution
+
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        workspace, _ = authoring_execution._lane_paths(lane_set["id"], lane["ordinal"])
+        entry = workspace / "rounds" / "cp1" / "index.html"
+        entry.parent.mkdir(parents=True)
+        entry.write_text("<!doctype html><canvas></canvas>", encoding="utf-8")
+
+        async def seed_and_recover():
+            async with self.sessions() as session:
+                stored_lane = await session.get(AuthoringLane, lane["id"])
+                stored_lane.adapter_snapshot_json = {
+                    **stored_lane.adapter_snapshot_json,
+                    "execution_mode": "zcode_session",
+                }
+                execution = AuthoringLaneExecution(
+                    lane_id=lane["id"], status="failed", next_round_position=1,
+                    active_attempt_id=None, state_generation=2,
+                )
+                attempt = AuthoringRoundAttempt(
+                    lane_id=lane["id"], round_position=1, attempt_ordinal=1,
+                    status="failed", prompt_sha256="0" * 64,
+                    adapter_id=self.adapter.id, adapter_version="fixture-cli 1.0",
+                    environment_policy_id="fixture-policy", owner_token="browser-owner",
+                    exit_code=0, terminal_reason="browser_validation_failed",
+                )
+                session.add_all((execution, attempt))
+                await session.commit()
+            with patch(
+                "arena_authoring.services.zcode.validate_rendered_checkpoint",
+                new=AsyncMock(return_value={"ok": True, "canvas": {"backend": "webgl"}}),
+            ) as validate:
+                async with self.sessions() as session:
+                    await authoring_execution.recover_authoring_execution(session)
+                self.assertEqual(validate.await_count, 1)
+            async with self.sessions() as session:
+                return await authoring_execution.get_execution_projection(
+                    session,
+                    draft["id"],
+                    lane_set["id"],
+                )
+
+        lane_projection = asyncio.run(seed_and_recover())["lanes"][0]
+        self.assertEqual(lane_projection["status"], "succeeded")
+        self.assertEqual(lane_projection["next_round_position"], 2)
+        self.assertEqual(lane_projection["attempts"][0]["status"], "succeeded")
+        self.assertEqual(len(lane_projection["checkpoints"]), 1)
 
     def test_restart_marks_orphan_interrupted_and_resumes_last_valid_checkpoint(self):
         from arena_authoring.models import AuthoringLaneExecution, AuthoringRoundAttempt

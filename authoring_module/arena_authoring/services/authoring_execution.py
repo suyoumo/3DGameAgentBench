@@ -199,6 +199,7 @@ def _submit_attempt(coroutine):
 async def shutdown_authoring_execution() -> None:
     """Stop every owned tree before the control service releases its data paths."""
     from arena_authoring.services.dsh_web import shutdown_dsh_web_service
+    from arena_authoring.services.zcode import shutdown_zcode_service
 
     live_attempts = list(_LIVE_ATTEMPTS.values())
     for live in live_attempts:
@@ -232,6 +233,10 @@ async def shutdown_authoring_execution() -> None:
         acp_provider.shutdown_sessions(), _execution_runner_loop(),
     )
     await asyncio.wrap_future(shutdown)
+    zcode_shutdown = asyncio.run_coroutine_threadsafe(
+        shutdown_zcode_service(), _execution_runner_loop(),
+    )
+    await asyncio.wrap_future(zcode_shutdown)
     with contextlib.suppress(Exception):
         await shutdown_dsh_web_service()
 
@@ -421,10 +426,9 @@ def _snapshot_invocation(
         if not isinstance(session_id_flag, str) or not session_id_flag:
             raise AuthoringExecutionError("adapter_unavailable")
         argv = [*argv, session_id_flag, native_session_id]
-    if snapshot.get("execution_mode") == "dsh_session":
-        # DeepSeek Harness rounds run through the arena-owned dsh web service
-        # (one persistent conversation per lane); no CLI process is spawned, so
-        # the invocation recorded here is provenance, not a launch command.
+    if snapshot.get("execution_mode") in {"dsh_session", "zcode_session"}:
+        # Session-backed rounds run through one arena-owned service process;
+        # the invocation recorded here is provenance, not a per-round launch.
         binary, argv = authoring_adapters.resolve_authoring_command(binary, list(argv), env)
         return binary, argv, env, None
     explicit_parameters = {
@@ -472,8 +476,40 @@ def _accepted_turn_continuation_prompt() -> str:
     )
 
 
-async def _retry_pause(retry_number: int) -> None:
-    await asyncio.sleep(min(2 ** (retry_number - 1), 4))
+async def _retry_pause(
+    retry_number: int,
+    *,
+    base_seconds: int = 1,
+    maximum_seconds: int = 4,
+    delay_seconds: float | None = None,
+) -> None:
+    delay = (
+        max(0.0, float(delay_seconds))
+        if delay_seconds is not None
+        else min(base_seconds * 2 ** (retry_number - 1), maximum_seconds)
+    )
+    await asyncio.sleep(delay)
+
+
+def _zcode_retry_delay_seconds(retry_number: int, turn) -> float:
+    """Bound the Arena continuation delay after ZCode exhausted a turn.
+
+    DSH uses a short provider retry window and then opens another turn over
+    the same durable history.  ZCode has no equivalent retry RPC, so the
+    execution layer sends a continuation prompt in the same persisted
+    session.  A provider hint is honored but capped to keep 429 recovery
+    responsive.
+    """
+    initial = max(0.1, float(getattr(settings, "zcode_retry_initial_delay_seconds", 1.0)))
+    maximum = max(initial, float(getattr(settings, "zcode_retry_max_delay_seconds", 15.0)))
+    hinted = getattr(turn, "retry_after_seconds", None)
+    try:
+        hinted = float(hinted) if hinted is not None else None
+    except (TypeError, ValueError):
+        hinted = None
+    if hinted is not None and hinted > 0:
+        return min(hinted, maximum)
+    return min(initial * 2 ** max(0, retry_number - 1), maximum)
 
 
 async def _run_owned_process(
@@ -879,14 +915,32 @@ async def _run_attempt(
         def set_output(snapshot: tuple[list[str], int, int, bool]) -> None:
             live.log_snapshot = snapshot
 
-        async def record_retry(retry_number: int, reason: str) -> None:
-            write_full_log(json.dumps({
+        async def record_retry(
+            retry_number: int,
+            reason: str,
+            *,
+            base_seconds: int = 1,
+            maximum_seconds: int = 4,
+            delay_seconds: float | None = None,
+            details: dict | None = None,
+        ) -> None:
+            payload = {
                 "type": "arena_retry",
                 "retry_number": retry_number,
                 "retry_limit": settings.authoring_attempt_retry_count,
                 "reason": reason,
-            }, ensure_ascii=False))
-            await _retry_pause(retry_number)
+            }
+            if delay_seconds is not None:
+                payload["delay_seconds"] = round(max(0.0, float(delay_seconds)), 3)
+            if details:
+                payload.update(details)
+            write_full_log(json.dumps(payload, ensure_ascii=False))
+            await _retry_pause(
+                retry_number,
+                base_seconds=base_seconds,
+                maximum_seconds=maximum_seconds,
+                delay_seconds=delay_seconds,
+            )
 
         if execution_mode == "cursor_cloud":
             def set_remote(remote: tuple[str, str, str] | None) -> None:
@@ -976,7 +1030,106 @@ async def _run_attempt(
                     set_output((lines, line_count, byte_count, truncated))
                     raise AuthoringExecutionError(error.code) from error
         else:
-            if execution_mode == "dsh_session":
+            if execution_mode == "zcode_session":
+                from arena_authoring.services import zcode
+
+                set_tree(None)
+                provider_key = selected_model_provider or "builtin:bigmodel"
+                model_id = selected_model_id or "GLM-5.3-Flash"
+                turn = None
+                client = None
+                for retry_number in range(settings.authoring_attempt_retry_count + 1):
+                    retry_attempt_id = (
+                        attempt_id
+                        if retry_number == 0
+                        else f"{attempt_id}-retry-{retry_number}"
+                    )
+                    retry_turn_prompt = (
+                        prompt
+                        if retry_number == 0
+                        else _accepted_turn_continuation_prompt()
+                    )
+                    for reconnect in range(2):
+                        try:
+                            client = await zcode.zcode_client(
+                                binary=binary,
+                                provider_key=provider_key,
+                                model_id=model_id,
+                                environment=env,
+                            )
+                            turn = await client.run_round(
+                                lane_id=lane_id,
+                                attempt_id=retry_attempt_id,
+                                workspace=workspace,
+                                state_directory=state_directory,
+                                prompt=retry_turn_prompt,
+                                inactivity_seconds=settings.authoring_attempt_wall_timeout_seconds,
+                                hard_cap_seconds=getattr(
+                                    settings,
+                                    "zcode_turn_hard_cap_seconds",
+                                    4 * 3600,
+                                ),
+                            )
+                            break
+                        except zcode.ZcodeError as error:
+                            if reconnect == 0 and error.code in {"service_unreachable", "zcode_protocol_timeout"}:
+                                if client is not None:
+                                    await zcode.restart_zcode_service(client)
+                                continue
+                            raise AuthoringExecutionError(error.code) from error
+                    assert turn is not None
+                    for entry in turn.trace:
+                        write_full_log(json.dumps({"type": "arena_zcode_trace", **entry}, ensure_ascii=False))
+                    turn_log = {
+                        "type": "arena_zcode_turn",
+                        "session_id": turn.session_id,
+                        "provider": provider_key,
+                        "model": model_id,
+                        "seq": turn.final_seq,
+                        "reason": turn.reason,
+                        "retry_number": retry_number,
+                        "token_count": turn.token_count,
+                        "history_round_count": turn.history_round_count,
+                        "context_used": turn.context_used,
+                        "context_window": turn.context_window,
+                    }
+                    for field in ("error_code", "error_status", "provider_retry_after_ms"):
+                        value = getattr(turn, field, None)
+                        if value is not None:
+                            turn_log[field] = value
+                    if getattr(turn, "error_message", None):
+                        turn_log["error_message"] = str(turn.error_message)[:800]
+                    write_full_log(json.dumps(turn_log, ensure_ascii=False))
+                    if turn.succeeded or not turn.retryable or retry_number >= settings.authoring_attempt_retry_count:
+                        break
+                    # ZCode does not expose dsh's provider retry RPC.  The
+                    # exhausted turn is therefore continued with a new input
+                    # id in the same persisted session/workspace, preserving
+                    # all files and conversation history already produced.
+                    delay_seconds = _zcode_retry_delay_seconds(retry_number + 1, turn)
+                    await record_retry(
+                        retry_number + 1,
+                        turn.reason,
+                        delay_seconds=delay_seconds,
+                        details={
+                            "session_id": turn.session_id,
+                            "error_code": getattr(turn, "error_code", None),
+                            "error_status": getattr(turn, "error_status", None),
+                            "provider_retry_after_ms": getattr(turn, "provider_retry_after_ms", None),
+                        },
+                    )
+                assert turn is not None
+                text = turn.text
+                log_lines = [text] if text else []
+                result = (
+                    0 if turn.succeeded else 1,
+                    log_lines,
+                    len(log_lines),
+                    len(text.encode("utf-8", errors="replace")),
+                    False,
+                )
+                set_output((log_lines, len(log_lines), len(text.encode("utf-8", errors="replace")), False))
+            elif execution_mode == "dsh_session":
                 from arena_authoring.services import dsh_web
 
                 set_tree(None)
@@ -1098,6 +1251,24 @@ async def _run_attempt(
             if attempt is None:
                 return
             checkpoint_id, manifest_sha, artifact_sha, entry_path, file_count = _publish_checkpoint(workspace, checkpoints, attempt)
+            if execution_mode == "zcode_session":
+                from arena_authoring.services import zcode
+
+                checkpoint_root = checkpoints / f"cp-{round_position}-{attempt.id}"
+                try:
+                    render_evidence = await zcode.validate_rendered_checkpoint(
+                        checkpoint_root,
+                        entry_path,
+                        full_log_path.parent,
+                        attempt.id,
+                    )
+                except zcode.ZcodeError as error:
+                    authoring_checkpoints._remove_ineligible_final(checkpoint_root, attempt)
+                    raise AuthoringExecutionError(error.code) from error
+                write_full_log(json.dumps({
+                    "type": "arena_browser_validation",
+                    **render_evidence,
+                }, ensure_ascii=False))
             checkpoint = AuthoringCheckpoint(
                 id=checkpoint_id,
                 lane_id=lane_id,
@@ -1243,7 +1414,7 @@ async def start_round_attempt(
     retry_invocation = None
     if execution_mode == "cursor_cloud":
         binary, argv, env, stdin = "", [], {}, None
-    elif execution_mode in {"local_process", "native_cli_session", "dsh_session"}:
+    elif execution_mode in {"local_process", "native_cli_session", "dsh_session", "zcode_session"}:
         native_session_id = (
             lane.id
             if execution_mode == "native_cli_session"
@@ -1529,14 +1700,18 @@ async def recover_authoring_execution(db: AsyncSession) -> None:
                     await _append_event(db, active, "recovery_blocked", execution.state_generation, reason_code="checkpoint_invalid")
             continue
         latest_attempt = lane.attempts[-1] if lane.attempts else None
-        legacy_index_attempt = (
+        recoverable_publication_attempt = (
             latest_attempt
             if execution.status == "failed"
             and execution.active_attempt_id is None
             and latest_attempt is not None
             and latest_attempt.status == "failed"
             and latest_attempt.exit_code == 0
-            and latest_attempt.terminal_reason == "index_missing"
+            and latest_attempt.terminal_reason in {"index_missing", "browser_validation_failed"}
+            and (
+                latest_attempt.terminal_reason == "index_missing"
+                or lane.adapter_snapshot_json.get("execution_mode") == "zcode_session"
+            )
             and latest_attempt.round_position == execution.next_round_position
             and not any(item.round_position == latest_attempt.round_position for item in lane.checkpoints)
             and (
@@ -1545,41 +1720,79 @@ async def recover_authoring_execution(db: AsyncSession) -> None:
             )
             else None
         )
-        if legacy_index_attempt is not None:
+        if recoverable_publication_attempt is not None:
             try:
+                # Refresh framework-provided offline dependencies before
+                # republishing a checkpoint produced before the current seed.
+                authoring_lanes.seed_lane_workspace(workspace)
                 checkpoint_id, manifest_sha, artifact_sha, entry_path, file_count = _publish_checkpoint(
-                    workspace, checkpoints, legacy_index_attempt,
+                    workspace, checkpoints, recoverable_publication_attempt,
                 )
             except AuthoringExecutionError:
                 pass
             else:
+                if recoverable_publication_attempt.terminal_reason == "browser_validation_failed":
+                    from arena_authoring.services import zcode
+
+                    checkpoint_root = (
+                        checkpoints
+                        / f"cp-{recoverable_publication_attempt.round_position}-{recoverable_publication_attempt.id}"
+                    )
+                    try:
+                        render_evidence = await zcode.validate_rendered_checkpoint(
+                            checkpoint_root,
+                            entry_path,
+                            _attempt_log_path(
+                                lane.lane_set_id,
+                                lane.ordinal,
+                                recoverable_publication_attempt.id,
+                            ).parent,
+                            recoverable_publication_attempt.id,
+                        )
+                    except zcode.ZcodeError:
+                        authoring_checkpoints._remove_ineligible_final(
+                            checkpoint_root,
+                            recoverable_publication_attempt,
+                        )
+                        continue
+                    with contextlib.suppress(OSError):
+                        with _attempt_log_path(
+                            lane.lane_set_id,
+                            lane.ordinal,
+                            recoverable_publication_attempt.id,
+                        ).open("a", encoding="utf-8") as log:
+                            log.write(json.dumps({
+                                "type": "arena_browser_validation_recovery",
+                                **render_evidence,
+                            }, ensure_ascii=False) + "\n")
                 db.add(AuthoringCheckpoint(
                     id=checkpoint_id,
                     lane_id=lane.id,
-                    round_position=legacy_index_attempt.round_position,
-                    attempt_id=legacy_index_attempt.id,
-                    predecessor_checkpoint_id=legacy_index_attempt.predecessor_checkpoint_id,
-                    prompt_sha256=legacy_index_attempt.prompt_sha256,
+                    round_position=recoverable_publication_attempt.round_position,
+                    attempt_id=recoverable_publication_attempt.id,
+                    predecessor_checkpoint_id=recoverable_publication_attempt.predecessor_checkpoint_id,
+                    prompt_sha256=recoverable_publication_attempt.prompt_sha256,
                     manifest_sha256=manifest_sha,
                     artifact_sha256=artifact_sha,
                     entry_path=entry_path,
                     file_count=file_count,
                     publish_state="ready",
                 ))
-                legacy_index_attempt.status = "succeeded"
-                legacy_index_attempt.terminal_reason = None
+                recovered_reason = recoverable_publication_attempt.terminal_reason
+                recoverable_publication_attempt.status = "succeeded"
+                recoverable_publication_attempt.terminal_reason = None
                 execution.status = "succeeded"
                 execution.blocking_reason_code = None
-                execution.next_round_position = legacy_index_attempt.round_position + 1
+                execution.next_round_position = recoverable_publication_attempt.round_position + 1
                 execution.state_generation += 1
                 await _append_event(
                     db,
-                    legacy_index_attempt,
+                    recoverable_publication_attempt,
                     "recovery_published",
                     execution.state_generation,
                     from_status="failed",
                     to_status="succeeded",
-                    reason_code="legacy_index_missing",
+                    reason_code=recovered_reason,
                 )
                 continue
         if execution.status in {"starting", "running", "publishing", "cancelling"}:

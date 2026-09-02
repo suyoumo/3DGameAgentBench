@@ -12,7 +12,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from arena_authoring.config import AuthoringAdapterSpec
 from arena_authoring.schemas import AuthoringLaneSetupRequest
@@ -377,6 +377,7 @@ claude-opus-5-thinking-high - Duplicate
         expected_families = {
             "builtin-python", "qwencli", "opencode", "qodercli", "qoderclicn", "codex",
             "codex-acp", "opencode-acp", "cursor", "cursor-backend", "kimi", "deepseek-harness", "geminicli",
+            "zcode",
         }
         observed_families = {spec.id.split("+", 1)[0] for spec in AUTHORING_ADAPTER_SPECS}
         self.assertEqual(observed_families, expected_families)
@@ -398,6 +399,10 @@ claude-opus-5-thinking-high - Duplicate
 
         deepseek_spec = next(spec for spec in AUTHORING_ADAPTER_SPECS if spec.id == "deepseek-harness+headless")
         self.assertEqual(deepseek_spec.execution_mode, "dsh_session")
+        zcode_spec = next(spec for spec in AUTHORING_ADAPTER_SPECS if spec.id == "zcode+GLM-5.3-Flash")
+        self.assertEqual(zcode_spec.execution_mode, "zcode_session")
+        self.assertEqual(zcode_spec.selected_model_id, "GLM-5.3-Flash")
+        self.assertEqual(zcode_spec.selected_model_provider, "zai-coding")
 
     def test_acp_adapters_are_separate_pinned_authoring_choices(self):
         from arena_authoring.config import AUTHORING_ADAPTER_SPECS, CODEX_ACP_PACKAGE
@@ -476,6 +481,58 @@ claude-opus-5-thinking-high - Duplicate
         self.assertTrue(status.available)
         self.assertFalse(status.eligible)
         self.assertEqual(status.reason, "authentication_required")
+
+    def test_zcode_status_probe_is_coalesced_across_concurrent_workers(self):
+        from arena_authoring.config import AUTHORING_ADAPTER_SPECS
+
+        spec = next(spec for spec in AUTHORING_ADAPTER_SPECS if spec.id == "zcode+GLM-5.3-Flash")
+        expected = authoring_adapters.AuthoringAdapterAvailability(
+            spec, True, True, "fixture", None,
+        )
+
+        async def exercise():
+            authoring_adapters._zcode_status_cache.clear()
+            with patch.object(
+                authoring_adapters,
+                "_authoring_adapter_status_uncached",
+                new=AsyncMock(return_value=expected),
+            ) as probe:
+                results = await asyncio.gather(*(
+                    authoring_adapters.authoring_adapter_status(spec)
+                    for _ in range(6)
+                ))
+                return results, probe
+
+        results, probe = asyncio.run(exercise())
+        self.assertEqual(probe.await_count, 1)
+        self.assertEqual(results, [expected] * 6)
+
+    def test_zcode_unavailable_probe_is_not_cached_as_a_batch_wide_failure(self):
+        from arena_authoring.config import AUTHORING_ADAPTER_SPECS
+
+        spec = next(spec for spec in AUTHORING_ADAPTER_SPECS if spec.id == "zcode+GLM-5.3-Flash")
+        unavailable = authoring_adapters.AuthoringAdapterAvailability(
+            spec, False, False, None, "version_probe_timeout",
+        )
+        available = authoring_adapters.AuthoringAdapterAvailability(
+            spec, True, True, "fixture", None,
+        )
+
+        async def exercise():
+            authoring_adapters._zcode_status_cache.clear()
+            with patch.object(
+                authoring_adapters,
+                "_authoring_adapter_status_uncached",
+                new=AsyncMock(side_effect=[unavailable, available]),
+            ) as probe:
+                first = await authoring_adapters.authoring_adapter_status(spec)
+                second = await authoring_adapters.authoring_adapter_status(spec)
+                return first, second, probe
+
+        first, second, probe = asyncio.run(exercise())
+        self.assertEqual(first, unavailable)
+        self.assertEqual(second, available)
+        self.assertEqual(probe.await_count, 2)
 
     @unittest.skipUnless(os.name == "nt" and os.environ.get("LOCALAPPDATA"), "Windows Cursor shim resolution")
     def test_cursor_windows_shim_resolves_to_owned_node_process_without_a_shell(self):

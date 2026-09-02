@@ -162,9 +162,75 @@ async def _run_acp_adapter(spec: AuthoringAdapterSpec, workspace: Path, prompt: 
     return diagnostic
 
 
+async def _run_zcode_adapter(spec: AuthoringAdapterSpec, workspace: Path, prompt: str) -> dict:
+    """Run one isolated parser turn through the shared ZCode app-server."""
+    from arena_authoring.services import zcode
+    from arena_authoring.services.authoring_execution import _BoundedRedactingLogCollector
+
+    env = {name: os.environ[name] for name in spec.environment_allowlist if name in os.environ}
+    collector = _BoundedRedactingLogCollector(
+        settings.authoring_log_max_bytes,
+        200,
+        [*env.values(), str(workspace.resolve()), spec.binary, prompt],
+    )
+    client = None
+    error_code = None
+    try:
+        client = await zcode.zcode_client(
+            binary=spec.binary,
+            provider_key=spec.selected_model_provider or "builtin:bigmodel",
+            model_id=spec.selected_model_id or "GLM-5.3-Flash",
+            environment=env,
+        )
+        turn = await client.run_round(
+            lane_id=f"import-{workspace.name}",
+            attempt_id=secrets.token_hex(16),
+            workspace=workspace,
+            state_directory=workspace / ".arena-zcode-state",
+            prompt=prompt,
+            inactivity_seconds=min(
+                settings.authoring_attempt_wall_timeout_seconds,
+                IMPORT_TIMEOUT_SECONDS,
+            ),
+        )
+        for event in turn.trace:
+            collector.feed((json.dumps({"type": "arena_zcode_trace", **event}, ensure_ascii=False) + "\n").encode())
+        collector.feed((json.dumps({
+            "type": "arena_zcode_turn",
+            "session_id": turn.session_id,
+            "reason": turn.reason,
+            "token_count": turn.token_count,
+            "history_round_count": turn.history_round_count,
+        }, ensure_ascii=False) + "\n").encode())
+        if not turn.succeeded:
+            error_code = "process_failed"
+    except zcode.ZcodeError as error:
+        error_code = "timed_out" if error.code in {"wall_timeout", "turn_hard_cap"} else "process_failed"
+        if client is not None and error.code in {"service_unreachable", "zcode_protocol_timeout"}:
+            await zcode.restart_zcode_service(client)
+
+    lines, line_count, byte_count, truncated = collector.finish()
+    diagnostic = {
+        "returncode": 0 if error_code is None else None if error_code == "timed_out" else 1,
+        "timed_out": error_code == "timed_out",
+        "stdout_tail": lines,
+        "stderr_tail": [],
+        "stdout_line_count": line_count,
+        "stderr_line_count": 0,
+        "stdout_byte_count": byte_count,
+        "stderr_byte_count": 0,
+        "output_truncated": truncated,
+    }
+    if error_code is not None:
+        raise AuthoringImportError(error_code, diagnostic=diagnostic)
+    return diagnostic
+
+
 async def _run_adapter(spec: AuthoringAdapterSpec, workspace: Path, prompt: str = IMPORT_PROMPT) -> dict:
     if spec.execution_mode == "acp_process":
         return await _run_acp_adapter(spec, workspace, prompt)
+    if spec.execution_mode == "zcode_session":
+        return await _run_zcode_adapter(spec, workspace, prompt)
 
     invocation = _resolved_invocation(spec, workspace, prompt)
     tree = await owned_process.start_owned_process(owned_process.OwnedProcessSpec(
