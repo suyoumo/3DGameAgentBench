@@ -866,7 +866,10 @@ class Settings(BaseSettings):
     zcode_tool_timeout_seconds: int = Field(default=600, ge=30, le=3600)
     # Keep room for legitimate long authoring turns while bounding a broken
     # tool/debug loop.  Inactivity timeout remains the first line of defense.
-    zcode_turn_hard_cap_seconds: int = Field(default=7200, ge=300, le=86400)
+    # The official ZCode client can legitimately finish a large max-tier turn
+    # just after two hours.  Leave headroom so Arena does not discard a turn
+    # that is still completing normally (observed completions were ~2h01–2h03).
+    zcode_turn_hard_cap_seconds: int = Field(default=9000, ge=300, le=86400)
     # ZCode's exhausted-turn continuation follows the same bounded backoff
     # shape as dsh's retry plugin, while keeping the lane in its existing
     # session/workspace.  Defaults avoid multi-minute 429 stalls.

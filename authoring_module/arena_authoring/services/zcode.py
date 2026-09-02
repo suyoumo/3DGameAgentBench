@@ -66,7 +66,7 @@ DEFAULT_BROWSER_EXECUTABLES = (
     Path("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
 )
 DEFAULT_ZCODE_TOOL_TIMEOUT_SECONDS = 600
-DEFAULT_ZCODE_TURN_HARD_CAP_SECONDS = 7200
+DEFAULT_ZCODE_TURN_HARD_CAP_SECONDS = 9000
 # ``TaskOutput`` waits on an agent-owned background process.  The official
 # app-server does not project its eventual completion as a ``tool.updated``
 # result, so the generic tool watchdog would mistake a healthy 10-minute wait
