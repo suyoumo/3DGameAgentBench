@@ -46,7 +46,10 @@ ISOLATION_CONTROLS = (
     "network",
 )
 PROBE_TIMEOUT_SECONDS = 3
-ZCODE_PROBE_TIMEOUT_SECONDS = 10
+# ``zcode.cjs version`` starts the full ZCode runtime on macOS.  A cold start
+# can exceed ten seconds while several authoring sessions are active, so keep
+# the probe bound above normal startup jitter without making discovery unbounded.
+ZCODE_PROBE_TIMEOUT_SECONDS = 30
 PROBE_OUTPUT_BYTES = 8 * 1024
 PROBE_TREE_REAP_SECONDS = 1
 CURSOR_MODEL_OUTPUT_BYTES = 64 * 1024
