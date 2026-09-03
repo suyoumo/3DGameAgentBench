@@ -31,19 +31,33 @@ annotation-<pack>-<标注员>-[NofMtasks-]<时间>/
       cp<N>/
         _prompt.md       ★ 本轮原始需求（判断"这轮要求什么"）
         _round.md        ★ 本轮全部评分点+判定+备注（人读，自足）
+        _session/        整场录像（标注员用整场录制模式时才有）
+          session-01.webm          一整场游玩录像，被本轮多个评分点共享
+          session-01-inputlog.json 整场键鼠日志
         <NN>-<point_id>/ 仅当该点有证据时才存在
           verdict.json   该点判定详情（自足：含 operation/expected_result）
           01-screenshot.png
           02-video.webm
-          02-input.json  与同序号 video 配对的键鼠日志
+          02-input.json       与同序号 video 配对的键鼠日志
+          01-clip-input.json  片段专属键鼠日志（整场日志按该区间切出）
+          01-clip-frame.png   片段起点自动抽的帧
 ```
+
+**两种取证模式，都合法**（按游戏流程长短选）：
+- **单点录制**：为该评分点单独从头录一段 → `02-video.webm` + `02-input.json`。
+- **整场录制 + 片段引用**：整场只录一次放 `_session/`，每个评分点标一个时间区间，
+  `_round.md` 写成「证据：整场录像 `_session/session-01.webm` 的 00:02–00:08」。
+  **视频文件是多个评分点共享的，不是每点一份——这是刻意设计，不要当成"缺证据"或"重复引用"来打回。**
+  片段的独有证据是 `clip-input.json`（该区间真实切出的键鼠事件）和 `clip-frame.png`（起点帧）。
 
 **关键字段**（`annotation.json` / `verdict.json`）：
 - `verdict`：`pass` 通过 / `fail` 不通过 / `unknown` 无法判断 / `null` 未评
 - `note`、`note_category`（unknown 的原因类别）
 - `operation`（怎么测）、`expected_result`（怎么算对）、`category`
-- evidence 每项：`kind`(screenshot/video/inputlog)、**`rel_path`（包内相对路径，用这个打开文件）**、
-  `duration_ms`、`missing`（true = 导出时源文件已丢失）
+- evidence 每项：`kind`(screenshot/video/inputlog/session_video/session_inputlog)、
+  **`rel_path`（包内相对路径，用这个打开文件）**、`duration_ms`、`missing`（true = 源文件已丢失）
+- `clips` 每项：`start_ms`/`end_ms`（在整场录像中的区间）、`source_rel_path`（指向共享录像）、
+  切片日志与抽帧的 `rel_path`、`frame_error`（抽帧失败原因）
 - `scope`：选择性导出时的范围（`selected_tasks` / `omitted_tasks` / `partial`）
 - `bundle_issues`、`bundle_completion`：导出器自检出的问题与完成度
 
@@ -57,6 +71,9 @@ annotation-<pack>-<标注员>-[NofMtasks-]<时间>/
 2. **逐条审 `fail` 与 `unknown`**（`pass` 抽查即可，条目多时说明抽查比例）：
    - 打开该点目录里的证据：截图直接看图；`*-input.json` 读事件序列；
      `.webm` 无法直接看画面，用 `duration_ms` + 配对的 input 日志间接判断。
+     **片段证据**：读 `01-clip-input.json`（该区间真实操作）+ 看 `01-clip-frame.png`（起点画面），
+     并核对 `clips` 里的 `start_ms`/`end_ms` 与备注描述的时机是否吻合；
+     需要时按 `_round.md` 给的时间去共享录像里定位。
    - 对照同轮 `_prompt.md`（这轮要求什么）和该点的 `operation`/`expected_result`，判断三件事：
      - **备注是否解释了现象**：说清"看到什么 / 期望什么 / 哪一步出问题"，
        而不是复述评分点原文或只下结论；
@@ -76,6 +93,8 @@ annotation-<pack>-<标注员>-[NofMtasks-]<时间>/
 - 备注描述的现象**与证据对不上**：截图里看不到所说问题；input 日志里没有备注声称做过的操作。
 - 录屏时长够但**操作与该评分点无关**（要测 Q 远程回收，日志里全是 WASD 走路）。
 - 判 `fail` 的证据只有一张与问题无关的截图（如只截了标题页）。
+- **片段区间选错**：`clip-input.json` 里的操作与该评分点要测的动作对不上，
+  或多个评分点用了**几乎相同的区间**（说明是随手框的，没有真的定位到各自现象）。
 - `unknown` 的原因类别与说明不符，或说明其实是"我没试"。
 - 主观评分：几个模型分数明显不同，横向理由却是一句套话，看不出差异依据。
 - 同一标注员大量条目备注**高度雷同**（复制粘贴），提示批量敷衍。
@@ -87,6 +106,8 @@ annotation-<pack>-<标注员>-[NofMtasks-]<时间>/
 - 备注去掉低信息词（差/不行/无/na/ok/bad/none/-…）后非空且 ≥10 字符。
 - `fail` 必须至少绑定 1 个证据。
 - 视频 `duration_ms` ≥ 3000ms；录屏必须记录到有效键鼠事件。
+- 片段：区间必须 `0 <= start < end`、时长 ≥3 秒、不超出整场录像时长、
+  且区间内必须有有效键鼠操作。合格片段可作为 `fail` 的证据。
 
 ## 输出格式
 

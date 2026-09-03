@@ -44,7 +44,7 @@ def annotation_clients(tmp_path, monkeypatch):
         asyncio.run(engine.dispose())
 
 
-def sample_zip(*, task_names: tuple[str, ...] = ("task_demo",)) -> bytes:
+def sample_zip(*, task_names: tuple[str, ...] = ("task_demo",), duplicate_points: bool = False) -> bytes:
     build = "001-model-demo"
     package = {
         "format": "arena-authoring-task-package",
@@ -57,6 +57,11 @@ def sample_zip(*, task_names: tuple[str, ...] = ("task_demo",)) -> bytes:
             "category": "new", "operation": "Press W", "expected_result": "Player moves",
         }],
     }]}
+    if duplicate_points:
+        rounds["rounds"][0]["scoring_points"].append({
+            "id": "point-uuid-duplicate", "point_id": "r1-play", "position": 1,
+            "category": "new", "operation": "Press D", "expected_result": "Player turns",
+        })
     checkpoint = {"entry_path": "rounds/cp1/index.html", "round_position": 1}
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w") as archive:
@@ -115,6 +120,31 @@ def test_import_list_detail_and_duplicate(annotation_clients):
     assert duplicate.status_code == 409
 
 
+def test_import_and_scan_report_and_disambiguate_duplicate_point_ids(annotation_clients):
+    client, _, packs_dir, _ = annotation_clients
+    imported = client.post(
+        "/api/annotation/import-zip",
+        files={"file": ("duplicates.zip", sample_zip(duplicate_points=True), "application/zip")},
+    )
+    assert imported.status_code == 200, imported.text
+    payload = imported.json()
+    points = payload["tasks"][0]["models"][0]["rounds"][0]["scoring_points"]
+    assert [point["point_id"] for point in points] == ["r1-play", "r1-play#2"]
+    assert payload["warnings"] == [
+        "task_demo round 1: duplicate point_id 'r1-play' was imported as 'r1-play#2'"
+    ]
+
+    pack_id = payload["id"]
+    scan = client.post("/api/annotation/scan")
+    assert scan.status_code == 200, scan.text
+    assert scan.json()["warnings"] == [{
+        "directory": pack_id,
+        "pack_id": pack_id,
+        "warning": "task_demo round 1: duplicate point_id 'r1-play' was imported as 'r1-play#2'",
+    }]
+    assert (packs_dir / pack_id).is_dir()
+
+
 def test_preview_game_assets_recorder_and_traversal(annotation_clients):
     client, preview, _, _ = annotation_clients
     pack = import_sample(client)
@@ -155,6 +185,14 @@ def test_annotation_frontend_has_resize_fullscreen_and_popup_protocol():
     assert "annotation-popup-ready" in app_js
     assert "arena-popup-scoring" in recorder_js
     assert "arena-popup-scoring-collapsed" in recorder_js
+    assert "开始单点评分录制" in recorder_js
+    assert "开始整场录制" in recorder_js
+    assert "整场录制中" in recorder_js
+    assert "annotation-clip-submit" in recorder_js
+    assert "recordingMode === 'point'" in recorder_js
+    assert "annotation-session-panel" in html
+    assert "/api/annotation/clips" in app_js
+    assert "captureClipFrame" in app_js
     assert "event.origin === controlOrigin" in recorder_js
 
 
@@ -450,6 +488,146 @@ def test_evidence_quality_rules(annotation_clients):
         files={"file": ("video.webm", b"video", "video/webm")},
     )
     assert video.status_code == 200, video.text
+
+
+def upload_session_pair(client, coordinate, *, duration_ms=12000):
+    session_coordinate = {**coordinate, "scoring_point_id": "__session__"}
+    log = {
+        "format": "threejs-arena-inputlog-v1",
+        "duration_ms": duration_ms,
+        "events": [
+            {"type": "keydown", "key": "w", "t_ms": 1200},
+            {"type": "keyup", "key": "w", "t_ms": 3600},
+            {"type": "mousedown", "button": 0, "t_ms": 7200},
+            {"type": "mouseup", "button": 0, "t_ms": 9600},
+        ],
+    }
+    inputlog = client.post(
+        "/api/annotation/evidence",
+        data={**session_coordinate, "kind": "session_inputlog", "duration_ms": str(duration_ms)},
+        files={"file": ("session.json", json.dumps(log).encode(), "application/json")},
+    )
+    assert inputlog.status_code == 200, inputlog.text
+    video = client.post(
+        "/api/annotation/evidence",
+        data={**session_coordinate, "kind": "session_video", "duration_ms": str(duration_ms)},
+        files={"file": ("session.webm", b"session-video", "video/webm")},
+    )
+    assert video.status_code == 200, video.text
+    return video.json(), inputlog.json()
+
+
+def test_session_clip_validation_slicing_quality_gate_and_compatibility(annotation_clients):
+    client, _, _, _ = annotation_clients
+    pack = import_sample(client)
+    coordinate = {
+        "pack_id": pack["id"], "task_id": "task_demo", "model_build": "001-model-demo",
+        "round_position": 0, "scoring_point_id": "r1-play", "annotator_name": "Alice",
+    }
+    video, inputlog = upload_session_pair(client, coordinate)
+    base = {
+        **coordinate,
+        "source_evidence_id": video["id"],
+        "source_inputlog_id": inputlog["id"],
+    }
+
+    invalid_ranges = [
+        ({"start_ms": -1, "end_ms": 4000}, "0 <= start_ms"),
+        ({"start_ms": 1000, "end_ms": 1000}, "start_ms < end_ms"),
+        ({"start_ms": 1000, "end_ms": 2500}, "至少 3 秒"),
+        ({"start_ms": 9000, "end_ms": 13000}, "超出整场录像时长"),
+        ({"start_ms": 4000, "end_ms": 7000}, "没有有效键盘/鼠标操作"),
+    ]
+    for interval, message in invalid_ranges:
+        response = client.post("/api/annotation/clips", data={**base, **interval})
+        assert response.status_code == 422, response.text
+        assert message in response.json()["detail"]
+
+    clip = client.post(
+        "/api/annotation/clips",
+        data={**base, "start_ms": 1000, "end_ms": 4000, "note": "移动阶段"},
+        files={"frame": ("frame.png", b"clip-frame", "image/png")},
+    )
+    assert clip.status_code == 200, clip.text
+    item = clip.json()
+    assert item["kind"] == "session_clip"
+    assert item["frame_url"]
+    sliced = client.get(item["inputlog_url"]).json()
+    assert [(event["source_t_ms"], event["t_ms"]) for event in sliced["events"]] == [
+        (1200, 200), (3600, 2600),
+    ]
+    assert client.get(item["frame_url"]).content == b"clip-frame"
+
+    fail = client.put(
+        "/api/annotation/verdict",
+        json={**coordinate, "verdict": "fail", "note": "按下 W 后移动结果与预期明显不一致"},
+    )
+    assert fail.status_code == 200, fail.text
+    loaded = client.get("/api/annotation/verdicts", params={
+        "pack": pack["id"], "task": "task_demo", "model": "001-model-demo", "annotator": "Alice",
+    }).json()
+    assert len(loaded["clips"]) == 1
+    assert {item["kind"] for item in loaded["evidence"]} == {"session_video", "session_inputlog"}
+
+    legacy = client.post(
+        "/api/annotation/evidence", data={**coordinate, "kind": "screenshot"},
+        files={"file": ("legacy.png", b"legacy", "image/png")},
+    )
+    assert legacy.status_code == 200
+    assert client.get(legacy.json()["url"]).content == b"legacy"
+
+
+def test_session_clips_export_session_once_and_reference_intervals(annotation_clients):
+    client, _, _, _ = annotation_clients
+    pack = import_sample(client)
+    coordinate = {
+        "pack_id": pack["id"], "task_id": "task_demo", "model_build": "001-model-demo",
+        "round_position": 0, "scoring_point_id": "r1-play", "annotator_name": "Alice",
+    }
+    video, inputlog = upload_session_pair(client, coordinate)
+    for start_ms, end_ms in ((1000, 4000), (7000, 10000)):
+        response = client.post(
+            "/api/annotation/clips",
+            data={
+                **coordinate, "source_evidence_id": video["id"], "source_inputlog_id": inputlog["id"],
+                "start_ms": start_ms, "end_ms": end_ms,
+            },
+            files={"frame": ("frame.png", f"frame-{start_ms}".encode(), "image/png")},
+        )
+        assert response.status_code == 200, response.text
+    verdict = client.put(
+        "/api/annotation/verdict",
+        json={**coordinate, "verdict": "fail", "note": "两个阶段均出现与预期不一致的交互反馈"},
+    )
+    assert verdict.status_code == 200, verdict.text
+
+    exported = client.get("/api/annotation/export", params={"pack_id": pack["id"], "annotator": "Alice"})
+    assert exported.status_code == 200
+    point = exported.json()["tasks"][0]["models"][0]["rounds"][0]["scoring_points"][0]
+    assert [(clip["start_ms"], clip["end_ms"]) for clip in point["clips"]] == [(1000, 4000), (7000, 10000)]
+
+    bundle = client.get("/api/annotation/export-bundle", params={"pack_id": pack["id"], "annotator": "Alice"})
+    assert bundle.status_code == 200, bundle.text
+    with zipfile.ZipFile(io.BytesIO(bundle.content)) as archive:
+        names = archive.namelist()
+        root = names[0].split("/", 1)[0]
+        prefix = f"{root}/task_demo/001-model-demo/cp1"
+        session_videos = [name for name in names if name.startswith(f"{prefix}/_session/") and name.endswith(".webm")]
+        assert session_videos == [f"{prefix}/_session/session-01.webm"]
+        assert f"{prefix}/_session/session-01-inputlog.json" in names
+        assert f"{prefix}/01-r1-play/01-clip-input.json" in names
+        assert f"{prefix}/01-r1-play/02-clip-input.json" in names
+        assert f"{prefix}/01-r1-play/01-clip-frame.png" in names
+        assert f"{prefix}/01-r1-play/02-clip-frame.png" in names
+        round_md = archive.read(f"{prefix}/_round.md").decode()
+        assert "整场录像" in round_md and "00:01–00:04" in round_md and "00:07–00:10" in round_md
+        verdict_json = json.loads(archive.read(f"{prefix}/01-r1-play/verdict.json"))
+        assert verdict_json["clips"][0]["source_rel_path"] == "../_session/session-01.webm"
+        document = json.loads(archive.read(f"{root}/annotation.json"))
+        clips = document["tasks"][0]["models"][0]["rounds"][0]["scoring_points"][0]["clips"]
+        assert all(clip["source_rel_path"] == "../_session/session-01.webm" for clip in clips)
+        readme = archive.read(f"{root}/README.md").decode()
+        assert "整场录像，只存一份" in readme
 
 
 def test_subjective_scoring_summary_screenshot_and_export(annotation_clients):

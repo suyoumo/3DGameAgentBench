@@ -25,7 +25,8 @@ function previewUrl(path) {
 // --- Manual Annotation -----------------------------------------------------
 const annotationState = {
     packs: [], pack: null, task: null, model: null, round: null,
-    verdicts: new Map(), evidence: new Map(), activePoint: null, noteTimers: new Map(),
+    verdicts: new Map(), evidence: new Map(), clips: new Map(), sessionEvidence: [],
+    activePoint: null, activeSessionVideoId: null, editingClipId: null, noteTimers: new Map(),
     subjective: null, subjectiveTimer: null,
     exportTaskProgress: [], exportSelectedTasks: new Set(),
 };
@@ -38,6 +39,14 @@ const annotationEls = {
     preview: document.getElementById('annotation-preview'),
     status: document.getElementById('annotation-status'),
     annotator: document.getElementById('annotation-annotator'),
+    sessionList: document.getElementById('annotation-session-list'),
+    sessionSummary: document.getElementById('annotation-session-summary'),
+    clipEditor: document.getElementById('annotation-clip-editor'),
+    sessionPlayer: document.getElementById('annotation-session-player'),
+    clipStart: document.getElementById('annotation-clip-start'),
+    clipEnd: document.getElementById('annotation-clip-end'),
+    clipNote: document.getElementById('annotation-clip-note'),
+    clipTarget: document.getElementById('annotation-clip-target'),
 };
 annotationEls.annotator.value = localStorage.getItem('arena-annotation-annotator') || '';
 const annotationPopups = new Map();
@@ -247,7 +256,7 @@ function annotationVerdictComplete(row, pointKey) {
     if (row.verdict === 'pass') return true;
     if (!substantiveAnnotationNote(row.note)) return false;
     if (row.verdict === 'unknown') return UNKNOWN_NOTE_CATEGORIES.includes(row.note_category);
-    if (row.verdict === 'fail') return (annotationState.evidence.get(pointKey) || []).some(item => ['screenshot','video','inputlog'].includes(item.kind));
+    if (row.verdict === 'fail') return (annotationState.evidence.get(pointKey) || []).some(item => ['screenshot','video','inputlog'].includes(item.kind)) || (annotationState.clips.get(pointKey) || []).length > 0;
     return false;
 }
 function annotationContext() {
@@ -272,6 +281,8 @@ function annotationPopupPayload() {
         scoring_points: round?.scoring_points || [],
         verdicts: round ? round.scoring_points.map(point => annotationState.verdicts.get(annotationKey(round.position, point.point_id))).filter(Boolean) : [],
         evidence: round ? round.scoring_points.flatMap(point => annotationState.evidence.get(annotationKey(round.position, point.point_id)) || []) : [],
+        clips: round ? round.scoring_points.flatMap(point => annotationState.clips.get(annotationKey(round.position, point.point_id)) || []) : [],
+        session_evidence: annotationState.sessionEvidence.filter(item => item.round_position === round?.position),
     };
 }
 function bindAnnotationRecorder() {
@@ -280,8 +291,12 @@ function bindAnnotationRecorder() {
 }
 function bindAnnotationPopup(target) {
     if (!target || target.closed) return;
-    const session = annotationPopups.get(target);
-    if (session) target.postMessage(session, trustedPreviewOrigin());
+    const session = annotationPopupPayload();
+    annotationPopups.set(target, session);
+    target.postMessage(session, trustedPreviewOrigin());
+}
+function bindAllAnnotationPopups() {
+    for (const popup of annotationPopups.keys()) bindAnnotationPopup(popup);
 }
 function annotationArtifactUrl(record = true, popup = false) {
     if (!annotationState.round) return '';
@@ -378,16 +393,157 @@ function selectAnnotationRound(position) {
     annotationState.activePoint = annotationState.round.scoring_points[0]?.point_id || null;
     renderAnnotationRounds();
     renderAnnotationPoints();
-    if (previousPosition !== position) resetAnnotationPreview();
+    if (previousPosition !== position) { resetAnnotationPreview(); closeClipEditor(); }
+    renderSessionPanel();
     const title = `${annotationState.task.title} · ${annotationState.model.adapter_id} · 第 ${annotationState.round.number} 轮`;
     document.getElementById('annotation-preview-title').textContent = title;
     document.getElementById('annotation-load-btn').disabled = false;
     document.getElementById('annotation-open-btn').disabled = false;
     document.getElementById('annotation-fullscreen-btn').disabled = false;
 }
+function formatAnnotationTime(ms) {
+    const seconds = Math.max(0, Math.floor(Number(ms || 0) / 1000));
+    return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+}
+function formatAnnotationSize(bytes) {
+    const value = Number(bytes || 0);
+    return value >= 1024 * 1024 ? `${(value / 1024 / 1024).toFixed(1)} MB` : `${(value / 1024).toFixed(1)} KB`;
+}
+function sessionPairs() {
+    const rows = annotationState.sessionEvidence.filter(item => item.round_position === annotationState.round?.position);
+    return rows.filter(item => item.kind === 'session_video').map(video => ({
+        video,
+        inputlog: rows.find(item => item.kind === 'session_inputlog' && item.duration_ms === video.duration_ms && Math.abs(new Date(item.created_at) - new Date(video.created_at)) <= 10000),
+    })).filter(pair => pair.inputlog);
+}
+function currentSessionPair() {
+    const pairs = sessionPairs();
+    return pairs.find(pair => pair.video.id === annotationState.activeSessionVideoId) || pairs[0] || null;
+}
+function renderSessionPanel() {
+    const pairs = sessionPairs();
+    const totalBytes = pairs.reduce((sum, pair) => sum + Number(pair.video.size_bytes || 0) + Number(pair.inputlog.size_bytes || 0), 0);
+    annotationEls.sessionSummary.textContent = pairs.length ? `${pairs.length} 条 · ${formatAnnotationSize(totalBytes)}` : '尚未录制';
+    annotationEls.sessionList.innerHTML = pairs.length ? pairs.map((pair, index) => `
+        <div class="annotation-session-choice">
+            <span>整场 ${index + 1} · ${formatAnnotationTime(pair.video.duration_ms)}${pair.video.size_bytes ? ` · ${formatAnnotationSize(pair.video.size_bytes)}` : ''}</span>
+            <button type="button" data-session="${esc(pair.video.id)}">选择片段</button>
+            <a class="annotation-download" href="${esc(pair.video.url)}?download=true" download>下载</a>
+        </div>`).join('') : '<p class="annotation-no-evidence">停止整场录制后会显示在这里。</p>';
+    annotationEls.sessionList.querySelectorAll('[data-session]').forEach(button => button.addEventListener('click', () => openClipEditor(button.dataset.session)));
+    if (annotationEls.clipEditor.hidden) return;
+    const pair = currentSessionPair();
+    if (!pair) closeClipEditor();
+}
+function openClipEditor(videoId, clip = null) {
+    const pair = sessionPairs().find(item => item.video.id === videoId);
+    if (!pair) return annotationStatus('找不到配套的整场录像和输入日志', true);
+    annotationState.activeSessionVideoId = videoId;
+    annotationState.editingClipId = clip?.id || null;
+    annotationEls.sessionPlayer.src = pair.video.url;
+    annotationEls.clipStart.value = ((clip?.start_ms || 0) / 1000).toFixed(1);
+    annotationEls.clipEnd.value = ((clip?.end_ms || Math.min(pair.video.duration_ms || 0, 5000)) / 1000).toFixed(1);
+    annotationEls.clipNote.value = clip?.note || '';
+    annotationEls.clipEditor.hidden = false;
+    updateClipTarget();
+}
+function closeClipEditor() {
+    annotationEls.clipEditor.hidden = true;
+    annotationEls.sessionPlayer.pause();
+    annotationEls.sessionPlayer.removeAttribute('src');
+    annotationEls.sessionPlayer.load();
+    annotationState.activeSessionVideoId = null;
+    annotationState.editingClipId = null;
+}
+function updateClipTarget() {
+    annotationEls.clipTarget.textContent = annotationState.activePoint ? `将保存到评分点：${annotationState.activePoint}` : '请先选择右侧评分点';
+}
+function waitForVideoEvent(video, type, timeoutMs = 10000) {
+    return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`${type} 超时`)), timeoutMs);
+        video.addEventListener(type, () => { clearTimeout(timer); resolve(); }, {once: true});
+        video.addEventListener('error', () => { clearTimeout(timer); reject(new Error('录像读取失败')); }, {once: true});
+    });
+}
+async function captureClipFrame(startMs) {
+    const video = annotationEls.sessionPlayer;
+    try {
+        if (video.readyState < 1) await waitForVideoEvent(video, 'loadedmetadata');
+        if (!Number.isFinite(video.duration)) {
+            video.currentTime = 1e101;
+            await waitForVideoEvent(video, 'timeupdate', 5000);
+        }
+        video.currentTime = startMs / 1000;
+        await waitForVideoEvent(video, 'seeked');
+        const canvas = document.createElement('canvas');
+        canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+        canvas.getContext('2d').drawImage(video, 0, 0);
+        return await new Promise(resolve => canvas.toBlob(blob => resolve({blob, error: blob ? '' : '浏览器返回空截图'}), 'image/png'));
+    } catch (error) {
+        return {blob: null, error: error.message};
+    }
+}
+async function saveClip() {
+    const pair = currentSessionPair();
+    const context = annotationContext();
+    if (!pair || !context.scoring_point_id) return annotationStatus('请选择整场录像和评分点', true);
+    const startMs = Math.round(Number(annotationEls.clipStart.value) * 1000);
+    const endMs = Math.round(Number(annotationEls.clipEnd.value) * 1000);
+    const frame = await captureClipFrame(startMs);
+    const form = new FormData();
+    Object.entries(context).forEach(([key, value]) => form.append(key, String(value)));
+    form.append('annotator_name', annotationAnnotator(true));
+    form.append('source_evidence_id', pair.video.id);
+    form.append('source_inputlog_id', pair.inputlog.id);
+    form.append('start_ms', String(startMs)); form.append('end_ms', String(endMs));
+    form.append('note', annotationEls.clipNote.value.trim());
+    if (frame.blob) form.append('frame', frame.blob, 'clip-frame.png');
+    else form.append('frame_error', frame.error || '自动抽帧失败');
+    try {
+        const endpoint = annotationState.editingClipId ? `/api/annotation/clips/${annotationState.editingClipId}` : '/api/annotation/clips';
+        const clip = await annotationJson(endpoint, {method: annotationState.editingClipId ? 'PUT' : 'POST', body: form});
+        const key = annotationKey(clip.round_position, clip.scoring_point_id);
+        const rows = annotationState.clips.get(key) || [];
+        const index = rows.findIndex(item => item.id === clip.id);
+        if (index >= 0) rows[index] = clip; else rows.push(clip);
+        annotationState.clips.set(key, rows);
+        closeClipEditor(); renderAnnotationPoints(); bindAllAnnotationPopups();
+        annotationStatus(frame.error ? `片段已保存；自动抽帧失败：${frame.error}` : '片段、切片输入日志和起点截图已保存');
+    } catch (error) { annotationStatus(`片段保存失败：${error.message}`, true); }
+}
+async function deleteClip(clipId) {
+    if (!confirm('删除这个评分点片段及其切片日志/截图？整场录像不会删除。')) return;
+    try {
+        await annotationJson(`/api/annotation/clips/${clipId}`, {method: 'DELETE'});
+        for (const [key, rows] of annotationState.clips) annotationState.clips.set(key, rows.filter(item => item.id !== clipId));
+        renderAnnotationPoints(); bindAllAnnotationPopups(); annotationStatus('片段已删除，整场录像仍保留');
+    } catch (error) { annotationStatus(`删除片段失败：${error.message}`, true); }
+}
+async function seekClip(clipId) {
+    const clip = [...annotationState.clips.values()].flat().find(item => item.id === clipId);
+    if (!clip) return;
+    openClipEditor(clip.source_evidence_id, clip);
+    try {
+        if (annotationEls.sessionPlayer.readyState < 1) {
+            await waitForVideoEvent(annotationEls.sessionPlayer, 'loadedmetadata');
+        }
+        if (!Number.isFinite(annotationEls.sessionPlayer.duration)) {
+            annotationEls.sessionPlayer.currentTime = 1e101;
+            await waitForVideoEvent(annotationEls.sessionPlayer, 'timeupdate', 5000);
+        }
+        annotationEls.sessionPlayer.currentTime = clip.start_ms / 1000;
+        await waitForVideoEvent(annotationEls.sessionPlayer, 'seeked');
+        await annotationEls.sessionPlayer.play();
+    } catch (error) {
+        annotationStatus(`片段定位失败：${error.message}`, true);
+    }
+}
+
 async function loadAnnotationVerdicts() {
     annotationState.verdicts.clear();
     annotationState.evidence.clear();
+    annotationState.clips.clear();
+    annotationState.sessionEvidence = [];
     const annotator = annotationAnnotator();
     if (!annotator || !annotationState.pack || !annotationState.task || !annotationState.model) return;
     try {
@@ -396,22 +552,40 @@ async function loadAnnotationVerdicts() {
         const payload = await annotationJson(`${API}/api/annotation/verdicts?${query}`);
         for (const row of payload.verdicts) annotationState.verdicts.set(annotationKey(row.round_position, row.scoring_point_id), row);
         for (const item of payload.evidence) {
+            if (item.scoring_point_id === '__session__') {
+                annotationState.sessionEvidence.push(item);
+                continue;
+            }
             const key = annotationKey(item.round_position, item.scoring_point_id);
             if (!annotationState.evidence.has(key)) annotationState.evidence.set(key, []);
             annotationState.evidence.get(key).push(item);
         }
+        for (const item of payload.clips || []) {
+            const key = annotationKey(item.round_position, item.scoring_point_id);
+            if (!annotationState.clips.has(key)) annotationState.clips.set(key, []);
+            annotationState.clips.get(key).push(item);
+        }
+        renderSessionPanel();
     } catch (error) { annotationStatus(`读取标注失败：${error.message}`, true); }
 }
 function evidenceHtml(pointKey) {
     const items = annotationState.evidence.get(pointKey) || [];
-    if (!items.length) return '<span class="annotation-no-evidence">暂无证据</span>';
-    return items.map(item => {
+    const clips = annotationState.clips.get(pointKey) || [];
+    if (!items.length && !clips.length) return '<span class="annotation-no-evidence">暂无证据</span>';
+    const direct = items.map(item => {
         let preview;
         if (item.kind === 'screenshot') preview = `<a href="${esc(item.url)}" target="_blank" title="查看截图"><img src="${esc(item.url)}" loading="lazy" alt="截图证据"></a>`;
         else if (item.kind === 'video') preview = `<video src="${esc(item.url)}" controls preload="metadata" title="视频证据"></video>`;
         else preview = `<span class="annotation-log-link">⌨ 输入日志${item.duration_ms ? ` · ${(item.duration_ms / 1000).toFixed(1)}s` : ''}</span>`;
         return `<span class="annotation-evidence-item">${preview}<a class="annotation-download" href="${esc(item.url)}?download=true" download>下载${item.kind === 'video' ? '录屏' : item.kind === 'screenshot' ? '截图' : '输入日志'}</a></span>`;
     }).join('');
+    const clipHtml = clips.map(item => `<span class="annotation-clip-card">
+        ${item.frame_url ? `<img src="${esc(item.frame_url)}" loading="lazy" alt="片段起点截图">` : ''}
+        <a href="#annotation-session-panel" data-seek-clip="${esc(item.id)}">录像片段 ${formatAnnotationTime(item.start_ms)}–${formatAnnotationTime(item.end_ms)}</a>
+        <a class="annotation-download" href="${esc(item.inputlog_url)}" download>切片输入日志</a>
+        <button type="button" data-edit-clip="${esc(item.id)}">编辑</button><button type="button" data-delete-clip="${esc(item.id)}">删除</button>
+    </span>`).join('');
+    return direct + clipHtml;
 }
 function renderAnnotationPoints() {
     if (!annotationState.round) return;
@@ -441,6 +615,12 @@ function renderAnnotationPoints() {
             if (event.target.closest('textarea, button, a, video')) return;
             setActiveAnnotationPoint(card.dataset.point);
         });
+        card.querySelectorAll('[data-seek-clip]').forEach(link => link.addEventListener('click', event => { event.preventDefault(); seekClip(link.dataset.seekClip); }));
+        card.querySelectorAll('[data-edit-clip]').forEach(button => button.addEventListener('click', () => {
+            const clip = (annotationState.clips.get(annotationKey(annotationState.round.position, card.dataset.point)) || []).find(item => item.id === button.dataset.editClip);
+            if (clip) openClipEditor(clip.source_evidence_id, clip);
+        }));
+        card.querySelectorAll('[data-delete-clip]').forEach(button => button.addEventListener('click', () => deleteClip(button.dataset.deleteClip)));
         card.querySelectorAll('[data-verdict]').forEach(button => button.addEventListener('click', () => {
             setActiveAnnotationPoint(card.dataset.point);
             const verdict = button.dataset.verdict;
@@ -475,6 +655,7 @@ function renderAnnotationPoints() {
 function setActiveAnnotationPoint(pointId) {
     annotationState.activePoint = pointId;
     annotationEls.points.querySelectorAll('.annotation-point').forEach(card => card.classList.toggle('active', card.dataset.point === pointId));
+    updateClipTarget();
     bindAnnotationRecorder();
 }
 function coordinateMatchesCurrent(coordinate) {
@@ -487,7 +668,7 @@ async function submitAnnotationVerdict(payload) {
     });
     if (coordinateMatchesCurrent(payload) && payload.annotator_name === annotationAnnotator()) {
         annotationState.verdicts.set(annotationKey(payload.round_position, payload.scoring_point_id), row);
-        renderAnnotationRounds(); renderAnnotationPoints();
+        renderAnnotationRounds(); renderAnnotationPoints(); bindAllAnnotationPopups();
         await updateAnnotationProgress();
         await updateSubjectiveObjectiveHint();
     }
@@ -501,7 +682,7 @@ async function saveAnnotationVerdict(pointId, verdict, note, noteCategory = null
     if (['fail', 'unknown'].includes(verdict) && !substantiveAnnotationNote(note)) {
         return annotationStatus('备注请具体描述：看到了什么现象、期望应该怎样、在哪一步/哪个功能点出问题', true);
     }
-    if (verdict === 'fail' && !(annotationState.evidence.get(key) || []).some(item => ['screenshot','video','inputlog'].includes(item.kind))) {
+    if (verdict === 'fail' && !(annotationState.evidence.get(key) || []).some(item => ['screenshot','video','inputlog'].includes(item.kind)) && !(annotationState.clips.get(key) || []).length) {
         return annotationStatus('不通过需要附一张截图或一段录屏说明问题', true);
     }
     if (verdict === 'unknown' && !UNKNOWN_NOTE_CATEGORIES.includes(noteCategory)) {
@@ -547,16 +728,22 @@ async function uploadAnnotationEvidence(message, replyTarget = null) {
     form.append('kind', message.kind);
     if (message.duration_ms !== null && message.duration_ms !== undefined) form.append('duration_ms', String(message.duration_ms));
     if (message.note) form.append('note', message.note);
-    const suffix = message.kind === 'video' ? 'webm' : message.kind === 'screenshot' ? 'png' : 'json';
+    const suffix = message.kind.includes('video') ? 'webm' : message.kind === 'screenshot' ? 'png' : 'json';
     form.append('file', message.blob, `${message.kind}.${suffix}`);
     try {
         annotationStatus(`正在上传${message.kind}证据…`);
         const item = await annotationJson(`${API}/api/annotation/evidence`, {method: 'POST', body: form});
         if (coordinateMatchesCurrent(item) && annotator === annotationAnnotator()) {
-            const key = annotationKey(item.round_position, item.scoring_point_id);
-            if (!annotationState.evidence.has(key)) annotationState.evidence.set(key, []);
-            annotationState.evidence.get(key).push(item);
-            renderAnnotationPoints();
+            if (item.scoring_point_id === '__session__') {
+                annotationState.sessionEvidence.push(item);
+                renderSessionPanel();
+            } else {
+                const key = annotationKey(item.round_position, item.scoring_point_id);
+                if (!annotationState.evidence.has(key)) annotationState.evidence.set(key, []);
+                annotationState.evidence.get(key).push(item);
+                renderAnnotationPoints();
+            }
+            bindAllAnnotationPopups();
         }
         if (replyTarget && !replyTarget.closed) replyTarget.postMessage({type: 'annotation-evidence-result', request_id: message.request_id, ok: true, item}, trustedPreviewOrigin());
         annotationStatus('证据已保存');
@@ -565,6 +752,26 @@ async function uploadAnnotationEvidence(message, replyTarget = null) {
         if (replyTarget && !replyTarget.closed) replyTarget.postMessage({type: 'annotation-evidence-result', request_id: message.request_id, ok: false, error: error.message}, trustedPreviewOrigin());
         annotationStatus(`证据上传失败：${error.message}`, true);
         return null;
+    }
+}
+async function submitPopupClip(message, replyTarget) {
+    const payload = message.payload || {};
+    const form = new FormData();
+    Object.entries(payload).forEach(([key, value]) => {
+        if (value !== null && value !== undefined) form.append(key, String(value));
+    });
+    if (message.frame) form.append('frame', message.frame, 'clip-frame.png');
+    try {
+        const item = await annotationJson(`${API}/api/annotation/clips`, {method: 'POST', body: form});
+        if (coordinateMatchesCurrent(item) && item.annotator_name === annotationAnnotator()) {
+            const key = annotationKey(item.round_position, item.scoring_point_id);
+            if (!annotationState.clips.has(key)) annotationState.clips.set(key, []);
+            annotationState.clips.get(key).push(item);
+            renderAnnotationPoints(); bindAllAnnotationPopups();
+        }
+        replyTarget.postMessage({type: 'annotation-clip-result', request_id: message.request_id, ok: true, item}, trustedPreviewOrigin());
+    } catch (error) {
+        replyTarget.postMessage({type: 'annotation-clip-result', request_id: message.request_id, ok: false, error: error.message}, trustedPreviewOrigin());
     }
 }
 async function submitPopupVerdict(message, replyTarget) {
@@ -591,6 +798,7 @@ window.addEventListener('message', event => {
         bindAnnotationRecorder(); annotationStatus('游戏录制器已就绪');
     }
     if (event.data?.type === 'annotation-popup-ready' && fromPopup) bindAnnotationPopup(event.source);
+    if (event.data?.type === 'annotation-clip-submit' && fromPopup) submitPopupClip(event.data, event.source);
     if (event.data?.type === 'annotation-verdict-submit' && fromPopup) submitPopupVerdict(event.data, event.source);
 });
 setInterval(() => {
@@ -758,6 +966,10 @@ annotationEls.annotator.addEventListener('change', async () => {
     await refreshExportTaskScope();
 });
 document.getElementById('annotation-load-btn').addEventListener('click', loadAnnotationGame);
+document.getElementById('annotation-clip-set-start').addEventListener('click', () => { annotationEls.clipStart.value = annotationEls.sessionPlayer.currentTime.toFixed(1); });
+document.getElementById('annotation-clip-set-end').addEventListener('click', () => { annotationEls.clipEnd.value = annotationEls.sessionPlayer.currentTime.toFixed(1); });
+document.getElementById('annotation-clip-save').addEventListener('click', saveClip);
+document.getElementById('annotation-clip-cancel').addEventListener('click', closeClipEditor);
 document.getElementById('annotation-open-btn').addEventListener('click', () => {
     if (!annotationState.round || !annotationAnnotator(true)) return;
     const session = annotationPopupPayload();
@@ -775,7 +987,8 @@ document.getElementById('annotation-import-btn').addEventListener('click', async
     try {
         const pack = await annotationJson(`${API}/api/annotation/import-zip`, {method: 'POST', body: form});
         await loadAnnotationPacks(pack.id);
-        annotationStatus(`导入成功：${pack.task_count} 题，${pack.model_count} 个模型`);
+        const warnings = pack.warnings || [];
+        annotationStatus(`导入成功：${pack.task_count} 题，${pack.model_count} 个模型${warnings.length ? `；坐标告警 ${warnings.length} 条：${warnings.join('；')}` : ''}`, warnings.length > 0);
     } catch (error) { annotationStatus(`导入失败：${error.message}`, true); }
     finally { button.disabled = false; }
 });
@@ -785,7 +998,8 @@ document.getElementById('annotation-scan-btn').addEventListener('click', async (
         const result = await annotationJson(`${API}/api/annotation/scan`, {method: 'POST'});
         await loadAnnotationPacks(result.registered[0] || null);
         const orphaned = (result.updated || []).reduce((sum, item) => sum + item.orphaned_verdicts, 0);
-        annotationStatus(`扫描完成：新增 ${result.registered.length}，更新 ${(result.updated || []).length}，跳过 ${result.skipped.length}${orphaned ? `；${orphaned} 条旧标注已失去评分点对应关系` : ''}`, orphaned > 0);
+        const warnings = result.warnings || [];
+        annotationStatus(`扫描完成：新增 ${result.registered.length}，更新 ${(result.updated || []).length}，跳过 ${result.skipped.length}${orphaned ? `；${orphaned} 条旧标注已失去评分点对应关系` : ''}${warnings.length ? `；坐标告警 ${warnings.length} 条：${warnings.map(item => item.warning).join('；')}` : ''}`, orphaned > 0 || warnings.length > 0);
     } catch (error) { annotationStatus(`扫描失败：${error.message}`, true); }
 });
 function annotationExportQuery() {

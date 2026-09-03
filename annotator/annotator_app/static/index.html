@@ -75,6 +75,28 @@
                         </div>
                         <div id="annotation-resize-handle" class="annotation-resize-handle" role="separator" aria-label="拖拽调整游戏高度" aria-orientation="horizontal" tabindex="0"><span>拖拽调整高度</span></div>
                     </div>
+                    <section id="annotation-session-panel" class="annotation-session-panel">
+                        <div class="annotation-session-head">
+                            <div><strong>本轮整场录像</strong><small>长流程录一次，再给不同评分点选择不同时间片段</small></div>
+                            <span id="annotation-session-summary">尚未录制</span>
+                        </div>
+                        <div id="annotation-session-list" class="annotation-session-list"><p class="annotation-no-evidence">停止整场录制后会显示在这里。</p></div>
+                        <div id="annotation-clip-editor" class="annotation-clip-editor" hidden>
+                            <video id="annotation-session-player" controls preload="metadata"></video>
+                            <div class="annotation-clip-fields">
+                                <label>起点（秒）<input id="annotation-clip-start" type="number" min="0" step="0.1"></label>
+                                <button id="annotation-clip-set-start" type="button">当前时间设为起点</button>
+                                <label>终点（秒）<input id="annotation-clip-end" type="number" min="0" step="0.1"></label>
+                                <button id="annotation-clip-set-end" type="button">当前时间设为终点</button>
+                            </div>
+                            <label class="annotation-clip-note">片段备注（可选）<input id="annotation-clip-note" type="text" placeholder="例如：第一次进入商店后购买失败"></label>
+                            <div class="annotation-clip-actions">
+                                <span id="annotation-clip-target">请先选择右侧评分点</span>
+                                <button id="annotation-clip-save" type="button" class="primary">保存为当前评分点片段</button>
+                                <button id="annotation-clip-cancel" type="button">取消编辑</button>
+                            </div>
+                        </div>
+                    </section>
                 </div>
                 <aside class="annotation-scoring">
                     <div class="annotation-score-head">

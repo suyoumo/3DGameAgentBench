@@ -24,6 +24,7 @@ from ..bundle import create_annotation_bundle
 from ..config import settings
 from ..database import get_db
 from ..models import (
+    AnnotationClip,
     AnnotationEvidence,
     AnnotationPack,
     AnnotationSubjective,
@@ -48,7 +49,15 @@ UNKNOWN_CATEGORIES = {
     "其他",
 }
 SUBJECTIVE_DIMENSIONS = ("visual", "audio", "gameplay", "controls", "appeal")
-EVIDENCE_SUFFIXES = {"video": ".webm", "screenshot": ".png", "inputlog": ".json"}
+EVIDENCE_SUFFIXES = {
+    "video": ".webm",
+    "screenshot": ".png",
+    "inputlog": ".json",
+    "session_video": ".webm",
+    "session_inputlog": ".json",
+}
+SESSION_POINT_ID = "__session__"
+MAX_EVIDENCE_BYTES = 2 * 1024 * 1024 * 1024
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,300}$")
 LOW_INFORMATION_NOTES = {
     "差", "不行", "不好", "无", "na", "n/a", "ok", "呵呵", "垃圾", "low",
@@ -206,20 +215,41 @@ def _parse_pack(pack_dir: Path, pack_id: str) -> list[dict]:
             if not isinstance(points, list):
                 raise ValueError(f"{task_id}: scoring_points must be a list")
             normalized_points = []
+            point_id_counts: dict[str, int] = {}
+            used_point_ids: set[str] = set()
+            coordinate_warnings: list[str] = []
             for point_index, point in enumerate(points):
                 if not isinstance(point, dict):
                     raise ValueError(f"{task_id}: scoring point {point_index + 1} is not an object")
                 point_id = str(point.get("point_id") or point.get("id") or "")
                 if not point_id:
                     raise ValueError(f"{task_id}: scoring point without an id")
-                normalized_points.append({
-                    "id": str(point.get("id") or point_id),
+                original_point_id = point_id
+                point_id_counts[original_point_id] = point_id_counts.get(original_point_id, 0) + 1
+                if point_id_counts[original_point_id] > 1 or point_id in used_point_ids:
+                    suffix = point_id_counts[original_point_id]
+                    point_id = f"{original_point_id}#{suffix}"
+                    while point_id in used_point_ids:
+                        suffix += 1
+                        point_id = f"{original_point_id}#{suffix}"
+                    point_id_counts[original_point_id] = suffix
+                    coordinate_warnings.append(
+                        f"{task_id} round {index + 1}: duplicate point_id {original_point_id!r} "
+                        f"was imported as {point_id!r}"
+                    )
+                used_point_ids.add(point_id)
+                normalized_point = {
+                    "id": point_id if point_id != original_point_id else str(point.get("id") or point_id),
                     "point_id": point_id,
                     "position": int(point.get("position", point_index)),
                     "category": str(point.get("category") or "new"),
                     "operation": str(point.get("operation") or ""),
                     "expected_result": str(point.get("expected_result") or ""),
-                })
+                }
+                for translated_field in ("operation_en", "expected_result_en"):
+                    if point.get(translated_field):
+                        normalized_point[translated_field] = str(point[translated_field])
+                normalized_points.append(normalized_point)
             normalized_rounds.append({
                 "id": str(raw_round.get("id") or f"round-{index + 1}"),
                 "position": int(raw_round.get("position", index)),
@@ -227,6 +257,7 @@ def _parse_pack(pack_dir: Path, pack_id: str) -> list[dict]:
                 "turn_type": str(raw_round.get("turn_type") or ""),
                 "prompt": str(raw_round.get("prompt") or ""),
                 "scoring_points": normalized_points,
+                "coordinate_warnings": coordinate_warnings,
             })
 
         builds: list[dict] = []
@@ -293,6 +324,15 @@ def _add_annotation_tasks(db: AsyncSession, pack_id: str, tasks: list[dict]) -> 
             rounds_json=task["rounds"],
             builds_json=task["builds"],
         ))
+
+
+def _coordinate_warnings(tasks: list[dict]) -> list[str]:
+    return list(dict.fromkeys(
+        warning
+        for task in tasks
+        for round_data in task["rounds"]
+        for warning in round_data.get("coordinate_warnings", [])
+    ))
 
 
 def _parsed_coordinates(tasks: list[dict]) -> set[tuple[str, str, int, str]]:
@@ -370,13 +410,18 @@ async def _annotation_task(db: AsyncSession, pack_id: str, task_id: str) -> Anno
     return task
 
 
-def _validate_coordinate(task: AnnotationTask, model_build: str, round_position: int, scoring_point_id: str) -> None:
+def _validate_round(task: AnnotationTask, model_build: str, round_position: int) -> dict:
     build = next((item for item in task.builds_json if item["model_build"] == model_build), None)
     if not build:
         raise HTTPException(422, "Unknown model build")
     round_data = next((item for item in build["rounds"] if item["position"] == round_position), None)
     if not round_data:
         raise HTTPException(422, "Unknown round position")
+    return round_data
+
+
+def _validate_coordinate(task: AnnotationTask, model_build: str, round_position: int, scoring_point_id: str) -> None:
+    round_data = _validate_round(task, model_build, round_position)
     if not any(point["point_id"] == scoring_point_id for point in round_data["scoring_points"]):
         raise HTTPException(422, "Unknown scoring point")
 
@@ -541,8 +586,11 @@ async def import_zip(file: UploadFile = File(...), db: AsyncSession = Depends(ge
             raise HTTPException(400, _unsupported_standard_pack_message(destination))
         marker = {"id": pack_id, "original_filename": file.filename, "sha256": sha256}
         (destination / PACK_MARKER).write_text(json.dumps(marker, ensure_ascii=False, indent=2), encoding="utf-8")
+        parsed_tasks = _parse_pack(destination, pack_id)
         pack = await _register_pack(db, destination, pack_id, file.filename, sha256)
-        return await _pack_payload(db, pack, detail=True)
+        payload = await _pack_payload(db, pack, detail=True)
+        payload["warnings"] = _coordinate_warnings(parsed_tasks)
+        return payload
     except HTTPException:
         shutil.rmtree(destination, ignore_errors=True)
         raise
@@ -560,6 +608,7 @@ async def scan_packs(db: AsyncSession = Depends(get_db)):
     registered: list[str] = []
     updated: list[dict] = []
     skipped: list[dict] = []
+    warnings: list[dict] = []
     for directory in sorted(path for path in PACKS_DIR.iterdir() if path.is_dir()):
         try:
             marker_path = directory / PACK_MARKER
@@ -568,6 +617,9 @@ async def scan_packs(db: AsyncSession = Depends(get_db)):
             fingerprint = _metadata_sha(directory)
             sha256 = str(marker.get("sha256") or fingerprint)
             filename = str(marker.get("original_filename") or directory.name)
+            parsed_tasks = _parse_pack(directory, pack_id)
+            for warning in _coordinate_warnings(parsed_tasks):
+                warnings.append({"directory": directory.name, "pack_id": pack_id, "warning": warning})
             existing = await db.get(AnnotationPack, pack_id)
             if existing is None:
                 pack = await _register_pack(db, directory, pack_id, filename, sha256)
@@ -578,7 +630,7 @@ async def scan_packs(db: AsyncSession = Depends(get_db)):
                 skipped.append({"directory": directory.name, "reason": f"unchanged pack {pack_id}"})
                 continue
 
-            tasks = _parse_pack(directory, pack_id)
+            tasks = parsed_tasks
             valid_coordinates = _parsed_coordinates(tasks)
             verdicts = (await db.execute(select(AnnotationVerdict).where(
                 AnnotationVerdict.pack_id == pack_id,
@@ -608,7 +660,7 @@ async def scan_packs(db: AsyncSession = Depends(get_db)):
         except (ValueError, OSError) as exc:
             await db.rollback()
             skipped.append({"directory": directory.name, "reason": str(exc)})
-    return {"registered": registered, "updated": updated, "skipped": skipped}
+    return {"registered": registered, "updated": updated, "skipped": skipped, "warnings": warnings}
 
 
 @router.get("/packs")
@@ -655,8 +707,16 @@ async def put_verdict(request: VerdictRequest, db: AsyncSession = Depends(get_db
             AnnotationEvidence.annotator_name == annotator,
             AnnotationEvidence.kind.in_(("screenshot", "video", "inputlog")),
         ))).scalars().first()
-        if not evidence:
-            raise HTTPException(422, "不通过需要附一张截图或一段录屏说明问题")
+        clip = (await db.execute(select(AnnotationClip).where(
+            AnnotationClip.pack_id == request.pack_id,
+            AnnotationClip.task_id == request.task_id,
+            AnnotationClip.model_build == request.model_build,
+            AnnotationClip.round_position == request.round_position,
+            AnnotationClip.scoring_point_id == request.scoring_point_id,
+            AnnotationClip.annotator_name == annotator,
+        ))).scalars().first()
+        if not evidence and not clip:
+            raise HTTPException(422, "不通过需要附一张截图或一段录屏，也可使用合格的整场录像片段说明问题")
     row = (await db.execute(select(AnnotationVerdict).where(
         AnnotationVerdict.pack_id == request.pack_id,
         AnnotationVerdict.task_id == request.task_id,
@@ -683,6 +743,7 @@ async def put_verdict(request: VerdictRequest, db: AsyncSession = Depends(get_db
 
 
 def _evidence_payload(row: AnnotationEvidence) -> dict:
+    absolute_path = (EVIDENCE_DIR / row.file_path).resolve()
     return {
         "id": row.id,
         "verdict_id": row.verdict_id,
@@ -697,8 +758,10 @@ def _evidence_payload(row: AnnotationEvidence) -> dict:
         "note": row.note,
         "created_at": row.created_at.isoformat(),
         "file_path": row.file_path,
-        "abs_path": str((EVIDENCE_DIR / row.file_path).resolve()),
+        "abs_path": str(absolute_path),
+        "size_bytes": absolute_path.stat().st_size if absolute_path.is_file() else None,
         "url": f"/api/annotation/evidence/{row.id}/file",
+        "preview_url": f"/annot-evidence/{row.id}",
     }
 
 
@@ -734,6 +797,14 @@ async def get_verdicts(
         AnnotationEvidence.pack_id == pack, AnnotationEvidence.task_id == task,
         AnnotationEvidence.model_build == model, AnnotationEvidence.annotator_name == annotator,
     ).order_by(AnnotationEvidence.created_at))).scalars().all()
+    clips = (await db.execute(select(AnnotationClip).where(
+        AnnotationClip.pack_id == pack, AnnotationClip.task_id == task,
+        AnnotationClip.model_build == model, AnnotationClip.annotator_name == annotator,
+    ).order_by(AnnotationClip.round_position, AnnotationClip.created_at))).scalars().all()
+    source_ids = {row.source_evidence_id for row in clips}
+    clip_sources = {
+        item.id: item for item in evidence if item.id in source_ids
+    }
     by_verdict: dict[str, list[AnnotationEvidence]] = {}
     unbound: dict[tuple[int, str], list[AnnotationEvidence]] = {}
     for item in evidence:
@@ -747,6 +818,7 @@ async def get_verdicts(
             for row in verdicts
         ],
         "evidence": [_evidence_payload(item) for item in evidence],
+        "clips": [_clip_payload(row, clip_sources.get(row.source_evidence_id)) for row in clips],
     }
 
 
@@ -850,16 +922,22 @@ async def upload_evidence(
     if not annotator:
         raise HTTPException(422, "annotator_name is required")
     if kind not in EVIDENCE_SUFFIXES:
-        raise HTTPException(422, "kind must be video, screenshot, or inputlog")
+        raise HTTPException(422, "unsupported evidence kind")
     task = await _annotation_task(db, pack_id, task_id)
-    _validate_coordinate(task, model_build, round_position, scoring_point_id)
-    if kind == "video":
+    if kind.startswith("session_"):
+        _validate_round(task, model_build, round_position)
+        if scoring_point_id != SESSION_POINT_ID:
+            raise HTTPException(422, f"session evidence must use scoring_point_id={SESSION_POINT_ID}")
+    else:
+        _validate_coordinate(task, model_build, round_position, scoring_point_id)
+    if kind in {"video", "session_video"}:
         seconds = max(0, duration_ms or 0) / 1000
         if duration_ms is None or duration_ms < 3000:
             raise HTTPException(
                 422,
                 f"录制时间太短（{seconds:.1f} 秒），请重新录制；如果是静态画面就能看出的问题，请改用『截图』",
             )
+    if kind == "video":
         inputlog = (await db.execute(select(AnnotationEvidence).where(
             AnnotationEvidence.pack_id == pack_id,
             AnnotationEvidence.task_id == task_id,
@@ -892,17 +970,17 @@ async def upload_evidence(
         with target.open("wb") as output:
             while chunk := await file.read(1024 * 1024):
                 size += len(chunk)
-                if size > 500 * 1024 * 1024:
-                    raise HTTPException(413, "Evidence file is larger than 500 MB")
+                if size > MAX_EVIDENCE_BYTES:
+                    raise HTTPException(413, "Evidence file is larger than 2 GB")
                 output.write(chunk)
         if size == 0:
             raise HTTPException(400, "Evidence file is empty")
-        if kind == "inputlog":
+        if kind in {"inputlog", "session_inputlog"}:
             try:
                 document = json.loads(target.read_text(encoding="utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 raise HTTPException(422, "输入日志不是有效 JSON") from exc
-            if _valid_input_count(document) == 0:
+            if kind == "inputlog" and _valid_input_count(document) == 0:
                 raise HTTPException(
                     422,
                     "没有记录到键盘/鼠标操作，无法看出你是怎么复现的；请重录并实际操作，或改用截图",
@@ -925,6 +1003,252 @@ async def upload_evidence(
         await file.close()
 
 
+def _clip_payload(row: AnnotationClip, source: AnnotationEvidence | None = None) -> dict:
+    return {
+        "id": row.id,
+        "kind": "session_clip",
+        "pack_id": row.pack_id,
+        "task_id": row.task_id,
+        "model_build": row.model_build,
+        "round_position": row.round_position,
+        "scoring_point_id": row.scoring_point_id,
+        "annotator_name": row.annotator_name,
+        "source_evidence_id": row.source_evidence_id,
+        "source_inputlog_id": row.source_inputlog_id,
+        "source_url": f"/api/annotation/evidence/{row.source_evidence_id}/file",
+        "source_duration_ms": source.duration_ms if source else None,
+        "start_ms": row.start_ms,
+        "end_ms": row.end_ms,
+        "duration_ms": row.end_ms - row.start_ms,
+        "note": row.note,
+        "inputlog_url": f"/api/annotation/clips/{row.id}/inputlog",
+        "inputlog_path": row.inputlog_path,
+        "inputlog_abs_path": str((EVIDENCE_DIR / row.inputlog_path).resolve()),
+        "frame_url": f"/api/annotation/clips/{row.id}/frame" if row.frame_path else None,
+        "frame_path": row.frame_path,
+        "frame_abs_path": str((EVIDENCE_DIR / row.frame_path).resolve()) if row.frame_path else None,
+        "frame_error": row.frame_error,
+        "created_at": row.created_at.isoformat(),
+        "updated_at": row.updated_at.isoformat(),
+    }
+
+
+def _slice_inputlog(document: object, start_ms: int, end_ms: int) -> dict:
+    if not isinstance(document, dict) or not isinstance(document.get("events"), list):
+        raise HTTPException(422, "整场输入日志格式无效")
+    events = []
+    for event in document["events"]:
+        if not isinstance(event, dict):
+            continue
+        try:
+            source_t = int(event.get("t_ms"))
+        except (TypeError, ValueError):
+            continue
+        if start_ms <= source_t <= end_ms:
+            events.append({**event, "source_t_ms": source_t, "t_ms": source_t - start_ms})
+    sliced = {
+        "format": "threejs-arena-inputlog-clip-v1",
+        "source_format": document.get("format"),
+        "source_start_ms": start_ms,
+        "source_end_ms": end_ms,
+        "duration_ms": end_ms - start_ms,
+        "events": events,
+    }
+    if _valid_input_count(sliced) == 0:
+        raise HTTPException(422, "所选片段内没有有效键盘/鼠标操作，请重新选择区间或改用截图")
+    return sliced
+
+
+async def _save_clip(
+    *,
+    db: AsyncSession,
+    row: AnnotationClip | None,
+    pack_id: str,
+    task_id: str,
+    model_build: str,
+    round_position: int,
+    scoring_point_id: str,
+    annotator_name: str,
+    source_evidence_id: str,
+    source_inputlog_id: str,
+    start_ms: int,
+    end_ms: int,
+    note: str | None,
+    frame_error: str | None,
+    frame: UploadFile | None,
+) -> dict:
+    annotator = annotator_name.strip()
+    if not annotator:
+        raise HTTPException(422, "annotator_name is required")
+    task = await _annotation_task(db, pack_id, task_id)
+    _validate_coordinate(task, model_build, round_position, scoring_point_id)
+    if start_ms < 0 or end_ms <= start_ms:
+        raise HTTPException(422, "片段区间必须满足 0 <= start_ms < end_ms")
+    if end_ms - start_ms < 3000:
+        raise HTTPException(422, "录像片段必须至少 3 秒")
+    source = await db.get(AnnotationEvidence, source_evidence_id)
+    source_log = await db.get(AnnotationEvidence, source_inputlog_id)
+    coordinate = (pack_id, task_id, model_build, round_position, annotator)
+    for candidate, expected_kind in ((source, "session_video"), (source_log, "session_inputlog")):
+        if not candidate or candidate.kind != expected_kind:
+            raise HTTPException(422, f"{expected_kind} source evidence is invalid")
+        if (candidate.pack_id, candidate.task_id, candidate.model_build, candidate.round_position, candidate.annotator_name) != coordinate:
+            raise HTTPException(422, "片段来源与当前题目/模型/轮次/标注员不一致")
+    if source.duration_ms is None or end_ms > source.duration_ms:
+        raise HTTPException(422, "片段终点超出整场录像时长")
+    if source_log.duration_ms != source.duration_ms:
+        raise HTTPException(422, "整场录像与输入日志时长不一致")
+    log_path = _safe_path(EVIDENCE_DIR, source_log.file_path)
+    if log_path is None or not log_path.is_file():
+        raise HTTPException(422, "整场输入日志文件缺失")
+    try:
+        log_document = json.loads(log_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(422, "整场输入日志不是有效 JSON") from exc
+    try:
+        logged_duration = int(log_document.get("duration_ms"))
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise HTTPException(422, "整场输入日志缺少有效 duration_ms") from exc
+    if logged_duration != source.duration_ms:
+        raise HTTPException(422, "整场输入日志内容与录像时长不一致")
+    sliced = _slice_inputlog(log_document, start_ms, end_ms)
+
+    clip_id = row.id if row else str(uuid.uuid4())
+    relative_log = Path(pack_id) / f"{clip_id}-clip-input.json"
+    target_log = _safe_path(EVIDENCE_DIR, relative_log.as_posix())
+    if target_log is None:
+        raise HTTPException(400, "Unsafe clip path")
+    target_log.parent.mkdir(parents=True, exist_ok=True)
+    target_log.write_text(json.dumps(sliced, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    created = row is None
+    relative_frame = Path(row.frame_path) if row and row.frame_path else None
+    old_frame = _safe_path(EVIDENCE_DIR, row.frame_path) if row and row.frame_path else None
+    try:
+        if frame is not None:
+            relative_frame = Path(pack_id) / f"{clip_id}-clip-frame.png"
+            target_frame = _safe_path(EVIDENCE_DIR, relative_frame.as_posix())
+            if target_frame is None:
+                raise HTTPException(400, "Unsafe clip frame path")
+            size = 0
+            with target_frame.open("wb") as output:
+                while chunk := await frame.read(1024 * 1024):
+                    size += len(chunk)
+                    if size > 25 * 1024 * 1024:
+                        raise HTTPException(413, "Clip frame is larger than 25 MB")
+                    output.write(chunk)
+            if size == 0:
+                target_frame.unlink(missing_ok=True)
+                relative_frame = None
+                frame_error = frame_error or "浏览器返回了空截图"
+        if row is None:
+            row = AnnotationClip(
+                id=clip_id, pack_id=pack_id, task_id=task_id, model_build=model_build,
+                round_position=round_position, scoring_point_id=scoring_point_id,
+                annotator_name=annotator, source_evidence_id=source_evidence_id,
+                source_inputlog_id=source_inputlog_id, start_ms=start_ms, end_ms=end_ms,
+                inputlog_path=relative_log.as_posix(),
+            )
+            db.add(row)
+        row.source_evidence_id = source_evidence_id
+        row.source_inputlog_id = source_inputlog_id
+        row.start_ms = start_ms
+        row.end_ms = end_ms
+        row.note = note or None
+        row.inputlog_path = relative_log.as_posix()
+        row.frame_path = relative_frame.as_posix() if relative_frame else None
+        row.frame_error = frame_error or None
+        row.updated_at = datetime.now(timezone.utc)
+        await db.commit()
+        await db.refresh(row)
+        return _clip_payload(row, source)
+    except Exception:
+        if created:
+            target_log.unlink(missing_ok=True)
+        raise
+    finally:
+        if frame is not None:
+            await frame.close()
+        if old_frame and relative_frame is None:
+            old_frame.unlink(missing_ok=True)
+
+
+@router.post("/clips")
+async def create_clip(
+    pack_id: str = Form(...), task_id: str = Form(...), model_build: str = Form(...),
+    round_position: int = Form(...), scoring_point_id: str = Form(...),
+    annotator_name: str = Form(...), source_evidence_id: str = Form(...),
+    source_inputlog_id: str = Form(...), start_ms: int = Form(...), end_ms: int = Form(...),
+    note: str | None = Form(None), frame_error: str | None = Form(None),
+    frame: UploadFile | None = File(None), db: AsyncSession = Depends(get_db),
+):
+    return await _save_clip(
+        db=db, row=None, pack_id=pack_id, task_id=task_id, model_build=model_build,
+        round_position=round_position, scoring_point_id=scoring_point_id,
+        annotator_name=annotator_name, source_evidence_id=source_evidence_id,
+        source_inputlog_id=source_inputlog_id, start_ms=start_ms, end_ms=end_ms,
+        note=note, frame_error=frame_error, frame=frame,
+    )
+
+
+@router.put("/clips/{clip_id}")
+async def update_clip(
+    clip_id: str, pack_id: str = Form(...), task_id: str = Form(...),
+    model_build: str = Form(...), round_position: int = Form(...),
+    scoring_point_id: str = Form(...), annotator_name: str = Form(...),
+    source_evidence_id: str = Form(...), source_inputlog_id: str = Form(...),
+    start_ms: int = Form(...), end_ms: int = Form(...), note: str | None = Form(None),
+    frame_error: str | None = Form(None), frame: UploadFile | None = File(None),
+    db: AsyncSession = Depends(get_db),
+):
+    row = await db.get(AnnotationClip, clip_id)
+    if not row:
+        raise HTTPException(404, "Clip not found")
+    if (row.pack_id, row.task_id, row.model_build, row.round_position, row.scoring_point_id, row.annotator_name) != (
+        pack_id, task_id, model_build, round_position, scoring_point_id, annotator_name.strip()
+    ):
+        raise HTTPException(409, "Clip coordinate cannot be changed")
+    return await _save_clip(
+        db=db, row=row, pack_id=pack_id, task_id=task_id, model_build=model_build,
+        round_position=round_position, scoring_point_id=scoring_point_id,
+        annotator_name=annotator_name, source_evidence_id=source_evidence_id,
+        source_inputlog_id=source_inputlog_id, start_ms=start_ms, end_ms=end_ms,
+        note=note, frame_error=frame_error, frame=frame,
+    )
+
+
+@router.delete("/clips/{clip_id}")
+async def delete_clip(clip_id: str, db: AsyncSession = Depends(get_db)):
+    row = await db.get(AnnotationClip, clip_id)
+    if not row:
+        raise HTTPException(404, "Clip not found")
+    for path in (row.inputlog_path, row.frame_path):
+        target = _safe_path(EVIDENCE_DIR, path) if path else None
+        if target:
+            target.unlink(missing_ok=True)
+    await db.delete(row)
+    await db.commit()
+    return {"deleted": clip_id}
+
+
+@router.get("/clips/{clip_id}/inputlog")
+async def get_clip_inputlog(clip_id: str, db: AsyncSession = Depends(get_db)):
+    row = await db.get(AnnotationClip, clip_id)
+    target = _safe_path(EVIDENCE_DIR, row.inputlog_path) if row else None
+    if target is None or not target.is_file():
+        raise HTTPException(404, "Clip input log not found")
+    return FileResponse(target, media_type="application/json", filename=target.name)
+
+
+@router.get("/clips/{clip_id}/frame")
+async def get_clip_frame(clip_id: str, db: AsyncSession = Depends(get_db)):
+    row = await db.get(AnnotationClip, clip_id)
+    target = _safe_path(EVIDENCE_DIR, row.frame_path) if row and row.frame_path else None
+    if target is None or not target.is_file():
+        raise HTTPException(404, "Clip frame not found")
+    return FileResponse(target, media_type="image/png")
+
+
 @router.get("/evidence/{evidence_id}/file")
 async def get_evidence_file(
     evidence_id: str, download: bool = Query(False), db: AsyncSession = Depends(get_db),
@@ -935,11 +1259,29 @@ async def get_evidence_file(
     target = _safe_path(EVIDENCE_DIR, row.file_path)
     if target is None or not target.is_file():
         raise HTTPException(404, "Evidence file is missing")
-    media_types = {"video": "video/webm", "screenshot": "image/png", "inputlog": "application/json"}
+    media_types = {
+        "video": "video/webm",
+        "session_video": "video/webm",
+        "screenshot": "image/png",
+        "inputlog": "application/json",
+        "session_inputlog": "application/json",
+    }
     return FileResponse(
         target, media_type=media_types[row.kind],
-        filename=target.name if download or row.kind == "inputlog" else None,
+        filename=target.name if download or row.kind in {"inputlog", "session_inputlog"} else None,
     )
+
+
+@files_router.get("/annot-evidence/{evidence_id}")
+async def get_preview_evidence(evidence_id: str, db: AsyncSession = Depends(get_db)):
+    row = await db.get(AnnotationEvidence, evidence_id)
+    if not row or row.kind not in {"session_video", "session_inputlog"}:
+        raise HTTPException(404, "Session evidence not found")
+    target = _safe_path(EVIDENCE_DIR, row.file_path)
+    if target is None or not target.is_file():
+        raise HTTPException(404, "Session evidence file is missing")
+    media_type = "video/webm" if row.kind == "session_video" else "application/json"
+    return FileResponse(target, media_type=media_type)
 
 
 def _point_coordinates(tasks: list[AnnotationTask], task_filter: str | None, model_filter: str | None) -> set[tuple[str, str, int, str]]:
@@ -1044,6 +1386,11 @@ async def _build_export_payload(
         AnnotationEvidence.annotator_name == annotator,
         AnnotationEvidence.task_id.in_(selected_set),
     ))).scalars().all()
+    clips = (await db.execute(select(AnnotationClip).where(
+        AnnotationClip.pack_id == pack_id,
+        AnnotationClip.annotator_name == annotator,
+        AnnotationClip.task_id.in_(selected_set),
+    ))).scalars().all()
     subjective_rows = (await db.execute(select(AnnotationSubjective).where(
         AnnotationSubjective.pack_id == pack_id,
         AnnotationSubjective.annotator_name == annotator,
@@ -1054,8 +1401,12 @@ async def _build_export_payload(
         (row.task_id, row.model_build, row.round_position, row.scoring_point_id): row for row in verdicts
     }
     evidence_map: dict[tuple[str, str, int, str], list[AnnotationEvidence]] = {}
+    evidence_by_id = {item.id: item for item in evidence}
     for item in evidence:
         evidence_map.setdefault((item.task_id, item.model_build, item.round_position, item.scoring_point_id), []).append(item)
+    clip_map: dict[tuple[str, str, int, str], list[AnnotationClip]] = {}
+    for item in clips:
+        clip_map.setdefault((item.task_id, item.model_build, item.round_position, item.scoring_point_id), []).append(item)
 
     exported_tasks = []
     bound_evidence_ids: set[str] = set()
@@ -1069,7 +1420,10 @@ async def _build_export_payload(
                     key = (task.task_id, build["model_build"], round_data["position"], point["point_id"])
                     verdict = verdict_map.get(key)
                     point_evidence = evidence_map.get(key, [])
+                    point_clips = clip_map.get(key, [])
                     bound_evidence_ids.update(item.id for item in point_evidence)
+                    bound_evidence_ids.update(item.source_evidence_id for item in point_clips)
+                    bound_evidence_ids.update(item.source_inputlog_id for item in point_clips)
                     note_category, note = _split_note(verdict) if verdict else (None, None)
                     points.append({
                         **point,
@@ -1084,10 +1438,19 @@ async def _build_export_payload(
                         "note_category": note_category,
                         "updated_at": verdict.updated_at.isoformat() if verdict else None,
                         "evidence": [_evidence_payload(item) for item in point_evidence],
+                        "clips": [
+                            _clip_payload(item, evidence_by_id.get(item.source_evidence_id))
+                            for item in point_clips
+                        ],
                     })
+                session_evidence = evidence_map.get(
+                    (task.task_id, build["model_build"], round_data["position"], SESSION_POINT_ID), []
+                )
+                bound_evidence_ids.update(item.id for item in session_evidence)
                 exported_round = {
                     "position": round_data["position"], "number": round_data["number"],
                     "turn_type": round_data["turn_type"], "scoring_points": points,
+                    "session_evidence": [_evidence_payload(item) for item in session_evidence],
                 }
                 if for_bundle:
                     exported_round["prompt"] = round_data.get("prompt", "")

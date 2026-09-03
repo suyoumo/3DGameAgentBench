@@ -27,10 +27,11 @@ ANNOTATOR_SERVER_PORT=8500 ANNOTATOR_PREVIEW_PORT=8501 ./start.sh
 3. 依次选择题目、模型和轮次，加载游戏并逐条选择“通过 / 不通过 / 无法判断”。
 4. 游戏画面可一键切换小（640×360）/中（960×540）/大（1280×720）/全宽，也可拖动游戏下沿自由调高，或点“全屏”；尺寸会保存在浏览器中。
 5. 点“新标签页评分”可在独立游戏页右侧直接评分、截图和录屏。评分浮层默认展开，可收起为小把手；主标注页需保持打开以接收并同步保存。
-6. 不通过与无法判断必须写具体备注；不通过还必须有截图或包含有效操作的至少 3 秒录屏。
-7. 在客观评分下方完成题级主观评分。N/A 不计入均分。
-8. 导出前在“选择导出题目”中勾选本次交付范围；默认选择已开始评分的题目，也可全选、全不选或只选已开始的。
-9. 点“导出压缩包（含证据）”交付；包内会明确说明全量或选择性导出范围。
+6. 不通过与无法判断必须写具体备注；不通过还必须有截图、包含有效操作的至少 3 秒单点录屏，或合格的整场录像片段。
+7. 长流程可点“开始整场录制”只玩一遍，再在“本轮整场录像”中为多个评分点分别选择起止时间。整场 WebM 每轮只保存/导出一份；每个评分点保存时间引用、切片输入日志和起点截图。审核时按 `source_rel_path + start_ms/end_ms` 打开 `_session/session-NN.webm` 对应区间。
+8. 在客观评分下方完成题级主观评分。N/A 不计入均分。
+9. 导出前在“选择导出题目”中勾选本次交付范围；默认选择已开始评分的题目，也可全选、全不选或只选已开始的。
+10. 点“导出压缩包（含证据）”交付；包内会明确说明全量或选择性导出范围。
 
 运行时文件位于：
 
@@ -69,7 +70,7 @@ ANNOTATOR_DATA_DIR="$(cd .. && pwd)/data" ./start.sh
 
 - `annotator_app/main.py`：控制源与 preview 源。
 - `annotator_app/config.py`：仅端口和数据目录配置。
-- `annotator_app/database.py` / `models.py`：独立 SQLite 与五张标注表。
+- `annotator_app/database.py` / `models.py`：独立 SQLite 标注表（含整场录像片段引用）。
 - `annotator_app/routers/annotation.py`：标注 API、证据与可玩文件路由。
 - `annotator_app/static/`：无构建步骤的纯标注前端与 recorder。
 
@@ -90,5 +91,7 @@ python3 -m venv .venv
 ```sh
 .venv/bin/python scripts/convert_asset_pack.py SOURCE_DIR OUTPUT_DIR --format auto
 ```
+
+转换器会保证每轮 `point_id` 唯一：明确标有中文/English 小节且 ID 顺序一致的双语评分表优先保留中文，并把英文写入 `operation_en` / `expected_result_en`；其他重复 ID 会追加 `#2` 等后缀。所有选择或消歧都会写入 `conversion-report.json` 的 `warnings`。导入和重新扫描还会再检查一次并在页面显示坐标告警，避免判定静默覆盖。
 
 配置项：`ANNOTATOR_DATA_DIR`、`ANNOTATOR_SERVER_HOST`、`ANNOTATOR_SERVER_PORT`、`ANNOTATOR_PREVIEW_HOST`、`ANNOTATOR_PREVIEW_PORT`、`ANNOTATOR_PREVIEW_ORIGIN`。端口也兼容旧的 `ARENA_SERVER_PORT` / `ARENA_PREVIEW_PORT` 环境变量。

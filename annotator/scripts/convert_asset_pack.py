@@ -176,11 +176,16 @@ def storage_metrics(root: Path) -> dict:
     }
 
 
-def markdown_tables(text: str) -> list[tuple[list[str], list[list[str]]]]:
+def markdown_tables(text: str) -> list[tuple[str, list[str], list[list[str]]]]:
+    """Return tables with their nearest Markdown section heading."""
     tables = []
     lines = text.splitlines()
     index = 0
+    heading = ""
     while index + 1 < len(lines):
+        heading_match = re.match(r"^\s*#{1,6}\s+(.+?)\s*$", lines[index])
+        if heading_match:
+            heading = heading_match.group(1).strip()
         if lines[index].lstrip().startswith("|") and re.match(r"^\s*\|?\s*:?-{3,}", lines[index + 1]):
             header = [cell.strip() for cell in lines[index].strip().strip("|").split("|")]
             rows = []
@@ -188,42 +193,120 @@ def markdown_tables(text: str) -> list[tuple[list[str], list[list[str]]]]:
             while index < len(lines) and lines[index].lstrip().startswith("|"):
                 rows.append([cell.strip() for cell in lines[index].strip().strip("|").split("|")])
                 index += 1
-            tables.append((header, rows))
+            tables.append((heading, header, rows))
             continue
         index += 1
     return tables
 
 
-def score_points_from_markdown(text: str, round_number: int) -> list[dict]:
+def _table_language(heading: str, header: list[str]) -> str | None:
+    heading_folded = heading.casefold()
+    if "中文" in heading or "chinese" in heading_folded:
+        return "zh"
+    if "english" in heading_folded or "英文" in heading:
+        return "en"
+    header_text = " ".join(header)
+    chinese_chars = len(re.findall(r"[\u3400-\u9fff]", header_text))
+    latin_words = len(re.findall(r"[A-Za-z]{3,}", header_text))
+    if chinese_chars:
+        return "zh"
+    if latin_words:
+        return "en"
+    return None
+
+
+def _points_from_table(header: list[str], rows: list[list[str]], round_number: int, sequence_start: int) -> list[dict]:
+    lowered = [cell.lower() for cell in header]
+    id_index = next((i for i, cell in enumerate(lowered) if cell in {"id", "#", "编号", "criterion"}), 0)
+    type_index = next((i for i, cell in enumerate(lowered) if "类型" in cell), None)
+    criterion_index = next((i for i, cell in enumerate(lowered) if cell != "criterion" and any(key in cell for key in ("评分点", "capability", "功能", "能力"))), None)
+    if criterion_index is None:
+        criterion_index = next((i for i, cell in enumerate(lowered) if cell == "criterion"), None)
+    condition_index = next((i for i, cell in enumerate(lowered) if any(key in cell for key in ("怎么算对", "通过条件", "pass condition", "严格通过"))), None)
+    if criterion_index is None and condition_index is None:
+        return []
     points = []
-    sequence = 0
-    for header, rows in markdown_tables(text):
-        lowered = [cell.lower() for cell in header]
-        id_index = next((i for i, cell in enumerate(lowered) if cell in {"id", "#", "编号", "criterion"}), 0)
-        type_index = next((i for i, cell in enumerate(lowered) if "类型" in cell), None)
-        criterion_index = next((i for i, cell in enumerate(lowered) if cell not in {"criterion"} and any(key in cell for key in ("评分点", "capability", "功能", "能力"))), None)
-        condition_index = next((i for i, cell in enumerate(lowered) if any(key in cell for key in ("怎么算对", "通过条件", "pass condition", "严格通过"))), None)
-        if criterion_index is None and condition_index is None:
+    for row in rows:
+        indices = [i for i in (id_index, criterion_index, condition_index) if i is not None]
+        if len(row) <= max(indices):
             continue
-        for row in rows:
-            if len(row) <= max(i for i in (id_index, criterion_index, condition_index) if i is not None):
-                continue
-            sequence += 1
-            raw_id = row[id_index].strip().strip("`")
-            point_id = raw_id if re.match(r"(?i)^(?:r?\d+[-_.]?\d*|c\d+_[a-z0-9_]+)$", raw_id) else f"r{round_number}-{sequence:02d}"
-            operation = row[criterion_index].strip() if criterion_index is not None else row[condition_index].strip()
-            expected = row[condition_index].strip() if condition_index is not None else operation
-            if not operation:
-                operation = expected or f"检查评分点 {sequence}"
-            if not expected:
-                expected = operation
-            raw_type = row[type_index] if type_index is not None and type_index < len(row) else ""
-            category = "remove" if any(word in raw_type for word in ("移除", "remove", "不应")) else "modify" if any(word in raw_type for word in ("修改", "修订", "modify")) else "new"
-            points.append({
-                "id": point_id, "point_id": point_id, "position": len(points),
-                "category": category, "operation": operation, "expected_result": expected,
-            })
+        sequence = sequence_start + len(points) + 1
+        raw_id = row[id_index].strip().strip("`")
+        point_id = raw_id if re.match(r"(?i)^(?:r?\d+[-_.]?\d*|c\d+_[a-z0-9_]+)$", raw_id) else f"r{round_number}-{sequence:02d}"
+        operation = row[criterion_index].strip() if criterion_index is not None else row[condition_index].strip()
+        expected = row[condition_index].strip() if condition_index is not None else operation
+        if not operation:
+            operation = expected or f"检查评分点 {sequence}"
+        if not expected:
+            expected = operation
+        raw_type = row[type_index] if type_index is not None and type_index < len(row) else ""
+        category = "remove" if any(word in raw_type.lower() for word in ("移除", "remove", "不应")) else "modify" if any(word in raw_type.lower() for word in ("修改", "修订", "modify")) else "new"
+        points.append({
+            "id": point_id, "point_id": point_id, "position": sequence - 1,
+            "category": category, "operation": operation, "expected_result": expected,
+        })
     return points
+
+
+def ensure_unique_point_ids(points: list[dict], warnings: list[str], context: str) -> list[dict]:
+    counts: dict[str, int] = {}
+    renamed: list[str] = []
+    for position, point in enumerate(points):
+        original = str(point["point_id"])
+        counts[original] = counts.get(original, 0) + 1
+        if counts[original] > 1:
+            replacement = f"{original}#{counts[original]}"
+            while replacement in counts:
+                counts[original] += 1
+                replacement = f"{original}#{counts[original]}"
+            point["point_id"] = replacement
+            point["id"] = replacement
+            renamed.append(f"{original}->{replacement}")
+        counts[str(point["point_id"])] = 1
+        point["position"] = position
+    if renamed:
+        warnings.append(f"{context}: duplicate point_id values were disambiguated ({', '.join(renamed)})")
+    return points
+
+
+def score_points_from_markdown(
+    text: str,
+    round_number: int,
+    warnings: list[str] | None = None,
+) -> list[dict]:
+    notices = warnings if warnings is not None else []
+    candidates: list[tuple[str | None, str, list[dict]]] = []
+    sequence = 0
+    for heading, header, rows in markdown_tables(text):
+        table_points = _points_from_table(header, rows, round_number, sequence)
+        if not table_points:
+            continue
+        candidates.append((_table_language(heading, header), heading, table_points))
+        sequence += len(table_points)
+
+    chinese = [item for language, _, points in candidates if language == "zh" for item in points]
+    english = [item for language, _, points in candidates if language == "en" for item in points]
+    chinese_ids = [str(point["point_id"]) for point in chinese]
+    english_ids = [str(point["point_id"]) for point in english]
+    if chinese and english and chinese_ids == english_ids:
+        english_by_id = {str(point["point_id"]): point for point in english}
+        for point in chinese:
+            translated = english_by_id[str(point["point_id"])]
+            point["operation_en"] = translated["operation"]
+            point["expected_result_en"] = translated["expected_result"]
+        notices.append(
+            f"round {round_number}: matching bilingual scoring tables detected; selected Chinese criteria "
+            f"({len(chinese)} points) and preserved English text"
+        )
+        points = chinese
+    else:
+        points = [point for _, _, table_points in candidates for point in table_points]
+        if chinese and english:
+            notices.append(
+                f"round {round_number}: Chinese/English scoring tables did not share the same ordered IDs; "
+                "retained all criteria before point_id disambiguation"
+            )
+    return ensure_unique_point_ids(points, notices, f"round {round_number}")
 
 
 def section_for_round(text: str, round_number: int) -> str:
@@ -239,13 +322,19 @@ def prompt_text(root: Path, number: int) -> str:
     return candidates[0].read_text(encoding="utf-8", errors="replace")
 
 
-def scoring_for(root: Path, fmt: str, round_number: int) -> tuple[list[dict], str, str]:
+def scoring_for(
+    root: Path,
+    fmt: str,
+    round_number: int,
+    warnings: list[str] | None = None,
+) -> tuple[list[dict], str, str]:
+    notices = warnings if warnings is not None else []
     if fmt in {"cafe", "selfcontained"}:
         if fmt == "selfcontained":
             cumulative = next(iter(root.glob("final_cumulative_evaluation*.md")), None)
             if cumulative:
                 all_points = score_points_from_markdown(
-                    cumulative.read_text(encoding="utf-8", errors="replace"), round_number,
+                    cumulative.read_text(encoding="utf-8", errors="replace"), round_number, notices,
                 )
                 points = [point for point in all_points if point["point_id"].lower().startswith(f"c{round_number}_")]
                 if points:
@@ -262,7 +351,7 @@ def scoring_for(root: Path, fmt: str, round_number: int) -> tuple[list[dict], st
         paths = sorted((root / "scores").glob("score_*.md"))
         source = paths[0] if paths else None
         text = section_for_round(source.read_text(encoding="utf-8", errors="replace"), round_number) if source else ""
-    points = score_points_from_markdown(text, round_number)
+    points = score_points_from_markdown(text, round_number, notices)
     if not points:
         points = [{
             "id": f"r{round_number}-01", "point_id": f"r{round_number}-01", "position": 0,
@@ -345,8 +434,11 @@ def convert(root: Path, output: Path, fmt: str) -> Path:
     round_numbers = sorted({int(round_dir.name[2:]) for _, _, rounds, _ in specs for round_dir in rounds})
     rounds_doc = []
     report_rounds = []
+    warnings: list[str] = []
     for position, number in enumerate(round_numbers):
-        points, scoring_source, confidence = scoring_for(root, detected, number)
+        round_warnings: list[str] = []
+        points, scoring_source, confidence = scoring_for(root, detected, number, round_warnings)
+        warnings.extend(round_warnings)
         rounds_doc.append({
             "id": f"round-{number}", "position": position,
             "turn_type": "build" if number == 1 else "modify",
@@ -356,13 +448,15 @@ def convert(root: Path, output: Path, fmt: str) -> Path:
             "round": number, "source": scoring_source, "confidence": confidence,
             "points": len(points),
             "source_missing": confidence == "fallback",
-            "warning": "Source scoring points missing; generated one placeholder" if confidence == "fallback" else None,
+            "warnings": round_warnings,
+            "warning": "Source scoring points missing; generated one placeholder" if confidence == "fallback" else ("; ".join(round_warnings) or None),
         })
     builds = []
     entry_fallbacks = []
     model_round_sets = {model_name: [int(path.name[2:]) for path in rounds] for model_name, _, rounds, _ in specs}
     unique_round_sets = {tuple(numbers) for numbers in model_round_sets.values()}
-    warnings = [] if len(unique_round_sets) == 1 else [f"Cross-model round mismatch: {model_round_sets}"]
+    if len(unique_round_sets) != 1:
+        warnings.append(f"Cross-model round mismatch: {model_round_sets}")
     for build_number, (model_name, _, source_rounds, shared_assets) in enumerate(specs, 1):
         model_slug = f"{build_number:03d}-{slug(model_name)}"
         build_root = task_dir / "builds" / model_slug
