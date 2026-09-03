@@ -393,6 +393,7 @@ class ZcodeConcurrencyTests(unittest.TestCase):
             client.request = AsyncMock(return_value={})
             client._snapshot = AsyncMock(return_value={})
             client.cancel = AsyncMock()
+            client.force_close_session = AsyncMock()
             with (
                 patch.object(zcode, "settings", SimpleNamespace(zcode_tool_timeout_seconds=30)),
                 patch.object(zcode, "POLL_INTERVAL_SECONDS", 0),
@@ -408,12 +409,163 @@ class ZcodeConcurrencyTests(unittest.TestCase):
                         inactivity_seconds=300,
                         hard_cap_seconds=600,
                     )
-            return caught.exception, client.cancel
+            return caught.exception, client.cancel, client.force_close_session
 
-        error, cancel = asyncio.run(exercise())
+        error, cancel, force_close = asyncio.run(exercise())
         self.assertEqual(error.code, "wall_timeout")
         self.assertIn("call-1", str(error))
         cancel.assert_awaited_once_with("sess-fixture")
+        force_close.assert_awaited_once_with("sess-fixture")
+
+    def test_tool_watchdog_accepts_official_tool_call_lifecycle_events(self):
+        async def exercise():
+            client = zcode.ZcodeClient.__new__(zcode.ZcodeClient)
+            client._lane_locks = {}
+            client._active_sessions = set()
+            client._runtime_model = {"model": {"providerId": "provider", "modelId": "GLM-5.3-Flash"}}
+            event_batches = [
+                [],
+                [
+                    {
+                        "type": "turn.started",
+                        "seq": 1,
+                        "turnId": "turn-1",
+                        "payload": {"inputId": "arena-attempt"},
+                    },
+                    {
+                        "type": "tool.call.started",
+                        "seq": 2,
+                        "turnId": "turn-1",
+                        "toolCallId": "call-1",
+                    },
+                ],
+                [
+                    {
+                        "type": "tool.call.completed",
+                        "seq": 3,
+                        "turnId": "turn-1",
+                        "toolCallId": "call-1",
+                    },
+                    {
+                        "type": "turn.completed",
+                        "seq": 4,
+                        "turnId": "turn-1",
+                        "payload": {
+                            "inputId": "arena-attempt",
+                            "response": "done",
+                            "resultType": "success",
+                            "tokenCount": 1,
+                        },
+                    },
+                ],
+            ]
+
+            async def ensure_session(lane_id, workspace, state_directory):
+                return "sess-fixture"
+
+            async def events(session_id, after_seq=None):
+                return event_batches.pop(0) if event_batches else []
+
+            client.ensure_session = ensure_session
+            client._events = events
+            client.request = AsyncMock(return_value={})
+            client._snapshot = AsyncMock(return_value={"projection": {}})
+            client.cancel = AsyncMock()
+            client.force_close_session = AsyncMock()
+            with patch.object(zcode, "POLL_INTERVAL_SECONDS", 0):
+                return await client.run_round(
+                    lane_id="lane",
+                    attempt_id="attempt",
+                    workspace=Path.cwd(),
+                    state_directory=Path.cwd(),
+                    prompt="fixture",
+                    inactivity_seconds=300,
+                    hard_cap_seconds=600,
+                ), client.cancel, client.force_close_session
+
+        turn, cancel, force_close = asyncio.run(exercise())
+        self.assertTrue(turn.succeeded)
+        cancel.assert_not_awaited()
+        force_close.assert_not_awaited()
+
+    def test_task_output_wait_is_not_misclassified_as_a_stuck_tool(self):
+        async def exercise():
+            client = zcode.ZcodeClient.__new__(zcode.ZcodeClient)
+            client._lane_locks = {}
+            client._active_sessions = set()
+            client._runtime_model = {"model": {"providerId": "provider", "modelId": "GLM-5.3-Flash"}}
+            event_batches = [
+                [],
+                [
+                    {
+                        "type": "turn.started",
+                        "seq": 1,
+                        "turnId": "turn-1",
+                        "payload": {"inputId": "arena-attempt"},
+                    },
+                    {
+                        "type": "tool.updated",
+                        "seq": 2,
+                        "turnId": "turn-1",
+                        "payload": {
+                            "kind": "started",
+                            "toolCallId": "call-task-output",
+                            "toolName": "TaskOutput",
+                        },
+                    },
+                ],
+                [],
+                [
+                    {
+                        "type": "turn.completed",
+                        "seq": 3,
+                        "turnId": "turn-1",
+                        "payload": {
+                            "inputId": "arena-attempt",
+                            "response": "done",
+                            "resultType": "success",
+                            "tokenCount": 1,
+                        },
+                    },
+                ],
+            ]
+
+            async def ensure_session(lane_id, workspace, state_directory):
+                return "sess-fixture"
+
+            async def events(session_id, after_seq=None):
+                return event_batches.pop(0) if event_batches else []
+
+            client.ensure_session = ensure_session
+            client._events = events
+            client.request = AsyncMock(return_value={})
+            client._snapshot = AsyncMock(return_value={"projection": {}})
+            client.cancel = AsyncMock()
+            client.force_close_session = AsyncMock()
+            clock = {"calls": 0}
+
+            def monotonic():
+                clock["calls"] += 1
+                return 601.0 if clock["calls"] >= 5 else 0.0
+
+            with (
+                patch.object(zcode, "POLL_INTERVAL_SECONDS", 0),
+                patch.object(zcode.time, "monotonic", side_effect=monotonic),
+            ):
+                return await client.run_round(
+                    lane_id="lane",
+                    attempt_id="attempt",
+                    workspace=Path.cwd(),
+                    state_directory=Path.cwd(),
+                    prompt="fixture",
+                    inactivity_seconds=1000,
+                    hard_cap_seconds=2000,
+                ), client.cancel, client.force_close_session
+
+        turn, cancel, force_close = asyncio.run(exercise())
+        self.assertTrue(turn.succeeded)
+        cancel.assert_not_awaited()
+        force_close.assert_not_awaited()
 
 
 class ZcodeProcessTests(unittest.TestCase):

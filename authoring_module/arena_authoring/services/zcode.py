@@ -39,7 +39,7 @@ log = logging.getLogger(__name__)
 POLL_INTERVAL_SECONDS = 0.5
 PROTOCOL_TIMEOUT_SECONDS = 60.0
 PROTOCOL_LINE_LIMIT_BYTES = 32 * 1024 * 1024
-EVENT_LIMIT = 2000
+EVENT_LIMIT = 20000
 TRACE_TEXT_CAP = 800
 RUNTIME_API_KEY_ENV = "ARENA_ZCODE_RUNTIME_API_KEY"
 DEFAULT_CONFIG_PATH = Path("~/.zcode/cli/config.json")
@@ -66,7 +66,12 @@ DEFAULT_BROWSER_EXECUTABLES = (
     Path("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
 )
 DEFAULT_ZCODE_TOOL_TIMEOUT_SECONDS = 600
-DEFAULT_ZCODE_TURN_HARD_CAP_SECONDS = 7200
+DEFAULT_ZCODE_TURN_HARD_CAP_SECONDS = 9000
+# ``TaskOutput`` waits on an agent-owned background process.  The official
+# app-server does not project its eventual completion as a ``tool.updated``
+# result, so the generic tool watchdog would mistake a healthy 10-minute wait
+# for a stuck call.  The turn inactivity/hard-cap watchdogs still bound it.
+WATCHDOG_EXEMPT_TOOL_NAMES = frozenset({"TaskOutput"})
 
 
 class ZcodeError(RuntimeError):
@@ -957,20 +962,51 @@ class ZcodeClient:
                         row = normalize_trace_event(event)
                         if row is not None:
                             trace_rows.append(row)
-                        if event.get("type") == "tool.updated":
+                        event_type = event.get("type")
+                        tool_name = None
+                        if event_type == "tool.updated":
                             event_payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
                             tool_id = event_payload.get("toolCallId")
                             tool_kind = event_payload.get("kind")
-                            if isinstance(tool_id, str) and tool_kind in {"scheduled", "started", "progress"}:
-                                tool_started.setdefault(tool_id, time.monotonic())
-                            elif isinstance(tool_id, str) and tool_kind in {"result", "failed", "error", "completed"}:
-                                tool_started.pop(tool_id, None)
+                            tool_name = event_payload.get("toolName")
+                        elif event_type in {
+                            "tool.call.started",
+                            "tool.call.completed",
+                            "tool.call.failed",
+                            "tool.call.error",
+                        }:
+                            # The official app-server emits these lifecycle rows in
+                            # addition to (and for some background tools instead of)
+                            # the legacy ``tool.updated`` projection.  Treat both
+                            # shapes identically so a completed TaskOutput/Bash call
+                            # cannot remain in the watchdog's active-tool set.
+                            event_payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+                            context = event.get("context") if isinstance(event.get("context"), dict) else {}
+                            tool_id = event.get("toolCallId") or event_payload.get("toolCallId") or context.get("toolCallId")
+                            tool_kind = {
+                                "tool.call.started": "started",
+                                "tool.call.completed": "completed",
+                                "tool.call.failed": "failed",
+                                "tool.call.error": "error",
+                            }[event_type]
+                            tool_name = event.get("toolName") or event_payload.get("toolName") or context.get("toolName")
+                        else:
+                            tool_id = tool_kind = None
+                        if (
+                            isinstance(tool_id, str)
+                            and tool_kind in {"scheduled", "started", "progress"}
+                            and tool_name not in WATCHDOG_EXEMPT_TOOL_NAMES
+                        ):
+                            tool_started.setdefault(tool_id, time.monotonic())
+                        elif isinstance(tool_id, str) and tool_kind in {"result", "failed", "error", "completed"}:
+                            tool_started.pop(tool_id, None)
                         if self._matches_turn(event, input_id, turn_id) and event.get("type") in {
                             "turn.completed", "turn.failed",
                         }:
                             terminal = event
                         if event.get("type") in {"permission.requested", "userInput.requested"} and self._matches_turn(event, input_id, turn_id):
                             await self.cancel(session_id)
+                            await self.force_close_session(session_id)
                             raise ZcodeError("zcode_interaction_required", "ZCode requested interactive input during a batch round")
                     now = time.monotonic()
                     if terminal is not None:
@@ -985,19 +1021,23 @@ class ZcodeClient:
                     )
                     if expired_tool is not None:
                         await self.cancel(session_id)
+                        await self.force_close_session(session_id)
                         raise ZcodeError(
                             "wall_timeout",
                             f"ZCode tool call {expired_tool} exceeded the {tool_timeout_seconds:.0f}s hard timeout",
                         )
                     if now - last_activity > inactivity_seconds:
                         await self.cancel(session_id)
+                        await self.force_close_session(session_id)
                         raise ZcodeError("wall_timeout", f"ZCode session showed no event progress for {inactivity_seconds:.0f}s")
                     if now - started > hard_cap_seconds:
                         await self.cancel(session_id)
+                        await self.force_close_session(session_id)
                         raise ZcodeError("turn_hard_cap", f"ZCode turn exceeded the {hard_cap_seconds:.0f}s hard cap")
                     await asyncio.sleep(POLL_INTERVAL_SECONDS)
             except asyncio.CancelledError:
                 await self.cancel(session_id)
+                await self.force_close_session(session_id)
                 raise
 
             payload = terminal.get("payload") if isinstance(terminal.get("payload"), dict) else {}
@@ -1035,6 +1075,28 @@ class ZcodeClient:
     async def cancel(self, session_id: str) -> None:
         with contextlib.suppress(ZcodeError):
             await self.request("session/stop", {"sessionId": session_id})
+
+    async def force_close_session(self, session_id: str) -> None:
+        """Abort a detached legacy ``session/send`` and release its runtime.
+
+        The compatibility ``session/stop`` method only sees the legacy
+        ``activeAbortController``.  ``session/send`` is fire-and-forget in
+        current ZCode builds, so that controller can already be cleared while
+        the actual foreground execution is still running.  Closing the
+        persisted session invokes ZCode's runtime shutdown path and prevents a
+        hard-capped attempt from continuing to consume model/tool resources.
+        ``expectedPersistence`` keeps the durable conversation available for a
+        later ``session/resume``.
+        """
+        with contextlib.suppress(ZcodeError, asyncio.TimeoutError):
+            await asyncio.wait_for(
+                self.request(
+                    "session/close",
+                    {"sessionId": session_id, "expectedPersistence": "immediate"},
+                ),
+                timeout=5,
+            )
+        self._active_sessions.discard(session_id)
 
     async def close(self) -> None:
         # Stop persisted sessions before killing the transport.  This gives

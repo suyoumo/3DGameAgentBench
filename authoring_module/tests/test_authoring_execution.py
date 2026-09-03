@@ -488,6 +488,9 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
             self.assertEqual(terminal["status"], "succeeded")
 
         self.assertEqual(len(observed), 3)
+        # The execution layer must pass through the configured native-turn cap;
+        # an old two-hour clamp caused legitimate official ZCode turns to fail.
+        self.assertTrue(all(item["hard_cap_seconds"] > 2 * 3600 for item in observed))
         self.assertIn("ZCODE-EXACT-FIRST-MESSAGE", observed[0]["prompt"])
         self.assertIn("Continue the interrupted turn", observed[1]["prompt"])
         self.assertTrue(observed[1]["attempt_id"].endswith("-retry-1"))
