@@ -520,16 +520,18 @@ async def shutdown_dsh_web_service() -> None:
     await _manager.shutdown()
 
 
-def lane_session_id(lane_id: str) -> str:
+def lane_session_id(lane_id: str, session_branch_id: str = "") -> str:
     """Deterministic dsh session id: rounds and restarts resume one conversation.
 
     ``DSH_SESSION_GENERATION`` bumps the session for every lane at once — used
     when a gateway model switch makes old (e.g. vision-carrying) histories
     unreadable by the new model. The prior generation's session stays on disk
-    untouched for reference.
+    untouched for reference. ``session_branch_id`` further branches the id per
+    native-session branch when the caller provides one.
     """
     import os
 
     generation = os.environ.get("DSH_SESSION_GENERATION", "").strip()
     suffix = f"-gen{generation}" if generation else ""
-    return f"session-arena-{lane_id}{suffix}"
+    branch = f"-{session_branch_id}" if session_branch_id else ""
+    return f"session-arena-{lane_id}{branch}{suffix}"
