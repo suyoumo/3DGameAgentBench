@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3DGameAgentBench 人工标注器</title>
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+    <header>
+        <h1>3DGameAgentBench 人工标注器</h1>
+        <p>独立标注工作台</p>
+    </header>
+    <main>
+        <section id="annotation-section">
+            <div class="annotation-header">
+                <div>
+                    <p class="eyebrow">MANUAL REVIEW V2</p>
+                    <h2>人工标注</h2>
+                    <p class="section-desc">导入跑题器产物，逐轮试玩并按评分点记录判定与证据。</p>
+                </div>
+                <div class="annotation-annotator">
+                    <label for="annotation-annotator">标注员姓名</label>
+                    <input id="annotation-annotator" type="text" placeholder="必填，自动保存在本机">
+                </div>
+            </div>
+            <div class="annotation-import">
+                <input id="annotation-zip" type="file" accept=".zip,application/zip">
+                <button id="annotation-import-btn" class="primary">上传并导入 zip</button>
+                <button id="annotation-scan-btn">重新扫描 data/annotation_packs</button>
+                <button id="annotation-export-btn" disabled>导出 JSON</button>
+                <button id="annotation-export-bundle-btn" disabled>导出压缩包（含证据）</button>
+                <span class="annotation-export-hint">含原始截图/录屏，视频较多时可能超过几十 MB</span>
+                <span id="annotation-status" role="status"></span>
+            </div>
+            <details id="annotation-export-scope" class="annotation-export-scope" open>
+                <summary><strong>选择导出题目</strong><span id="annotation-export-count">请选择数据包</span></summary>
+                <div class="annotation-export-scope-actions">
+                    <button type="button" data-export-select="all">全选</button>
+                    <button type="button" data-export-select="none">全不选</button>
+                    <button type="button" data-export-select="started">只选已开始的</button>
+                    <span id="annotation-export-scope-hint">填写标注员姓名后显示每题完成度</span>
+                </div>
+                <div id="annotation-export-task-list" class="annotation-export-task-list"></div>
+            </details>
+            <div class="annotation-progress">
+                <div class="progress-track"><div id="annotation-progress-fill" class="progress-fill"></div></div>
+                <span id="annotation-progress-label">请选择数据包</span>
+            </div>
+            <div id="annotation-objective-panel" class="annotation-workspace">
+                <aside class="annotation-sidebar">
+                    <label>数据包<select id="annotation-pack"><option value="">请选择</option></select></label>
+                    <label>任务<select id="annotation-task"><option value="">请选择</option></select></label>
+                    <label>模型<select id="annotation-model"><option value="">请选择</option></select></label>
+                    <div id="annotation-rounds" class="annotation-rounds"></div>
+                </aside>
+                <div class="annotation-main">
+                    <div class="annotation-preview-head">
+                        <strong id="annotation-preview-title">选择任务、模型和轮次</strong>
+                        <div class="annotation-preview-actions">
+                            <div class="annotation-size-presets" role="group" aria-label="游戏画面大小">
+                                <button type="button" data-size="small">小</button>
+                                <button type="button" data-size="medium">中</button>
+                                <button type="button" data-size="large">大</button>
+                                <button type="button" data-size="fluid">全宽</button>
+                            </div>
+                            <button id="annotation-load-btn" disabled>▶ 加载游戏</button>
+                            <button id="annotation-open-btn" disabled>↗ 新标签页评分</button>
+                            <button id="annotation-fullscreen-btn" disabled>⛶ 全屏</button>
+                        </div>
+                    </div>
+                    <div id="annotation-game-shell" class="annotation-game-shell" data-size="medium">
+                        <div id="annotation-preview" class="annotation-preview">
+                            <div class="preview-placeholder"><span class="preview-hint">游戏按需加载，评分点可在右侧逐条选择。</span></div>
+                        </div>
+                        <div id="annotation-resize-handle" class="annotation-resize-handle" role="separator" aria-label="拖拽调整游戏高度" aria-orientation="horizontal" tabindex="0"><span>拖拽调整高度</span></div>
+                    </div>
+                </div>
+                <aside class="annotation-scoring">
+                    <div class="annotation-score-head">
+                        <h3>本轮评分点</h3>
+                        <span id="annotation-round-progress"></span>
+                    </div>
+                    <div id="annotation-points"><p class="loading">请选择轮次。</p></div>
+                </aside>
+            </div>
+            <div id="annotation-subjective-panel" class="annotation-subjective">
+                <div class="annotation-subjective-head">
+                    <div>
+                        <p class="eyebrow">FINAL TASK REVIEW</p>
+                        <h3>本题主观评分（对末轮产物，跨模型横向比较）</h3>
+                        <p>完成上方各模型逐轮客观评分后，在这里补充本题的整体体验；未完成客观部分也可以先填写。</p>
+                        <p id="annotation-objective-completion" class="subjective-objective-hint">正在读取客观完成度…</p>
+                    </div>
+                    <span id="annotation-subjective-status"></span>
+                </div>
+                <div id="annotation-subjective-form"><p class="loading">请选择数据包和任务。</p></div>
+            </div>
+        </section>
+    </main>
+    <script src="/app.js"></script>
+</body>
+</html>
