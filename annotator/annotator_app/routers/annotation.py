@@ -215,20 +215,41 @@ def _parse_pack(pack_dir: Path, pack_id: str) -> list[dict]:
             if not isinstance(points, list):
                 raise ValueError(f"{task_id}: scoring_points must be a list")
             normalized_points = []
+            point_id_counts: dict[str, int] = {}
+            used_point_ids: set[str] = set()
+            coordinate_warnings: list[str] = []
             for point_index, point in enumerate(points):
                 if not isinstance(point, dict):
                     raise ValueError(f"{task_id}: scoring point {point_index + 1} is not an object")
                 point_id = str(point.get("point_id") or point.get("id") or "")
                 if not point_id:
                     raise ValueError(f"{task_id}: scoring point without an id")
-                normalized_points.append({
-                    "id": str(point.get("id") or point_id),
+                original_point_id = point_id
+                point_id_counts[original_point_id] = point_id_counts.get(original_point_id, 0) + 1
+                if point_id_counts[original_point_id] > 1 or point_id in used_point_ids:
+                    suffix = point_id_counts[original_point_id]
+                    point_id = f"{original_point_id}#{suffix}"
+                    while point_id in used_point_ids:
+                        suffix += 1
+                        point_id = f"{original_point_id}#{suffix}"
+                    point_id_counts[original_point_id] = suffix
+                    coordinate_warnings.append(
+                        f"{task_id} round {index + 1}: duplicate point_id {original_point_id!r} "
+                        f"was imported as {point_id!r}"
+                    )
+                used_point_ids.add(point_id)
+                normalized_point = {
+                    "id": point_id if point_id != original_point_id else str(point.get("id") or point_id),
                     "point_id": point_id,
                     "position": int(point.get("position", point_index)),
                     "category": str(point.get("category") or "new"),
                     "operation": str(point.get("operation") or ""),
                     "expected_result": str(point.get("expected_result") or ""),
-                })
+                }
+                for translated_field in ("operation_en", "expected_result_en"):
+                    if point.get(translated_field):
+                        normalized_point[translated_field] = str(point[translated_field])
+                normalized_points.append(normalized_point)
             normalized_rounds.append({
                 "id": str(raw_round.get("id") or f"round-{index + 1}"),
                 "position": int(raw_round.get("position", index)),
@@ -236,6 +257,7 @@ def _parse_pack(pack_dir: Path, pack_id: str) -> list[dict]:
                 "turn_type": str(raw_round.get("turn_type") or ""),
                 "prompt": str(raw_round.get("prompt") or ""),
                 "scoring_points": normalized_points,
+                "coordinate_warnings": coordinate_warnings,
             })
 
         builds: list[dict] = []
@@ -302,6 +324,15 @@ def _add_annotation_tasks(db: AsyncSession, pack_id: str, tasks: list[dict]) -> 
             rounds_json=task["rounds"],
             builds_json=task["builds"],
         ))
+
+
+def _coordinate_warnings(tasks: list[dict]) -> list[str]:
+    return list(dict.fromkeys(
+        warning
+        for task in tasks
+        for round_data in task["rounds"]
+        for warning in round_data.get("coordinate_warnings", [])
+    ))
 
 
 def _parsed_coordinates(tasks: list[dict]) -> set[tuple[str, str, int, str]]:
@@ -555,8 +586,11 @@ async def import_zip(file: UploadFile = File(...), db: AsyncSession = Depends(ge
             raise HTTPException(400, _unsupported_standard_pack_message(destination))
         marker = {"id": pack_id, "original_filename": file.filename, "sha256": sha256}
         (destination / PACK_MARKER).write_text(json.dumps(marker, ensure_ascii=False, indent=2), encoding="utf-8")
+        parsed_tasks = _parse_pack(destination, pack_id)
         pack = await _register_pack(db, destination, pack_id, file.filename, sha256)
-        return await _pack_payload(db, pack, detail=True)
+        payload = await _pack_payload(db, pack, detail=True)
+        payload["warnings"] = _coordinate_warnings(parsed_tasks)
+        return payload
     except HTTPException:
         shutil.rmtree(destination, ignore_errors=True)
         raise
@@ -574,6 +608,7 @@ async def scan_packs(db: AsyncSession = Depends(get_db)):
     registered: list[str] = []
     updated: list[dict] = []
     skipped: list[dict] = []
+    warnings: list[dict] = []
     for directory in sorted(path for path in PACKS_DIR.iterdir() if path.is_dir()):
         try:
             marker_path = directory / PACK_MARKER
@@ -582,6 +617,9 @@ async def scan_packs(db: AsyncSession = Depends(get_db)):
             fingerprint = _metadata_sha(directory)
             sha256 = str(marker.get("sha256") or fingerprint)
             filename = str(marker.get("original_filename") or directory.name)
+            parsed_tasks = _parse_pack(directory, pack_id)
+            for warning in _coordinate_warnings(parsed_tasks):
+                warnings.append({"directory": directory.name, "pack_id": pack_id, "warning": warning})
             existing = await db.get(AnnotationPack, pack_id)
             if existing is None:
                 pack = await _register_pack(db, directory, pack_id, filename, sha256)
@@ -592,7 +630,7 @@ async def scan_packs(db: AsyncSession = Depends(get_db)):
                 skipped.append({"directory": directory.name, "reason": f"unchanged pack {pack_id}"})
                 continue
 
-            tasks = _parse_pack(directory, pack_id)
+            tasks = parsed_tasks
             valid_coordinates = _parsed_coordinates(tasks)
             verdicts = (await db.execute(select(AnnotationVerdict).where(
                 AnnotationVerdict.pack_id == pack_id,
@@ -622,7 +660,7 @@ async def scan_packs(db: AsyncSession = Depends(get_db)):
         except (ValueError, OSError) as exc:
             await db.rollback()
             skipped.append({"directory": directory.name, "reason": str(exc)})
-    return {"registered": registered, "updated": updated, "skipped": skipped}
+    return {"registered": registered, "updated": updated, "skipped": skipped, "warnings": warnings}
 
 
 @router.get("/packs")

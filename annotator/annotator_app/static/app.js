@@ -987,7 +987,8 @@ document.getElementById('annotation-import-btn').addEventListener('click', async
     try {
         const pack = await annotationJson(`${API}/api/annotation/import-zip`, {method: 'POST', body: form});
         await loadAnnotationPacks(pack.id);
-        annotationStatus(`导入成功：${pack.task_count} 题，${pack.model_count} 个模型`);
+        const warnings = pack.warnings || [];
+        annotationStatus(`导入成功：${pack.task_count} 题，${pack.model_count} 个模型${warnings.length ? `；坐标告警 ${warnings.length} 条：${warnings.join('；')}` : ''}`, warnings.length > 0);
     } catch (error) { annotationStatus(`导入失败：${error.message}`, true); }
     finally { button.disabled = false; }
 });
@@ -997,7 +998,8 @@ document.getElementById('annotation-scan-btn').addEventListener('click', async (
         const result = await annotationJson(`${API}/api/annotation/scan`, {method: 'POST'});
         await loadAnnotationPacks(result.registered[0] || null);
         const orphaned = (result.updated || []).reduce((sum, item) => sum + item.orphaned_verdicts, 0);
-        annotationStatus(`扫描完成：新增 ${result.registered.length}，更新 ${(result.updated || []).length}，跳过 ${result.skipped.length}${orphaned ? `；${orphaned} 条旧标注已失去评分点对应关系` : ''}`, orphaned > 0);
+        const warnings = result.warnings || [];
+        annotationStatus(`扫描完成：新增 ${result.registered.length}，更新 ${(result.updated || []).length}，跳过 ${result.skipped.length}${orphaned ? `；${orphaned} 条旧标注已失去评分点对应关系` : ''}${warnings.length ? `；坐标告警 ${warnings.length} 条：${warnings.map(item => item.warning).join('；')}` : ''}`, orphaned > 0 || warnings.length > 0);
     } catch (error) { annotationStatus(`扫描失败：${error.message}`, true); }
 });
 function annotationExportQuery() {

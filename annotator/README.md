@@ -92,4 +92,6 @@ python3 -m venv .venv
 .venv/bin/python scripts/convert_asset_pack.py SOURCE_DIR OUTPUT_DIR --format auto
 ```
 
+转换器会保证每轮 `point_id` 唯一：明确标有中文/English 小节且 ID 顺序一致的双语评分表优先保留中文，并把英文写入 `operation_en` / `expected_result_en`；其他重复 ID 会追加 `#2` 等后缀。所有选择或消歧都会写入 `conversion-report.json` 的 `warnings`。导入和重新扫描还会再检查一次并在页面显示坐标告警，避免判定静默覆盖。
+
 配置项：`ANNOTATOR_DATA_DIR`、`ANNOTATOR_SERVER_HOST`、`ANNOTATOR_SERVER_PORT`、`ANNOTATOR_PREVIEW_HOST`、`ANNOTATOR_PREVIEW_PORT`、`ANNOTATOR_PREVIEW_ORIGIN`。端口也兼容旧的 `ARENA_SERVER_PORT` / `ARENA_PREVIEW_PORT` 环境变量。

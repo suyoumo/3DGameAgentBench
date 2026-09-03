@@ -48,6 +48,50 @@ def test_markdown_table_scoring_points():
     assert points[1]["category"] == "remove"
 
 
+def test_bilingual_scoring_prefers_chinese_and_preserves_english():
+    warnings = []
+    text = """
+## 中文评分标准
+| # | 评分点 | 怎么算对 |
+|---|---|---|
+| 1 | 顾客展示 | 顾客头顶展示气泡 |
+| 2 | 收费计数 | 金额正确累加 |
+
+## English Evaluation Criteria
+| # | Criterion | Pass condition |
+|---|---|---|
+| 1 | Customer display | Bubble appears above customer |
+| 2 | Payment counter | Payment total increments correctly |
+"""
+    points = converter.score_points_from_markdown(text, 1, warnings)
+    assert [point["point_id"] for point in points] == ["1", "2"]
+    assert [point["operation"] for point in points] == ["顾客展示", "收费计数"]
+    assert points[0]["operation_en"] == "Customer display"
+    assert points[0]["expected_result_en"] == "Bubble appears above customer"
+    assert warnings == [
+        "round 1: matching bilingual scoring tables detected; selected Chinese criteria (2 points) and preserved English text"
+    ]
+
+
+def test_duplicate_point_ids_are_disambiguated_and_reported(tmp_path):
+    source = tmp_path / "cafe"
+    write(source / "rouds" / "cp1" / "index.html", "<canvas></canvas>")
+    write(source / "kimi_k3" / "rouds" / "cp1" / "index.html", "<canvas></canvas>")
+    write(source / "c1_evaluation.md", """
+## 中文评分标准
+| # | 评分点 | 怎么算对 |
+|---|---|---|
+| 1 | 首个检查 | 首个结果正确 |
+| 1 | 第二个检查 | 第二个结果正确 |
+""")
+    task_dir = converter.convert(source, tmp_path / "output", "cafe")
+    rounds = json.loads((task_dir / "rounds-and-scoring.json").read_text())
+    assert [point["point_id"] for point in rounds["rounds"][0]["scoring_points"]] == ["1", "1#2"]
+    report = json.loads((task_dir / "conversion-report.json").read_text())
+    assert any("duplicate point_id values were disambiguated (1->1#2)" in warning for warning in report["warnings"])
+    assert any("duplicate point_id values were disambiguated" in warning for warning in report["rounds"][0]["warnings"])
+
+
 def test_task_slug_is_readable_and_stable():
     assert converter.task_slug("求生之路") == "left-4-dead"
     assert converter.task_slug("另一个中文题目").startswith("task-")

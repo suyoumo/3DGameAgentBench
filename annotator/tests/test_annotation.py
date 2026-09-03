@@ -44,7 +44,7 @@ def annotation_clients(tmp_path, monkeypatch):
         asyncio.run(engine.dispose())
 
 
-def sample_zip(*, task_names: tuple[str, ...] = ("task_demo",)) -> bytes:
+def sample_zip(*, task_names: tuple[str, ...] = ("task_demo",), duplicate_points: bool = False) -> bytes:
     build = "001-model-demo"
     package = {
         "format": "arena-authoring-task-package",
@@ -57,6 +57,11 @@ def sample_zip(*, task_names: tuple[str, ...] = ("task_demo",)) -> bytes:
             "category": "new", "operation": "Press W", "expected_result": "Player moves",
         }],
     }]}
+    if duplicate_points:
+        rounds["rounds"][0]["scoring_points"].append({
+            "id": "point-uuid-duplicate", "point_id": "r1-play", "position": 1,
+            "category": "new", "operation": "Press D", "expected_result": "Player turns",
+        })
     checkpoint = {"entry_path": "rounds/cp1/index.html", "round_position": 1}
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w") as archive:
@@ -113,6 +118,31 @@ def test_import_list_detail_and_duplicate(annotation_clients):
         files={"file": ("again.zip", sample_zip(), "application/zip")},
     )
     assert duplicate.status_code == 409
+
+
+def test_import_and_scan_report_and_disambiguate_duplicate_point_ids(annotation_clients):
+    client, _, packs_dir, _ = annotation_clients
+    imported = client.post(
+        "/api/annotation/import-zip",
+        files={"file": ("duplicates.zip", sample_zip(duplicate_points=True), "application/zip")},
+    )
+    assert imported.status_code == 200, imported.text
+    payload = imported.json()
+    points = payload["tasks"][0]["models"][0]["rounds"][0]["scoring_points"]
+    assert [point["point_id"] for point in points] == ["r1-play", "r1-play#2"]
+    assert payload["warnings"] == [
+        "task_demo round 1: duplicate point_id 'r1-play' was imported as 'r1-play#2'"
+    ]
+
+    pack_id = payload["id"]
+    scan = client.post("/api/annotation/scan")
+    assert scan.status_code == 200, scan.text
+    assert scan.json()["warnings"] == [{
+        "directory": pack_id,
+        "pack_id": pack_id,
+        "warning": "task_demo round 1: duplicate point_id 'r1-play' was imported as 'r1-play#2'",
+    }]
+    assert (packs_dir / pack_id).is_dir()
 
 
 def test_preview_game_assets_recorder_and_traversal(annotation_clients):
