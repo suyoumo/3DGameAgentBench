@@ -123,6 +123,28 @@ button:disabled { background: #222; color: #555; cursor: not-allowed; }
 .subjective-conclusion { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.7rem; }
 .subjective-conclusion .wide { grid-column: 1 / -1; }
 .annotation-no-evidence { color: #606b78; font-size: 0.68rem; }
+.annotation-session-panel { padding: 0.75rem; border-top: 1px solid #30343c; background: #121820; }
+.annotation-session-head { display: flex; align-items: start; justify-content: space-between; gap: 0.8rem; }
+.annotation-session-head strong { display: block; color: #d8e9fa; font-size: 0.82rem; }
+.annotation-session-head small { display: block; margin-top: 0.15rem; color: #7f91a5; font-size: 0.66rem; }
+#annotation-session-summary { color: #8fc5ff; font-size: 0.7rem; }
+.annotation-session-list { display: flex; flex-wrap: wrap; gap: 0.45rem; margin-top: 0.55rem; }
+.annotation-session-choice { display: flex; align-items: center; gap: 0.45rem; padding: 0.45rem 0.55rem; border: 1px solid #35465a; border-radius: 6px; background: #192330; }
+.annotation-session-choice button { padding: 0.25rem 0.45rem; font-size: 0.68rem; }
+.annotation-session-choice span { color: #aebdce; font-size: 0.7rem; }
+.annotation-clip-editor { margin-top: 0.7rem; padding: 0.65rem; border: 1px solid #38536e; border-radius: 7px; background: #0e141c; }
+.annotation-clip-editor[hidden] { display: none; }
+#annotation-session-player { display: block; width: 100%; max-height: 330px; background: #000; }
+.annotation-clip-fields { display: grid; grid-template-columns: minmax(120px, 1fr) auto minmax(120px, 1fr) auto; gap: 0.45rem; align-items: end; margin-top: 0.55rem; }
+.annotation-clip-fields label, .annotation-clip-note { color: #91a2b5; font-size: 0.68rem; }
+.annotation-clip-fields input, .annotation-clip-note input { margin-top: 0.2rem; }
+.annotation-clip-fields button, .annotation-clip-actions button { padding: 0.45rem 0.55rem; font-size: 0.7rem; }
+.annotation-clip-note { display: block; margin-top: 0.5rem; }
+.annotation-clip-actions { display: flex; align-items: center; justify-content: flex-end; gap: 0.4rem; margin-top: 0.55rem; }
+#annotation-clip-target { margin-right: auto; color: #8fc5ff; font-size: 0.7rem; }
+.annotation-clip-card { display: flex; align-items: center; gap: 0.35rem; padding: 0.35rem; border: 1px solid #3a5068; border-radius: 5px; background: #14202c; }
+.annotation-clip-card a { color: #8fc5ff; font-size: 0.7rem; text-decoration: none; }
+.annotation-clip-card button { padding: 0.2rem 0.35rem; font-size: 0.65rem; }
 @media (max-width: 1150px) {
     .annotation-workspace { grid-template-columns: 190px 1fr; }
     .annotation-scoring { grid-column: 1 / -1; min-height: 0; max-height: none; }

@@ -91,6 +91,43 @@ class AnnotationSubjective(Base):
     updated_at: Mapped[datetime] = mapped_column(default=_now, onupdate=_now)
 
 
+class AnnotationClip(Base):
+    __tablename__ = "annotation_clips"
+    __table_args__ = (
+        Index(
+            "ix_annotation_clip_point",
+            "pack_id",
+            "task_id",
+            "model_build",
+            "round_position",
+            "scoring_point_id",
+            "annotator_name",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    pack_id: Mapped[str] = mapped_column(String(64), ForeignKey("annotation_packs.id"), nullable=False)
+    task_id: Mapped[str] = mapped_column(String(200), nullable=False)
+    model_build: Mapped[str] = mapped_column(String(300), nullable=False)
+    round_position: Mapped[int] = mapped_column(Integer, nullable=False)
+    scoring_point_id: Mapped[str] = mapped_column(String(200), nullable=False)
+    annotator_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    source_evidence_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("annotation_evidence.id"), nullable=False
+    )
+    source_inputlog_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("annotation_evidence.id"), nullable=False
+    )
+    start_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    end_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    inputlog_path: Mapped[str] = mapped_column(String(1000), nullable=False)
+    frame_path: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    frame_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(default=_now)
+    updated_at: Mapped[datetime] = mapped_column(default=_now, onupdate=_now)
+
+
 class AnnotationEvidence(Base):
     __tablename__ = "annotation_evidence"
     __table_args__ = (

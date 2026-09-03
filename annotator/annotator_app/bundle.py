@@ -19,7 +19,13 @@ DIMENSION_LABELS = {
     "appeal": "吸引力",
 }
 VERDICT_LABELS = {"pass": "通过", "fail": "不通过", "unknown": "无法判断", None: "未评"}
-KIND_NAMES = {"screenshot": ("screenshot", ".png"), "video": ("video", ".webm"), "inputlog": ("input", ".json")}
+KIND_NAMES = {
+    "screenshot": ("screenshot", ".png"),
+    "video": ("video", ".webm"),
+    "inputlog": ("input", ".json"),
+    "session_video": ("session", ".webm"),
+    "session_inputlog": ("session-inputlog", ".json"),
+}
 
 
 def safe_segment(value: object, *, limit: int = 80) -> str:
@@ -126,6 +132,11 @@ def _copy_evidence(
     return source.stat().st_size, True
 
 
+def _timecode(value: object) -> str:
+    seconds = max(0, int(value or 0) // 1000)
+    return f"{seconds // 60:02d}:{seconds % 60:02d}"
+
+
 def _round_markdown(round_data: dict) -> str:
     lines = [
         f"# 第 {round_data['number']} 轮评分",
@@ -142,6 +153,12 @@ def _round_markdown(round_data: dict) -> str:
             evidence_links.append(
                 f"`{path.name}`（缺失）" if item.get("missing")
                 else f"[`{path.name}`](./{path.parent.name}/{path.name})"
+            )
+        for clip in point.get("clips", []):
+            round_source = str(clip.get("source_rel_path") or "").removeprefix("../")
+            evidence_links.append(
+                f"整场录像 [`{round_source}`](./{round_source}) "
+                f"的 {_timecode(clip.get('start_ms'))}–{_timecode(clip.get('end_ms'))}"
             )
         lines.extend([
             f"## {index:02d}. `{point['point_id']}`",
@@ -283,6 +300,28 @@ def create_annotation_bundle(payload: dict, *, output_dir: Path) -> tuple[Path, 
                     for round_data in model["rounds"]:
                         round_dir = model_dir / f"cp{round_data['number']}"
                         _write_text(archive, round_dir / "_prompt.md", f"# 第 {round_data['number']} 轮原始需求\n\n{round_data.get('prompt') or '（未提供原始需求文本）'}\n")
+                        session_dir = round_dir / "_session"
+                        session_map: dict[str, dict] = {}
+                        session_videos = [item for item in round_data.get("session_evidence", []) if item.get("kind") == "session_video"]
+                        session_logs = [item for item in round_data.get("session_evidence", []) if item.get("kind") == "session_inputlog"]
+                        for session_index, video in enumerate(sorted(session_videos, key=lambda item: (_parse_time(item.get("created_at")), item.get("id", ""))), 1):
+                            video_relative = session_dir / f"session-{session_index:02d}.webm"
+                            size, exists = _copy_evidence(archive, video, video_relative, quality_issues)
+                            evidence_bytes += size
+                            evidence_count += int(exists)
+                            missing_count += int(not exists)
+                            video_count += int(exists)
+                            video["session_rel_path"] = PurePosixPath(*video_relative.parts[1:]).as_posix()
+                            session_map[str(video.get("id"))] = video
+                            matching_logs = [item for item in session_logs if item.get("duration_ms") == video.get("duration_ms") and abs((_parse_time(item.get("created_at")) - _parse_time(video.get("created_at"))).total_seconds()) <= 10]
+                            if matching_logs:
+                                session_log = min(matching_logs, key=lambda item: abs((_parse_time(item.get("created_at")) - _parse_time(video.get("created_at"))).total_seconds()))
+                                log_relative = session_dir / f"session-{session_index:02d}-inputlog.json"
+                                log_size, log_exists = _copy_evidence(archive, session_log, log_relative, quality_issues)
+                                evidence_bytes += log_size
+                                evidence_count += int(log_exists)
+                                missing_count += int(not log_exists)
+                                session_logs.remove(session_log)
                         point_names = UniqueNames()
                         evaluated_in_round = 0
                         for point_index, point in enumerate(round_data["scoring_points"], 1):
@@ -301,7 +340,7 @@ def create_annotation_bundle(payload: dict, *, output_dir: Path) -> tuple[Path, 
                             if point.get("verdict") in {"fail", "unknown"} and not _substantive(point.get("note")):
                                 point_issues.append("备注不合格")
                                 quality_issues["严重"].add(f"`{point_ref}`：备注疑似过短或敷衍")
-                            if point.get("verdict") == "fail" and not original_evidence:
+                            if point.get("verdict") == "fail" and not original_evidence and not point.get("clips"):
                                 point_issues.append("不通过但无证据")
                                 quality_issues["严重"].add(f"`{point_ref}`：不通过但无证据")
                             if point.get("verdict") == "unknown" and point.get("note_category") == "其他" and len(str(point.get("note") or "").strip()) < 20:
@@ -323,8 +362,34 @@ def create_annotation_bundle(payload: dict, *, output_dir: Path) -> tuple[Path, 
                                         missing_count += int(not exists)
                                         video_count += int(exists and item.get("kind") == "video")
                                         has_available_evidence = has_available_evidence or exists
+                            for clip_index, clip in enumerate(point.get("clips", []), 1):
+                                source = session_map.get(str(clip.get("source_evidence_id")))
+                                if source:
+                                    source_path = PurePosixPath(source["session_rel_path"])
+                                    clip["source_rel_path"] = PurePosixPath("..", source_path.parent.name, source_path.name).as_posix()
+                                else:
+                                    clip["source_rel_path"] = "../_session/missing-session.webm"
+                                    quality_issues["严重"].add(f"`{point_ref}`：片段引用的整场录像缺失")
+                                clip["inputlog_rel_path"] = f"{clip_index:02d}-clip-input.json"
+                                clip["frame_rel_path"] = f"{clip_index:02d}-clip-frame.png" if clip.get("frame_abs_path") else None
+                                clip_input = {
+                                    "abs_path": clip.get("inputlog_abs_path"),
+                                    "source_abs_path": clip.get("inputlog_abs_path"),
+                                }
+                                input_size, input_exists = _copy_evidence(archive, clip_input, point_dir / clip["inputlog_rel_path"], quality_issues)
+                                evidence_bytes += input_size
+                                evidence_count += int(input_exists)
+                                missing_count += int(not input_exists)
+                                has_available_evidence = has_available_evidence or input_exists
+                                if clip.get("frame_abs_path"):
+                                    clip_frame = {"abs_path": clip.get("frame_abs_path"), "source_abs_path": clip.get("frame_abs_path")}
+                                    frame_size, frame_exists = _copy_evidence(archive, clip_frame, point_dir / clip["frame_rel_path"], quality_issues)
+                                    evidence_bytes += frame_size
+                                    evidence_count += int(frame_exists)
+                                    missing_count += int(not frame_exists)
+                            if original_evidence or point.get("clips"):
                                 _write_text(archive, point_dir / "verdict.json", json.dumps({key: value for key, value in point.items() if key != "evidence"}, ensure_ascii=False, indent=2))
-                            if point.get("verdict") == "fail" and original_evidence and not has_available_evidence:
+                            if point.get("verdict") == "fail" and (original_evidence or point.get("clips")) and not has_available_evidence:
                                 quality_issues["严重"].add(f"`{point_ref}`：不通过的证据文件全部缺失")
                                 point["bundle_issues"] = sorted(set(point["bundle_issues"] + ["证据文件全部缺失"]))
                         completion_rows.append({
@@ -451,7 +516,9 @@ def _recipient_readme(document: dict, root_name: str) -> str:
         "- `*-screenshot.png`：截图，可直接用图片查看器打开。",
         "- `*-video.webm`：原始录屏，可用现代浏览器或支持 WebM 的播放器打开，未转码。",
         "- `*-input.json`：与同序号录屏配对的键鼠操作日志；未配对时使用独立序号。",
-        "- `verdict.json`：单评分点的机读判定详情。",
+        "- `cpN/_session/session-NN.webm`：本轮整场录像，只存一份；评分点片段不会复制或切割视频。",
+        "- 评分点内的 `*-clip-input.json` / `*-clip-frame.png`：该时间片段真正切出的输入日志与起点截图。",
+        "- `verdict.json`：单评分点的机读判定详情；`clips` 中的 `source_rel_path + start_ms + end_ms` 指向应查看的整场录像区间。",
         "",
         "所有审核所需文字和证据均在本目录内，以相对路径引用；整个目录可移动到任意机器。`annotation.json` 中的 `source_abs_path`、`source_pack_root`、`source_evidence_root` 仅记录导出机器来源，跨机器无效，也不是审核依赖；实际证据一律使用 `rel_path`。包内不含标注器代码、游戏 HTML 或 GLB 资产。如需复现游戏，请向出题方索取原始题目包。",
         "",
