@@ -399,6 +399,25 @@ async def _ensure_dynamic_adapter_specs(adapter_ids: list[str]) -> None:
     adopts a running dsh web service, and a second force-refresh may start one
     so requested model adapters resolve without a prior web-UI visit.
     """
+    missing = [
+        adapter_id
+        for adapter_id in adapter_ids
+        if authoring_adapters.get_authoring_adapter_spec(adapter_id) is None
+    ]
+    if not missing:
+        # Static adapters (including zcode+GLM-5.3-Flash) are already fully
+        # described in config. Avoid a blocking dsh/codex discovery probe for
+        # these paths; discovery is only needed for a missing dynamic model.
+        return
+    dynamic_families = {
+        "codex", "codex-acp", "cursor", "deepseek-harness", "geminicli",
+        "kimi", "opencode", "opencode-acp", "qodercli", "qoderclicn",
+        "qwencli",
+    }
+    if not any(adapter_id.split("+", 1)[0] in dynamic_families for adapter_id in missing):
+        # Unknown IDs are rejected by the normal eligibility check. Do not
+        # launch optional catalog services merely to discover that fact.
+        return
     await authoring_adapters.refresh_authoring_model_specs()
     if any(authoring_adapters.get_authoring_adapter_spec(adapter_id) is None for adapter_id in adapter_ids):
         await authoring_adapters.refresh_authoring_model_specs(force_refresh=True)
@@ -793,6 +812,33 @@ async def _set_target(target_id: str, **values) -> None:
             await asyncio.sleep(0.5 * (attempt + 1))
 
 
+def _worker_error_code(error: Exception) -> str:
+    """Convert one preparation/target exception to a stable error code."""
+    if isinstance(
+        error,
+        (
+            AuthoringBatchError,
+            authoring_imports.AuthoringImportError,
+            authoring_lanes.LaneSetupError,
+            authoring_execution.AuthoringExecutionError,
+        ),
+    ):
+        return error.code
+    return "batch_worker_failed"
+
+
+async def _set_group_failed(batch_id: str, target_ids: list[str], error_code: str) -> None:
+    """Fail only the targets belonging to one source preparation job."""
+    del batch_id  # Kept in the signature for callers and backwards compatibility.
+    for target_id in target_ids:
+        await _set_target(
+            target_id,
+            status="failed",
+            error_code=error_code,
+            finished_at=_now(),
+        )
+
+
 async def _run_target(target_id: str, semaphore: asyncio.Semaphore) -> None:
     async with semaphore:
         launched = False
@@ -831,7 +877,14 @@ async def _run_target(target_id: str, semaphore: asyncio.Semaphore) -> None:
             ready_positions = {
                 item["round_position"] for item in lane["checkpoints"]
                 if item.get("publish_state") == "ready" and item.get("preview_url")
-                and item.get("published_at") is not None and item["published_at"] >= target_started
+                # ``published_at`` was added after the first durable schema.
+                # Treat a missing value as a legacy checkpoint, while still
+                # rejecting an explicitly newer/older timestamp from another
+                # batch.
+                and (
+                    item.get("published_at") is None
+                    or item["published_at"] >= target_started
+                )
             }
             complete = set(range(1, total_rounds + 1)).issubset(ready_positions)
             current = min(max(ready_positions, default=0), total_rounds)
@@ -876,7 +929,7 @@ async def _run_target(target_id: str, semaphore: asyncio.Semaphore) -> None:
                     async with async_session() as db:
                         from arena_authoring.models import AuthoringLaneExecution as _ALE
                         execution = await db.scalar(select(_ALE).where(
-                            AuthoringLaneExecution.lane_id == lane_id))
+                            _ALE.lane_id == lane_id))
                         if execution is not None:
                             execution.next_round_position = 1
                             execution.status = "ready"
@@ -933,7 +986,6 @@ async def _run_batch(batch_id: str) -> None:
             for target in targets:
                 if target.status != "completed":
                     groups.setdefault(target.source_id, []).append(target)
-        prepare_gate: asyncio.Semaphore | None = None
 
         async def prepare_one(source_id: str, group: list[AuthoringBatchTarget]) -> None:
             if await _cancel_requested(batch_id):
@@ -943,42 +995,55 @@ async def _run_batch(batch_id: str) -> None:
             else:
                 await _prepare_game_targets(batch_id, source_id, [item.adapter_id for item in group])
 
-        async def gated_prepare(source_id: str, group: list[AuthoringBatchTarget]) -> None:
-            # Folder sources parse through a one-shot LLM call each; running
-            # them serially starves the round phase for hours on large batches.
-            if prepare_gate is None:
-                await prepare_one(source_id, group)
-            else:
-                async with prepare_gate:
-                    await prepare_one(source_id, group)
-
-        await asyncio.gather(*(gated_prepare(source_id, group) for source_id, group in groups.items()))
         async with async_session() as db:
             batch = await db.get(AuthoringBatch, batch_id)
             if batch is None:
                 return
-            if batch.cancel_requested:
-                batch.status = "cancelled"
-                batch.finished_at = _now()
-                targets = (await db.execute(select(AuthoringBatchTarget).where(
+            batch.status = "running"
+            concurrency = batch.concurrency
+            await db.commit()
+
+        # Preparation is deliberately serial: each source initializes lanes and
+        # writes SQLite state, and concurrent initializations can hold WAL locks
+        # for minutes. Target runs, however, are launched as soon as their own
+        # source is prepared and share a semaphore, so a completed game frees a
+        # slot immediately instead of waiting for a preparation batch.
+        semaphore = asyncio.Semaphore(max(1, concurrency))
+        target_tasks: list[tuple[str, asyncio.Task]] = []
+        for source_id, group in groups.items():
+            if await _cancel_requested(batch_id):
+                break
+            try:
+                await prepare_one(source_id, group)
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                await _set_group_failed(batch_id, [target.id for target in group], _worker_error_code(error))
+                continue
+            for target in group:
+                task = asyncio.create_task(_run_target(target.id, semaphore), name=f"authoring-target-{target.id}")
+                target_tasks.append((target.id, task))
+
+        results = await asyncio.gather(*(task for _target_id, task in target_tasks), return_exceptions=True)
+        for (target_id, _task), result in zip(target_tasks, results):
+            if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
+                await _set_target(
+                    target_id,
+                    status="failed",
+                    finished_at=_now(),
+                    error_code=_worker_error_code(result),
+                )
+        if await _cancel_requested(batch_id):
+            async with async_session() as db:
+                pending = (await db.execute(select(AuthoringBatchTarget).where(
                     AuthoringBatchTarget.batch_id == batch_id,
-                    AuthoringBatchTarget.status.in_({"queued", "preparing"}),
+                    AuthoringBatchTarget.status.in_({"queued", "preparing", "running"}),
                 ))).scalars().all()
-                for target in targets:
+                for target in pending:
                     target.status = "cancelled"
                     target.error_code = "batch_cancelled"
                     target.finished_at = _now()
                 await db.commit()
-                return
-            batch.status = "running"
-            targets = (await db.execute(select(AuthoringBatchTarget).where(
-                AuthoringBatchTarget.batch_id == batch_id,
-                AuthoringBatchTarget.status != "completed",
-            ))).scalars().all()
-            concurrency = batch.concurrency
-            await db.commit()
-        semaphore = asyncio.Semaphore(concurrency)
-        await asyncio.gather(*(_run_target(target.id, semaphore) for target in targets))
         async with async_session() as db:
             batch = await db.get(AuthoringBatch, batch_id)
             statuses = list((await db.execute(select(AuthoringBatchTarget.status).where(
@@ -1059,6 +1124,15 @@ async def recover_batches() -> None:
         for target in targets:
             target.status = "queued"
         await db.commit()
+    # A fresh control-service process starts with an empty dynamic adapter
+    # catalog. Reload the exact parser/target IDs for recovered batches before
+    # scheduling them; otherwise the queued worker can fail before it reaches
+    # the first round even though the adapter service is healthy.
+    for batch in batches:
+        await _ensure_dynamic_adapter_specs([
+            batch.parser_adapter_id,
+            *batch.target_adapter_ids_json,
+        ])
     for batch_id in ids:
         schedule_batch(batch_id)
 
