@@ -1043,7 +1043,7 @@ async def _run_attempt(
                 # legitimately finish just after that boundary.
                 zcode_turn_cap_seconds = max(
                     0.1,
-                    float(getattr(settings, "zcode_turn_hard_cap_seconds", 9000)),
+                    float(getattr(settings, "zcode_turn_hard_cap_seconds", 14400)),
                 )
                 for retry_number in range(settings.authoring_attempt_retry_count + 1):
                     retry_attempt_id = (
