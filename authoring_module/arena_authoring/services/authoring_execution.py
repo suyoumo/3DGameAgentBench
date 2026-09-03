@@ -1038,13 +1038,12 @@ async def _run_attempt(
                 model_id = selected_model_id or "GLM-5.3-Flash"
                 turn = None
                 client = None
-                # Each native turn, including a continuation, has its own two-hour cap.
-                zcode_turn_cap_seconds = min(
-                    2 * 3600,
-                    max(
-                        0.1,
-                        float(getattr(settings, "zcode_turn_hard_cap_seconds", 2 * 3600)),
-                    ),
+                # Each native turn, including a continuation, has its own configured
+                # cap.  Do not clamp this to two hours: official max-tier turns can
+                # legitimately finish just after that boundary.
+                zcode_turn_cap_seconds = max(
+                    0.1,
+                    float(getattr(settings, "zcode_turn_hard_cap_seconds", 9000)),
                 )
                 for retry_number in range(settings.authoring_attempt_retry_count + 1):
                     retry_attempt_id = (
