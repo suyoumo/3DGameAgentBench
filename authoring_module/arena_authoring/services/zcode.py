@@ -53,6 +53,12 @@ RETRYABLE_TURN_REASONS = frozenset({
     "rate_limited",
     "server_error",
     "timeout",
+    # Node/undici provider failures are surfaced verbatim by the ZCode
+    # app-server.  Normalize these as transient so Arena can use its one
+    # bounded continuation instead of marking the lane permanently failed.
+    "und_err_headers_timeout",
+    "und_err_body_timeout",
+    "stream_idle_timeout",
 })
 RATE_LIMIT_REASONS = frozenset({
     "model_rate_limited",
@@ -65,13 +71,35 @@ DEFAULT_BROWSER_EXECUTABLES = (
     Path("/Applications/Chromium.app/Contents/MacOS/Chromium"),
     Path("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
 )
-DEFAULT_ZCODE_TOOL_TIMEOUT_SECONDS = 600
+DEFAULT_ZCODE_TOOL_TIMEOUT_SECONDS = 900
 DEFAULT_ZCODE_TURN_HARD_CAP_SECONDS = 14400
 # ``TaskOutput`` waits on an agent-owned background process.  The official
 # app-server does not project its eventual completion as a ``tool.updated``
 # result, so the generic tool watchdog would mistake a healthy 10-minute wait
 # for a stuck call.  The turn inactivity/hard-cap watchdogs still bound it.
 WATCHDOG_EXEMPT_TOOL_NAMES = frozenset({"TaskOutput"})
+
+# These are provider retry/status notifications, not assistant output.  They
+# can arrive every few seconds during a healthy native retry and must not keep
+# an otherwise idle Arena watchdog alive forever.
+NON_PROGRESS_EVENT_TYPES = frozenset({
+    "model.retry.scheduled",
+    "model.retry.delay.resolved",
+    "model.network.retry_scheduled",
+    "model.request.failed",
+    "model.network.failed",
+    "model.sdk.stream.failed",
+    "model.stream_attempt_cleanup.failed",
+})
+
+
+def _event_makes_progress(event: dict) -> bool:
+    event_type = str(event.get("type") or "")
+    if event_type in NON_PROGRESS_EVENT_TYPES:
+        return False
+    if event_type.startswith("model.retry") or event_type.endswith("retry_scheduled"):
+        return False
+    return True
 
 
 class ZcodeError(RuntimeError):
@@ -646,11 +674,22 @@ class ZcodeClient:
                 "PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP",
                 "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
                 "NODE_EXTRA_CA_CERTS", "NODE_USE_ENV_PROXY", "SSL_CERT_FILE",
+                # Model-request 429 retry tuning; the app-server reads these at
+                # startup, so they must survive the env allowlist.
+                "ZCODE_MODEL_RETRY_MAX_RETRIES", "ZCODE_MODEL_RETRY_BASE_DELAY_MS",
+                "ZCODE_MODEL_RETRY_BACKOFF_FACTOR", "ZCODE_MODEL_RETRY_MAX_DELAY_MS",
             )
             if name in os.environ
         }
         child_environment.update(environment)
         child_environment[RUNTIME_API_KEY_ENV] = runtime.api_key
+        # Trial: raise provider-429 retries from the runtime default of 10 to 20,
+        # with a flat ~5s retry delay (backoff factor 1; the runtime still adds
+        # its own jitter). Explicit environment variables still win.
+        child_environment.setdefault("ZCODE_MODEL_RETRY_MAX_RETRIES", "20")
+        child_environment.setdefault("ZCODE_MODEL_RETRY_BASE_DELAY_MS", "5000")
+        child_environment.setdefault("ZCODE_MODEL_RETRY_BACKOFF_FACTOR", "1")
+        child_environment.setdefault("ZCODE_MODEL_RETRY_MAX_DELAY_MS", "5000")
         resolved = _resolved_binary(binary, child_environment)
         try:
             spawn_kwargs = {
@@ -943,16 +982,60 @@ class ZcodeClient:
                     "runtimeModel": self._runtime_model,
                 })
             started = last_activity = time.monotonic()
-            tool_started: dict[str, float] = {}
+            tool_last_activity: dict[str, float] = {}
             tool_timeout_seconds = max(
                 30.0,
                 float(getattr(settings, "zcode_tool_timeout_seconds", DEFAULT_ZCODE_TOOL_TIMEOUT_SECONDS)),
             )
+            cancel_grace_seconds = max(
+                0.0,
+                float(getattr(settings, "zcode_cancel_grace_seconds", 0.0)),
+            )
+
+            async def cancel_with_grace() -> bool:
+                """Cancel a turn, retaining a late terminal event when possible.
+
+                ``session/stop`` is asynchronous in the app-server.  A native
+                turn can therefore publish ``turn.completed`` just after the
+                local watchdog fires.  Drain that short race window before
+                closing the persisted session; otherwise a valid result is
+                incorrectly reported as wall_timeout/turn_hard_cap.
+                """
+                nonlocal cursor, terminal, turn_id
+                await self.cancel(session_id)
+                if cancel_grace_seconds <= 0:
+                    await self.force_close_session(session_id)
+                    return False
+                deadline = time.monotonic() + cancel_grace_seconds
+                while time.monotonic() < deadline:
+                    try:
+                        late_events = await self._events(session_id, cursor)
+                    except ZcodeError:
+                        late_events = []
+                    for event in late_events:
+                        cursor = max(cursor, int(event.get("seq", cursor)))
+                        if event.get("type") == "turn.started" and turn_id is None:
+                            payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+                            if payload.get("inputId") in {None, input_id} and event.get("turnId"):
+                                turn_id = str(event["turnId"])
+                        row = normalize_trace_event(event)
+                        if row is not None:
+                            trace_rows.append(row)
+                        if self._matches_turn(event, input_id, turn_id) and event.get("type") in {
+                            "turn.completed", "turn.failed",
+                        }:
+                            terminal = event
+                            return True
+                    await asyncio.sleep(min(POLL_INTERVAL_SECONDS, max(0.0, deadline - time.monotonic())))
+                await self.force_close_session(session_id)
+                return False
+
             try:
                 while terminal is None:
                     events = await self._events(session_id, cursor)
-                    if events:
-                        last_activity = time.monotonic()
+                    event_now = time.monotonic() if events else None
+                    if events and any(_event_makes_progress(event) for event in events):
+                        last_activity = event_now
                     for event in events:
                         cursor = max(cursor, int(event.get("seq", cursor)))
                         if event.get("type") == "turn.started" and turn_id is None:
@@ -997,9 +1080,12 @@ class ZcodeClient:
                             and tool_kind in {"scheduled", "started", "progress"}
                             and tool_name not in WATCHDOG_EXEMPT_TOOL_NAMES
                         ):
-                            tool_started.setdefault(tool_id, time.monotonic())
+                            # Refresh on every progress event.  The previous
+                            # ``setdefault`` treated a long but active Bash
+                            # call as stuck after exactly one watchdog window.
+                            tool_last_activity[tool_id] = event_now if event_now is not None else time.monotonic()
                         elif isinstance(tool_id, str) and tool_kind in {"result", "failed", "error", "completed"}:
-                            tool_started.pop(tool_id, None)
+                            tool_last_activity.pop(tool_id, None)
                         if self._matches_turn(event, input_id, turn_id) and event.get("type") in {
                             "turn.completed", "turn.failed",
                         }:
@@ -1008,31 +1094,34 @@ class ZcodeClient:
                             await self.cancel(session_id)
                             await self.force_close_session(session_id)
                             raise ZcodeError("zcode_interaction_required", "ZCode requested interactive input during a batch round")
-                    now = time.monotonic()
+                    # Reuse the batch timestamp when events were received;
+                    # besides avoiding redundant clock reads this keeps the
+                    # watchdog deterministic for callers that inject a clock.
+                    now = event_now if event_now is not None else time.monotonic()
                     if terminal is not None:
                         break
                     expired_tool = next(
                         (
                             tool_id
-                            for tool_id, tool_start in tool_started.items()
-                            if now - tool_start > tool_timeout_seconds
+                            for tool_id, tool_last_seen in tool_last_activity.items()
+                            if now - tool_last_seen > tool_timeout_seconds
                         ),
                         None,
                     )
                     if expired_tool is not None:
-                        await self.cancel(session_id)
-                        await self.force_close_session(session_id)
+                        if await cancel_with_grace():
+                            break
                         raise ZcodeError(
                             "wall_timeout",
                             f"ZCode tool call {expired_tool} exceeded the {tool_timeout_seconds:.0f}s hard timeout",
                         )
                     if now - last_activity > inactivity_seconds:
-                        await self.cancel(session_id)
-                        await self.force_close_session(session_id)
+                        if await cancel_with_grace():
+                            break
                         raise ZcodeError("wall_timeout", f"ZCode session showed no event progress for {inactivity_seconds:.0f}s")
                     if now - started > hard_cap_seconds:
-                        await self.cancel(session_id)
-                        await self.force_close_session(session_id)
+                        if await cancel_with_grace():
+                            break
                         raise ZcodeError("turn_hard_cap", f"ZCode turn exceeded the {hard_cap_seconds:.0f}s hard cap")
                     await asyncio.sleep(POLL_INTERVAL_SECONDS)
             except asyncio.CancelledError:
@@ -1113,8 +1202,18 @@ class ZcodeClient:
         process_group_id = self._process_group_id
         if process_group_id is not None:
             for sig in (signal.SIGTERM, signal.SIGKILL):
-                with contextlib.suppress(ProcessLookupError):
+                try:
                     os.killpg(process_group_id, sig)
+                except ProcessLookupError:
+                    pass
+                except PermissionError:
+                    # A sandboxed/externally-owned app-server can reject
+                    # process-group signalling.  Cleanup must not turn that
+                    # expected condition into ``runner_failed``.
+                    if self._process.returncode is None:
+                        with contextlib.suppress(ProcessLookupError):
+                            self._process.terminate()
+                    break
                 if sig == signal.SIGTERM:
                     await asyncio.sleep(0.1)
         elif self._process.returncode is None:

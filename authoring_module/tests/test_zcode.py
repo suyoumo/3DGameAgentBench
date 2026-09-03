@@ -123,6 +123,22 @@ class ZcodeConfigurationTests(unittest.TestCase):
         self.assertTrue(turn.retryable)
         self.assertEqual(turn.retry_after_seconds, 0.25)
 
+    def test_undici_timeout_is_classified_as_retryable(self):
+        turn = zcode.ZcodeTurn(
+            text="headers timeout",
+            reason="provider_error",
+            session_id="sess_fixture",
+            final_seq=13,
+            trace=(),
+            error_code="UND_ERR_HEADERS_TIMEOUT",
+        )
+        self.assertTrue(turn.retryable)
+
+    def test_retry_notifications_do_not_count_as_event_progress(self):
+        self.assertFalse(zcode._event_makes_progress({"type": "model.retry.delay.resolved"}))
+        self.assertFalse(zcode._event_makes_progress({"type": "model.network.retry_scheduled"}))
+        self.assertTrue(zcode._event_makes_progress({"type": "tool.updated"}))
+
     def test_run_round_surfaces_wrapped_provider_failure_metadata(self):
         async def exercise():
             client = zcode.ZcodeClient.__new__(zcode.ZcodeClient)

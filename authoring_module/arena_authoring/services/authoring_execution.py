@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -923,11 +924,15 @@ async def _run_attempt(
             maximum_seconds: int = 4,
             delay_seconds: float | None = None,
             details: dict | None = None,
+            retry_limit: int | None = None,
         ) -> None:
             payload = {
                 "type": "arena_retry",
                 "retry_number": retry_number,
-                "retry_limit": settings.authoring_attempt_retry_count,
+                "retry_limit": (
+                    settings.authoring_attempt_retry_count
+                    if retry_limit is None else retry_limit
+                ),
                 "reason": reason,
             }
             if delay_seconds is not None:
@@ -1038,6 +1043,19 @@ async def _run_attempt(
                 model_id = selected_model_id or "GLM-5.3-Flash"
                 turn = None
                 client = None
+                last_zcode_error: str | None = None
+                # A ZCode app-server turn can internally retry a provider
+                # request many times (the adapter's maxRetries=20 override is
+                # intentionally preserved).  Arena should add at most one
+                # same-session continuation, with one aggregate deadline, so
+                # exhausted turns cannot occupy a lane for the global retry
+                # budget or race the next round indefinitely.
+                zcode_retry_limit = min(1, max(0, int(settings.authoring_attempt_retry_count)))
+                zcode_attempt_cap_seconds = max(
+                    300.0,
+                    float(getattr(settings, "zcode_attempt_hard_cap_seconds", 14400)),
+                )
+                zcode_attempt_deadline = time.monotonic() + zcode_attempt_cap_seconds
                 # Each native turn, including a continuation, has its own configured
                 # cap.  Do not clamp this to two hours: official max-tier turns can
                 # legitimately finish just after that boundary.
@@ -1045,7 +1063,12 @@ async def _run_attempt(
                     0.1,
                     float(getattr(settings, "zcode_turn_hard_cap_seconds", 14400)),
                 )
-                for retry_number in range(settings.authoring_attempt_retry_count + 1):
+                for retry_number in range(zcode_retry_limit + 1):
+                    turn = None
+                    remaining_seconds = zcode_attempt_deadline - time.monotonic()
+                    if remaining_seconds <= 0:
+                        last_zcode_error = last_zcode_error or "wall_timeout"
+                        break
                     retry_attempt_id = (
                         attempt_id
                         if retry_number == 0
@@ -1056,6 +1079,20 @@ async def _run_attempt(
                         if retry_number == 0
                         else _accepted_turn_continuation_prompt()
                     )
+                    inactivity_seconds = (
+                        settings.authoring_attempt_wall_timeout_seconds
+                        if retry_number == 0
+                        else min(
+                            float(getattr(settings, "zcode_continuation_inactivity_seconds", 900)),
+                            remaining_seconds,
+                        )
+                    )
+                    hard_cap_seconds = min(zcode_turn_cap_seconds, remaining_seconds)
+                    if retry_number > 0:
+                        hard_cap_seconds = min(
+                            hard_cap_seconds,
+                            float(getattr(settings, "zcode_continuation_hard_cap_seconds", 1800)),
+                        )
                     for reconnect in range(2):
                         try:
                             client = await zcode.zcode_client(
@@ -1070,8 +1107,8 @@ async def _run_attempt(
                                 workspace=workspace,
                                 state_directory=state_directory,
                                 prompt=retry_turn_prompt,
-                                inactivity_seconds=settings.authoring_attempt_wall_timeout_seconds,
-                                hard_cap_seconds=zcode_turn_cap_seconds,
+                                inactivity_seconds=inactivity_seconds,
+                                hard_cap_seconds=hard_cap_seconds,
                             )
                             break
                         except zcode.ZcodeError as error:
@@ -1079,8 +1116,35 @@ async def _run_attempt(
                                 if client is not None:
                                     await zcode.restart_zcode_service(client)
                                 continue
+                            last_zcode_error = error.code
+                            if (
+                                retry_number < zcode_retry_limit
+                                and error.code in {
+                                    "service_unreachable",
+                                    "zcode_protocol_timeout",
+                                    "wall_timeout",
+                                    "turn_hard_cap",
+                                }
+                                and time.monotonic() < zcode_attempt_deadline
+                            ):
+                                write_full_log(json.dumps({
+                                    "type": "arena_zcode_error",
+                                    "retry_number": retry_number,
+                                    "reason": error.code,
+                                    "message": str(error)[:800],
+                                }, ensure_ascii=False))
+                                await record_retry(
+                                    retry_number + 1,
+                                    error.code,
+                                    delay_seconds=_zcode_retry_delay_seconds(retry_number + 1, None),
+                                    retry_limit=zcode_retry_limit,
+                                )
+                                break
                             raise AuthoringExecutionError(error.code) from error
-                    assert turn is not None
+                    if turn is None:
+                        if last_zcode_error and retry_number >= zcode_retry_limit:
+                            raise AuthoringExecutionError(last_zcode_error)
+                        continue
                     for entry in turn.trace:
                         write_full_log(json.dumps({"type": "arena_zcode_trace", **entry}, ensure_ascii=False))
                     turn_log = {
@@ -1103,7 +1167,7 @@ async def _run_attempt(
                     if getattr(turn, "error_message", None):
                         turn_log["error_message"] = str(turn.error_message)[:800]
                     write_full_log(json.dumps(turn_log, ensure_ascii=False))
-                    if turn.succeeded or not turn.retryable or retry_number >= settings.authoring_attempt_retry_count:
+                    if turn.succeeded or not turn.retryable or retry_number >= zcode_retry_limit:
                         break
                     # ZCode does not expose dsh's provider retry RPC.  The
                     # exhausted turn is therefore continued with a new input
@@ -1120,8 +1184,10 @@ async def _run_attempt(
                             "error_status": getattr(turn, "error_status", None),
                             "provider_retry_after_ms": getattr(turn, "provider_retry_after_ms", None),
                         },
+                        retry_limit=zcode_retry_limit,
                     )
-                assert turn is not None
+                if turn is None:
+                    raise AuthoringExecutionError(last_zcode_error or "wall_timeout")
                 text = turn.text
                 log_lines = [text] if text else []
                 result = (

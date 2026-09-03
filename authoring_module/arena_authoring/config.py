@@ -863,7 +863,7 @@ class Settings(BaseSettings):
     # A single agent shell command must not hold a ZCode turn forever.  This is
     # enforced by the arena from ``tool.updated`` events; the upstream CLI is
     # intentionally left untouched.
-    zcode_tool_timeout_seconds: int = Field(default=600, ge=30, le=3600)
+    zcode_tool_timeout_seconds: int = Field(default=900, ge=30, le=3600)
     # Keep room for legitimate long authoring turns while bounding a broken
     # tool/debug loop.  Inactivity timeout remains the first line of defense.
     # The official ZCode client can legitimately finish a large max-tier turn
@@ -871,11 +871,21 @@ class Settings(BaseSettings):
     # of headroom so Arena does not discard a turn that is still completing
     # normally (a live turn completed at roughly 2h35 after repeated 429s).
     zcode_turn_hard_cap_seconds: int = Field(default=14400, ge=300, le=86400)
+    # Bound the complete Arena attempt, including at most one continuation,
+    # so a late native completion cannot keep a lane occupied indefinitely.
+    zcode_attempt_hard_cap_seconds: int = Field(default=14400, ge=300, le=86400)
+    # A continuation gets a shorter independent watchdog because it resumes
+    # an already-running persisted conversation rather than starting fresh.
+    zcode_continuation_hard_cap_seconds: int = Field(default=14400, ge=60, le=14400)
+    zcode_continuation_inactivity_seconds: int = Field(default=900, ge=60, le=3600)
+    # Give app-server a short window to emit a late turn.completed/turn.failed
+    # after cancellation before closing the persisted session.
+    zcode_cancel_grace_seconds: float = Field(default=10.0, ge=1.0, le=60.0)
     # ZCode's exhausted-turn continuation follows the same bounded backoff
     # shape as dsh's retry plugin, while keeping the lane in its existing
     # session/workspace.  Defaults avoid multi-minute 429 stalls.
-    zcode_retry_initial_delay_seconds: float = Field(default=1.0, ge=0.1, le=60.0)
-    zcode_retry_max_delay_seconds: float = Field(default=15.0, ge=0.1, le=300.0)
+    zcode_retry_initial_delay_seconds: float = Field(default=5.0, ge=0.1, le=60.0)
+    zcode_retry_max_delay_seconds: float = Field(default=5.0, ge=0.1, le=300.0)
     playwright_headless: bool = True
     playwright_viewport_width: int = 1280
     playwright_viewport_height: int = 720
