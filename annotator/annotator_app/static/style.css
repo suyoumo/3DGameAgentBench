@@ -132,7 +132,23 @@ button:disabled { background: #222; color: #555; cursor: not-allowed; }
 .annotation-session-choice { display: flex; align-items: center; gap: 0.45rem; padding: 0.45rem 0.55rem; border: 1px solid #35465a; border-radius: 6px; background: #192330; }
 .annotation-session-choice button { padding: 0.25rem 0.45rem; font-size: 0.68rem; }
 .annotation-session-choice span { color: #aebdce; font-size: 0.7rem; }
+.annotation-session-choice.unreferenced { border-color: #8a6435; background: #2b2115; }
 .annotation-clip-editor { margin-top: 0.7rem; padding: 0.65rem; border: 1px solid #38536e; border-radius: 7px; background: #0e141c; }
+.annotation-filmstrip-head { display:flex; justify-content:space-between; gap:.6rem; color:#bcd5ed; font-size:.7rem; }
+#annotation-filmstrip-progress { color:#7890aa; }
+.annotation-filmstrip-scroll { overflow-x:auto; margin-top:.45rem; border:1px solid #35465a; background:#070b10; touch-action:none; }
+.annotation-filmstrip-track { position:relative; display:flex; min-width:100%; height:78px; user-select:none; cursor:crosshair; }
+.annotation-filmstrip-frame { flex:0 0 128px; width:128px; height:72px; margin-top:3px; object-fit:cover; border-right:1px solid #172330; background:#17202a; }
+.annotation-filmstrip-placeholder { flex:0 0 128px; height:72px; margin-top:3px; background:linear-gradient(110deg,#15202a 20%,#243545 40%,#15202a 60%); }
+.annotation-filmstrip-selection { position:absolute; z-index:3; top:0; bottom:0; left:0; width:0; border:2px solid #4aa7ff; background:#2684d733; pointer-events:none; }
+.annotation-filmstrip-selection i { position:absolute; top:0; bottom:0; width:12px; background:#65b8ff99; pointer-events:auto; cursor:ew-resize; }
+.annotation-filmstrip-selection i[data-handle="start"] { left:-7px; }
+.annotation-filmstrip-selection i[data-handle="end"] { right:-7px; }
+.annotation-input-density { display:flex; align-items:end; height:28px; margin-top:3px; border:1px solid #29394b; background:#090d12; }
+.annotation-input-density i { flex:1; min-width:2px; background:#50c878; opacity:.85; }
+.annotation-range-label { margin-top:.3rem; color:#8fc5ff; font-size:.72rem; }
+.annotation-player-fallback { margin-top:.4rem; color:#8396ab; font-size:.68rem; }
+.annotation-player-fallback summary { cursor:pointer; }
 .annotation-clip-editor[hidden] { display: none; }
 #annotation-session-player { display: block; width: 100%; max-height: 330px; background: #000; }
 .annotation-clip-fields { display: grid; grid-template-columns: minmax(120px, 1fr) auto minmax(120px, 1fr) auto; gap: 0.45rem; align-items: end; margin-top: 0.55rem; }

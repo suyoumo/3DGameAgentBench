@@ -82,7 +82,15 @@
                         </div>
                         <div id="annotation-session-list" class="annotation-session-list"><p class="annotation-no-evidence">停止整场录制后会显示在这里。</p></div>
                         <div id="annotation-clip-editor" class="annotation-clip-editor" hidden>
-                            <video id="annotation-session-player" controls preload="metadata"></video>
+                            <div class="annotation-filmstrip-head"><strong>缩略图胶片带（拖动选择范围）</strong><span id="annotation-filmstrip-progress">准备抽帧…</span></div>
+                            <div id="annotation-filmstrip-scroll" class="annotation-filmstrip-scroll">
+                                <div id="annotation-filmstrip-track" class="annotation-filmstrip-track">
+                                    <div id="annotation-filmstrip-selection" class="annotation-filmstrip-selection"><i data-handle="start"></i><i data-handle="end"></i></div>
+                                </div>
+                            </div>
+                            <div id="annotation-input-density" class="annotation-input-density" aria-label="键鼠操作密度"></div>
+                            <div id="annotation-range-label" class="annotation-range-label">尚未选择范围</div>
+                            <details class="annotation-player-fallback"><summary>播放器与精确时间微调</summary><video id="annotation-session-player" controls preload="metadata"></video></details>
                             <div class="annotation-clip-fields">
                                 <label>起点（秒）<input id="annotation-clip-start" type="number" min="0" step="0.1"></label>
                                 <button id="annotation-clip-set-start" type="button">当前时间设为起点</button>

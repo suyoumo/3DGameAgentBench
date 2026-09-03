@@ -276,6 +276,8 @@ def create_annotation_bundle(payload: dict, *, output_dir: Path) -> tuple[Path, 
     video_count = 0
     missing_count = 0
     verdict_counts: Counter = Counter()
+    excluded_session_count = 0
+    excluded_session_bytes = 0
 
     document["bundle_version"] = BUNDLE_VERSION
     document["exported_at"] = exported_at.isoformat()
@@ -298,6 +300,8 @@ def create_annotation_bundle(payload: dict, *, output_dir: Path) -> tuple[Path, 
                     model_dir = task_dir / model_names.allocate(model["model_build"])
                     model_dirs[model["model_build"]] = model_dir
                     for round_data in model["rounds"]:
+                        excluded_session_count += int(round_data.get("excluded_unreferenced_sessions", 0))
+                        excluded_session_bytes += int(round_data.get("excluded_unreferenced_session_bytes", 0))
                         round_dir = model_dir / f"cp{round_data['number']}"
                         _write_text(archive, round_dir / "_prompt.md", f"# 第 {round_data['number']} 轮原始需求\n\n{round_data.get('prompt') or '（未提供原始需求文本）'}\n")
                         session_dir = round_dir / "_session"
@@ -453,6 +457,8 @@ def create_annotation_bundle(payload: dict, *, output_dir: Path) -> tuple[Path, 
                 "evidence_bytes": evidence_bytes,
                 "video_files": video_count,
                 "missing_evidence_files": missing_count,
+                "excluded_unreferenced_sessions": excluded_session_count,
+                "excluded_unreferenced_session_bytes": excluded_session_bytes,
                 "warning_over_500mb": evidence_bytes > 500 * 1024 * 1024,
             }
             document["bundle_issues"] = {
@@ -516,7 +522,7 @@ def _recipient_readme(document: dict, root_name: str) -> str:
         "- `*-screenshot.png`：截图，可直接用图片查看器打开。",
         "- `*-video.webm`：原始录屏，可用现代浏览器或支持 WebM 的播放器打开，未转码。",
         "- `*-input.json`：与同序号录屏配对的键鼠操作日志；未配对时使用独立序号。",
-        "- `cpN/_session/session-NN.webm`：本轮整场录像，只存一份；评分点片段不会复制或切割视频。",
+        "- `cpN/_session/session-NN.webm`：本轮被片段引用的整场录像，每条只存一份；未被任何片段引用的整场录像默认不导出。",
         "- 评分点内的 `*-clip-input.json` / `*-clip-frame.png`：该时间片段真正切出的输入日志与起点截图。",
         "- `verdict.json`：单评分点的机读判定详情；`clips` 中的 `source_rel_path + start_ms + end_ms` 指向应查看的整场录像区间。",
         "",
@@ -558,6 +564,11 @@ def _summary_markdown(
         f"- 覆盖率：{round(evaluated / total * 100, 1) if total else 0.0}%（共 {total} 个评分点，已评 {evaluated} 个）",
         f"- 证据总大小：{stats['evidence_bytes'] / 1024 / 1024:.2f} MiB；视频数量：{stats['video_files']}；缺失证据：{stats['missing_evidence_files']}",
     ]
+    if stats["excluded_unreferenced_sessions"]:
+        lines.append(
+            f"- 未被任何片段引用的整场录像：**{stats['excluded_unreferenced_sessions']} 条**，"
+            f"默认已从导出包排除（节省 {stats['excluded_unreferenced_session_bytes'] / 1024 / 1024:.2f} MiB）。"
+        )
     if stats["warning_over_500mb"]:
         lines.append("- **体积提醒：包内证据超过 500 MiB，下载和传输可能较慢。**")
     lines.extend([

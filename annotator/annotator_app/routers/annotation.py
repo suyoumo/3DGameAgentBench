@@ -1249,6 +1249,101 @@ async def get_clip_frame(clip_id: str, db: AsyncSession = Depends(get_db)):
     return FileResponse(target, media_type="image/png")
 
 
+async def _session_pair_for_video(
+    db: AsyncSession,
+    video: AnnotationEvidence,
+) -> AnnotationEvidence | None:
+    candidates = (await db.execute(select(AnnotationEvidence).where(
+        AnnotationEvidence.pack_id == video.pack_id,
+        AnnotationEvidence.task_id == video.task_id,
+        AnnotationEvidence.model_build == video.model_build,
+        AnnotationEvidence.round_position == video.round_position,
+        AnnotationEvidence.annotator_name == video.annotator_name,
+        AnnotationEvidence.scoring_point_id == SESSION_POINT_ID,
+        AnnotationEvidence.kind == "session_inputlog",
+    ))).scalars().all()
+    if video.note and video.note.startswith("session_group:"):
+        exact = next((item for item in candidates if item.note == video.note), None)
+        if exact:
+            return exact
+    compatible = [item for item in candidates if item.duration_ms == video.duration_ms]
+    return min(
+        compatible,
+        key=lambda item: abs((item.created_at - video.created_at).total_seconds()),
+        default=None,
+    )
+
+
+async def _session_impact(db: AsyncSession, evidence_id: str) -> tuple[AnnotationEvidence, AnnotationEvidence | None, list[AnnotationClip]]:
+    video = await db.get(AnnotationEvidence, evidence_id)
+    if not video or video.kind != "session_video":
+        raise HTTPException(404, "Session video not found")
+    inputlog = await _session_pair_for_video(db, video)
+    conditions = [AnnotationClip.source_evidence_id == video.id]
+    if inputlog:
+        conditions.append(AnnotationClip.source_inputlog_id == inputlog.id)
+    clips = (await db.execute(select(AnnotationClip).where(*conditions[:1]))).scalars().all()
+    if inputlog:
+        by_log = (await db.execute(select(AnnotationClip).where(
+            AnnotationClip.source_inputlog_id == inputlog.id,
+        ))).scalars().all()
+        clips = list({item.id: item for item in [*clips, *by_log]}.values())
+    return video, inputlog, clips
+
+
+@router.get("/sessions/{evidence_id}/impact")
+async def get_session_impact(evidence_id: str, db: AsyncSession = Depends(get_db)):
+    video, inputlog, clips = await _session_impact(db, evidence_id)
+    points = sorted({item.scoring_point_id for item in clips})
+    return {
+        "session_video_id": video.id,
+        "session_inputlog_id": inputlog.id if inputlog else None,
+        "clip_count": len(clips),
+        "scoring_point_ids": points,
+        "size_bytes": sum(
+            (EVIDENCE_DIR / item.file_path).stat().st_size
+            for item in (video, inputlog)
+            if item and (EVIDENCE_DIR / item.file_path).is_file()
+        ),
+    }
+
+
+@router.delete("/sessions/{evidence_id}")
+async def delete_session(
+    evidence_id: str,
+    cascade: bool = Query(False),
+    db: AsyncSession = Depends(get_db),
+):
+    video, inputlog, clips = await _session_impact(db, evidence_id)
+    points = sorted({item.scoring_point_id for item in clips})
+    if clips and not cascade:
+        raise HTTPException(409, {
+            "message": "Session video is referenced by clips",
+            "clip_count": len(clips),
+            "scoring_point_ids": points,
+        })
+    for clip in clips:
+        for path in (clip.inputlog_path, clip.frame_path):
+            target = _safe_path(EVIDENCE_DIR, path) if path else None
+            if target:
+                target.unlink(missing_ok=True)
+        await db.delete(clip)
+    for item in (video, inputlog):
+        if not item:
+            continue
+        target = _safe_path(EVIDENCE_DIR, item.file_path)
+        if target:
+            target.unlink(missing_ok=True)
+        await db.delete(item)
+    await db.commit()
+    return {
+        "deleted_session_video_id": video.id,
+        "deleted_session_inputlog_id": inputlog.id if inputlog else None,
+        "deleted_clip_count": len(clips),
+        "affected_scoring_point_ids": points,
+    }
+
+
 @router.get("/evidence/{evidence_id}/file")
 async def get_evidence_file(
     evidence_id: str, download: bool = Query(False), db: AsyncSession = Depends(get_db),
@@ -1349,6 +1444,24 @@ async def get_task_progress(
     return {"pack_id": pack, "annotator": annotator, "tasks": rows}
 
 
+def _pair_session_rows(items: list[AnnotationEvidence]) -> list[tuple[AnnotationEvidence, AnnotationEvidence | None]]:
+    videos = sorted((item for item in items if item.kind == "session_video"), key=lambda item: (item.created_at, item.id))
+    logs = [item for item in items if item.kind == "session_inputlog"]
+    used: set[str] = set()
+    pairs = []
+    for video in videos:
+        match = None
+        if video.note and video.note.startswith("session_group:"):
+            match = next((item for item in logs if item.id not in used and item.note == video.note), None)
+        if match is None:
+            candidates = [item for item in logs if item.id not in used and item.duration_ms == video.duration_ms]
+            match = min(candidates, key=lambda item: abs((item.created_at - video.created_at).total_seconds()), default=None)
+        if match:
+            used.add(match.id)
+        pairs.append((video, match))
+    return pairs
+
+
 async def _build_export_payload(
     db: AsyncSession,
     pack_id: str,
@@ -1443,14 +1556,36 @@ async def _build_export_payload(
                             for item in point_clips
                         ],
                     })
-                session_evidence = evidence_map.get(
+                all_session_evidence = evidence_map.get(
                     (task.task_id, build["model_build"], round_data["position"], SESSION_POINT_ID), []
                 )
-                bound_evidence_ids.update(item.id for item in session_evidence)
+                referenced_video_ids = {
+                    item.source_evidence_id
+                    for point in round_data["scoring_points"]
+                    for item in clip_map.get((task.task_id, build["model_build"], round_data["position"], point["point_id"]), [])
+                }
+                session_pairs = _pair_session_rows(all_session_evidence)
+                session_evidence = [
+                    item
+                    for video, inputlog in session_pairs
+                    if video.id in referenced_video_ids
+                    for item in (video, inputlog)
+                    if item is not None
+                ]
+                excluded_pairs = [(video, inputlog) for video, inputlog in session_pairs if video.id not in referenced_video_ids]
+                excluded_bytes = sum(
+                    (EVIDENCE_DIR / item.file_path).stat().st_size
+                    for pair in excluded_pairs
+                    for item in pair
+                    if item and (EVIDENCE_DIR / item.file_path).is_file()
+                )
+                bound_evidence_ids.update(item.id for item in all_session_evidence)
                 exported_round = {
                     "position": round_data["position"], "number": round_data["number"],
                     "turn_type": round_data["turn_type"], "scoring_points": points,
                     "session_evidence": [_evidence_payload(item) for item in session_evidence],
+                    "excluded_unreferenced_sessions": len(excluded_pairs),
+                    "excluded_unreferenced_session_bytes": excluded_bytes,
                 }
                 if for_bundle:
                     exported_round["prompt"] = round_data.get("prompt", "")

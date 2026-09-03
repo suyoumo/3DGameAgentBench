@@ -193,6 +193,10 @@ def test_annotation_frontend_has_resize_fullscreen_and_popup_protocol():
     assert "annotation-session-panel" in html
     assert "/api/annotation/clips" in app_js
     assert "captureClipFrame" in app_js
+    assert "MediaRecorder" in recorder_js and ".pause()" in recorder_js and ".resume()" in recorder_js
+    assert "recordedTimeMs" in recorder_js and "recorder.state !== 'recording'" in recorder_js
+    assert "胶片带" in html and "ensureFilmstrip" in app_js and "popupFilmstripData" in recorder_js
+    assert "annotation-input-density" in html
     assert "event.origin === controlOrigin" in recorder_js
 
 
@@ -490,7 +494,7 @@ def test_evidence_quality_rules(annotation_clients):
     assert video.status_code == 200, video.text
 
 
-def upload_session_pair(client, coordinate, *, duration_ms=12000):
+def upload_session_pair(client, coordinate, *, duration_ms=12000, token="session_group:test"):
     session_coordinate = {**coordinate, "scoring_point_id": "__session__"}
     log = {
         "format": "threejs-arena-inputlog-v1",
@@ -504,13 +508,13 @@ def upload_session_pair(client, coordinate, *, duration_ms=12000):
     }
     inputlog = client.post(
         "/api/annotation/evidence",
-        data={**session_coordinate, "kind": "session_inputlog", "duration_ms": str(duration_ms)},
+        data={**session_coordinate, "kind": "session_inputlog", "duration_ms": str(duration_ms), "note": token},
         files={"file": ("session.json", json.dumps(log).encode(), "application/json")},
     )
     assert inputlog.status_code == 200, inputlog.text
     video = client.post(
         "/api/annotation/evidence",
-        data={**session_coordinate, "kind": "session_video", "duration_ms": str(duration_ms)},
+        data={**session_coordinate, "kind": "session_video", "duration_ms": str(duration_ms), "note": token},
         files={"file": ("session.webm", b"session-video", "video/webm")},
     )
     assert video.status_code == 200, video.text
@@ -627,7 +631,65 @@ def test_session_clips_export_session_once_and_reference_intervals(annotation_cl
         clips = document["tasks"][0]["models"][0]["rounds"][0]["scoring_points"][0]["clips"]
         assert all(clip["source_rel_path"] == "../_session/session-01.webm" for clip in clips)
         readme = archive.read(f"{root}/README.md").decode()
-        assert "整场录像，只存一份" in readme
+        assert "每条只存一份" in readme
+
+
+def test_multiple_sessions_delete_impact_and_unreferenced_export_filter(annotation_clients):
+    client, _, _, evidence_dir = annotation_clients
+    pack = import_sample(client)
+    coordinate = {
+        "pack_id": pack["id"], "task_id": "task_demo", "model_build": "001-model-demo",
+        "round_position": 0, "scoring_point_id": "r1-play", "annotator_name": "Alice",
+    }
+    used_video, used_log = upload_session_pair(client, coordinate, token="session_group:used")
+    unused_video, unused_log = upload_session_pair(client, coordinate, token="session_group:unused")
+    clip = client.post("/api/annotation/clips", data={
+        **coordinate, "source_evidence_id": used_video["id"], "source_inputlog_id": used_log["id"],
+        "start_ms": 1000, "end_ms": 4000,
+    })
+    assert clip.status_code == 200, clip.text
+
+    used_impact = client.get(f"/api/annotation/sessions/{used_video['id']}/impact")
+    assert used_impact.status_code == 200
+    assert used_impact.json()["clip_count"] == 1
+    refused = client.delete(f"/api/annotation/sessions/{used_video['id']}")
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["scoring_point_ids"] == ["r1-play"]
+
+    unused_impact = client.get(f"/api/annotation/sessions/{unused_video['id']}/impact").json()
+    assert unused_impact["clip_count"] == 0
+    removed = client.delete(f"/api/annotation/sessions/{unused_video['id']}")
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["deleted_clip_count"] == 0
+    assert not (evidence_dir / unused_video["file_path"]).exists()
+    assert not (evidence_dir / unused_log["file_path"]).exists()
+
+    extra_video, _ = upload_session_pair(client, coordinate, token="session_group:export-unused")
+    bundle = client.get("/api/annotation/export-bundle", params={"pack_id": pack["id"], "annotator": "Alice"})
+    assert bundle.status_code == 200, bundle.text
+    with zipfile.ZipFile(io.BytesIO(bundle.content)) as archive:
+        names = archive.namelist()
+        root = names[0].split("/", 1)[0]
+        prefix = f"{root}/task_demo/001-model-demo/cp1"
+        assert [name for name in names if name.startswith(f"{prefix}/_session/") and name.endswith(".webm")] == [
+            f"{prefix}/_session/session-01.webm"
+        ]
+        summary = archive.read(f"{root}/SUMMARY.md").decode()
+        assert "1 条" in summary and "默认已从导出包排除" in summary
+        document = json.loads(archive.read(f"{root}/annotation.json"))
+        assert document["bundle_stats"]["excluded_unreferenced_sessions"] == 1
+        assert document["bundle_stats"]["excluded_unreferenced_session_bytes"] >= len(b"session-video")
+        clip_doc = document["tasks"][0]["models"][0]["rounds"][0]["scoring_points"][0]["clips"][0]
+        assert clip_doc["source_rel_path"] == "../_session/session-01.webm"
+    assert (evidence_dir / extra_video["file_path"]).exists()
+
+    cascaded = client.delete(f"/api/annotation/sessions/{used_video['id']}", params={"cascade": "true"})
+    assert cascaded.status_code == 200, cascaded.text
+    assert cascaded.json()["deleted_clip_count"] == 1
+    loaded = client.get("/api/annotation/verdicts", params={
+        "pack": pack["id"], "task": "task_demo", "model": "001-model-demo", "annotator": "Alice",
+    }).json()
+    assert loaded["clips"] == []
 
 
 def test_subjective_scoring_summary_screenshot_and_export(annotation_clients):
