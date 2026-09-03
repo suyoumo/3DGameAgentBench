@@ -2,15 +2,14 @@
 
 The arena drives DeepSeek Harness authoring rounds through the same HTTP
 surface the dsh Web UI uses: one long-lived ``dsh web`` process owns every
-session, so a lane branch keeps one conversation across rounds (context
-accumulation, agent-side compaction, preset-scoped tool catalogs) exactly as in
-the UI.
+session, so a lane keeps one conversation across rounds (context accumulation,
+agent-side compaction, preset-scoped tool catalogs) exactly as in the UI.
 
 The service is arena-owned: it runs on a dedicated port with a dedicated
 ``DSH_HOME`` so arena sessions never share a process with an interactive
-``dsh web``. Session ids are deterministic per lane branch, and sessions live
-in the service's home directory, so both arena and service restarts resume the
-same conversation.
+``dsh web``. Session ids are deterministic per lane, and sessions live in the
+service's home directory, so both arena and service restarts resume the same
+conversation.
 """
 
 import asyncio
@@ -521,6 +520,16 @@ async def shutdown_dsh_web_service() -> None:
     await _manager.shutdown()
 
 
-def lane_session_id(lane_id: str, branch_id: str | None = None) -> str:
-    """Keep normal rounds on one conversation and rebuilt rounds on a new branch."""
-    return f"session-arena-{branch_id or lane_id}"
+def lane_session_id(lane_id: str) -> str:
+    """Deterministic dsh session id: rounds and restarts resume one conversation.
+
+    ``DSH_SESSION_GENERATION`` bumps the session for every lane at once — used
+    when a gateway model switch makes old (e.g. vision-carrying) histories
+    unreadable by the new model. The prior generation's session stays on disk
+    untouched for reference.
+    """
+    import os
+
+    generation = os.environ.get("DSH_SESSION_GENERATION", "").strip()
+    suffix = f"-gen{generation}" if generation else ""
+    return f"session-arena-{lane_id}{suffix}"
