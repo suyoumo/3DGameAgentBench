@@ -5,6 +5,7 @@ import codecs
 from collections import deque
 import contextlib
 import hashlib
+from html.parser import HTMLParser
 import json
 import os
 import secrets
@@ -16,6 +17,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -32,7 +34,7 @@ from arena_authoring.models import (
     AuthoringRoundAttempt,
 )
 from arena_authoring.config import SESSION_EXECUTION_MODES, settings
-from arena_authoring.services import acp_provider, authoring_adapters, authoring_checkpoints, authoring_lanes, cursor_cloud
+from arena_authoring.services import acp_provider, authoring_adapters, authoring_checkpoints, authoring_lanes, authoring_sessions, browser_preflight, cursor_cloud
 from arena_authoring.services.harness_invocation import resolve_command
 from arena_authoring.services.owned_process import OwnedProcessSpec, OwnedProcessTree, start_owned_process
 
@@ -41,6 +43,23 @@ class AuthoringExecutionError(ValueError):
     def __init__(self, code: str):
         self.code = code
         super().__init__(code)
+
+
+class _HtmlResourceCollector(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.references: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        values = dict(attrs)
+        if tag == "script" and values.get("src"):
+            self.references.append(values["src"])
+        elif tag == "link" and values.get("href"):
+            relations = set((values.get("rel") or "").lower().split())
+            if relations.intersection({"stylesheet", "modulepreload", "preload"}):
+                self.references.append(values["href"])
+        elif tag in {"img", "audio", "video", "source"} and values.get("src"):
+            self.references.append(values["src"])
 
 
 class _LiveAttempt:
@@ -343,6 +362,20 @@ def _agent_history(lines: list) -> list[str]:
     ]
 
 
+def _complete_attempt_history(lane_set_id: str, lane_ordinal: int, attempt: AuthoringRoundAttempt) -> list[str]:
+    try:
+        lines = _attempt_log_path(lane_set_id, lane_ordinal, attempt.id).read_text(
+            encoding="utf-8",
+        ).splitlines()
+    except OSError:
+        lines = []
+    messages = _agent_history(lines)
+    for message in _agent_history(attempt.log_tail_json):
+        if message not in messages:
+            messages.append(message)
+    return messages
+
+
 async def _prompt_with_history(
     db: AsyncSession,
     lane_set: AuthoringLaneSet,
@@ -353,7 +386,18 @@ async def _prompt_with_history(
 ) -> str:
     current = _round_prompt(lane_set, position)
     if position == 1:
-        return current
+        return "\n".join((
+            "# Arena workspace contract",
+            "",
+            "Build the playable product at index.html in the workspace root. This file and its supporting",
+            "assets are the single product that every later round will continue modifying in place.",
+            "Do not create per-round copies such as rounds/cp1/index.html; Arena snapshots the workspace",
+            "after the turn completes.",
+            "",
+            "# Current round 1 task",
+            "",
+            current,
+        ))
     result = await db.execute(
         select(AuthoringRoundAttempt)
         .join(AuthoringCheckpoint, AuthoringCheckpoint.attempt_id == AuthoringRoundAttempt.id)
@@ -365,14 +409,16 @@ async def _prompt_with_history(
         .order_by(AuthoringCheckpoint.round_position)
     )
     attempts = {attempt.round_position: attempt for attempt in result.scalars()}
+    lane = next((item for item in lane_set.lanes if item.id == lane_id), None)
+    if lane is None:
+        raise AuthoringExecutionError("not_found")
     sections = [
         f"# Long-horizon build context for round {position}",
         "",
-        f"The workspace was restored from the verified cp{position - 1} checkpoint.",
-        f"Treat rounds/cp1 through rounds/cp{position - 1} as immutable read-only history: "
-        "do not edit, delete, rename, or add files inside those directories.",
-        f"Create the new deliverable at rounds/cp{position}/index.html. You may read prior outputs "
-        "and add files outside the immutable prior-round directories when the current task needs them.",
+        f"The same workspace continues from the verified cp{position - 1} checkpoint.",
+        "Continue modifying the existing playable product at index.html in the workspace root and update",
+        "its supporting assets in place. Do not create a separate per-round product under rounds/cpN;",
+        "Arena snapshots the workspace after each successful turn.",
     ]
     if include_transcripts:
         sections.append(
@@ -385,7 +431,10 @@ async def _prompt_with_history(
                 "",
                 _round_prompt(lane_set, previous_position),
             ))
-            messages = _agent_history(attempts.get(previous_position).log_tail_json) if previous_position in attempts else []
+            messages = (
+                _complete_attempt_history(lane_set.id, lane.ordinal, attempts[previous_position])
+                if previous_position in attempts else []
+            )
             sections.extend((
                 "",
                 f"## Previous round {previous_position} Agent messages",
@@ -603,35 +652,59 @@ def _verify_checkpoint(checkpoints: Path, checkpoint: AuthoringCheckpoint) -> bo
     return authoring_checkpoints.verify_checkpoint(checkpoints, checkpoint).valid
 
 
-def _round_output_state(root: Path, position: int) -> list[tuple[str, int, str]] | None:
-    output = root / "rounds" / f"cp{position}"
-    if not output.exists():
+def _tree_state(root: Path, *, exclude_rounds: bool = False) -> list[tuple[str, int, str]] | None:
+    """Hash the mutable workspace tree without checkpoint-only or reproducible cache files."""
+    if root.is_symlink() or not root.is_dir():
         return None
-    if output.is_symlink() or not output.is_dir():
-        return [("<invalid-round-output>", -1, "")]
     state = []
-    for path in sorted(output.rglob("*")):
-        if any(part == "node_modules" for part in path.relative_to(output).parts):
+    for path in sorted(root.rglob("*")):
+        relative = path.relative_to(root)
+        if path.name == authoring_checkpoints.MANIFEST_NAME or "node_modules" in relative.parts:
             continue
-        if path.is_symlink() or not path.is_file():
-            if path.is_symlink():
-                return [("<invalid-round-output>", -1, "")]
+        if exclude_rounds and relative.parts and relative.parts[0] == "rounds":
+            continue
+        if path.is_symlink():
+            return [("<invalid-workspace>", -1, "")]
+        if not path.is_file():
             continue
         payload = path.read_bytes()
-        state.append((path.relative_to(output).as_posix(), len(payload), _hash_bytes(payload)))
+        state.append((relative.as_posix(), len(payload), _hash_bytes(payload)))
     return state
 
 
-def _previous_round_outputs_unchanged(
-    workspace: Path,
-    predecessor_root: Path,
-    round_position: int,
-) -> bool:
-    for position in range(1, round_position):
-        expected = _round_output_state(predecessor_root, position)
-        if expected is not None and _round_output_state(workspace, position) != expected:
-            return False
-    return True
+def _shared_product_state(root: Path) -> list[tuple[str, int, str]] | None:
+    entry = root / authoring_checkpoints.ENTRY_NAME
+    if entry.is_symlink() or not entry.is_file():
+        return None
+    return _tree_state(root, exclude_rounds=True)
+
+
+def _static_resource_issue(root: Path) -> str | None:
+    entry = root / authoring_checkpoints.ENTRY_NAME
+    try:
+        parser = _HtmlResourceCollector()
+        parser.feed(entry.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError):
+        return "local_dependency_missing"
+    root = root.resolve()
+    for reference in parser.references:
+        parsed = urlsplit(reference)
+        if parsed.netloc or parsed.scheme.lower() in {"http", "https"}:
+            return "external_url_forbidden"
+        if parsed.scheme or not parsed.path:
+            continue
+        relative = unquote(parsed.path).lstrip("/")
+        candidate = (root / relative).resolve()
+        if not candidate.is_relative_to(root) or candidate.is_symlink() or not candidate.is_file():
+            return "local_dependency_missing"
+    return None
+
+
+def _round_history_state(root: Path) -> list[tuple[str, int, str]] | None:
+    rounds = root / "rounds"
+    if not rounds.exists():
+        return []
+    return _tree_state(rounds)
 
 
 def _promote_workspace(workspace: Path, replacement: Path) -> None:
@@ -639,6 +712,7 @@ def _promote_workspace(workspace: Path, replacement: Path) -> None:
     state.mkdir(exist_ok=True)
     backup = state / f"{workspace.name}.backup-{uuid.uuid4().hex}"
     workspace_moved = False
+    promoted = False
     try:
         if workspace.exists():
             os.replace(workspace, backup)
@@ -662,10 +736,11 @@ def _promote_workspace(workspace: Path, replacement: Path) -> None:
                 shutil.rmtree(backup, ignore_errors=True)
         raise
     else:
+        promoted = True
         if backup.exists():
             shutil.rmtree(backup, ignore_errors=True)
     finally:
-        if replacement.exists():
+        if promoted and replacement.exists():
             shutil.rmtree(replacement, ignore_errors=True)
 
 
@@ -679,7 +754,10 @@ def _restore_checkpoint(workspace: Path, checkpoints: Path, checkpoint: Authorin
     try:
         shutil.copytree(source, replacement, ignore=shutil.ignore_patterns(".manifest.json"))
         if seed:
-            authoring_lanes.seed_lane_workspace(replacement)
+            # A predecessor already contains the accepted authored product.
+            # Re-seeding the original task payload here would overwrite model
+            # edits between rounds; only runner-owned dependencies may return.
+            authoring_lanes.seed_lane_runtime(replacement)
         _promote_workspace(workspace, replacement)
     finally:
         if replacement.exists():
@@ -792,8 +870,10 @@ async def _write_terminal(
     next_round_position: int | None = None,
     checkpoint: AuthoringCheckpoint | None = None,
     process_result: tuple[int | None, list[str], int, int, bool] | None = None,
+    from_status: str = "running",
 ) -> bool:
     """The only terminal writer: its owner-token/generation CAS chooses the winner."""
+    allowed_statuses = ("cancelling",) if from_status == "cancelling" else ("starting", "running", "publishing")
     execution_values = {
         "status": status,
         "active_attempt_id": None,
@@ -807,7 +887,7 @@ async def _write_terminal(
             AuthoringLaneExecution.lane_id == lane_id,
             AuthoringLaneExecution.active_attempt_id == attempt_id,
             AuthoringLaneExecution.state_generation == generation,
-            AuthoringLaneExecution.status.in_(("starting", "running", "publishing")),
+            AuthoringLaneExecution.status.in_(allowed_statuses),
         )
         .values(**execution_values)
     )
@@ -829,7 +909,7 @@ async def _write_terminal(
         .where(
             AuthoringRoundAttempt.id == attempt_id,
             AuthoringRoundAttempt.owner_token == owner_token,
-            AuthoringRoundAttempt.status.in_(("starting", "running", "publishing")),
+            AuthoringRoundAttempt.status.in_(allowed_statuses),
         )
         .values(**attempt_values)
     )
@@ -848,7 +928,7 @@ async def _write_terminal(
         attempt,
         "published" if checkpoint is not None else "terminal",
         execution.state_generation,
-        from_status="running",
+        from_status=from_status,
         to_status=status,
         reason_code=reason,
     )
@@ -874,6 +954,8 @@ async def _run_attempt(
     prompt: str,
     retry_prompt: str,
     resume_interrupted: bool,
+    fresh_session: bool,
+    session_branch_id: str,
     state_directory: Path,
     adapter_identity: str,
     acp_model_id: str | None,
@@ -891,6 +973,38 @@ async def _run_attempt(
     # whatever the process produced before the failure instead of only its reason code.
     result: tuple[int | None, list[str], int, int, bool] | None = None
     full_log = None
+
+    def record_recovery_error(original_reason: str, error: Exception) -> None:
+        if full_log is None:
+            return
+        try:
+            full_log.write(json.dumps({
+                "type": "arena_workspace_recovery_error",
+                "original_reason": original_reason,
+                "error": str(error),
+            }, ensure_ascii=False) + "\n")
+            full_log.flush()
+        except OSError:
+            pass
+
+    async def restore_nonresumable_failure() -> None:
+        predecessor = None
+        if predecessor_checkpoint_id is not None:
+            async with sessions() as rollback_db:
+                predecessor = await rollback_db.scalar(select(AuthoringCheckpoint).where(
+                    AuthoringCheckpoint.id == predecessor_checkpoint_id,
+                    AuthoringCheckpoint.lane_id == lane_id,
+                    AuthoringCheckpoint.publish_state == "ready",
+                ))
+            if predecessor is None:
+                raise AuthoringExecutionError("predecessor_missing")
+        if predecessor is not None:
+            _restore_checkpoint(workspace, checkpoints, predecessor, seed=True)
+        elif round_position == 1:
+            _reset_workspace(workspace)
+        if execution_mode in SESSION_EXECUTION_MODES:
+            authoring_sessions.rebase(state_directory, lane_id)
+
     try:
         full_log_path.parent.mkdir(parents=True, exist_ok=True)
         full_log = full_log_path.open("x", encoding="utf-8", newline="\n")
@@ -951,27 +1065,22 @@ async def _run_attempt(
             def set_remote(remote: tuple[str, str, str] | None) -> None:
                 live.remote = remote
 
-            for retry_number in range(settings.authoring_attempt_retry_count + 1):
-                current_prompt = prompt if retry_number == 0 else retry_prompt
-                try:
-                    arguments = (
-                        workspace, current_prompt, round_position,
-                        settings.authoring_checkpoint_max_bytes,
-                        settings.authoring_log_max_bytes,
-                        set_output, set_remote,
-                    )
-                    result = (
-                        await cursor_cloud.run_round(*arguments, model_id=selected_model_id)
-                        if selected_model_id is not None
-                        else await cursor_cloud.run_round(*arguments)
-                    )
-                    break
-                except cursor_cloud.CursorCloudError as error:
-                    if retry_number >= settings.authoring_attempt_retry_count or error.code not in {
-                        "cursor_backend_request_failed", "cursor_backend_run_failed", "wall_timeout",
-                    }:
-                        raise AuthoringExecutionError(error.code) from error
-                    await record_retry(retry_number + 1, error.code)
+            arguments = (
+                workspace, prompt, round_position,
+                settings.authoring_checkpoint_max_bytes,
+                settings.authoring_log_max_bytes,
+                set_output, set_remote,
+            )
+            optional = {"fresh_session": True} if fresh_session else {}
+            if selected_model_id is not None:
+                optional["model_id"] = selected_model_id
+            try:
+                result = await cursor_cloud.run_round(*arguments, **optional)
+            except cursor_cloud.CursorCloudError as error:
+                # Cursor does not expose an idempotency key for follow-up
+                # runs. A transport failure may mean the prompt was accepted,
+                # so automatic resubmission would be an unsafe duplicate.
+                raise AuthoringExecutionError(error.code) from error
         elif execution_mode == "acp_process":
             collector = _BoundedRedactingLogCollector(
                 settings.authoring_log_max_bytes,
@@ -1013,6 +1122,7 @@ async def _run_attempt(
                         on_event=record_event,
                         on_handle=set_acp,
                         resume_interrupted=resume_interrupted or retry_number > 0,
+                        fresh_session=fresh_session and retry_number == 0,
                     )
                     lines, line_count, byte_count, truncated = collector.finish()
                     result = (0, lines, line_count, byte_count, truncated)
@@ -1020,7 +1130,7 @@ async def _run_attempt(
                     break
                 except acp_provider.AcpProviderError as error:
                     if retry_number < settings.authoring_attempt_retry_count and error.code in {
-                        "acp_request_failed", "wall_timeout", "process_failed",
+                        "acp_request_failed", "wall_timeout",
                     }:
                         await record_retry(retry_number + 1, error.code)
                         continue
@@ -1102,7 +1212,7 @@ async def _run_attempt(
                                 environment=env,
                             )
                             turn = await client.run_round(
-                                lane_id=lane_id,
+                                lane_id=session_branch_id,
                                 attempt_id=retry_attempt_id,
                                 workspace=workspace,
                                 state_directory=state_directory,
@@ -1203,7 +1313,7 @@ async def _run_attempt(
 
                 set_tree(None)
                 preset = dsh_preset or "standard"
-                session_id = dsh_web.lane_session_id(lane_id)
+                session_id = dsh_web.lane_session_id(lane_id, session_branch_id)
                 client = None
                 since_seq = -1
                 prompt_sent = False
@@ -1271,7 +1381,7 @@ async def _run_attempt(
                 set_output((log_lines, len(log_lines), len(text), False))
             else:
                 invocation = (binary, argv, env, stdin)
-                retry_limit = settings.authoring_attempt_retry_count if execution_mode == "native_cli_session" else 0
+                retry_limit = 0
                 for retry_number in range(retry_limit + 1):
                     current = invocation if retry_number == 0 else retry_invocation
                     assert current is not None
@@ -1311,9 +1421,33 @@ async def _run_attempt(
                 verification = authoring_checkpoints.verify_checkpoint(checkpoints, predecessor) if predecessor else None
                 if verification is None or not verification.valid or verification.root is None:
                     raise AuthoringExecutionError("checkpoint_invalid")
-                if not _previous_round_outputs_unchanged(workspace, verification.root, round_position):
+                if _shared_product_state(workspace) is None:
                     _restore_checkpoint(workspace, checkpoints, predecessor, seed=True)
-                    raise AuthoringExecutionError("previous_round_modified")
+                    raise AuthoringExecutionError("index_missing")
+                resource_issue = _static_resource_issue(workspace)
+                if resource_issue is not None:
+                    _restore_checkpoint(workspace, checkpoints, predecessor, seed=True)
+                    raise AuthoringExecutionError(resource_issue)
+                if _shared_product_state(workspace) == _shared_product_state(verification.root):
+                    _restore_checkpoint(workspace, checkpoints, predecessor, seed=True)
+                    raise AuthoringExecutionError("shared_product_unchanged")
+                if _round_history_state(workspace) != _round_history_state(verification.root):
+                    _restore_checkpoint(workspace, checkpoints, predecessor, seed=True)
+                    raise AuthoringExecutionError("shared_product_forked")
+            else:
+                if _shared_product_state(workspace) is None:
+                    raise AuthoringExecutionError("index_missing")
+                resource_issue = _static_resource_issue(workspace)
+                if resource_issue is not None:
+                    raise AuthoringExecutionError(resource_issue)
+                if _round_history_state(workspace):
+                    raise AuthoringExecutionError("shared_product_forked")
+            try:
+                await browser_preflight.validate_workspace(workspace)
+            except browser_preflight.BrowserPreflightError as error:
+                if predecessor_checkpoint_id is not None:
+                    _restore_checkpoint(workspace, checkpoints, predecessor, seed=True)
+                raise AuthoringExecutionError(error.code) from error
             if not await _claim_publication(db, lane_id, attempt_id, owner_token, generation):
                 return
             attempt = await db.scalar(select(AuthoringRoundAttempt).where(AuthoringRoundAttempt.id == attempt_id))
@@ -1351,7 +1485,7 @@ async def _run_attempt(
                 file_count=file_count,
                 publish_state="ready",
             )
-            await _write_terminal(
+            written = await _write_terminal(
                 db,
                 lane_id=lane_id,
                 attempt_id=attempt_id,
@@ -1363,9 +1497,19 @@ async def _run_attempt(
                 checkpoint=checkpoint,
                 process_result=result,
             )
+            if written:
+                with contextlib.suppress(OSError):
+                    authoring_sessions.mark_replayed(state_directory, lane_id, session_branch_id)
     except asyncio.CancelledError:
         raise
     except AuthoringExecutionError as error:
+        terminal_reason = error.code
+        if error.code != "wall_timeout":
+            try:
+                await restore_nonresumable_failure()
+            except Exception as recovery_error:
+                record_recovery_error(error.code, recovery_error)
+                terminal_reason = "workspace_recovery_failed"
         async with sessions() as db:
             await _write_terminal(
                 db,
@@ -1374,7 +1518,7 @@ async def _run_attempt(
                 owner_token=owner_token,
                 generation=generation,
                 status="timed_out" if error.code == "wall_timeout" else "failed",
-                reason=error.code,
+                reason=terminal_reason,
                 process_result=result,
             )
     except Exception:
@@ -1390,6 +1534,12 @@ async def _run_attempt(
                 full_log.flush()
         except Exception:
             pass
+        terminal_reason = "runner_failed"
+        try:
+            await restore_nonresumable_failure()
+        except Exception as recovery_error:
+            record_recovery_error("runner_failed", recovery_error)
+            terminal_reason = "workspace_recovery_failed"
         async with sessions() as db:
             await _write_terminal(
                 db,
@@ -1398,7 +1548,7 @@ async def _run_attempt(
                 owner_token=owner_token,
                 generation=generation,
                 status="failed",
-                reason="runner_failed",
+                reason=terminal_reason,
                 process_result=result,
             )
     finally:
@@ -1418,6 +1568,7 @@ async def start_round_attempt(
     *,
     workspace_prepared: bool = False,
     resume_interrupted: bool = False,
+    fresh_session: bool = False,
 ) -> dict:
     lane_set, lane = await _load_lane(db, draft_id, lane_set_id, lane_id)
     if lane_set.draft_revision != expected_draft_revision:
@@ -1439,16 +1590,23 @@ async def start_round_attempt(
     lane_snapshot = lane.adapter_snapshot_json if isinstance(lane.adapter_snapshot_json, dict) else {}
     history_in_session = lane_snapshot.get("execution_mode") in SESSION_EXECUTION_MODES
     resume_interrupted = resume_interrupted and history_in_session
+    state_directory = _lane_state_path(lane_set.id, lane.ordinal)
+    session_branch = (
+        authoring_sessions.rebase(state_directory, lane.id)
+        if fresh_session and history_in_session
+        else authoring_sessions.load(state_directory, lane.id)
+    )
+    replay_history = history_in_session and session_branch.replay_required and not resume_interrupted
+    fresh_session = replay_history
     base_prompt = await _prompt_with_history(
         db, lane_set, lane.id, round_position,
-        include_transcripts=not history_in_session,
+        include_transcripts=not history_in_session or replay_history,
     )
     retry_prompt = _interrupted_continuation_prompt(base_prompt)
     prompt = retry_prompt if resume_interrupted else base_prompt
     ordinal = (await db.scalar(select(func.count(AuthoringRoundAttempt.id)).where(AuthoringRoundAttempt.lane_id == lane.id, AuthoringRoundAttempt.round_position == round_position))) + 1
     predecessor = (await db.scalar(select(AuthoringCheckpoint).where(AuthoringCheckpoint.lane_id == lane.id, AuthoringCheckpoint.round_position == round_position - 1))) if round_position > 1 else None
     workspace, checkpoints = _lane_paths(lane_set.id, lane.ordinal)
-    state_directory = _lane_state_path(lane_set.id, lane.ordinal)
     if not workspace_prepared:
         try:
             if round_position == 1:
@@ -1461,8 +1619,8 @@ async def start_round_attempt(
                     raise AuthoringExecutionError("workspace_invalid")
                 if not _verify_checkpoint(checkpoints, predecessor):
                     raise AuthoringExecutionError("checkpoint_invalid")
-                if not _previous_round_outputs_unchanged(workspace, predecessor_root, round_position):
-                    raise AuthoringExecutionError("previous_round_modified")
+                if _tree_state(workspace) != _tree_state(predecessor_root):
+                    raise AuthoringExecutionError("workspace_modified")
             else:
                 _restore_checkpoint(workspace, checkpoints, predecessor, seed=True)
         except AuthoringExecutionError as error:
@@ -1471,6 +1629,8 @@ async def start_round_attempt(
             execution.status, execution.active_attempt_id, execution.blocking_reason_code = "blocked", None, "checkpoint_invalid"
             await db.commit()
             raise
+        except authoring_lanes.LaneSetupError as error:
+            raise AuthoringExecutionError(error.code) from error
         except OSError as error:
             raise AuthoringExecutionError("workspace_invalid") from error
     attempt = AuthoringRoundAttempt(lane_id=lane.id, round_position=round_position, attempt_ordinal=ordinal, status="starting", predecessor_checkpoint_id=predecessor.id if predecessor else None, prompt_sha256=_hash_bytes(base_prompt.encode("utf-8")), adapter_id=lane.adapter_id, adapter_version=lane.adapter_version, generation_parameters_json=lane.generation_parameters_json, environment_policy_id=lane.environment_policy_id, owner_token=secrets.token_hex(16), started_at=_now())
@@ -1485,7 +1645,7 @@ async def start_round_attempt(
         binary, argv, env, stdin = "", [], {}, None
     elif execution_mode in {"local_process", "native_cli_session", "dsh_session", "zcode_session"}:
         native_session_id = (
-            lane.id
+            session_branch.id
             if execution_mode == "native_cli_session"
             else None
         )
@@ -1501,11 +1661,14 @@ async def start_round_attempt(
         stdin = None
     else:
         raise AuthoringExecutionError("adapter_unavailable")
+    # Resolve the detached runner before committing the new durable chain.  If
+    # this local prerequisite is unavailable, rebuild_round can still roll the
+    # database and workspace back together.
+    runner_sessions = _runner_sessions(db)
     await db.commit()
     live = _LiveAttempt()
     _LIVE_ATTEMPTS[attempt.id] = live
-    runner_sessions = _runner_sessions(db)
-    live.task = _submit_attempt(_run_attempt(
+    runner = _run_attempt(
         runner_sessions,
         lane_id=lane.id,
         attempt_id=attempt.id,
@@ -1522,6 +1685,8 @@ async def start_round_attempt(
         prompt=prompt,
         retry_prompt=retry_prompt,
         resume_interrupted=resume_interrupted,
+        fresh_session=fresh_session,
+        session_branch_id=session_branch.id,
         state_directory=state_directory,
         adapter_identity=f"{lane.adapter_id}@{lane.adapter_version}",
         acp_model_id=snapshot.get("acp_model_id"),
@@ -1533,7 +1698,30 @@ async def start_round_attempt(
         predecessor_checkpoint_id=attempt.predecessor_checkpoint_id,
         prompt_sha256=attempt.prompt_sha256,
         full_log_path=_attempt_log_path(lane_set.id, lane.ordinal, attempt.id),
-    ))
+    )
+    try:
+        live.task = _submit_attempt(runner)
+    except Exception:
+        runner.close()
+        _LIVE_ATTEMPTS.pop(attempt.id, None)
+        # The admission commit is already durable.  Never throw back into a
+        # rebuild rollback after this boundary: either record the scheduler
+        # failure now, or leave `starting` for startup recovery to reconcile.
+        try:
+            written = await _write_terminal(
+                db,
+                lane_id=lane.id,
+                attempt_id=attempt.id,
+                owner_token=attempt.owner_token,
+                generation=execution.state_generation,
+                status="failed",
+                reason="runner_unavailable",
+                from_status="starting",
+            )
+            if written:
+                await db.refresh(execution)
+        except Exception:
+            pass
     return {"attempt_id": attempt.id, "state_generation": execution.state_generation}
 
 
@@ -1542,12 +1730,40 @@ async def retry_attempt(db: AsyncSession, draft_id: str, lane_set_id: str, attem
     if attempt is None or attempt.status not in {"failed", "cancelled", "timed_out", "interrupted"}:
         raise AuthoringExecutionError("stale_state")
     lane_set, lane = await _load_lane(db, draft_id, lane_set_id, attempt.lane_id)
+    execution = lane.execution
+    if lane_set.draft_revision != expected_draft_revision:
+        raise AuthoringExecutionError("stale_revision")
+    if (
+        execution is None
+        or execution.state_generation != expected_state_generation
+        or execution.status not in {"ready", "succeeded", "failed", "cancelled", "timed_out", "interrupted"}
+        or execution.next_round_position != attempt.round_position
+    ):
+        raise AuthoringExecutionError("stale_state")
     resume_interrupted = attempt.status in {"timed_out", "interrupted"}
+    recovery_failed = attempt.terminal_reason == "workspace_recovery_failed"
+    if recovery_failed:
+        workspace, checkpoints = _lane_paths(lane_set.id, lane.ordinal)
+        try:
+            if attempt.round_position == 1:
+                _reset_workspace(workspace)
+            else:
+                predecessor = await db.scalar(select(AuthoringCheckpoint).where(
+                    AuthoringCheckpoint.id == attempt.predecessor_checkpoint_id,
+                    AuthoringCheckpoint.lane_id == lane.id,
+                    AuthoringCheckpoint.publish_state == "ready",
+                ))
+                if predecessor is None:
+                    raise AuthoringExecutionError("predecessor_missing")
+                _restore_checkpoint(workspace, checkpoints, predecessor, seed=True)
+        except OSError as error:
+            raise AuthoringExecutionError("workspace_invalid") from error
     return await start_round_attempt(
         db, draft_id, lane_set.id, lane.id, attempt.round_position,
         expected_draft_revision, expected_state_generation,
-        workspace_prepared=resume_interrupted,
+        workspace_prepared=resume_interrupted or recovery_failed,
         resume_interrupted=resume_interrupted,
+        fresh_session=recovery_failed and (lane.adapter_snapshot_json or {}).get("execution_mode") in SESSION_EXECUTION_MODES,
     )
 
 
@@ -1609,6 +1825,19 @@ async def rebuild_round(
     availability = await authoring_adapters.authoring_adapter_status(spec)
     if not availability.eligible or not availability.version:
         raise AuthoringExecutionError("adapter_unavailable")
+    if (
+        round_position > 1
+        and (lane.adapter_snapshot_json or {}).get("execution_mode") == "cursor_cloud"
+    ):
+        # Cursor's repository-less v1 API can create a fresh Agent, but it has
+        # no API for seeding that Agent with our accepted local predecessor.
+        # Refuse before deleting checkpoints instead of silently rebuilding
+        # from an empty cloud workspace or leaking future conversation state.
+        raise AuthoringExecutionError("cursor_rebuild_predecessor_unavailable")
+
+    state_directory = _lane_state_path(lane_set.id, lane.ordinal)
+    session_mode = (lane.adapter_snapshot_json or {}).get("execution_mode") in SESSION_EXECUTION_MODES
+    original_branch = authoring_sessions.load(state_directory, lane.id) if session_mode else None
 
     stale_checkpoint_ids = select(AuthoringCheckpoint.id).where(
         AuthoringCheckpoint.lane_id == lane.id,
@@ -1646,20 +1875,44 @@ async def rebuild_round(
         await db.rollback()
         raise AuthoringExecutionError("stale_state")
     workspace, checkpoints_root = _lane_paths(lane_set.id, lane.ordinal)
+    rollback_workspace = workspace.parent / "state" / f"{workspace.name}.rebuild-rollback-{uuid.uuid4().hex}"
+    preserve_rollback = False
     try:
+        shutil.copytree(workspace, rollback_workspace)
         if predecessor is not None:
             _restore_checkpoint(workspace, checkpoints_root, predecessor, seed=True)
         else:
             _reset_workspace(workspace)
-    except (AuthoringExecutionError, OSError) as error:
+        return await start_round_attempt(
+            db, draft_id, lane_set.id, lane.id, round_position,
+            expected_draft_revision, expected_state_generation + 1,
+            workspace_prepared=True,
+            fresh_session=(lane.adapter_snapshot_json or {}).get("execution_mode") in SESSION_EXECUTION_MODES,
+        )
+    except Exception as error:
         await db.rollback()
+        recovery_error = None
+        if rollback_workspace.exists():
+            try:
+                _promote_workspace(workspace, rollback_workspace)
+            except Exception as restore_error:
+                preserve_rollback = rollback_workspace.exists()
+                recovery_error = restore_error
+        if original_branch is not None:
+            try:
+                authoring_sessions.save(state_directory, original_branch)
+            except Exception as branch_error:
+                recovery_error = recovery_error or branch_error
+        if recovery_error is not None:
+            raise AuthoringExecutionError("workspace_recovery_failed") from recovery_error
         if isinstance(error, AuthoringExecutionError):
             raise
-        raise AuthoringExecutionError("workspace_invalid") from error
-    return await start_round_attempt(
-        db, draft_id, lane_set.id, lane.id, round_position,
-        expected_draft_revision, expected_state_generation + 1, workspace_prepared=True,
-    )
+        if isinstance(error, OSError):
+            raise AuthoringExecutionError("workspace_invalid") from error
+        raise
+    finally:
+        if rollback_workspace.exists() and not preserve_rollback:
+            shutil.rmtree(rollback_workspace, ignore_errors=True)
 
 
 async def open_lane_workspace(db: AsyncSession, draft_id: str, lane_set_id: str, lane_id: str) -> dict:
@@ -1682,64 +1935,99 @@ async def cancel_attempt(db: AsyncSession, draft_id: str, lane_set_id: str, atte
     execution = lane.execution
     if lane_set.draft_revision != expected_draft_revision or execution is None:
         raise AuthoringExecutionError("stale_state")
-    claimed = await db.execute(
-        update(AuthoringLaneExecution)
-        .where(
-            AuthoringLaneExecution.lane_id == lane.id,
-            AuthoringLaneExecution.active_attempt_id == attempt.id,
-            AuthoringLaneExecution.state_generation == expected_state_generation,
-            AuthoringLaneExecution.status.in_(("starting", "running")),
+    if execution.status != "cancelling":
+        claimed = await db.execute(
+            update(AuthoringLaneExecution)
+            .where(
+                AuthoringLaneExecution.lane_id == lane.id,
+                AuthoringLaneExecution.active_attempt_id == attempt.id,
+                AuthoringLaneExecution.state_generation == expected_state_generation,
+                AuthoringLaneExecution.status.in_(("starting", "running")),
+            )
+            .values(status="cancelling")
         )
-        .values(status="cancelled", active_attempt_id=None, state_generation=AuthoringLaneExecution.state_generation + 1)
-    )
-    updated_attempt = await db.execute(
-        update(AuthoringRoundAttempt)
-        .where(
-            AuthoringRoundAttempt.id == attempt.id,
-            AuthoringRoundAttempt.owner_token == attempt.owner_token,
-            AuthoringRoundAttempt.status.in_(("starting", "running")),
+        updated_attempt = await db.execute(
+            update(AuthoringRoundAttempt)
+            .where(
+                AuthoringRoundAttempt.id == attempt.id,
+                AuthoringRoundAttempt.owner_token == attempt.owner_token,
+                AuthoringRoundAttempt.status.in_(("starting", "running")),
+            )
+            .values(status="cancelling")
         )
-        .values(status="cancelled", terminal_reason="cancelled", finished_at=_now())
-    )
-    if claimed.rowcount != 1 or updated_attempt.rowcount != 1:
-        await db.rollback()
+        if claimed.rowcount != 1 or updated_attempt.rowcount != 1:
+            await db.rollback()
+            raise AuthoringExecutionError("stale_state")
+        await db.refresh(execution)
+        await db.refresh(attempt)
+        await _append_event(
+            db, attempt, "cancellation_started", execution.state_generation,
+            from_status="running", to_status="cancelling", reason_code="cancelled",
+        )
+        await db.commit()
+    elif (
+        execution.active_attempt_id != attempt.id
+        or execution.state_generation != expected_state_generation
+        or attempt.status != "cancelling"
+    ):
         raise AuthoringExecutionError("stale_state")
-    await db.refresh(execution)
-    await db.refresh(attempt)
-    await _append_event(db, attempt, "cancelled", execution.state_generation, from_status="running", to_status="cancelled", reason_code="cancelled")
-    await db.commit()
     live = _LIVE_ATTEMPTS.get(attempt.id)
     if live is not None:
-        if live.tree is not None:
-            termination = asyncio.run_coroutine_threadsafe(live.tree.terminate_and_reap(), _execution_runner_loop())
-            await asyncio.wrap_future(termination)
-        if live.remote is not None:
-            cancellation = asyncio.run_coroutine_threadsafe(cursor_cloud.cancel_remote(live.remote), _execution_runner_loop())
-            try:
+        try:
+            if live.tree is not None:
+                termination = asyncio.run_coroutine_threadsafe(live.tree.terminate_and_reap(), _execution_runner_loop())
+                await asyncio.wrap_future(termination)
+            if live.remote is not None:
+                cancellation = asyncio.run_coroutine_threadsafe(cursor_cloud.cancel_remote(live.remote), _execution_runner_loop())
                 await asyncio.wrap_future(cancellation)
-            except Exception:
-                pass
-        if live.acp is not None:
-            cancellation = asyncio.run_coroutine_threadsafe(live.acp.cancel(), _execution_runner_loop())
-            try:
+            if live.acp is not None:
+                cancellation = asyncio.run_coroutine_threadsafe(live.acp.cancel(), _execution_runner_loop())
                 await asyncio.wrap_future(cancellation)
-            except Exception:
-                pass
+        except Exception as error:
+            # Keep both the durable cancellation intent and the live handle so
+            # a retry can finish stopping the same owned worker.
+            raise AuthoringExecutionError("cancellation_incomplete") from error
         if live.task is not None and not live.task.done():
             live.task.cancel()
-    workspace, checkpoints = _lane_paths(lane_set.id, lane.ordinal)
-    if attempt.round_position > 1:
-        predecessor = await db.scalar(
-            select(AuthoringCheckpoint).where(
-                AuthoringCheckpoint.lane_id == lane.id,
-                AuthoringCheckpoint.round_position == attempt.round_position - 1,
+        if live.task is not None:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await asyncio.wrap_future(live.task)
+            deadline = asyncio.get_running_loop().time() + 30
+            while attempt.id in _LIVE_ATTEMPTS:
+                if asyncio.get_running_loop().time() >= deadline:
+                    raise AuthoringExecutionError("cancellation_incomplete")
+                await asyncio.sleep(0.01)
+    try:
+        workspace, checkpoints = _lane_paths(lane_set.id, lane.ordinal)
+        if attempt.round_position > 1:
+            predecessor = await db.scalar(
+                select(AuthoringCheckpoint).where(
+                    AuthoringCheckpoint.lane_id == lane.id,
+                    AuthoringCheckpoint.round_position == attempt.round_position - 1,
+                )
             )
-        )
-        if predecessor is None:
-            raise AuthoringExecutionError("predecessor_missing")
-        _restore_checkpoint(workspace, checkpoints, predecessor, seed=True)
-    else:
-        _reset_workspace(workspace)
+            if predecessor is None:
+                raise AuthoringExecutionError("predecessor_missing")
+            _restore_checkpoint(workspace, checkpoints, predecessor, seed=True)
+        else:
+            _reset_workspace(workspace)
+        if (lane.adapter_snapshot_json or {}).get("execution_mode") in SESSION_EXECUTION_MODES:
+            authoring_sessions.rebase(_lane_state_path(lane_set.id, lane.ordinal), lane.id)
+    except (AuthoringExecutionError, OSError) as error:
+        raise AuthoringExecutionError("cancellation_incomplete") from error
+    written = await _write_terminal(
+        db,
+        lane_id=lane.id,
+        attempt_id=attempt.id,
+        owner_token=attempt.owner_token,
+        generation=expected_state_generation,
+        status="cancelled",
+        reason="cancelled",
+        from_status="cancelling",
+    )
+    if not written:
+        raise AuthoringExecutionError("stale_state")
+    await db.refresh(execution)
     return {"attempt_id": attempt.id, "state_generation": execution.state_generation}
 
 
@@ -1864,17 +2152,55 @@ async def recover_authoring_execution(db: AsyncSession) -> None:
                     reason_code=recovered_reason,
                 )
                 continue
-        if execution.status in {"starting", "running", "publishing", "cancelling"}:
+        if execution.status == "cancelling":
             attempt = next((item for item in lane.attempts if item.id == execution.active_attempt_id), None)
             if attempt is None:
-                attempt = next((item for item in reversed(lane.attempts) if item.status in {"starting", "running", "publishing", "cancelling"}), None)
+                attempt = next((item for item in reversed(lane.attempts) if item.status == "cancelling"), None)
+            if attempt is not None and attempt.status == "cancelling":
+                try:
+                    if attempt.round_position == 1:
+                        _reset_workspace(workspace)
+                    else:
+                        predecessor = next((
+                            item for item in lane.checkpoints
+                            if item.id == attempt.predecessor_checkpoint_id
+                            and item.round_position == attempt.round_position - 1
+                        ), None)
+                        if predecessor is None or not _verify_checkpoint(checkpoints, predecessor):
+                            raise AuthoringExecutionError("predecessor_missing")
+                        _restore_checkpoint(workspace, checkpoints, predecessor, seed=True)
+                    if (lane.adapter_snapshot_json or {}).get("execution_mode") in SESSION_EXECUTION_MODES:
+                        authoring_sessions.rebase(_lane_state_path(lane.lane_set_id, lane.ordinal), lane.id)
+                except (AuthoringExecutionError, OSError):
+                    # Cancellation intent remains durable and can be retried on the
+                    # next startup or through the cancel endpoint.
+                    continue
+                attempt.status, attempt.terminal_reason, attempt.finished_at = "cancelled", "cancelled", _now()
+                execution.status = "cancelled"
+                execution.active_attempt_id = None
+                execution.blocking_reason_code = None
+                execution.state_generation += 1
+                await _append_event(
+                    db,
+                    attempt,
+                    "recovery_cancelled",
+                    execution.state_generation,
+                    from_status="cancelling",
+                    to_status="cancelled",
+                    reason_code="cancelled",
+                )
+                continue
+        if execution.status in {"starting", "running", "publishing"}:
+            attempt = next((item for item in lane.attempts if item.id == execution.active_attempt_id), None)
+            if attempt is None:
+                attempt = next((item for item in reversed(lane.attempts) if item.status in {"starting", "running", "publishing"}), None)
             adopted = next((item for item in lane.checkpoints if attempt is not None and item.attempt_id == attempt.id), None)
             if attempt is not None and adopted is not None and _verify_checkpoint(checkpoints, adopted):
                 attempt.status, attempt.finished_at = "succeeded", _now()
                 execution.status, execution.active_attempt_id, execution.next_round_position, execution.state_generation = "succeeded", None, adopted.round_position + 1, execution.state_generation + 1
                 await _append_event(db, attempt, "recovery_published", execution.state_generation, to_status="succeeded")
                 continue
-            if attempt is not None and attempt.status in {"starting", "running", "publishing", "cancelling"}:
+            if attempt is not None and attempt.status in {"starting", "running", "publishing"}:
                 attempt.status, attempt.terminal_reason, attempt.finished_at = "interrupted", "interrupted", _now()
                 execution.status, execution.active_attempt_id, execution.state_generation = "interrupted", None, execution.state_generation + 1
                 await _append_event(db, attempt, "recovery_interrupted", execution.state_generation, to_status="interrupted", reason_code="interrupted")
@@ -1999,6 +2325,7 @@ def _lane_projection(lane_set: AuthoringLaneSet, lane: AuthoringLane) -> dict:
         ["refresh_state"] if blocked
         else ["cancel"] if execution.status in {"starting", "running"}
         else ["refresh_state"] if execution.status == "publishing"
+        else ["cancel"] if execution.status == "cancelling"
         else ["retry"] if execution.status in {"failed", "cancelled", "timed_out", "interrupted"}
         else ["start"]
     )

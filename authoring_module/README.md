@@ -24,8 +24,12 @@ sh ./启动造题器.sh
 ```powershell
 cd authoring_module
 uv sync --frozen --no-dev
+uv run --frozen --no-dev playwright install chromium
 uv run --frozen --no-dev arena-authoring
 ```
+
+启动脚本会自动准备 Chromium。每轮成功生成后，造题器会在发布 checkpoint 前
+真实启动页面，并拒绝启动异常、本地资源加载失败和运行时外部网络请求。
 
 默认控制页面为 `http://127.0.0.1:8400/`，Checkpoint Preview 为
 `http://127.0.0.1:8401/health`。
@@ -45,6 +49,18 @@ uv run arena-authoring-batch import ROOT_PATH --harness HARNESS_ID
 
 所有运行数据默认保存在当前目录的 `data/` 与 `sandbox/`。可继续使用原有
 `ARENA_*` 环境变量配置端口、路径、Harness 和执行限制。
+
+## 多轮产物契约
+
+同一条 Lane 的所有轮次持续修改工作区根目录的同一份 `index.html` 及其配套资源。
+支持原生会话的 Harness 在各轮之间复用同一会话；每轮成功后，Arena 将当前完整工作区
+冻结为不可变 Checkpoint。`rounds/cpN/` 不是模型交付目录，另建逐轮页面或未修改现有
+产品都不会被接受为成功轮次。
+
+正常续轮始终沿用当前会话。重建历史轮次时，Arena 先把共享工作区恢复到所选前序
+Checkpoint，再创建新的会话分支，只向它重放该 Checkpoint 之前的有效对话，避免被
+已废弃的后续轮次污染。进程失败会恢复前序 Checkpoint，并在重试时采用同样的新分支；
+超时或服务重启造成的中断则保留现场和会话，以便续传未完成的同一轮。
 
 ## 嵌入宿主
 

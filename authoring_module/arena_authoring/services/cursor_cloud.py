@@ -76,10 +76,18 @@ class CursorCloudClient:
                 choices.append((model_id, display_name))
         return tuple(choices)
 
-    async def create_agent(self, prompt: str, model_id: str | None = None) -> tuple[str, str]:
+    async def create_agent(
+        self,
+        prompt: str,
+        model_id: str | None = None,
+        *,
+        agent_id: str | None = None,
+    ) -> tuple[str, str]:
         request = {"prompt": {"text": prompt}, "mode": "agent"}
         if model_id is not None:
             request["model"] = {"id": model_id}
+        if agent_id is not None:
+            request["agentId"] = agent_id
         payload = await self._json(
             "POST",
             "/v1/agents",
@@ -101,6 +109,15 @@ class CursorCloudClient:
         run = payload.get("run")
         run_id = run.get("id") if isinstance(run, dict) else None
         if not isinstance(run_id, str):
+            raise CursorCloudError("cursor_backend_response_invalid")
+        return run_id
+
+    async def get_agent_latest_run(self, agent_id: str) -> str | None:
+        payload = await self._json("GET", f"/v1/agents/{agent_id}")
+        run_id = payload.get("latestRunId")
+        if run_id is None:
+            return None
+        if not isinstance(run_id, str) or not run_id:
             raise CursorCloudError("cursor_backend_response_invalid")
         return run_id
 
@@ -191,17 +208,17 @@ class CursorCloudClient:
 
 def cloud_prompt(prompt: str, position: int) -> str:
     history = (
-        f"Treat only rounds/cp1 through rounds/cp{position - 1} as immutable history"
-        if position > 1 else "This round starts with no accepted prior-round output"
+        f"Continue the same product and conversation from the accepted cp{position - 1} state"
+        if position > 1 else "This round starts the single shared product"
     )
     return "\n".join((
         prompt,
         "",
         "# Cursor Backend publication contract",
         "This is a repository-less persistent Cursor Cloud Agent workspace. Do not clone, push, or create a pull request.",
-        f"Before building, delete any stale rounds/cp{position} and later round directories. Do not use their contents as context.",
-        f"{history}, then build this round at rounds/cp{position}/index.html.",
-        f"When complete, create artifacts/cp{position}.zip containing only the rounds/cp{position}/ tree, including index.html.",
+        f"{history}. Modify index.html and its supporting assets in place; do not create per-round product copies.",
+        f"When complete, create artifacts/cp{position}.zip containing the current product tree at the archive root, including index.html.",
+        "Exclude artifacts/, .git/, node_modules/, and any rounds/ directory from the ZIP.",
         "The ZIP must contain regular files only: no symlinks, absolute paths, or parent-directory paths.",
     ))
 
@@ -210,25 +227,79 @@ def _state_path(workspace: Path) -> Path:
     return workspace.parent / "state" / "cursor-backend.json"
 
 
-def _read_agent_id(workspace: Path) -> str | None:
+def _read_cursor_state(workspace: Path) -> tuple[str | None, str | None]:
     try:
         payload = json.loads(_state_path(workspace).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return None
+        return None, None
     agent_id = payload.get("agent_id") if isinstance(payload, dict) else None
-    return agent_id if isinstance(agent_id, str) and agent_id.startswith("bc-") else None
+    run_id = payload.get("last_run_id") if isinstance(payload, dict) else None
+    valid_agent = agent_id if isinstance(agent_id, str) and agent_id.startswith("bc-") else None
+    valid_run = run_id if isinstance(run_id, str) and run_id else None
+    return valid_agent, valid_run
 
 
-def _write_agent_id(workspace: Path, agent_id: str) -> None:
+def _read_creation_pending(workspace: Path) -> bool:
+    try:
+        payload = json.loads(_state_path(workspace).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(payload, dict) and payload.get("create_pending") is True
+
+
+def _read_agent_id(workspace: Path) -> str | None:
+    return _read_cursor_state(workspace)[0]
+
+
+def _write_cursor_state(
+    workspace: Path,
+    agent_id: str,
+    last_run_id: str | None,
+    *,
+    create_pending: bool = False,
+) -> None:
     state = _state_path(workspace)
     state.parent.mkdir(parents=True, exist_ok=True)
     temporary = state.with_name(f"{state.name}.{uuid.uuid4().hex}.tmp")
-    temporary.write_text(json.dumps({"version": 1, "agent_id": agent_id}), encoding="utf-8")
+    payload = {"version": 2, "agent_id": agent_id}
+    if last_run_id is not None:
+        payload["last_run_id"] = last_run_id
+    if create_pending:
+        payload["create_pending"] = True
+    temporary.write_text(json.dumps(payload), encoding="utf-8")
     os.replace(temporary, state)
 
 
+def _write_agent_id(workspace: Path, agent_id: str) -> None:
+    _write_cursor_state(workspace, agent_id, None)
+
+
+def clear_session_state(workspace: Path) -> None:
+    """Forget the prior cloud Agent when a checkpoint rebuild starts a new branch."""
+    try:
+        _state_path(workspace).unlink(missing_ok=True)
+    except OSError as error:
+        raise CursorCloudError("cursor_backend_artifact_invalid") from error
+
+
+def _preserve_runner_owned_seed(workspace: Path, replacement: Path) -> None:
+    for relative in (Path("AGENTS.md"), Path("vendor") / "three"):
+        source = workspace / relative
+        destination = replacement / relative
+        if not source.exists() or source.is_symlink():
+            continue
+        if destination.is_dir():
+            shutil.rmtree(destination)
+        elif destination.exists() or destination.is_symlink():
+            destination.unlink()
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if source.is_dir():
+            shutil.copytree(source, destination)
+        elif source.is_file():
+            shutil.copy2(source, destination)
+
+
 def extract_round_artifact(payload: bytes, workspace: Path, position: int, max_bytes: int) -> None:
-    expected = PurePosixPath("rounds") / f"cp{position}"
     staging = workspace.parent / "state" / f"cursor-artifact-{uuid.uuid4().hex}"
     total = 0
     try:
@@ -238,7 +309,12 @@ def extract_round_artifact(payload: bytes, workspace: Path, position: int, max_b
                 raise CursorCloudError("cursor_backend_artifact_invalid")
             for info in infos:
                 path = PurePosixPath(info.filename.replace("\\", "/"))
-                if path.is_absolute() or ".." in path.parts or tuple(path.parts[:2]) != tuple(expected.parts):
+                if (
+                    path.is_absolute()
+                    or not path.parts
+                    or ".." in path.parts
+                    or path.parts[0] in {"artifacts", ".git", "node_modules", "rounds"}
+                ):
                     raise CursorCloudError("cursor_backend_artifact_invalid")
                 mode = info.external_attr >> 16
                 if stat.S_ISLNK(mode):
@@ -251,29 +327,35 @@ def extract_round_artifact(payload: bytes, workspace: Path, position: int, max_b
                     if total > max_bytes:
                         raise CursorCloudError("cursor_backend_artifact_too_large")
             archive.extractall(staging)
-        source = staging / "rounds" / f"cp{position}"
-        if not (source / "index.html").is_file() or (source / "index.html").is_symlink():
+        if not (staging / "index.html").is_file() or (staging / "index.html").is_symlink():
             raise CursorCloudError("cursor_backend_artifact_invalid")
-        target = workspace / "rounds" / f"cp{position}"
-        replacement = workspace.parent / "state" / f"cursor-round-{uuid.uuid4().hex}"
-        backup = workspace.parent / "state" / f"cursor-round-backup-{uuid.uuid4().hex}"
-        shutil.copytree(source, replacement)
-        target.parent.mkdir(parents=True, exist_ok=True)
+        replacement = workspace.parent / "state" / f"cursor-workspace-{uuid.uuid4().hex}"
+        backup = workspace.parent / "state" / f"cursor-workspace-backup-{uuid.uuid4().hex}"
+        shutil.copytree(staging, replacement)
+        _preserve_runner_owned_seed(workspace, replacement)
         moved = False
+        promoted = False
+        restored = False
         try:
-            if target.exists():
-                os.replace(target, backup)
+            if workspace.exists():
+                os.replace(workspace, backup)
                 moved = True
-            os.replace(replacement, target)
+            os.replace(replacement, workspace)
+            promoted = True
         except OSError:
-            if target.exists():
-                shutil.rmtree(target, ignore_errors=True)
+            if workspace.exists():
+                shutil.rmtree(workspace, ignore_errors=True)
             if moved and backup.exists():
-                os.replace(backup, target)
+                try:
+                    os.replace(backup, workspace)
+                except OSError:
+                    shutil.copytree(backup, workspace)
+                restored = True
             raise
         finally:
             shutil.rmtree(replacement, ignore_errors=True)
-            shutil.rmtree(backup, ignore_errors=True)
+            if promoted or restored or not moved:
+                shutil.rmtree(backup, ignore_errors=True)
     except (zipfile.BadZipFile, OSError) as error:
         if isinstance(error, CursorCloudError):
             raise
@@ -311,7 +393,9 @@ def _log_event(event_name: str, payload: object, agent_id: str) -> str | None:
     return None
 
 
-async def run_round(workspace: Path, prompt: str, position: int, max_bytes: int, log_max_bytes: int, on_output, on_remote, model_id: str | None = None) -> tuple[int, list[str], int, int, bool]:
+async def run_round(workspace: Path, prompt: str, position: int, max_bytes: int, log_max_bytes: int, on_output, on_remote, model_id: str | None = None, fresh_session: bool = False) -> tuple[int, list[str], int, int, bool]:
+    if fresh_session and position > 1:
+        raise CursorCloudError("cursor_rebuild_predecessor_unavailable")
     key = api_key()
     if key is None:
         raise CursorCloudError("authentication_required")
@@ -338,13 +422,48 @@ async def run_round(workspace: Path, prompt: str, position: int, max_bytes: int,
             on_output((list(lines), line_count, retained_bytes, truncated))
 
     try:
-        agent_id = _read_agent_id(workspace)
+        if fresh_session:
+            clear_session_state(workspace)
+        agent_id, previous_run_id = _read_cursor_state(workspace)
+        create_pending = _read_creation_pending(workspace)
         full_prompt = cloud_prompt(prompt, position)
         if agent_id is None:
-            agent_id, run_id = await client.create_agent(full_prompt, model_id)
-            _write_agent_id(workspace, agent_id)
+            agent_id = f"bc-{uuid.uuid4()}"
+            create_pending = True
+            _write_cursor_state(workspace, agent_id, None, create_pending=True)
+        if create_pending:
+            try:
+                agent_id, run_id = await client.create_agent(
+                    full_prompt, model_id, agent_id=agent_id,
+                )
+            except CursorCloudError as error:
+                if error.code != "cursor_backend_request_failed":
+                    raise
+                run_id = await client.get_agent_latest_run(agent_id)
+                if run_id is None:
+                    raise
+            requested_agent_id = _read_agent_id(workspace)
+            if agent_id != requested_agent_id:
+                raise CursorCloudError("cursor_backend_response_invalid")
         else:
-            run_id = await client.create_run(agent_id, full_prompt)
+            if previous_run_id is None:
+                # Version-1 state did not record the prior run. Establish a
+                # baseline before POST so a transport failure cannot mistake
+                # the already-finished old run for the new one.
+                previous_run_id = await client.get_agent_latest_run(agent_id)
+                if previous_run_id is None:
+                    raise CursorCloudError("cursor_backend_response_invalid")
+                _write_cursor_state(workspace, agent_id, previous_run_id)
+            try:
+                run_id = await client.create_run(agent_id, full_prompt)
+            except CursorCloudError as error:
+                if error.code != "cursor_backend_request_failed":
+                    raise
+                recovered_run_id = await client.get_agent_latest_run(agent_id)
+                if recovered_run_id is None or recovered_run_id == previous_run_id:
+                    raise
+                run_id = recovered_run_id
+        _write_cursor_state(workspace, agent_id, run_id)
         on_remote((agent_id, run_id, key))
         await asyncio.wait_for(
             client.stream_run(agent_id, run_id, emit),

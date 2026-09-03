@@ -10,6 +10,12 @@ if errorlevel 1 (
     pause
     exit /b 1
 )
+uv run --frozen --no-dev playwright install chromium
+if errorlevel 1 (
+    echo Chromium 准备失败，请查看上方错误信息。
+    pause
+    exit /b 1
+)
 
 echo 正在启动造题器：http://127.0.0.1:8400/
 uv run --frozen --no-dev arena-authoring

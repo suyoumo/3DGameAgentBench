@@ -1,5 +1,6 @@
 import asyncio
 import json
+import shutil
 import sys
 import tempfile
 import unittest
@@ -593,7 +594,7 @@ class AuthoringBatchAPITests(unittest.TestCase):
 
         self.assertEqual(asyncio.run(exercise()), 1)
 
-    def test_prepare_reuses_lane_interface_after_transaction_rollback_and_seeds_bundle(self):
+    def test_repeated_prepare_installs_bundle_without_overwriting_authored_workspace(self):
         async def exercise():
             sandbox = self.root / "sandbox"
             with patch.object(authoring_batch.settings, "sandbox_dir", sandbox), patch.object(
@@ -633,6 +634,36 @@ class AuthoringBatchAPITests(unittest.TestCase):
                     await authoring_batch._prepare_game_targets(
                         created["id"], source.id, ["codex+gpt-5.6-sol"]
                     )
+                    async with self.sessions() as session:
+                        target = await session.get(
+                            AuthoringBatchTarget, created["targets"][0]["id"]
+                        )
+                        lane_root = sandbox / "authoring-lanes" / target.lane_set_id / "lane-1"
+                    (lane_root / "workspace" / "index.html").write_text(
+                        "authored checkpoint", encoding="utf-8"
+                    )
+                    await authoring_batch._prepare_game_targets(
+                        created["id"], source.id, ["codex+gpt-5.6-sol"]
+                    )
+                    installed_bundle = lane_root / "state" / "source-bundle"
+                    conflicting_bundle = self.root / "conflicting-source-bundle"
+                    shutil.copytree(installed_bundle, conflicting_bundle)
+                    conflict_manifest = conflicting_bundle / "bundle.json"
+                    conflict_manifest.write_bytes(conflict_manifest.read_bytes() + b"\n")
+                    original_manifest = (installed_bundle / "bundle.json").read_bytes()
+                    with self.assertRaisesRegex(
+                        authoring_batch.authoring_lanes.LaneSetupError,
+                        "source_bundle_conflict",
+                    ):
+                        authoring_batch.authoring_lanes.install_lane_source_bundle(
+                            target.lane_set_id,
+                            1,
+                            conflicting_bundle,
+                        )
+                    self.assertEqual(
+                        (installed_bundle / "bundle.json").read_bytes(),
+                        original_manifest,
+                    )
                 async with self.sessions() as session:
                     target = await session.get(AuthoringBatchTarget, created["targets"][0]["id"])
                     lane_root = sandbox / "authoring-lanes" / target.lane_set_id / "lane-1"
@@ -643,9 +674,23 @@ class AuthoringBatchAPITests(unittest.TestCase):
         self.assertIsNotNone(target.draft_id)
         self.assertIsNotNone(target.lane_id)
         self.assertTrue((lane_root / "state" / "source-bundle" / "bundle.json").is_file())
-        self.assertEqual((lane_root / "workspace" / "root-input.json").read_text(), '{"fixture": true}')
-        self.assertEqual((lane_root / "workspace" / "assets" / "sprite.bin").read_bytes(), b"sprite")
-        self.assertEqual((lane_root / "workspace" / "index.html").read_text(), "seed")
+        self.assertEqual(
+            (lane_root / "workspace" / "index.html").read_text(encoding="utf-8"),
+            "authored checkpoint",
+        )
+        authoring_batch.authoring_execution._reset_workspace(lane_root / "workspace")
+        self.assertEqual(
+            (lane_root / "workspace" / "root-input.json").read_text(encoding="utf-8"),
+            '{"fixture": true}',
+        )
+        self.assertEqual(
+            (lane_root / "workspace" / "assets" / "sprite.bin").read_bytes(),
+            b"sprite",
+        )
+        self.assertEqual(
+            (lane_root / "workspace" / "index.html").read_text(encoding="utf-8"),
+            "seed",
+        )
 
 
 class GeminiAuthoringAdapterTests(unittest.TestCase):

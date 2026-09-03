@@ -359,7 +359,8 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             scoring = page.locator(".lane-scoring-rail")
             builds = page.locator(".harness-build-workspace")
             builder = page.locator("[data-ui='harness-batch-builder']")
-            builder.wait_for()
+            for item in (scoring, builds, builder):
+                item.wait_for(state="visible")
             wide = [item.bounding_box() for item in (scoring, builds, builder)]
             self.assertLess(wide[0]["x"], wide[1]["x"])
             self.assertLess(wide[1]["x"], wide[2]["x"])
@@ -444,6 +445,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
         try:
             page.get_by_role("button", name="配置 Harness 与 Model").click()
             picker = self._batch_picker(page)
+            picker.locator("option").nth(1).wait_for(state="attached")
             self.assertEqual(picker.input_value(), "")
             self.assertIn("GPT-5.6-Sol", picker.inner_text())
             self.assertIn("GPT-5.5", picker.inner_text())
@@ -465,6 +467,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
         try:
             page.get_by_role("button", name="配置 Harness 与 Model").click()
             picker = self._batch_picker(page)
+            picker.locator("option").nth(1).wait_for(state="attached")
             self.assertIn("Default Model", picker.inner_text())
             self.assertIn("Claude Opus 5 1M Thinking", picker.inner_text())
             self._select_batch_harness(page, "cursor", "cursor+claude-opus-5-thinking-high")
@@ -648,6 +651,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             page.get_by_role("button", name="\u914d\u7f6e Harness \u4e0e Model").click()
             builder = page.locator("[data-ui='harness-batch-builder']")
             picker = self._batch_picker(page)
+            picker.locator("option").nth(1).wait_for(state="attached")
             self.assertEqual(picker.locator("option[data-harness='cursor']").count(), 1)
             self.assertEqual(picker.locator("option[data-harness='cursor-backend']").count(), 1)
             self.assertIn("CURSOR_API_KEY", builder.inner_text())
