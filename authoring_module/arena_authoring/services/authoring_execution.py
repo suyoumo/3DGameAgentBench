@@ -1881,6 +1881,93 @@ async def recover_authoring_execution(db: AsyncSession) -> None:
     await db.commit()
 
 
+async def recover_orphaned_attempt(
+    db: AsyncSession,
+    lane_id: str,
+    attempt_id: str,
+) -> bool:
+    """Terminalize an active attempt whose detached runner no longer exists.
+
+    Batch workers normally keep the live attempt in ``_LIVE_ATTEMPTS``.  A
+    worker process can nevertheless disappear after the app-server has
+    accepted a turn (for example while the server is recording usage
+    telemetry), leaving durable ``running`` rows behind.  The old batch loop
+    treated those rows as healthy forever.  Reconcile only the requested lane
+    and never touch an attempt still owned by this process.
+
+    A ready checkpoint is adopted as success; otherwise the attempt is marked
+    failed with ``runner_lost`` so its target releases the global worker slot.
+    The operation is idempotent and safe for a stale projection race.
+    """
+    if not attempt_id or attempt_id in _LIVE_ATTEMPTS:
+        return False
+    result = await db.execute(
+        select(AuthoringLane)
+        .where(AuthoringLane.id == lane_id)
+        .options(selectinload(AuthoringLane.execution), selectinload(AuthoringLane.lane_set))
+    )
+    lane = result.scalar_one_or_none()
+    execution = lane.execution if lane is not None else None
+    if lane is None or execution is None or execution.active_attempt_id != attempt_id:
+        return False
+    if execution.status not in {"starting", "running", "publishing", "cancelling"}:
+        return False
+    attempt = await db.get(AuthoringRoundAttempt, attempt_id)
+    if attempt is None or attempt.lane_id != lane_id or attempt.status not in {"starting", "running", "publishing", "cancelling"}:
+        return False
+    # Re-check after the database read to avoid claiming the narrow window in
+    # which a newly launched attempt registers its live handle.
+    if attempt_id in _LIVE_ATTEMPTS:
+        return False
+
+    checkpoint = await db.scalar(
+        select(AuthoringCheckpoint).where(
+            AuthoringCheckpoint.attempt_id == attempt_id,
+            AuthoringCheckpoint.publish_state == "ready",
+        )
+    )
+    adopted = False
+    if checkpoint is not None:
+        _workspace, checkpoints = _lane_paths(lane.lane_set_id, lane.ordinal)
+        adopted = _verify_checkpoint(checkpoints, checkpoint)
+    previous_status = attempt.status
+    if adopted:
+        attempt.status = "succeeded"
+        attempt.terminal_reason = None
+        attempt.finished_at = _now()
+        execution.status = "succeeded"
+        execution.active_attempt_id = None
+        execution.next_round_position = checkpoint.round_position + 1
+        execution.state_generation += 1
+        await _append_event(
+            db,
+            attempt,
+            "recovery_published",
+            execution.state_generation,
+            from_status=previous_status,
+            to_status="succeeded",
+            reason_code="runner_lost",
+        )
+    else:
+        attempt.status = "failed"
+        attempt.terminal_reason = "runner_lost"
+        attempt.finished_at = _now()
+        execution.status = "failed"
+        execution.active_attempt_id = None
+        execution.state_generation += 1
+        await _append_event(
+            db,
+            attempt,
+            "terminal",
+            execution.state_generation,
+            from_status=previous_status,
+            to_status="failed",
+            reason_code="runner_lost",
+        )
+    await db.commit()
+    return True
+
+
 def _attempt_projection(item: AuthoringRoundAttempt) -> dict:
     return {"id": item.id, "round_position": item.round_position, "attempt_ordinal": item.attempt_ordinal, "status": item.status, "prompt_sha256": item.prompt_sha256, "exit_code": item.exit_code, "terminal_reason": item.terminal_reason, "bounded_log": {"line_count": item.log_line_count, "byte_count": item.log_byte_count, "truncated": item.log_truncated}, "log_tail": item.log_tail_json, "created_at": item.created_at, "started_at": item.started_at, "finished_at": item.finished_at}
 

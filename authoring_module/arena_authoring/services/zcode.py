@@ -95,6 +95,12 @@ NON_PROGRESS_EVENT_TYPES = frozenset({
 
 def _event_makes_progress(event: dict) -> bool:
     event_type = str(event.get("type") or "")
+    # Usage/telemetry writes are best-effort bookkeeping inside the official
+    # app-server.  In particular, ``usage.tool.write.failed`` can be emitted
+    # repeatedly after its SQLite handle is closed.  It is not assistant or
+    # tool activity and must never keep an Arena watchdog alive.
+    if event_type.startswith("usage."):
+        return False
     if event_type in NON_PROGRESS_EVENT_TYPES:
         return False
     if event_type.startswith("model.retry") or event_type.endswith("retry_scheduled"):

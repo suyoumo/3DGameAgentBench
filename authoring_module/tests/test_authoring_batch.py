@@ -527,6 +527,72 @@ class AuthoringBatchAPITests(unittest.TestCase):
         self.assertEqual(resume_count, 1)
         self.assertEqual(start_count, 0)
 
+    def test_orphaned_active_attempt_is_terminalized_and_releases_target_slot(self):
+        async def exercise():
+            async with self.sessions() as session:
+                batch = AuthoringBatch(
+                    source_root=str(self.source_root),
+                    collection_key="fixture",
+                    parser_adapter_id="fixture-parser",
+                    target_adapter_ids_json=["fixture-one"],
+                    concurrency=1,
+                    status="running",
+                )
+                session.add(batch)
+                await session.flush()
+                target = AuthoringBatchTarget(
+                    batch_id=batch.id,
+                    source_id="source",
+                    game_key="alpha",
+                    source_fingerprint="0" * 64,
+                    adapter_id="fixture-one",
+                    status="running",
+                    draft_id="draft",
+                    lane_set_id="lane-set",
+                    lane_id="lane",
+                    total_rounds=1,
+                )
+                session.add(target)
+                await session.commit()
+
+            active = {
+                "draft_revision": 4,
+                "lanes": [{
+                    "lane_id": "lane",
+                    "status": "running",
+                    "active_attempt_id": "orphan-attempt",
+                    "next_round_position": 1,
+                    "state_generation": 2,
+                    "attempts": [{"terminal_reason": None}],
+                    "checkpoints": [],
+                }],
+            }
+            failed = {
+                "draft_revision": 4,
+                "lanes": [{
+                    "lane_id": "lane",
+                    "status": "failed",
+                    "active_attempt_id": None,
+                    "next_round_position": 1,
+                    "state_generation": 3,
+                    "attempts": [{"terminal_reason": "runner_lost"}],
+                    "checkpoints": [],
+                }],
+            }
+            with patch.object(authoring_batch, "_cancel_requested", new=AsyncMock(return_value=False)), patch.object(
+                authoring_batch.authoring_execution,
+                "get_lane_execution_projection",
+                new=AsyncMock(side_effect=(active, failed)),
+            ), patch.object(
+                authoring_batch.authoring_execution,
+                "recover_orphaned_attempt",
+                new=AsyncMock(return_value=True),
+            ) as recover, patch.object(authoring_batch, "POLL_SECONDS", 0):
+                await authoring_batch._run_target(target.id, asyncio.Semaphore(1))
+            return recover.await_count
+
+        self.assertEqual(asyncio.run(exercise()), 1)
+
     def test_prepare_reuses_lane_interface_after_transaction_rollback_and_seeds_bundle(self):
         async def exercise():
             sandbox = self.root / "sandbox"

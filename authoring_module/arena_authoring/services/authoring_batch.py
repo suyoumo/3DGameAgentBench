@@ -876,6 +876,19 @@ async def _run_target(target_id: str, semaphore: asyncio.Semaphore) -> None:
                 return
             status = lane["status"]
             if status in ACTIVE_ATTEMPT_STATES:
+                # A detached runner can disappear after ZCode has accepted a
+                # turn, leaving the durable lane active forever.  Reconcile
+                # that one lane before sleeping; a live in-process attempt is
+                # explicitly protected by the execution service.
+                active_attempt_id = lane.get("active_attempt_id")
+                if active_attempt_id:
+                    async with async_session() as db:
+                        orphaned = await authoring_execution.recover_orphaned_attempt(
+                            db, lane_id, active_attempt_id,
+                        )
+                    if orphaned:
+                        launched = True
+                        continue
                 await asyncio.sleep(POLL_SECONDS)
                 continue
             if status in TERMINAL_ATTEMPT_STATES and launched:

@@ -137,6 +137,7 @@ class ZcodeConfigurationTests(unittest.TestCase):
     def test_retry_notifications_do_not_count_as_event_progress(self):
         self.assertFalse(zcode._event_makes_progress({"type": "model.retry.delay.resolved"}))
         self.assertFalse(zcode._event_makes_progress({"type": "model.network.retry_scheduled"}))
+        self.assertFalse(zcode._event_makes_progress({"type": "usage.tool.write.failed"}))
         self.assertTrue(zcode._event_makes_progress({"type": "tool.updated"}))
 
     def test_run_round_surfaces_wrapped_provider_failure_metadata(self):

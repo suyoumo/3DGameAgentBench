@@ -1783,6 +1783,42 @@ class AuthoringRecoveryTests(_AuthoringExecutionFixture):
         self.assertEqual(projection["lanes"][0]["status"], "interrupted")
         self.assertEqual(projection["lanes"][0]["next_round_position"], 1)
 
+    def test_batch_recovery_terminalizes_orphaned_active_attempt(self):
+        from arena_authoring.models import AuthoringLaneExecution, AuthoringRoundAttempt
+        from arena_authoring.services import authoring_execution
+
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        attempt_id = "orphan-batch-attempt"
+
+        async def recover():
+            async with self.sessions() as session:
+                session.add(AuthoringLaneExecution(
+                    lane_id=lane["id"], status="running", next_round_position=1,
+                    active_attempt_id=attempt_id, state_generation=3,
+                ))
+                session.add(AuthoringRoundAttempt(
+                    id=attempt_id, lane_id=lane["id"], round_position=1,
+                    attempt_ordinal=1, status="running", prompt_sha256="0" * 64,
+                    adapter_id=self.adapter.id, adapter_version="fixture",
+                    environment_policy_id="fixture", owner_token="owner",
+                ))
+                await session.commit()
+            async with self.sessions() as session:
+                self.assertTrue(await authoring_execution.recover_orphaned_attempt(
+                    session, lane["id"], attempt_id,
+                ))
+            async with self.sessions() as session:
+                return await authoring_execution.get_execution_projection(
+                    session, draft["id"], lane_set["id"],
+                )
+
+        projection = asyncio.run(recover())["lanes"][0]
+        self.assertEqual(projection["status"], "failed")
+        self.assertIsNone(projection["active_attempt_id"])
+        self.assertEqual(projection["attempts"][0]["status"], "failed")
+        self.assertEqual(projection["attempts"][0]["terminal_reason"], "runner_lost")
+
     def test_interrupted_resume_keeps_partial_workspace_and_uses_continuation_prompt(self):
         from arena_authoring.models import AuthoringLaneExecution, AuthoringRoundAttempt
         from arena_authoring.services import authoring_execution
