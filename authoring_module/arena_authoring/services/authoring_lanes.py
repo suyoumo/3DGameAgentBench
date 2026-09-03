@@ -35,20 +35,12 @@ def _fault_hook(_boundary: str) -> None:
 
 # Every lane workspace is seeded with the repository's already-vendored three.js so a published
 # checkpoint is playable under the preview origin's `default-src 'self'`, which blocks a CDN.
-# The small addon set below is also seeded because the benchmark's GLB tasks explicitly import
-# GLTFLoader/SkeletonUtils from the offline `assets/_shared/three/jsm/` tree.
 WORKSPACE_VENDOR_DIR = "vendor/three"
 _THREE_SOURCE_ROOT = Path(__file__).parent.parent / "vendor" / "three"
-_THREE_ADDON_SOURCE_ROOT = Path(__file__).resolve().parents[3] / "benchmarks" / "_shared" / "three" / "jsm"
 WORKSPACE_VENDOR_SOURCES = {
     "three.module.min.js": _THREE_SOURCE_ROOT / "build" / "three.module.min.js",
     "three.core.min.js": _THREE_SOURCE_ROOT / "build" / "three.core.min.js",
     "LICENSE": _THREE_SOURCE_ROOT / "LICENSE",
-}
-WORKSPACE_ADDON_SOURCES = {
-    "loaders/GLTFLoader.js": _THREE_ADDON_SOURCE_ROOT / "loaders" / "GLTFLoader.js",
-    "utils/BufferGeometryUtils.js": _THREE_ADDON_SOURCE_ROOT / "utils" / "BufferGeometryUtils.js",
-    "utils/SkeletonUtils.js": _THREE_ADDON_SOURCE_ROOT / "utils" / "SkeletonUtils.js",
 }
 WORKSPACE_NOTE_NAME = "AGENTS.md"
 SOURCE_BUNDLE_DIR = "source-bundle"
@@ -78,54 +70,54 @@ WORKSPACE_NOTE = (
     "- `./vendor/three/three.core.min.js` - imported by the build above and must stay beside it.\n"
     "- `./vendor/three/LICENSE` - the upstream license.\n"
     "\n"
-    "The offline GLB helpers are also available at `./assets/_shared/three/jsm/`: GLTFLoader.js,\n"
-    "utils/BufferGeometryUtils.js, and utils/SkeletonUtils.js.\n"
-    "\n"
     "Do not edit, move or delete anything under `vendor/`.\n"
 )
 
 
-def _seeded_file_matches(target: Path, expected_size: int) -> bool:
-    """Whether a seeded file is already in place, cheaply enough to check on every attempt."""
+def _seeded_file_matches(target: Path, expected: bytes) -> bool:
+    """Compare runner-owned bytes directly; no content fingerprint heuristic is used."""
     try:
-        return not target.is_symlink() and target.stat().st_size == expected_size
+        return not target.is_symlink() and target.is_file() and target.read_bytes() == expected
     except OSError:
         return False
 
 
-def seed_lane_workspace(workspace: Path) -> None:
-    """Place the offline three.js build and the environment note into one lane workspace.
+def _write_seeded_file(target: Path, expected: bytes) -> None:
+    if _seeded_file_matches(target, expected):
+        return
+    if target.is_symlink() or target.is_file():
+        target.unlink()
+    elif target.is_dir():
+        shutil.rmtree(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(expected)
 
-    A missing workspace is left alone on purpose. Recreating one here would erase the
-    `workspace_invalid` diagnosis that a cancelled round already depends on, and this change has
-    no business creating a workspace it did not provision. The note is written as bytes because
-    `write_text` would translate `\\n` to CRLF on Windows and make its hash host-dependent, which
-    would defeat recording it in the checkpoint manifest as a deterministic input.
 
-    Writing is skipped for a file already present at the expected size. This runs on every attempt
-    start, and rewriting a megabyte of three.js each time left the freshly written bytes being
-    scanned while the next step wanted the directory, which is the race `_publish_namespace_root`
-    already has to retry around.
-    """
+def seed_lane_runtime(workspace: Path) -> None:
+    """Restore runner-owned offline dependencies without touching authored product files."""
     if workspace.is_symlink() or not workspace.is_dir():
         return
     vendor = workspace / WORKSPACE_VENDOR_DIR
+    if vendor.is_symlink() or vendor.is_file():
+        vendor.unlink()
     vendor.mkdir(parents=True, exist_ok=True)
     for name, source in WORKSPACE_VENDOR_SOURCES.items():
-        target = vendor / name
-        if not _seeded_file_matches(target, source.stat().st_size):
-            shutil.copyfile(source, target)
-    for relative, source in WORKSPACE_ADDON_SOURCES.items():
-        # Keep both the benchmark's historical asset path and the workspace-local
-        # vendor path usable; prompts in the corpus use both forms.
-        for addon_root in (workspace / "assets" / "_shared" / "three" / "jsm", vendor / "addons"):
-            target = addon_root / relative
-            if not _seeded_file_matches(target, source.stat().st_size):
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(source, target)
-    note = WORKSPACE_NOTE.encode("utf-8")
-    if not _seeded_file_matches(workspace / WORKSPACE_NOTE_NAME, len(note)):
-        (workspace / WORKSPACE_NOTE_NAME).write_bytes(note)
+        _write_seeded_file(vendor / name, source.read_bytes())
+    _write_seeded_file(workspace / WORKSPACE_NOTE_NAME, WORKSPACE_NOTE.encode("utf-8"))
+
+
+def seed_lane_workspace(workspace: Path) -> None:
+    """Initialize one lane with runtime files and the immutable source bundle.
+
+    A missing workspace is left alone on purpose. Recreating one here would erase the
+    `workspace_invalid` diagnosis that a cancelled round already depends on, and this change has
+    no business creating a workspace it did not provision. Runtime files are compared as exact
+    bytes and only replaced when necessary. The source bundle is injected here only for initial
+    setup; checkpoint restoration calls `seed_lane_runtime` so authored edits are preserved.
+    """
+    if workspace.is_symlink() or not workspace.is_dir():
+        return
+    seed_lane_runtime(workspace)
     _seed_lane_source_bundle(workspace)
 
 
@@ -170,7 +162,13 @@ def _seed_lane_source_bundle(workspace: Path) -> None:
 
 
 def install_lane_source_bundle(lane_set_id: str, ordinal: int, bundle_path: Path) -> None:
-    """Install one verified immutable input snapshot outside the mutable Lane workspace."""
+    """Install one verified immutable input snapshot outside the mutable Lane workspace.
+
+    Batch recovery may repeat this operation after one or more rounds have already authored the
+    shared workspace.  Installing the immutable source must therefore never materialize it into
+    that workspace.  Round one does that atomically through ``_reset_workspace`` immediately
+    before the first model invocation.
+    """
     lane_root = _owned_root(lane_set_id) / f"lane-{ordinal}"
     state = lane_root / "state"
     source = bundle_path.resolve()
@@ -181,9 +179,24 @@ def install_lane_source_bundle(lane_set_id: str, ordinal: int, bundle_path: Path
     try:
         shutil.copytree(source, stage)
         if target.exists():
-            shutil.rmtree(target)
+            source_files = [
+                path.relative_to(stage)
+                for path in sorted(stage.rglob("*"))
+                if path.is_file() and not path.is_symlink()
+            ]
+            target_files = [
+                path.relative_to(target)
+                for path in sorted(target.rglob("*"))
+                if path.is_file() and not path.is_symlink()
+            ]
+            if (
+                target.is_symlink()
+                or source_files != target_files
+                or any((stage / relative).read_bytes() != (target / relative).read_bytes() for relative in source_files)
+            ):
+                raise LaneSetupError("source_bundle_conflict")
+            return
         os.replace(stage, target)
-        seed_lane_workspace(lane_root / "workspace")
     finally:
         if stage.exists():
             shutil.rmtree(stage, ignore_errors=True)

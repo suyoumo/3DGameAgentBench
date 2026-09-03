@@ -15,6 +15,9 @@ jobs:
     name: native-probe-lifecycle (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: authoring_module
     strategy:
       fail-fast: false
       matrix:
@@ -25,14 +28,9 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install native lifecycle test dependencies
-        run: >-
-          python -m pip install
-          "fastapi>=0.115"
-          "httpx>=0.27"
-          "sqlalchemy[asyncio]>=2.0"
-          "aiosqlite>=0.20"
-          "pydantic-settings>=2.0"
-          "sse-starlette>=2.0"
+        run: python -m pip install -e .
+      - name: Install Chromium for product startup admission
+        run: python -m playwright install chromium
       - name: Probe lifecycle contracts
         run: >-
           python -m unittest -v
@@ -49,8 +47,11 @@ jobs:
         if: ${{ inputs.expected_sha != '' }}
         shell: bash
         run: test "$GITHUB_SHA" = "${{ inputs.expected_sha }}"
-      - name: phase3-owned-tree-and-lanes
+      - name: Persistent workspace, session, and artifact contracts
         run: >-
           python -m unittest -v
-          tests.test_authoring_execution.AuthoringOwnedProcessTreeTests
-          tests.test_authoring_execution.AuthoringLaneConcurrencyTests
+          tests.test_authoring_execution
+          tests.test_acp_provider
+          tests.test_cursor_cloud
+          tests.test_browser_preflight
+          tests.test_authoring_batch

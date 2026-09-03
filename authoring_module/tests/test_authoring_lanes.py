@@ -317,14 +317,6 @@ class AuthoringLaneTests(unittest.TestCase):
             seeded = workspace / "vendor" / "three" / name
             self.assertTrue(seeded.is_file(), seeded)
             self.assertEqual(seeded.read_bytes(), source.read_bytes(), name)
-        for relative, source in authoring_lanes.WORKSPACE_ADDON_SOURCES.items():
-            for addon_root in (
-                workspace / "assets" / "_shared" / "three" / "jsm",
-                workspace / "vendor" / "three" / "addons",
-            ):
-                seeded = addon_root / relative
-                self.assertTrue(seeded.is_file(), seeded)
-                self.assertEqual(seeded.read_bytes(), source.read_bytes(), relative)
         note = workspace / authoring_lanes.WORKSPACE_NOTE_NAME
         self.assertTrue(note.is_file(), note)
         payload = note.read_bytes()
@@ -332,6 +324,12 @@ class AuthoringLaneTests(unittest.TestCase):
         # LF on every host: the note is hashed into each checkpoint manifest, so CRLF on Windows
         # would make an otherwise identical artifact hash differently per platform.
         self.assertNotIn(b"\r", payload)
+
+        target = workspace / "vendor" / "three" / "LICENSE"
+        expected = authoring_lanes.WORKSPACE_VENDOR_SOURCES["LICENSE"].read_bytes()
+        target.write_bytes(b"x" * len(expected))
+        authoring_lanes.seed_lane_runtime(workspace)
+        self.assertEqual(target.read_bytes(), expected)
 
     def test_two_lanes_have_distinct_four_tuple_namespaces(self):
         draft = self.ready_draft()
