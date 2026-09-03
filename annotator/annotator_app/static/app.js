@@ -47,7 +47,14 @@ const annotationEls = {
     clipEnd: document.getElementById('annotation-clip-end'),
     clipNote: document.getElementById('annotation-clip-note'),
     clipTarget: document.getElementById('annotation-clip-target'),
+    filmstripScroll: document.getElementById('annotation-filmstrip-scroll'),
+    filmstripTrack: document.getElementById('annotation-filmstrip-track'),
+    filmstripSelection: document.getElementById('annotation-filmstrip-selection'),
+    filmstripProgress: document.getElementById('annotation-filmstrip-progress'),
+    inputDensity: document.getElementById('annotation-input-density'),
+    rangeLabel: document.getElementById('annotation-range-label'),
 };
+const sessionFilmstripCache = new Map();
 annotationEls.annotator.value = localStorage.getItem('arena-annotation-annotator') || '';
 const annotationPopups = new Map();
 const ANNOTATION_VIEWPORT_KEY = 'arena-annotation-viewport-v1';
@@ -411,10 +418,25 @@ function formatAnnotationSize(bytes) {
 }
 function sessionPairs() {
     const rows = annotationState.sessionEvidence.filter(item => item.round_position === annotationState.round?.position);
-    return rows.filter(item => item.kind === 'session_video').map(video => ({
-        video,
-        inputlog: rows.find(item => item.kind === 'session_inputlog' && item.duration_ms === video.duration_ms && Math.abs(new Date(item.created_at) - new Date(video.created_at)) <= 10000),
-    })).filter(pair => pair.inputlog);
+    const logs = rows.filter(item => item.kind === 'session_inputlog');
+    const usedLogs = new Set();
+    return rows.filter(item => item.kind === 'session_video').sort((a, b) => new Date(a.created_at) - new Date(b.created_at)).map(video => {
+        let inputlog = video.note?.startsWith('session_group:')
+            ? logs.find(item => !usedLogs.has(item.id) && item.note === video.note)
+            : null;
+        if (!inputlog) inputlog = logs
+            .filter(item => !usedLogs.has(item.id) && item.duration_ms === video.duration_ms)
+            .sort((a, b) => Math.abs(new Date(a.created_at) - new Date(video.created_at)) - Math.abs(new Date(b.created_at) - new Date(video.created_at)))[0];
+        if (inputlog) usedLogs.add(inputlog.id);
+        return {video, inputlog};
+    }).filter(pair => pair.inputlog);
+}
+function sessionReferences(videoId) {
+    return [...annotationState.clips.values()].flat().filter(item => item.source_evidence_id === videoId);
+}
+function sessionNumber(videoId) {
+    const index = sessionPairs().findIndex(pair => pair.video.id === videoId);
+    return index < 0 ? '?' : String(index + 1).padStart(2, '0');
 }
 function currentSessionPair() {
     const pairs = sessionPairs();
@@ -424,16 +446,138 @@ function renderSessionPanel() {
     const pairs = sessionPairs();
     const totalBytes = pairs.reduce((sum, pair) => sum + Number(pair.video.size_bytes || 0) + Number(pair.inputlog.size_bytes || 0), 0);
     annotationEls.sessionSummary.textContent = pairs.length ? `${pairs.length} 条 · ${formatAnnotationSize(totalBytes)}` : '尚未录制';
-    annotationEls.sessionList.innerHTML = pairs.length ? pairs.map((pair, index) => `
-        <div class="annotation-session-choice">
-            <span>整场 ${index + 1} · ${formatAnnotationTime(pair.video.duration_ms)}${pair.video.size_bytes ? ` · ${formatAnnotationSize(pair.video.size_bytes)}` : ''}</span>
-            <button type="button" data-session="${esc(pair.video.id)}">选择片段</button>
+    annotationEls.sessionList.innerHTML = pairs.length ? pairs.map((pair, index) => {
+        const references = sessionReferences(pair.video.id);
+        const points = new Set(references.map(item => item.scoring_point_id));
+        return `<div class="annotation-session-choice ${references.length ? '' : 'unreferenced'}">
+            <span>整场 ${String(index + 1).padStart(2, '0')} · ${formatAnnotationTime(pair.video.duration_ms)}${pair.video.size_bytes ? ` · ${formatAnnotationSize(pair.video.size_bytes)}` : ''} · ${points.size} 个评分点 / ${references.length} 个片段${references.length ? '' : ' · 未引用（默认不导出）'}</span>
+            <button type="button" data-session="${esc(pair.video.id)}">胶片带选段</button>
+            <button type="button" data-delete-session="${esc(pair.video.id)}">删除</button>
             <a class="annotation-download" href="${esc(pair.video.url)}?download=true" download>下载</a>
-        </div>`).join('') : '<p class="annotation-no-evidence">停止整场录制后会显示在这里。</p>';
+        </div>`;
+    }).join('') : '<p class="annotation-no-evidence">停止整场录制后会显示在这里；同一轮可录多条。</p>';
     annotationEls.sessionList.querySelectorAll('[data-session]').forEach(button => button.addEventListener('click', () => openClipEditor(button.dataset.session)));
+    annotationEls.sessionList.querySelectorAll('[data-delete-session]').forEach(button => button.addEventListener('click', () => deleteSession(button.dataset.deleteSession)));
     if (annotationEls.clipEditor.hidden) return;
     const pair = currentSessionPair();
     if (!pair) closeClipEditor();
+}
+function selectionDurationMs() {
+    return Math.max(0, Math.round((Number(annotationEls.clipEnd.value) - Number(annotationEls.clipStart.value)) * 1000));
+}
+function syncFilmstripSelection() {
+    const pair = currentSessionPair();
+    const duration = Number(pair?.video.duration_ms || 0);
+    if (!duration) return;
+    const start = Math.max(0, Math.min(duration, Number(annotationEls.clipStart.value || 0) * 1000));
+    const end = Math.max(start, Math.min(duration, Number(annotationEls.clipEnd.value || 0) * 1000));
+    annotationEls.filmstripSelection.style.left = `${start / duration * 100}%`;
+    annotationEls.filmstripSelection.style.width = `${(end - start) / duration * 100}%`;
+    annotationEls.rangeLabel.textContent = `${formatAnnotationTime(start)}–${formatAnnotationTime(end)} · ${((end - start) / 1000).toFixed(1)} 秒`;
+}
+function setSelectionMs(start, end) {
+    const pair = currentSessionPair();
+    const duration = Number(pair?.video.duration_ms || 0);
+    const safeStart = Math.max(0, Math.min(duration, start));
+    const safeEnd = Math.max(safeStart, Math.min(duration, end));
+    annotationEls.clipStart.value = (safeStart / 1000).toFixed(1);
+    annotationEls.clipEnd.value = (safeEnd / 1000).toFixed(1);
+    syncFilmstripSelection();
+}
+function timelineMsFromPointer(event) {
+    const pair = currentSessionPair();
+    const rect = annotationEls.filmstripTrack.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    return Math.max(0, Math.min(Number(pair?.video.duration_ms || 0), x / rect.width * Number(pair?.video.duration_ms || 0)));
+}
+let filmstripDrag = null;
+function beginFilmstripDrag(event) {
+    if (!currentSessionPair()) return;
+    const time = timelineMsFromPointer(event);
+    const handle = event.target.dataset.handle;
+    filmstripDrag = {mode: handle || 'range', anchor: time};
+    if (filmstripDrag.mode === 'range') setSelectionMs(time, time);
+    else if (filmstripDrag.mode === 'start') setSelectionMs(time, Number(annotationEls.clipEnd.value) * 1000);
+    else setSelectionMs(Number(annotationEls.clipStart.value) * 1000, time);
+    annotationEls.filmstripTrack.setPointerCapture?.(event.pointerId);
+    event.preventDefault();
+}
+function moveFilmstripDrag(event) {
+    if (!filmstripDrag) return;
+    const time = timelineMsFromPointer(event);
+    const start = Number(annotationEls.clipStart.value) * 1000;
+    const end = Number(annotationEls.clipEnd.value) * 1000;
+    if (filmstripDrag.mode === 'start') setSelectionMs(Math.min(time, end), end);
+    else if (filmstripDrag.mode === 'end') setSelectionMs(start, Math.max(time, start));
+    else setSelectionMs(Math.min(filmstripDrag.anchor, time), Math.max(filmstripDrag.anchor, time));
+}
+function endFilmstripDrag() { filmstripDrag = null; }
+function renderFilmstrip(cache) {
+    const selection = annotationEls.filmstripSelection;
+    annotationEls.filmstripTrack.replaceChildren();
+    for (let index = 0; index < cache.count; index += 1) {
+        const frame = cache.frames[index];
+        const element = document.createElement(frame ? 'img' : 'span');
+        element.className = frame ? 'annotation-filmstrip-frame' : 'annotation-filmstrip-placeholder';
+        if (frame) { element.src = frame; element.alt = `录像缩略图 ${index + 1}`; }
+        annotationEls.filmstripTrack.appendChild(element);
+    }
+    annotationEls.filmstripTrack.appendChild(selection);
+    const maxDensity = Math.max(1, ...cache.bins);
+    annotationEls.inputDensity.innerHTML = cache.bins.map(value => `<i style="height:${Math.max(2, value / maxDensity * 100)}%" title="${value} 个输入事件"></i>`).join('');
+    annotationEls.filmstripProgress.textContent = cache.error
+        ? `抽帧失败：${cache.error}，请用下方播放器/时间输入`
+        : cache.complete ? `${cache.frames.filter(Boolean).length} 张 · ${(cache.elapsed_ms / 1000).toFixed(1)} 秒 · 已缓存`
+        : `正在抽帧 ${cache.frames.filter(Boolean).length}/${cache.count}…`;
+    syncFilmstripSelection();
+}
+async function ensureFilmstrip(pair) {
+    if (sessionFilmstripCache.has(pair.video.id)) {
+        const cached = sessionFilmstripCache.get(pair.video.id);
+        renderFilmstrip(cached);
+        return cached.promise;
+    }
+    const count = Math.max(40, Math.min(80, Math.ceil(Number(pair.video.duration_ms || 0) / 5000)));
+    const cache = {count, frames: Array(count).fill(null), bins: Array(count).fill(0), complete: false, error: '', elapsed_ms: 0, promise: null};
+    sessionFilmstripCache.set(pair.video.id, cache);
+    annotationEls.filmstripTrack.style.width = `${count * 128}px`;
+    try {
+        const input = await annotationJson(pair.inputlog.url);
+        for (const event of input.events || []) {
+            const index = Math.min(count - 1, Math.max(0, Math.floor(Number(event.t_ms || 0) / Number(pair.video.duration_ms || 1) * count)));
+            cache.bins[index] += 1;
+        }
+    } catch (_) { /* density remains empty */ }
+    renderFilmstrip(cache);
+    cache.promise = (async () => {
+        const started = performance.now();
+        const video = document.createElement('video');
+        video.preload = 'auto'; video.muted = true; video.src = pair.video.url;
+        try {
+            if (video.readyState < 1) await waitForVideoEvent(video, 'loadedmetadata');
+            if (!Number.isFinite(video.duration)) { video.currentTime = 1e101; await waitForVideoEvent(video, 'timeupdate', 5000); }
+            const canvas = document.createElement('canvas'); canvas.width = 128; canvas.height = 72;
+            const context = canvas.getContext('2d');
+            for (let index = 0; index < count; index += 1) {
+                const targetTime = Math.max(0, Math.min(Number(pair.video.duration_ms) / 1000 - 0.02, index / Math.max(1, count - 1) * Number(pair.video.duration_ms) / 1000));
+                if (Math.abs(video.currentTime - targetTime) > 0.002 || video.readyState < 2) {
+                    video.currentTime = targetTime;
+                    await waitForVideoEvent(video, 'seeked');
+                }
+                context.drawImage(video, 0, 0, 128, 72);
+                cache.frames[index] = canvas.toDataURL('image/jpeg', 0.62);
+                cache.elapsed_ms = performance.now() - started;
+                if (annotationState.activeSessionVideoId === pair.video.id) renderFilmstrip(cache);
+                await new Promise(resolve => requestAnimationFrame(resolve));
+            }
+            cache.complete = true;
+        } catch (error) { cache.error = error.message; }
+        cache.elapsed_ms = performance.now() - started;
+        video.removeAttribute('src'); video.load();
+        if (annotationState.activeSessionVideoId === pair.video.id) renderFilmstrip(cache);
+        return cache;
+    })();
+    return cache.promise;
 }
 function openClipEditor(videoId, clip = null) {
     const pair = sessionPairs().find(item => item.video.id === videoId);
@@ -445,7 +589,10 @@ function openClipEditor(videoId, clip = null) {
     annotationEls.clipEnd.value = ((clip?.end_ms || Math.min(pair.video.duration_ms || 0, 5000)) / 1000).toFixed(1);
     annotationEls.clipNote.value = clip?.note || '';
     annotationEls.clipEditor.hidden = false;
+    annotationEls.filmstripTrack.style.width = `${Math.max(40, Math.min(80, Math.ceil(Number(pair.video.duration_ms || 0) / 5000))) * 128}px`;
     updateClipTarget();
+    syncFilmstripSelection();
+    ensureFilmstrip(pair);
 }
 function closeClipEditor() {
     annotationEls.clipEditor.hidden = true;
@@ -510,6 +657,27 @@ async function saveClip() {
         closeClipEditor(); renderAnnotationPoints(); bindAllAnnotationPopups();
         annotationStatus(frame.error ? `片段已保存；自动抽帧失败：${frame.error}` : '片段、切片输入日志和起点截图已保存');
     } catch (error) { annotationStatus(`片段保存失败：${error.message}`, true); }
+}
+async function deleteSession(videoId) {
+    try {
+        const impact = await annotationJson(`/api/annotation/sessions/${videoId}/impact`);
+        const affected = impact.scoring_point_ids || [];
+        const prompt = impact.clip_count
+            ? `这条整场录像被 ${impact.clip_count} 个片段引用，涉及评分点：${affected.join('、')}。继续会同时删除这些片段，确认吗？`
+            : '删除这条未引用的整场录像及配套输入日志？';
+        if (!confirm(prompt)) return;
+        const result = await annotationJson(`/api/annotation/sessions/${videoId}?cascade=${impact.clip_count ? 'true' : 'false'}`, {method: 'DELETE'});
+        const deleted = new Set([result.deleted_session_video_id, result.deleted_session_inputlog_id].filter(Boolean));
+        annotationState.sessionEvidence = annotationState.sessionEvidence.filter(item => !deleted.has(item.id));
+        if (result.deleted_clip_count) {
+            for (const [key, rows] of annotationState.clips) {
+                annotationState.clips.set(key, rows.filter(item => item.source_evidence_id !== videoId));
+            }
+        }
+        sessionFilmstripCache.delete(videoId);
+        closeClipEditor(); renderSessionPanel(); renderAnnotationPoints(); bindAllAnnotationPopups();
+        annotationStatus(result.deleted_clip_count ? `整场录像已删除，并移除 ${result.deleted_clip_count} 个引用片段` : '未引用整场录像已删除');
+    } catch (error) { annotationStatus(`删除整场录像失败：${error.message}`, true); }
 }
 async function deleteClip(clipId) {
     if (!confirm('删除这个评分点片段及其切片日志/截图？整场录像不会删除。')) return;
@@ -581,7 +749,7 @@ function evidenceHtml(pointKey) {
     }).join('');
     const clipHtml = clips.map(item => `<span class="annotation-clip-card">
         ${item.frame_url ? `<img src="${esc(item.frame_url)}" loading="lazy" alt="片段起点截图">` : ''}
-        <a href="#annotation-session-panel" data-seek-clip="${esc(item.id)}">录像片段 ${formatAnnotationTime(item.start_ms)}–${formatAnnotationTime(item.end_ms)}</a>
+        <a href="#annotation-session-panel" data-seek-clip="${esc(item.id)}">整场 ${sessionNumber(item.source_evidence_id)} 片段 ${formatAnnotationTime(item.start_ms)}–${formatAnnotationTime(item.end_ms)}</a>
         <a class="annotation-download" href="${esc(item.inputlog_url)}" download>切片输入日志</a>
         <button type="button" data-edit-clip="${esc(item.id)}">编辑</button><button type="button" data-delete-clip="${esc(item.id)}">删除</button>
     </span>`).join('');
@@ -966,10 +1134,16 @@ annotationEls.annotator.addEventListener('change', async () => {
     await refreshExportTaskScope();
 });
 document.getElementById('annotation-load-btn').addEventListener('click', loadAnnotationGame);
-document.getElementById('annotation-clip-set-start').addEventListener('click', () => { annotationEls.clipStart.value = annotationEls.sessionPlayer.currentTime.toFixed(1); });
-document.getElementById('annotation-clip-set-end').addEventListener('click', () => { annotationEls.clipEnd.value = annotationEls.sessionPlayer.currentTime.toFixed(1); });
+document.getElementById('annotation-clip-set-start').addEventListener('click', () => setSelectionMs(annotationEls.sessionPlayer.currentTime * 1000, Number(annotationEls.clipEnd.value) * 1000));
+document.getElementById('annotation-clip-set-end').addEventListener('click', () => setSelectionMs(Number(annotationEls.clipStart.value) * 1000, annotationEls.sessionPlayer.currentTime * 1000));
 document.getElementById('annotation-clip-save').addEventListener('click', saveClip);
 document.getElementById('annotation-clip-cancel').addEventListener('click', closeClipEditor);
+annotationEls.clipStart.addEventListener('input', syncFilmstripSelection);
+annotationEls.clipEnd.addEventListener('input', syncFilmstripSelection);
+annotationEls.filmstripTrack.addEventListener('pointerdown', beginFilmstripDrag);
+annotationEls.filmstripTrack.addEventListener('pointermove', moveFilmstripDrag);
+annotationEls.filmstripTrack.addEventListener('pointerup', endFilmstripDrag);
+annotationEls.filmstripTrack.addEventListener('pointercancel', endFilmstripDrag);
 document.getElementById('annotation-open-btn').addEventListener('click', () => {
     if (!annotationState.round || !annotationAnnotator(true)) return;
     const session = annotationPopupPayload();
