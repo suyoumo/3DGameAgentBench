@@ -126,9 +126,14 @@ button:disabled { background: #222; color: #555; cursor: not-allowed; }
 .annotation-point-title code { color: #8ab4f8; font-size: 0.68rem; word-break: break-all; }
 .annotation-point-copy { margin: 0.4rem 0; color: #b4becb; font-size: 0.76rem; line-height: 1.45; white-space: pre-wrap; }
 .annotation-point-copy b { display: block; margin-bottom: 0.12rem; color: #7f8c9c; font-size: 0.64rem; text-transform: uppercase; }
-.annotation-verdict-buttons { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.35rem; margin: 0.65rem 0 0.45rem; }
+.annotation-verdict-buttons { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.35rem; margin: 0.65rem 0 0.45rem; }
 .annotation-verdict-buttons button { padding: 0.38rem; border: 1px solid #3b424c; background: #242830; }
 .annotation-verdict-buttons button.selected.pass { border-color: #4caf50; background: #17351d; color: #91e49b; }
+.annotation-verdict-buttons button.selected.partial { border-color: #88b943; background: #293a19; color: #c7ed8d; }
+.annotation-score-summary { margin:.55rem 0; padding:.7rem; border:1px solid #3b5269; border-radius:8px; background:#111a24; color:#d9e8f7; font-size:.76rem; }
+.annotation-score-summary .score-overall { font-size:.9rem; color:#8fc5ff; font-weight:700; }
+.annotation-score-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:.45rem; margin-top:.45rem; }
+.annotation-score-card { padding:.45rem; border:1px solid #304054; border-radius:6px; background:#171f29; }
 .annotation-verdict-buttons button.selected.fail { border-color: #f44336; background: #391919; color: #ff9b9b; }
 .annotation-verdict-buttons button.selected.unknown { border-color: #c99a2e; background: #3d3116; color: #ffe08a; }
 .annotation-note { padding: 0.45rem; resize: vertical; font-size: 0.75rem; }

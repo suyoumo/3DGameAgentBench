@@ -367,11 +367,11 @@
                 <div style="display:flex;gap:6px;align-items:center"><code style="color:#8fc5ff">${escapeHtml(point.point_id)}</code><span data-role="saved" style="margin-left:auto;color:#82d991">${row.verdict ? '已保存' : ''}</span></div>
                 <p style="margin:5px 0;color:#bac6d4"><b style="color:#8190a2">怎么测：</b>${escapeHtml(point.operation)}</p>
                 <p style="margin:5px 0;color:#bac6d4"><b style="color:#8190a2">通过标准：</b>${escapeHtml(point.expected_result)}</p>
-                <div data-role="buttons" style="display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin:7px 0">
-                    ${[['pass','通过'],['fail','不通过'],['unknown','无法判断']].map(([value,label]) => `<button type="button" data-verdict="${value}" style="padding:5px;border:1px solid ${row.verdict === value ? '#4a9eff' : '#465468'};border-radius:5px;background:${row.verdict === value ? '#214668' : '#222c38'};color:#fff;cursor:pointer">${label}</button>`).join('')}
+                <div data-role="buttons" style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin:7px 0">
+                    ${[['pass','① 通过'],['partial','② 部分通过'],['fail','③ 不通过'],['unknown','④ 无法判断']].map(([value,label]) => `<button type="button" data-verdict="${value}" style="padding:5px;border:1px solid ${row.verdict === value ? '#4a9eff' : '#465468'};border-radius:5px;background:${row.verdict === value ? '#214668' : '#222c38'};color:#fff;cursor:pointer">${label}</button>`).join('')}
                 </div>
                 <label data-role="category" style="display:${row.verdict === 'unknown' ? 'block' : 'none'};margin-bottom:5px;color:#9fadc0">原因类别<select style="display:block;width:100%;margin-top:3px;padding:5px;background:#111923;color:#fff;border:1px solid #465468;border-radius:4px">${unknownCategories.map(value => `<option ${value === category ? 'selected' : ''}>${escapeHtml(value)}</option>`).join('')}</select></label>
-                <textarea data-role="note" rows="2" placeholder="不通过/无法判断须具体说明，至少 10 字" style="width:100%;padding:6px;resize:vertical;background:#111923;color:#fff;border:1px solid #465468;border-radius:4px">${escapeHtml(note)}</textarea>
+                <textarea data-role="note" rows="2" placeholder="部分通过/不通过/无法判断须具体说明，至少 10 字" style="width:100%;padding:6px;resize:vertical;background:#111923;color:#fff;border:1px solid #465468;border-radius:4px">${escapeHtml(note)}</textarea>
                 <div data-role="evidence" style="margin-top:5px;color:#8190a2">证据：${evidenceSummary(key)}</div>
             </article>`;
         }).join('');
@@ -412,7 +412,7 @@
         const note = card.querySelector('[data-role="note"]').value.trim();
         const noteCategory = card.querySelector('[data-role="category"] select').value;
         card.querySelector('[data-role="category"]').style.display = verdict === 'unknown' ? 'block' : 'none';
-        if (['fail', 'unknown'].includes(verdict) && !substantiveNote(note)) {
+        if (['partial', 'fail', 'unknown'].includes(verdict) && !substantiveNote(note)) {
             setStatus('备注请具体描述现象、期望和出问题步骤（至少 10 字）', true);
             return;
         }
@@ -421,8 +421,8 @@
             return;
         }
         const key = currentKey(pointId);
-        if (verdict === 'fail' && !(state.evidence.get(key) || []).some(item => ['screenshot','video','inputlog'].includes(item.kind)) && !(state.clips.get(key) || []).length) {
-            setStatus('不通过需要先附截图或合格录屏', true);
+        if (['partial', 'fail'].includes(verdict) && !(state.evidence.get(key) || []).some(item => ['screenshot','video','inputlog'].includes(item.kind)) && !(state.clips.get(key) || []).length) {
+            setStatus(`${verdict === 'partial' ? '部分通过' : '不通过'}需要先附截图或合格录屏`, true);
             return;
         }
         const requestId = `verdict-${Date.now()}-${++requestSequence}`;

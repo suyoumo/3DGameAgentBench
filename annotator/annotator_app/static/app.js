@@ -315,12 +315,18 @@ function substantiveAnnotationNote(note) {
     const folded = text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
     return !LOW_INFORMATION_NOTES.has(folded) && folded.length > 0;
 }
+function objectiveScoreText(score) {
+    if (!score) return '暂无分数';
+    if (!score.denominator) return `无法计算（${score.unknown} 个点全部无法判断）`;
+    const numerator = Number.isInteger(score.numerator) ? score.numerator : Number(score.numerator).toFixed(1);
+    return `${numerator}/${score.denominator}（还有 ${score.unevaluated} 点未评；无法判断 ${score.unknown} 点）`;
+}
 function annotationVerdictComplete(row, pointKey) {
     if (!row) return false;
     if (row.verdict === 'pass') return true;
     if (!substantiveAnnotationNote(row.note)) return false;
     if (row.verdict === 'unknown') return UNKNOWN_NOTE_CATEGORIES.includes(row.note_category);
-    if (row.verdict === 'fail') return (annotationState.evidence.get(pointKey) || []).some(item => ['screenshot','video','inputlog'].includes(item.kind)) || (annotationState.clips.get(pointKey) || []).length > 0;
+    if (['partial', 'fail'].includes(row.verdict)) return (annotationState.evidence.get(pointKey) || []).some(item => ['screenshot','video','inputlog'].includes(item.kind)) || (annotationState.clips.get(pointKey) || []).length > 0;
     return false;
 }
 function annotationContext() {
@@ -955,19 +961,19 @@ function renderAnnotationPoints() {
         const row = annotationState.verdicts.get(key);
         const draft = loadNoteDraft(annotationState.round.position, point.point_id);
         const incomplete = row && !annotationVerdictComplete(row, key);
-        const required = row && ['fail', 'unknown'].includes(row.verdict);
+        const required = row && ['partial', 'fail', 'unknown'].includes(row.verdict);
         return `<article class="annotation-point ${annotationState.activePoint === point.point_id ? 'active' : ''} ${incomplete ? 'incomplete' : ''}" data-point="${esc(point.point_id)}">
             <div class="annotation-point-title"><span class="group-badge grp-${esc(point.category)}">${esc(GROUP_LABEL[point.category] || point.category)}</span><code>${esc(point.point_id)}</code>${incomplete ? '<span class="annotation-note-help visible">待补充</span>' : ''}</div>
             <div class="annotation-point-copy"><b>怎么测</b>${esc(point.operation)}</div>
             <div class="annotation-point-copy"><b>通过标准</b>${esc(point.expected_result)}</div>
             <div class="annotation-verdict-buttons">
-                ${[['pass','通过'],['fail','不通过'],['unknown','无法判断']].map(([value,label]) => `<button data-verdict="${value}" class="${row?.verdict === value ? `selected ${value}` : ''}">${label}</button>`).join('')}
+                ${[['pass','① 通过'],['partial','② 部分通过'],['fail','③ 不通过'],['unknown','④ 无法判断']].map(([value,label]) => `<button data-verdict="${value}" class="${row?.verdict === value ? `selected ${value}` : ''}">${label}</button>`).join('')}
             </div>
             <label class="annotation-unknown-category ${row?.verdict === 'unknown' ? 'visible' : ''}">原因类别
                 <select>${UNKNOWN_NOTE_CATEGORIES.map(category => `<option value="${esc(category)}" ${row?.note_category === category ? 'selected' : ''}>${esc(category)}</option>`).join('')}</select>
             </label>
             <textarea class="annotation-note ${required ? 'required' : ''}" rows="2" placeholder="${required ? '必填：具体描述现象、期望与出问题的步骤/功能点（至少 10 字）' : '备注草稿会立即保存在本机，可最后再选判定'}">${esc(draft?.note ?? row?.note ?? '')}</textarea>
-            <p class="annotation-note-help ${required ? 'visible' : ''}">${row?.verdict === 'fail' ? '不通过还必须附一张截图或一段合格录屏。' : '无法判断必须选择原因类别并具体说明。'}</p>
+            <p class="annotation-note-help ${required ? 'visible' : ''}">${['partial','fail'].includes(row?.verdict) ? `${row.verdict === 'partial' ? '部分通过' : '不通过'}还必须附一张截图或一段合格录屏。` : '无法判断必须选择原因类别并具体说明。'}</p>
             <div class="annotation-evidence">${evidenceHtml(key)}</div>
         </article>`;
     }).join('') || '<p class="loading">本轮没有评分点。</p>';
@@ -988,8 +994,8 @@ function renderAnnotationPoints() {
             const verdict = button.dataset.verdict;
             card.querySelector('.annotation-unknown-category').classList.toggle('visible', verdict === 'unknown');
             const note = card.querySelector('.annotation-note');
-            note.classList.toggle('required', ['fail', 'unknown'].includes(verdict));
-            if (['fail', 'unknown'].includes(verdict) && !substantiveAnnotationNote(note.value)) {
+            note.classList.toggle('required', ['partial', 'fail', 'unknown'].includes(verdict));
+            if (['partial', 'fail', 'unknown'].includes(verdict) && !substantiveAnnotationNote(note.value)) {
                 note.classList.add('invalid');
                 annotationStatus('备注请具体描述：看到了什么现象、期望应该怎样、在哪一步/哪个功能点出问题', true);
                 note.focus();
@@ -1015,7 +1021,11 @@ function renderAnnotationPoints() {
         const key = annotationKey(annotationState.round.position, point.point_id);
         return annotationVerdictComplete(annotationState.verdicts.get(key), key);
     }).length;
-    document.getElementById('annotation-round-progress').textContent = `${done}/${points.length} 已评`;
+    const counts = Object.fromEntries(['pass','partial','fail','unknown'].map(value => [value, points.filter(point => annotationState.verdicts.get(annotationKey(annotationState.round.position, point.point_id))?.verdict === value).length]));
+    const denominator = points.length - counts.unknown;
+    const numerator = counts.pass + counts.partial * 0.5;
+    const score = {numerator, denominator, unknown: counts.unknown, unevaluated: points.length - Object.values(counts).reduce((a,b)=>a+b,0)};
+    document.getElementById('annotation-round-progress').textContent = `本轮 ${objectiveScoreText(score)} · ${done}/${points.length} 完成`;
     const next = document.getElementById('annotation-round-next');
     if (next) {
         const currentIndex = annotationState.model?.rounds.findIndex(round => round.position === annotationState.round.position) ?? -1;
@@ -1091,11 +1101,11 @@ async function saveAnnotationVerdict(pointId, verdict, note, noteCategory = null
     if (!annotator) return;
     const context = annotationContext();
     const key = annotationKey(context.round_position, pointId);
-    if (['fail', 'unknown'].includes(verdict) && !substantiveAnnotationNote(note)) {
+    if (['partial', 'fail', 'unknown'].includes(verdict) && !substantiveAnnotationNote(note)) {
         return annotationStatus('备注请具体描述：看到了什么现象、期望应该怎样、在哪一步/哪个功能点出问题', true);
     }
-    if (verdict === 'fail' && !(annotationState.evidence.get(key) || []).some(item => ['screenshot','video','inputlog'].includes(item.kind)) && !(annotationState.clips.get(key) || []).length) {
-        return annotationStatus('不通过需要附一张截图或一段录屏说明问题', true);
+    if (['partial', 'fail'].includes(verdict) && !(annotationState.evidence.get(key) || []).some(item => ['screenshot','video','inputlog'].includes(item.kind)) && !(annotationState.clips.get(key) || []).length) {
+        return annotationStatus(`${verdict === 'partial' ? '部分通过' : '不通过'}需要附一张截图或一段录屏说明问题`, true);
     }
     if (verdict === 'unknown' && !UNKNOWN_NOTE_CATEGORIES.includes(noteCategory)) {
         return annotationStatus('无法判断必须选择原因类别。', true);
@@ -1114,8 +1124,16 @@ async function updateAnnotationProgress() {
     try {
         const progress = await annotationJson(`${API}/api/annotation/progress?${query}`);
         document.getElementById('annotation-progress-fill').style.width = `${progress.percent}%`;
-        document.getElementById('annotation-progress-label').textContent = `当前任务 × 模型：${progress.evaluated}/${progress.total}（${progress.percent}%）`;
+        document.getElementById('annotation-progress-label').textContent = `当前任务 × 模型：${progress.evaluated}/${progress.total}（${progress.percent}%）· 分数 ${objectiveScoreText(progress.score)}`;
+        await updateObjectiveScores();
     } catch (error) { annotationStatus(`进度读取失败：${error.message}`, true); }
+}
+async function updateObjectiveScores() {
+    const annotator = annotationAnnotator(); const panel = document.getElementById('annotation-score-summary');
+    if (!annotator || !annotationState.pack) { panel.hidden = true; return; }
+    const payload = await annotationJson(`${API}/api/annotation/scores?${new URLSearchParams({pack: annotationState.pack.id, annotator})}`);
+    panel.hidden = false;
+    panel.innerHTML = `<div class="score-overall">整体：${objectiveScoreText(payload.score)}</div><div class="annotation-score-grid">${payload.tasks.map(task => `<div class="annotation-score-card"><b>${esc(task.title || task.task_id)}</b><div>题目合计：${objectiveScoreText(task.score)}</div>${task.models.map(model => `<div>${esc(model.adapter_id || model.model_build)}：<b>${objectiveScoreText(model.score)}</b></div>`).join('')}</div>`).join('')}</div>`;
 }
 function resetAnnotationPreview() {
     annotationEls.preview.innerHTML = '<div class="preview-placeholder"><span class="preview-hint">点击“加载游戏”后在 iframe 内试玩；取证工具位于画面下方，不遮挡游戏。</span></div><button id="annotation-focus-game" class="annotation-focus-game" type="button" hidden>点击激活游戏键盘</button>';
@@ -1473,7 +1491,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) setT
 document.addEventListener('keydown', event => {
     if (event.target.closest('input,textarea,select,[contenteditable]')) return;
     if (event.key.toLowerCase() === 'j') { event.preventDefault(); continueAnnotation(); return; }
-    const verdict = {'1':'pass','2':'fail','3':'unknown'}[event.key];
+    const verdict = {'1':'pass','2':'partial','3':'fail','4':'unknown'}[event.key];
     if (!verdict || !annotationState.activePoint) return;
     const card = annotationEls.points.querySelector(`[data-point="${CSS.escape(annotationState.activePoint)}"]`);
     if (!card) return;
