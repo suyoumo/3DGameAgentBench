@@ -210,7 +210,7 @@ def test_preview_game_assets_recorder_and_traversal(annotation_clients):
     assert "annotation-verdict-submit" in recorder.text
     assert "event.origin === controlOrigin" in recorder.text
     assert "录制时间太短" in recorder.text
-    assert "不通过需要先附截图或合格录屏" in recorder.text
+    assert "部分通过' : '不通过'}需要先附截图或合格录屏" in recorder.text
     assert preview.get(f"{base}/..%2Fcheckpoint.json").status_code in (403, 404)
     assert client.get(f"{base}/rounds/cp1/index.html").status_code == 404
 
@@ -286,7 +286,8 @@ def test_verdict_evidence_progress_and_export(annotation_clients):
     assert client.get(item["url"]).content == b'{"events":[{"type":"keydown","key":"w"}]}'
 
     progress = client.get("/api/annotation/progress", params={"pack": pack["id"], "annotator": "Alice"}).json()
-    assert progress == {"evaluated": 1, "total": 1, "percent": 100.0}
+    assert {key: progress[key] for key in ("evaluated", "total", "percent")} == {"evaluated": 1, "total": 1, "percent": 100.0}
+    assert progress["score"]["numerator"] == 1 and progress["score"]["denominator"] == 1
     exported = client.get("/api/annotation/export", params={"pack_id": pack["id"], "annotator": "Alice"})
     assert exported.status_code == 200
     payload = exported.json()
@@ -374,6 +375,7 @@ def test_export_bundle_is_self_contained_and_tolerates_missing_evidence(annotati
         assert f"{root}/SUMMARY.md" in names
         assert f"{root}/annotation.json" in names
         assert f"{root}/task_demo/_task.md" in names
+        assert f"{root}/task_demo/001-model-demo/_model.md" in names
         assert f"{root}/task_demo/_subjective/001-model-demo.png" in names
         assert f"{prefix}/_prompt.md" in names
         assert f"{prefix}/_round.md" in names
@@ -392,11 +394,16 @@ def test_export_bundle_is_self_contained_and_tolerates_missing_evidence(annotati
             if not item["missing"]:
                 assert f"{root}/{item['rel_path']}" in names
         summary = archive.read(f"{root}/SUMMARY.md").decode()
+        task_md = archive.read(f"{root}/task_demo/_task.md").decode()
+        model_md = archive.read(f"{root}/task_demo/001-model-demo/_model.md").decode()
         round_md = archive.read(f"{prefix}/_round.md").decode()
+        verdict_doc = json.loads(archive.read(f"{prefix}/01-r1-play/verdict.json"))
         readme = archive.read(f"{root}/README.md").decode()
         prompt = archive.read(f"{prefix}/_prompt.md").decode()
-        assert "证据文件缺失" in summary
-        assert "不通过" in round_md and "Press W" in round_md and "Player moves" in round_md
+        assert "证据文件缺失" in summary and "整体分数" in summary and "部分通过" in summary
+        assert "本题总分" in task_md and "模型总分" in model_md
+        assert "本轮分数" in round_md and "不通过" in round_md and "Press W" in round_md and "Player moves" in round_md
+        assert verdict_doc["score"]["numerator"] == 0 and verdict_doc["score"]["denominator"] == 1
         assert "无需安装或运行标注器" in readme
         assert "Build it" in prompt
 
@@ -898,6 +905,79 @@ def test_scan_refreshes_changed_metadata_and_preserves_annotations(annotation_cl
     assert len(list(evidence_dir.rglob("*.png"))) == 1
     export = client.get("/api/annotation/export", params={"pack_id": "refresh-pack", "annotator": "Alice"}).json()
     assert export["tasks"][0]["subjective"]["game_category"] == "动作"
+
+
+def test_objective_score_examples_partial_zero_and_unevaluated():
+    from annotator_app.scoring import objective_score, score_text
+
+    assert objective_score(["pass"] * 3 + ["fail"] * 7)["numerator"] == 3
+    assert objective_score(["pass"] * 3 + ["fail"] * 7)["denominator"] == 10
+    user_example = objective_score(["pass"] * 3 + ["unknown"] + ["fail"] * 6)
+    assert (user_example["numerator"], user_example["denominator"]) == (3, 9)
+    partial = objective_score(["pass", "partial", "fail", None])
+    assert (partial["numerator"], partial["denominator"], partial["unevaluated"]) == (1.5, 4, 1)
+    round_a = ["pass", "partial", "fail"]
+    round_b = ["pass", "unknown", None]
+    model_a = objective_score(round_a + round_b)
+    model_b = objective_score(["partial", "fail"])
+    task_a = objective_score(round_a + round_b + ["partial", "fail"])
+    overall = objective_score(round_a + round_b + ["partial", "fail"] + ["pass", "pass"])
+    assert (model_a["numerator"], model_a["denominator"], model_a["unevaluated"]) == (2.5, 5, 1)
+    assert (model_b["numerator"], model_b["denominator"]) == (0.5, 2)
+    assert (task_a["numerator"], task_a["denominator"]) == (3.0, 7)
+    assert (overall["numerator"], overall["denominator"]) == (5.0, 9)
+    all_unknown = objective_score(["unknown", "unknown"])
+    assert all_unknown["score"] is None
+    assert score_text(all_unknown) == "无法计算（2 个点全部无法判断）"
+    assert score_text(partial) == "1.5/4（还有 1 点未评；无法判断 0 点）"
+
+
+def test_partial_quality_gate_and_score_aggregation(annotation_clients):
+    client, _, packs_dir, _ = annotation_clients
+    pack = import_sample(client)
+    coordinate = {
+        "pack_id": pack["id"], "task_id": "task_demo", "model_build": "001-model-demo",
+        "round_position": 0, "scoring_point_id": "r1-play", "annotator_name": "Alice",
+    }
+    assert client.put("/api/annotation/verdict", json={**coordinate, "verdict": "partial", "note": "已经满足一部分但缺少完整交互反馈"}).status_code == 422
+    assert client.put("/api/annotation/verdict", json={**coordinate, "verdict": "partial", "note": "不行"}).status_code == 422
+    shot = client.post(
+        "/api/annotation/evidence", data={**coordinate, "kind": "screenshot"},
+        files={"file": ("partial.png", b"png", "image/png")},
+    )
+    assert shot.status_code == 200, shot.text
+    saved = client.put("/api/annotation/verdict", json={**coordinate, "verdict": "partial", "note": "已经满足一部分但缺少完整交互反馈"})
+    assert saved.status_code == 200 and saved.json()["verdict"] == "partial"
+    score = client.get("/api/annotation/scores", params={"pack": pack["id"], "annotator": "Alice"}).json()
+    assert score["score"]["numerator"] == 0.5
+    assert score["score"]["denominator"] == 1
+    assert score["tasks"][0]["models"][0]["rounds"][0]["score"]["partial"] == 1
+    exported = client.get("/api/annotation/export", params={"pack_id": pack["id"], "annotator": "Alice"}).json()
+    assert exported["score"]["numerator"] == 0.5
+    assert exported["tasks"][0]["models"][0]["rounds"][0]["score"]["partial"] == 1
+    assert exported["tasks"][0]["models"][0]["rounds"][0]["scoring_points"][0]["score"]["numerator"] == 0.5
+
+
+def test_partial_accepts_valid_clip_as_evidence(annotation_clients):
+    client, _, packs_dir, _ = annotation_clients
+    pack = import_sample(client)
+    coordinate = {
+        "pack_id": pack["id"], "task_id": "task_demo", "model_build": "001-model-demo",
+        "round_position": 0, "scoring_point_id": "r1-play", "annotator_name": "Alice",
+    }
+    session_coordinate = {**coordinate, "scoring_point_id": "__session__"}
+    video = client.post(
+        "/api/annotation/evidence", data={**session_coordinate, "kind": "session_video", "duration_ms": "10000"},
+        files={"file": ("session.webm", b"video", "video/webm")},
+    ).json()
+    log = client.post(
+        "/api/annotation/evidence", data={**session_coordinate, "kind": "session_inputlog", "duration_ms": "10000"},
+        files={"file": ("session.json", b'{"duration_ms":10000,"events":[{"type":"keydown","key":"w","t_ms":4000}]}', "application/json")},
+    ).json()
+    clip = client.post("/api/annotation/clips", data={**coordinate, "source_evidence_id": video["id"], "source_inputlog_id": log["id"], "start_ms": "3000", "end_ms": "7000"})
+    assert clip.status_code == 200, clip.text
+    saved = client.put("/api/annotation/verdict", json={**coordinate, "verdict": "partial", "note": "部分功能生效但仍缺少预期的完整响应"})
+    assert saved.status_code == 200, saved.text
 
 
 def test_management_aliases_annotators_pack_impact_and_jpeg_subjective(annotation_clients):
