@@ -51,7 +51,8 @@ annotation-<pack>-<标注员>-[NofMtasks-]<时间>/
   片段的独有证据是 `clip-input.json`（该区间真实切出的键鼠事件）和 `clip-frame.png`（起点帧）。
 
 **关键字段**（`annotation.json` / `verdict.json`）：
-- `verdict`：`pass` 通过 / `fail` 不通过 / `unknown` 无法判断 / `null` 未评
+- `verdict`：`pass` 通过 / `partial` 部分通过 / `fail` 不通过 / `unknown` 无法判断 / `null` 未评
+- 客观分数：通过计 1 分，部分通过计 0.5 分，不通过计 0 分；分母 = 总点评分点数 − 无法判断数。未评仍在分母中。若全部无法判断，分数必须写“无法计算”，不能写 0 分。审核分数时始终同时报告 `unknown` 数。
 - `note`、`note_category`（unknown 的原因类别）
 - `operation`（怎么测）、`expected_result`（怎么算对）、`category`
 - evidence 每项：`kind`(screenshot/video/inputlog/session_video/session_inputlog)、
@@ -68,7 +69,7 @@ annotation-<pack>-<标注员>-[NofMtasks-]<时间>/
 1. **读 SUMMARY.md**：标注员、覆盖率、判定分布、`需要注意`（导出器已标出的严重/提示项）、
    `未完成`。**先看 `scope`/导出范围**——如果是选择性导出（只交了部分题目），
    未包含的题目**不算漏评**，别当成问题。
-2. **逐条审 `fail` 与 `unknown`**（`pass` 抽查即可，条目多时说明抽查比例）：
+2. **逐条审 `partial`、`fail` 与 `unknown`**（`pass` 抽查即可，条目多时说明抽查比例）。`partial` 必须确实有一部分标准成立，而不是拿来弱化没有证据的 `fail`：
    - 打开该点目录里的证据：截图直接看图；`*-input.json` 读事件序列；
      `.webm` 无法直接看画面，用 `duration_ms` + 配对的 input 日志间接判断。
      **片段证据**：读 `01-clip-input.json`（该区间真实操作）+ 看 `01-clip-frame.png`（起点画面），
@@ -102,9 +103,9 @@ annotation-<pack>-<标注员>-[NofMtasks-]<时间>/
 
 ## 已被机器拦掉的（不用重复查，出现即说明是老数据或异常）
 
-- 三选一必填；`fail`/`unknown` 备注必填；`unknown` 必须选原因类别。
+- 四选一必填；`partial`/`fail`/`unknown` 备注必填；`unknown` 必须选原因类别。
 - 备注去掉低信息词（差/不行/无/na/ok/bad/none/-…）后非空且 ≥10 字符。
-- `fail` 必须至少绑定 1 个证据。
+- `partial` 与 `fail` 都必须至少绑定 1 个证据。
 - 视频 `duration_ms` ≥ 3000ms；录屏必须记录到有效键鼠事件。
 - 片段：区间必须 `0 <= start < end`、时长 ≥3 秒、不超出整场录像时长、
   且区间内必须有有效键鼠操作。合格片段可作为 `fail` 的证据。
@@ -114,7 +115,7 @@ annotation-<pack>-<标注员>-[NofMtasks-]<时间>/
 ```
 ## 审核结论
 标注员：<name> ｜ 导出范围：<全部 N 题 / 部分 M/N 题>
-覆盖：<evaluated>/<total> ｜ 判定分布：通过 X / 不通过 Y / 无法判断 Z
+覆盖：<evaluated>/<total> ｜ 分数：<分子>/<分母>（无法判断 U） ｜ 判定分布：通过 X / 部分通过 P / 不通过 Y / 无法判断 Z
 总体质量：合格 / 基本合格需局部补正 / 不合格建议整体返工
 一句话理由：……
 
