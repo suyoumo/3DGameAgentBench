@@ -348,7 +348,7 @@ class _DshWebServiceManager:
 
     async def shutdown(self) -> None:
         async with self._lock:
-            client, self._client = self._client, None
+            self._client = None
             process, self._process = self._process, None
             task, self._stdout_task = self._stdout_task, None
             handle, self._stderr_file = self._stderr_file, None
@@ -533,5 +533,9 @@ def lane_session_id(lane_id: str, session_branch_id: str = "") -> str:
 
     generation = os.environ.get("DSH_SESSION_GENERATION", "").strip()
     suffix = f"-gen{generation}" if generation else ""
-    branch = f"-{session_branch_id}" if session_branch_id else ""
-    return f"session-arena-{lane_id}{branch}{suffix}"
+    # A branch id already contains the lane identity (for example
+    # ``lane-1-rebuild-2`` or ``lane-1-<uuid>``).  Appending it to the lane id
+    # again produces ``lane-1-lane-1-rebuild-2`` and breaks deterministic
+    # session lookup after a rebuild.
+    base = session_branch_id or lane_id
+    return f"session-arena-{base}{suffix}"
