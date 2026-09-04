@@ -34,6 +34,8 @@
     let requestSequence = 0;
     let recordingTimer = null;
     let estimatedBytes = 0;
+    let autoSegmentPending = false;
+    const maxRecordingBytes = Math.max(10, Number(params.get('segment_mb') || 450)) * 1024 * 1024;
     const filmstripCache = new Map();
 
     function trustedMessageEvent(event) {
@@ -55,6 +57,11 @@
     }
     function pointKey(roundPosition, pointId) { return `${roundPosition}\u0000${pointId}`; }
     function currentKey(pointId = context.scoring_point_id) { return pointKey(context.round_position, pointId); }
+    function popupDraftKey(pointId) { return `arena-popup-note-draft-v1:${context.pack_id}:${context.task_id}:${context.model_build}:${context.round_position}:${pointId}:${state.annotatorName}`; }
+    function popupDraft(pointId) {
+        try { return state.drafts.get(currentKey(pointId)) || JSON.parse(localStorage.getItem(popupDraftKey(pointId)) || 'null') || {}; }
+        catch (_) { return state.drafts.get(currentKey(pointId)) || {}; }
+    }
     function escapeHtml(value) {
         return String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     }
@@ -70,15 +77,27 @@
         'box-shadow:0 3px 16px rgba(0,0,0,.5)'
     ].join(';');
     toolbar.innerHTML = `
-        <span data-role="point" style="max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#9ec9ff"></span>
-        <button data-action="record" type="button">开始单点评分录制</button>
-        <button data-action="session" type="button">开始整场录制</button>
-        <button data-action="pause" type="button" hidden disabled>暂停</button>
-        <button data-action="shot" type="button">截图</button>
-        <span style="max-width:330px;color:#9aa7b6">短流程用单点录制；长流程用整场录制后按评分点截片段。</span>
-        <span data-role="status" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#aab7c8"></span>`;
+        <button data-action="tools-collapse" type="button">取证</button>
+        <span data-role="point" data-tool-detail style="max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#9ec9ff"></span>
+        <button data-action="record" data-tool-detail type="button">开始单点评分录制</button>
+        <button data-action="session" data-tool-detail type="button">开始整场录制</button>
+        <button data-action="pause" data-tool-detail type="button" hidden disabled>暂停</button>
+        <button data-action="shot" data-tool-detail type="button">截图</button>
+        <span data-tool-detail style="max-width:330px;color:#9aa7b6">短流程用单点录制；长流程用整场录制后按评分点截片段。</span>
+        <span data-role="status" data-tool-detail style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#aab7c8"></span>`;
     for (const button of toolbar.querySelectorAll('button')) {
         button.style.cssText = 'border:1px solid #52647b;border-radius:5px;background:#20334a;color:#fff;padding:4px 8px;cursor:pointer;font:inherit';
+    }
+    if (!popupMode) toolbar.style.display = 'none';
+    else {
+        toolbar.style.left = '10px'; toolbar.style.right = 'auto'; toolbar.style.bottom = '10px'; toolbar.style.flexDirection = 'column';
+        toolbar.style.alignItems = 'stretch'; toolbar.style.maxWidth = '230px';
+        toolbar.querySelectorAll('[data-tool-detail]').forEach(item => { item.hidden = true; });
+        toolbar.querySelector('[data-action="tools-collapse"]').addEventListener('click', buttonEvent => {
+            const expanded = buttonEvent.currentTarget.textContent === '收起取证';
+            toolbar.querySelectorAll('[data-tool-detail]').forEach(item => { item.hidden = expanded; });
+            buttonEvent.currentTarget.textContent = expanded ? '取证' : '收起取证';
+        });
     }
     (document.body || document.documentElement).appendChild(toolbar);
 
@@ -132,7 +151,8 @@
         statusLabel.style.color = bad ? '#ff9a9a' : '#aab7c8';
     }
     function updatePoint() {
-        pointLabel.textContent = context.scoring_point_id ? `评分点: ${context.scoring_point_id}` : '请先选择评分点';
+        const point = state.scoringPoints.find(item => item.point_id === context.scoring_point_id);
+        pointLabel.textContent = point ? `取证目标: ${point.point_id} · ${point.operation}` : context.scoring_point_id ? `评分点: ${context.scoring_point_id}` : '请先选择评分点';
         pointLabel.title = pointLabel.textContent;
     }
     function evidenceSummary(key) {
@@ -284,6 +304,13 @@
         if (!pair || !context.scoring_point_id) return setStatus('请选择整场录像和评分点', true);
         const startMs = Math.round(Number(editor.querySelector('[data-role="clip-start"]').value) * 1000);
         const endMs = Math.round(Number(editor.querySelector('[data-role="clip-end"]').value) * 1000);
+        const status = editor.querySelector('[data-role="clip-status"]');
+        const saveButton = editor.querySelector('[data-role="clip-save"]');
+        if (endMs <= startMs || endMs - startMs < 3000) {
+            status.textContent = endMs <= startMs ? '终点必须晚于起点' : `片段至少 3 秒，当前 ${Math.max(0, (endMs - startMs) / 1000).toFixed(1)} 秒`;
+            return;
+        }
+        saveButton.disabled = true; saveButton.textContent = '正在保存…'; status.textContent = '正在保存片段…';
         const video = editor.querySelector('video');
         let frame = null, frameError = '';
         try {
@@ -327,12 +354,13 @@
             <div data-role="input-density" style="display:flex;align-items:end;height:20px;margin-top:2px;background:#090d12"></div><div data-role="range-label" style="color:#8fc5ff;margin-top:2px">00:00–00:05</div>
             <details><summary style="cursor:pointer;color:#8190a2">播放器辅助定位</summary><video controls preload="metadata" style="width:100%;max-height:190px;margin-top:5px;background:#000" src="${escapeHtml(new URL(sessionPairs[0].video.preview_url, location.origin).href)}"></video></details>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-top:5px"><label>起点秒<input data-role="clip-start" type="number" min="0" step=".1" value="0" style="width:100%"></label><label>终点秒<input data-role="clip-end" type="number" min="0" step=".1" value="5" style="width:100%"></label></div>
-            <input data-role="clip-note" placeholder="片段备注（可选）" style="width:100%;margin-top:5px"><button data-role="clip-save" type="button" style="margin-top:5px">保存到当前评分点</button>
+            <input data-role="clip-note" placeholder="片段备注（可选）" style="width:100%;margin-top:5px"><p data-role="clip-status" style="min-height:16px;margin:4px 0;color:#ff9a9a"></p><button data-role="clip-save" type="button" style="margin-top:5px">保存到当前评分点</button>
         </section>` : '<p style="color:#718095">整场录制停止并上传后，可在这里为评分点选片段。</p>';
-        scoringBody.innerHTML = sessionEditor + state.scoringPoints.map(point => {
+        const promptBlock = `<details style="margin-bottom:8px;padding:7px;border:1px solid #344152;border-radius:7px;background:#10161e"><summary style="cursor:pointer;color:#a9c7e4"><b>本轮原始需求（展开全文）</b></summary><pre style="max-height:220px;overflow:auto;white-space:pre-wrap;color:#bac6d4;font:11px/1.45 ui-monospace,monospace">${escapeHtml(state.identity.prompt || '本轮未提供原始需求文本。')}</pre></details>`;
+        scoringBody.innerHTML = promptBlock + sessionEditor + state.scoringPoints.map(point => {
             const key = currentKey(point.point_id);
             const row = state.verdicts.get(key) || {};
-            const draft = state.drafts.get(key) || {};
+            const draft = popupDraft(point.point_id);
             const category = draft.note_category || row.note_category || unknownCategories[0];
             const note = draft.note ?? row.note ?? '';
             return `<article data-point="${escapeHtml(point.point_id)}" style="margin-bottom:8px;padding:8px;border:1px solid ${context.scoring_point_id === point.point_id ? '#4a9eff' : '#344152'};border-radius:7px;background:#171e27">
@@ -369,7 +397,10 @@
             const key = currentKey(pointId);
             const noteInput = card.querySelector('[data-role="note"]');
             const categoryInput = card.querySelector('[data-role="category"] select');
-            const saveDraft = () => state.drafts.set(key, {note: noteInput.value, note_category: categoryInput.value});
+            const saveDraft = () => {
+                const draft = {note: noteInput.value, note_category: categoryInput.value};
+                state.drafts.set(key, draft); localStorage.setItem(popupDraftKey(pointId), JSON.stringify(draft));
+            };
             noteInput.addEventListener('input', saveDraft);
             categoryInput.addEventListener('change', saveDraft);
             card.querySelectorAll('[data-verdict]').forEach(button => button.addEventListener('click', () => submitPopupVerdict(card, pointId, button.dataset.verdict)));
@@ -462,6 +493,13 @@
         if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
         return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
     }
+    function publishRecorderState() {
+        postToControl({
+            type: 'annotation-recorder-state', recording: Boolean(recorder),
+            recorder_state: recorder?.state || 'inactive', recording_mode: recordingMode,
+            elapsed_ms: recorder ? recordedTimeMs() : 0,
+        });
+    }
     function updateRecordingStatus() {
         if (!recorder) return;
         const duration = recordedTimeMs();
@@ -471,6 +509,7 @@
         toolbar.style.borderColor = paused ? '#ffb347' : '#59677a';
         toolbar.style.background = paused ? 'rgba(76,48,12,.97)' : 'rgba(12,17,24,.94)';
         setStatus(`${prefix} ${formatDuration(duration)} · 约 ${formatBytes(estimatedBytes)}${warning}`, paused || Boolean(warning));
+        publishRecorderState();
     }
     function startRecording(mode = 'point') {
         if (mode === 'point' && !context.scoring_point_id) {
@@ -504,6 +543,13 @@
                 chunks.push(event.data);
                 estimatedBytes += event.data.size;
                 updateRecordingStatus();
+                if (!autoSegmentPending && estimatedBytes >= maxRecordingBytes && recorder?.state !== 'inactive') {
+                    autoSegmentPending = true;
+                    stoppedDurationMs = recordedTimeMs();
+                    startedAt = 0;
+                    setStatus(`达到 ${(maxRecordingBytes / 1024 / 1024).toFixed(0)}MB，正在自动保存本段并继续录制…`);
+                    recorder.stop();
+                }
             };
             recorder.onerror = event => setStatus(`录制失败: ${event.error?.message || 'unknown error'}`, true);
             recorder.onpause = updateRecordingStatus;
@@ -511,6 +557,7 @@
             recorder.onstop = () => {
                 const duration = stoppedDurationMs || recordedTimeMs();
                 const finishedMode = recordingMode;
+                const shouldContinueSegment = autoSegmentPending;
                 clearInterval(recordingTimer);
                 recordingTimer = null;
                 detachListeners();
@@ -556,6 +603,11 @@
                 sessionButton.textContent = '开始整场录制';
                 recordButton.disabled = false;
                 sessionButton.disabled = false;
+                autoSegmentPending = false;
+                publishRecorderState();
+                if (shouldContinueSegment && finishedMode) {
+                    setTimeout(() => startRecording(finishedMode), 100);
+                }
             };
             recorder.start(1000);
             recordButton.disabled = mode === 'session';
@@ -649,6 +701,12 @@
         if (!trustedMessageEvent(event)) return;
         const message = event.data;
         if (!message) return;
+        if (message.type === 'annotation-recorder-command') {
+            if (message.action === 'record') recorder ? stopRecording() : startRecording('point');
+            if (message.action === 'session') recorder ? stopRecording() : startRecording('session');
+            if (message.action === 'pause') togglePauseRecording();
+            if (message.action === 'shot') screenshot();
+        }
         if (message.type === 'annotation-bind') {
             if (recorder && recordingMode === 'point') stopRecording();
             Object.assign(context, message.context || {});
@@ -660,6 +718,7 @@
             state.identity = message.identity || {};
             state.annotatorName = message.annotator_name || '';
             state.scoringPoints = message.scoring_points || [];
+            context.scoring_point_id = message.active_point?.point_id || '';
             state.verdicts = new Map((message.verdicts || []).map(row => [pointKey(row.round_position, row.scoring_point_id), row]));
             state.evidence = new Map();
             state.clips = new Map();
@@ -674,7 +733,6 @@
                 if (!state.clips.has(key)) state.clips.set(key, []);
                 state.clips.get(key).push(item);
             }
-            if (!context.scoring_point_id) context.scoring_point_id = state.scoringPoints[0]?.point_id || '';
             updatePoint();
             renderScoringPanel();
             setStatus(state.annotatorName ? '评分面板已同步' : '主页面未填写标注员姓名', !state.annotatorName);
@@ -699,14 +757,21 @@
                 state.clips.get(key).push(item);
                 renderScoringPanel();
                 setStatus(item.frame_error ? `片段已保存；抽帧失败：${item.frame_error}` : '片段已保存');
-            } else setStatus(`片段保存失败：${message.error}`, true);
+            } else {
+                const editor = scoringBody?.querySelector('[data-role="session-editor"]');
+                if (editor) {
+                    editor.querySelector('[data-role="clip-status"]').textContent = `保存失败：${message.error}`;
+                    const button = editor.querySelector('[data-role="clip-save"]'); button.disabled = false; button.textContent = '保存到当前评分点';
+                }
+                setStatus(`片段保存失败：${message.error}`, true);
+            }
         }
         if (message.type === 'annotation-verdict-result' && popupMode) {
             if (message.ok) {
                 const row = message.row;
                 const key = pointKey(row.round_position, row.scoring_point_id);
                 state.verdicts.set(key, row);
-                state.drafts.delete(key);
+                state.drafts.delete(key); localStorage.removeItem(popupDraftKey(row.scoring_point_id));
                 renderScoringPanel();
                 setStatus('判定已保存并同步到主页面');
             } else setStatus(`判定保存失败：${message.error}`, true);
@@ -715,9 +780,16 @@
             window.dispatchEvent(new Event('resize'));
         }
     });
+    window.addEventListener('beforeunload', event => {
+        if (!recorder || recorder.state === 'inactive') return;
+        event.preventDefault(); event.returnValue = '';
+    });
+    window.addEventListener('pagehide', () => { if (recorder) publishRecorderState(); });
     createScoringPanel();
     updatePoint();
+    postToControl({type: 'annotation-recorder-bind-request'});
     setStatus('录制器已就绪');
     if (popupMode) postToControl({type: 'annotation-popup-ready'});
     else postToControl({type: 'annotation-recorder-ready'});
+    publishRecorderState();
 })();

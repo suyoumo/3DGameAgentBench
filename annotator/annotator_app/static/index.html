@@ -11,6 +11,7 @@
         <h1>3DGameAgentBench 人工标注器</h1>
         <p>独立标注工作台</p>
     </header>
+    <div id="annotation-toast-stack" class="annotation-toast-stack" aria-live="assertive"></div>
     <main>
         <section id="annotation-section">
             <div class="annotation-header">
@@ -21,19 +22,24 @@
                 </div>
                 <div class="annotation-annotator">
                     <label for="annotation-annotator">标注员姓名</label>
-                    <input id="annotation-annotator" type="text" placeholder="必填，自动保存在本机">
+                    <input id="annotation-annotator" type="text" list="annotation-annotator-candidates" placeholder="必填，自动保存在本机"><datalist id="annotation-annotator-candidates"></datalist>
+                    <div id="annotation-new-name-confirm" class="annotation-new-name-confirm" hidden><span></span><button type="button" data-name-confirm>确认使用新名字</button><button type="button" data-name-cancel>改回原名字</button></div>
                 </div>
             </div>
+            <nav id="annotation-workflow-steps" class="annotation-workflow-steps" aria-label="标注流程">
+                <span data-step="1"><b>1</b>填写姓名</span><span data-step="2"><b>2</b>选择题目与模型</span><span data-step="3"><b>3</b>逐轮客观评分</span><span data-step="4"><b>4</b>本题主观评分</span><span data-step="5"><b>5</b>导出交付</span>
+            </nav>
+            <div class="annotation-flow-controls"><button id="annotation-continue-btn" type="button" class="primary">▶ 继续标注（J）</button><button id="annotation-prev-task" type="button" disabled>上一题</button><span id="annotation-task-position">尚未选择题目</span><button id="annotation-next-task" type="button" disabled>下一题</button><button id="annotation-resume-last" type="button" hidden>恢复上次进度</button><p id="annotation-next-step" class="annotation-next-step">下一步：填写标注员姓名。</p></div>
             <div class="annotation-import">
-                <input id="annotation-zip" type="file" accept=".zip,application/zip">
-                <button id="annotation-import-btn" class="primary">上传并导入 zip</button>
-                <button id="annotation-scan-btn">重新扫描 data/annotation_packs</button>
+                <input id="annotation-zip" type="file" accept=".zip,.tar,.tgz,.tar.gz,application/zip,application/gzip,application/x-tar">
+                <button id="annotation-import-btn" class="primary">上传并导入题目包</button>
+                <button id="annotation-scan-btn">重新扫描 data/annotation_packs</button><button id="annotation-delete-pack" disabled>删除当前数据包</button>
                 <button id="annotation-export-btn" disabled>导出 JSON</button>
                 <button id="annotation-export-bundle-btn" disabled>导出压缩包（含证据）</button>
                 <span class="annotation-export-hint">含原始截图/录屏，视频较多时可能超过几十 MB</span>
                 <span id="annotation-status" role="status"></span>
             </div>
-            <details id="annotation-export-scope" class="annotation-export-scope" open>
+            <details id="annotation-export-scope" class="annotation-export-scope">
                 <summary><strong>选择导出题目</strong><span id="annotation-export-count">请选择数据包</span></summary>
                 <div class="annotation-export-scope-actions">
                     <button type="button" data-export-select="all">全选</button>
@@ -52,7 +58,7 @@
                     <label>数据包<select id="annotation-pack"><option value="">请选择</option></select></label>
                     <label>任务<select id="annotation-task"><option value="">请选择</option></select></label>
                     <label>模型<select id="annotation-model"><option value="">请选择</option></select></label>
-                    <div id="annotation-rounds" class="annotation-rounds"></div>
+                    <p class="annotation-sidebar-hint">选好题目和模型后，请到右侧依次完成各轮评分。</p>
                 </aside>
                 <div class="annotation-main">
                     <div class="annotation-preview-head">
@@ -72,8 +78,18 @@
                     <div id="annotation-game-shell" class="annotation-game-shell" data-size="medium">
                         <div id="annotation-preview" class="annotation-preview">
                             <div class="preview-placeholder"><span class="preview-hint">游戏按需加载，评分点可在右侧逐条选择。</span></div>
+                            <button id="annotation-focus-game" class="annotation-focus-game" type="button" hidden>点击激活游戏键盘</button>
                         </div>
                         <div id="annotation-resize-handle" class="annotation-resize-handle" role="separator" aria-label="拖拽调整游戏高度" aria-orientation="horizontal" tabindex="0"><span>拖拽调整高度</span></div>
+                    </div>
+                    <div id="annotation-recorder-dock" class="annotation-recorder-dock" aria-label="游戏取证工具">
+                        <strong>取证工具</strong>
+                        <button type="button" data-recorder-command="record" disabled>开始单点评分录制</button>
+                        <button type="button" data-recorder-command="session" disabled>开始整场录制</button>
+                        <button type="button" data-recorder-command="pause" hidden disabled>暂停</button>
+                        <button type="button" data-recorder-command="shot" disabled>截图</button>
+                        <button id="annotation-upload-retry" type="button" hidden>重试失败上传</button>
+                        <span data-recorder-status>加载游戏后可录制；工具条不会遮挡游戏画面。</span>
                     </div>
                     <section id="annotation-session-panel" class="annotation-session-panel">
                         <div class="annotation-session-head">
@@ -98,6 +114,7 @@
                                 <button id="annotation-clip-set-end" type="button">当前时间设为终点</button>
                             </div>
                             <label class="annotation-clip-note">片段备注（可选）<input id="annotation-clip-note" type="text" placeholder="例如：第一次进入商店后购买失败"></label>
+                            <p id="annotation-clip-save-status" class="annotation-clip-save-status" role="status"></p>
                             <div class="annotation-clip-actions">
                                 <span id="annotation-clip-target">请先选择右侧评分点</span>
                                 <button id="annotation-clip-save" type="button" class="primary">保存为当前评分点片段</button>
@@ -107,13 +124,19 @@
                     </section>
                 </div>
                 <aside class="annotation-scoring">
+                    <section class="annotation-round-picker"><h3>选择轮次</h3><div id="annotation-rounds" class="annotation-rounds"></div></section>
+                    <details id="annotation-round-prompt" class="annotation-round-prompt"><summary><strong>本轮原始需求（怎么玩 / 这一轮怎么设计）</strong><span>展开全文</span></summary><pre id="annotation-round-prompt-text">请选择轮次。</pre></details>
                     <div class="annotation-score-head">
-                        <h3>本轮评分点</h3>
+                        <h3>本轮评分点</h3><button id="annotation-next-incomplete" type="button">下一个未完成 ↓</button>
                         <span id="annotation-round-progress"></span>
                     </div>
+                    <p id="annotation-round-next" class="annotation-round-next">请选择轮次并逐项评分。</p>
                     <div id="annotation-points"><p class="loading">请选择轮次。</p></div>
                 </aside>
             </div>
+            <dialog id="annotation-export-preflight" class="annotation-export-preflight">
+                <form method="dialog"><div class="annotation-preflight-head"><div><p class="eyebrow">EXPORT PREFLIGHT</p><h3>确认本次导出内容</h3></div><button value="cancel" aria-label="关闭">关闭</button></div><div id="annotation-preflight-body"></div><div class="annotation-preflight-actions"><button value="cancel">返回补充</button><button id="annotation-preflight-confirm" value="default" class="primary" type="button">仍然导出</button></div></form>
+            </dialog>
             <div id="annotation-subjective-panel" class="annotation-subjective">
                 <div class="annotation-subjective-head">
                     <div>
