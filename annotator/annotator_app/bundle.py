@@ -427,7 +427,8 @@ def create_annotation_bundle(payload: dict, *, output_dir: Path) -> tuple[Path, 
                 subject_dir = task_dir / "_subjective"
                 for model_build, item in screenshots.items():
                     model_name = model_dirs.get(model_build, task_dir / safe_segment(model_build)).name
-                    relative = subject_dir / f"{model_name}.png"
+                    suffix = Path(str(item.get("abs_path") or item.get("source_abs_path") or "")).suffix.lower()
+                    relative = subject_dir / f"{model_name}{suffix if suffix in {'.png', '.jpg', '.jpeg', '.webp', '.gif'} else '.png'}"
                     size, exists = _copy_evidence(archive, item, relative, quality_issues)
                     evidence_bytes += size
                     evidence_count += int(exists)
