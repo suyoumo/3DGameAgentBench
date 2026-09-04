@@ -9,6 +9,8 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
+from .scoring import objective_score, score_text
+
 
 BUNDLE_VERSION = "annotation-bundle-v1"
 DIMENSION_LABELS = {
@@ -18,7 +20,7 @@ DIMENSION_LABELS = {
     "controls": "操作体验",
     "appeal": "吸引力",
 }
-VERDICT_LABELS = {"pass": "通过", "fail": "不通过", "unknown": "无法判断", None: "未评"}
+VERDICT_LABELS = {"pass": "通过", "partial": "部分通过", "fail": "不通过", "unknown": "无法判断", None: "未评"}
 KIND_NAMES = {
     "screenshot": ("screenshot", ".png"),
     "video": ("video", ".webm"),
@@ -143,6 +145,7 @@ def _round_markdown(round_data: dict) -> str:
         "",
         f"- 轮次类型：{_md(round_data.get('turn_type'))}",
         f"- 原始需求：见 [`_prompt.md`](./_prompt.md)",
+        f"- 本轮分数：**{score_text(round_data.get('score') or objective_score(point.get('verdict') for point in round_data['scoring_points']))}**",
         "",
     ]
     for index, point in enumerate(round_data["scoring_points"], 1):
@@ -185,18 +188,16 @@ def _model_markdown(model: dict) -> str:
         "",
         f"- 显示名称：{_md(model.get('adapter_id'))}",
         "",
-        "| 轮次 | 通过 | 不通过 | 无法判断 | 未评/待补充 |",
-        "|---:|---:|---:|---:|---:|",
+        "| 轮次 | 分数 | 通过 | 部分通过 | 不通过 | 无法判断 | 未评/待补充 |",
+        "|---:|---:|---:|---:|---:|---:|---:|",
     ]
-    total_pass = total_evaluated = 0
     for round_data in model["rounds"]:
         counts = Counter(point.get("verdict") for point in round_data["scoring_points"])
         pending = sum(bool(point.get("bundle_issues")) or point.get("verdict") is None for point in round_data["scoring_points"])
-        total_pass += counts["pass"]
-        total_evaluated += counts["pass"] + counts["fail"] + counts["unknown"]
-        lines.append(f"| cp{round_data['number']} | {counts['pass']} | {counts['fail']} | {counts['unknown']} | {pending} |")
-    rate = round(total_pass / total_evaluated * 100, 1) if total_evaluated else 0.0
-    lines.extend(["", f"**总通过率：{rate}%（{total_pass}/{total_evaluated} 个已评评分点）**", ""])
+        score = round_data.get("score") or objective_score(point.get("verdict") for point in round_data["scoring_points"])
+        lines.append(f"| cp{round_data['number']} | {score_text(score)} | {counts['pass']} | {counts['partial']} | {counts['fail']} | {counts['unknown']} | {pending} |")
+    model_score = model.get("score") or objective_score(point.get("verdict") for item in model["rounds"] for point in item["scoring_points"])
+    lines.extend(["", f"**模型总分：{score_text(model_score)}**", ""])
     return "\n".join(lines)
 
 
@@ -213,15 +214,16 @@ def _task_markdown(task: dict) -> str:
         "",
         "## 客观评分汇总",
         "",
-        "| 模型 | 通过 | 不通过 | 无法判断 | 未评 | 通过率 |",
-        "|---|---:|---:|---:|---:|---:|",
+        f"- 本题总分：**{score_text(task.get('score') or objective_score(point.get('verdict') for model in task['models'] for item in model['rounds'] for point in item['scoring_points']))}**",
+        "",
+        "| 模型 | 分数 | 通过 | 部分通过 | 不通过 | 无法判断 | 未评 |",
+        "|---|---:|---:|---:|---:|---:|---:|",
     ]
     for model in task["models"]:
         points = [point for round_data in model["rounds"] for point in round_data["scoring_points"]]
         counts = Counter(point.get("verdict") for point in points)
-        evaluated = counts["pass"] + counts["fail"] + counts["unknown"]
-        rate = round(counts["pass"] / evaluated * 100, 1) if evaluated else 0.0
-        lines.append(f"| `{model['model_build']}` | {counts['pass']} | {counts['fail']} | {counts['unknown']} | {counts[None]} | {rate}% |")
+        score = model.get("score") or objective_score(point.get("verdict") for point in points)
+        lines.append(f"| `{model['model_build']}` | {score_text(score)} | {counts['pass']} | {counts['partial']} | {counts['fail']} | {counts['unknown']} | {counts[None]} |")
     lines.extend(["", "## 主观评分", "", "| 模型 | 画面 | 音频 | 游戏性 | 操作体验 | 吸引力 | 均分 | 排名 |", "|---|---:|---:|---:|---:|---:|---:|---:|"])
     for model in task["models"]:
         row = summary.get(model["model_build"], {})
@@ -341,12 +343,13 @@ def create_annotation_bundle(payload: dict, *, output_dir: Path) -> tuple[Path, 
                                 unrated_paths.append(point_ref)
                             else:
                                 evaluated_in_round += 1
-                            if point.get("verdict") in {"fail", "unknown"} and not _substantive(point.get("note")):
+                            if point.get("verdict") in {"partial", "fail", "unknown"} and not _substantive(point.get("note")):
                                 point_issues.append("备注不合格")
                                 quality_issues["严重"].add(f"`{point_ref}`：备注疑似过短或敷衍")
-                            if point.get("verdict") == "fail" and not original_evidence and not point.get("clips"):
-                                point_issues.append("不通过但无证据")
-                                quality_issues["严重"].add(f"`{point_ref}`：不通过但无证据")
+                            if point.get("verdict") in {"partial", "fail"} and not original_evidence and not point.get("clips"):
+                                label = VERDICT_LABELS[point.get("verdict")]
+                                point_issues.append(f"{label}但无证据")
+                                quality_issues["严重"].add(f"`{point_ref}`：{label}但无证据")
                             if point.get("verdict") == "unknown" and point.get("note_category") == "其他" and len(str(point.get("note") or "").strip()) < 20:
                                 point_issues.append("其他原因说明单薄")
                                 quality_issues["提示"].add(f"`{point_ref}`：无法判断选择“其他”，但说明较单薄")
@@ -391,10 +394,10 @@ def create_annotation_bundle(payload: dict, *, output_dir: Path) -> tuple[Path, 
                                     evidence_bytes += frame_size
                                     evidence_count += int(frame_exists)
                                     missing_count += int(not frame_exists)
-                            if original_evidence or point.get("clips"):
+                            if point.get("verdict") is not None or original_evidence or point.get("clips"):
                                 _write_text(archive, point_dir / "verdict.json", json.dumps({key: value for key, value in point.items() if key != "evidence"}, ensure_ascii=False, indent=2))
-                            if point.get("verdict") == "fail" and (original_evidence or point.get("clips")) and not has_available_evidence:
-                                quality_issues["严重"].add(f"`{point_ref}`：不通过的证据文件全部缺失")
+                            if point.get("verdict") in {"partial", "fail"} and (original_evidence or point.get("clips")) and not has_available_evidence:
+                                quality_issues["严重"].add(f"`{point_ref}`：{VERDICT_LABELS[point.get('verdict')]}的证据文件全部缺失")
                                 point["bundle_issues"] = sorted(set(point["bundle_issues"] + ["证据文件全部缺失"]))
                         completion_rows.append({
                             "task": PurePosixPath(*task_dir.parts[1:]).as_posix(),
@@ -513,10 +516,12 @@ def _recipient_readme(document: dict, root_name: str) -> str:
         "",
         "## 判定含义",
         "",
-        "- **通过**：满足该评分点的通过标准。",
-        "- **不通过**：不满足标准；应有具体备注及截图或合格录屏。",
+        "- **通过**：满足该评分点的通过标准，计 1 分。",
+        "- **部分通过**：只满足部分标准，计 0.5 分；须有具体备注及截图或合格录屏。",
+        "- **不通过**：不满足标准，计 0 分；须有具体备注及截图或合格录屏。",
         "- **无法判断**：评分点设计、可人评性或资源加载等原因导致无法判断。",
-        "- **未评**：该评分点尚无判定。",
+        "- **未评**：该评分点尚无判定，仍保留在分母中。",
+        "- **计分**：分子 = 通过数 + 部分通过数 × 0.5；分母 = 总评分点数 − 无法判断数。每个分数同时列出未评数和无法判断数；全部无法判断时显示无法计算。",
         "",
         "## 证据类型",
         "",
@@ -563,6 +568,7 @@ def _summary_markdown(
         f"- 题目数：{len(document['tasks'])}",
         f"- 模型数：{sum(len(task['models']) for task in document['tasks'])}",
         f"- 覆盖率：{round(evaluated / total * 100, 1) if total else 0.0}%（共 {total} 个评分点，已评 {evaluated} 个）",
+        f"- 整体分数：**{score_text(document.get('score') or objective_score(point.get('verdict') for task in document['tasks'] for model in task['models'] for item in model['rounds'] for point in item['scoring_points']))}**",
         f"- 证据总大小：{stats['evidence_bytes'] / 1024 / 1024:.2f} MiB；视频数量：{stats['video_files']}；缺失证据：{stats['missing_evidence_files']}",
     ]
     if stats["excluded_unreferenced_sessions"]:
@@ -573,10 +579,19 @@ def _summary_markdown(
     if stats["warning_over_500mb"]:
         lines.append("- **体积提醒：包内证据超过 500 MiB，下载和传输可能较慢。**")
     lines.extend([
+        "", "## 各题模型客观分数", "",
+        "| 题目 | 模型 | 分数 |",
+        "|---|---|---:|",
+    ])
+    for task in document["tasks"]:
+        for model in task["models"]:
+            score = model.get("score") or objective_score(point.get("verdict") for item in model["rounds"] for point in item["scoring_points"])
+            lines.append(f"| {_md(task.get('title') or task['task_id'])} | `{model['model_build']}` | {score_text(score)} |")
+    lines.extend([
         "", "## 判定分布", "",
-        "| 通过 | 不通过 | 无法判断 | 未评 |",
-        "|---:|---:|---:|---:|",
-        f"| {verdict_counts['pass']} | {verdict_counts['fail']} | {verdict_counts['unknown']} | {verdict_counts[None]} |",
+        "| 通过 | 部分通过 | 不通过 | 无法判断 | 未评 |",
+        "|---:|---:|---:|---:|---:|",
+        f"| {verdict_counts['pass']} | {verdict_counts['partial']} | {verdict_counts['fail']} | {verdict_counts['unknown']} | {verdict_counts[None]} |",
         "", "## 需要注意", "",
     ])
     if not any(quality_issues.values()):
