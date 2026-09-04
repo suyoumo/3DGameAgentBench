@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import tarfile
 import zipfile
 
 import pytest
@@ -89,6 +90,31 @@ def sample_zip(*, task_names: tuple[str, ...] = ("task_demo",), duplicate_points
     return output.getvalue()
 
 
+def sample_tar(*, compressed: bool = True, unsafe: str | None = None) -> bytes:
+    output = io.BytesIO()
+    mode = "w:gz" if compressed else "w"
+    with tarfile.open(fileobj=output, mode=mode) as archive:
+        if unsafe:
+            info = tarfile.TarInfo("../escape.txt" if unsafe == "traversal" else "bad-link")
+            if unsafe == "symlink":
+                info.type = tarfile.SYMTYPE; info.linkname = "/etc/passwd"
+                archive.addfile(info)
+            else:
+                data = b"bad"; info.size = len(data); archive.addfile(info, io.BytesIO(data))
+        else:
+            with zipfile.ZipFile(io.BytesIO(sample_zip())) as source:
+                for name in source.namelist():
+                    data = source.read(name)
+                    info = tarfile.TarInfo(name); info.size = len(data)
+                    archive.addfile(info, io.BytesIO(data))
+            asset = b"shared-glb"
+            original = tarfile.TarInfo("交付包/task_demo/shared.glb"); original.size = len(asset)
+            archive.addfile(original, io.BytesIO(asset))
+            linked = tarfile.TarInfo("交付包/task_demo/shared-copy.glb"); linked.type = tarfile.LNKTYPE; linked.linkname = "交付包/task_demo/shared.glb"
+            archive.addfile(linked)
+    return output.getvalue()
+
+
 def import_sample(client):
     response = client.post(
         "/api/annotation/import-zip",
@@ -96,6 +122,28 @@ def import_sample(client):
     )
     assert response.status_code == 200, response.text
     return response.json()
+
+
+def test_tar_import_preserves_hardlinks_and_rejects_unsafe_members(annotation_clients):
+    client, _, packs_dir, _ = annotation_clients
+    imported = client.post(
+        "/api/annotation/import-zip",
+        files={"file": ("tasks.tar.gz", sample_tar(), "application/gzip")},
+    )
+    assert imported.status_code == 200, imported.text
+    pack = imported.json()
+    first = next((packs_dir / pack["id"]).rglob("shared.glb"))
+    linked = next((packs_dir / pack["id"]).rglob("shared-copy.glb"))
+    assert (first.stat().st_dev, first.stat().st_ino) == (linked.stat().st_dev, linked.stat().st_ino)
+    assert first.stat().st_nlink == 2
+
+    for unsafe in ("traversal", "symlink"):
+        response = client.post(
+            "/api/annotation/import-zip",
+            files={"file": (f"{unsafe}.tar", sample_tar(compressed=False, unsafe=unsafe), "application/x-tar")},
+        )
+        assert response.status_code == 400
+        assert "题目包导入失败" in response.json()["detail"]
 
 
 def test_import_list_detail_and_duplicate(annotation_clients):
@@ -193,10 +241,21 @@ def test_annotation_frontend_has_resize_fullscreen_and_popup_protocol():
     assert "annotation-session-panel" in html
     assert "/api/annotation/clips" in app_js
     assert "captureClipFrame" in app_js
+    assert "iframe.focus({preventScroll: true})" in app_js
+    assert "iframe.contentWindow?.focus()" in app_js
+    assert "annotation-recorder-dock" in html and "annotation-recorder-command" in app_js
+    assert html.index("annotation-rounds") > html.index("annotation-scoring")
+    assert "annotation-round-prompt-text" in html and "round.prompt" in app_js
+    assert "annotation-export-preflight" in html and "/api/annotation/export-preflight" in app_js
+    assert "annotation-workflow-steps" in html
     assert "MediaRecorder" in recorder_js and ".pause()" in recorder_js and ".resume()" in recorder_js
     assert "recordedTimeMs" in recorder_js and "recorder.state !== 'recording'" in recorder_js
     assert "胶片带" in html and "ensureFilmstrip" in app_js and "popupFilmstripData" in recorder_js
     assert "annotation-input-density" in html
+    assert "annotation-clip-save-status" in html and "片段至少 3 秒" in app_js
+    assert "renderSessionPanel(); bindAllAnnotationPopups()" in app_js
+    assert "arena-annotation-note-draft-v1" in app_js
+    assert "data-delete-evidence" in app_js
     assert "event.origin === controlOrigin" in recorder_js
 
 
@@ -415,6 +474,34 @@ def test_selective_exports_filter_tasks_and_self_describe_scope(annotation_clien
     ]
 
 
+def test_export_preflight_reports_objective_and_subjective_missing_fields(annotation_clients):
+    client, _, _, _ = annotation_clients
+    pack = import_sample(client)
+    coordinate = {
+        "pack_id": pack["id"], "task_id": "task_demo", "model_build": "001-model-demo",
+        "round_position": 0, "scoring_point_id": "r1-play", "annotator_name": "Alice",
+    }
+    pending = client.get("/api/annotation/export-preflight", params={"pack_id": pack["id"], "annotator": "Alice"})
+    assert pending.status_code == 200
+    task = pending.json()["tasks"][0]
+    assert task["objective_missing"] == 1
+    assert task["subjective_status"] == "missing"
+    assert "缺 5 个维度的横向理由" in task["subjective_missing"]
+    assert "缺 1 个模型的代表截图" in task["subjective_missing"]
+    assert "缺最佳结果" in task["subjective_missing"]
+
+    assert client.put("/api/annotation/verdict", json={**coordinate, "verdict": "pass"}).status_code == 200
+    partial = client.put("/api/annotation/subjective", json={
+        "pack_id": pack["id"], "task_id": "task_demo", "annotator_name": "Alice",
+        "game_category": "动作", "dimensions": {}, "screenshots": {}, "conclusion": {},
+    })
+    assert partial.status_code == 200
+    result = client.get("/api/annotation/export-preflight", params={"pack_id": pack["id"], "annotator": "Alice"}).json()
+    assert result["objective_missing"] == 0
+    assert result["subjective_incomplete_tasks"] == 1
+    assert result["tasks"][0]["subjective_status"] == "partial"
+
+
 def test_verdict_quality_rules_and_legacy_na(annotation_clients):
     client, _, _, _ = annotation_clients
     pack = import_sample(client)
@@ -492,6 +579,11 @@ def test_evidence_quality_rules(annotation_clients):
         files={"file": ("video.webm", b"video", "video/webm")},
     )
     assert video.status_code == 200, video.text
+    deleted = client.delete(f"/api/annotation/evidence/{video.json()['id']}")
+    assert deleted.status_code == 200, deleted.text
+    assert set(deleted.json()["deleted_evidence_ids"]) == {video.json()["id"], valid_log.json()["id"]}
+    assert client.get(video.json()["url"]).status_code == 404
+    assert client.get(valid_log.json()["url"]).status_code == 404
 
 
 def upload_session_pair(client, coordinate, *, duration_ms=12000, token="session_group:test"):
@@ -808,6 +900,36 @@ def test_scan_refreshes_changed_metadata_and_preserves_annotations(annotation_cl
     assert export["tasks"][0]["subjective"]["game_category"] == "动作"
 
 
+def test_management_aliases_annotators_pack_impact_and_jpeg_subjective(annotation_clients):
+    client, _, packs_dir, _ = annotation_clients
+    pack = import_sample(client)
+    coordinate = {
+        "pack_id": pack["id"], "task_id": "task_demo", "model_build": "001-model-demo",
+        "round_position": 0, "scoring_point_id": "r1-play", "annotator_name": "Alice",
+    }
+    assert client.put("/api/annotation/verdict", json={**coordinate, "verdict": "pass"}).status_code == 200
+    assert client.get("/api/annotation/progress", params={"pack_id": pack["id"], "annotator": "Alice"}).json()["evaluated"] == 1
+    assert client.get("/api/annotation/progress/tasks", params={"pack_id": pack["id"], "annotator": "Alice"}).json()["tasks"][0]["evaluated"] == 1
+    assert client.get("/api/annotation/export-preflight", params={"pack": pack["id"], "annotator": "Alice"}).status_code == 200
+    assert client.get("/api/annotation/annotators").json()["annotators"] == ["Alice"]
+
+    image = client.post(
+        "/api/annotation/subjective/evidence",
+        data={"pack_id": pack["id"], "task_id": "task_demo", "model_build": "001-model-demo", "annotator_name": "Alice"},
+        files={"file": ("representative.jpg", b"jpeg", "image/jpeg")},
+    )
+    assert image.status_code == 200, image.text
+    assert image.json()["file_path"].endswith(".jpg")
+    impact = client.get(f"/api/annotation/packs/{pack['id']}/impact")
+    assert impact.status_code == 200
+    assert impact.json()["verdicts"] == 1 and impact.json()["evidence"] == 1
+    assert client.delete(f"/api/annotation/packs/{pack['id']}").status_code == 409
+    deleted = client.delete(f"/api/annotation/packs/{pack['id']}", params={"confirm": "true"})
+    assert deleted.status_code == 200, deleted.text
+    assert not (packs_dir / pack["id"]).exists()
+    assert client.get(f"/api/annotation/packs/{pack['id']}").status_code == 404
+
+
 def test_zip_traversal_is_rejected(annotation_clients):
     client, _, _, _ = annotation_clients
     output = io.BytesIO()
@@ -819,6 +941,21 @@ def test_zip_traversal_is_rejected(annotation_clients):
     )
     assert response.status_code == 400
     assert "Unsafe archive member" in response.json()["detail"]
+
+
+def test_annotator_code_zip_gets_human_readable_error(annotation_clients):
+    client, _, _, _ = annotation_clients
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as archive:
+        archive.writestr("annotator_app/main.py", "print('app')")
+        archive.writestr("pyproject.toml", "[project]")
+        archive.writestr("start.sh", "#!/bin/sh")
+    response = client.post(
+        "/api/annotation/import-zip",
+        files={"file": ("3DGameAgentBench-Annotator.zip", output.getvalue(), "application/zip")},
+    )
+    assert response.status_code == 400
+    assert "标注器代码包，不是题目包" in response.json()["detail"]
 
 
 def test_raw_asset_zip_gets_helpful_conversion_skill_error(annotation_clients):
@@ -833,6 +970,5 @@ def test_raw_asset_zip_gets_helpful_conversion_skill_error(annotation_clients):
     )
     assert response.status_code == 400
     detail = response.json()["detail"]
-    assert "not a standard annotation package" in detail
-    assert "conversion skill" in detail
-    assert '"glb_count": 1' in detail
+    assert "不是可直接导入的标准题目包" in detail
+    assert "annotation-pack-convert skill" in detail
