@@ -7,6 +7,7 @@ import json
 import re
 import shutil
 import stat
+import tarfile
 import tempfile
 import uuid
 import zipfile
@@ -83,20 +84,20 @@ def _safe_path(base: Path, *parts: str) -> Path | None:
 
 def _unsupported_standard_pack_message(root: Path) -> str:
     top_level = sorted(path.name for path in root.iterdir())[:30] if root.is_dir() else []
-    features = {
-        "top_level": top_level,
-        "package_json_count": sum(1 for _ in root.rglob("package.json")) if root.is_dir() else 0,
-        "rounds_and_scoring_count": sum(1 for _ in root.rglob("rounds-and-scoring.json")) if root.is_dir() else 0,
-        "glb_count": sum(1 for _ in root.rglob("*.glb")) if root.is_dir() else 0,
-    }
-    return (
-        "This upload is not a standard annotation package. The importer accepts a converted "
-        "arena-authoring-task-package containing package.json, task.json, rounds-and-scoring.json, "
-        "and playable checkpoints. Detected features: "
-        f"{json.dumps(features, ensure_ascii=False)}. "
-        "For a raw asset delivery (including GLB packs), first run the annotation pack conversion "
-        "skill, then upload the converted output."
-    )
+    package_count = sum(1 for _ in root.rglob("package.json")) if root.is_dir() else 0
+    rounds_count = sum(1 for _ in root.rglob("rounds-and-scoring.json")) if root.is_dir() else 0
+    looks_like_code = any(name in top_level for name in ("annotator_app", "pyproject.toml", "start.sh", "tests"))
+    if looks_like_code:
+        return (
+            "这看起来是标注器代码包，不是题目包。题目包应包含 package.json、task.json、"
+            "rounds-and-scoring.json 和可玩的 checkpoints；请改选“题目包.tar.gz”或转换后的题目包。"
+        )
+    if package_count == 0 or rounds_count == 0:
+        return (
+            "这个文件不是可直接导入的标准题目包。标准题目包应包含 package.json 和 "
+            "rounds-and-scoring.json；带 GLB 等资产的原始交付包请先用 annotation-pack-convert skill 转换。"
+        )
+    return "题目包结构不完整或不可玩，请检查 package.json、rounds-and-scoring.json 和 checkpoints。"
 
 
 def _read_json(path: Path) -> dict:
@@ -126,6 +127,13 @@ def _ignored_archive_path(path: PurePosixPath) -> bool:
     return any(part == "__MACOSX" or part == ".DS_Store" or part.startswith("._") for part in path.parts)
 
 
+def _validated_archive_member(raw_name: str) -> PurePosixPath:
+    member = PurePosixPath(raw_name.replace("\\", "/"))
+    if member.is_absolute() or not member.parts or any(part in {"", ".", ".."} for part in member.parts):
+        raise ValueError(f"Unsafe archive member: {raw_name!r}")
+    return member
+
+
 def _extract_zip(source: Path, destination: Path) -> None:
     destination.mkdir(parents=True, exist_ok=False)
     try:
@@ -137,18 +145,15 @@ def _extract_zip(source: Path, destination: Path) -> None:
             if total > MAX_ARCHIVE_BYTES:
                 raise ValueError(f"Archive expands beyond {MAX_ARCHIVE_BYTES} bytes")
             for info in infos:
-                raw_name = _zip_name(info).replace("\\", "/")
-                member = PurePosixPath(raw_name)
+                member = _validated_archive_member(_zip_name(info))
                 if _ignored_archive_path(member):
                     continue
-                if member.is_absolute() or not member.parts or any(part in {"", ".", ".."} for part in member.parts):
-                    raise ValueError(f"Unsafe archive member: {raw_name!r}")
                 mode = info.external_attr >> 16
                 if stat.S_ISLNK(mode):
-                    raise ValueError(f"Archive symlinks are not allowed: {raw_name!r}")
+                    raise ValueError(f"Archive symlinks are not allowed: {member}")
                 target = _safe_path(destination, *member.parts)
                 if target is None:
-                    raise ValueError(f"Unsafe archive member: {raw_name!r}")
+                    raise ValueError(f"Unsafe archive member: {member}")
                 if info.is_dir():
                     target.mkdir(parents=True, exist_ok=True)
                     continue
@@ -158,6 +163,68 @@ def _extract_zip(source: Path, destination: Path) -> None:
     except Exception:
         shutil.rmtree(destination, ignore_errors=True)
         raise
+
+
+def _extract_tar(source: Path, destination: Path) -> None:
+    destination.mkdir(parents=True, exist_ok=False)
+    try:
+        with tarfile.open(source, mode="r:*") as archive:
+            members = archive.getmembers()
+            if len(members) > MAX_ARCHIVE_FILES:
+                raise ValueError(f"Archive has too many entries ({len(members)})")
+            total = sum(member.size for member in members if member.isfile())
+            if total > MAX_ARCHIVE_BYTES:
+                raise ValueError(f"Archive expands beyond {MAX_ARCHIVE_BYTES} bytes")
+            hardlinks: list[tuple[Path, PurePosixPath]] = []
+            extracted_regular: set[PurePosixPath] = set()
+            for info in members:
+                member = _validated_archive_member(info.name)
+                if _ignored_archive_path(member):
+                    continue
+                target = _safe_path(destination, *member.parts)
+                if target is None:
+                    raise ValueError(f"Unsafe archive member: {member}")
+                if info.issym():
+                    raise ValueError(f"Archive symlinks are not allowed: {member}")
+                if info.ischr() or info.isblk() or info.isfifo() or info.isdev():
+                    raise ValueError(f"Archive special files are not allowed: {member}")
+                if info.isdir():
+                    target.mkdir(parents=True, exist_ok=True)
+                elif info.islnk():
+                    hardlinks.append((target, _validated_archive_member(info.linkname)))
+                elif info.isfile():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    source_file = archive.extractfile(info)
+                    if source_file is None:
+                        raise ValueError(f"Cannot read archive member: {member}")
+                    with source_file, target.open("wb") as output:
+                        shutil.copyfileobj(source_file, output, length=1024 * 1024)
+                    extracted_regular.add(member)
+                else:
+                    raise ValueError(f"Unsupported archive member type: {member}")
+            for target, link_member in hardlinks:
+                source_target = _safe_path(destination, *link_member.parts)
+                if link_member not in extracted_regular or source_target is None or not source_target.is_file():
+                    raise ValueError(f"Unsafe or missing hardlink target: {link_member}")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.unlink(missing_ok=True)
+                try:
+                    target.hardlink_to(source_target)
+                except OSError:
+                    shutil.copy2(source_target, target)
+    except Exception:
+        shutil.rmtree(destination, ignore_errors=True)
+        raise
+
+
+def _extract_archive(source: Path, destination: Path, filename: str) -> None:
+    lowered = filename.lower()
+    if lowered.endswith(".zip"):
+        _extract_zip(source, destination)
+    elif lowered.endswith((".tar.gz", ".tgz", ".tar")):
+        _extract_tar(source, destination)
+    else:
+        raise ValueError("仅支持 .zip、.tar.gz、.tgz 或 .tar 题目包")
 
 
 def _metadata_sha(pack_dir: Path) -> str:
@@ -204,7 +271,11 @@ def _parse_pack(pack_dir: Path, pack_id: str) -> list[dict]:
             raise ValueError(f"{task_dir.name}: rounds-and-scoring.json has no rounds")
         task_id = str(task_doc.get("id") or task_doc.get("task_id") or task_dir.name)
         if task_id in seen_task_ids:
-            raise ValueError(f"Duplicate task id {task_id!r}")
+            base_task_id = task_id
+            suffix = 2
+            while task_id in seen_task_ids:
+                task_id = f"{base_task_id}#{suffix}"
+                suffix += 1
         seen_task_ids.add(task_id)
 
         normalized_rounds: list[dict] = []
@@ -488,6 +559,18 @@ def _split_note(row: AnnotationVerdict) -> tuple[str | None, str | None]:
     return (category if category in UNKNOWN_CATEGORIES else None), note[close + 1:].lstrip() or None
 
 
+def _strict_verdict_complete(row: AnnotationVerdict, evidence: list[AnnotationEvidence], clips: list[AnnotationClip]) -> bool:
+    verdict = _normalized_verdict(row.verdict)
+    category, note = _split_note(row)
+    if verdict == "pass":
+        return True
+    if not _note_is_substantive(note or ""):
+        return False
+    if verdict == "unknown":
+        return category in UNKNOWN_CATEGORIES
+    return verdict == "fail" and (bool(evidence) or bool(clips))
+
+
 def _subjective_summary(data: dict, task: AnnotationTask) -> list[dict]:
     rows = []
     for build in task.builds_json:
@@ -562,11 +645,13 @@ def _validate_subjective(request: SubjectiveRequest, task: AnnotationTask) -> di
 
 @router.post("/import-zip")
 async def import_zip(file: UploadFile = File(...), db: AsyncSession = Depends(get_db)):
-    if not file.filename or not file.filename.lower().endswith(".zip"):
-        raise HTTPException(400, "Please upload a .zip file")
+    filename = file.filename or ""
+    if not filename.lower().endswith((".zip", ".tar.gz", ".tgz", ".tar")):
+        raise HTTPException(400, "请上传 .zip、.tar.gz、.tgz 或 .tar 题目包")
     PACKS_DIR.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256()
-    with tempfile.NamedTemporaryFile(prefix="annotation-", suffix=".zip", dir=settings.data_dir, delete=False) as temp:
+    suffix = ".tar.gz" if filename.lower().endswith(".tar.gz") else Path(filename).suffix
+    with tempfile.NamedTemporaryFile(prefix="annotation-", suffix=suffix, dir=settings.data_dir, delete=False) as temp:
         temp_path = Path(temp.name)
         while chunk := await file.read(1024 * 1024):
             digest.update(chunk)
@@ -575,13 +660,13 @@ async def import_zip(file: UploadFile = File(...), db: AsyncSession = Depends(ge
     duplicate = (await db.execute(select(AnnotationPack).where(AnnotationPack.sha256 == sha256))).scalar_one_or_none()
     if duplicate:
         temp_path.unlink(missing_ok=True)
-        raise HTTPException(409, f"This zip was already imported as pack {duplicate.id}")
+        raise HTTPException(409, f"这个题目包已经导入过，对应数据包 {duplicate.id}")
     pack_id = sha256[:16]
     destination = PACKS_DIR / pack_id
     try:
         if destination.exists():
             raise HTTPException(409, f"Pack directory already exists: {pack_id}")
-        _extract_zip(temp_path, destination)
+        _extract_archive(temp_path, destination, filename)
         if not _package_files(destination):
             raise HTTPException(400, _unsupported_standard_pack_message(destination))
         marker = {"id": pack_id, "original_filename": file.filename, "sha256": sha256}
@@ -594,9 +679,9 @@ async def import_zip(file: UploadFile = File(...), db: AsyncSession = Depends(ge
     except HTTPException:
         shutil.rmtree(destination, ignore_errors=True)
         raise
-    except (ValueError, zipfile.BadZipFile, OSError) as exc:
+    except (ValueError, zipfile.BadZipFile, tarfile.TarError, OSError) as exc:
         shutil.rmtree(destination, ignore_errors=True)
-        raise HTTPException(400, f"Cannot import annotation zip: {exc}") from exc
+        raise HTTPException(400, f"题目包导入失败：{exc}") from exc
     finally:
         temp_path.unlink(missing_ok=True)
         await file.close()
@@ -661,6 +746,73 @@ async def scan_packs(db: AsyncSession = Depends(get_db)):
             await db.rollback()
             skipped.append({"directory": directory.name, "reason": str(exc)})
     return {"registered": registered, "updated": updated, "skipped": skipped, "warnings": warnings}
+
+
+@router.get("/annotators")
+async def list_annotators(db: AsyncSession = Depends(get_db)):
+    values = set()
+    for model in (AnnotationVerdict, AnnotationEvidence, AnnotationSubjective):
+        values.update((await db.execute(select(model.annotator_name).distinct())).scalars().all())
+    return {"annotators": sorted(value for value in values if value)}
+
+
+async def _pack_delete_impact(db: AsyncSession, pack_id: str) -> dict:
+    pack = await db.get(AnnotationPack, pack_id)
+    if not pack:
+        raise HTTPException(404, "Annotation pack not found")
+    return {
+        "pack_id": pack_id,
+        "original_filename": pack.original_filename,
+        "verdicts": len((await db.execute(select(AnnotationVerdict.id).where(AnnotationVerdict.pack_id == pack_id))).scalars().all()),
+        "evidence": len((await db.execute(select(AnnotationEvidence.id).where(AnnotationEvidence.pack_id == pack_id))).scalars().all()),
+        "subjective": len((await db.execute(select(AnnotationSubjective.id).where(AnnotationSubjective.pack_id == pack_id))).scalars().all()),
+        "clips": len((await db.execute(select(AnnotationClip.id).where(AnnotationClip.pack_id == pack_id))).scalars().all()),
+    }
+
+
+@router.delete("/packs/{pack_id}")
+async def delete_pack(pack_id: str, confirm: bool = Query(False), db: AsyncSession = Depends(get_db)):
+    pack = await db.get(AnnotationPack, pack_id)
+    if not pack:
+        raise HTTPException(404, "Annotation pack not found")
+    impact = await _pack_delete_impact(db, pack_id)
+    evidence = (await db.execute(select(AnnotationEvidence).where(AnnotationEvidence.pack_id == pack_id))).scalars().all()
+    if not confirm:
+        raise HTTPException(409, {"message": "Pack deletion requires confirmation", **impact})
+    clips = (await db.execute(select(AnnotationClip).where(AnnotationClip.pack_id == pack_id))).scalars().all()
+    for clip in clips:
+        for path in (clip.inputlog_path, clip.frame_path):
+            target = _safe_path(EVIDENCE_DIR, path) if path else None
+            if target:
+                target.unlink(missing_ok=True)
+        await db.delete(clip)
+    for item in evidence:
+        target = _safe_path(EVIDENCE_DIR, item.file_path)
+        if target:
+            target.unlink(missing_ok=True)
+        await db.delete(item)
+    for item in (await db.execute(select(AnnotationVerdict).where(AnnotationVerdict.pack_id == pack_id))).scalars().all():
+        await db.delete(item)
+    for item in (await db.execute(select(AnnotationSubjective).where(AnnotationSubjective.pack_id == pack_id))).scalars().all():
+        await db.delete(item)
+    pack_directory = _safe_path(PACKS_DIR, pack_id)
+    if pack_directory is None:
+        raise HTTPException(400, "Unsafe pack path")
+    shutil.rmtree(pack_directory, ignore_errors=True)
+    evidence_directory = _safe_path(EVIDENCE_DIR, pack_id)
+    if evidence_directory and evidence_directory.is_dir():
+        try:
+            evidence_directory.rmdir()
+        except OSError:
+            pass
+    await db.delete(pack)
+    await db.commit()
+    return {"deleted_pack_id": pack_id, **impact}
+
+
+@router.get("/packs/{pack_id}/impact")
+async def get_pack_delete_impact(pack_id: str, db: AsyncSession = Depends(get_db)):
+    return await _pack_delete_impact(db, pack_id)
 
 
 @router.get("/packs")
@@ -822,6 +974,21 @@ async def get_verdicts(
     }
 
 
+@router.get("/subjective/evidence-options")
+async def get_subjective_evidence_options(
+    pack: str = Query(...), task: str = Query(...), annotator: str = Query(...),
+    db: AsyncSession = Depends(get_db),
+):
+    rows = (await db.execute(select(AnnotationEvidence).where(
+        AnnotationEvidence.pack_id == pack,
+        AnnotationEvidence.task_id == task,
+        AnnotationEvidence.annotator_name == annotator,
+        AnnotationEvidence.kind == "screenshot",
+        AnnotationEvidence.scoring_point_id != "__subjective__",
+    ).order_by(AnnotationEvidence.model_build, AnnotationEvidence.created_at.desc()))).scalars().all()
+    return {"screenshots": [_evidence_payload(item) for item in rows]}
+
+
 @router.get("/subjective")
 async def get_subjective(
     pack: str = Query(...), task: str = Query(...), annotator: str = Query(...),
@@ -878,8 +1045,15 @@ async def upload_subjective_evidence(
     annotator = annotator_name.strip()
     if not annotator:
         raise HTTPException(422, "annotator_name is required")
+    content_type = (file.content_type or "").lower()
+    if not content_type.startswith("image/"):
+        raise HTTPException(422, "Representative evidence must be an image")
+    suffix_map = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}
+    suffix = suffix_map.get(content_type, Path(file.filename or "").suffix.lower())
+    if suffix not in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
+        raise HTTPException(422, "Unsupported representative image format")
     evidence_id = str(uuid.uuid4())
-    relative = Path(pack_id) / f"{evidence_id}.png"
+    relative = Path(pack_id) / f"{evidence_id}{suffix}"
     target = _safe_path(EVIDENCE_DIR, relative.as_posix())
     if target is None:
         raise HTTPException(400, "Unsafe evidence path")
@@ -1344,6 +1518,38 @@ async def delete_session(
     }
 
 
+@router.delete("/evidence/{evidence_id}")
+async def delete_evidence(evidence_id: str, db: AsyncSession = Depends(get_db)):
+    row = await db.get(AnnotationEvidence, evidence_id)
+    if not row or row.kind not in {"screenshot", "video", "inputlog"}:
+        raise HTTPException(404, "Ordinary evidence not found")
+    rows = [row]
+    if row.kind in {"video", "inputlog"} and row.duration_ms is not None:
+        paired_kind = "inputlog" if row.kind == "video" else "video"
+        candidates = (await db.execute(select(AnnotationEvidence).where(
+            AnnotationEvidence.pack_id == row.pack_id,
+            AnnotationEvidence.task_id == row.task_id,
+            AnnotationEvidence.model_build == row.model_build,
+            AnnotationEvidence.round_position == row.round_position,
+            AnnotationEvidence.scoring_point_id == row.scoring_point_id,
+            AnnotationEvidence.annotator_name == row.annotator_name,
+            AnnotationEvidence.kind == paired_kind,
+            AnnotationEvidence.duration_ms == row.duration_ms,
+        ))).scalars().all()
+        pair = min(candidates, key=lambda item: abs((item.created_at - row.created_at).total_seconds()), default=None)
+        if pair and abs((pair.created_at - row.created_at).total_seconds()) <= 10:
+            rows.append(pair)
+    deleted = []
+    for item in rows:
+        target = _safe_path(EVIDENCE_DIR, item.file_path)
+        if target:
+            target.unlink(missing_ok=True)
+        deleted.append(item.id)
+        await db.delete(item)
+    await db.commit()
+    return {"deleted_evidence_ids": deleted}
+
+
 @router.get("/evidence/{evidence_id}/file")
 async def get_evidence_file(
     evidence_id: str, download: bool = Query(False), db: AsyncSession = Depends(get_db),
@@ -1357,7 +1563,7 @@ async def get_evidence_file(
     media_types = {
         "video": "video/webm",
         "session_video": "video/webm",
-        "screenshot": "image/png",
+        "screenshot": {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif"}.get(target.suffix.lower(), "image/png"),
         "inputlog": "application/json",
         "session_inputlog": "application/json",
     }
@@ -1393,47 +1599,148 @@ def _point_coordinates(tasks: list[AnnotationTask], task_filter: str | None, mod
     return coordinates
 
 
+async def _strict_completed_coordinates(
+    db: AsyncSession,
+    pack_id: str,
+    annotator: str,
+) -> set[tuple[str, str, int, str]]:
+    verdicts = (await db.execute(select(AnnotationVerdict).where(
+        AnnotationVerdict.pack_id == pack_id,
+        AnnotationVerdict.annotator_name == annotator,
+    ))).scalars().all()
+    evidence = (await db.execute(select(AnnotationEvidence).where(
+        AnnotationEvidence.pack_id == pack_id,
+        AnnotationEvidence.annotator_name == annotator,
+        AnnotationEvidence.scoring_point_id.notin_((SESSION_POINT_ID, "__subjective__")),
+    ))).scalars().all()
+    clips = (await db.execute(select(AnnotationClip).where(
+        AnnotationClip.pack_id == pack_id,
+        AnnotationClip.annotator_name == annotator,
+    ))).scalars().all()
+    evidence_map: dict[tuple[str, str, int, str], list[AnnotationEvidence]] = {}
+    clip_map: dict[tuple[str, str, int, str], list[AnnotationClip]] = {}
+    for item in evidence:
+        evidence_map.setdefault((item.task_id, item.model_build, item.round_position, item.scoring_point_id), []).append(item)
+    for item in clips:
+        clip_map.setdefault((item.task_id, item.model_build, item.round_position, item.scoring_point_id), []).append(item)
+    return {
+        key for row in verdicts
+        if _strict_verdict_complete(
+            row,
+            evidence_map.get(key := (row.task_id, row.model_build, row.round_position, row.scoring_point_id), []),
+            clip_map.get(key, []),
+        )
+    }
+
+
 @router.get("/progress")
 async def get_progress(
-    pack: str = Query(...), annotator: str = Query(...),
+    pack: str | None = Query(None), pack_id: str | None = Query(None), annotator: str = Query(...),
     task: str | None = Query(None), model: str | None = Query(None),
     db: AsyncSession = Depends(get_db),
 ):
-    tasks = (await db.execute(select(AnnotationTask).where(AnnotationTask.pack_id == pack))).scalars().all()
+    resolved_pack = pack or pack_id
+    if not resolved_pack:
+        raise HTTPException(422, "pack or pack_id is required")
+    tasks = (await db.execute(select(AnnotationTask).where(AnnotationTask.pack_id == resolved_pack))).scalars().all()
     if not tasks:
         raise HTTPException(404, "Annotation pack not found")
     coordinates = _point_coordinates(tasks, task, model)
-    verdicts = (await db.execute(select(AnnotationVerdict).where(
-        AnnotationVerdict.pack_id == pack, AnnotationVerdict.annotator_name == annotator,
-    ))).scalars().all()
-    evaluated = sum(
-        (row.task_id, row.model_build, row.round_position, row.scoring_point_id) in coordinates
-        for row in verdicts
-    )
+    completed = await _strict_completed_coordinates(db, resolved_pack, annotator)
+    evaluated = len(coordinates & completed)
     total = len(coordinates)
     return {"evaluated": evaluated, "total": total, "percent": round(evaluated / total * 100, 1) if total else 0.0}
 
 
+def _subjective_missing(data: dict, task: AnnotationTask) -> list[str]:
+    missing: list[str] = []
+    dimensions = data.get("dimensions", {}) if isinstance(data, dict) else {}
+    missing_reasons = [
+        dimension for dimension in SUBJECTIVE_DIMENSIONS
+        if not str(dimensions.get(dimension, {}).get("reason") or "").strip()
+    ]
+    if missing_reasons:
+        missing.append(f"缺 {len(missing_reasons)} 个维度的横向理由")
+    screenshots = data.get("screenshots", {}) if isinstance(data, dict) else {}
+    missing_shots = [build["model_build"] for build in task.builds_json if build["model_build"] not in screenshots]
+    if missing_shots:
+        missing.append(f"缺 {len(missing_shots)} 个模型的代表截图")
+    conclusion = data.get("conclusion", {}) if isinstance(data, dict) else {}
+    if not conclusion.get("best_model"):
+        missing.append("缺最佳结果")
+    if not str(conclusion.get("best_reason") or "").strip():
+        missing.append("缺最佳结果原因")
+    return missing
+
+
+@router.get("/export-preflight")
+async def export_preflight(
+    pack_id: str | None = Query(None), pack: str | None = Query(None), annotator: str = Query(...),
+    tasks: list[str] | None = Query(None), db: AsyncSession = Depends(get_db),
+):
+    resolved_pack = pack_id or pack
+    if not resolved_pack:
+        raise HTTPException(422, "pack_id or pack is required")
+    pack_row = await db.get(AnnotationPack, resolved_pack)
+    if not pack_row:
+        raise HTTPException(404, "Annotation pack not found")
+    all_tasks = (await db.execute(select(AnnotationTask).where(
+        AnnotationTask.pack_id == resolved_pack,
+    ).order_by(AnnotationTask.task_id))).scalars().all()
+    selected_ids = list(dict.fromkeys(task_id for task_id in (tasks or [item.task_id for item in all_tasks]) if task_id))
+    by_id = {item.task_id: item for item in all_tasks}
+    invalid = [task_id for task_id in selected_ids if task_id not in by_id]
+    if invalid or not selected_ids:
+        raise HTTPException(422, f"Invalid export tasks: {', '.join(invalid) or 'empty'}")
+    completed = await _strict_completed_coordinates(db, resolved_pack, annotator)
+    subjective_rows = (await db.execute(select(AnnotationSubjective).where(
+        AnnotationSubjective.pack_id == resolved_pack,
+        AnnotationSubjective.annotator_name == annotator,
+        AnnotationSubjective.task_id.in_(selected_ids),
+    ))).scalars().all()
+    subjective_map = {item.task_id: item for item in subjective_rows}
+    rows = []
+    for task_id in selected_ids:
+        task = by_id[task_id]
+        coordinates = _point_coordinates([task], task_id, None)
+        evaluated = len(coordinates & completed)
+        subjective = subjective_map.get(task_id)
+        missing = _subjective_missing(subjective.data_json if subjective else {}, task)
+        rows.append({
+            "task_id": task_id,
+            "title": task.title,
+            "objective_evaluated": evaluated,
+            "objective_total": len(coordinates),
+            "objective_missing": len(coordinates) - evaluated,
+            "subjective_status": "complete" if not missing else "missing" if not subjective else "partial",
+            "subjective_missing": missing,
+        })
+    return {
+        "pack_id": resolved_pack,
+        "annotator": annotator,
+        "tasks": rows,
+        "objective_missing": sum(item["objective_missing"] for item in rows),
+        "subjective_incomplete_tasks": sum(item["subjective_status"] != "complete" for item in rows),
+    }
+
+
 @router.get("/progress/tasks")
 async def get_task_progress(
-    pack: str = Query(...), annotator: str = Query(...), db: AsyncSession = Depends(get_db),
+    pack: str | None = Query(None), pack_id: str | None = Query(None), annotator: str = Query(...), db: AsyncSession = Depends(get_db),
 ):
+    resolved_pack = pack or pack_id
+    if not resolved_pack:
+        raise HTTPException(422, "pack or pack_id is required")
     tasks = (await db.execute(select(AnnotationTask).where(
-        AnnotationTask.pack_id == pack,
+        AnnotationTask.pack_id == resolved_pack,
     ).order_by(AnnotationTask.task_id))).scalars().all()
     if not tasks:
         raise HTTPException(404, "Annotation pack not found")
-    verdicts = (await db.execute(select(AnnotationVerdict).where(
-        AnnotationVerdict.pack_id == pack,
-        AnnotationVerdict.annotator_name == annotator,
-    ))).scalars().all()
+    completed = await _strict_completed_coordinates(db, resolved_pack, annotator)
     rows = []
     for annotation_task in tasks:
         coordinates = _point_coordinates([annotation_task], annotation_task.task_id, None)
-        evaluated = sum(
-            (row.task_id, row.model_build, row.round_position, row.scoring_point_id) in coordinates
-            for row in verdicts
-        )
+        evaluated = len(coordinates & completed)
         rows.append({
             "task_id": annotation_task.task_id,
             "title": annotation_task.title,
@@ -1441,7 +1748,7 @@ async def get_task_progress(
             "total": len(coordinates),
             "percent": round(evaluated / len(coordinates) * 100, 1) if coordinates else 0.0,
         })
-    return {"pack_id": pack, "annotator": annotator, "tasks": rows}
+    return {"pack_id": resolved_pack, "annotator": annotator, "tasks": rows}
 
 
 def _pair_session_rows(items: list[AnnotationEvidence]) -> list[tuple[AnnotationEvidence, AnnotationEvidence | None]]:
@@ -1510,6 +1817,7 @@ async def _build_export_payload(
         AnnotationSubjective.task_id.in_(selected_set),
     ))).scalars().all()
     subjective_map = {row.task_id: row for row in subjective_rows}
+    strict_completed = await _strict_completed_coordinates(db, pack_id, annotator)
     verdict_map = {
         (row.task_id, row.model_build, row.round_position, row.scoring_point_id): row for row in verdicts
     }
@@ -1600,10 +1908,7 @@ async def _build_export_payload(
             "subjective": _subjective_payload(subjective_map.get(task.task_id), task, annotator),
         })
     coordinates = _point_coordinates(tasks, None, None)
-    evaluated = sum(
-        (row.task_id, row.model_build, row.round_position, row.scoring_point_id) in coordinates
-        for row in verdicts
-    )
+    evaluated = len(coordinates & strict_completed)
     progress = {
         "evaluated": evaluated, "total": len(coordinates),
         "percent": round(evaluated / len(coordinates) * 100, 1) if coordinates else 0.0,
