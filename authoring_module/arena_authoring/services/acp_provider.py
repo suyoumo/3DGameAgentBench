@@ -269,6 +269,7 @@ async def run_round(
             "type": "acp_turn_complete",
             "session_id": session.session_id,
             "stop_reason": result.stop_reason,
+            "usage": result.usage.model_dump(mode="json", by_alias=True) if result.usage is not None else None,
         })
         if result.stop_reason == "cancelled":
             raise AcpProviderError("process_failed")

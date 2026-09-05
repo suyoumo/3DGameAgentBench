@@ -60,6 +60,7 @@ HARNESS_PRESETS: dict[str, dict] = {
     "qoderclicn+qwen3.8-max-preview": _preset("QoderCLI-CN + Qwen3.8-Max-Preview", "qoderclicn", ("--print", "--dangerously-skip-permissions", "-m", "Qwen3.8-Max-Preview")),
     "qoderclicn+default": _preset("QoderCLI-CN + Default Model", "qoderclicn", ("--print", "--dangerously-skip-permissions")),
     "qoderclicn+qwen3.7-max": _preset("QoderCLI-CN + Qwen3.7-Max", "qoderclicn", ("--print", "--dangerously-skip-permissions", "-m", "Qwen3.7-Max")),
+    "codex+gpt-6-astra": _preset("Codex + GPT-6-Astra", "codex", ("exec", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "-m", "gpt-6-astra")),
     "codex+gpt-5.6-sol": _preset("Codex + GPT-5.6-Sol", "codex", ("exec", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "-m", "gpt-5.6-sol")),
     "codex+gpt-5.6-terra": _preset("Codex + GPT-5.6-Terra", "codex", ("exec", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "-m", "gpt-5.6-terra")),
     "codex+gpt-5.5": _preset("Codex + GPT-5.5", "codex", ("exec", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "-m", "gpt-5.5")),

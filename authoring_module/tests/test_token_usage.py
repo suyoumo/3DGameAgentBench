@@ -1,0 +1,60 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from arena_authoring.services.token_usage import export_token_usage
+
+
+class TokenUsageTests(unittest.TestCase):
+    def export(self, events):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "attempt-test.jsonl"
+            log.write_text("plain output\n" + "\n".join(json.dumps(e) for e in events), encoding="utf-8")
+            result = export_token_usage(log, attempt_id="test")
+            self.assertEqual(result.name, "attempt-test.usage.json")
+            return json.loads(result.read_text(encoding="utf-8"))
+
+    def test_summary_replaces_messages_and_retries_accumulate(self):
+        result = self.export([
+            {"type": "assistant", "message": {"usage": {"input_tokens": 10, "output_tokens": 2}}},
+            {"type": "result", "usage": {"input_tokens": 30, "output_tokens": 4}},
+            {"type": "arena_retry"},
+            {"type": "result", "usage": {"input_tokens": 20, "output_tokens": 3}},
+        ])
+        self.assertEqual(result["totals"]["total_tokens"], 57)
+        self.assertEqual(len(result["records"]), 2)
+
+    def test_acp_turns_and_cache_counts(self):
+        result = self.export([
+            {"type": "acp_session_update", "update": {"sessionUpdate": "usage_update", "used": 9000}},
+            {"type": "acp_turn_complete", "usage": {"inputTokens": 100, "outputTokens": 20, "totalTokens": 120, "cachedReadTokens": 80}},
+            {"type": "acp_turn_complete", "usage": {"inputTokens": 200, "outputTokens": 30, "totalTokens": 230, "cachedReadTokens": 150}},
+        ])
+        self.assertEqual(result["totals"]["total_tokens"], 350)
+        self.assertEqual(result["totals"]["cached_input_tokens"], 230)
+
+    def test_unavailable_is_not_zero_and_invalid_counts_are_ignored(self):
+        result = self.export([{"type": "result", "usage": {"input_tokens": True, "output_tokens": -1}}])
+        self.assertEqual(result["status"], "unavailable")
+        self.assertIsNone(result["totals"]["total_tokens"])
+
+    def test_failed_turn_keeps_reported_usage_without_final_result(self):
+        result = self.export([{"type": "assistant", "message": {"usage": {"input_tokens": 10, "output_tokens": 2}}}])
+        self.assertEqual(result["totals"]["total_tokens"], 12)
+
+    def test_zcode_terminal_trace_usage(self):
+        result = self.export([{
+            "type": "arena_zcode_trace", "event": "turn.completed",
+            "usage": json.dumps({"prompt_tokens": 10, "completion_tokens": 3}),
+        }])
+        self.assertEqual(result["totals"]["total_tokens"], 13)
+
+    def test_gpt6_registered_for_evaluation_and_authoring(self):
+        from app.config import get_harness_spec
+        from arena_authoring.config import AUTHORING_ADAPTER_SPECS
+
+        self.assertIn("gpt-6-astra", get_harness_spec("codex+gpt-6-astra").args_template)
+        specs = {spec.id: spec for spec in AUTHORING_ADAPTER_SPECS}
+        for name in ("codex+gpt-6-astra", "codex-acp+gpt-6-astra"):
+            self.assertEqual(specs[name].acp_model_id, "gpt-6-astra")

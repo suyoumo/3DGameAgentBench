@@ -37,6 +37,7 @@ from arena_authoring.config import SESSION_EXECUTION_MODES, settings
 from arena_authoring.services import acp_provider, authoring_adapters, authoring_checkpoints, authoring_lanes, authoring_sessions, browser_preflight, cursor_cloud
 from arena_authoring.services.harness_invocation import resolve_command
 from arena_authoring.services.owned_process import OwnedProcessSpec, OwnedProcessTree, start_owned_process
+from arena_authoring.services.token_usage import export_token_usage
 
 
 class AuthoringExecutionError(ValueError):
@@ -1555,6 +1556,12 @@ async def _run_attempt(
         if full_log is not None:
             full_log.close()
         _LIVE_ATTEMPTS.pop(attempt_id, None)
+        if full_log is not None:
+            export_token_usage(
+                full_log_path, lane_id=lane_id, attempt_id=attempt_id,
+                round_position=round_position, adapter=adapter_identity,
+                model=selected_model_id or acp_model_id,
+            )
 
 
 async def start_round_attempt(

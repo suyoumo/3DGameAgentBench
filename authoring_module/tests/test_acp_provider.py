@@ -107,7 +107,7 @@ class _FakeConnection:
                 content=TextContentBlock(type="text", text="built"),
             ),
         )
-        return PromptResponse(stop_reason="end_turn")
+        return PromptResponse(stop_reason="end_turn", usage={"inputTokens": 10, "outputTokens": 2, "totalTokens": 12})
 
     async def close(self):
         self.closed = True
@@ -206,6 +206,8 @@ class AcpProviderTests(unittest.TestCase):
                 self.assertEqual(connections[0].config_calls[0]["value"], "gpt-5.6-sol")
                 self.assertEqual(connections[0].mode_calls[0]["mode_id"], "agent-full-access")
                 self.assertTrue(any(event.get("type") == "acp_session_update" for event in events))
+                completions = [event for event in events if event.get("type") == "acp_turn_complete"]
+                self.assertEqual([event["usage"]["totalTokens"] for event in completions], [12, 12, 12])
                 self.assertIsNone(handles[-1])
                 self.assertTrue(tree._closed)
                 self.assertTrue(connections[0].closed)

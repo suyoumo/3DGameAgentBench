@@ -50,6 +50,17 @@ uv run arena-authoring-batch import ROOT_PATH --harness HARNESS_ID
 所有运行数据默认保存在当前目录的 `data/` 与 `sandbox/`。可继续使用原有
 `ARENA_*` 环境变量配置端口、路径、Harness 和执行限制。
 
+每次造题执行结束（包括失败、取消）后，会在该 Lane 的 `logs/` 目录、
+`attempt-<id>.jsonl` 旁自动写入 `attempt-<id>.usage.json`。
+文件包含执行/轮次/模型信息、`records` 明细和 `totals` 输入、输出、总 token 数，
+以及后端提供的缓存和推理 token 数。统计来自 ACP prompt response 或 CLI usage；
+CLI 最终汇总替代中间消息计数，重试调用的消耗累计。未返回统计时为
+`status: "unavailable"`，未知字段为 `null`，不按零消耗处理。
+缓存和推理字段是明细，不再次加到总数；上下文窗口占用不作为消耗统计。
+
+GPT-6 的 Harness ID 为 `codex+gpt-6-astra`；造题器也提供
+`codex-acp+gpt-6-astra`，均使用模型 `gpt-6-astra`。
+
 ## 多轮产物契约
 
 同一条 Lane 的所有轮次持续修改工作区根目录的同一份 `index.html` 及其配套资源。

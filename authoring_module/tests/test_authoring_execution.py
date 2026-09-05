@@ -231,6 +231,11 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
                 break
             time.sleep(0.02)
         self.assertEqual(body["lanes"][0]["status"], "succeeded")
+        usage_files = list(self.root.rglob("attempt-*.usage.json"))
+        self.assertEqual(len(usage_files), 1)
+        usage = json.loads(usage_files[0].read_text(encoding="utf-8"))
+        self.assertEqual(usage["lane_id"], lane["id"])
+        self.assertEqual(usage["status"], "unavailable")
         self.assertEqual(body["lanes"][0]["checkpoints"][0]["entry_path"], "index.html")
         # Two fixture files plus the environment note and three core three.js files.
         self.assertEqual(body["lanes"][0]["checkpoints"][0]["file_count"], 6)
