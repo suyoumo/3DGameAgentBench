@@ -66,6 +66,12 @@ HARNESS_PRESETS: dict[str, dict] = {
     "codex+gpt-5.5": _preset("Codex + GPT-5.5", "codex", ("exec", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "-m", "gpt-5.5")),
     "kimi+kimi-k3": _preset("Kimi CLI + K3", "kimi", ("-p",), stdin_prompt=True),
     "deepseek-harness+headless": _preset("DeepSeek Harness + Headless", "dsh", ("--profile", "headless")),
+    "grokbuild+grok-4.6": _preset(
+        "Grok Build + grok-4.6",
+        "grok",
+        ("-p", "--always-approve", "--permission-mode", "bypassPermissions", "--disable-web-search", "--no-plan", "-m", "grok-4.6"),
+        stdin_prompt=True,
+    ),
 }
 
 
@@ -96,7 +102,7 @@ def get_harness_definition(harness_id: str) -> HarnessDefinition | None:
     spec = get_harness_spec(harness_id)
     if spec is None:
         return None
-    prompt_flag = "-p" if spec.binary in {"qwen", "kimi"} else None
+    prompt_flag = "-p" if spec.binary in {"qwen", "kimi", "grok"} else None
     return HarnessDefinition(
         binary=spec.binary,
         evaluation=EvaluationProfile(

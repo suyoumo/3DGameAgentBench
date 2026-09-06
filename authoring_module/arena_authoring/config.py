@@ -110,6 +110,11 @@ LOCAL_TRUSTED_ENV = (
     "DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL", "QWEN_CODE_SUPPRESS_YOLO_WARNING",
     "QODER_MODEL_STREAM_IDLE_TIMEOUT_MS",
     "ARENA_ZCODE_CONFIG", "ARENA_ZCODE_PROVIDER", "ZCODE_API_KEY", "ZCODE_BENCH_API_KEY",
+    "XAI_API_KEY", "XAI_API_BASE_URL", "GROK_HOME",
+)
+
+GROK_TRUSTED_ENV = LOCAL_TRUSTED_ENV + (
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
 )
 
 CURSOR_TRUSTED_ENV = LOCAL_TRUSTED_ENV + (
@@ -145,6 +150,9 @@ ZCODE_CLI_BINARY = os.environ.get(
 )
 MODELHUB_GEMINI_WRAPPER = (
     Path(__file__).resolve().parent / "scripts" / "gemini_cli_modelhub.py"
+).as_posix()
+FOLDER_DRAFT_PARSER = (
+    Path(__file__).resolve().parent / "scripts" / "folder_draft_parser.py"
 ).as_posix()
 
 
@@ -269,6 +277,24 @@ AUTHORING_ADAPTER_SETUP_GUIDES: dict[str, AuthoringAdapterSetupGuide] = {
         docs_url="https://github.com/deepseek-ai/deepseek-harness",
         notes=("DeepSeek Harness 仍处于 developer preview；第二条验证命令会真实调用模型。",),
     ),
+    "folder-draft": AuthoringAdapterSetupGuide(
+        harness_label="Folder Draft Parser",
+        install_commands=(),
+        configuration_steps=("无需安装；该解析器随 Arena 提供，只从 source.md 生成 draft.json，不调用模型。",),
+        verification_commands=("在本页点击“重新检测当前选择”",),
+        notes=("只适合批量导入的结构解析，不能用来写游戏。",),
+    ),
+    "grokbuild": AuthoringAdapterSetupGuide(
+        harness_label="Grok Build",
+        install_commands=("将 grok CLI 加入 PATH，例如安装到 ~/.local/bin/grok。",),
+        configuration_steps=(
+            "在 ~/.grok/config.toml 配置 grok-4.6，并把 chat 请求指到本机 tokenhub 兼容代理。",
+            "为 Arena 进程配置 XAI_API_KEY；tokenhub 的 SSE 缺字段时需先启动 ~/.grok/tokenhub-compat-proxy.py。",
+        ),
+        verification_commands=("grok --version", 'grok -p "只回复 OK" --always-approve -m grok-4.6'),
+        docs_url="https://github.com/xai-org/grok-build",
+        notes=("批量造题使用 grok -p 无 UI 模式；Grok 的 --session-id 只用于新建会话，续轮改为 --resume。",),
+    ),
     "zcode": AuthoringAdapterSetupGuide(
         harness_label="ZCode",
         install_commands=("安装 ZCode Desktop；Arena 直接复用桌面应用内置的 zcode.cjs runtime。",),
@@ -362,6 +388,31 @@ def _native_cli_session_profile(argv: tuple[str, ...], *, policy: str) -> Comman
         _profile(argv, "argv_append", policy=policy),
         execution_mode="native_cli_session",
         session_id_flag="--session-id",
+    )
+
+
+GROK_HEADLESS_ARGV = (
+    "-p",
+    "--always-approve",
+    "--permission-mode",
+    "bypassPermissions",
+    "--disable-web-search",
+    "--no-plan",
+    "-m",
+    "grok-4.6",
+)
+
+
+def _grok_session_profile(model: str = "grok-4.6") -> CommandProfile:
+    argv = tuple(
+        model if item == "grok-4.6" else item
+        for item in GROK_HEADLESS_ARGV
+    )
+    return replace(
+        _profile(argv, "argv_after_flag", prompt_flag="-p", policy="local-trusted-grok"),
+        execution_mode="native_cli_session",
+        session_id_flag="--session-id",
+        environment_allowlist=GROK_TRUSTED_ENV,
     )
 
 
@@ -628,6 +679,30 @@ HARNESS_DEFINITIONS: tuple[HarnessDefinition, ...] = (
         ("--profile", "headless"),
         "argv_append",
         authoring=_dsh_session_profile(("--profile", "headless")),
+    ),
+    _definition(
+        "grokbuild+grok-4.6",
+        "Grok Build + grok-4.6",
+        "grok",
+        GROK_HEADLESS_ARGV,
+        "argv_after_flag",
+        prompt_flag="-p",
+        authoring=_grok_session_profile("grok-4.6"),
+    ),
+    HarnessDefinition(
+        id="folder-draft+local",
+        display_name="Folder Draft Parser",
+        binary=sys.executable,
+        evaluation=None,
+        authoring=CommandProfile(
+            argv=(FOLDER_DRAFT_PARSER,),
+            prompt_transport="argv_append",
+            environment_policy_id="builtin-minimal",
+            environment_allowlist=("PATH",),
+            version_probe_argv=("-c", "print('folder-draft 1.0')"),
+            kind="local_trusted",
+        ),
+        capabilities={"filesystem": True, "network": False},
     ),
     HarnessDefinition(
         id="zcode+GLM-5.3-Flash",

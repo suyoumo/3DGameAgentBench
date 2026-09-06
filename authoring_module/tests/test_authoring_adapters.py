@@ -377,7 +377,7 @@ claude-opus-5-thinking-high - Duplicate
         expected_families = {
             "builtin-python", "qwencli", "opencode", "qodercli", "qoderclicn", "codex",
             "codex-acp", "opencode-acp", "cursor", "cursor-backend", "kimi", "deepseek-harness", "geminicli",
-            "zcode",
+            "grokbuild", "folder-draft", "zcode",
         }
         observed_families = {spec.id.split("+", 1)[0] for spec in AUTHORING_ADAPTER_SPECS}
         self.assertEqual(observed_families, expected_families)
@@ -443,6 +443,22 @@ claude-opus-5-thinking-high - Duplicate
         qoder = by_id["qodercli+qwen3.8-max-preview"]
         self.assertEqual(qoder.execution_mode, "native_cli_session")
         self.assertEqual(qoder.session_id_flag, "--session-id")
+
+        grok = by_id["grokbuild+grok-4.6"]
+        self.assertEqual(grok.binary, "grok")
+        self.assertEqual(grok.execution_mode, "native_cli_session")
+        self.assertIn("--no-plan", grok.argv)
+
+        folder = by_id["folder-draft+local"]
+        self.assertTrue(folder.argv[0].endswith("folder_draft_parser.py"))
+        self.assertEqual(folder.prompt_transport, "argv_append")
+        self.assertEqual(folder.kind, "local_trusted")
+        self.assertEqual(grok.prompt_transport, "argv_after_flag")
+        self.assertEqual(grok.prompt_flag, "-p")
+        self.assertEqual(grok.session_id_flag, "--session-id")
+        self.assertIn("-m", grok.argv)
+        self.assertIn("grok-4.6", grok.argv)
+        self.assertIn("XAI_API_KEY", grok.environment_allowlist)
 
     @unittest.skipUnless(os.name == "nt", "Windows npx shim resolution")
     def test_acp_npx_shim_resolves_to_owned_node_process_without_a_shell(self):

@@ -34,6 +34,8 @@ uv run arena-batch import "C:\Users\Admin\Documents\游戏题目" --harness gemi
   | Gemini CLI + Gemini 3.1 Pro (ModelHub) | `geminicli+gemini-3.1-p` |
   | Kimi CLI | `kimi+kimi-k3` |
   | DeepSeek Harness | `deepseek-harness+headless` 或 `deepseek-harness+model-<id>` |
+  | Grok Build | `grokbuild+grok-4.6` |
+  | Folder Draft Parser | `folder-draft+local`（仅作 `--parser`，不写游戏） |
 
   动态模型 ID 不在本文展开。执行 `uv run arena-batch adapters --refresh` 可查看当前机器上完整且实时的 ID；只有探测结果为 `eligible` 的 Harness 才能运行。
 

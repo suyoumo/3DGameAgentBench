@@ -489,7 +489,18 @@ def _snapshot_invocation(
     if native_session_id is not None:
         if not isinstance(session_id_flag, str) or not session_id_flag:
             raise AuthoringExecutionError("adapter_unavailable")
-        argv = [*argv, session_id_flag, native_session_id]
+        from arena_authoring.services.grok_cli import native_session_args
+
+        argv = [
+            *argv,
+            *native_session_args(
+                binary=binary,
+                session_id_flag=session_id_flag,
+                native_session_id=native_session_id,
+                workspace=workspace,
+                adapter_id=snapshot.get("id"),
+            ),
+        ]
     if snapshot.get("execution_mode") in {"dsh_session", "zcode_session"}:
         # Session-backed rounds run through one arena-owned service process;
         # the invocation recorded here is provenance, not a per-round launch.

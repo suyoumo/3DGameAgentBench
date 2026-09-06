@@ -1312,6 +1312,27 @@ class AuthoringPromptIsolationTests(_AuthoringExecutionFixture):
         )
         self.assertEqual(argv, ["--print", "--session-id", "session-123", "prompt"])
 
+        grok_lane = SimpleNamespace(
+            adapter_snapshot_json={
+                **common,
+                "id": "grokbuild+grok-4.6",
+                "binary": "grok",
+                "argv": ["-p", "--always-approve", "-m", "grok-4.6"],
+                "prompt_transport": "argv_after_flag",
+                "prompt_flag": "-p",
+                "session_id_flag": "--session-id",
+            },
+            generation_parameters_json={},
+        )
+        new_id = "11111111-1111-1111-1111-111111111111"
+        _, argv, _, _ = authoring_execution._snapshot_invocation(
+            grok_lane, workspace, "prompt", native_session_id=new_id,
+        )
+        self.assertEqual(
+            argv,
+            ["-p", "prompt", "--always-approve", "-m", "grok-4.6", "--session-id", new_id],
+        )
+
     def test_frozen_generation_parameters_materialize_for_authoring_cli(self):
         from arena_authoring.services import authoring_execution
 

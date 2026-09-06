@@ -764,6 +764,8 @@ async def _collect_probe_output(
 
 async def probe_authoring_adapter(spec: AuthoringAdapterSpec) -> AuthoringAdapterProbe:
     """Return bounded public availability facts without surfacing process output."""
+    if spec.id == "folder-draft+local":
+        return AuthoringAdapterProbe(available=True, version="folder-draft 1.0")
     probe_directory = _probe_directory()
     if probe_directory is None:
         return AuthoringAdapterProbe(available=False, reason="version_probe_failed")
