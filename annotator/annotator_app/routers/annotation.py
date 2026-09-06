@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..bundle import create_annotation_bundle
 from ..config import settings
 from ..database import get_db
+from ..scoring import objective_score
 from ..models import (
     AnnotationClip,
     AnnotationEvidence,
@@ -42,7 +43,7 @@ RECORDER_PATH = Path(__file__).parent.parent / "static" / "annot-recorder.js"
 PACK_MARKER = ".annotation-pack.json"
 MAX_ARCHIVE_FILES = 50_000
 MAX_ARCHIVE_BYTES = 4 * 1024 * 1024 * 1024
-VALID_VERDICTS = {"pass", "fail", "unknown"}
+VALID_VERDICTS = {"pass", "partial", "fail", "unknown"}
 UNKNOWN_CATEGORIES = {
     "评估点设计不合理",
     "评估点无法人评",
@@ -568,7 +569,7 @@ def _strict_verdict_complete(row: AnnotationVerdict, evidence: list[AnnotationEv
         return False
     if verdict == "unknown":
         return category in UNKNOWN_CATEGORIES
-    return verdict == "fail" and (bool(evidence) or bool(clips))
+    return verdict in {"partial", "fail"} and (bool(evidence) or bool(clips))
 
 
 def _subjective_summary(data: dict, task: AnnotationTask) -> list[dict]:
@@ -833,13 +834,13 @@ async def get_pack(pack_id: str, db: AsyncSession = Depends(get_db)):
 async def put_verdict(request: VerdictRequest, db: AsyncSession = Depends(get_db)):
     verdict_value = _normalized_verdict(request.verdict)
     if verdict_value not in VALID_VERDICTS:
-        raise HTTPException(422, "verdict must be pass, fail, or unknown")
+        raise HTTPException(422, "verdict must be pass, partial, fail, or unknown")
     annotator = request.annotator_name.strip()
     if not annotator:
         raise HTTPException(422, "annotator_name is required")
     note = (request.note or "").strip()
     category = (request.note_category or "").strip()
-    if verdict_value in {"fail", "unknown"} and not _note_is_substantive(note):
+    if verdict_value in {"partial", "fail", "unknown"} and not _note_is_substantive(note):
         raise HTTPException(422, NOTE_QUALITY_MESSAGE)
     if verdict_value == "unknown":
         if category not in UNKNOWN_CATEGORIES:
@@ -849,7 +850,7 @@ async def put_verdict(request: VerdictRequest, db: AsyncSession = Depends(get_db
         stored_note = note or None
     task = await _annotation_task(db, request.pack_id, request.task_id)
     _validate_coordinate(task, request.model_build, request.round_position, request.scoring_point_id)
-    if verdict_value == "fail":
+    if verdict_value in {"partial", "fail"}:
         evidence = (await db.execute(select(AnnotationEvidence).where(
             AnnotationEvidence.pack_id == request.pack_id,
             AnnotationEvidence.task_id == request.task_id,
@@ -868,7 +869,8 @@ async def put_verdict(request: VerdictRequest, db: AsyncSession = Depends(get_db
             AnnotationClip.annotator_name == annotator,
         ))).scalars().first()
         if not evidence and not clip:
-            raise HTTPException(422, "不通过需要附一张截图或一段录屏，也可使用合格的整场录像片段说明问题")
+            label = "部分通过" if verdict_value == "partial" else "不通过"
+            raise HTTPException(422, f"{label}需要附一张截图或一段录屏，也可使用合格的整场录像片段说明问题")
     row = (await db.execute(select(AnnotationVerdict).where(
         AnnotationVerdict.pack_id == request.pack_id,
         AnnotationVerdict.task_id == request.task_id,
@@ -1585,6 +1587,13 @@ async def get_preview_evidence(evidence_id: str, db: AsyncSession = Depends(get_
     return FileResponse(target, media_type=media_type)
 
 
+def _score_for_coordinates(
+    coordinates: set[tuple[str, str, int, str]],
+    verdict_map: dict[tuple[str, str, int, str], str],
+) -> dict:
+    return objective_score([verdict_map.get(key) for key in coordinates], total=len(coordinates))
+
+
 def _point_coordinates(tasks: list[AnnotationTask], task_filter: str | None, model_filter: str | None) -> set[tuple[str, str, int, str]]:
     coordinates: set[tuple[str, str, int, str]] = set()
     for task in tasks:
@@ -1649,7 +1658,19 @@ async def get_progress(
     completed = await _strict_completed_coordinates(db, resolved_pack, annotator)
     evaluated = len(coordinates & completed)
     total = len(coordinates)
-    return {"evaluated": evaluated, "total": total, "percent": round(evaluated / total * 100, 1) if total else 0.0}
+    verdict_rows = (await db.execute(select(AnnotationVerdict).where(
+        AnnotationVerdict.pack_id == resolved_pack,
+        AnnotationVerdict.annotator_name == annotator,
+    ))).scalars().all()
+    verdict_map = {
+        (row.task_id, row.model_build, row.round_position, row.scoring_point_id): _normalized_verdict(row.verdict)
+        for row in verdict_rows
+    }
+    return {
+        "evaluated": evaluated, "total": total,
+        "percent": round(evaluated / total * 100, 1) if total else 0.0,
+        "score": _score_for_coordinates(coordinates, verdict_map),
+    }
 
 
 def _subjective_missing(data: dict, task: AnnotationTask) -> list[str]:
@@ -1722,6 +1743,48 @@ async def export_preflight(
         "objective_missing": sum(item["objective_missing"] for item in rows),
         "subjective_incomplete_tasks": sum(item["subjective_status"] != "complete" for item in rows),
     }
+
+
+@router.get("/scores")
+async def get_objective_scores(
+    pack: str | None = Query(None), pack_id: str | None = Query(None), annotator: str = Query(...), db: AsyncSession = Depends(get_db),
+):
+    resolved_pack = pack or pack_id
+    if not resolved_pack:
+        raise HTTPException(422, "pack or pack_id is required")
+    tasks = (await db.execute(select(AnnotationTask).where(
+        AnnotationTask.pack_id == resolved_pack,
+    ).order_by(AnnotationTask.task_id))).scalars().all()
+    if not tasks:
+        raise HTTPException(404, "Annotation pack not found")
+    verdict_rows = (await db.execute(select(AnnotationVerdict).where(
+        AnnotationVerdict.pack_id == resolved_pack,
+        AnnotationVerdict.annotator_name == annotator,
+    ))).scalars().all()
+    verdict_map = {
+        (row.task_id, row.model_build, row.round_position, row.scoring_point_id): _normalized_verdict(row.verdict)
+        for row in verdict_rows
+    }
+    task_rows = []
+    all_coordinates: set[tuple[str, str, int, str]] = set()
+    for task in tasks:
+        model_rows = []
+        task_coordinates: set[tuple[str, str, int, str]] = set()
+        for build in task.builds_json:
+            round_rows = []
+            model_coordinates: set[tuple[str, str, int, str]] = set()
+            for round_data in build["rounds"]:
+                coordinates = {
+                    (task.task_id, build["model_build"], round_data["position"], point["point_id"])
+                    for point in round_data["scoring_points"]
+                }
+                model_coordinates.update(coordinates)
+                round_rows.append({"position": round_data["position"], "number": round_data["number"], "score": _score_for_coordinates(coordinates, verdict_map)})
+            task_coordinates.update(model_coordinates)
+            model_rows.append({"model_build": build["model_build"], "adapter_id": build["adapter_id"], "score": _score_for_coordinates(model_coordinates, verdict_map), "rounds": round_rows})
+        all_coordinates.update(task_coordinates)
+        task_rows.append({"task_id": task.task_id, "title": task.title, "score": _score_for_coordinates(task_coordinates, verdict_map), "models": model_rows})
+    return {"pack_id": resolved_pack, "annotator": annotator, "score": _score_for_coordinates(all_coordinates, verdict_map), "tasks": task_rows}
 
 
 @router.get("/progress/tasks")
@@ -1855,6 +1918,7 @@ async def _build_export_payload(
                         "scoring_point_id": point["point_id"],
                         "annotator_name": annotator,
                         "verdict": _normalized_verdict(verdict.verdict) if verdict else None,
+                        "score": objective_score([_normalized_verdict(verdict.verdict) if verdict else None], total=1),
                         "note": note,
                         "note_category": note_category,
                         "updated_at": verdict.updated_at.isoformat() if verdict else None,
@@ -1891,6 +1955,7 @@ async def _build_export_payload(
                 exported_round = {
                     "position": round_data["position"], "number": round_data["number"],
                     "turn_type": round_data["turn_type"], "scoring_points": points,
+                    "score": objective_score([point["verdict"] for point in points], total=len(points)),
                     "session_evidence": [_evidence_payload(item) for item in session_evidence],
                     "excluded_unreferenced_sessions": len(excluded_pairs),
                     "excluded_unreferenced_session_bytes": excluded_bytes,
@@ -1900,11 +1965,13 @@ async def _build_export_payload(
                 rounds.append(exported_round)
             models.append({
                 "adapter_id": build["adapter_id"], "model_build": build["model_build"], "rounds": rounds,
+                "score": objective_score([point["verdict"] for item in rounds for point in item["scoring_points"]]),
             })
         exported_tasks.append({
             "task_id": task.task_id,
             "title": task.title,
             "models": models,
+            "score": objective_score([point["verdict"] for model in models for item in model["rounds"] for point in item["scoring_points"]]),
             "subjective": _subjective_payload(subjective_map.get(task.task_id), task, annotator),
         })
     coordinates = _point_coordinates(tasks, None, None)
@@ -1927,6 +1994,7 @@ async def _build_export_payload(
             "partial": selected_set != set(all_task_ids),
         },
         "progress": progress,
+        "score": objective_score([point["verdict"] for task in exported_tasks for model in task["models"] for item in model["rounds"] for point in item["scoring_points"]]),
         "tasks": exported_tasks,
     }
     if for_bundle:
