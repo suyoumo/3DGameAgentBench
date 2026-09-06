@@ -725,7 +725,8 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
                 "update": {
                     "sessionUpdate": "agent_message_chunk",
                     "messageId": "message-1",
-                    "content": {"type": "text", "text": "Built through ACP."},
+                    "content": {"type": "text", "text": 'Built through ACP. {fixture-secret} "quoted"'},
+                    "values": ["fixture-secret", 100, True, None],
                 },
             })
             return "end_turn"
@@ -741,7 +742,7 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
             draft = self.client.post("/api/drafts").json()
             rounds = [{
                 "turn_type": "build",
-                "prompt": f"Perform task {position} and observe result {position}. " + ("ACP-EXACT-USER-MESSAGE" if position == 1 else f"ROUND-{position}"),
+                "prompt": f"Perform task {position} and observe result {position}. " + ("ACP-EXACT-USER-MESSAGE" if position == 1 else f"ROUND-{position}") + '\n{\n}\n"\nfixture-secret',
                 "scoring_points": [{"point_id": f"P-{position}", "category": "new", "operation": f"Perform task {position}", "expected_result": f"observe result {position}"}],
             } for position in range(1, 6)]
             saved = self.client.put(
@@ -776,6 +777,19 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
         self.assertEqual(observed[0]["model_id"], "gpt-5.6-sol")
         self.assertEqual(observed[0]["mode_id"], "agent-full-access")
         self.assertEqual(observed[0]["state_directory"].name, "state")
+
+        # Prompt lines containing JSON punctuation must not corrupt persisted
+        # events, even though the existing redaction list still includes them.
+        logs = list((observed[0]["state_directory"].parent / "logs").glob("attempt-*.jsonl"))
+        self.assertEqual(len(logs), 2)
+        for log in logs:
+            events = [json.loads(line) for line in log.read_text().splitlines()]
+            event = next(item for item in events if "update" in item)
+            self.assertEqual(event["update"]["values"], ["[redacted]", 100, True, None])
+            self.assertEqual(
+                event["update"]["content"]["text"],
+                "Built through ACP. [redacted][redacted][redacted] [redacted]quoted[redacted]",
+            )
 
     def test_zcode_backend_reuses_session_client_retries_rate_limits_and_records_turn_trace(self):
         from arena_authoring.services import zcode

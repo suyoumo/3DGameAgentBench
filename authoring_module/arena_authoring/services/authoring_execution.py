@@ -98,6 +98,19 @@ class _BoundedRedactingLogCollector:
     def feed(self, chunk: bytes) -> None:
         self._accept_text(self._decoder.decode(chunk, final=False))
 
+    def feed_event(self, event: dict) -> None:
+        """Redact values before encoding; never replace JSON syntax."""
+        def redact(value):
+            if isinstance(value, str):
+                return self._redact(value)
+            if isinstance(value, list):
+                return [redact(item) for item in value]
+            if isinstance(value, dict):
+                return {key: redact(item) for key, item in value.items()}
+            return value
+
+        self._append_line(json.dumps(redact(event), ensure_ascii=False))
+
     def finish(self) -> tuple[list[str], int, int, bool]:
         self._accept_text(self._decoder.decode(b"", final=True))
         if self._raw_line_tail and not self._discarding_line:
@@ -1095,7 +1108,7 @@ async def _run_attempt(
                 nonlocal prompt_accepted
                 if event.get("type") == "acp_session_update":
                     prompt_accepted = True
-                collector.feed((json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8"))
+                collector.feed_event(event)
                 set_output(collector.snapshot())
 
             def set_acp(handle: acp_provider.AcpRunHandle | None) -> None:
