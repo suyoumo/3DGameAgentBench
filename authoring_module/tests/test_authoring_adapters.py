@@ -48,7 +48,7 @@ class AuthoringAdapterTests(unittest.TestCase):
                 isolated = authoring_adapters.isolated_codex_environment(
                     "codex+gpt-6-astra", isolated
                 )
-            home = sandbox / "codex-home"
+            home = (sandbox / "codex-home").resolve()
             self.assertEqual(isolated["CODEX_HOME"], str(home))
             self.assertEqual(isolated["PATH"], "/usr/bin")
             self.assertTrue(home.is_dir())
@@ -58,6 +58,22 @@ class AuthoringAdapterTests(unittest.TestCase):
                 self.assertTrue(link.is_symlink())
                 self.assertEqual(link.resolve(), credential.resolve())
             self.assertFalse((home / "plugins").exists())
+
+    def test_isolated_codex_environment_resolves_relative_sandbox_dir(self):
+        # The child codex process runs with the round workspace as its cwd, so
+        # CODEX_HOME must never inherit a relative sandbox path.
+        with tempfile.TemporaryDirectory() as temporary:
+            previous = os.getcwd()
+            os.chdir(temporary)
+            self.addCleanup(os.chdir, previous)
+            with patch.object(authoring_adapters.settings, "sandbox_dir", Path("./sandbox")):
+                isolated = authoring_adapters.isolated_codex_environment(
+                    "codex+gpt-6-astra", {}
+                )
+            code_home = Path(isolated["CODEX_HOME"])
+            self.assertTrue(code_home.is_absolute())
+            self.assertEqual(code_home, Path(temporary).resolve() / "sandbox" / "codex-home")
+            self.assertTrue(code_home.is_dir())
 
     def test_isolated_codex_environment_ignores_other_families(self):
         with tempfile.TemporaryDirectory() as temporary:

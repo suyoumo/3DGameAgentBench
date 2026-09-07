@@ -272,7 +272,7 @@ class AuthoringImportAPITests(unittest.TestCase):
         ):
             asyncio.run(authoring_imports.parse_document(spec.id, "source"))
 
-        self.assertEqual(captured["env"]["CODEX_HOME"], str(sandbox / "codex-home"))
+        self.assertEqual(captured["env"]["CODEX_HOME"], str((sandbox / "codex-home").resolve()))
         self.assertTrue((sandbox / "codex-home").is_dir())
 
     def test_codex_upgrade_failure_is_not_retried_as_missing_output(self):

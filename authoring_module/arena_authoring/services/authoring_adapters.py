@@ -116,7 +116,9 @@ def isolated_codex_environment(adapter_id: object, env: dict[str, str]) -> dict[
     """
     if not (isinstance(adapter_id, str) and adapter_id.startswith("codex")):
         return env
-    home = settings.sandbox_dir / "codex-home"
+    # Absolute on purpose: the child runs with its own workspace cwd, so a
+    # relative CODEX_HOME would resolve against the workspace and fail.
+    home = (settings.sandbox_dir / "codex-home").resolve()
     try:
         home.mkdir(parents=True, exist_ok=True)
         credential = Path.home() / ".codex" / "auth.json"
