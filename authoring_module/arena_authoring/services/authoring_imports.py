@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from arena_authoring.config import AuthoringAdapterSpec, settings
 from arena_authoring.models import DraftTask
 from arena_authoring.schemas import AuthoringImportDocument, AuthoringImportRequest, DraftDocumentPayload
-from arena_authoring.services import acp_provider, authoring_adapters, owned_process, task_authoring
+from arena_authoring.services import acp_provider, authoring_adapters, capacity_backoff, owned_process, task_authoring
 from arena_authoring.services.harness_invocation import resolve_command
 
 
@@ -135,6 +135,7 @@ async def _run_acp_adapter(spec: AuthoringAdapterSpec, workspace: Path, prompt: 
     except acp_provider.AcpProviderError as error:
         error_code = (
             "codex_upgrade_required" if error.code == "codex_upgrade_required"
+            else capacity_backoff.CAPACITY_ERROR_CODE if error.code == capacity_backoff.CAPACITY_ERROR_CODE
             else "timed_out" if error.code == "wall_timeout" else "process_failed"
         )
     finally:
@@ -471,7 +472,9 @@ async def parse_document(adapter_id: str, source_text: str, *, prompt: str = IMP
         raise AuthoringImportError("adapter_unavailable")
 
     attempts: list[dict] = []
-    for attempt in range(1, IMPORT_MAX_ATTEMPTS + 1):
+    standard_failures = 0
+    capacity_retries = 0
+    while True:
         workspace = _import_workspace()
         run_diagnostic = None
         try:
@@ -483,19 +486,39 @@ async def parse_document(adapter_id: str, source_text: str, *, prompt: str = IMP
             document = _read_result(workspace)
         except AuthoringImportError as error:
             run_diagnostic = error.diagnostic or run_diagnostic
-            attempts.append(_attempt_diagnostic(attempt, error.code, workspace, run_diagnostic))
-            if error.code not in IMPORT_RETRYABLE_CODES or attempt == IMPORT_MAX_ATTEMPTS:
-                if error.code in IMPORT_RETRYABLE_CODES or run_diagnostic is not None:
-                    _persist_diagnostics(spec.id, attempts, [source_text, prompt])
-                raise
+            attempts.append(_attempt_diagnostic(len(attempts) + 1, error.code, workspace, run_diagnostic))
+            if error.code == capacity_backoff.CAPACITY_ERROR_CODE:
+                # Capacity incidents are upstream outages: retry on the ramp
+                # then steady schedule, without consuming the
+                # invalid_output/process_failed budget, until the outage ends
+                # or the run is cancelled manually.
+                capacity_retries += 1
+                delay = capacity_backoff.capacity_retry_delay(capacity_retries)
+                capacity_backoff.announce_capacity_retry(
+                    scope="parser",
+                    adapter_id=spec.id,
+                    retry=capacity_retries,
+                    delay_seconds=delay,
+                )
+                await asyncio.sleep(delay)
+            else:
+                # Any non-capacity outcome means the model was reached: the
+                # next capacity incident starts a fresh backoff sequence.
+                capacity_retries = 0
+                if error.code not in IMPORT_RETRYABLE_CODES or standard_failures + 1 >= IMPORT_MAX_ATTEMPTS:
+                    if error.code in IMPORT_RETRYABLE_CODES or run_diagnostic is not None:
+                        _persist_diagnostics(spec.id, attempts, [source_text, prompt])
+                    raise
+                standard_failures += 1
         except (OSError, RuntimeError) as error:
-            attempts.append(_attempt_diagnostic(attempt, "process_failed", workspace, run_diagnostic))
-            if attempt == IMPORT_MAX_ATTEMPTS:
+            attempts.append(_attempt_diagnostic(len(attempts) + 1, "process_failed", workspace, run_diagnostic))
+            standard_failures += 1
+            if standard_failures >= IMPORT_MAX_ATTEMPTS:
                 _persist_diagnostics(spec.id, attempts, [source_text, prompt])
                 raise AuthoringImportError("process_failed") from error
         else:
-            attempts.append(_attempt_diagnostic(attempt, "success", workspace, run_diagnostic))
-            if attempt > 1:
+            attempts.append(_attempt_diagnostic(len(attempts) + 1, "success", workspace, run_diagnostic))
+            if len(attempts) > 1:
                 _persist_diagnostics(spec.id, attempts, [source_text, prompt])
             return {
                 **document.model_dump(),

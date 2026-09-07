@@ -186,6 +186,40 @@ class AcpProviderTests(unittest.TestCase):
                         await acp_provider.shutdown_sessions()
         asyncio.run(exercise())
 
+    def test_capacity_message_cannot_be_reported_as_successful_end_turn(self):
+        async def exercise():
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                tree = _FakeTree()
+
+                async def capacity_prompt(connection, **kwargs):
+                    connection.client._emit({
+                        "type": "acp_session_update",
+                        "update": {
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": {"type": "text", "text": "Selected model is at capacity. Please try a different model.\n\n"},
+                        },
+                    })
+                    return PromptResponse(stop_reason="end_turn")
+
+                with patch.object(acp_provider, "start_owned_process", new=AsyncMock(return_value=tree)), patch.object(
+                    acp_provider, "connect_to_agent", side_effect=lambda client, *_: _FakeConnection(client, load=False),
+                ), patch.object(_FakeConnection, "prompt", new=capacity_prompt):
+                    try:
+                        with self.assertRaises(acp_provider.AcpProviderError) as caught:
+                            await acp_provider.run_round(
+                                binary="agent", argv=["acp"], workspace=root,
+                                state_directory=root / "state", env={}, prompt="parse",
+                                round_position=1, adapter_identity="codex-test",
+                                model_id="gpt-5.5", mode_id="agent-full-access",
+                                wall_timeout_seconds=5, log_max_bytes=8192,
+                                on_event=lambda event: None, on_handle=lambda handle: None,
+                            )
+                        self.assertEqual(caught.exception.code, "model_at_capacity")
+                    finally:
+                        await acp_provider.shutdown_sessions()
+        asyncio.run(exercise())
+
     def test_rounds_share_one_live_native_session(self):
         async def exercise():
             with tempfile.TemporaryDirectory() as temporary:
