@@ -78,6 +78,7 @@ def _import_workspace() -> Path:
 
 def _resolved_invocation(spec: AuthoringAdapterSpec, workspace: Path, prompt: str = IMPORT_PROMPT):
     env = {name: os.environ[name] for name in spec.environment_allowlist if name in os.environ}
+    env = authoring_adapters.isolated_codex_environment(spec.id, env)
     try:
         return resolve_command(
             binary=spec.binary,

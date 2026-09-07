@@ -245,6 +245,36 @@ class AuthoringImportAPITests(unittest.TestCase):
         self.assertEqual(observed["mode_id"], "agent")
         close_session.assert_awaited_once_with(observed["state_directory"])
 
+    def test_codex_parser_launch_uses_isolated_plugin_free_home(self):
+        captured = {}
+
+        async def run_round(**kwargs):
+            captured["env"] = kwargs["env"]
+            (kwargs["workspace"] / "draft.json").write_text(
+                json.dumps(self.imported_document()), encoding="utf-8"
+            )
+            return "end_turn"
+
+        spec = dataclasses.replace(
+            self.adapter("codex+fixture-model"), execution_mode="acp_process"
+        )
+        sandbox = Path(self.temporary_directory.name) / "sandbox"
+        with patch.object(authoring_imports.settings, "sandbox_dir", sandbox), patch.object(
+            authoring_imports.authoring_adapters, "get_authoring_adapter_spec", return_value=spec
+        ), patch.object(
+            authoring_imports.authoring_adapters,
+            "authoring_adapter_status",
+            new=AsyncMock(return_value=SimpleNamespace(eligible=True, version="1.0")),
+        ), patch.object(
+            authoring_imports.acp_provider, "run_round", new=run_round
+        ), patch.object(
+            authoring_imports.acp_provider, "close_session", new=AsyncMock()
+        ):
+            asyncio.run(authoring_imports.parse_document(spec.id, "source"))
+
+        self.assertEqual(captured["env"]["CODEX_HOME"], str(sandbox / "codex-home"))
+        self.assertTrue((sandbox / "codex-home").is_dir())
+
     def test_codex_upgrade_failure_is_not_retried_as_missing_output(self):
         spec = dataclasses.replace(self.adapter("fixture-acp"), execution_mode="acp_process")
         sandbox = Path(self.temporary_directory.name) / "sandbox"

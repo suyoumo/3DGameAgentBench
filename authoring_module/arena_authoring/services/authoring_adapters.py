@@ -105,6 +105,31 @@ def _default_isolation_report(spec: AuthoringAdapterSpec) -> IsolationCapability
     return None
 
 
+def isolated_codex_environment(adapter_id: object, env: dict[str, str]) -> dict[str, str]:
+    """Give codex-family harness launches a plugin-free CODEX_HOME.
+
+    Codex loads interactive operator plugins (for example brainstorming skills
+    whose workflow waits for user approval) from its home directory. An
+    unattended arena turn must not follow those workflows, so evaluation
+    launches point CODEX_HOME at a sandbox home that carries only the shared
+    login credential. Operator-facing version probes keep the real home.
+    """
+    if not (isinstance(adapter_id, str) and adapter_id.startswith("codex")):
+        return env
+    home = settings.sandbox_dir / "codex-home"
+    try:
+        home.mkdir(parents=True, exist_ok=True)
+        credential = Path.home() / ".codex" / "auth.json"
+        link = home / "auth.json"
+        if credential.is_file():
+            if link.is_symlink() or link.exists():
+                link.unlink()
+            link.symlink_to(credential)
+    except OSError:
+        return env
+    return {**env, "CODEX_HOME": str(home)}
+
+
 def registered_authoring_adapters() -> tuple[AuthoringAdapterSpec, ...]:
     configured = (*AUTHORING_ADAPTER_SPECS, *load_authoring_adapter_specs(settings.authoring_adapter_config))
     dynamic = dict(_dynamic_model_specs)

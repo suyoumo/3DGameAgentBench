@@ -485,6 +485,7 @@ def _snapshot_invocation(
     if workspace.is_symlink() or not workspace.is_dir():
         raise AuthoringExecutionError("workspace_invalid")
     env = {key: os.environ[key] for key in allowlist if key in os.environ}
+    env = authoring_adapters.isolated_codex_environment(snapshot.get("id"), env)
     session_id_flag = snapshot.get("session_id_flag")
     if native_session_id is not None:
         if not isinstance(session_id_flag, str) or not session_id_flag:

@@ -37,6 +37,36 @@ def _spec(*, adapter_id="fixture", kind="built_in"):
 
 
 class AuthoringAdapterTests(unittest.TestCase):
+    def test_isolated_codex_environment_points_codex_at_plugin_free_home(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            sandbox = Path(temporary) / "sandbox"
+            with patch.object(authoring_adapters.settings, "sandbox_dir", sandbox):
+                isolated = authoring_adapters.isolated_codex_environment(
+                    "codex+gpt-6-astra", {"PATH": "/usr/bin"}
+                )
+                # Idempotent: a second launch must not break on the stale link.
+                isolated = authoring_adapters.isolated_codex_environment(
+                    "codex+gpt-6-astra", isolated
+                )
+            home = sandbox / "codex-home"
+            self.assertEqual(isolated["CODEX_HOME"], str(home))
+            self.assertEqual(isolated["PATH"], "/usr/bin")
+            self.assertTrue(home.is_dir())
+            credential = Path.home() / ".codex" / "auth.json"
+            if credential.is_file():
+                link = home / "auth.json"
+                self.assertTrue(link.is_symlink())
+                self.assertEqual(link.resolve(), credential.resolve())
+            self.assertFalse((home / "plugins").exists())
+
+    def test_isolated_codex_environment_ignores_other_families(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            with patch.object(authoring_adapters.settings, "sandbox_dir", Path(temporary)):
+                for adapter_id in ("opencode+glm-5.2", "kimi+kimi-k3", "cursor+default"):
+                    env = authoring_adapters.isolated_codex_environment(adapter_id, {"PATH": "/usr/bin"})
+                    self.assertEqual(env, {"PATH": "/usr/bin"})
+                self.assertNotIn("CODEX_HOME", authoring_adapters.isolated_codex_environment(None, {}))
+
     def _probe_spec(self, payload: str):
         return replace(_spec(), version_probe_argv=("-c", payload))
 
