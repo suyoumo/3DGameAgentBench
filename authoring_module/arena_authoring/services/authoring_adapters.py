@@ -119,14 +119,21 @@ def isolated_codex_environment(adapter_id: object, env: dict[str, str]) -> dict[
     # Absolute on purpose: the child runs with its own workspace cwd, so a
     # relative CODEX_HOME would resolve against the workspace and fail.
     home = (settings.sandbox_dir / "codex-home").resolve()
+    credential = Path.home() / ".codex" / "auth.json"
+    link = home / "auth.json"
     try:
         home.mkdir(parents=True, exist_ok=True)
-        credential = Path.home() / ".codex" / "auth.json"
-        link = home / "auth.json"
         if credential.is_file():
-            if link.is_symlink() or link.exists():
-                link.unlink()
-            link.symlink_to(credential)
+            try:
+                if link.is_symlink() or link.exists():
+                    link.unlink()
+                link.symlink_to(credential)
+            except OSError:
+                # Windows without symlink privilege cannot link the credential.
+                # Fall back to copying it; a copy can go stale after a token
+                # refresh, so re-copy on every launch when the bytes differ.
+                if not link.is_file() or link.read_bytes() != credential.read_bytes():
+                    shutil.copy2(credential, link)
     except OSError:
         return env
     return {**env, "CODEX_HOME": str(home)}

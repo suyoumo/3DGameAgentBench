@@ -37,10 +37,21 @@ def _spec(*, adapter_id="fixture", kind="built_in"):
 
 
 class AuthoringAdapterTests(unittest.TestCase):
+    @staticmethod
+    def _fake_credential_home(root: Path) -> Path:
+        credential = root / ".codex" / "auth.json"
+        credential.parent.mkdir(parents=True)
+        credential.write_text('{"token": "fixture"}', encoding="utf-8")
+        return credential
+
     def test_isolated_codex_environment_points_codex_at_plugin_free_home(self):
         with tempfile.TemporaryDirectory() as temporary:
-            sandbox = Path(temporary) / "sandbox"
-            with patch.object(authoring_adapters.settings, "sandbox_dir", sandbox):
+            root = Path(temporary)
+            credential = self._fake_credential_home(root)
+            sandbox = root / "sandbox"
+            with patch.object(authoring_adapters.settings, "sandbox_dir", sandbox), patch.object(
+                Path, "home", return_value=root
+            ):
                 isolated = authoring_adapters.isolated_codex_environment(
                     "codex+gpt-6-astra", {"PATH": "/usr/bin"}
                 )
@@ -52,12 +63,37 @@ class AuthoringAdapterTests(unittest.TestCase):
             self.assertEqual(isolated["CODEX_HOME"], str(home))
             self.assertEqual(isolated["PATH"], "/usr/bin")
             self.assertTrue(home.is_dir())
-            credential = Path.home() / ".codex" / "auth.json"
-            if credential.is_file():
-                link = home / "auth.json"
-                self.assertTrue(link.is_symlink())
+            link = home / "auth.json"
+            # Symlink is preferred; platforms without the privilege (plain
+            # Windows) transparently take the copy fallback instead.
+            if link.is_symlink():
                 self.assertEqual(link.resolve(), credential.resolve())
+            else:
+                self.assertEqual(link.read_bytes(), credential.read_bytes())
             self.assertFalse((home / "plugins").exists())
+
+    def test_isolated_codex_environment_copies_credential_when_symlink_unavailable(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            credential = self._fake_credential_home(root)
+            sandbox = root / "sandbox"
+
+            def isolated_launch():
+                with patch.object(authoring_adapters.settings, "sandbox_dir", sandbox), patch.object(
+                    Path, "home", return_value=root
+                ), patch.object(Path, "symlink_to", side_effect=OSError("privilege required")):
+                    return authoring_adapters.isolated_codex_environment("codex+fixture", {})
+
+            isolated = isolated_launch()
+            home = (sandbox / "codex-home").resolve()
+            self.assertEqual(isolated["CODEX_HOME"], str(home))
+            copy = home / "auth.json"
+            self.assertFalse(copy.is_symlink())
+            self.assertEqual(copy.read_bytes(), credential.read_bytes())
+            # A rotated token must be re-copied on the next launch.
+            credential.write_text('{"token": "rotated"}', encoding="utf-8")
+            isolated_launch()
+            self.assertEqual(copy.read_bytes(), credential.read_bytes())
 
     def test_isolated_codex_environment_resolves_relative_sandbox_dir(self):
         # The child codex process runs with the round workspace as its cwd, so
