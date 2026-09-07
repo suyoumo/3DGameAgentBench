@@ -688,21 +688,19 @@ class TaskAuthoringTests(unittest.TestCase):
         self.assertEqual(points[1]["operation"], "")
         self.assertEqual(points[1]["expected_result"], "")
 
-    def test_round_and_scoring_point_controls_are_exposed_without_drag_only_ui(self):
+    def test_round_controls_remain_without_scoring_editor(self):
         source = (REPOSITORY_ROOT / "arena_authoring" / "static" / "app.js").read_text(encoding="utf-8")
         for name in [
             "insertRound",
             "moveRound",
             "duplicateRound",
             "deleteRound",
-            "addScoringPoint",
-            "deleteScoringPoint",
             "renderRoundRail",
             "renderRoundEditor",
-            "renderScoringPoints",
         ]:
             self.assertIn(f"function {name}", source)
         self.assertNotIn("dragstart", source)
+        self.assertNotIn("function renderScoringPoints", source)
 
     @staticmethod
     def validation_document(round_count: int = 5) -> dict:
@@ -746,85 +744,37 @@ class TaskAuthoringTests(unittest.TestCase):
             codes,
             sorted(codes, key=lambda code: codes.index(code)),
         )
-        self.assertTrue({
-            "round_count", "turn_type", "missing_prompt", "missing_expected_result",
-            "duplicate_point_id", "prompt_absent", "absence_requires_remove",
-        }.issubset(codes))
-        duplicate = next(issue for issue in first.json() if issue["code"] == "duplicate_point_id")
-        self.assertEqual(len(duplicate["locations"]), 2)
-        self.assertEqual(duplicate["field"], "point_id")
+        self.assertEqual(codes, ["round_count", "turn_type", "missing_prompt"])
 
-    def test_absence_category_allows_modify_and_remove_only(self):
-        for turn_type, expected_error in (
-            ("modify", False),
-            ("remove", False),
-            ("build", True),
-            ("add", True),
-        ):
-            with self.subTest(turn_type=turn_type):
-                document = self.validation_document()
-                document["rounds"][-1]["turn_type"] = turn_type
-
-                validation = self.client.post("/api/drafts/validate", json=document)
-
-                self.assertEqual(validation.status_code, 200, validation.text)
-                self.assertEqual(
-                    "absence_requires_remove" in [issue["code"] for issue in validation.json()],
-                    expected_error,
-                )
-
-    def test_invalid_category_is_located_and_never_ready(self):
+    def test_legacy_scoring_points_do_not_block_tasks(self):
         document = self.validation_document()
-        document["rounds"][2]["scoring_points"][0]["category"] = "unknown"
-
+        for round_item in document["rounds"]:
+            round_item["scoring_points"] = [{
+                "point_id": "duplicate", "category": None,
+                "operation": "", "expected_result": "",
+            }]
         validation = self.client.post("/api/drafts/validate", json=document)
-        self.assertEqual(validation.status_code, 200, validation.text)
-        invalid = [issue for issue in validation.json() if issue["code"] == "invalid_category"]
-        self.assertEqual(len(invalid), 1)
-        self.assertEqual(invalid[0]["field"], "category")
-        self.assertEqual(invalid[0]["round_position"], 3)
-        self.assertEqual(invalid[0]["scoring_point_position"], 1)
-
+        self.assertEqual(validation.status_code, 200)
+        self.assertEqual(validation.json(), [])
         draft = self.create_default_draft()
-        persisted = {**document, "base_revision": draft["revision"]}
-        persisted["rounds"][0]["id"] = draft["rounds"][0]["id"]
-        rejected = self.client.put(f"/api/drafts/{draft['id']}/snapshot", json=persisted)
-        self.assertEqual(rejected.status_code, 422, rejected.text)
-        reopened = self.client.get(f"/api/drafts/{draft['id']}").json()
-        self.assertEqual(reopened["revision"], draft["revision"])
-        self.assertNotEqual(reopened["validation_status"], "ready")
+        saved = self.client.put(f"/api/drafts/{draft['id']}/snapshot", json={
+            **document, "base_revision": draft["revision"],
+        })
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()["validation_status"], "ready")
+        self.assertEqual(saved.json()["rounds"][0]["scoring_points"][0]["point_id"], "duplicate")
 
-    def test_advisory_category_null_blank_and_omitted_are_located(self):
-        for label, value in (("null", None), ("blank", ""), ("omitted", None)):
-            with self.subTest(category=label):
-                document = self.validation_document()
-                point = document["rounds"][2]["scoring_points"][0]
-                if label == "omitted":
-                    del point["category"]
-                else:
-                    point["category"] = value
-
-                response = self.client.post("/api/drafts/validate", json=document)
-
-                self.assertEqual(response.status_code, 200, response.text)
-                issues = [issue for issue in response.json() if issue["code"] == "invalid_category"]
-                self.assertEqual(len(issues), 1)
-                self.assertEqual(issues[0]["field"], "category")
-                self.assertEqual(issues[0]["round_position"], 3)
-                self.assertEqual(issues[0]["scoring_point_position"], 1)
-
+    def test_prompt_only_draft_saves_as_ready(self):
+        document = self.validation_document()
+        for round_item in document["rounds"]:
+            del round_item["scoring_points"]
         draft = self.create_default_draft()
-        invalid_snapshot = self.validation_document()
-        invalid_snapshot["base_revision"] = draft["revision"]
-        invalid_snapshot["rounds"][0]["id"] = draft["rounds"][0]["id"]
-        invalid_snapshot["rounds"][0]["scoring_points"][0]["category"] = "unknown"
-        before_history = self.client.get(f"/api/drafts/{draft['id']}/history").json()
-
-        rejected = self.client.put(f"/api/drafts/{draft['id']}/snapshot", json=invalid_snapshot)
-
-        self.assertEqual(rejected.status_code, 422, rejected.text)
-        self.assertEqual(self.client.get(f"/api/drafts/{draft['id']}").json()["revision"], draft["revision"])
-        self.assertEqual(self.client.get(f"/api/drafts/{draft['id']}/history").json(), before_history)
+        saved = self.client.put(f"/api/drafts/{draft['id']}/snapshot", json={
+            **document, "base_revision": draft["revision"],
+        })
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()["validation_status"], "ready")
+        self.assertTrue(all(not row["scoring_points"] for row in saved.json()["rounds"]))
 
     def test_round_count_boundaries_are_advisory(self):
         for count, expected_issue in ((4, True), (5, False), (12, False), (13, True)):
@@ -842,52 +792,14 @@ class TaskAuthoringTests(unittest.TestCase):
             saved = self.client.put(f"/api/drafts/{draft['id']}/snapshot", json=payload)
             self.assertEqual(saved.status_code, 200, saved.text)
 
-    def test_rubric_prompt_normalization_precision(self):
-        document = self.validation_document()
-        document["rounds"][0]["prompt"] = "Use FULLWIDTH ＡＢＣ and review   visible   result."
-        document["rounds"][0]["scoring_points"][0]["operation"] = "fullwidth abc"
-        document["rounds"][0]["scoring_points"][0]["expected_result"] = "VISIBLE result"
-        equivalent = self.client.post("/api/drafts/validate", json=document)
-        self.assertEqual(equivalent.status_code, 200, equivalent.text)
-        self.assertNotIn("prompt_absent", [issue["code"] for issue in equivalent.json()])
-
-        document["rounds"][0]["scoring_points"][0]["expected_result"] = "genuinely absent"
-        absent = self.client.post("/api/drafts/validate", json=document)
-        self.assertEqual(absent.status_code, 200, absent.text)
-        issue = next(issue for issue in absent.json() if issue["code"] == "prompt_absent")
-        self.assertEqual(issue["field"], "expected_result")
-        self.assertEqual(issue["round_position"], 1)
-
-    def test_prompt_absent_is_a_warning_and_draft_stays_ready(self):
-        document = self.validation_document()
-        document["rounds"][0]["scoring_points"][0]["expected_result"] = "genuinely absent"
-
-        validation = self.client.post("/api/drafts/validate", json=document)
-
-        self.assertEqual(validation.status_code, 200, validation.text)
-        self.assertEqual([issue["code"] for issue in validation.json()], ["prompt_absent"])
-        self.assertEqual(validation.json()[0]["severity"], "warning")
-
-        draft = self.create_default_draft()
-        payload = {**document, "base_revision": draft["revision"]}
-        payload["rounds"][0]["id"] = draft["rounds"][0]["id"]
-        saved = self.client.put(f"/api/drafts/{draft['id']}/snapshot", json=payload)
-
-        self.assertEqual(saved.status_code, 200, saved.text)
-        self.assertEqual(saved.json()["validation_status"], "ready")
-        self.assertEqual(
-            [(issue["code"], issue["severity"]) for issue in saved.json()["issues"]],
-            [("prompt_absent", "warning")],
-        )
-
     def test_blocking_issue_keeps_draft_incomplete(self):
         document = self.validation_document()
-        document["rounds"][1]["scoring_points"][0]["operation"] = ""
+        document["rounds"][1]["prompt"] = ""
 
         validation = self.client.post("/api/drafts/validate", json=document)
 
         self.assertEqual(validation.status_code, 200, validation.text)
-        blocking = [issue for issue in validation.json() if issue["code"] == "missing_operation"]
+        blocking = [issue for issue in validation.json() if issue["code"] == "missing_prompt"]
         self.assertEqual(len(blocking), 1)
         self.assertEqual(blocking[0]["severity"], "error")
 
@@ -1185,7 +1097,7 @@ def _probe_18(case: TaskAuthoringTests):
     case.assertNotIn("prompt_absent", [issue["code"] for issue in equivalent])
     document["rounds"][0]["scoring_points"][0]["expected_result"] = "genuinely absent"
     absent = case.client.post("/api/drafts/validate", json=document).json()
-    case.assertIn("prompt_absent", [issue["code"] for issue in absent])
+    case.assertEqual(absent, [])
     return _probe_result(authored_prompt=original)
 
 

@@ -70,7 +70,7 @@ _model_catalog_lock = asyncio.Lock()
 _zcode_status_cache: dict[tuple[object, ...], tuple[float, object]] = {}
 _zcode_status_locks: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
 MODEL_CATALOG_REPLACES_PRESETS = {
-    "qwencli", "opencode", "qodercli", "qoderclicn", "codex", "codex-acp", "opencode-acp",
+    "qwencli", "opencode", "qodercli", "qoderclicn", "codex", "opencode-acp",
 }
 
 
@@ -614,8 +614,6 @@ async def _refresh_authoring_model_specs(*, force_refresh: bool = False) -> dict
             discovered[family] = _model_specs_from_choices(by_family[family], raw[family])
     if "codex" in raw:
         discovered["codex"] = _model_specs_from_choices(by_family["codex"], raw["codex"])
-        if "codex-acp" in by_family:
-            discovered["codex-acp"] = _acp_specs_from_choices(by_family["codex-acp"], raw["codex"])
     if "deepseek-harness" in raw:
         discovered["deepseek-harness"] = raw["deepseek-harness"]
     if "cursor-backend" in raw:
@@ -639,7 +637,10 @@ async def refresh_authoring_model_specs(*, force_refresh: bool = False) -> dict[
 
 
 def get_authoring_adapter_spec(adapter_id: str) -> AuthoringAdapterSpec | None:
-    return next((spec for spec in registered_authoring_adapters() if spec.id == adapter_id), None)
+    canonical_id = adapter_id.replace("codex-acp+", "codex+", 1) if adapter_id.startswith("codex-acp+") else adapter_id
+    spec = next((spec for spec in registered_authoring_adapters() if spec.id == canonical_id), None)
+    # Keep persisted lane/session identities readable without advertising a second family.
+    return replace(spec, id=adapter_id) if spec is not None and canonical_id != adapter_id else spec
 
 
 async def _read_limited(stream, limit: int = PROBE_OUTPUT_BYTES) -> bytes:

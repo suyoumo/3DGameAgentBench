@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Arena 造题器</title>
-    <link rel="stylesheet" href="./style.css">
+    <link rel="stylesheet" href="./style.css?v=tasks-only">
 </head>
 <body>
     <header>
@@ -24,13 +24,13 @@
             <div class="authoring-tabs" role="tablist" aria-label="构建题目步骤">
                 <button type="button" id="authoring-task-tab" class="authoring-tab is-active" role="tab" aria-selected="true" aria-controls="authoring-task-panel">
                     <span class="authoring-tab-index">01</span>
-                    <span><strong>轮次任务</strong><small>输入每轮需求与人工评分点</small></span>
+                    <span><strong>轮次任务</strong><small>输入每轮需求</small></span>
                 </button>
                 <button type="button" id="authoring-build-tab" class="authoring-tab" role="tab" aria-selected="false" aria-controls="authoring-build-panel" tabindex="-1">
                     <span class="authoring-tab-index">02</span>
                     <span><strong>Harness 构建与试玩</strong><small>逐轮生成并打开每个 Checkpoint</small></span>
                 </button>
-                <button type="button" id="authoring-review-tab" class="authoring-tab" role="tab" aria-selected="false" aria-controls="authoring-review-panel" tabindex="-1">
+                <button type="button" id="authoring-review-tab" class="authoring-tab hidden" role="tab" aria-selected="false" aria-controls="authoring-review-panel" tabindex="-1">
                     <span class="authoring-tab-index">03</span>
                     <span><strong>人工复核</strong><small>试玩 Checkpoint 并记录人工结论</small></span>
                 </button>
@@ -49,7 +49,7 @@
             <div id="draft-dialog" class="draft-dialog-host" aria-live="polite"></div>
         </section>
     </main>
-    <script src="./app.js"></script>
+    <script src="./app.js?v=tasks-only"></script>
     <script src="./authoring_batch.js"></script>
 </body>
 </html>

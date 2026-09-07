@@ -56,5 +56,8 @@ class TokenUsageTests(unittest.TestCase):
 
         self.assertIn("gpt-6-astra", get_harness_spec("codex+gpt-6-astra").args_template)
         specs = {spec.id: spec for spec in AUTHORING_ADAPTER_SPECS}
-        for name in ("codex+gpt-6-astra", "codex-acp+gpt-6-astra"):
-            self.assertEqual(specs[name].acp_model_id, "gpt-6-astra")
+        self.assertEqual(specs["codex+gpt-6-astra"].acp_model_id, "gpt-6-astra")
+        self.assertFalse(any(name.startswith("codex-acp+") for name in specs))
+        from arena_authoring.services.authoring_adapters import get_authoring_adapter_spec
+        legacy = get_authoring_adapter_spec("codex-acp+gpt-6-astra")
+        self.assertEqual(legacy.acp_model_id, "gpt-6-astra")

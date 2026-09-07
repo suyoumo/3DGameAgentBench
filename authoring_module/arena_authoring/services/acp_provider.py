@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 from pathlib import Path
 from typing import Any, Callable
 
@@ -258,7 +259,32 @@ async def run_round(
                 fresh_session=fresh_session,
             )
             _SESSIONS[key] = session
-        session.client.set_event_sink(on_event)
+        turn_error = None
+
+        def record_event(event: dict) -> None:
+            nonlocal turn_error
+            # Codex ACP may report an API failure as a text chunk, then return
+            # end_turn. Preserve that failure instead of accepting an empty build.
+            update = event.get("update") or {}
+            if event.get("type") == "acp_session_update" and isinstance(update, dict):
+                content = update.get("content") or {}
+                if isinstance(content, dict) and content.get("type") == "text":
+                    try:
+                        payload = json.loads(content.get("text", ""))
+                    except (ValueError, TypeError):
+                        payload = None
+                    if isinstance(payload, dict) and payload.get("type") == "error":
+                        error = payload.get("error")
+                        if isinstance(error, dict):
+                            message = error.get("message", "")
+                            turn_error = (
+                                "codex_upgrade_required"
+                                if isinstance(message, str) and "requires a newer version of Codex" in message
+                                else "process_failed"
+                            )
+            on_event(event)
+
+        session.client.set_event_sink(record_event)
         handle = AcpRunHandle(session)
         on_handle(handle)
         result = await asyncio.wait_for(
@@ -271,6 +297,8 @@ async def run_round(
             "stop_reason": result.stop_reason,
             "usage": result.usage.model_dump(mode="json", by_alias=True) if result.usage is not None else None,
         })
+        if turn_error is not None:
+            raise AcpProviderError(turn_error)
         if result.stop_reason == "cancelled":
             raise AcpProviderError("process_failed")
         session.round_position = round_position

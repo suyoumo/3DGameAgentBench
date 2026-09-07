@@ -61,7 +61,7 @@ class AuthoringImportRound(BaseModel):
 
     turn_type: Literal["build", "add", "modify", "remove"]
     prompt: str = Field(min_length=1, max_length=200_000)
-    scoring_points: list[AuthoringImportScoringPoint] = Field(min_length=1, max_length=200)
+    scoring_points: list[AuthoringImportScoringPoint] = Field(default_factory=list, max_length=200)
 
 
 class AuthoringImportDocument(BaseModel):

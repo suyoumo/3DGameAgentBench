@@ -37,22 +37,14 @@ Write exactly one result file at ./draft.json. The file must be UTF-8 JSON with 
     {
       "turn_type": "build|add|modify|remove",
       "prompt": "the complete user request for this round, without its scoring table",
-      "scoring_points": [
-        {
-          "point_id": "globally unique stable ID",
-          "category": "new|regression|absence",
-          "operation": "what the reviewer does or inspects",
-          "expected_result": "the observable passing result"
-        }
-      ]
+      "scoring_points": []
     }
   ]
 }
 
-Keep 5 to 12 ordered rounds and at least one scoring point per round. Preserve source meaning and
+Keep 5 to 12 ordered rounds. Leave scoring_points empty; only extract the round tasks. Preserve source meaning and
 specific numbers; do not invent requirements. Use build for the first construction, add for new
-behavior, modify for changed behavior, and remove only when the round removes behavior. Use
-absence only in a remove round. Scoring point IDs must be unique across the whole draft. Do not
+behavior, modify for changed behavior, and remove only when the round removes behavior. Do not
 include markdown fences or any keys not shown above. Do not modify source.md.
 """
 
@@ -141,7 +133,10 @@ async def _run_acp_adapter(spec: AuthoringAdapterSpec, workspace: Path, prompt: 
             on_handle=lambda _handle: None,
         )
     except acp_provider.AcpProviderError as error:
-        error_code = "timed_out" if error.code == "wall_timeout" else "process_failed"
+        error_code = (
+            "codex_upgrade_required" if error.code == "codex_upgrade_required"
+            else "timed_out" if error.code == "wall_timeout" else "process_failed"
+        )
     finally:
         await acp_provider.close_session(state_directory)
 

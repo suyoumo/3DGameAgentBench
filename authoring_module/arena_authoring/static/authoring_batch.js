@@ -65,6 +65,7 @@ const API = window.ARENA_AUTHORING_API_BASE || '.';
             source_payload_quota: '某个游戏的附件超过安全配额。',
             source_path_invalid: '输入目录包含符号链接或越界路径。',
             parser_adapter_unavailable: '解析 Harness 当前不可用。',
+            codex_upgrade_required: 'Codex 版本过旧，无法使用所选模型；请更新 Codex ACP 后重试。',
             target_adapter_unavailable: '至少一个目标 Harness 当前不可用。',
             target_already_active: '相同游戏与 Harness 已经在另一个批次中运行。',
         };
@@ -373,7 +374,7 @@ const API = window.ARENA_AUTHORING_API_BASE || '.';
                 element('td', '', target.game_key),
                 element('td', '', target.adapter_id),
                 element('td', '', `${target.current_round}/${target.total_rounds}`),
-                element('td', '', target.error_code ? `${STATUS_LABELS[target.status] || target.status} · ${target.error_code}` : (STATUS_LABELS[target.status] || target.status)),
+                element('td', '', target.error_code ? `${STATUS_LABELS[target.status] || target.status} · ${target.error_code === 'codex_upgrade_required' ? errorMessage(target.error_code) : target.error_code}` : (STATUS_LABELS[target.status] || target.status)),
             );
             body.appendChild(row);
         });

@@ -124,6 +124,8 @@ class ArenaAcpClient(Client):
         raise RequestError.method_not_found(method)
 
     async def ext_notification(self, method: str, params: dict) -> None:
+        if method == "auth/status_update":
+            return
         raise RequestError.method_not_found(method)
 
     def on_connect(self, conn) -> None:

@@ -2,10 +2,10 @@
 
 这是从 3DGameAgentBench 拆出的独立长程 Three.js 造题器，包含：
 
-- 5–12 轮任务草稿、评分点和版本历史；
+- 5–12 轮任务草稿和版本历史；当前只需填写每轮需求，无需评分点；
 - LLM 智能导入与任务包导入/导出；
 - Harness 探测、Build、Checkpoint、重试/续跑/重建；
-- 浏览器 Checkpoint 试玩和人工 `pass / fail / untested` 复核；
+- 浏览器 Checkpoint 试玩；
 - 单题及批量 CLI。
 
 ACP、命令解析和进程树管理都包含在本目录内；单独复制或发布 `authoring_module/`
@@ -58,8 +58,8 @@ CLI 最终汇总替代中间消息计数，重试调用的消耗累计。未返�
 `status: "unavailable"`，未知字段为 `null`，不按零消耗处理。
 缓存和推理字段是明细，不再次加到总数；上下文窗口占用不作为消耗统计。
 
-GPT-6 的 Harness ID 为 `codex+gpt-6-astra`；造题器也提供
-`codex-acp+gpt-6-astra`，均使用模型 `gpt-6-astra`。
+GPT-6 的 Harness ID 为 `codex+gpt-6-astra`，使用模型 `gpt-6-astra`。
+造题器统一显示 Codex，内部使用 ACP；旧 `codex-acp+…` ID 继续兼容。
 
 ## 多轮产物契约
 

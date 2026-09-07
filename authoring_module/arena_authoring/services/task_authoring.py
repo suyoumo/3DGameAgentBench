@@ -1,6 +1,4 @@
 ﻿import logging
-import re
-import unicodedata
 from datetime import datetime, timezone
 
 from sqlalchemy import select, update
@@ -24,8 +22,6 @@ log = logging.getLogger(__name__)
 
 DEFAULT_DRAFT_TITLE = "未命名任务"
 VALID_TURN_TYPES = {"build", "add", "modify", "remove"}
-VALID_POINT_CATEGORIES = {"new", "regression", "absence"}
-WARNING_ISSUE_CODES = frozenset({"prompt_absent"})
 
 
 class DraftConflict(Exception):
@@ -76,11 +72,6 @@ def _issues(draft: DraftTask) -> list[dict]:
     return issues
 
 
-def normalize_rubric_text(value: str) -> str:
-    """Normalize only for advisory comparison; authored text is never rewritten."""
-    return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", value).casefold()).strip()
-
-
 def _issue_location(round_item, round_position: int, point=None, point_position: int | None = None, field: str = "") -> dict:
     location = f"第 {round_position} 轮"
     if point is not None:
@@ -105,7 +96,6 @@ def validate_draft_snapshot(payload: DraftDocumentPayload) -> list[dict]:
             "field": "rounds", "locations": [],
         })
 
-    point_ids: dict[str, list[dict]] = {}
     for round_position, round_item in enumerate(payload.rounds, start=1):
         round_location = _issue_location(round_item, round_position, field="turn_type")
         if round_item.turn_type not in VALID_TURN_TYPES:
@@ -113,39 +103,6 @@ def validate_draft_snapshot(payload: DraftDocumentPayload) -> list[dict]:
         if not round_item.prompt.strip():
             prompt_location = _issue_location(round_item, round_position, field="prompt")
             issues.append({**prompt_location, "code": "missing_prompt", "message": "本轮用户需求为空", "locations": [prompt_location]})
-        prompt_text = normalize_rubric_text(round_item.prompt)
-        for point_position, point in enumerate(round_item.scoring_points, start=1):
-            base_location = _issue_location(round_item, round_position, point, point_position)
-            if point.category not in VALID_POINT_CATEGORIES:
-                location = {**base_location, "field": "category"}
-                issues.append({**location, "code": "invalid_category", "message": "评分点类别无效", "locations": [location]})
-            if not point.operation.strip():
-                location = {**base_location, "field": "operation"}
-                issues.append({**location, "code": "missing_operation", "message": "操作为空", "locations": [location]})
-            if not point.expected_result.strip():
-                location = {**base_location, "field": "expected_result"}
-                issues.append({**location, "code": "missing_expected_result", "message": "预期可观察结果为空", "locations": [location]})
-            if point.category == "absence" and round_item.turn_type not in {"modify", "remove"}:
-                location = {**base_location, "field": "category"}
-                issues.append({**location, "code": "absence_requires_remove", "message": "要求缺席仅可用于 modify 或 remove 轮", "locations": [location]})
-            for field in ("operation", "expected_result"):
-                value = getattr(point, field)
-                if value.strip() and normalize_rubric_text(value) not in prompt_text:
-                    location = {**base_location, "field": field}
-                    issues.append({**location, "code": "prompt_absent", "message": f"{field} 未在本轮提示词中说明", "locations": [location]})
-            if point.point_id:
-                point_ids.setdefault(point.point_id, []).append({**base_location, "field": "point_id"})
-
-    for point_id, locations in point_ids.items():
-        if len(locations) > 1:
-            first = locations[0]
-            issues.append({
-                **first,
-                "code": "duplicate_point_id",
-                "message": f"评分点 ID 重复：{point_id}",
-                "locations": locations,
-            })
-
     field_order = {"rounds": 0, "turn_type": 1, "prompt": 2, "point_id": 3, "category": 4, "operation": 5, "expected_result": 6}
     ordered = sorted(
         issues,
@@ -157,7 +114,7 @@ def validate_draft_snapshot(payload: DraftDocumentPayload) -> list[dict]:
         ),
     )
     for issue in ordered:
-        issue["severity"] = "warning" if issue["code"] in WARNING_ISSUE_CODES else "error"
+        issue["severity"] = "error"
     return ordered
 
 

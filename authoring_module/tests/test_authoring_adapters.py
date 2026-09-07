@@ -376,7 +376,7 @@ claude-opus-5-thinking-high - Duplicate
 
         expected_families = {
             "builtin-python", "qwencli", "opencode", "qodercli", "qoderclicn", "codex",
-            "codex-acp", "opencode-acp", "cursor", "cursor-backend", "kimi", "deepseek-harness", "geminicli",
+            "opencode-acp", "cursor", "cursor-backend", "kimi", "deepseek-harness", "geminicli",
             "grokbuild", "folder-draft", "zcode",
         }
         observed_families = {spec.id.split("+", 1)[0] for spec in AUTHORING_ADAPTER_SPECS}
@@ -407,7 +407,7 @@ claude-opus-5-thinking-high - Duplicate
     def test_acp_adapters_are_separate_pinned_authoring_choices(self):
         from arena_authoring.config import AUTHORING_ADAPTER_SPECS, CODEX_ACP_PACKAGE
 
-        codex = next(spec for spec in AUTHORING_ADAPTER_SPECS if spec.id == "codex-acp+gpt-5.6-sol")
+        codex = next(spec for spec in AUTHORING_ADAPTER_SPECS if spec.id == "codex+gpt-5.6-sol")
         self.assertEqual(codex.execution_mode, "acp_process")
         self.assertEqual(codex.binary, "npx")
         self.assertEqual(codex.argv, ("--yes", CODEX_ACP_PACKAGE))
@@ -464,7 +464,7 @@ claude-opus-5-thinking-high - Duplicate
     def test_acp_npx_shim_resolves_to_owned_node_process_without_a_shell(self):
         from arena_authoring.config import AUTHORING_ADAPTER_SPECS
 
-        acp = next(spec for spec in AUTHORING_ADAPTER_SPECS if spec.id == "codex-acp+gpt-5.6-sol")
+        acp = next(spec for spec in AUTHORING_ADAPTER_SPECS if spec.id == "codex+gpt-5.6-sol")
         binary, argv = authoring_adapters.resolve_authoring_command(
             acp.binary,
             acp.argv,

@@ -143,7 +143,7 @@ MODELHUB_GEMINI_ENV = GEMINI_TRUSTED_ENV + (
     "ARENA_GEMINI_CONFIG_DIR",
 )
 
-CODEX_ACP_PACKAGE = "@agentclientprotocol/codex-acp@1.6.2"
+CODEX_ACP_PACKAGE = "@agentclientprotocol/codex-acp@1.10.0"
 ZCODE_CLI_BINARY = os.environ.get(
     "ARENA_ZCODE_CLI",
     "/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs",
@@ -616,45 +616,9 @@ HARNESS_DEFINITIONS: tuple[HarnessDefinition, ...] = (
     _definition("qoderclicn+default", "QoderCLI-CN + Default Model", "qoderclicn", ("--print", "--dangerously-skip-permissions"), "argv_append", authoring=_native_cli_session_profile(("--print", "--dangerously-skip-permissions"), policy="local-trusted-qoder")),
     _definition("qoderclicn+qwen3.7-max", "QoderCLI-CN + Qwen3.7-Max", "qoderclicn", ("--print", "--dangerously-skip-permissions", "-m", "Qwen3.7-Max"), "argv_append", authoring=_native_cli_session_profile(("--print", "--dangerously-skip-permissions", "-m", "Qwen3.7-Max"), policy="local-trusted-qoder")),
     _codex_definition("codex+gpt-6-astra", "Codex + GPT-6-Astra", "gpt-6-astra"),
-    _acp_definition(
-        "codex-acp+gpt-6-astra",
-        "Codex ACP + GPT-6-Astra",
-        "npx",
-        ("--yes", CODEX_ACP_PACKAGE),
-        "gpt-6-astra",
-        version_probe_argv=("--yes", CODEX_ACP_PACKAGE, "--version"),
-        mode_id="agent-full-access",
-    ),
     _codex_definition("codex+gpt-5.6-sol", "Codex + GPT-5.6-Sol", "gpt-5.6-sol"),
     _codex_definition("codex+gpt-5.6-terra", "Codex + GPT-5.6-Terra", "gpt-5.6-terra"),
     _codex_definition("codex+gpt-5.5", "Codex + GPT-5.5", "gpt-5.5"),
-    _acp_definition(
-        "codex-acp+gpt-5.6-sol",
-        "Codex ACP + GPT-5.6-Sol",
-        "npx",
-        ("--yes", CODEX_ACP_PACKAGE),
-        "gpt-5.6-sol",
-        version_probe_argv=("--yes", CODEX_ACP_PACKAGE, "--version"),
-        mode_id="agent-full-access",
-    ),
-    _acp_definition(
-        "codex-acp+gpt-5.6-terra",
-        "Codex ACP + GPT-5.6-Terra",
-        "npx",
-        ("--yes", CODEX_ACP_PACKAGE),
-        "gpt-5.6-terra",
-        version_probe_argv=("--yes", CODEX_ACP_PACKAGE, "--version"),
-        mode_id="agent-full-access",
-    ),
-    _acp_definition(
-        "codex-acp+gpt-5.5",
-        "Codex ACP + GPT-5.5",
-        "npx",
-        ("--yes", CODEX_ACP_PACKAGE),
-        "gpt-5.5",
-        version_probe_argv=("--yes", CODEX_ACP_PACKAGE, "--version"),
-        mode_id="agent-full-access",
-    ),
     _acp_definition("opencode-acp+glm-5.2", "OpenCode ACP + GLM-5.2", "opencode", ("acp",), "zhipuai-coding-plan/glm-5.2"),
     _acp_definition("opencode-acp+minimax-m3", "OpenCode ACP + MiniMax-M3", "opencode", ("acp",), "minimax-cn-coding-plan/MiniMax-M3"),
     _acp_definition("opencode-acp+step-3.7-flash", "OpenCode ACP + Step-3.7-Flash", "opencode", ("acp",), "stepfun/step-3.7-flash"),

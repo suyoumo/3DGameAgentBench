@@ -19,6 +19,20 @@ from arena_authoring.services import authoring_imports
 
 
 class AuthoringImportAPITests(unittest.TestCase):
+    def test_import_result_accepts_missing_or_empty_scoring_points(self):
+        for omitted in (True, False):
+            with self.subTest(omitted=omitted):
+                document = self.imported_document()
+                for row in document["rounds"]:
+                    if omitted:
+                        del row["scoring_points"]
+                    else:
+                        row["scoring_points"] = []
+                workspace = Path(self.temporary_directory.name)
+                (workspace / "draft.json").write_text(json.dumps(document), encoding="utf-8")
+                imported = authoring_imports._read_result(workspace)
+                self.assertTrue(all(not row.scoring_points for row in imported.rounds))
+
     def setUp(self):
         self.temporary_directory = tempfile.TemporaryDirectory()
         database_path = Path(self.temporary_directory.name) / "authoring-import.db"
@@ -230,6 +244,23 @@ class AuthoringImportAPITests(unittest.TestCase):
         self.assertEqual(observed["model_id"], "fixture-model")
         self.assertEqual(observed["mode_id"], "agent")
         close_session.assert_awaited_once_with(observed["state_directory"])
+
+    def test_codex_upgrade_failure_is_not_retried_as_missing_output(self):
+        spec = dataclasses.replace(self.adapter("fixture-acp"), execution_mode="acp_process")
+        sandbox = Path(self.temporary_directory.name) / "sandbox"
+        with patch.object(authoring_imports.settings, "sandbox_dir", sandbox), patch.object(
+            authoring_imports.authoring_adapters, "get_authoring_adapter_spec", return_value=spec,
+        ), patch.object(
+            authoring_imports.authoring_adapters, "authoring_adapter_status",
+            new=AsyncMock(return_value=SimpleNamespace(eligible=True, version="1.0")),
+        ), patch.object(
+            authoring_imports.acp_provider, "run_round",
+            new=AsyncMock(side_effect=authoring_imports.acp_provider.AcpProviderError("codex_upgrade_required")),
+        ) as run, patch.object(authoring_imports.acp_provider, "close_session", new=AsyncMock()):
+            with self.assertRaises(authoring_imports.AuthoringImportError) as caught:
+                asyncio.run(authoring_imports.parse_document(spec.id, "source"))
+            self.assertEqual(caught.exception.code, "codex_upgrade_required")
+            self.assertEqual(run.await_count, 1)
 
     def test_parser_retries_invalid_output_then_returns_valid_document(self):
         workspaces = []

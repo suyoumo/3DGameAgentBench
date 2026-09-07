@@ -64,22 +64,15 @@ round count and order. Write exactly ./draft.json as UTF-8 JSON with this shape:
     {
       "turn_type": "build|add|modify|remove",
       "prompt": "the complete source round request",
-      "scoring_points": [
-        {
-          "point_id": "globally unique stable ID",
-          "category": "new|regression|absence",
-          "operation": "what a reviewer does or inspects",
-          "expected_result": "the observable passing result"
-        }
-      ]
+      "scoring_points": []
     }
   ]
 }
 
-Return 5 to 12 rounds and at least one concrete scoring point per round. Do not merge, split,
+Return 5 to 12 rounds. Leave scoring_points empty; only extract the round tasks. Do not merge, split,
 reorder, or omit source rounds. Preserve requirements and exact numbers; do not invent gameplay.
 Use build for round 1, add for new behavior, modify for changed behavior, and remove only when the
-round removes behavior. Use absence only in a remove round. IDs must be unique. Do not include
+round removes behavior. Do not include
 markdown fences or extra keys. Do not modify source.md.
 """
 

@@ -195,6 +195,18 @@ class AuthoringLaneTests(unittest.TestCase):
                 self.assertIn(response.status_code, {400, 422}, response.text)
                 self.assertFalse(root.exists(), response.text)
 
+    def test_prompt_only_draft_initializes_lane(self):
+        draft = self.client.post("/api/drafts").json()
+        saved = self.client.put(f"/api/drafts/{draft['id']}/snapshot", json={
+            "base_revision": draft["revision"], "title": "Prompt only",
+            "rounds": [{"turn_type": "build" if i == 0 else "add", "prompt": f"Build task {i}"} for i in range(5)],
+        })
+        self.assertEqual(saved.status_code, 200, saved.text)
+        with self._registered_adapter(), self._eligible_adapter():
+            response = self._lane_setup(saved.json(), [{"adapter_id": self.adapter.id, "generation_parameters": {}}])
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertTrue(all(not row["scoring_points"] for row in response.json()["frozen_snapshot"]["rounds"]))
+
     def test_one_lane_has_exact_four_tuple_namespace_inventory(self):
         draft = self.ready_draft()
         with self._registered_adapter(), self._eligible_adapter():
