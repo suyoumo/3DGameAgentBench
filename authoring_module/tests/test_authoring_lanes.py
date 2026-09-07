@@ -333,9 +333,16 @@ class AuthoringLaneTests(unittest.TestCase):
         self.assertTrue(note.is_file(), note)
         payload = note.read_bytes()
         self.assertIn(b"./vendor/three/three.module.min.js", payload)
+        self.assertIn(b"./.arena/chrome-for-testing", payload)
         # LF on every host: the note is hashed into each checkpoint manifest, so CRLF on Windows
         # would make an otherwise identical artifact hash differently per platform.
         self.assertNotIn(b"\r", payload)
+        launcher = workspace / authoring_lanes.WORKSPACE_BROWSER_LAUNCHER
+        self.assertTrue(launcher.is_file(), launcher)
+        self.assertTrue(launcher.stat().st_mode & 0o100, launcher)
+        launcher_payload = launcher.read_bytes()
+        self.assertIn(b"--password-store=basic", launcher_payload)
+        self.assertIn(b"--use-mock-keychain", launcher_payload)
 
         target = workspace / "vendor" / "three" / "LICENSE"
         expected = authoring_lanes.WORKSPACE_VENDOR_SOURCES["LICENSE"].read_bytes()

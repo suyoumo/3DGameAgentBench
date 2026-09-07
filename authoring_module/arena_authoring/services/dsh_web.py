@@ -25,6 +25,7 @@ from pathlib import Path
 import httpx
 
 from arena_authoring.config import settings
+from arena_authoring.services.browser import prepare_chrome_for_testing_unattended
 
 log = logging.getLogger(__name__)
 
@@ -332,6 +333,8 @@ class _DshWebServiceManager:
 
     async def client(self, *, binary: str = "dsh", spawn: bool = True) -> DshWebClient:
         async with self._lock:
+            if spawn:
+                prepare_chrome_for_testing_unattended()
             if self._client is not None and await self._probe(self._client):
                 return self._client
             adopted = await self._adopt_recorded_service()
