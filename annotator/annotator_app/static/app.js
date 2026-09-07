@@ -3,7 +3,7 @@ let previewOrigin = `${window.location.protocol}//${window.location.hostname}:84
 const knownAnnotatorNames = new Set();
 let committedAnnotatorName = '';
 const TURN_LABEL = { build: '构建', add: '加需求', modify: '改需求', remove: '撤需求' };
-const GROUP_LABEL = { new: '新增', regression: '回归', absence: '缺席' };
+const GROUP_LABEL = { new: '新增', regression: '回归', absence: '缺席', suggested: '💡 建议新增' };
 
 function esc(value) {
     if (!value) return '';
@@ -536,7 +536,12 @@ function selectAnnotationRound(position) {
     annotationState.activePoint = null;
     renderAnnotationRounds();
     renderAnnotationPoints();
-    document.getElementById('annotation-round-prompt-text').textContent = annotationState.round.prompt || '本轮未提供原始需求文本。';
+    const promptText = annotationState.round.prompt || '本轮未提供原始需求文本。';
+    document.getElementById('annotation-round-prompt-text').textContent = promptText;
+    const copyBtn = document.getElementById('annotation-prompt-copy-btn');
+    if (copyBtn) copyBtn.disabled = !annotationState.round.prompt;
+    const suggestPanel = document.getElementById('annotation-suggest-panel');
+    if (suggestPanel) suggestPanel.hidden = true;
     if (previousPosition !== position) { resetAnnotationPreview(); closeClipEditor(); }
     renderSessionPanel();
     const title = `${annotationState.task.title} · ${annotationState.model.adapter_id} · 第 ${annotationState.round.number} 轮`;
@@ -962,8 +967,8 @@ function renderAnnotationPoints() {
         const draft = loadNoteDraft(annotationState.round.position, point.point_id);
         const incomplete = row && !annotationVerdictComplete(row, key);
         const required = row && ['partial', 'fail', 'unknown'].includes(row.verdict);
-        return `<article class="annotation-point ${annotationState.activePoint === point.point_id ? 'active' : ''} ${incomplete ? 'incomplete' : ''}" data-point="${esc(point.point_id)}">
-            <div class="annotation-point-title"><span class="group-badge grp-${esc(point.category)}">${esc(GROUP_LABEL[point.category] || point.category)}</span><code>${esc(point.point_id)}</code>${incomplete ? '<span class="annotation-note-help visible">待补充</span>' : ''}</div>
+        return `<article class="annotation-point ${annotationState.activePoint === point.point_id ? 'active' : ''} ${incomplete ? 'incomplete' : ''} ${point.category === 'suggested' ? 'suggested-point' : ''}" data-point="${esc(point.point_id)}">
+            <div class="annotation-point-title"><span class="group-badge grp-${esc(point.category)}">${esc(GROUP_LABEL[point.category] || point.category)}</span><code>${esc(point.point_id)}</code>${point.category === 'suggested' ? '<span class="annotation-suggested-tag">建议新增</span>' : ''}${incomplete ? '<span class="annotation-note-help visible">待补充</span>' : ''}</div>
             <div class="annotation-point-copy"><b>怎么测</b>${esc(point.operation)}</div>
             <div class="annotation-point-copy"><b>通过标准</b>${esc(point.expected_result)}</div>
             <div class="annotation-verdict-buttons">
@@ -1480,8 +1485,168 @@ annotationEls.annotator.addEventListener('change', async () => {
     }
     await applyAnnotatorName(name);
 });
+
+// --- Suggest scoring points feature ---
+let currentSuggestions = [];
+
+function extractPromptRequirements(promptText) {
+    const requirements = [];
+    const lines = promptText.split('\n');
+    let currentSection = '';
+    for (const line of lines) {
+        const trimmed = line.trim();
+        if (trimmed.startsWith('### ')) currentSection = trimmed.replace(/^###\s+/, '');
+        if (trimmed.startsWith('## ') && !trimmed.startsWith('## Task') && !trimmed.startsWith('## Output')) currentSection = trimmed.replace(/^##\s+/, '');
+        const mustMatch = trimmed.match(/must\s+(.+?)[\.\!](?:\s|$)/i);
+        if (mustMatch) requirements.push({section: currentSection, text: `must ${mustMatch[1]}`, source: trimmed});
+        const addMatch = trimmed.match(/^[-*]\s+(?:Add\s+)?(.+?)[\.\!](?:\s|$)/i);
+        if (addMatch && currentSection) requirements.push({section: currentSection, text: addMatch[1], source: trimmed});
+    }
+    return requirements;
+}
+
+function isRequirementCovered(requirement, existingPoints) {
+    const reqLower = requirement.text.toLowerCase();
+    const reqKeywords = reqLower.replace(/[^a-z0-9\s]/g, '').split(/\s+/).filter(w => w.length > 3);
+    for (const point of existingPoints) {
+        const opLower = (point.operation + ' ' + point.expected_result + ' ' + (point.operation_en || '') + ' ' + (point.expected_result_en || '')).toLowerCase();
+        let matchCount = 0;
+        for (const kw of reqKeywords) { if (opLower.includes(kw)) matchCount++; }
+        if (reqKeywords.length > 0 && matchCount / reqKeywords.length > 0.4) return true;
+        const reqCore = requirement.source.toLowerCase();
+        const keyPhrases = reqCore.match(/"[^"]+"/g) || [];
+        for (const phrase of keyPhrases) {
+            const clean = phrase.replace(/"/g, '').trim();
+            if (clean.length > 5 && opLower.includes(clean.toLowerCase())) return true;
+        }
+    }
+    return false;
+}
+
+function generateSuggestionText(requirement) {
+    const section = requirement.section || 'General';
+    const text = requirement.text;
+    return {
+        operation: `根据 Prompt「${section}」部分：验证 ${text.slice(0, 80)}${text.length > 80 ? '…' : ''}`,
+        expected_result: `${text.charAt(0).toUpperCase() + text.slice(1)} 按 Prompt 要求正确实现。`,
+        operation_en: `Verify from Prompt section "${section}": check that ${text.slice(0, 80)}${text.length > 80 ? '…' : ''}`,
+        expected_result_en: `${text.charAt(0).toUpperCase() + text.slice(1)} is correctly implemented as specified in the Prompt.`,
+        source_section: section,
+    };
+}
+
+function generateSuggestions() {
+    if (!annotationState.round?.prompt) {
+        annotationStatus('本轮没有 Prompt 文本，无法分析');
+        return;
+    }
+    const listEl = document.getElementById('annotation-suggest-list');
+    const addBtn = document.getElementById('annotation-suggest-add-selected');
+    if (!listEl) return;
+    listEl.innerHTML = '<p class="loading">分析 Prompt 中…</p>';
+    if (addBtn) addBtn.disabled = true;
+    currentSuggestions = [];
+
+    setTimeout(() => {
+        const prompt = annotationState.round.prompt;
+        const existingPoints = annotationState.round.scoring_points || [];
+        const requirements = extractPromptRequirements(prompt);
+        const uncovered = requirements.filter(req => !isRequirementCovered(req, existingPoints));
+        const seen = new Set();
+        const unique = [];
+        for (const req of uncovered) {
+            const key = req.text.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 60);
+            if (!seen.has(key) && key.length > 5) { seen.add(key); unique.push(req); }
+        }
+        currentSuggestions = unique.slice(0, 8).map((req, i) => {
+            const gen = generateSuggestionText(req);
+            return {index: i, ...gen, selected: false};
+        });
+        if (!currentSuggestions.length) {
+            listEl.innerHTML = '<p class="annotation-suggest-empty">未发现明显遗漏的评分点。当前评分点已覆盖 Prompt 中的主要需求。</p>';
+            return;
+        }
+        listEl.innerHTML = currentSuggestions.map((s, i) => `
+            <label class="annotation-suggest-item" data-suggest-idx="${i}">
+                <input type="checkbox" data-suggest-check="${i}">
+                <div class="annotation-suggest-content">
+                    <div class="annotation-suggest-section">来源：${esc(s.source_section)}</div>
+                    <div class="annotation-suggest-op"><b>怎么测</b> ${esc(s.operation)}</div>
+                    <div class="annotation-suggest-er"><b>通过标准</b> ${esc(s.expected_result)}</div>
+                </div>
+            </label>
+        `).join('');
+        listEl.querySelectorAll('[data-suggest-check]').forEach(cb => cb.addEventListener('change', () => {
+            currentSuggestions[Number(cb.dataset.suggestCheck)].selected = cb.checked;
+            const anySelected = currentSuggestions.some(s => s.selected);
+            if (addBtn) addBtn.disabled = !anySelected;
+        }));
+    }, 100);
+}
+
+async function addSelectedSuggestions() {
+    const selected = currentSuggestions.filter(s => s.selected);
+    if (!selected.length || !annotationState.round || !annotationState.pack || !annotationState.task || !annotationState.model) return;
+    const addBtn = document.getElementById('annotation-suggest-add-selected');
+    if (addBtn) { addBtn.disabled = true; addBtn.textContent = '添加中…'; }
+    let added = 0;
+    for (const s of selected) {
+        try {
+            const resp = await fetch('/api/annotation/scoring-point', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({
+                    pack_id: annotationState.pack.id,
+                    task_id: annotationState.task.task_id,
+                    round_position: annotationState.round.position,
+                    operation: s.operation,
+                    expected_result: s.expected_result,
+                    operation_en: s.operation_en,
+                    expected_result_en: s.expected_result_en,
+                    category: 'suggested',
+                }),
+            });
+            if (resp.ok) added++;
+            else { const err = await resp.json(); annotationStatus(`添加失败：${err.detail || '未知错误'}`, true); }
+        } catch (e) { annotationStatus(`添加失败：${e.message}`, true); }
+    }
+    if (added > 0) {
+        annotationStatus(`已添加 ${added} 个建议评分点`);
+        currentSuggestions = [];
+        const panel = document.getElementById('annotation-suggest-panel');
+        if (panel) panel.hidden = true;
+        const modelPayload = await fetch(`/api/annotation/packs/${annotationState.pack.id}`).then(r => r.json());
+        const taskData = modelPayload.tasks?.find(t => t.task_id === annotationState.task.task_id);
+        if (taskData) {
+            const buildData = taskData.models?.find(m => m.model_build === annotationState.model.model_build);
+            if (buildData) { annotationState.model = buildData; annotationState.round = buildData.rounds.find(r => r.position === annotationState.round.position); }
+        }
+        renderAnnotationRounds();
+        renderAnnotationPoints();
+    }
+    if (addBtn) { addBtn.textContent = '添加所选评分点'; }
+}
+
 document.getElementById('annotation-load-btn').addEventListener('click', loadAnnotationGame);
 document.getElementById('annotation-next-incomplete').addEventListener('click', activateNextIncomplete);
+document.getElementById('annotation-prompt-copy-btn')?.addEventListener('click', async () => {
+    const text = document.getElementById('annotation-round-prompt-text')?.textContent;
+    if (!text) return;
+    try { await navigator.clipboard.writeText(text); annotationStatus('Prompt 已复制到剪贴板'); }
+    catch { const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); annotationStatus('Prompt 已复制到剪贴板'); }
+});
+document.getElementById('annotation-suggest-points-btn')?.addEventListener('click', () => {
+    const panel = document.getElementById('annotation-suggest-panel');
+    if (!panel) return;
+    panel.hidden = !panel.hidden;
+    if (!panel.hidden) generateSuggestions();
+});
+document.getElementById('annotation-suggest-close')?.addEventListener('click', () => {
+    const panel = document.getElementById('annotation-suggest-panel');
+    if (panel) panel.hidden = true;
+});
+document.getElementById('annotation-suggest-regenerate')?.addEventListener('click', generateSuggestions);
+document.getElementById('annotation-suggest-add-selected')?.addEventListener('click', addSelectedSuggestions);
 document.getElementById('annotation-continue-btn').addEventListener('click', continueAnnotation);
 document.getElementById('annotation-prev-task').addEventListener('click', async () => { const tasks=annotationState.pack?.tasks||[], index=tasks.findIndex(t=>t.task_id===annotationState.task?.task_id); if(index>0) await selectAnnotationTask(tasks[index-1].task_id); });
 document.getElementById('annotation-next-task').addEventListener('click', async () => { const tasks=annotationState.pack?.tasks||[], index=tasks.findIndex(t=>t.task_id===annotationState.task?.task_id); if(index>=0&&index+1<tasks.length) await selectAnnotationTask(tasks[index+1].task_id); });
