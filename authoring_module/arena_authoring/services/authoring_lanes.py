@@ -43,8 +43,30 @@ WORKSPACE_VENDOR_SOURCES = {
     "LICENSE": _THREE_SOURCE_ROOT / "LICENSE",
 }
 WORKSPACE_NOTE_NAME = "AGENTS.md"
+WORKSPACE_BROWSER_LAUNCHER = ".arena/chrome-for-testing"
 SOURCE_BUNDLE_DIR = "source-bundle"
 SOURCE_BUNDLE_MANIFEST = "bundle.json"
+WORKSPACE_BROWSER_LAUNCHER_CONTENT = b"""#!/bin/bash
+set -u
+
+if [ "$(uname -s)" != "Darwin" ]; then
+  echo "arena chrome-for-testing launcher currently supports macOS only" >&2
+  exit 64
+fi
+
+shopt -s nullglob
+candidates=(
+  "$HOME"/Library/Caches/ms-playwright/chromium-*/chrome-mac-arm64/Google\\ Chrome\\ for\\ Testing.app/Contents/MacOS/Google\\ Chrome\\ for\\ Testing
+  "$HOME"/Library/Caches/ms-playwright/chromium-*/chrome-mac/Google\\ Chrome\\ for\\ Testing.app/Contents/MacOS/Google\\ Chrome\\ for\\ Testing
+)
+if [ "${#candidates[@]}" -eq 0 ]; then
+  echo "Google Chrome for Testing was not found in the Playwright cache" >&2
+  exit 127
+fi
+
+chrome="${candidates[${#candidates[@]} - 1]}"
+exec "$chrome" --password-store=basic --use-mock-keychain "$@"
+"""
 # States properties of the serving environment only. The round prompt is the sole owner of what
 # gets built, so nothing here may describe the deliverable or how to structure it.
 WORKSPACE_NOTE = (
@@ -71,6 +93,16 @@ WORKSPACE_NOTE = (
     "- `./vendor/three/LICENSE` - the upstream license.\n"
     "\n"
     "Do not edit, move or delete anything under `vendor/`.\n"
+    "\n"
+    "## Browser checks on macOS\n"
+    "\n"
+    "Use `./.arena/chrome-for-testing` when a check needs the full Chrome for Testing binary.\n"
+    "It selects the Playwright-managed browser and automatically supplies the unattended macOS\n"
+    "keychain flags; pass your normal `--headless`, remote-debugging, profile, GPU and URL arguments\n"
+    "after the launcher. Do not invoke the app bundle's executable directly, because macOS will\n"
+    "otherwise open an interactive Chromium Safe Storage prompt and block the run.\n"
+    "Playwright's normal managed launch and `chrome-headless-shell` are also safe to use directly.\n"
+    "Close every browser process you start after the check completes.\n"
 )
 
 
@@ -104,6 +136,9 @@ def seed_lane_runtime(workspace: Path) -> None:
     for name, source in WORKSPACE_VENDOR_SOURCES.items():
         _write_seeded_file(vendor / name, source.read_bytes())
     _write_seeded_file(workspace / WORKSPACE_NOTE_NAME, WORKSPACE_NOTE.encode("utf-8"))
+    launcher = workspace / WORKSPACE_BROWSER_LAUNCHER
+    _write_seeded_file(launcher, WORKSPACE_BROWSER_LAUNCHER_CONTENT)
+    launcher.chmod(0o755)
 
 
 def seed_lane_workspace(workspace: Path) -> None:

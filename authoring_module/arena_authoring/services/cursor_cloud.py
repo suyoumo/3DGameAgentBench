@@ -283,7 +283,7 @@ def clear_session_state(workspace: Path) -> None:
 
 
 def _preserve_runner_owned_seed(workspace: Path, replacement: Path) -> None:
-    for relative in (Path("AGENTS.md"), Path("vendor") / "three"):
+    for relative in (Path("AGENTS.md"), Path(".arena"), Path("vendor") / "three"):
         source = workspace / relative
         destination = replacement / relative
         if not source.exists() or source.is_symlink():

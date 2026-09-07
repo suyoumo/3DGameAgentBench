@@ -968,18 +968,23 @@ def resolve_control_origin() -> str:
 
 
 def browser_launch_args() -> list[str]:
-    """Chromium flags that get headless WebGL onto the real GPU. Empty if playwright_gpu=False.
+    """Chromium flags for unattended storage and headless WebGL.
 
     ANGLE's backend has to be named per platform; asking for Metal on Linux makes Chromium fall
     back to software silently, which is the failure this is meant to prevent. Whatever happens,
     `_collect_evidence` records the renderer string it actually got in `host_gl`, so a run is
     never scored on an unverified assumption about the GL path.
     """
+    platform_args = (
+        ["--password-store=basic", "--use-mock-keychain"]
+        if sys.platform == "darwin"
+        else []
+    )
     if not settings.playwright_gpu:
-        return []
+        return platform_args
     common = ["--enable-gpu", "--ignore-gpu-blocklist", "--enable-unsafe-webgpu"]
     if sys.platform == "darwin":
-        return ["--use-gl=angle", "--use-angle=metal", *common]
+        return [*platform_args, "--use-gl=angle", "--use-angle=metal", *common]
     if sys.platform.startswith("linux"):
         return ["--use-gl=angle", "--use-angle=gl", "--enable-features=Vulkan", *common]
     return common

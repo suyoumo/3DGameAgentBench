@@ -237,8 +237,8 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
         self.assertEqual(usage["lane_id"], lane["id"])
         self.assertEqual(usage["status"], "unavailable")
         self.assertEqual(body["lanes"][0]["checkpoints"][0]["entry_path"], "index.html")
-        # Two fixture files plus the environment note and three core three.js files.
-        self.assertEqual(body["lanes"][0]["checkpoints"][0]["file_count"], 6)
+        # Two fixture files, two runner files, and three core three.js files.
+        self.assertEqual(body["lanes"][0]["checkpoints"][0]["file_count"], 7)
         checkpoint = body["lanes"][0]["checkpoints"][0]
         self.assertTrue(checkpoint["preview_url"].endswith(f"/{checkpoint['id']}/index.html"))
         stale = self.client.post(
