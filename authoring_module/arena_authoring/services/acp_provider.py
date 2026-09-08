@@ -21,6 +21,7 @@ from arena_authoring.services.acp_runtime import (
     write_session_id as _write_session_id,
 )
 
+from arena_authoring.services.capacity_backoff import matches_capacity_message
 from arena_authoring.services.owned_process import OwnedProcessSpec, OwnedProcessTree, start_owned_process
 
 
@@ -269,8 +270,9 @@ async def run_round(
             if event.get("type") == "acp_session_update" and isinstance(update, dict):
                 content = update.get("content") or {}
                 if isinstance(content, dict) and content.get("type") == "text":
+                    text = content.get("text")
                     try:
-                        payload = json.loads(content.get("text", ""))
+                        payload = json.loads(text)
                     except (ValueError, TypeError):
                         payload = None
                     if isinstance(payload, dict) and payload.get("type") == "error":
@@ -282,6 +284,14 @@ async def run_round(
                                 if isinstance(message, str) and "requires a newer version of Codex" in message
                                 else "process_failed"
                             )
+                    elif (
+                        turn_error is None
+                        and update.get("sessionUpdate") == "agent_message_chunk"
+                        and matches_capacity_message(text)
+                    ):
+                        # Capacity exhaustion arrives as a plain agent message,
+                        # not a JSON error payload.
+                        turn_error = "model_at_capacity"
             on_event(event)
 
         session.client.set_event_sink(record_event)

@@ -34,7 +34,7 @@ from arena_authoring.models import (
     AuthoringRoundAttempt,
 )
 from arena_authoring.config import SESSION_EXECUTION_MODES, settings
-from arena_authoring.services import acp_provider, authoring_adapters, authoring_checkpoints, authoring_lanes, authoring_sessions, browser_preflight, cursor_cloud
+from arena_authoring.services import acp_provider, authoring_adapters, authoring_checkpoints, authoring_lanes, authoring_sessions, browser_preflight, capacity_backoff, cursor_cloud
 from arena_authoring.services.harness_invocation import resolve_command
 from arena_authoring.services.owned_process import OwnedProcessSpec, OwnedProcessTree, start_owned_process
 from arena_authoring.services.token_usage import export_token_usage
@@ -485,6 +485,7 @@ def _snapshot_invocation(
     if workspace.is_symlink() or not workspace.is_dir():
         raise AuthoringExecutionError("workspace_invalid")
     env = {key: os.environ[key] for key in allowlist if key in os.environ}
+    env = authoring_adapters.isolated_codex_environment(snapshot.get("id"), env)
     session_id_flag = snapshot.get("session_id_flag")
     if native_session_id is not None:
         if not isinstance(session_id_flag, str) or not session_id_flag:
@@ -1071,12 +1072,10 @@ async def _run_attempt(
             payload = {
                 "type": "arena_retry",
                 "retry_number": retry_number,
-                "retry_limit": (
-                    settings.authoring_attempt_retry_count
-                    if retry_limit is None else retry_limit
-                ),
                 "reason": reason,
             }
+            if retry_limit is not None:
+                payload["retry_limit"] = retry_limit
             if delay_seconds is not None:
                 payload["delay_seconds"] = round(max(0.0, float(delay_seconds)), 3)
             if details:
@@ -1128,7 +1127,9 @@ async def _run_attempt(
             def set_acp(handle: acp_provider.AcpRunHandle | None) -> None:
                 live.acp = handle
 
-            for retry_number in range(settings.authoring_attempt_retry_count + 1):
+            retry_number = 0
+            capacity_retries = 0
+            while True:
                 try:
                     await acp_provider.run_round(
                         binary=binary,
@@ -1137,7 +1138,7 @@ async def _run_attempt(
                         state_directory=state_directory,
                         env=env,
                         prompt=(
-                            prompt if retry_number == 0
+                            prompt if retry_number == 0 and capacity_retries == 0
                             else _accepted_turn_continuation_prompt() if prompt_accepted
                             else retry_prompt
                         ),
@@ -1149,18 +1150,42 @@ async def _run_attempt(
                         log_max_bytes=settings.authoring_log_max_bytes,
                         on_event=record_event,
                         on_handle=set_acp,
-                        resume_interrupted=resume_interrupted or retry_number > 0,
-                        fresh_session=fresh_session and retry_number == 0,
+                        resume_interrupted=resume_interrupted or retry_number > 0 or capacity_retries > 0,
+                        fresh_session=fresh_session and retry_number == 0 and capacity_retries == 0,
                     )
                     lines, line_count, byte_count, truncated = collector.finish()
                     result = (0, lines, line_count, byte_count, truncated)
                     set_output((lines, line_count, byte_count, truncated))
                     break
                 except acp_provider.AcpProviderError as error:
+                    if error.code == capacity_backoff.CAPACITY_ERROR_CODE:
+                        # Provider capacity outages retry on the ramp then
+                        # steady schedule, separate from the transport retry
+                        # budget, until the outage ends or the run is
+                        # cancelled manually.
+                        capacity_retries += 1
+                        delay = capacity_backoff.capacity_retry_delay(capacity_retries)
+                        capacity_backoff.announce_capacity_retry(
+                            scope=f"round {round_position}",
+                            adapter_id=adapter_identity,
+                            retry=capacity_retries,
+                            delay_seconds=delay,
+                        )
+                        await record_retry(capacity_retries, error.code, delay_seconds=delay)
+                        continue
+                    # Any non-capacity outcome means the provider was reached:
+                    # the next capacity incident starts a fresh backoff
+                    # sequence instead of continuing the count.
+                    capacity_retries = 0
                     if retry_number < settings.authoring_attempt_retry_count and error.code in {
                         "acp_request_failed", "wall_timeout",
                     }:
-                        await record_retry(retry_number + 1, error.code)
+                        retry_number += 1
+                        await record_retry(
+                            retry_number,
+                            error.code,
+                            retry_limit=settings.authoring_attempt_retry_count,
+                        )
                         continue
                     lines, line_count, byte_count, truncated = collector.finish()
                     result = (

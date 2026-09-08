@@ -245,6 +245,36 @@ class AuthoringImportAPITests(unittest.TestCase):
         self.assertEqual(observed["mode_id"], "agent")
         close_session.assert_awaited_once_with(observed["state_directory"])
 
+    def test_codex_parser_launch_uses_isolated_plugin_free_home(self):
+        captured = {}
+
+        async def run_round(**kwargs):
+            captured["env"] = kwargs["env"]
+            (kwargs["workspace"] / "draft.json").write_text(
+                json.dumps(self.imported_document()), encoding="utf-8"
+            )
+            return "end_turn"
+
+        spec = dataclasses.replace(
+            self.adapter("codex+fixture-model"), execution_mode="acp_process"
+        )
+        sandbox = Path(self.temporary_directory.name) / "sandbox"
+        with patch.object(authoring_imports.settings, "sandbox_dir", sandbox), patch.object(
+            authoring_imports.authoring_adapters, "get_authoring_adapter_spec", return_value=spec
+        ), patch.object(
+            authoring_imports.authoring_adapters,
+            "authoring_adapter_status",
+            new=AsyncMock(return_value=SimpleNamespace(eligible=True, version="1.0")),
+        ), patch.object(
+            authoring_imports.acp_provider, "run_round", new=run_round
+        ), patch.object(
+            authoring_imports.acp_provider, "close_session", new=AsyncMock()
+        ):
+            asyncio.run(authoring_imports.parse_document(spec.id, "source"))
+
+        self.assertEqual(captured["env"]["CODEX_HOME"], str((sandbox / "codex-home").resolve()))
+        self.assertTrue((sandbox / "codex-home").is_dir())
+
     def test_codex_upgrade_failure_is_not_retried_as_missing_output(self):
         spec = dataclasses.replace(self.adapter("fixture-acp"), execution_mode="acp_process")
         sandbox = Path(self.temporary_directory.name) / "sandbox"
@@ -261,6 +291,133 @@ class AuthoringImportAPITests(unittest.TestCase):
                 asyncio.run(authoring_imports.parse_document(spec.id, "source"))
             self.assertEqual(caught.exception.code, "codex_upgrade_required")
             self.assertEqual(run.await_count, 1)
+
+    def test_capacity_failure_backoff_retries_then_succeeds(self):
+        calls = []
+
+        async def capacity_then_success(**kwargs):
+            calls.append(kwargs)
+            if len(calls) < 3:
+                raise authoring_imports.acp_provider.AcpProviderError("model_at_capacity")
+            (kwargs["workspace"] / "draft.json").write_text(
+                json.dumps(self.imported_document()), encoding="utf-8"
+            )
+            return "end_turn"
+
+        spec = dataclasses.replace(self.adapter("fixture-acp"), execution_mode="acp_process")
+        sandbox = Path(self.temporary_directory.name) / "sandbox"
+        with patch.object(authoring_imports.settings, "sandbox_dir", sandbox), patch.object(
+            authoring_imports.authoring_adapters, "get_authoring_adapter_spec", return_value=spec,
+        ), patch.object(
+            authoring_imports.authoring_adapters, "authoring_adapter_status",
+            new=AsyncMock(return_value=SimpleNamespace(eligible=True, version="1.0")),
+        ), patch.object(
+            authoring_imports.acp_provider, "run_round", new=capacity_then_success,
+        ), patch.object(
+            authoring_imports.acp_provider, "close_session", new=AsyncMock(),
+        ), patch.object(
+            authoring_imports.acp_provider, "close_session", new=AsyncMock(),
+        ), patch.object(
+            authoring_imports.capacity_backoff, "CAPACITY_RETRY_RAMP", (0, 0, 0),
+        ), patch.object(
+            authoring_imports.capacity_backoff, "CAPACITY_RETRY_STEADY_DELAY", 0,
+        ), patch.object(
+            authoring_imports.capacity_backoff, "announce_capacity_retry",
+        ) as announce:
+            parsed = asyncio.run(authoring_imports.parse_document(spec.id, "source"))
+
+        self.assertEqual(parsed["title"], "Imported fighter task")
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(
+            [call.kwargs["retry"] for call in announce.call_args_list], [1, 2]
+        )
+        self.assertEqual(
+            [call.kwargs["delay_seconds"] for call in announce.call_args_list], [0, 0]
+        )
+
+    def test_capacity_retry_counter_resets_after_non_capacity_attempt(self):
+        calls = []
+
+        async def mixed_failures(**kwargs):
+            calls.append(kwargs)
+            count = len(calls)
+            if count in (1, 2, 4):
+                raise authoring_imports.acp_provider.AcpProviderError("model_at_capacity")
+            if count == 3:
+                # Reaches the model but produces no draft.json → invalid_output.
+                return "end_turn"
+            (kwargs["workspace"] / "draft.json").write_text(
+                json.dumps(self.imported_document()), encoding="utf-8"
+            )
+            return "end_turn"
+
+        spec = dataclasses.replace(self.adapter("fixture-acp"), execution_mode="acp_process")
+        sandbox = Path(self.temporary_directory.name) / "sandbox"
+        with patch.object(authoring_imports.settings, "sandbox_dir", sandbox), patch.object(
+            authoring_imports.authoring_adapters, "get_authoring_adapter_spec", return_value=spec,
+        ), patch.object(
+            authoring_imports.authoring_adapters, "authoring_adapter_status",
+            new=AsyncMock(return_value=SimpleNamespace(eligible=True, version="1.0")),
+        ), patch.object(
+            authoring_imports.acp_provider, "run_round", new=mixed_failures,
+        ), patch.object(
+            authoring_imports.acp_provider, "close_session", new=AsyncMock(),
+        ), patch.object(
+            authoring_imports.capacity_backoff, "CAPACITY_RETRY_RAMP", (0, 0),
+        ), patch.object(
+            authoring_imports.capacity_backoff, "CAPACITY_RETRY_STEADY_DELAY", 0,
+        ), patch.object(
+            authoring_imports.capacity_backoff, "announce_capacity_retry",
+        ) as announce:
+            parsed = asyncio.run(authoring_imports.parse_document(spec.id, "source"))
+
+        self.assertEqual(parsed["title"], "Imported fighter task")
+        self.assertEqual(len(calls), 5)
+        # Retry numbers restart at 1 after the invalid_output attempt reached
+        # the model: [1, 2, reset, 1, success].
+        self.assertEqual(
+            [call.kwargs["retry"] for call in announce.call_args_list], [1, 2, 1]
+        )
+
+    def test_capacity_retries_continue_past_ramp_into_steady_loop(self):
+        calls = []
+
+        async def long_outage_then_success(**kwargs):
+            calls.append(kwargs)
+            if len(calls) < 5:
+                raise authoring_imports.acp_provider.AcpProviderError("model_at_capacity")
+            (kwargs["workspace"] / "draft.json").write_text(
+                json.dumps(self.imported_document()), encoding="utf-8"
+            )
+            return "end_turn"
+
+        spec = dataclasses.replace(self.adapter("fixture-acp"), execution_mode="acp_process")
+        sandbox = Path(self.temporary_directory.name) / "sandbox"
+        with patch.object(authoring_imports.settings, "sandbox_dir", sandbox), patch.object(
+            authoring_imports.authoring_adapters, "get_authoring_adapter_spec", return_value=spec,
+        ), patch.object(
+            authoring_imports.authoring_adapters, "authoring_adapter_status",
+            new=AsyncMock(return_value=SimpleNamespace(eligible=True, version="1.0")),
+        ), patch.object(
+            authoring_imports.acp_provider, "run_round", new=long_outage_then_success,
+        ), patch.object(
+            authoring_imports.acp_provider, "close_session", new=AsyncMock(),
+        ), patch.object(
+            authoring_imports.capacity_backoff, "CAPACITY_RETRY_RAMP", (0,),
+        ), patch.object(
+            authoring_imports.capacity_backoff, "CAPACITY_RETRY_STEADY_DELAY", 0,
+        ), patch.object(
+            authoring_imports.capacity_backoff, "announce_capacity_retry",
+        ) as announce:
+            parsed = asyncio.run(authoring_imports.parse_document(spec.id, "source"))
+
+        self.assertEqual(parsed["title"], "Imported fighter task")
+        # Four capacity failures with a one-step ramp: the steady loop keeps
+        # retrying instead of giving up after the ramp is exhausted.
+        self.assertEqual(len(calls), 5)
+        self.assertEqual(
+            [call.kwargs["retry"] for call in announce.call_args_list], [1, 2, 3, 4]
+        )
 
     def test_parser_retries_invalid_output_then_returns_valid_document(self):
         workspaces = []
