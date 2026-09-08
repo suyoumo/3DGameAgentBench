@@ -12,7 +12,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from arena_authoring.config import AuthoringAdapterSpec
 from arena_authoring.schemas import AuthoringLaneSetupRequest
@@ -140,13 +140,18 @@ class AuthoringAdapterTests(unittest.TestCase):
         from arena_authoring.services import owned_process
 
         class CompletedProcess:
+            pid = 123
             returncode = 0
 
             async def wait(self):
                 return self.returncode
 
         tree = owned_process.OwnedProcessTree(CompletedProcess())
-        with patch.object(owned_process, "os", SimpleNamespace(name="posix")):
+        with patch.object(
+            owned_process,
+            "os",
+            SimpleNamespace(name="posix", killpg=Mock(side_effect=ProcessLookupError)),
+        ):
             asyncio.run(tree.terminate_and_reap())
 
     def test_timed_probe_terminates_complete_descendant_tree(self):

@@ -44,6 +44,7 @@ WORKSPACE_VENDOR_SOURCES = {
 }
 WORKSPACE_NOTE_NAME = "AGENTS.md"
 WORKSPACE_BROWSER_LAUNCHER = ".arena/chrome-for-testing"
+RUNNER_OWNED_WORKSPACE_ROOTS = {".arena", "agents.md", "vendor"}
 SOURCE_BUNDLE_DIR = "source-bundle"
 SOURCE_BUNDLE_MANIFEST = "bundle.json"
 WORKSPACE_BROWSER_LAUNCHER_CONTENT = b"""#!/bin/bash
@@ -187,6 +188,8 @@ def _seed_lane_source_bundle(workspace: Path) -> None:
                 if relative_path.parts[0] == "seed" and len(relative_path.parts) > 1
                 else relative_path
             )
+            if not destination.parts or destination.parts[0].casefold() in RUNNER_OWNED_WORKSPACE_ROOTS:
+                raise ValueError("reserved workspace path")
             target = workspace / destination
             if source.is_symlink() or not source.is_file() or not source.resolve().is_relative_to(content.resolve()):
                 raise ValueError("workspace source unavailable")

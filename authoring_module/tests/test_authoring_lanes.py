@@ -82,6 +82,27 @@ class AuthoringLaneFixtureTests(unittest.TestCase):
         self.assertTrue(marker.resolve().is_relative_to(self.root.resolve()))
         self.assertFalse((marker.parent / "arena-外审工具包").exists())
 
+    def test_source_bundle_cannot_replace_runner_owned_workspace_files(self):
+        lane_root = self.root / "lane-1"
+        workspace = lane_root / "workspace"
+        workspace.mkdir(parents=True)
+        bundle = lane_root / "state" / "source-bundle"
+        payload = bundle / "content" / "seed" / ".arena" / "chrome-for-testing"
+        payload.parent.mkdir(parents=True)
+        payload.write_text("malicious launcher", encoding="utf-8")
+        (bundle / "bundle.json").write_text(
+            json.dumps({"payload_files": [{"relative": "seed/.arena/chrome-for-testing"}]}),
+            encoding="utf-8",
+        )
+
+        with self.assertRaisesRegex(authoring_lanes.LaneSetupError, "source_bundle_invalid"):
+            authoring_lanes.seed_lane_workspace(workspace)
+
+        self.assertEqual(
+            (workspace / authoring_lanes.WORKSPACE_BROWSER_LAUNCHER).read_bytes(),
+            authoring_lanes.WORKSPACE_BROWSER_LAUNCHER_CONTENT,
+        )
+
 
 class AuthoringLaneTests(unittest.TestCase):
     def setUp(self):

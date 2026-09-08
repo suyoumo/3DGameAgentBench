@@ -834,8 +834,13 @@ async def _set_group_failed(batch_id: str, target_ids: list[str], error_code: st
 
 async def _run_target(target_id: str, semaphore: asyncio.Semaphore) -> None:
     async with semaphore:
-        launched = False
-        await _set_target(target_id, status="running", started_at=_now(), error_code=None)
+        async with async_session() as db:
+            existing_target = await db.get(AuthoringBatchTarget, target_id)
+            if existing_target is None:
+                return
+            launched = existing_target.started_at is not None
+            started_at = existing_target.started_at or _now()
+        await _set_target(target_id, status="running", started_at=started_at, error_code=None)
         # A target bound to an existing lane must not inherit checkpoints the
         # lane published before this batch existed: a fresh model run reuses
         # lanes, and stale checkpoints would mark every round complete
@@ -894,15 +899,18 @@ async def _run_target(target_id: str, semaphore: asyncio.Semaphore) -> None:
                 active_attempt_id = lane.get("active_attempt_id")
                 if active_attempt_id:
                     async with async_session() as db:
-                        orphaned = await authoring_execution.recover_orphaned_attempt(
+                        recovery_disposition = await authoring_execution.recover_orphaned_attempt(
                             db, lane_id, active_attempt_id,
                         )
-                    if orphaned:
-                        launched = True
+                    if recovery_disposition is not None:
+                        # Only a safely interrupted session is resumed.  A
+                        # cancellation, non-resumable orphan failure, or
+                        # adopted checkpoint remains terminal for this run.
+                        launched = recovery_disposition != "interrupted"
                         continue
                 await asyncio.sleep(POLL_SECONDS)
                 continue
-            if status in TERMINAL_ATTEMPT_STATES and launched:
+            if status in TERMINAL_ATTEMPT_STATES and status != "interrupted" and launched:
                 latest = lane["attempts"][0] if lane["attempts"] else None
                 await _set_target(
                     target_id,
