@@ -39,6 +39,8 @@ from arena_authoring.services.harness_invocation import resolve_command
 from arena_authoring.services.owned_process import OwnedProcessSpec, OwnedProcessTree, start_owned_process
 from arena_authoring.services.token_usage import export_token_usage
 
+ORPHAN_RESUMABLE_EXECUTION_MODES = SESSION_EXECUTION_MODES - {"cursor_cloud"}
+
 
 class AuthoringExecutionError(ValueError):
     def __init__(self, code: str):
@@ -2123,6 +2125,10 @@ async def recover_authoring_execution(db: AsyncSession) -> None:
             and latest_attempt is not None
             and latest_attempt.status == "failed"
             and latest_attempt.exit_code == 0
+            # Only repair pre-ledger records. Current attempts already restore
+            # their predecessor before recording a terminal failure, so
+            # republishing that workspace would silently advance old bytes.
+            and not latest_attempt.events
             and latest_attempt.terminal_reason in {"index_missing", "browser_validation_failed"}
             and (
                 latest_attempt.terminal_reason == "index_missing"
@@ -2138,15 +2144,24 @@ async def recover_authoring_execution(db: AsyncSession) -> None:
         )
         if recoverable_publication_attempt is not None:
             try:
-                # Refresh framework-provided offline dependencies before
-                # republishing a checkpoint produced before the current seed.
-                authoring_lanes.seed_lane_workspace(workspace)
+                # Refresh runner-owned dependencies without re-injecting the
+                # source bundle over the model-authored recovery candidate.
+                authoring_lanes.seed_lane_runtime(workspace)
                 checkpoint_id, manifest_sha, artifact_sha, entry_path, file_count = _publish_checkpoint(
                     workspace, checkpoints, recoverable_publication_attempt,
                 )
             except AuthoringExecutionError:
                 pass
             else:
+                if required is not None and artifact_sha == required.artifact_sha256:
+                    # An eventless legacy/imported record does not prove that
+                    # the workspace still contains this round's candidate.
+                    # Never advance the cursor by republishing its predecessor.
+                    authoring_checkpoints._remove_ineligible_final(
+                        checkpoints / f"cp-{recoverable_publication_attempt.round_position}-{recoverable_publication_attempt.id}",
+                        recoverable_publication_attempt,
+                    )
+                    continue
                 if recoverable_publication_attempt.terminal_reason == "browser_validation_failed":
                     from arena_authoring.services import zcode
 
@@ -2260,9 +2275,20 @@ async def recover_authoring_execution(db: AsyncSession) -> None:
                 await _append_event(db, attempt, "recovery_published", execution.state_generation, to_status="succeeded")
                 continue
             if attempt is not None and attempt.status in {"starting", "running", "publishing"}:
-                attempt.status, attempt.terminal_reason, attempt.finished_at = "interrupted", "interrupted", _now()
-                execution.status, execution.active_attempt_id, execution.state_generation = "interrupted", None, execution.state_generation + 1
-                await _append_event(db, attempt, "recovery_interrupted", execution.state_generation, to_status="interrupted", reason_code="interrupted")
+                execution_mode = (lane.adapter_snapshot_json or {}).get("execution_mode")
+                resumable = execution_mode in ORPHAN_RESUMABLE_EXECUTION_MODES
+                terminal_status = "interrupted" if resumable else "failed"
+                terminal_reason = "interrupted" if resumable else "runner_lost"
+                attempt.status, attempt.terminal_reason, attempt.finished_at = terminal_status, terminal_reason, _now()
+                execution.status, execution.active_attempt_id, execution.state_generation = terminal_status, None, execution.state_generation + 1
+                await _append_event(
+                    db,
+                    attempt,
+                    "recovery_interrupted" if resumable else "terminal",
+                    execution.state_generation,
+                    to_status=terminal_status,
+                    reason_code=terminal_reason,
+                )
     await db.commit()
 
 
@@ -2270,7 +2296,7 @@ async def recover_orphaned_attempt(
     db: AsyncSession,
     lane_id: str,
     attempt_id: str,
-) -> bool:
+) -> str | None:
     """Terminalize an active attempt whose detached runner no longer exists.
 
     Batch workers normally keep the live attempt in ``_LIVE_ATTEMPTS``.  A
@@ -2280,12 +2306,12 @@ async def recover_orphaned_attempt(
     treated those rows as healthy forever.  Reconcile only the requested lane
     and never touch an attempt still owned by this process.
 
-    A ready checkpoint is adopted as success; otherwise the attempt is marked
-    failed with ``runner_lost`` so its target releases the global worker slot.
-    The operation is idempotent and safe for a stale projection race.
+    A ready checkpoint is adopted as success. A safely resumable session is
+    interrupted; non-resumable work fails; durable cancellation is completed.
+    The returned disposition lets the batch worker choose whether to resume.
     """
     if not attempt_id or attempt_id in _LIVE_ATTEMPTS:
-        return False
+        return None
     result = await db.execute(
         select(AuthoringLane)
         .where(AuthoringLane.id == lane_id)
@@ -2294,16 +2320,16 @@ async def recover_orphaned_attempt(
     lane = result.scalar_one_or_none()
     execution = lane.execution if lane is not None else None
     if lane is None or execution is None or execution.active_attempt_id != attempt_id:
-        return False
+        return None
     if execution.status not in {"starting", "running", "publishing", "cancelling"}:
-        return False
+        return None
     attempt = await db.get(AuthoringRoundAttempt, attempt_id)
     if attempt is None or attempt.lane_id != lane_id or attempt.status not in {"starting", "running", "publishing", "cancelling"}:
-        return False
+        return None
     # Re-check after the database read to avoid claiming the narrow window in
     # which a newly launched attempt registers its live handle.
     if attempt_id in _LIVE_ATTEMPTS:
-        return False
+        return None
 
     checkpoint = await db.scalar(
         select(AuthoringCheckpoint).where(
@@ -2311,6 +2337,47 @@ async def recover_orphaned_attempt(
             AuthoringCheckpoint.publish_state == "ready",
         )
     )
+    cancellation_status = (
+        "cancelling"
+        if execution.status == "cancelling" or attempt.status == "cancelling"
+        else None
+    )
+    if cancellation_status is not None:
+        workspace, checkpoints = _lane_paths(lane.lane_set_id, lane.ordinal)
+        try:
+            if attempt.round_position == 1:
+                _reset_workspace(workspace)
+            else:
+                predecessor = await db.get(AuthoringCheckpoint, attempt.predecessor_checkpoint_id)
+                if (
+                    predecessor is None
+                    or predecessor.lane_id != lane.id
+                    or predecessor.round_position != attempt.round_position - 1
+                    or not _verify_checkpoint(checkpoints, predecessor)
+                ):
+                    raise AuthoringExecutionError("predecessor_missing")
+                _restore_checkpoint(workspace, checkpoints, predecessor, seed=True)
+            if (lane.adapter_snapshot_json or {}).get("execution_mode") in SESSION_EXECUTION_MODES:
+                authoring_sessions.rebase(_lane_state_path(lane.lane_set_id, lane.ordinal), lane.id)
+        except (AuthoringExecutionError, OSError):
+            return None
+        attempt.status = "cancelled"
+        attempt.terminal_reason = "cancelled"
+        attempt.finished_at = _now()
+        execution.status = "cancelled"
+        execution.active_attempt_id = None
+        execution.state_generation += 1
+        await _append_event(
+            db,
+            attempt,
+            "recovery_cancelled",
+            execution.state_generation,
+            from_status=cancellation_status,
+            to_status="cancelled",
+            reason_code="cancelled",
+        )
+        await db.commit()
+        return "cancelled"
     adopted = False
     if checkpoint is not None:
         _workspace, checkpoints = _lane_paths(lane.lane_set_id, lane.ordinal)
@@ -2334,23 +2401,26 @@ async def recover_orphaned_attempt(
             reason_code="runner_lost",
         )
     else:
-        attempt.status = "failed"
+        execution_mode = (lane.adapter_snapshot_json or {}).get("execution_mode")
+        resumable = execution_mode in ORPHAN_RESUMABLE_EXECUTION_MODES
+        terminal_status = "interrupted" if resumable else "failed"
+        attempt.status = terminal_status
         attempt.terminal_reason = "runner_lost"
         attempt.finished_at = _now()
-        execution.status = "failed"
+        execution.status = terminal_status
         execution.active_attempt_id = None
         execution.state_generation += 1
         await _append_event(
             db,
             attempt,
-            "terminal",
+            "recovery_interrupted" if resumable else "terminal",
             execution.state_generation,
             from_status=previous_status,
-            to_status="failed",
+            to_status=terminal_status,
             reason_code="runner_lost",
         )
     await db.commit()
-    return True
+    return "succeeded" if adopted else terminal_status
 
 
 def _attempt_projection(item: AuthoringRoundAttempt) -> dict:

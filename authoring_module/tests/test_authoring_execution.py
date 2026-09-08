@@ -1586,6 +1586,40 @@ class AuthoringLiveOutputAndWorkspaceTests(_AuthoringExecutionFixture):
 
 
 class AuthoringOwnedProcessTreeTests(unittest.TestCase):
+    def test_successful_parent_exit_still_reaps_background_descendants(self):
+        from arena_authoring.services import authoring_execution
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            heartbeat = root / "background-heartbeat.txt"
+            stop = root / "stop.txt"
+            child = """from pathlib import Path
+import sys, time
+heartbeat, stop = map(Path, sys.argv[1:])
+while not stop.exists():
+    heartbeat.open('a').write('x')
+    time.sleep(0.02)
+"""
+            parent = (
+                "import subprocess, sys, time\n"
+                f"subprocess.Popen([sys.executable, '-c', {child!r}, {str(heartbeat)!r}, {str(stop)!r}], "
+                "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+                "time.sleep(0.1)\n"
+            )
+
+            try:
+                result = asyncio.run(authoring_execution._run_owned_process(
+                    sys.executable, ["-c", parent], root, {}, b"",
+                ))
+                self.assertEqual(result[0], 0)
+                self.assertTrue(heartbeat.exists())
+                before = heartbeat.stat().st_size
+                time.sleep(0.2)
+                self.assertEqual(heartbeat.stat().st_size, before)
+            finally:
+                stop.touch()
+                time.sleep(0.1)
+
     def test_cancel_timeout_and_shutdown_reap_child_and_grandchild(self):
         from arena_authoring.services import authoring_execution
 
@@ -3168,6 +3202,16 @@ class AuthoringRecoveryTests(_AuthoringExecutionFixture):
         draft, lane_set = self.ready_lane()
         lane = lane_set["lanes"][0]
         workspace, _ = authoring_execution._lane_paths(lane_set["id"], 1)
+        bundle = workspace.parent / "state" / "source-bundle"
+        (bundle / "content" / "seed").mkdir(parents=True)
+        (bundle / "bundle.json").write_text(
+            json.dumps({"payload_files": [{"relative": "seed/index.html"}]}),
+            encoding="utf-8",
+        )
+        (bundle / "content" / "seed" / "index.html").write_text(
+            "<!doctype html><title>starter must not be republished</title>",
+            encoding="utf-8",
+        )
         entry = workspace / "rounds" / "cp1" / "index.html"
         entry.parent.mkdir(parents=True)
         entry.write_text("<!doctype html><title>legacy long horizon round</title>", encoding="utf-8")
@@ -3200,6 +3244,121 @@ class AuthoringRecoveryTests(_AuthoringExecutionFixture):
         self.assertEqual(len(lane_projection["checkpoints"]), 1)
         self.assertEqual(lane_projection["checkpoints"][0]["entry_path"], "rounds/cp1/index.html")
         self.assertIn("/rounds/cp1/index.html", lane_projection["checkpoints"][0]["preview_url"])
+
+    def test_restart_never_promotes_restored_predecessor_as_failed_next_round(self):
+        from arena_authoring.models import (
+            AuthoringAttemptEvent,
+            AuthoringLaneExecution,
+            AuthoringRoundAttempt,
+        )
+        from arena_authoring.services import authoring_execution
+
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        started = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+        )
+        self.assertEqual(started.status_code, 202, started.text)
+        first = self.wait_for_lane_status(draft, lane_set, lane["id"])
+        predecessor_id = first["checkpoints"][0]["id"]
+        failed_attempt_id = "modern-failed-round-two"
+
+        async def seed_and_recover():
+            async with self.sessions() as session:
+                execution = await session.scalar(select(AuthoringLaneExecution).where(
+                    AuthoringLaneExecution.lane_id == lane["id"]
+                ))
+                execution.status = "failed"
+                execution.next_round_position = 2
+                execution.active_attempt_id = None
+                attempt = AuthoringRoundAttempt(
+                    id=failed_attempt_id,
+                    lane_id=lane["id"],
+                    round_position=2,
+                    attempt_ordinal=1,
+                    status="failed",
+                    prompt_sha256="0" * 64,
+                    adapter_id=self.adapter.id,
+                    adapter_version="fixture-cli 1.0",
+                    environment_policy_id="fixture-policy",
+                    owner_token="modern-owner",
+                    predecessor_checkpoint_id=predecessor_id,
+                    exit_code=0,
+                    terminal_reason="index_missing",
+                )
+                session.add(attempt)
+                session.add(AuthoringAttemptEvent(
+                    attempt_id=failed_attempt_id,
+                    sequence=1,
+                    event_type="terminal",
+                    to_status="failed",
+                    reason_code="index_missing",
+                    state_generation=execution.state_generation,
+                ))
+                await session.commit()
+            async with self.sessions() as session:
+                await authoring_execution.recover_authoring_execution(session)
+            async with self.sessions() as session:
+                return await authoring_execution.get_execution_projection(
+                    session, draft["id"], lane_set["id"],
+                )
+
+        recovered = asyncio.run(seed_and_recover())["lanes"][0]
+        self.assertEqual(recovered["status"], "failed")
+        self.assertEqual([item["round_position"] for item in recovered["checkpoints"]], [1])
+        failed = next(item for item in recovered["attempts"] if item["id"] == failed_attempt_id)
+        self.assertEqual(failed["status"], "failed")
+        self.assertEqual(failed["terminal_reason"], "index_missing")
+
+    def test_restart_never_promotes_eventless_predecessor_as_failed_next_round(self):
+        from arena_authoring.models import AuthoringLaneExecution, AuthoringRoundAttempt
+        from arena_authoring.services import authoring_execution
+
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        started = self.client.post(
+            f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+            json={"expected_draft_revision": draft["revision"], "expected_state_generation": 0},
+        )
+        self.assertEqual(started.status_code, 202, started.text)
+        first = self.wait_for_lane_status(draft, lane_set, lane["id"])
+        predecessor_id = first["checkpoints"][0]["id"]
+
+        async def seed_and_recover():
+            async with self.sessions() as session:
+                execution = await session.scalar(select(AuthoringLaneExecution).where(
+                    AuthoringLaneExecution.lane_id == lane["id"]
+                ))
+                execution.status = "failed"
+                execution.next_round_position = 2
+                execution.active_attempt_id = None
+                session.add(AuthoringRoundAttempt(
+                    id="eventless-failed-round-two",
+                    lane_id=lane["id"],
+                    round_position=2,
+                    attempt_ordinal=1,
+                    status="failed",
+                    prompt_sha256="0" * 64,
+                    adapter_id=self.adapter.id,
+                    adapter_version="fixture-cli 1.0",
+                    environment_policy_id="fixture-policy",
+                    owner_token="legacy-owner",
+                    predecessor_checkpoint_id=predecessor_id,
+                    exit_code=0,
+                    terminal_reason="index_missing",
+                ))
+                await session.commit()
+            async with self.sessions() as session:
+                await authoring_execution.recover_authoring_execution(session)
+            async with self.sessions() as session:
+                return await authoring_execution.get_execution_projection(
+                    session, draft["id"], lane_set["id"],
+                )
+
+        recovered = asyncio.run(seed_and_recover())["lanes"][0]
+        self.assertEqual(recovered["status"], "failed")
+        self.assertEqual([item["round_position"] for item in recovered["checkpoints"]], [1])
 
     def test_restart_revalidates_browser_failure_without_rerunning_zcode(self):
         from arena_authoring.models import AuthoringLane, AuthoringLaneExecution, AuthoringRoundAttempt
@@ -3256,6 +3415,11 @@ class AuthoringRecoveryTests(_AuthoringExecutionFixture):
         from arena_authoring.models import AuthoringLaneExecution, AuthoringRoundAttempt
         from arena_authoring.services import authoring_execution
 
+        self.adapter = dataclasses.replace(
+            self.adapter,
+            execution_mode="native_cli_session",
+            session_id_flag="--session-id",
+        )
         draft, lane_set = self.ready_lane()
         lane = lane_set["lanes"][0]
 
@@ -3274,10 +3438,15 @@ class AuthoringRecoveryTests(_AuthoringExecutionFixture):
         self.assertEqual(projection["lanes"][0]["status"], "interrupted")
         self.assertEqual(projection["lanes"][0]["next_round_position"], 1)
 
-    def test_batch_recovery_terminalizes_orphaned_active_attempt(self):
+    def test_batch_recovery_makes_orphaned_active_attempt_resumable(self):
         from arena_authoring.models import AuthoringLaneExecution, AuthoringRoundAttempt
         from arena_authoring.services import authoring_execution
 
+        self.adapter = dataclasses.replace(
+            self.adapter,
+            execution_mode="native_cli_session",
+            session_id_flag="--session-id",
+        )
         draft, lane_set = self.ready_lane()
         lane = lane_set["lanes"][0]
         attempt_id = "orphan-batch-attempt"
@@ -3305,10 +3474,88 @@ class AuthoringRecoveryTests(_AuthoringExecutionFixture):
                 )
 
         projection = asyncio.run(recover())["lanes"][0]
-        self.assertEqual(projection["status"], "failed")
+        self.assertEqual(projection["status"], "interrupted")
         self.assertIsNone(projection["active_attempt_id"])
+        self.assertEqual(projection["attempts"][0]["status"], "interrupted")
+        self.assertEqual(projection["attempts"][0]["terminal_reason"], "runner_lost")
+
+    def test_batch_recovery_does_not_resume_cursor_cloud_orphan(self):
+        from arena_authoring.models import AuthoringLane, AuthoringLaneExecution, AuthoringRoundAttempt
+        from arena_authoring.services import authoring_execution
+
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        attempt_id = "orphan-cursor-attempt"
+
+        async def recover():
+            async with self.sessions() as session:
+                stored_lane = await session.get(AuthoringLane, lane["id"])
+                stored_lane.adapter_snapshot_json = {
+                    **stored_lane.adapter_snapshot_json,
+                    "execution_mode": "cursor_cloud",
+                }
+                session.add(AuthoringLaneExecution(
+                    lane_id=lane["id"], status="running", next_round_position=1,
+                    active_attempt_id=attempt_id, state_generation=3,
+                ))
+                session.add(AuthoringRoundAttempt(
+                    id=attempt_id, lane_id=lane["id"], round_position=1,
+                    attempt_ordinal=1, status="running", prompt_sha256="0" * 64,
+                    adapter_id=self.adapter.id, adapter_version="fixture",
+                    environment_policy_id="fixture", owner_token="owner",
+                ))
+                await session.commit()
+            async with self.sessions() as session:
+                self.assertTrue(await authoring_execution.recover_orphaned_attempt(
+                    session, lane["id"], attempt_id,
+                ))
+            async with self.sessions() as session:
+                return await authoring_execution.get_execution_projection(
+                    session, draft["id"], lane_set["id"],
+                )
+
+        projection = asyncio.run(recover())["lanes"][0]
+        self.assertEqual(projection["status"], "failed")
         self.assertEqual(projection["attempts"][0]["status"], "failed")
         self.assertEqual(projection["attempts"][0]["terminal_reason"], "runner_lost")
+
+    def test_batch_recovery_preserves_durable_cancellation(self):
+        from arena_authoring.models import AuthoringLaneExecution, AuthoringRoundAttempt
+        from arena_authoring.services import authoring_execution
+
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        attempt_id = "orphan-cancelling-attempt"
+        workspace, _ = authoring_execution._lane_paths(lane_set["id"], lane["ordinal"])
+        dirty = workspace / "partial-work.txt"
+        dirty.write_text("must be rolled back", encoding="utf-8")
+
+        async def recover():
+            async with self.sessions() as session:
+                session.add(AuthoringLaneExecution(
+                    lane_id=lane["id"], status="cancelling", next_round_position=1,
+                    active_attempt_id=attempt_id, state_generation=3,
+                ))
+                session.add(AuthoringRoundAttempt(
+                    id=attempt_id, lane_id=lane["id"], round_position=1,
+                    attempt_ordinal=1, status="cancelling", prompt_sha256="0" * 64,
+                    adapter_id=self.adapter.id, adapter_version="fixture",
+                    environment_policy_id="fixture", owner_token="owner",
+                ))
+                await session.commit()
+            async with self.sessions() as session:
+                self.assertTrue(await authoring_execution.recover_orphaned_attempt(
+                    session, lane["id"], attempt_id,
+                ))
+            async with self.sessions() as session:
+                return await authoring_execution.get_execution_projection(
+                    session, draft["id"], lane_set["id"],
+                )
+
+        projection = asyncio.run(recover())["lanes"][0]
+        self.assertEqual(projection["status"], "cancelled")
+        self.assertEqual(projection["attempts"][0]["status"], "cancelled")
+        self.assertFalse(dirty.exists())
 
     def test_interrupted_resume_keeps_partial_workspace_and_uses_continuation_prompt(self):
         from arena_authoring.models import AuthoringLaneExecution, AuthoringRoundAttempt
