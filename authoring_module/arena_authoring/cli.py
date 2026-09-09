@@ -1,4 +1,4 @@
-﻿import argparse
+import argparse
 import asyncio
 import json
 import sys
@@ -12,7 +12,12 @@ from pydantic import ValidationError
 from arena_authoring.config import settings
 from arena_authoring.database import async_session, init_db
 from arena_authoring.schemas import AuthoringBatchStartRequest
-from arena_authoring.services import authoring_batch, authoring_execution, authoring_lanes
+from arena_authoring.services import (
+    authoring_batch,
+    authoring_execution,
+    authoring_lanes,
+    authoring_results,
+)
 
 
 TERMINAL_BATCH_STATES = {"completed", "partial", "failed", "cancelled"}
@@ -194,7 +199,16 @@ async def _command_import(args: argparse.Namespace, stream: TextIO) -> int:
     except asyncio.CancelledError:
         async with async_session() as db:
             await authoring_batch.cancel_batch(db, batch["id"])
+        await authoring_batch.shutdown_batches()
+        await authoring_execution.shutdown_authoring_execution()
+        async with async_session() as db:
+            await authoring_batch.finalize_batch_cancellation(db, batch["id"])
+            await authoring_results.materialize_batch_results(db, batch["id"])
         raise
+    async with async_session() as db:
+        results = await authoring_results.materialize_batch_results(db, batch["id"])
+    for result in results:
+        print(f"Result: {result}", file=stream)
     return 0 if batch["status"] == "completed" else 1
 
 
