@@ -257,6 +257,19 @@ def test_annotation_frontend_has_resize_fullscreen_and_popup_protocol():
     assert "arena-annotation-note-draft-v1" in app_js
     assert "data-delete-evidence" in app_js
     assert "event.origin === controlOrigin" in recorder_js
+    # Regression contracts for real reviewer feedback: screenshot notes are read from the DOM,
+    # completed-point edits do not auto-advance, and capture failures have a manual route.
+    assert "const screenshots = {...(current.screenshots || {})}" in app_js
+    assert "row.querySelector('[data-shot-note]').value.trim()" in app_js
+    assert "focusShotModel" in app_js and "subjective-shot-note-" in app_js
+    assert "const wasComplete = annotationVerdictComplete" in app_js
+    assert "if (becameComplete) setTimeout(activateNextIncomplete, 80)" in app_js
+    assert "annotation-manual-shot-btn" in html and "uploadManualScreenshot" in app_js
+    assert "当前取证目标" in html and "已保存到${targetPoint}" in app_js
+    assert "这个游戏的画面无法自动截图" in recorder_js and "手动上传截图" in recorder_js
+    assert "annotation-point-validation" in app_js and "data-role=\"validation\"" in recorder_js
+    assert "内容未变化，已在题目列表中，无需重新导入" in app_js
+    assert "扫描失败 ${errors.length} 个" in app_js
 
 
 def test_verdict_evidence_progress_and_export(annotation_clients):
@@ -851,7 +864,25 @@ def test_scan_preplaced_pack(annotation_clients):
     unchanged = client.post("/api/annotation/scan").json()
     assert unchanged["registered"] == []
     assert unchanged["updated"] == []
-    assert unchanged["skipped"] == [{"directory": "preplaced-pack", "reason": "unchanged pack preplaced-pack"}]
+    assert unchanged["skipped"] == [{
+        "directory": "preplaced-pack", "pack_id": "preplaced-pack", "reason": "unchanged",
+        "message": "内容未变化，已在题目列表中，无需重新导入",
+    }]
+    assert unchanged["errors"] == []
+    assert client.get("/api/annotation/packs/preplaced-pack").status_code == 200
+    assert any(item["id"] == "preplaced-pack" for item in client.get("/api/annotation/packs").json())
+
+
+def test_scan_reports_invalid_directory_as_error_not_benign_skip(annotation_clients):
+    client, _, packs_dir, _ = annotation_clients
+    invalid = packs_dir / "broken-pack"
+    invalid.mkdir(parents=True)
+    (invalid / "readme.txt").write_text("not a package", encoding="utf-8")
+    result = client.post("/api/annotation/scan")
+    assert result.status_code == 200
+    payload = result.json()
+    assert payload["skipped"] == []
+    assert payload["errors"] == [{"directory": "broken-pack", "reason": "No annotation package metadata found"}]
 
 
 def test_scan_refreshes_changed_metadata_and_preserves_annotations(annotation_clients):
@@ -943,9 +974,10 @@ def test_partial_quality_gate_and_score_aggregation(annotation_clients):
     assert client.put("/api/annotation/verdict", json={**coordinate, "verdict": "partial", "note": "不行"}).status_code == 422
     shot = client.post(
         "/api/annotation/evidence", data={**coordinate, "kind": "screenshot"},
-        files={"file": ("partial.png", b"png", "image/png")},
+        files={"file": ("partial.jpg", b"jpeg", "image/jpeg")},
     )
     assert shot.status_code == 200, shot.text
+    assert shot.json()["file_path"].endswith(".jpg")
     saved = client.put("/api/annotation/verdict", json={**coordinate, "verdict": "partial", "note": "已经满足一部分但缺少完整交互反馈"})
     assert saved.status_code == 200 and saved.json()["verdict"] == "partial"
     score = client.get("/api/annotation/scores", params={"pack": pack["id"], "annotator": "Alice"}).json()
