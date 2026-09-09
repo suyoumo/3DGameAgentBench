@@ -8,9 +8,14 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import settings
+from app.config import harness_supports_sessions, settings
 from app.models import EvalTask, ModelRun, JudgeResult
-from app.services.executor import execute_harness
+from app.services.executor import (
+    HarnessCancelled,
+    execute_harness,
+    native_session_metadata,
+    qoder_session_exists,
+)
 from app.services.criteria import generate_criteria
 from app.services.judge import judge_run
 from app.services.scoring import (
@@ -259,10 +264,16 @@ async def run_evaluation(
                         cancelled = False
 
                         try:
+                            session_kwargs = (
+                                {"session_id": run_id, "session_mode": "start"}
+                                if harness_supports_sessions(model)
+                                else {}
+                            )
                             result = await execute_harness(
                                 model, task.prompt, sandbox_path,
                                 timeout=task.cli_timeout, run_id=run_id, on_output=on_output,
                                 generation_config=generation_config,
+                                **session_kwargs,
                             )
                             # Refresh to check if cancelled externally
                             await session.refresh(run)
@@ -270,10 +281,19 @@ async def run_evaluation(
                                 cancelled = True
 
                             if not cancelled:
+                                session_metadata = {}
+                                session_exists = bool(session_kwargs) and await asyncio.to_thread(
+                                    qoder_session_exists,
+                                    run_id,
+                                    sandbox_path,
+                                )
+                                if session_exists:
+                                    session_metadata = native_session_metadata(run_id, "start")
                                 run.generation_time_ms = result["generation_time_ms"]
                                 run.metrics_json = {
                                     **(run.metrics_json or {}),
                                     **(result.get("metrics") or {}),
+                                    **session_metadata,
                                 }
 
                                 if result["success"]:
@@ -283,6 +303,36 @@ async def run_evaluation(
                                 else:
                                     run.status = "failed"
                                     run.error = result.get("error")
+                        except HarnessCancelled:
+                            await session.refresh(run)
+                            if session_kwargs and await asyncio.to_thread(
+                                qoder_session_exists,
+                                run_id,
+                                sandbox_path,
+                            ):
+                                run.metrics_json = {
+                                    **(run.metrics_json or {}),
+                                    **native_session_metadata(run_id, "start"),
+                                }
+                            run.status = "cancelled"
+                            run.error = "Cancelled by user"
+                            await session.commit()
+                            cancelled = True
+                        except asyncio.CancelledError:
+                            await session.refresh(run)
+                            if session_kwargs and await asyncio.to_thread(
+                                qoder_session_exists,
+                                run_id,
+                                sandbox_path,
+                            ):
+                                run.metrics_json = {
+                                    **(run.metrics_json or {}),
+                                    **native_session_metadata(run_id, "start"),
+                                }
+                            run.status = "cancelled"
+                            run.error = "Cancelled by user"
+                            await session.commit()
+                            raise
                         except Exception as e:
                             await session.refresh(run)
                             if run.status != "cancelled":
@@ -307,6 +357,9 @@ async def run_evaluation(
             # Phase 4: Judge (each with own DB session + concurrency limit)
             await _run_judging(task_id, db_factory, criteria)
 
+    except asyncio.CancelledError:
+        _cleanup_task(task_id)
+        raise
     except Exception as e:
         log.exception(f"Evaluation {task_id} failed")
         try:
