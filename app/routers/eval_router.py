@@ -27,11 +27,20 @@ from app.services.orchestrator import (
     run_evaluation,
     run_rejudge,
 )
-from app.services.executor import cancel_run, continue_harness
+from app.services.executor import (
+    HarnessCancelled,
+    cancel_run,
+    continue_harness,
+    has_resumable_native_session,
+    is_run_active,
+    native_session_metadata,
+    qoder_session_exists,
+)
 from app.plugin_host import PluginError, contract_hash, plugin_registry
 from app.config import HARNESS_PRESETS, settings, validate_generation_parameters
 
 router = APIRouter(prefix="/api/eval", tags=["eval"])
+_continuation_claims: set[str] = set()
 
 
 def _generation_config(pair, scheduler_key: str) -> dict:
@@ -207,18 +216,23 @@ async def cancel_single_run(task_id: str, run_id: str, db: AsyncSession = Depend
     run = await db.get(ModelRun, run_id)
     if not run or run.task_id != task_id:
         raise HTTPException(404, "Run not found")
-    killed = cancel_run(run_id)
-    if killed:
+    cancellation_pending = (
+        run.status == "running"
+        or run_id in _continuation_claims
+        or is_run_active(run_id)
+    )
+    if not cancellation_pending:
+        return {"cancelled": False}
+    cancelled = await cancel_run(run_id, allow_pending=True)
+    if cancelled:
         run.status = "cancelled"
         run.error = "Cancelled by user"
         await db.commit()
-    return {"cancelled": killed}
+    return {"cancelled": cancelled}
 
 
 @router.post("/{task_id}/runs/{run_id}/continue")
 async def continue_run(task_id: str, run_id: str, bg: BackgroundTasks, db: AsyncSession = Depends(get_db)):
-    from pydantic import BaseModel
-
     run = await db.get(ModelRun, run_id)
     if not run or run.task_id != task_id:
         raise HTTPException(404, "Run not found")
@@ -227,15 +241,36 @@ async def continue_run(task_id: str, run_id: str, bg: BackgroundTasks, db: Async
     if not task:
         raise HTTPException(404, "Task not found")
 
-    run.status = "running"
-    run.error = None
-    await db.commit()
+    if run_id in _continuation_claims or is_run_active(run_id):
+        raise HTTPException(409, "Run is already active")
+    _continuation_claims.add(run_id)
+    try:
+        run.status = "running"
+        run.error = None
+        await db.commit()
 
-    generation_config = (run.metrics_json or {}).get("generation_config")
-    bg.add_task(
-        _continue_in_background,
-        task_id, run_id, run.model, task.cli_timeout, generation_config,
-    )
+        generation_config = (run.metrics_json or {}).get("generation_config")
+        resume_native_session = has_resumable_native_session(
+            run.model,
+            run_id,
+            run.metrics_json,
+        ) and await asyncio.to_thread(
+            qoder_session_exists,
+            run_id,
+            settings.sandbox_dir / task_id / run_id,
+        )
+        bg.add_task(
+            _continue_in_background,
+            task_id,
+            run_id,
+            run.model,
+            task.cli_timeout,
+            generation_config,
+            resume_native_session,
+        )
+    except BaseException:
+        _continuation_claims.discard(run_id)
+        raise
     return {"status": "continuing"}
 
 
@@ -245,6 +280,7 @@ async def _continue_in_background(
     model: str,
     timeout: int | None,
     generation_config: dict | None,
+    resume_native_session: bool,
 ):
     sandbox_path = settings.sandbox_dir / task_id / run_id
 
@@ -261,35 +297,78 @@ async def _continue_in_background(
         feedback = "No index.html was generated. Please create a complete working Three.js game as index.html."
 
     try:
+        session_kwargs = (
+            {"session_id": run_id, "session_mode": "resume"}
+            if resume_native_session
+            else {}
+        )
         result = await continue_harness(
             model, feedback, sandbox_path,
             timeout=timeout, run_id=run_id, on_output=on_output,
             generation_config=generation_config,
+            **session_kwargs,
         )
         async with async_session() as session:
             run = await session.get(ModelRun, run_id)
-            run.generation_time_ms = (run.generation_time_ms or 0) + result["generation_time_ms"]
-            run.metrics_json = {
-                **(run.metrics_json or {}),
-                **(result.get("metrics") or {}),
-            }
-            if result["success"]:
-                run.generated_html_path = str(sandbox_path / "index.html")
-                run.status = "completed"
-                run.files_created = result.get("files_created")
-                run.error = None
-            else:
-                run.status = "failed"
-                run.error = result.get("error")
-            await session.commit()
+            if run.status != "cancelled":
+                run.generation_time_ms = (
+                    run.generation_time_ms or 0
+                ) + result["generation_time_ms"]
+                run.metrics_json = {
+                    **(run.metrics_json or {}),
+                    **(result.get("metrics") or {}),
+                    **(
+                        native_session_metadata(run_id, "resume")
+                        if session_kwargs
+                        else {}
+                    ),
+                }
+                if result["success"]:
+                    run.generated_html_path = str(sandbox_path / "index.html")
+                    run.status = "completed"
+                    run.files_created = result.get("files_created")
+                    run.error = None
+                else:
+                    run.status = "failed"
+                    run.error = result.get("error")
+                await session.commit()
         await emit_event(task_id, {"phase": "model_done", "run_id": run_id, "status": run.status})
+    except HarnessCancelled:
+        async with async_session() as session:
+            run = await session.get(ModelRun, run_id)
+            if run and run.status != "cancelled":
+                run.status = "cancelled"
+                run.error = "Cancelled by user"
+                await session.commit()
+        await emit_event(
+            task_id,
+            {"phase": "model_done", "run_id": run_id, "status": "cancelled"},
+        )
+    except asyncio.CancelledError:
+        async def mark_cancelled():
+            async with async_session() as session:
+                run = await session.get(ModelRun, run_id)
+                if run:
+                    run.status = "cancelled"
+                    run.error = "Cancelled by user"
+                    await session.commit()
+            await emit_event(
+                task_id,
+                {"phase": "model_done", "run_id": run_id, "status": "cancelled"},
+            )
+
+        await asyncio.shield(mark_cancelled())
+        raise
     except Exception as e:
         async with async_session() as session:
             run = await session.get(ModelRun, run_id)
-            run.status = "failed"
-            run.error = str(e)
-            await session.commit()
-        await emit_event(task_id, {"phase": "model_done", "run_id": run_id, "status": "failed"})
+            if run.status != "cancelled":
+                run.status = "failed"
+                run.error = str(e)
+                await session.commit()
+        await emit_event(task_id, {"phase": "model_done", "run_id": run_id, "status": run.status})
+    finally:
+        _continuation_claims.discard(run_id)
 
 
 @router.get("/{task_id}/folder")
