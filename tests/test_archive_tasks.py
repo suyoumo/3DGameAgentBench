@@ -412,7 +412,251 @@ else:
                 )
 
             smoke.assert_not_awaited()
+            self.assertEqual(report["status"], "complete_with_failures")
+            self.assertEqual(report["rounds"][0]["status"], "failed")
+            self.assertEqual(report["summary"]["rounds_processed"], 1)
+
+    def test_completed_live_no_op_is_recorded_and_next_round_runs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            task = self.make_task(root, rounds=2)
+            out = root / "out"
+
+            async def start(*args, **kwargs):
+                (args[2] / "index.html").write_text("already complete", encoding="utf-8")
+                return self.result()
+
+            async def no_op(*args, **kwargs):
+                return self.result(changed=False)
+
+            with (
+                patch.object(runner, "execute_harness", new=AsyncMock(side_effect=start)),
+                patch.object(
+                    runner, "continue_harness", new=AsyncMock(side_effect=no_op)
+                ) as follow_up,
+            ):
+                report = self.run_with_mocks(
+                    runner.run_task(
+                        task,
+                        "qodercli+qwen3.8-max-1m",
+                        out,
+                        60,
+                        0,
+                        self.provenance(task),
+                        resume=False,
+                        session_mode="same",
+                    )
+                )
+
+            self.assertEqual(follow_up.await_count, 1)
+            self.assertEqual(report["status"], "complete")
+            self.assertTrue(report["rounds"][1]["no_op"])
+            self.assertEqual(report["summary"]["no_op_rounds"], 1)
+            self.assertEqual(report["summary"]["rounds_processed"], 2)
+
+    def test_recoverable_failed_round_does_not_abort_later_prompts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            task = self.make_task(root, rounds=2)
+            out = root / "out"
+
+            async def missing_artifact(*args, **kwargs):
+                return self.result()
+
+            async def recover(*args, **kwargs):
+                (args[2] / "index.html").write_text("recovered", encoding="utf-8")
+                return self.result()
+
+            with (
+                patch.object(
+                    runner, "execute_harness", new=AsyncMock(side_effect=missing_artifact)
+                ),
+                patch.object(
+                    runner, "continue_harness", new=AsyncMock(side_effect=recover)
+                ) as follow_up,
+            ):
+                report = self.run_with_mocks(
+                    runner.run_task(
+                        task,
+                        "qodercli+qwen3.8-max-1m",
+                        out,
+                        60,
+                        0,
+                        self.provenance(task),
+                        resume=False,
+                        session_mode="same",
+                    )
+                )
+
+            self.assertEqual(follow_up.await_count, 1)
+            self.assertEqual(
+                [record["status"] for record in report["rounds"]],
+                ["failed", "complete"],
+            )
+            self.assertEqual(report["status"], "complete_with_failures")
+            self.assertEqual(report["summary"]["rounds_failed"], 1)
+            self.assertEqual(report["summary"]["rounds_processed"], 2)
+
+    def test_failed_finalized_round_is_skipped_when_resuming(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            task = self.make_task(root, rounds=2)
+            out = root / "out"
+            provenance = self.provenance(task)
+
+            async def missing_artifact(*args, **kwargs):
+                return self.result()
+
+            async def interrupt(*args, **kwargs):
+                raise asyncio.CancelledError
+
+            with (
+                patch.object(
+                    runner, "execute_harness", new=AsyncMock(side_effect=missing_artifact)
+                ),
+                patch.object(
+                    runner, "continue_harness", new=AsyncMock(side_effect=interrupt)
+                ),
+            ):
+                with self.assertRaises(asyncio.CancelledError):
+                    self.run_with_mocks(
+                        runner.run_task(
+                            task,
+                            "qodercli+qwen3.8-max-1m",
+                            out,
+                            60,
+                            0,
+                            provenance,
+                            resume=False,
+                            session_mode="same",
+                        )
+                    )
+
+            async def finish(*args, **kwargs):
+                (args[2] / "index.html").write_text("round two", encoding="utf-8")
+                return self.result()
+
+            with (
+                patch.object(runner, "qoder_session_exists", return_value=True),
+                patch.object(runner, "execute_harness", new=AsyncMock()) as execute,
+                patch.object(
+                    runner, "continue_harness", new=AsyncMock(side_effect=finish)
+                ) as follow_up,
+            ):
+                report = self.run_with_mocks(
+                    runner.run_task(
+                        task,
+                        "qodercli+qwen3.8-max-1m",
+                        out,
+                        60,
+                        0,
+                        provenance,
+                        resume=True,
+                        session_mode="same",
+                    )
+                )
+
+            execute.assert_not_awaited()
+            self.assertEqual(follow_up.await_count, 1)
+            self.assertEqual(
+                [record["status"] for record in report["rounds"]],
+                ["failed", "complete"],
+            )
+
+    def test_non_retryable_infrastructure_aborts_later_prompts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            task = self.make_task(root, rounds=2)
+            out = root / "out"
+
+            async def fail(*args, **kwargs):
+                return self.result(outcome="failed", changed=False)
+
+            with (
+                patch.object(runner, "classify_infra", return_value=("auth", "denied")),
+                patch.object(runner, "execute_harness", new=AsyncMock(side_effect=fail)),
+                patch.object(runner, "continue_harness", new=AsyncMock()) as follow_up,
+            ):
+                report = self.run_with_mocks(
+                    runner.run_task(
+                        task,
+                        "qodercli+qwen3.8-max-1m",
+                        out,
+                        60,
+                        1,
+                        self.provenance(task),
+                        resume=False,
+                        session_mode="same",
+                    )
+                )
+
+            follow_up.assert_not_awaited()
             self.assertEqual(report["status"], "failed")
+            self.assertEqual(len(report["rounds"]), 1)
+            self.assertTrue(report["rounds"][0]["chain_aborted"])
+
+    def test_nested_c_numbered_prompts_are_supported(self):
+        with tempfile.TemporaryDirectory() as directory:
+            task = Path(directory) / "flight"
+            prompt_dir = task / "prompts"
+            prompt_dir.mkdir(parents=True)
+            for number in range(1, 4):
+                (prompt_dir / f"C{number}.md").write_text(
+                    f"round {number}", encoding="utf-8"
+                )
+
+            prompts = runner.natural_prompts(task)
+
+            self.assertEqual([path.name for path in prompts], ["C1.md", "C2.md", "C3.md"])
+
+    def test_stale_timeout_is_failed_but_next_round_still_runs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            task = self.make_task(root, rounds=2)
+            out = root / "out"
+            workspace = out / task.name / "ws"
+            workspace.mkdir(parents=True)
+            (workspace / "index.html").write_text("stale", encoding="utf-8")
+
+            async def timeout_without_index_change(*args, **kwargs):
+                (args[2] / "unused.js").write_text("unused", encoding="utf-8")
+                return self.result(outcome="timeout", changed=True)
+
+            async def recover(*args, **kwargs):
+                (args[2] / "index.html").write_text("next round", encoding="utf-8")
+                return self.result()
+
+            with (
+                patch.object(runner, "qoder_session_exists", return_value=True),
+                patch.object(
+                    runner,
+                    "execute_harness",
+                    new=AsyncMock(side_effect=timeout_without_index_change),
+                ),
+                patch.object(
+                    runner, "continue_harness", new=AsyncMock(side_effect=recover)
+                ) as follow_up,
+            ):
+                report = self.run_with_mocks(
+                    runner.run_task(
+                        task,
+                        "qodercli+qwen3.8-max-1m",
+                        out,
+                        60,
+                        0,
+                        self.provenance(task),
+                        resume=False,
+                        session_mode="same",
+                    )
+                )
+
+            self.assertEqual(follow_up.await_count, 1)
+            self.assertEqual(
+                [record["status"] for record in report["rounds"]],
+                ["failed", "complete"],
+            )
+            self.assertFalse(report["rounds"][0]["timeout_accepted"])
+            self.assertEqual(report["status"], "complete_with_failures")
 
     def test_timed_out_start_without_session_retries_same_uuid_as_start(self):
         with tempfile.TemporaryDirectory() as directory:

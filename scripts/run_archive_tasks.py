@@ -33,9 +33,11 @@ from probe_longhorizon.det_runner import serve_dir, stop  # noqa: E402
 from probe_longhorizon.run_probe import crash_report, classify_infra  # noqa: E402
 from probe_longhorizon.smoke import smoke_check  # noqa: E402
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 FULL_REWRITE_THRESHOLD = 0.5
-PROMPT_NAME = re.compile(r"^(?:c(\d+)_model_input|round(\d+)_prompt)\.md$")
+PROMPT_NAME = re.compile(
+    r"^(?:c(\d+)_model_input|round(\d+)_prompt|C(\d+))\.md$"
+)
 NON_RETRYABLE_INFRA = {"auth", "quota", "binary_missing", "cancelled"}
 SENSITIVE_ENV_NAME = re.compile(
     r"(?:TOKEN|KEY|SECRET|PASSWORD|CREDENTIAL)", re.IGNORECASE
@@ -148,16 +150,21 @@ def atomic_write_json(path: Path, value: dict) -> None:
 
 def natural_prompts(task_dir: Path) -> list[Path]:
     numbered: dict[int, Path] = {}
-    for path in task_dir.iterdir():
-        if not path.is_file():
-            continue
-        match = PROMPT_NAME.fullmatch(path.name)
-        if not match:
-            continue
-        number = int(match.group(1) or match.group(2))
-        if number in numbered:
-            raise ValueError(f"duplicate round {number} in {task_dir}")
-        numbered[number] = path
+    locations = [task_dir]
+    prompt_dir = task_dir / "prompts"
+    if prompt_dir.is_dir():
+        locations.append(prompt_dir)
+    for location in locations:
+        for path in location.iterdir():
+            if not path.is_file():
+                continue
+            match = PROMPT_NAME.fullmatch(path.name)
+            if not match:
+                continue
+            number = int(next(group for group in match.groups() if group is not None))
+            if number in numbered:
+                raise ValueError(f"duplicate round {number} in {task_dir}")
+            numbered[number] = path
     expected = list(range(1, len(numbered) + 1))
     if sorted(numbered) != expected:
         raise ValueError(f"round prompts must be consecutive from 1 in {task_dir}")
@@ -217,7 +224,12 @@ async def verify_chromium() -> None:
     async with async_playwright() as playwright:
         browser = await playwright.chromium.launch(
             headless=True,
-            args=["--use-gl=angle", "--enable-unsafe-swiftshader"],
+            args=[
+                "--password-store=basic",
+                "--use-mock-keychain",
+                "--use-gl=angle",
+                "--enable-unsafe-swiftshader",
+            ],
         )
         await browser.close()
 
@@ -426,16 +438,25 @@ def validate_report(
     records = report.get("rounds", [])
     if not isinstance(records, list) or len(records) > len(prompt_records):
         raise ValueError(f"invalid report rounds for {task_dir.name}")
-    if report.get("status") == "complete":
+    terminal_statuses = {"complete", "complete_with_failures"}
+    if report.get("status") in terminal_statuses:
         if len(records) != len(prompt_records) or any(
-            record.get("status") != "complete" for record in records
+            record.get("status") not in {"complete", "failed"}
+            for record in records
         ):
             raise ValueError(
-                f"incomplete rounds in completed report for {task_dir.name}"
+                f"incomplete rounds in terminal report for {task_dir.name}"
             )
+        expected_status = (
+            "complete"
+            if all(record.get("status") == "complete" for record in records)
+            else "complete_with_failures"
+        )
+        if report.get("status") != expected_status:
+            raise ValueError(f"invalid terminal status for {task_dir.name}")
         if report.get("summary") != summarize(report, len(prompt_records)):
-            raise ValueError(f"summary mismatch for completed report {task_dir.name}")
-    incomplete_seen = False
+            raise ValueError(f"summary mismatch for terminal report {task_dir.name}")
+    unfinished_seen = False
     for expected_round, record in enumerate(records, 1):
         expected_prompt = prompt_records[expected_round - 1]
         if record.get("round") != expected_round:
@@ -455,38 +476,62 @@ def validate_report(
             raise ValueError(
                 f"staged prompt mismatch for {task_dir.name} round {expected_round}"
             )
-        if record.get("status") != "complete":
-            if incomplete_seen:
-                raise ValueError(f"multiple incomplete rounds for {task_dir.name}")
-            incomplete_seen = True
+        status = record.get("status")
+        if status not in {"complete", "failed"}:
+            if unfinished_seen:
+                raise ValueError(f"multiple unfinished rounds for {task_dir.name}")
+            unfinished_seen = True
             continue
-        if incomplete_seen:
+        if unfinished_seen:
             raise ValueError(
-                f"completed round follows an incomplete round for {task_dir.name}"
+                f"finalized round follows an unfinished round for {task_dir.name}"
+            )
+        if not isinstance(record.get("workspace_sha256"), str):
+            raise ValueError(
+                f"missing workspace evidence for {task_dir.name} round {expected_round}"
             )
         expected_snapshot = Path("artifacts") / f"round{expected_round:02d}_index.html"
-        if record.get("snapshot") != str(expected_snapshot):
-            raise ValueError(
-                f"invalid snapshot path for {task_dir.name} round {expected_round}"
-            )
-        snapshot = task_out / expected_snapshot
-        snapshot_sha256 = sha256_file(snapshot) if snapshot.is_file() else None
-        if snapshot_sha256 != record.get("snapshot_sha256"):
-            raise ValueError(
-                f"snapshot mismatch for {task_dir.name} round {expected_round}"
-            )
+        snapshot_sha256 = None
+        if record.get("snapshot") is not None:
+            if record.get("snapshot") != str(expected_snapshot):
+                raise ValueError(
+                    f"invalid snapshot path for {task_dir.name} round {expected_round}"
+                )
+            snapshot = task_out / expected_snapshot
+            snapshot_sha256 = sha256_file(snapshot) if snapshot.is_file() else None
+            if snapshot_sha256 != record.get("snapshot_sha256"):
+                raise ValueError(
+                    f"snapshot mismatch for {task_dir.name} round {expected_round}"
+                )
         attempts = record.get("attempts")
         last_attempt = attempts[-1] if isinstance(attempts, list) and attempts else None
-        if not last_attempt or not (
-            last_attempt.get("status") == "finished"
-            and last_attempt.get("outcome") in {"completed", "timeout"}
-            and last_attempt.get("index_changed")
-            and (last_attempt.get("smoke") or {}).get("alive")
-            and last_attempt.get("index_sha256") == snapshot_sha256
-            and isinstance(record.get("workspace_sha256"), str)
-        ):
+        if not last_attempt or last_attempt.get("status") not in {
+            "finished",
+            "interrupted",
+        }:
             raise ValueError(
-                f"incomplete evidence for {task_dir.name} round {expected_round}"
+                f"incomplete attempt evidence for {task_dir.name} round {expected_round}"
+            )
+        if status == "complete":
+            outcome = last_attempt.get("outcome")
+            accepted = bool(
+                outcome == "completed"
+                or (outcome == "timeout" and last_attempt.get("index_changed"))
+            )
+            if not (
+                accepted
+                and (last_attempt.get("smoke") or {}).get("alive")
+                and snapshot_sha256 is not None
+                and last_attempt.get("index_sha256") == snapshot_sha256
+                and record.get("no_op")
+                == (outcome == "completed" and not last_attempt.get("index_changed"))
+            ):
+                raise ValueError(
+                    f"incomplete success evidence for {task_dir.name} round {expected_round}"
+                )
+        elif not isinstance(record.get("failure_reason"), str):
+            raise ValueError(
+                f"missing failure evidence for {task_dir.name} round {expected_round}"
             )
 
 
@@ -524,7 +569,12 @@ async def screenshot(url: str, path: Path) -> None:
 
     async with async_playwright() as playwright:
         browser = await playwright.chromium.launch(
-            args=["--use-gl=angle", "--enable-unsafe-swiftshader"]
+            args=[
+                "--password-store=basic",
+                "--use-mock-keychain",
+                "--use-gl=angle",
+                "--enable-unsafe-swiftshader",
+            ]
         )
         try:
             page = await (
@@ -578,16 +628,19 @@ def stage_inputs(
         shutil.copytree(repo_three, three_dst)
 
 
-def completed_prefix(report: dict, task_out: Path) -> int:
-    completed = 0
+def finalized_prefix(report: dict, task_out: Path) -> int:
+    finalized = 0
     for record in report["rounds"]:
-        if record.get("status") != "complete":
+        if record.get("status") not in {"complete", "failed"}:
             break
-        snapshot = task_out / record["snapshot"]
-        if not snapshot.is_file() or sha256_file(snapshot) != record["snapshot_sha256"]:
-            raise ValueError(f"snapshot changed after round {record['round']}")
-        completed += 1
-    return completed
+        if snapshot_path := record.get("snapshot"):
+            snapshot = task_out / snapshot_path
+            if not snapshot.is_file() or sha256_file(snapshot) != record.get(
+                "snapshot_sha256"
+            ):
+                raise ValueError(f"snapshot changed after round {record['round']}")
+        finalized += 1
+    return finalized
 
 
 def file_similarity(first: Path, second: Path) -> float:
@@ -599,29 +652,39 @@ def file_similarity(first: Path, second: Path) -> float:
 
 
 def summarize(report: dict, total_rounds: int) -> dict:
-    complete = [
-        record for record in report["rounds"] if record.get("status") == "complete"
+    finalized = [
+        record
+        for record in report["rounds"]
+        if record.get("status") in {"complete", "failed"}
     ]
+    complete = [record for record in finalized if record.get("status") == "complete"]
+    failed = [record for record in finalized if record.get("status") == "failed"]
     return {
         "rounds_total": total_rounds,
+        "rounds_processed": len(finalized),
         "rounds_completed": len(complete),
+        "rounds_failed": len(failed),
         "rounds_alive": sum(
-            bool((record.get("smoke") or {}).get("alive")) for record in complete
+            bool((record.get("smoke") or {}).get("alive")) for record in finalized
         ),
         "timeouts_accepted": sum(
             bool(record.get("timeout_accepted")) for record in complete
         ),
+        "no_op_rounds": sum(bool(record.get("no_op")) for record in complete),
     }
 
 
 def attempt_ready_to_finalize(attempt: dict, index_path: Path) -> bool:
-    return bool(
+    if not (
         attempt.get("status") == "finished"
         and attempt.get("outcome") in {"completed", "timeout"}
-        and attempt.get("index_changed")
         and (attempt.get("smoke") or {}).get("alive")
         and index_path.is_file()
         and attempt.get("index_sha256") == sha256_file(index_path)
+    ):
+        return False
+    return attempt.get("outcome") == "completed" or bool(
+        attempt.get("index_changed")
     )
 
 
@@ -744,7 +807,10 @@ async def _run_task(
         )
     ):
         raise ValueError(f"Qoder session evidence is missing for {name}")
-    if report.get("status") == "complete":
+    if report.get("status") in {"complete", "complete_with_failures"} or (
+        report.get("status") == "failed"
+        and any(record.get("chain_aborted") for record in report.get("rounds", []))
+    ):
         expected_hash = (
             report["rounds"][-1].get("workspace_sha256") if report["rounds"] else None
         )
@@ -799,7 +865,7 @@ async def _run_task(
                     attempt["status"] = "interrupted"
                     attempt["finished_at"] = utc_now()
 
-    done = completed_prefix(report, task_out)
+    done = finalized_prefix(report, task_out)
     if not report["rounds"] and report.get("workspace_baseline_sha256"):
         workspace_hash = await asyncio.to_thread(sha256_tree, workspace)
         if workspace_hash != report["workspace_baseline_sha256"]:
@@ -808,7 +874,7 @@ async def _run_task(
         expected_hash = report["rounds"][-1].get("workspace_sha256")
         workspace_hash = await asyncio.to_thread(sha256_tree, workspace)
         if expected_hash and workspace_hash != expected_hash:
-            raise ValueError(f"workspace changed after completed round for {name}")
+            raise ValueError(f"workspace changed after finalized round for {name}")
 
     server, port = serve_dir(workspace)
     url = f"http://127.0.0.1:{port}/index.html"
@@ -833,7 +899,7 @@ async def _run_task(
             if round_number <= done:
                 log(
                     name,
-                    f"round {round_number}/{len(prompts)}: verified complete -> skip",
+                    f"round {round_number}/{len(prompts)}: verified finalized -> skip",
                 )
                 continue
 
@@ -1008,30 +1074,37 @@ async def _run_task(
                     if session_observed:
                         report["session_established"] = True
 
+                completed_artifact = bool(
+                    result.get("outcome") == "completed"
+                    and attempt["artifact_present"]
+                )
+                changed_timeout_artifact = bool(
+                    result.get("outcome") == "timeout" and attempt["index_changed"]
+                )
                 can_smoke = (
-                    result.get("outcome") in {"completed", "timeout"}
-                    and attempt["index_changed"]
+                    (completed_artifact or changed_timeout_artifact)
                     and (session_mode != "same" or report["session_established"])
                 )
                 smoke = await browser_call(smoke_check, url) if can_smoke else None
                 attempt["smoke"] = smoke
-                accepted_timeout = result.get("outcome") == "timeout" and bool(
+                accepted_timeout = changed_timeout_artifact and bool(
                     smoke and smoke.get("alive")
                 )
                 attempt["timeout_accepted"] = accepted_timeout
-                round_passed = bool(
-                    smoke
+                attempt["no_op"] = bool(
+                    result.get("outcome") == "completed"
+                    and smoke
                     and smoke.get("alive")
-                    and attempt["index_changed"]
-                    and result.get("outcome") in {"completed", "timeout"}
+                    and not attempt["index_changed"]
                 )
+                round_passed = attempt_ready_to_finalize(attempt, index_path)
                 report["updated_at"] = utc_now()
                 atomic_write_json(report_path, report)
                 log(
                     name,
                     f"round {round_number} attempt {attempt_number}: "
                     f"action={action} outcome={result.get('outcome')} "
-                    f"changed={result.get('artifact_changed')} "
+                    f"index_changed={attempt['index_changed']} "
                     f"alive={bool(smoke and smoke.get('alive'))}",
                 )
                 if round_passed:
@@ -1040,18 +1113,51 @@ async def _run_task(
                 if infra_kind in NON_RETRYABLE_INFRA:
                     break
 
-            if not round_passed:
+            last_attempt = record["attempts"][-1] if record["attempts"] else None
+            infra_kind = (
+                last_attempt["infra"][0]
+                if last_attempt and last_attempt.get("infra")
+                else None
+            )
+            if not round_passed and infra_kind in NON_RETRYABLE_INFRA:
                 record["status"] = "failed"
                 record["chain_aborted"] = True
-                record["abort_reason"] = (
-                    f"round failed after {len(record['attempts'])} attempts"
+                record["failure_reason"] = f"non-retryable infrastructure: {infra_kind}"
+                record["workspace_sha256"] = await asyncio.to_thread(
+                    sha256_tree,
+                    workspace,
                 )
                 report["status"] = "failed"
                 report["summary"] = summarize(report, len(prompts))
                 report["updated_at"] = utc_now()
                 atomic_write_json(report_path, report)
-                log(name, f"ABORTING: {record['abort_reason']}")
+                log(name, f"ABORTING: {record['failure_reason']}")
                 break
+
+            if not round_passed:
+                record["status"] = "failed"
+                record["failure_reason"] = (
+                    f"round failed after {len(record['attempts'])} attempts"
+                )
+                record["smoke"] = (last_attempt or {}).get("smoke")
+                record["timeout_accepted"] = False
+                record["no_op"] = False
+                if index_path.is_file():
+                    snapshot = artifacts / f"round{round_number:02d}_index.html"
+                    await asyncio.to_thread(shutil.copy2, index_path, snapshot)
+                    record["snapshot"] = str(snapshot.relative_to(task_out))
+                    record["snapshot_sha256"] = sha256_file(snapshot)
+                    record["index_bytes"] = index_path.stat().st_size
+                record["workspace_sha256"] = await asyncio.to_thread(
+                    sha256_tree,
+                    workspace,
+                )
+                record["finalized_at"] = utc_now()
+                report["summary"] = summarize(report, len(prompts))
+                report["updated_at"] = utc_now()
+                atomic_write_json(report_path, report)
+                log(name, f"CONTINUING AFTER FAILURE: {record['failure_reason']}")
+                continue
 
             snapshot = artifacts / f"round{round_number:02d}_index.html"
             await asyncio.to_thread(shutil.copy2, index_path, snapshot)
@@ -1059,14 +1165,20 @@ async def _run_task(
             record["snapshot_sha256"] = sha256_file(snapshot)
             record["index_bytes"] = index_path.stat().st_size
             record["smoke"] = smoke
-            record["timeout_accepted"] = bool(
-                record["attempts"][-1].get("timeout_accepted")
+            record["timeout_accepted"] = bool(last_attempt.get("timeout_accepted"))
+            record["no_op"] = bool(last_attempt.get("no_op"))
+            previous_snapshot = next(
+                (
+                    task_out / prior["snapshot"]
+                    for prior in reversed(report["rounds"][:index])
+                    if prior.get("snapshot")
+                ),
+                None,
             )
-            if round_number > 1:
-                previous = task_out / report["rounds"][index - 1]["snapshot"]
+            if previous_snapshot is not None:
                 similarity = await asyncio.to_thread(
                     file_similarity,
-                    previous,
+                    previous_snapshot,
                     index_path,
                 )
                 record["index_similarity"] = round(similarity, 4)
@@ -1087,10 +1199,15 @@ async def _run_task(
             report["updated_at"] = utc_now()
             atomic_write_json(report_path, report)
 
-        if all(
-            record.get("status") == "complete" for record in report["rounds"]
-        ) and len(report["rounds"]) == len(prompts):
-            report["status"] = "complete"
+        if len(report["rounds"]) == len(prompts) and all(
+            record.get("status") in {"complete", "failed"}
+            for record in report["rounds"]
+        ):
+            report["status"] = (
+                "complete"
+                if all(record.get("status") == "complete" for record in report["rounds"])
+                else "complete_with_failures"
+            )
         report["summary"] = summarize(report, len(prompts))
         report["updated_at"] = utc_now()
         atomic_write_json(report_path, report)
