@@ -93,3 +93,62 @@ Checkpoint，再创建新的会话分支，只向它重放该 Checkpoint 之前�
 本地 Harness 会以当前用户身份执行。工作目录、环境变量 allowlist 和进程树管理不是
 容器级安全边界；只应启用已安装且受信任的 Harness。自定义 Harness 在没有宿主提供的
 隔离能力报告时保持 fail-closed。
+
+
+## Gemini 3.8 Flash 配置
+
+要求 Gemini CLI 0.56.0，并在 ~/.gemini/settings.json 中配置：
+
+{
+  "experimental": {
+    "dynamicModelConfiguration": true
+  },
+  "modelConfigs": {
+    "customAliases": {
+      "gemini-3.8-flash": {
+        "extends": "chat-base-3",
+        "modelConfig": {
+          "model": "gemini-3.8-flash",
+          "generateContentConfig": {
+            "maxOutputTokens": 32768,
+            "thinkingConfig": {
+              "includeThoughts": true,
+              "thinkingLevel": "HIGH"
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+API Key 通过 GEMINI_API_KEY 或 GOOGLE_API_KEY 提供，不要写入仓库。
+
+## 运行单个游戏
+
+PYTHONPATH=authoring_module:runtime_module uv run arena-batch import \
+  "/path/to/INPUT_DATA/game_name" \
+  --harness geminicli+gemini-3.8-flash \
+  --concurrency 1
+
+## 结果目录
+
+OUTPUT_DATA/<game>/<adapter>/<run_id>/
+
+run.json 保存运行状态和 session 连续性。
+token-usage.json 保存游戏总 Token 统计。
+final/ 保存最终产品。
+checkpoints/ 保存各轮 checkpoint。
+
+## 中断与恢复
+
+按 Ctrl+C 后 Arena 会取消当前 batch 并保存结果。
+再次运行相同输入时优先恢复原 session；如果原 session 不可恢复，
+Arena 会从 checkpoint 和历史提示重建新 session。
+
+## 超时
+
+默认单轮硬超时为 3600 秒，wall_timeout 和 ACP 请求错误最多重试 3 次。
+
+ARENA_AUTHORING_ATTEMPT_WALL_TIMEOUT_SECONDS=7200
+ARENA_AUTHORING_ATTEMPT_RETRY_COUNT=5
