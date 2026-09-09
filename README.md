@@ -59,6 +59,52 @@ uv run arena                                   # 起服务
 只启动造题器时，Windows 可双击 `authoring_module/启动造题器.bat`；macOS/Linux 可运行
 `sh ./authoring_module/启动造题器.sh`。造题数据库和 Sandbox 保存在造题模块目录内。
 
+## 运行归档多轮任务
+
+只有 prompt、没有 `suite.json` 的外部归档任务统一通过 `scripts/run_archive_tasks.py` 运行。该 runner 面向以自包含 `index.html` 为逐轮交付物的归档题；需要保存多文件历史版本时应使用正式 long-horizon runner。协议必须显式选择：`same` 表示每题共享一个原生 CLI 会话，`fresh` 表示仅依靠工作区文件延续、每次调用使用新会话。QoderCLI + Qwen3.8-Max 的标准 1M 条件使用专用 preset `qodercli+qwen3.8-max-1m`。
+
+先执行不消耗模型额度的预检：
+
+```bash
+uv run python scripts/run_archive_tasks.py \
+  --harness qodercli+qwen3.8-max-1m \
+  --session-mode same \
+  --task "/absolute/path/to/archive-task" \
+  --out "/absolute/path/to/results/run-001" \
+  --preflight-only
+```
+
+预检通过后，用同样参数开始正式运行。`--allow-unsafe-local-agent` 表示输入已经过信任审查，并明确授权 QoderCLI 在本机工作区绕过权限确认：
+
+```bash
+uv run python scripts/run_archive_tasks.py \
+  --harness qodercli+qwen3.8-max-1m \
+  --session-mode same \
+  --max-concurrency 20 \
+  --task "/absolute/path/to/archive-task" \
+  --out "/absolute/path/to/results/run-001" \
+  --allow-unsafe-local-agent
+```
+
+中断后必须使用相同任务列表、Harness、协议、预算参数和输出目录恢复：
+
+```bash
+uv run python scripts/run_archive_tasks.py \
+  --harness qodercli+qwen3.8-max-1m \
+  --session-mode same \
+  --max-concurrency 20 \
+  --task "/absolute/path/to/archive-task" \
+  --out "/absolute/path/to/results/run-001" \
+  --resume \
+  --allow-unsafe-local-agent
+```
+
+这里 runner 的 `--resume` 表示恢复磁盘上的任务进度；QoderCLI 的跨进程会话恢复由 runner 内部使用 `-r <session-id>` 完成。根目录 `run.json` 固定整批任务和预算参数，每题 `report.json` 记录调用的 `start`/`resume` 动作、session UUID、模型与上下文参数、输入哈希、产物变化、smoke 结果及超时接受状态。同一 output root 同时只允许一个 runner；新 runner 会拒绝旧 schema、输入漂移或证据损坏的结果目录，不要复用旧实验的 output root。
+
+一轮只有在本次调用确实修改产物且 smoke alive 时才会推进。超时后产生了新产物且 smoke alive 可以保留，但会标记为 `timeout_accepted`；旧页面仍能打开不能掩盖本轮失败。模型调用并发默认最多 20，浏览器检查默认最多 4；中断恢复有独立的有限预算，不会无限续跑。
+
+attempt/timeout 的预算和恢复点是所有 Harness 共用的问题，但原生恢复机制取决于 CLI：显式 session-id 型、ACP 型和持久服务型不能混用同一套参数。本 runner 当前只为已经实测的 QoderCLI 开放 `same`，其他 Harness 使用 `fresh`，直到对应 adapter 有独立测试。
+
 ## 造题的常用命令
 
 ```bash
