@@ -409,6 +409,11 @@ async def _prompt_with_history(
             "assets are the single product that every later round will continue modifying in place.",
             "Do not create per-round copies such as rounds/cp1/index.html; Arena snapshots the workspace",
             "after the turn completes.",
+            "This is an unattended execution and implementation is already authorized. Do not enter plan",
+            "mode, ask for confirmation, or stop after describing a plan. Use the file tools now and do not",
+            "finish the turn until a complete runnable index.html exists in the workspace root.",
+            "Do not paste the implementation into your response: response text is discarded. Only changes",
+            "made through file-writing tools are retained and counted as completing this task.",
             "",
             "# Current round 1 task",
             "",
@@ -539,15 +544,34 @@ def _snapshot_invocation(
     return binary, list(argv), resolved.env, resolved.stdin_payload
 
 
-def _interrupted_continuation_prompt(original_prompt: str) -> str:
-    return "\n".join((
+def _interrupted_continuation_prompt(
+    original_prompt: str,
+    terminal_reason: str | None = None,
+) -> str:
+    repair_instruction = {
+        "index_missing": (
+            "The previous turn ended without creating index.html. Stop investigating or planning: "
+            "your next tool call must create index.html. Do not use read, search, shell, or planning tools "
+            "until index.html exists; then verify it before finishing."
+        ),
+        "shared_product_unchanged": (
+            "The previous turn did not change the shared product. Stop investigating or planning: "
+            "modify index.html with a file-writing tool immediately and verify the change before finishing."
+        ),
+    }.get(terminal_reason)
+    lines = [
         "The previous turn was interrupted. Continue that same turn from the current native session and workspace.",
         "Do not repeat work that is already complete. If the earlier request was not received, complete it now.",
+    ]
+    if repair_instruction:
+        lines.append(repair_instruction)
+    lines.extend((
         "",
         "# Original turn request",
         "",
         original_prompt,
     ))
+    return "\n".join(lines)
 
 
 def _accepted_turn_continuation_prompt() -> str:
@@ -984,8 +1008,11 @@ async def _run_attempt(
     execution_mode: str,
     prompt: str,
     retry_prompt: str,
+    reconstruction_prompt: str,
     resume_interrupted: bool,
     fresh_session: bool,
+    forced_reconstruction_reason: str | None = None,
+    allow_session_reconstruction: bool,
     session_branch_id: str,
     state_directory: Path,
     adapter_identity: str,
@@ -1035,6 +1062,22 @@ async def _run_attempt(
             _reset_workspace(workspace)
         if execution_mode in SESSION_EXECUTION_MODES:
             authoring_sessions.rebase(state_directory, lane_id)
+
+    async def restore_for_session_reconstruction(_reason: str) -> None:
+        predecessor = None
+        if predecessor_checkpoint_id is not None:
+            async with sessions() as rollback_db:
+                predecessor = await rollback_db.scalar(select(AuthoringCheckpoint).where(
+                    AuthoringCheckpoint.id == predecessor_checkpoint_id,
+                    AuthoringCheckpoint.lane_id == lane_id,
+                    AuthoringCheckpoint.publish_state == "ready",
+                ))
+            if predecessor is None:
+                raise AuthoringExecutionError("predecessor_missing")
+        if predecessor is not None:
+            _restore_checkpoint(workspace, checkpoints, predecessor, seed=True)
+        elif round_position == 1:
+            _reset_workspace(workspace)
 
     try:
         full_log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1154,6 +1197,14 @@ async def _run_attempt(
                         on_handle=set_acp,
                         resume_interrupted=resume_interrupted or retry_number > 0 or capacity_retries > 0,
                         fresh_session=fresh_session and retry_number == 0 and capacity_retries == 0,
+                        forced_reconstruction_reason=(
+                            forced_reconstruction_reason
+                            if retry_number == 0 and capacity_retries == 0
+                            else None
+                        ),
+                        allow_session_reconstruction=allow_session_reconstruction,
+                        reconstruction_prompt=reconstruction_prompt,
+                        on_reconstruction=restore_for_session_reconstruction,
                     )
                     lines, line_count, byte_count, truncated = collector.finish()
                     result = (0, lines, line_count, byte_count, truncated)
@@ -1630,6 +1681,7 @@ async def start_round_attempt(
     workspace_prepared: bool = False,
     resume_interrupted: bool = False,
     fresh_session: bool = False,
+    force_session_reconstruction: bool = False,
 ) -> dict:
     lane_set, lane = await _load_lane(db, draft_id, lane_set_id, lane_id)
     if lane_set.draft_revision != expected_draft_revision:
@@ -1651,20 +1703,55 @@ async def start_round_attempt(
     lane_snapshot = lane.adapter_snapshot_json if isinstance(lane.adapter_snapshot_json, dict) else {}
     history_in_session = lane_snapshot.get("execution_mode") in SESSION_EXECUTION_MODES
     resume_interrupted = resume_interrupted and history_in_session
+    force_session_reconstruction = (
+        force_session_reconstruction and resume_interrupted and history_in_session
+    )
     state_directory = _lane_state_path(lane_set.id, lane.ordinal)
     session_branch = (
         authoring_sessions.rebase(state_directory, lane.id)
-        if fresh_session and history_in_session
+        if (fresh_session or force_session_reconstruction) and history_in_session
         else authoring_sessions.load(state_directory, lane.id)
     )
-    replay_history = history_in_session and session_branch.replay_required and not resume_interrupted
+    replay_history = (
+        history_in_session
+        and session_branch.replay_required
+        and (not resume_interrupted or force_session_reconstruction)
+    )
     fresh_session = replay_history
     base_prompt = await _prompt_with_history(
         db, lane_set, lane.id, round_position,
         include_transcripts=not history_in_session or replay_history,
     )
-    retry_prompt = _interrupted_continuation_prompt(base_prompt)
+    reconstruction_prompt = (
+        base_prompt
+        if not history_in_session or replay_history
+        else await _prompt_with_history(
+            db,
+            lane_set,
+            lane.id,
+            round_position,
+            include_transcripts=True,
+        )
+    )
+    previous_attempt = await db.scalar(
+        select(AuthoringRoundAttempt)
+        .where(
+            AuthoringRoundAttempt.lane_id == lane.id,
+            AuthoringRoundAttempt.round_position == round_position,
+        )
+        .order_by(AuthoringRoundAttempt.attempt_ordinal.desc())
+        .limit(1)
+    )
+    retry_prompt = _interrupted_continuation_prompt(
+        base_prompt,
+        previous_attempt.terminal_reason if previous_attempt is not None else None,
+    )
     prompt = retry_prompt if resume_interrupted else base_prompt
+    forced_reconstruction_reason = (
+        f"repeated_{previous_attempt.terminal_reason}"
+        if force_session_reconstruction and previous_attempt is not None
+        else None
+    )
     ordinal = (await db.scalar(select(func.count(AuthoringRoundAttempt.id)).where(AuthoringRoundAttempt.lane_id == lane.id, AuthoringRoundAttempt.round_position == round_position))) + 1
     predecessor = (await db.scalar(select(AuthoringCheckpoint).where(AuthoringCheckpoint.lane_id == lane.id, AuthoringCheckpoint.round_position == round_position - 1))) if round_position > 1 else None
     workspace, checkpoints = _lane_paths(lane_set.id, lane.ordinal)
@@ -1745,8 +1832,11 @@ async def start_round_attempt(
         execution_mode=execution_mode,
         prompt=prompt,
         retry_prompt=retry_prompt,
+        reconstruction_prompt=reconstruction_prompt,
         resume_interrupted=resume_interrupted,
         fresh_session=fresh_session,
+        forced_reconstruction_reason=forced_reconstruction_reason,
+        allow_session_reconstruction=history_in_session and not fresh_session,
         session_branch_id=session_branch.id,
         state_directory=state_directory,
         adapter_identity=f"{lane.adapter_id}@{lane.adapter_version}",
@@ -1801,7 +1891,8 @@ async def retry_attempt(db: AsyncSession, draft_id: str, lane_set_id: str, attem
         or execution.next_round_position != attempt.round_position
     ):
         raise AuthoringExecutionError("stale_state")
-    resume_interrupted = attempt.status in {"timed_out", "interrupted"}
+    session_mode = (lane.adapter_snapshot_json or {}).get("execution_mode") in SESSION_EXECUTION_MODES
+    resume_interrupted = attempt.status in {"failed", "timed_out", "interrupted"} and session_mode
     recovery_failed = attempt.terminal_reason == "workspace_recovery_failed"
     if recovery_failed:
         workspace, checkpoints = _lane_paths(lane_set.id, lane.ordinal)
@@ -1824,21 +1915,31 @@ async def retry_attempt(db: AsyncSession, draft_id: str, lane_set_id: str, attem
         expected_draft_revision, expected_state_generation,
         workspace_prepared=resume_interrupted or recovery_failed,
         resume_interrupted=resume_interrupted,
-        fresh_session=recovery_failed and (lane.adapter_snapshot_json or {}).get("execution_mode") in SESSION_EXECUTION_MODES,
+        fresh_session=False,
     )
 
 
-async def resume_lane(db: AsyncSession, draft_id: str, lane_set_id: str, lane_id: str, expected_draft_revision: int, expected_state_generation: int) -> dict:
+async def resume_lane(
+    db: AsyncSession,
+    draft_id: str,
+    lane_set_id: str,
+    lane_id: str,
+    expected_draft_revision: int,
+    expected_state_generation: int,
+    *,
+    force_session_reconstruction: bool = False,
+) -> dict:
     lane_set, lane = await _load_lane(db, draft_id, lane_set_id, lane_id)
     execution = lane.execution
     if execution is None:
         raise AuthoringExecutionError("stale_state")
-    resume_interrupted = execution.status in {"timed_out", "interrupted"}
+    resume_interrupted = execution.status in {"failed", "timed_out", "interrupted"}
     return await start_round_attempt(
         db, draft_id, lane_set.id, lane.id, execution.next_round_position,
         expected_draft_revision, expected_state_generation,
         workspace_prepared=resume_interrupted,
         resume_interrupted=resume_interrupted,
+        force_session_reconstruction=force_session_reconstruction,
     )
 
 

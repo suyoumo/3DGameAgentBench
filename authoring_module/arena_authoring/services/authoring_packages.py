@@ -1,4 +1,4 @@
-﻿"""Portable, round-trippable archives for a complete authoring task and every Harness Build."""
+"""Portable, round-trippable archives for a complete authoring task and every Harness Build."""
 
 from __future__ import annotations
 
@@ -233,6 +233,24 @@ def _conversation_document(attempt: AuthoringRoundAttempt, prompt: str, lines: l
         "events": events,
         "invalid_lines": invalid_lines,
     }
+
+
+def _session_continuity(lines: list[str]) -> dict | None:
+    events = []
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if not isinstance(event, dict) or event.get("type") != "arena_session_continuity":
+            continue
+        events.append({
+            "mode": event.get("mode"),
+            "session_id": event.get("session_id"),
+            "previous_session_id": event.get("previous_session_id"),
+            "reason": event.get("reason"),
+        })
+    return {"final": events[-1], "events": events} if events else None
 
 
 def _review_payload(cell: AuthoringManualReviewCell) -> dict:
@@ -506,7 +524,12 @@ async def export_task_package(db: AsyncSession, draft_id: str) -> dict:
                     "usage": selected_usage,
                     "source": log_source,
                 })
-                attempt_documents.append({**_attempt_payload(attempt), "log_source": log_source, "log_path": f"logs/{stem}.jsonl"})
+                attempt_documents.append({
+                    **_attempt_payload(attempt),
+                    "log_source": log_source,
+                    "log_path": f"logs/{stem}.jsonl",
+                    "session_continuity": _session_continuity(lines),
+                })
             entries[f"{build_path}/token-usage.json"] = _canonical_json({
                 "complete": all(item["usage"] is not None for item in usage_attempts),
                 "totals": usage_totals,

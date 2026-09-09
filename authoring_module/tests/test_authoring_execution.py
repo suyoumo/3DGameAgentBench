@@ -1125,7 +1125,7 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
         self.assertNotIn("AGENT-ROUND-2-CALL-2", observed[3]["prompt"])
         self.assertNotIn("AGENT-ROUND-3-CALL-3", observed[3]["prompt"])
 
-    def test_failed_session_round_restores_predecessor_and_retries_on_a_fresh_session(self):
+    def test_failed_session_round_restores_predecessor_and_resumes_exact_session_first(self):
         from arena_authoring.services import acp_provider, authoring_execution
 
         acp = dataclasses.replace(
@@ -1210,9 +1210,12 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
 
         self.assertEqual(len(observed), 3)
         self.assertFalse(observed[1].get("fresh_session", False))
-        self.assertTrue(observed[2].get("fresh_session", False))
-        self.assertIn("ROUND-1-USER", observed[2]["prompt"])
+        self.assertFalse(observed[2].get("fresh_session", False))
+        self.assertTrue(observed[2]["resume_interrupted"])
+        self.assertTrue(observed[2]["allow_session_reconstruction"])
         self.assertIn("ROUND-2-USER", observed[2]["prompt"])
+        self.assertIn("ROUND-1-USER", observed[2]["reconstruction_prompt"])
+        self.assertIn("ROUND-2-USER", observed[2]["reconstruction_prompt"])
 
 
 class AuthoringExecutionProjectionDefaultsTests(_AuthoringExecutionFixture):
@@ -1253,6 +1256,26 @@ class AuthoringExecutionProjectionDefaultsTests(_AuthoringExecutionFixture):
 
 
 class AuthoringPromptIsolationTests(_AuthoringExecutionFixture):
+    def test_first_round_prompt_requires_immediate_unattended_implementation(self):
+        from arena_authoring.services import authoring_execution
+
+        lane_set = SimpleNamespace(frozen_snapshot_json={
+            "rounds": [{"position": 1, "prompt": "Build the game."}],
+        })
+
+        prompt = asyncio.run(authoring_execution._prompt_with_history(
+            None,
+            lane_set,
+            "lane-1",
+            1,
+        ))
+
+        normalized = " ".join(prompt.split())
+        self.assertIn("Do not enter plan mode", normalized)
+        self.assertIn("do not finish the turn until a complete runnable index.html exists", normalized)
+        self.assertIn("response text is discarded", normalized)
+        self.assertIn("# Current round 1 task\n\nBuild the game.", prompt)
+
     def test_acp_agent_message_chunks_are_retained_for_later_rounds(self):
         from arena_authoring.services import authoring_execution
 

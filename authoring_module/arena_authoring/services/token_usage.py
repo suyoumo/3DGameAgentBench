@@ -1,6 +1,7 @@
-"""Export provider-reported token counts, without estimating missing usage."""
+"""Export provider token counts and label local fallback estimates."""
 
 import json
+import math
 from pathlib import Path
 
 
@@ -12,6 +13,54 @@ ALIASES = {
     "cache_write_tokens": ("cachedWriteTokens", "cache_creation_input_tokens"),
     "reasoning_tokens": ("reasoning_tokens", "thoughtTokens", "thoughtsTokenCount"),
 }
+
+
+def _estimate_text_tokens(text: str) -> int:
+    cjk = sum(
+        "\u3400" <= character <= "\u9fff"
+        or "\u3040" <= character <= "\u30ff"
+        or "\uac00" <= character <= "\ud7af"
+        for character in text
+    )
+    non_cjk = sum(not character.isspace() for character in text) - cjk
+    return math.ceil(cjk + max(0, non_cjk) / 4)
+
+
+def estimate_usage(events: list[dict]) -> dict[str, int | None] | None:
+    input_text = []
+    output_text = []
+    reasoning_text = []
+    for event in events:
+        if event.get("type") == "arena_user_message" and isinstance(event.get("content"), str):
+            input_text.append(event["content"])
+            continue
+        if event.get("type") != "acp_session_update":
+            continue
+        update = event.get("update")
+        content = update.get("content") if isinstance(update, dict) else None
+        text = content.get("text") if isinstance(content, dict) else None
+        if not isinstance(text, str):
+            continue
+        update_type = update.get("sessionUpdate")
+        if update_type == "user_message_chunk":
+            input_text.append(text)
+        elif update_type == "agent_thought_chunk":
+            reasoning_text.append(text)
+        elif update_type == "agent_message_chunk":
+            output_text.append(text)
+    input_tokens = _estimate_text_tokens("".join(input_text))
+    output_tokens = _estimate_text_tokens("".join(output_text))
+    reasoning_tokens = _estimate_text_tokens("".join(reasoning_text))
+    if input_tokens + output_tokens + reasoning_tokens == 0:
+        return None
+    return {
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "total_tokens": input_tokens + output_tokens + reasoning_tokens,
+        "cached_input_tokens": None,
+        "cache_write_tokens": None,
+        "reasoning_tokens": reasoning_tokens,
+    }
 
 
 def normalize_usage(raw: dict) -> dict:
@@ -42,6 +91,7 @@ def export_token_usage(log_path: Path, **metadata) -> Path:
     records = []
     messages = []
     summary = None
+    events = []
 
     def flush():
         nonlocal summary
@@ -57,6 +107,7 @@ def export_token_usage(log_path: Path, **metadata) -> Path:
                 continue
             if not isinstance(event, dict):
                 continue
+            events.append(event)
             kind = event.get("type")
             if kind == "arena_retry":
                 flush()
@@ -91,14 +142,74 @@ def export_token_usage(log_path: Path, **metadata) -> Path:
         key: sum(record[key] for record in records) if records and all(record[key] is not None for record in records) else None
         for key in ALIASES
     }
+    status = "reported" if records else "unavailable"
+    estimation = None
+    if not records:
+        estimation = estimate_usage(events)
+        if estimation is not None:
+            totals = estimation
+            records = [{"source": "local_estimate", **estimation}]
+            status = "estimated"
     destination = log_path.with_suffix(".usage.json")
     temporary = destination.with_suffix(".json.tmp")
     temporary.write_text(json.dumps({
         "schema_version": 1,
         **metadata,
-        "status": "reported" if records else "unavailable",
+        "status": status,
+        "estimation": (
+            {
+                "method": "cjk_1_ascii_4_chars_v1",
+                "lower_bound": True,
+                "limitations": "Provider system prompts, hidden tool schemas, and cache accounting are not observable.",
+            }
+            if estimation is not None
+            else None
+        ),
         "totals": totals,
         "records": records,
     }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     temporary.replace(destination)
     return destination
+
+
+def aggregate_usage(paths: list[Path]) -> dict:
+    attempts = []
+    statuses = set()
+    totals = {key: 0 for key in ALIASES}
+    known = {key: False for key in ALIASES}
+    for path in paths:
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        status = payload.get("status", "unavailable")
+        statuses.add(status)
+        counts = payload.get("totals") if isinstance(payload.get("totals"), dict) else {}
+        for key in totals:
+            value = counts.get(key)
+            if type(value) is int and value >= 0:
+                totals[key] += value
+                known[key] = True
+        attempts.append({
+            "attempt_id": payload.get("attempt_id"),
+            "round_position": payload.get("round_position"),
+            "status": status,
+            "totals": counts,
+        })
+    available = statuses - {"unavailable"}
+    status = (
+        "unavailable"
+        if not available
+        else next(iter(available))
+        if len(available) == 1 and "unavailable" not in statuses
+        else "mixed"
+    )
+    return {
+        "schema_version": 1,
+        "status": status,
+        "totals": {
+            key: totals[key] if known[key] else None
+            for key in totals
+        },
+        "attempts": attempts,
+    }
