@@ -32,6 +32,7 @@
     let recordingGroupId = '';
     let listenersAttached = false;
     let requestSequence = 0;
+    const pendingVerdictPoints = new Map();
     let recordingTimer = null;
     let estimatedBytes = 0;
     let autoSegmentPending = false;
@@ -372,7 +373,7 @@
                 </div>
                 <label data-role="category" style="display:${row.verdict === 'unknown' ? 'block' : 'none'};margin-bottom:5px;color:#9fadc0">原因类别<select style="display:block;width:100%;margin-top:3px;padding:5px;background:#111923;color:#fff;border:1px solid #465468;border-radius:4px">${unknownCategories.map(value => `<option ${value === category ? 'selected' : ''}>${escapeHtml(value)}</option>`).join('')}</select></label>
                 <textarea data-role="note" rows="2" placeholder="部分通过/不通过/无法判断须具体说明，至少 10 字" style="width:100%;padding:6px;resize:vertical;background:#111923;color:#fff;border:1px solid #465468;border-radius:4px">${escapeHtml(note)}</textarea>
-                <div data-role="evidence" style="margin-top:5px;color:#8190a2">证据：${evidenceSummary(key)}</div>
+                <div data-role="validation" style="min-height:16px;margin-top:5px;color:#ffad78"></div><div data-role="evidence" style="margin-top:5px;color:#8190a2">证据：${evidenceSummary(key)}</div>
             </article>`;
         }).join('');
         const sessionEditorElement = scoringBody.querySelector('[data-role="session-editor"]');
@@ -413,20 +414,20 @@
         const noteCategory = card.querySelector('[data-role="category"] select').value;
         card.querySelector('[data-role="category"]').style.display = verdict === 'unknown' ? 'block' : 'none';
         if (['partial', 'fail', 'unknown'].includes(verdict) && !substantiveNote(note)) {
-            setStatus('备注请具体描述现象、期望和出问题步骤（至少 10 字）', true);
-            return;
+            const message = '备注请具体描述现象、期望和出问题步骤（至少 10 字）';
+            card.querySelector('[data-role="validation"]').textContent = message; setStatus(message, true); return;
         }
         if (verdict === 'unknown' && !unknownCategories.includes(noteCategory)) {
-            setStatus('无法判断必须选择原因类别', true);
-            return;
+            const message = '无法判断必须选择原因类别'; card.querySelector('[data-role="validation"]').textContent = message; setStatus(message, true); return;
         }
         const key = currentKey(pointId);
         if (['partial', 'fail'].includes(verdict) && !(state.evidence.get(key) || []).some(item => ['screenshot','video','inputlog'].includes(item.kind)) && !(state.clips.get(key) || []).length) {
-            setStatus(`${verdict === 'partial' ? '部分通过' : '不通过'}需要先附截图或合格录屏`, true);
-            return;
+            const message = `${verdict === 'partial' ? '部分通过' : '不通过'}需要先附截图或合格录屏`;
+            card.querySelector('[data-role="validation"]').textContent = message; setStatus(message, true); return;
         }
         const requestId = `verdict-${Date.now()}-${++requestSequence}`;
         const payload = {...context, scoring_point_id: pointId, annotator_name: state.annotatorName, verdict, note, note_category: verdict === 'unknown' ? noteCategory : null};
+        pendingVerdictPoints.set(requestId, pointId);
         if (postToControl({type: 'annotation-verdict-submit', request_id: requestId, payload})) setStatus('正在保存判定…');
     }
 
@@ -684,7 +685,7 @@
                 }
                 target.toBlob(blob => {
                     if (!blob) return setStatus('canvas 截图返回空数据', true);
-                    if (allBlack) return setStatus('截图疑似全黑，请重试（可能未保留绘制缓冲）', true);
+                    if (allBlack) return setStatus('这个游戏的画面无法自动截图。请用系统截图工具截好后，回主页面点击“手动上传截图”。', true);
                     sendEvidence('screenshot', blob, null);
                 }, 'image/png');
             } catch (error) {
@@ -767,6 +768,7 @@
             }
         }
         if (message.type === 'annotation-verdict-result' && popupMode) {
+            const pointId = pendingVerdictPoints.get(message.request_id); pendingVerdictPoints.delete(message.request_id);
             if (message.ok) {
                 const row = message.row;
                 const key = pointKey(row.round_position, row.scoring_point_id);
@@ -774,7 +776,11 @@
                 state.drafts.delete(key); localStorage.removeItem(popupDraftKey(row.scoring_point_id));
                 renderScoringPanel();
                 setStatus('判定已保存并同步到主页面');
-            } else setStatus(`判定保存失败：${message.error}`, true);
+            } else {
+                const validation = scoringBody?.querySelector(`[data-point="${CSS.escape(pointId || '')}"] [data-role="validation"]`);
+                if (validation) validation.textContent = `判定保存失败：${message.error}`;
+                setStatus(`判定保存失败：${message.error}`, true);
+            }
         }
         if (message.type === 'annotation-viewport-resized') {
             window.dispatchEvent(new Event('resize'));

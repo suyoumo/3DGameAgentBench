@@ -107,6 +107,8 @@ button:disabled { background: #222; color: #555; cursor: not-allowed; }
 .annotation-recorder-dock strong { color:#cfe5ff; font-size:.75rem; }
 .annotation-recorder-dock button { padding:.35rem .5rem; font-size:.7rem; }
 .annotation-recorder-dock span { margin-left:auto; color:#8da0b4; font-size:.68rem; }
+.annotation-recorder-dock .annotation-evidence-target { padding:.3rem .48rem; border:1px solid #4a9eff; border-radius:5px; background:#173654; color:#d9efff; font-size:.72rem; }
+.annotation-point-validation { min-height:1.1rem; margin:.35rem 0 0; color:#ffad78; font-size:.7rem; }
 .annotation-game-shell.resizing .annotation-game-frame { pointer-events: none; }
 .annotation-resize-handle { position: relative; height: 18px; border-top: 1px solid #3b4654; background: #151c25; color: #7890aa; cursor: ns-resize; text-align: center; user-select: none; }
 .annotation-resize-handle::before { content: ""; position: absolute; top: 5px; left: 50%; width: 44px; height: 4px; transform: translateX(-50%); border-top: 1px solid #66809c; border-bottom: 1px solid #66809c; }
