@@ -362,6 +362,8 @@ def create_annotation_bundle(payload: dict, *, output_dir: Path) -> tuple[Path, 
                                 for evidence_index, group in enumerate(_pair_evidence(original_evidence), 1):
                                     for item in group:
                                         name, suffix = KIND_NAMES.get(item.get("kind"), (safe_segment(item.get("kind")), Path(str(item.get("file_path", ""))).suffix or ".bin"))
+                                        if item.get("kind") == "screenshot":
+                                            suffix = Path(str(item.get("file_path", ""))).suffix.lower() or ".png"
                                         relative = point_dir / f"{evidence_index:02d}-{name}{suffix}"
                                         size, exists = _copy_evidence(archive, item, relative, quality_issues)
                                         evidence_bytes += size
