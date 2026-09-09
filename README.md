@@ -69,6 +69,7 @@ uv run arena                                   # 起服务
 uv run python scripts/run_archive_tasks.py \
   --harness qodercli+qwen3.8-max-1m \
   --session-mode same \
+  --gen-timeout 14400 \
   --task "/absolute/path/to/archive-task" \
   --out "/absolute/path/to/results/run-001" \
   --preflight-only
@@ -80,6 +81,7 @@ uv run python scripts/run_archive_tasks.py \
 uv run python scripts/run_archive_tasks.py \
   --harness qodercli+qwen3.8-max-1m \
   --session-mode same \
+  --gen-timeout 14400 \
   --max-concurrency 20 \
   --task "/absolute/path/to/archive-task" \
   --out "/absolute/path/to/results/run-001" \
@@ -92,6 +94,7 @@ uv run python scripts/run_archive_tasks.py \
 uv run python scripts/run_archive_tasks.py \
   --harness qodercli+qwen3.8-max-1m \
   --session-mode same \
+  --gen-timeout 14400 \
   --max-concurrency 20 \
   --task "/absolute/path/to/archive-task" \
   --out "/absolute/path/to/results/run-001" \
@@ -101,7 +104,7 @@ uv run python scripts/run_archive_tasks.py \
 
 这里 runner 的 `--resume` 表示恢复磁盘上的任务进度；QoderCLI 的跨进程会话恢复由 runner 内部使用 `-r <session-id>` 完成。根目录 `run.json` 固定整批任务和预算参数，每题 `report.json` 记录调用的 `start`/`resume` 动作、session UUID、模型与上下文参数、输入哈希、产物变化、smoke 结果及超时接受状态。同一 output root 同时只允许一个 runner；新 runner 会拒绝旧 schema、输入漂移或证据损坏的结果目录，不要复用旧实验的 output root。
 
-一轮只有在本次调用确实修改产物且 smoke alive 时才会推进。超时后产生了新产物且 smoke alive 可以保留，但会标记为 `timeout_accepted`；旧页面仍能打开不能掩盖本轮失败。模型调用并发默认最多 20，浏览器检查默认最多 4；中断恢复有独立的有限预算，不会无限续跑。
+一轮只有在本次调用确实修改产物且 smoke alive 时才会推进。归档 runner 每次模型调用默认允许 4 小时，尽量避免杀掉仍在打磨的 agent；超时后产生了新产物、smoke alive 且原生会话可恢复时仍可保留，但会标记为 `timeout_accepted`。旧页面仍能打开不能掩盖本轮失败。模型调用并发默认最多 20，浏览器检查默认最多 4；中断恢复有独立的有限预算，不会无限续跑。
 
 attempt/timeout 的预算和恢复点是所有 Harness 共用的问题，但原生恢复机制取决于 CLI：显式 session-id 型、ACP 型和持久服务型不能混用同一套参数。本 runner 当前只为已经实测的 QoderCLI 开放 `same`，其他 Harness 使用 `fresh`，直到对应 adapter 有独立测试。
 
