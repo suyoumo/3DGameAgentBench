@@ -1,4 +1,4 @@
-﻿"""Setup-only authoring lane persistence and owned namespace provisioning."""
+"""Setup-only authoring lane persistence and owned namespace provisioning."""
 
 import asyncio
 import json
