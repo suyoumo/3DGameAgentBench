@@ -132,7 +132,7 @@ GEMINI_TRUSTED_ENV = LOCAL_TRUSTED_ENV + (
     "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_CLOUD_PROJECT",
     "GOOGLE_CLOUD_LOCATION", "GOOGLE_APPLICATION_CREDENTIALS",
     "GOOGLE_GEMINI_BASE_URL", "GOOGLE_VERTEX_BASE_URL", "GOOGLE_GENAI_API_VERSION",
-    "GEMINI_CLI_HOME", "GEMINI_CLI_CUSTOM_HEADERS",
+    "GEMINI_CLI_HOME", "GEMINI_CLI_CUSTOM_HEADERS", "GEMINI_CLI_TRUST_WORKSPACE",
     "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "NODE_EXTRA_CA_CERTS", "NODE_USE_ENV_PROXY",
 )
 
@@ -540,6 +540,29 @@ def _gemini_definition() -> HarnessDefinition:
     )
 
 
+def _gemini_38_flash_definition() -> HarnessDefinition:
+    return HarnessDefinition(
+        id="geminicli+gemini-3.8-flash",
+        display_name="Gemini CLI + Gemini 3.8 Flash",
+        binary="gemini",
+        evaluation=None,
+        authoring=replace(
+            _acp_profile(
+                (
+                    "--model", "gemini-3.8-flash",
+                    "--approval-mode", "yolo",
+                    "--acp",
+                ),
+                None,
+                policy="local-trusted-acp-gemini",
+                environment_allowlist=GEMINI_TRUSTED_ENV,
+            ),
+            selected_model_id="gemini-3.8-flash",
+        ),
+        capabilities={"filesystem": True, "network": True},
+    )
+
+
 def _modelhub_gemini_definition() -> HarnessDefinition:
     return HarnessDefinition(
         id="geminicli+gemini-3.1-p",
@@ -626,6 +649,7 @@ HARNESS_DEFINITIONS: tuple[HarnessDefinition, ...] = (
     _cursor_definition(),
     _cursor_backend_definition(),
     _gemini_definition(),
+    _gemini_38_flash_definition(),
     _modelhub_gemini_definition(),
     _definition(
         "kimi+kimi-k3",
@@ -882,6 +906,7 @@ class Settings(BaseSettings):
     cliproxy_api_key: str = "sk-local-dev"
     sandbox_dir: Path = Path("./sandbox")
     data_dir: Path = Path("./data")
+    authoring_results_dir: Path = Path("./OUTPUT_DATA")
     judge_model: str = "qwen3.7-plus"
     judge_max_steps: int = 15
     judge_timeout: int = 3600
