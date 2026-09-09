@@ -262,6 +262,7 @@ def test_annotation_frontend_has_resize_fullscreen_and_popup_protocol():
     assert "const screenshots = {...(current.screenshots || {})}" in app_js
     assert "row.querySelector('[data-shot-note]').value.trim()" in app_js
     assert "focusShotModel" in app_js and "subjective-shot-note-" in app_js
+    assert "请先选择或上传代表截图" in app_js and "${shot.url ? '' : 'disabled'}" in app_js
     assert "const wasComplete = annotationVerdictComplete" in app_js
     assert "if (becameComplete) setTimeout(activateNextIncomplete, 80)" in app_js
     assert "annotation-manual-shot-btn" in html and "uploadManualScreenshot" in app_js
