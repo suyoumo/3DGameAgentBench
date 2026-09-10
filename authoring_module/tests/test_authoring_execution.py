@@ -3770,3 +3770,41 @@ class DshWebTraceTests(unittest.TestCase):
         self.assertEqual(trace[1]["call_id"], "call-2")
         self.assertEqual(trace[1]["result"], "done")
         self.assertEqual(trace[2]["reason"], "completed")
+
+
+class StripRoundHistoryTests(unittest.TestCase):
+    """_strip_round_history archives model-created rounds/ copies, env-gated."""
+
+    def _workspace(self, root: Path) -> Path:
+        workspace = root / "lane-1" / "workspace"
+        (workspace / "rounds" / "cp1").mkdir(parents=True)
+        (workspace / "rounds" / "cp1" / "index.html").write_text("copy", encoding="utf-8")
+        (workspace / "index.html").write_text("product", encoding="utf-8")
+        return workspace
+
+    def test_disabled_by_default_leaves_rounds_in_place(self):
+        from arena_authoring.services.authoring_execution import _round_history_state, _strip_round_history
+
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = self._workspace(Path(tmp))
+            with patch.dict(os.environ, {}, clear=True):
+                _strip_round_history(workspace, "attempt-1")
+            self.assertTrue((workspace / "rounds").is_dir())
+            self.assertNotEqual(_round_history_state(workspace), [])
+
+    def test_enabled_archives_rounds_and_keeps_product(self):
+        from arena_authoring.services.authoring_execution import _round_history_state, _strip_round_history
+
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = self._workspace(Path(tmp))
+            with patch.dict(os.environ, {"ARENA_STRIP_ROUND_HISTORY": "1"}):
+                _strip_round_history(workspace, "attempt-1")
+                _strip_round_history(workspace, "attempt-1b")
+            self.assertFalse((workspace / "rounds").exists())
+            self.assertEqual(_round_history_state(workspace), [])
+            self.assertEqual(
+                (workspace / "index.html").read_text(encoding="utf-8"),
+                "product",
+            )
+            archived = workspace.parent / "round-history-archive" / "attempt-1" / "cp1" / "index.html"
+            self.assertEqual(archived.read_text(encoding="utf-8"), "copy")
