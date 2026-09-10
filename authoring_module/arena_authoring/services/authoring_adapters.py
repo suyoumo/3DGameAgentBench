@@ -801,6 +801,22 @@ async def probe_authoring_adapter(spec: AuthoringAdapterSpec) -> AuthoringAdapte
     """Return bounded public availability facts without surfacing process output."""
     if spec.id == "folder-draft+local":
         return AuthoringAdapterProbe(available=True, version="folder-draft 1.0")
+    if spec.execution_mode == "mimo_session":
+        # MiMo Desktop has no CLI: availability is an HTTP health call
+        # against the running app, not a version probe of a binary.
+        from arena_authoring.services import mimo
+
+        environment = {name: os.environ[name] for name in spec.environment_allowlist if name in os.environ}
+        try:
+            version = await mimo.validate_configuration(environment)
+        except mimo.MimoError as error:
+            available = error.code == "authentication_required"
+            return AuthoringAdapterProbe(
+                available=available,
+                version="MiMo Desktop" if available else None,
+                reason=error.code,
+            )
+        return AuthoringAdapterProbe(available=True, version=version[:300])
     probe_directory = _probe_directory()
     if probe_directory is None:
         return AuthoringAdapterProbe(available=False, reason="version_probe_failed")

@@ -785,3 +785,58 @@ class MimoRegistrationTests(unittest.TestCase):
         guide = AUTHORING_ADAPTER_SETUP_GUIDES["mimo"]
         joined = " ".join(guide.configuration_steps)
         self.assertIn("会话", joined)
+
+
+class MimoProbeTests(unittest.TestCase):
+    def _spec(self):
+        from arena_authoring.services import authoring_adapters
+
+        return authoring_adapters.get_authoring_adapter_spec("mimo+mimo-x-pro-preview")
+
+    def test_the_probe_never_starts_a_process(self):
+        from unittest.mock import AsyncMock, patch
+
+        from arena_authoring.services import authoring_adapters
+
+        with patch(
+            "arena_authoring.services.mimo.validate_configuration",
+            new=AsyncMock(return_value="MiMo Desktop 1.2.3"),
+        ), patch(
+            "arena_authoring.services.authoring_adapters._start_owned_probe",
+            new=AsyncMock(side_effect=AssertionError("must not spawn a process")),
+        ):
+            probe = asyncio.run(authoring_adapters.probe_authoring_adapter(self._spec()))
+
+        self.assertTrue(probe.available)
+        self.assertEqual(probe.version, "MiMo Desktop 1.2.3")
+
+    def test_a_stopped_desktop_is_reported_as_unavailable(self):
+        from unittest.mock import AsyncMock, patch
+
+        from arena_authoring.services import authoring_adapters, mimo
+
+        with patch(
+            "arena_authoring.services.mimo.validate_configuration",
+            new=AsyncMock(side_effect=mimo.MimoError("mimo_desktop_not_running", "off")),
+        ):
+            probe = asyncio.run(authoring_adapters.probe_authoring_adapter(self._spec()))
+
+        self.assertFalse(probe.available)
+        self.assertEqual(probe.reason, "mimo_desktop_not_running")
+
+    def test_a_signed_out_desktop_is_available_but_not_eligible(self):
+        from unittest.mock import AsyncMock, patch
+
+        from arena_authoring.services import authoring_adapters, mimo
+
+        with patch(
+            "arena_authoring.services.mimo.validate_configuration",
+            new=AsyncMock(side_effect=mimo.MimoError("authentication_required", "sign in")),
+        ):
+            availability = asyncio.run(
+                authoring_adapters.authoring_adapter_status(self._spec())
+            )
+
+        self.assertTrue(availability.available)
+        self.assertFalse(availability.eligible)
+        self.assertEqual(availability.reason, "authentication_required")
