@@ -1,3 +1,7 @@
 *
 !.gitignore
 !.gitkeep
+!annotation_packs/
+annotation_packs/*
+!annotation_packs/practice-trial/
+!annotation_packs/practice-trial/**

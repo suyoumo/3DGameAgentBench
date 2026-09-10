@@ -1,0 +1,116 @@
+{
+  "rounds": [
+    {
+      "id": "round-1",
+      "position": 0,
+      "turn_type": "build",
+      "prompt": "# Tideglass Bastion 3D — CP1 Model Input\n\n## Task\n\nImplement Tideglass Bastion from scratch. The scene is a 48×48-meter alien reef, with the survival pod at r0=(0,0) and the yellow diver spawning at (0,3). On the first frame, the character, mask, backpack, locator ring, pod body, and all three resource types must be clearly visible. The survival pod shell has physical collision, but each of its north, east, south, and west sides has a clearly visible doorway that can be passed through directly. When the diver approaches the pod along any of the four main axes, they must be able to pass through the corresponding doorway rather than being blocked by one solid circular collider. W/S/A/D move along world -z/+z/-x/+x respectively at 4m/s. The camera follows the character from a fixed rear oblique angle.\n\nDriftwood, salt crystal, and luminous algae are located at (-4,2), (4,2), and (0,-4), respectively. Press E within 2m to collect them; collection must also succeed while standing at the exact center of a resource. Each collection grants 60, 56, and 56 units respectively, and the resource respawns at the same location after 4 seconds. The recycler begins broken and oxygen decreases by 10 per second. Within 2.5m of the survival pod, press F and spend 2 salt crystal and 2 luminous algae to repair it. After repair, oxygen does not drain within 4m of the pod and decreases by 2 per second outside that range. Reaching zero oxygen causes failure. While paused with P, the character, oxygen, tide, day-night cycle, and resource respawn all freeze. The tide has a fixed 12-second cycle: low tide from 0–4 seconds, rising tide from 4–6 seconds, high tide from 6–9 seconds, and falling tide from 9–12 seconds. The day-night cycle lasts 9 seconds.\n\n## Shared Implementation Constraints\n\n- Delivery: The primary application file is `index.html`. The workspace already contains the read-only Three.js r185 runtime files `three.module.min.js` and `three.core.min.js`. In a `type=module` script, import it directly with `import * as THREE from './three.module.min.js'`. Do not inline, copy, modify, or repackage either runtime through a Blob, and do not depend on network resources.\n- Determinism: Use a fixed timestep. `Math.random` and all other random sources are prohibited. The same initial page and input sequence must produce the same result.\n- Input and viewport: The viewport is fixed at 1280×800. All keyboard and mouse events are received by `window` and drive the game through one unified input path.\n- Real objects: Rendering, collision, interaction, inventory, timers, graph structures, combat, and the HUD must all come from the same live game objects. Do not maintain shadow state detached from the real world.\n- Playability and tolerance: Use procedural geometry or the provided open-source assets to maintain a coherent art style. Keep the survival pod low or partially transparent so it does not obscure the character or the northern road. Tutorials, shortcut hints, and construction panels must not cover the central play area. Settings must allow the HUD, tutorial, tools, and status text to switch completely between Chinese and English. Provide interaction prompts, reasons for invalid actions, danger warnings, and countdowns. Distance and timing checks must allow normal human operating tolerance, and scene interactions must use the three-dimensional objects and camera view currently visible to the player.\n\n## Delivery\n\nComplete the implementation in the existing workspace and keep `index.html` as the primary application file.\n",
+      "scoring_points": [
+        {
+          "id": "c1_scene_camera",
+          "point_id": "c1_scene_camera",
+          "position": 0,
+          "category": "new",
+          "operation": "c1_scene_camera / 首帧清楚显示角色、救生舱与三类资源，摄像机从固定斜后方跟随真实角色。",
+          "expected_result": "c1_scene_camera / 首帧清楚显示角色、救生舱与三类资源，摄像机从固定斜后方跟随真实角色。"
+        },
+        {
+          "id": "c1_world_movement",
+          "point_id": "c1_world_movement",
+          "position": 1,
+          "category": "new",
+          "operation": "c1_world_movement / WASD 按公开世界方向和速度移动，镜头不会代替角色移动。",
+          "expected_result": "c1_world_movement / WASD 按公开世界方向和速度移动，镜头不会代替角色移动。"
+        },
+        {
+          "id": "c1_resource_distance",
+          "point_id": "c1_resource_distance",
+          "position": 2,
+          "category": "new",
+          "operation": "c1_resource_distance / 漂木、盐晶和发光藻都能在公开距离内采集，过远交互无效。",
+          "expected_result": "c1_resource_distance / 漂木、盐晶和发光藻都能在公开距离内采集，过远交互无效。"
+        },
+        {
+          "id": "c1_resource_respawn",
+          "point_id": "c1_resource_respawn",
+          "position": 3,
+          "category": "new",
+          "operation": "c1_resource_respawn / 资源被采集后消失，并在公开周期后于原位置重新出现。",
+          "expected_result": "c1_resource_respawn / 资源被采集后消失，并在公开周期后于原位置重新出现。"
+        },
+        {
+          "id": "c1_recycler_atomic",
+          "point_id": "c1_recycler_atomic",
+          "position": 4,
+          "category": "new",
+          "operation": "c1_recycler_atomic / 满足距离和材料时修复并一次扣费；条件不足时世界和库存都不变。",
+          "expected_result": "c1_recycler_atomic / 满足距离和材料时修复并一次扣费；条件不足时世界和库存都不变。"
+        },
+        {
+          "id": "c1_survival_pause",
+          "point_id": "c1_survival_pause",
+          "position": 5,
+          "category": "new",
+          "operation": "c1_survival_pause / 未修复会缺氧失败，修复后可生存，暂停会冻结世界时钟和伤害。",
+          "expected_result": "c1_survival_pause / 未修复会缺氧失败，修复后可生存，暂停会冻结世界时钟和伤害。"
+        }
+      ]
+    },
+    {
+      "id": "round-2",
+      "position": 1,
+      "turn_type": "modify",
+      "prompt": "# Tideglass Bastion 3D — CP2 Model Input\n\n## Task\n\nContinue developing the existing game from the previous checkpoint. Preserve every previously implemented requirement unless this checkpoint explicitly changes or removes it.\n\nKeep all first-checkpoint functionality, and strictly standardize the tide phases as follows: low tide from 0–4 seconds, rising tide from 4–6 seconds, high tide from 6–9 seconds, and falling tide from 9–12 seconds. If the existing implementation differs, correct these boundaries first. Then add a cyclic road network on a 2m grid. Its nodes are n/e/s/w, ne/se/sw/nw, and N/E/S/W: respectively the four main-direction cells at 2m, the four diagonal cells, and the four anchors at 4m. A floor costs 2 driftwood and can only be built adjacent to the survival pod or an existing floor. A pillar costs 1 driftwood and 1 salt crystal and can only be built on a floor. The completed road, including r0, has 13 nodes, 16 edges, and 4 cycles.\n\nTo build a road, press B directly to pick up a floor blueprint or G to pick up a pillar blueprint; no other menu must be opened first. Each time a blueprint is picked up, the build cursor begins at the survival pod, r0. The Up/Down/Left/Right arrow keys move the cursor one 2m cell north/south/west/east respectively. Press Enter to place at the current cell and Escape to cancel. After each placement attempt, the blueprint is put away, and the player must press B or G again before the next build. Teach this interaction through a natural in-game tutorial, the cursor, and explanations for invalid actions.\n\nExactly 8 water cells require pillars during high tide: the four diagonal connectors ne/se/sw/nw and the four anchors N/E/S/W. The four main-direction cells n/e/s/w are land and do not require pillars. The high-tide offline and blocking rules apply only to water cells on which a floor has actually been built and which have therefore become road nodes. Unbuilt seabed remains open ground, and the player must still be able to cross it normally and collect resources. Any of the 8 built water cells without a pillar must show clear offline feedback and block the character. Duplicate cells, disconnected cells, off-grid positions, and insufficient materials must all be rejected atomically. The player must ultimately be able to reach all four anchors along online roads.\n\n## Shared Implementation Constraints\n\n- Delivery: The primary application file is `index.html`. The workspace already contains the read-only Three.js r185 runtime files `three.module.min.js` and `three.core.min.js`. In a `type=module` script, import it directly with `import * as THREE from './three.module.min.js'`. Do not inline, copy, modify, or repackage either runtime through a Blob, and do not depend on network resources.\n- Determinism: Use a fixed timestep. `Math.random` and all other random sources are prohibited. The same initial page and input sequence must produce the same result.\n- Input and viewport: The viewport is fixed at 1280×800. All keyboard and mouse events are received by `window` and drive the game through one unified input path.\n- Real objects: Rendering, collision, interaction, inventory, timers, graph structures, combat, and the HUD must all come from the same live game objects. Do not maintain shadow state detached from the real world.\n- Playability and tolerance: Use procedural geometry or the provided open-source assets to maintain a coherent art style. Keep the survival pod low or partially transparent so it does not obscure the character or the northern road. Tutorials, shortcut hints, and construction panels must not cover the central play area. Settings must allow the HUD, tutorial, tools, and status text to switch completely between Chinese and English. Provide interaction prompts, reasons for invalid actions, danger warnings, and countdowns. Distance and timing checks must allow normal human operating tolerance, and scene interactions must use the three-dimensional objects and camera view currently visible to the player.\n\n## Delivery\n\nComplete the implementation in the existing workspace and keep `index.html` as the primary application file.\n",
+      "scoring_points": [
+        {
+          "id": "c2_cycle_topology",
+          "point_id": "c2_cycle_topology",
+          "position": 0,
+          "category": "new",
+          "operation": "c2_cycle_topology / 道路节点和边形成公开的真实循环图，而不是互不关联的装饰物。",
+          "expected_result": "c2_cycle_topology / 道路节点和边形成公开的真实循环图，而不是互不关联的装饰物。"
+        },
+        {
+          "id": "c2_four_branches",
+          "point_id": "c2_four_branches",
+          "position": 1,
+          "category": "new",
+          "operation": "c2_four_branches / 四个方向都从救生舱网络连续可达。",
+          "expected_result": "c2_four_branches / 四个方向都从救生舱网络连续可达。"
+        },
+        {
+          "id": "c2_unsupported_high",
+          "point_id": "c2_unsupported_high",
+          "position": 2,
+          "category": "new",
+          "operation": "c2_unsupported_high / 无支柱水上节点在高潮离线并阻挡通行。",
+          "expected_result": "c2_unsupported_high / 无支柱水上节点在高潮离线并阻挡通行。"
+        },
+        {
+          "id": "c2_supported_high",
+          "point_id": "c2_supported_high",
+          "position": 3,
+          "category": "new",
+          "operation": "c2_supported_high / 有支柱的水上节点在高潮仍可用。",
+          "expected_result": "c2_supported_high / 有支柱的水上节点在高潮仍可用。"
+        },
+        {
+          "id": "c2_build_atomicity",
+          "point_id": "c2_build_atomicity",
+          "position": 4,
+          "category": "new",
+          "operation": "c2_build_atomicity / 成本、重复放置和无资源拒绝都不会产生半完成状态。",
+          "expected_result": "c2_build_atomicity / 成本、重复放置和无资源拒绝都不会产生半完成状态。"
+        },
+        {
+          "id": "c2_anchor_travel",
+          "point_id": "c2_anchor_travel",
+          "position": 5,
+          "category": "new",
+          "operation": "c2_anchor_travel / 玩家能沿真实在线道路完成公开锚点访问。",
+          "expected_result": "c2_anchor_travel / 玩家能沿真实在线道路完成公开锚点访问。"
+        }
+      ]
+    }
+  ]
+}
