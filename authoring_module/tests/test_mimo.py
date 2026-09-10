@@ -614,3 +614,37 @@ class MimoTurnDriverTests(unittest.TestCase):
         asyncio.run(client.close())
         self.assertEqual({turn.session_id for turn in same}, {"ses_one"})
         self.assertEqual({turn.session_id for turn in different}, {"ses_one", "ses_two"})
+
+
+class SharedBrowserValidationTests(unittest.TestCase):
+    def test_the_validator_is_shared_and_adapter_neutral(self):
+        from arena_authoring.services import browser_validation, zcode
+
+        # Both adapters must reach the same implementation, and the module
+        # must not depend on either adapter.
+        self.assertTrue(callable(browser_validation.validate_rendered_checkpoint))
+        self.assertTrue(callable(zcode.validate_rendered_checkpoint))
+        source = Path(browser_validation.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("import zcode", source)
+        self.assertNotIn("from arena_authoring.services.mimo", source)
+
+    def test_skipping_validation_is_reported_explicitly(self):
+        from arena_authoring.services import browser_validation
+
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = browser_validation.validate_rendered_checkpoint(
+                Path(directory), "index.html", Path(directory), "attempt-1", enabled=False,
+            )
+            result = asyncio.run(evidence)
+        self.assertEqual(result, {"ok": True, "skipped": True})
+
+    def test_the_zcode_wrapper_still_raises_zcode_error(self):
+        from arena_authoring.services import zcode
+
+        # authoring_execution catches zcode.ZcodeError around this call.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "missing-checkpoint"
+            with self.assertRaises(zcode.ZcodeError):
+                asyncio.run(zcode.validate_rendered_checkpoint(
+                    root, "index.html", Path(directory), "attempt-1",
+                ))
