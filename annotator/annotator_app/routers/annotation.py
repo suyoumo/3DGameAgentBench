@@ -694,6 +694,7 @@ async def scan_packs(db: AsyncSession = Depends(get_db)):
     registered: list[str] = []
     updated: list[dict] = []
     skipped: list[dict] = []
+    errors: list[dict] = []
     warnings: list[dict] = []
     for directory in sorted(path for path in PACKS_DIR.iterdir() if path.is_dir()):
         try:
@@ -713,7 +714,10 @@ async def scan_packs(db: AsyncSession = Depends(get_db)):
                 continue
             old_fingerprint = existing.content_sha256
             if old_fingerprint == fingerprint:
-                skipped.append({"directory": directory.name, "reason": f"unchanged pack {pack_id}"})
+                skipped.append({
+                    "directory": directory.name, "pack_id": pack_id, "reason": "unchanged",
+                    "message": "内容未变化，已在题目列表中，无需重新导入",
+                })
                 continue
 
             tasks = parsed_tasks
@@ -745,8 +749,8 @@ async def scan_packs(db: AsyncSession = Depends(get_db)):
             })
         except (ValueError, OSError) as exc:
             await db.rollback()
-            skipped.append({"directory": directory.name, "reason": str(exc)})
-    return {"registered": registered, "updated": updated, "skipped": skipped, "warnings": warnings}
+            errors.append({"directory": directory.name, "reason": str(exc)})
+    return {"registered": registered, "updated": updated, "skipped": skipped, "errors": errors, "warnings": warnings}
 
 
 @router.get("/annotators")
@@ -1193,7 +1197,13 @@ async def upload_evidence(
         AnnotationVerdict.annotator_name == annotator,
     ))).scalar_one_or_none()
     evidence_id = str(uuid.uuid4())
-    relative = Path(pack_id) / f"{evidence_id}{EVIDENCE_SUFFIXES[kind]}"
+    suffix = EVIDENCE_SUFFIXES[kind]
+    if kind == "screenshot":
+        content_type = (file.content_type or "").lower()
+        suffix = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}.get(content_type, "")
+        if not suffix:
+            raise HTTPException(422, "截图仅支持 PNG、JPEG、WebP 或 GIF")
+    relative = Path(pack_id) / f"{evidence_id}{suffix}"
     target = _safe_path(EVIDENCE_DIR, relative.as_posix())
     if target is None:
         raise HTTPException(400, "Unsafe evidence path")

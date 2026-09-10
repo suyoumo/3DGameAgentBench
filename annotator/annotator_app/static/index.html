@@ -88,8 +88,10 @@
                         <button type="button" data-recorder-command="record" disabled>开始单点评分录制</button>
                         <button type="button" data-recorder-command="session" disabled>开始整场录制</button>
                         <button type="button" data-recorder-command="pause" hidden disabled>暂停</button>
-                        <button type="button" data-recorder-command="shot" disabled>截图</button>
+                        <button type="button" data-recorder-command="shot" disabled>自动截图</button>
+                        <button id="annotation-manual-shot-btn" type="button" disabled>手动上传截图</button><input id="annotation-manual-shot" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
                         <button id="annotation-upload-retry" type="button" hidden>重试失败上传</button>
+                        <strong id="annotation-evidence-target" class="annotation-evidence-target">当前取证目标：请先选择评分点</strong>
                         <span data-recorder-status>加载游戏后可录制；工具条不会遮挡游戏画面。</span>
                     </div>
                     <section id="annotation-session-panel" class="annotation-session-panel">
