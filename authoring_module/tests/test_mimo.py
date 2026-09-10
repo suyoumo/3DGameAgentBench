@@ -840,3 +840,17 @@ class MimoProbeTests(unittest.TestCase):
         self.assertTrue(availability.available)
         self.assertFalse(availability.eligible)
         self.assertEqual(availability.reason, "authentication_required")
+
+    def test_an_unexpected_non_mimo_error_is_reported_not_raised(self):
+        from unittest.mock import AsyncMock, patch
+
+        from arena_authoring.services import authoring_adapters
+
+        with patch(
+            "arena_authoring.services.mimo.validate_configuration",
+            new=AsyncMock(side_effect=OSError("boom")),
+        ):
+            probe = asyncio.run(authoring_adapters.probe_authoring_adapter(self._spec()))
+
+        self.assertFalse(probe.available)
+        self.assertEqual(probe.reason, "version_probe_failed")

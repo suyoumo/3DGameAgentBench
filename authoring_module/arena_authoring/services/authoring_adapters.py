@@ -816,6 +816,11 @@ async def probe_authoring_adapter(spec: AuthoringAdapterSpec) -> AuthoringAdapte
                 version="MiMo Desktop" if available else None,
                 reason=error.code,
             )
+        except Exception:
+            # Every other probe branch is wrapped by this function's broad
+            # handler; this branch returns before that try block, so it needs
+            # its own. An adapter listing must never crash on a probe.
+            return AuthoringAdapterProbe(available=False, reason="version_probe_failed")
         return AuthoringAdapterProbe(available=True, version=version[:300])
     probe_directory = _probe_directory()
     if probe_directory is None:
