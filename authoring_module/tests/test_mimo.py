@@ -1,8 +1,11 @@
+import asyncio
 import json
 import os
 import tempfile
 import unittest
 from pathlib import Path
+
+import httpx
 
 from arena_authoring.services import mimo
 
@@ -80,3 +83,76 @@ class MimoEndpointDiscoveryTests(unittest.TestCase):
         })
         self.assertNotIn("Xiaomi MiMo.exe", str(directory))
         self.assertIn("Xiaomi MiMo", str(directory))
+
+
+class MimoClientTests(unittest.TestCase):
+    def _client(self, handler) -> "mimo.MimoClient":
+        endpoint = mimo.MimoEndpoint(port=7681, token="fixture-token", pid=os.getpid())
+        http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        return mimo.MimoClient(endpoint, http)
+
+    def test_health_sends_bearer_token_and_returns_engine_state(self):
+        seen = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen["url"] = str(request.url)
+            seen["auth"] = request.headers.get("authorization")
+            return httpx.Response(200, json={"ok": True, "api": 1, "app": "1.2.3", "engine": "ready"})
+
+        client = self._client(handler)
+        health = asyncio.run(client.health())
+        asyncio.run(client.close())
+
+        self.assertEqual(health["engine"], "ready")
+        self.assertEqual(health["app"], "1.2.3")
+        self.assertEqual(seen["url"], "http://127.0.0.1:7681/v1/health")
+        self.assertEqual(seen["auth"], "Bearer fixture-token")
+
+    def test_not_logged_in_engine_requires_authentication(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"ok": True, "api": 1, "app": "1.2.3", "engine": "not-logged-in"})
+
+        client = self._client(handler)
+        with self.assertRaises(mimo.MimoError) as caught:
+            asyncio.run(client.health())
+        asyncio.run(client.close())
+        self.assertEqual(caught.exception.code, "authentication_required")
+
+    def test_transport_failure_is_service_unreachable(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("refused", request=request)
+
+        client = self._client(handler)
+        with self.assertRaises(mimo.MimoError) as caught:
+            asyncio.run(client.health())
+        asyncio.run(client.close())
+        self.assertEqual(caught.exception.code, "mimo_service_unreachable")
+
+    def test_unauthorized_response_is_reported_as_authentication_required(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(401, json={"code": "unauthorized", "message": "no"})
+
+        client = self._client(handler)
+        with self.assertRaises(mimo.MimoError) as caught:
+            asyncio.run(client.health())
+        asyncio.run(client.close())
+        self.assertEqual(caught.exception.code, "authentication_required")
+
+    def test_list_sessions_accepts_both_id_shapes(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.assertIn("limit=200", str(request.url))
+            return httpx.Response(200, json=[
+                {"id": "ses_alpha"},
+                {"sessionID": "ses_beta"},
+                {"unexpected": "shape"},
+            ])
+
+        client = self._client(handler)
+        sessions = asyncio.run(client.list_sessions())
+        asyncio.run(client.close())
+        self.assertEqual(sessions, ["ses_alpha", "ses_beta"])
+
+    def test_token_is_exposed_only_as_a_redaction(self):
+        client = self._client(lambda request: httpx.Response(200, json={}))
+        self.assertEqual(client.redactions(), ("fixture-token",))
+        asyncio.run(client.close())

@@ -9,6 +9,11 @@ needs to know where MiMo was installed.
 The token is treated exactly like the ZCode provider key: it stays in
 memory, is added to every log redaction list, and is never written to a
 trace row.
+
+Error codes: ``mimo_desktop_not_running``, ``mimo_endpoint_invalid``,
+``mimo_api_unsupported``, ``authentication_required``,
+``mimo_service_unreachable``, ``mimo_protocol``, ``mimo_engine_not_ready``
+(raised on HTTP 503 — the engine is starting up but not yet ready).
 """
 
 import json
@@ -16,6 +21,8 @@ import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+
+import httpx
 
 ENDPOINT_FILE = "desktop-api.json"
 SUPPORTED_API_VERSION = 1
@@ -115,3 +122,75 @@ def discover_endpoint(environment: dict[str, str] | None = None) -> MimoEndpoint
         # send the bearer token to an unexpected listener.
         raise MimoError("mimo_desktop_not_running", "MiMo Desktop process is gone")
     return MimoEndpoint(port=port, token=token, pid=pid)
+
+
+HEALTH_TIMEOUT_SECONDS = 10.0
+REQUEST_TIMEOUT_SECONDS = 30.0
+DEFAULT_SESSION_LIMIT = 200
+
+
+def _session_id(entry: object) -> str | None:
+    if not isinstance(entry, dict):
+        return None
+    for key in ("id", "sessionID", "sessionId"):
+        value = entry.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+class MimoClient:
+    """One authenticated conversation with a running MiMo Desktop."""
+
+    def __init__(self, endpoint: MimoEndpoint, http: httpx.AsyncClient):
+        self._endpoint = endpoint
+        self._http = http
+
+    @property
+    def endpoint(self) -> MimoEndpoint:
+        return self._endpoint
+
+    def redactions(self) -> tuple[str, ...]:
+        return (self._endpoint.token,)
+
+    def _headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self._endpoint.token}"}
+
+    def _url(self, path: str) -> str:
+        return f"{self._endpoint.base_url}/v{SUPPORTED_API_VERSION}{path}"
+
+    async def _get(self, path: str, *, timeout: float) -> object:
+        try:
+            response = await self._http.get(
+                self._url(path), headers=self._headers(), timeout=timeout,
+            )
+        except httpx.HTTPError as error:
+            # Never interpolate the token; only the path is safe to surface.
+            raise MimoError("mimo_service_unreachable", f"MiMo request failed: {path}") from error
+        if response.status_code in {401, 403}:
+            raise MimoError("authentication_required", "MiMo rejected the desktop-api token")
+        if response.status_code == 503:
+            raise MimoError("mimo_engine_not_ready", "MiMo engine is not ready")
+        if response.status_code != 200:
+            raise MimoError("mimo_protocol", f"MiMo returned {response.status_code} for {path}")
+        try:
+            return response.json()
+        except ValueError as error:
+            raise MimoError("mimo_protocol", f"MiMo returned a non-JSON body for {path}") from error
+
+    async def health(self) -> dict:
+        payload = await self._get("/health", timeout=HEALTH_TIMEOUT_SECONDS)
+        if not isinstance(payload, dict):
+            raise MimoError("mimo_protocol", "MiMo health returned no object")
+        if payload.get("engine") == "not-logged-in":
+            raise MimoError("authentication_required", "MiMo Desktop is not signed in")
+        return payload
+
+    async def list_sessions(self, limit: int = DEFAULT_SESSION_LIMIT) -> list[str]:
+        payload = await self._get(f"/sessions?limit={int(limit)}", timeout=REQUEST_TIMEOUT_SECONDS)
+        if not isinstance(payload, list):
+            raise MimoError("mimo_protocol", "MiMo session listing returned no array")
+        return [value for entry in payload if (value := _session_id(entry)) is not None]
+
+    async def close(self) -> None:
+        await self._http.aclose()
