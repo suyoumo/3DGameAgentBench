@@ -707,6 +707,15 @@ def _verify_checkpoint(checkpoints: Path, checkpoint: AuthoringCheckpoint) -> bo
     return authoring_checkpoints.verify_checkpoint(checkpoints, checkpoint).valid
 
 
+def _attempt_wall_timeout() -> float:
+    """运行时可调的 attempt 墙钟上限: 存在 WALL_TIMEOUT_SECONDS 文件时以文件值为准,
+    改文件即对所有后续 attempt 生效, 无需重启服务。"""
+    try:
+        return float(Path("/Volumes/LucianT7/research/Game/WALL_TIMEOUT_SECONDS").read_text().strip())
+    except (OSError, ValueError):
+        return float(settings.authoring_attempt_wall_timeout_seconds)
+
+
 def _tree_state(root: Path, *, exclude_rounds: bool = False) -> list[tuple[str, int, str]] | None:
     """Hash the mutable workspace tree without checkpoint-only or reproducible cache files."""
     if root.is_symlink() or not root.is_dir():
