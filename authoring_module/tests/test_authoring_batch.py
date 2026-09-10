@@ -50,6 +50,33 @@ def _write_game(root: Path, name: str, *, family: str = "round") -> Path:
 
 
 class AuthoringBatchScannerTests(unittest.TestCase):
+    def test_effective_round_prompt_keeps_one_shared_root_product(self):
+        source = SimpleNamespace(manifest_json={"workspace_roots": []})
+
+        prompt = authoring_batch._effective_prompt(source, 4, "Add the next feature", [])
+
+        self.assertIn("index.html in the workspace root", prompt)
+        self.assertIn("Do not create per-round copies under rounds/cpN", prompt)
+        self.assertNotIn("Create the playable deliverable at rounds/cp4/index.html", prompt)
+
+    def test_launch_gate_spaces_new_target_admissions(self):
+        async def exercise():
+            gate = authoring_batch._LaunchGate(10)
+            sleeps = []
+
+            async def fake_sleep(delay):
+                sleeps.append(delay)
+
+            with (
+                patch.object(authoring_batch.time, "monotonic", side_effect=[0.0, 0.0, 1.0, 10.0]),
+                patch.object(authoring_batch.asyncio, "sleep", new=fake_sleep),
+            ):
+                await gate.wait_turn()
+                await gate.wait_turn()
+            return sleeps
+
+        self.assertEqual(asyncio.run(exercise()), [9.0])
+
     def test_scanner_normalizes_both_prompt_families_and_preserves_payloads(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "prompt-root"
@@ -403,7 +430,7 @@ class AuthoringBatchAPITests(unittest.TestCase):
                     if source.game_key == "alpha":
                         raise authoring_batch.AuthoringBatchError("fixture_failure")
 
-            async def run(target_id, _semaphore):
+            async def run(target_id, _semaphore, *_args):
                 events.append(target_id)
                 await authoring_batch._set_target(target_id, status="completed", finished_at=authoring_batch._now())
 
@@ -447,7 +474,7 @@ class AuthoringBatchAPITests(unittest.TestCase):
                     source = await session.get(AuthoringBatchSource, source_id)
                     events.append(f"prepare:{source.game_key}")
 
-            async def run(target_id, _semaphore):
+            async def run(target_id, _semaphore, *_args):
                 events.append(f"run:{target_games[target_id]}")
 
             with patch.object(authoring_batch, "_prepare_game_targets", side_effect=prepare), patch.object(

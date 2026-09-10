@@ -2223,7 +2223,7 @@ class AuthoringExecutionStateMachineTests(_AuthoringExecutionFixture):
         self.assertEqual((workspace / "index.html").read_text(encoding="utf-8"), "<!doctype html>round one")
         self.assertFalse((workspace / "rounds").exists())
 
-    def test_round_one_rejects_a_parallel_per_round_product(self):
+    def test_round_one_allows_its_current_per_round_snapshot(self):
         from arena_authoring.services import authoring_execution
 
         self.script_path.write_text(
@@ -2243,11 +2243,10 @@ class AuthoringExecutionStateMachineTests(_AuthoringExecutionFixture):
         )
         self.assertEqual(started.status_code, 202, started.text)
         terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
-        self.assertEqual(terminal["status"], "failed", terminal)
-        self.assertEqual(terminal["attempts"][0]["terminal_reason"], "shared_product_forked")
-        self.assertEqual(terminal["checkpoints"], [])
+        self.assertEqual(terminal["status"], "succeeded", terminal)
+        self.assertEqual([checkpoint["round_position"] for checkpoint in terminal["checkpoints"]], [1])
         workspace, _ = authoring_execution._lane_paths(lane_set["id"], lane["ordinal"])
-        self.assertFalse((workspace / "rounds").exists())
+        self.assertEqual((workspace / "rounds" / "cp1" / "index.html").read_text(encoding="utf-8"), "<!doctype html>parallel product")
 
     def test_round_one_rejects_a_missing_local_script_dependency(self):
         self.script_path.write_text(
@@ -2407,7 +2406,7 @@ class AuthoringExecutionStateMachineTests(_AuthoringExecutionFixture):
         self.assertIn("## Previous round 1 Agent messages", record["stdin"])
         self.assertIn("Round one implementation summary.", record["stdin"])
 
-    def test_later_round_rejects_and_restores_a_forked_round_product(self):
+    def test_later_round_allows_a_new_current_round_product(self):
         from arena_authoring.services import authoring_execution
 
         draft, lane_set = self.ready_lane()
@@ -2441,12 +2440,11 @@ class AuthoringExecutionStateMachineTests(_AuthoringExecutionFixture):
         )
         self.assertEqual(second.status_code, 202, second.text)
         terminal = self.wait_for_lane_status(draft, lane_set, lane["id"])
-        self.assertEqual(terminal["status"], "failed", terminal)
-        self.assertEqual(terminal["attempts"][0]["terminal_reason"], "shared_product_forked")
-        self.assertEqual([checkpoint["round_position"] for checkpoint in terminal["checkpoints"]], [1])
+        self.assertEqual(terminal["status"], "succeeded", terminal)
+        self.assertEqual([checkpoint["round_position"] for checkpoint in terminal["checkpoints"]], [1, 2])
         workspace, _ = authoring_execution._lane_paths(lane_set["id"], 1)
-        self.assertEqual((workspace / "index.html").read_text(encoding="utf-8"), "<!doctype html>original cp1")
-        self.assertFalse((workspace / "rounds").exists())
+        self.assertEqual((workspace / "index.html").read_text(encoding="utf-8"), "<!doctype html>updated cp2")
+        self.assertEqual((workspace / "rounds" / "cp2" / "index.html").read_text(encoding="utf-8"), "<!doctype html>cp2")
 
     def test_restore_from_a_seedless_predecessor_still_leaves_the_workspace_seeded(self):
         """The round-1 round-trip would pass even without the re-seed; this case would not."""

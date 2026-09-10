@@ -111,6 +111,10 @@ LOCAL_TRUSTED_ENV = (
     "QODER_MODEL_STREAM_IDLE_TIMEOUT_MS",
     "ARENA_ZCODE_CONFIG", "ARENA_ZCODE_PROVIDER", "ZCODE_API_KEY", "ZCODE_BENCH_API_KEY",
     "XAI_API_KEY", "XAI_API_BASE_URL", "GROK_HOME",
+    # Zcode runtime model-request retry shaping; the service environment must
+    # forward these so every spawned lane session inherits the same backoff.
+    "ZCODE_MODEL_RETRY_BASE_DELAY_MS", "ZCODE_MODEL_RETRY_BACKOFF_FACTOR",
+    "ZCODE_MODEL_RETRY_MAX_DELAY_MS", "ZCODE_MODEL_RETRY_MAX_RETRIES",
 )
 
 GROK_TRUSTED_ENV = LOCAL_TRUSTED_ENV + (
@@ -916,6 +920,10 @@ class Settings(BaseSettings):
     authoring_attempt_wall_timeout_seconds: int = Field(default=3600, ge=1, le=86400)
     # Automatic continuation attempts after a transient harness interruption.
     authoring_attempt_retry_count: int = Field(default=3, ge=0, le=10)
+    # Avoid a burst of simultaneous model requests when a batch starts or a
+    # completed target frees a slot; the gate also applies to replacement
+    # targets and leaves already-running lanes untouched.
+    authoring_batch_start_stagger_seconds: float = Field(default=10.0, ge=0.0, le=300.0)
     # Arena-owned ``dsh web`` service: persistent authoring conversations live there.
     dsh_web_port: int = Field(default=3082, ge=1024, le=65535)
     dsh_web_home: Path = Path("./data/dsh-web-home")
@@ -952,6 +960,12 @@ class Settings(BaseSettings):
     # an already-running persisted conversation rather than starting fresh.
     zcode_continuation_hard_cap_seconds: int = Field(default=14400, ge=60, le=14400)
     zcode_continuation_inactivity_seconds: int = Field(default=900, ge=60, le=3600)
+    # MCP registration is normally finished within seconds.  If no model or
+    # real tool event follows it, recycle only that attempt instead of holding
+    # a batch worker for the full one-hour inactivity timeout.  Model retry
+    # notifications count as a startup signal, so a genuine 429 retry storm
+    # is not cut off by this guard.
+    zcode_startup_inactivity_seconds: int = Field(default=180, ge=30, le=1800)
     # Give app-server a short window to emit a late turn.completed/turn.failed
     # after cancellation before closing the persisted session.
     zcode_cancel_grace_seconds: float = Field(default=10.0, ge=1.0, le=60.0)

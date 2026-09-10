@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import time
 import uuid
 
 from sqlalchemy import select
@@ -55,6 +56,26 @@ REPAIRABLE_PRODUCT_ERRORS = {"index_missing", "shared_product_unchanged"}
 POLL_SECONDS = 1.0
 TARGET_HEARTBEAT_STALE_SECONDS = 120
 EXISTING_DRAFT_PARSER_ID = "__existing_draft__"
+
+
+class _LaunchGate:
+    """Serialize new target admissions with a minimum inter-launch interval."""
+
+    def __init__(self, interval_seconds: float) -> None:
+        self.interval_seconds = max(0.0, float(interval_seconds))
+        self._lock = asyncio.Lock()
+        self._last_started: float | None = None
+
+    async def wait_turn(self) -> None:
+        if self.interval_seconds <= 0:
+            return
+        async with self._lock:
+            now = time.monotonic()
+            if self._last_started is not None:
+                remaining = self.interval_seconds - (now - self._last_started)
+                if remaining > 0:
+                    await asyncio.sleep(remaining)
+            self._last_started = time.monotonic()
 
 BATCH_IMPORT_PROMPT = """You convert one folder-backed game task into a strict JSON draft.
 
@@ -911,12 +932,21 @@ async def _set_group_failed(batch_id: str, target_ids: list[str], error_code: st
         )
 
 
-async def _run_target(target_id: str, semaphore: asyncio.Semaphore) -> None:
+async def _run_target(
+    target_id: str,
+    semaphore: asyncio.Semaphore,
+    launch_gate: _LaunchGate | None = None,
+) -> None:
     async with semaphore:
+        if launch_gate is not None:
+            await launch_gate.wait_turn()
         async with async_session() as db:
             existing_target = await db.get(AuthoringBatchTarget, target_id)
             if existing_target is None:
                 return
+            # Re-dispatch after a restart must not refresh started_at: round
+            # completion only counts checkpoints published at or after it, so a
+            # refresh silently drops every previously published round.
             launched = existing_target.started_at is not None
             started_at = existing_target.started_at or _now()
         await _set_target(target_id, status="running", started_at=started_at, error_code=None)
@@ -1116,6 +1146,19 @@ async def _run_batch(batch_id: str) -> None:
             targets = (await db.execute(select(AuthoringBatchTarget).where(
                 AuthoringBatchTarget.batch_id == batch_id,
             ))).scalars().all()
+            # This rollout is intentionally limited to the explicitly chosen
+            # seven games; all other batch targets remain untouched.
+            allowed_games = [
+                "817_1_3drpg_地下挽歌", "818_17_road_rash_fury_3d",
+                "818_18_steel_thunder_3d", "818_19_stormcaller_spire_3d",
+                "821_22_canyon_swing_hero_3d", "821_23_chrono_echo_vault_3d",
+                "821_24_glowwisp_grove_3d",
+            ]
+            targets = [target for target in targets if target.game_key in allowed_games]
+            targets.sort(key=lambda target: list(allowed_games).index(target.game_key))
+            failed_sources = {
+                target.source_id for target in targets if target.status == "failed" and target.source_id
+            }
             for target in targets:
                 if target.status != "completed":
                     target.status = "preparing"
@@ -1125,6 +1168,13 @@ async def _run_batch(batch_id: str) -> None:
             for target in targets:
                 if target.status != "completed":
                     groups.setdefault(target.source_id, []).append(target)
+            if failed_sources:
+                # Previously-failed sources dispatch first so a restart resumes
+                # them at the head of the queue instead of behind untouched games.
+                groups = {
+                    source_id: groups[source_id]
+                    for source_id in sorted(groups, key=lambda item: item not in failed_sources)
+                }
 
         async def prepare_one(source_id: str, group: list[AuthoringBatchTarget]) -> None:
             if await _cancel_requested(batch_id):
@@ -1148,6 +1198,9 @@ async def _run_batch(batch_id: str) -> None:
         # source is prepared and share a semaphore, so a completed game frees a
         # slot immediately instead of waiting for a preparation batch.
         semaphore = asyncio.Semaphore(max(1, concurrency))
+        launch_gate = _LaunchGate(
+            getattr(settings, "authoring_batch_start_stagger_seconds", 10.0)
+        )
         target_tasks: list[tuple[str, asyncio.Task]] = []
         for source_id, group in groups.items():
             if await _cancel_requested(batch_id):
@@ -1160,7 +1213,10 @@ async def _run_batch(batch_id: str) -> None:
                 await _set_group_failed(batch_id, [target.id for target in group], _worker_error_code(error))
                 continue
             for target in group:
-                task = asyncio.create_task(_run_target(target.id, semaphore), name=f"authoring-target-{target.id}")
+                task = asyncio.create_task(
+                    _run_target(target.id, semaphore, launch_gate),
+                    name=f"authoring-target-{target.id}",
+                )
                 target_tasks.append((target.id, task))
 
         results = await asyncio.gather(*(task for _target_id, task in target_tasks), return_exceptions=True)

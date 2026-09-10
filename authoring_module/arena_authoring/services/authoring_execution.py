@@ -634,7 +634,7 @@ async def _run_owned_process(
         cwd=workspace,
         env=env,
         stdin=stdin,
-        wall_timeout_seconds=settings.authoring_attempt_wall_timeout_seconds,
+        wall_timeout_seconds=_attempt_wall_timeout(),
         log_max_bytes=settings.authoring_log_max_bytes,
     )
     tree = await start_owned_process(spec)
@@ -755,11 +755,17 @@ def _static_resource_issue(root: Path) -> str | None:
     return None
 
 
-def _round_history_state(root: Path) -> list[tuple[str, int, str]] | None:
+def _round_history_state(root: Path, *, exclude_round: int | None = None) -> list[tuple[str, int, str]] | None:
     rounds = root / "rounds"
     if not rounds.exists():
         return []
-    return _tree_state(rounds)
+    state = _tree_state(rounds)
+    if state is None or exclude_round is None:
+        return state
+    # The current round is the staged output being published; only older
+    # snapshots must match the verified predecessor exactly.
+    current_prefix = f"cp{exclude_round}/"
+    return [item for item in state if not item[0].startswith(current_prefix)]
 
 
 def _strip_round_history(workspace: Path, attempt_id: str) -> None:
@@ -1215,7 +1221,7 @@ async def _run_attempt(
                         adapter_identity=adapter_identity,
                         model_id=acp_model_id,
                         mode_id=acp_mode_id,
-                        wall_timeout_seconds=settings.authoring_attempt_wall_timeout_seconds,
+                        wall_timeout_seconds=_attempt_wall_timeout(),
                         log_max_bytes=settings.authoring_log_max_bytes,
                         on_event=record_event,
                         on_handle=set_acp,
@@ -1320,7 +1326,7 @@ async def _run_attempt(
                         else _accepted_turn_continuation_prompt()
                     )
                     inactivity_seconds = (
-                        settings.authoring_attempt_wall_timeout_seconds
+                        _attempt_wall_timeout()
                         if retry_number == 0
                         else min(
                             float(getattr(settings, "zcode_continuation_inactivity_seconds", 900)),
@@ -1349,6 +1355,9 @@ async def _run_attempt(
                                 prompt=retry_turn_prompt,
                                 inactivity_seconds=inactivity_seconds,
                                 hard_cap_seconds=hard_cap_seconds,
+                                startup_inactivity_seconds=float(
+                                    getattr(settings, "zcode_startup_inactivity_seconds", 180)
+                                ),
                             )
                             break
                         except zcode.ZcodeError as error:
@@ -1562,7 +1571,9 @@ async def _run_attempt(
                 if _shared_product_state(workspace) == _shared_product_state(verification.root):
                     _restore_checkpoint(workspace, checkpoints, predecessor, seed=True)
                     raise AuthoringExecutionError("shared_product_unchanged")
-                if _round_history_state(workspace) != _round_history_state(verification.root):
+                if _round_history_state(workspace, exclude_round=round_position) != _round_history_state(
+                    verification.root, exclude_round=round_position,
+                ):
                     _restore_checkpoint(workspace, checkpoints, predecessor, seed=True)
                     raise AuthoringExecutionError("shared_product_forked")
             else:
@@ -1571,7 +1582,7 @@ async def _run_attempt(
                 resource_issue = _static_resource_issue(workspace)
                 if resource_issue is not None:
                     raise AuthoringExecutionError(resource_issue)
-                if _round_history_state(workspace):
+                if _round_history_state(workspace, exclude_round=round_position):
                     raise AuthoringExecutionError("shared_product_forked")
             try:
                 await browser_preflight.validate_workspace(workspace)
@@ -1792,7 +1803,16 @@ async def start_round_attempt(
                     raise AuthoringExecutionError("workspace_invalid")
                 if not _verify_checkpoint(checkpoints, predecessor):
                     raise AuthoringExecutionError("checkpoint_invalid")
-                if _tree_state(workspace) != _tree_state(predecessor_root):
+                # AGENTS.md is runner-owned: seed_lane_runtime force-refreshes
+                # it to the current template bytes, so a seeded rewrite must
+                # not fail the authored-tree comparison against a predecessor
+                # whose copy predates the current template.
+                workspace_tree = _tree_state(workspace)
+                predecessor_tree = _tree_state(predecessor_root)
+                if workspace_tree is None or predecessor_tree is None or (
+                    [item for item in workspace_tree if item[0] != authoring_lanes.WORKSPACE_NOTE_NAME]
+                    != [item for item in predecessor_tree if item[0] != authoring_lanes.WORKSPACE_NOTE_NAME]
+                ):
                     raise AuthoringExecutionError("workspace_modified")
             else:
                 _restore_checkpoint(workspace, checkpoints, predecessor, seed=True)
