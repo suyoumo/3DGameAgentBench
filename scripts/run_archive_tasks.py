@@ -1155,8 +1155,8 @@ async def main() -> int:
     parser.add_argument(
         "--gen-timeout",
         type=int,
-        default=3600,
-        help="seconds allowed per model attempt",
+        default=14400,
+        help="seconds allowed per model attempt (default: 14400 / 4 hours)",
     )
     parser.add_argument(
         "--retries",

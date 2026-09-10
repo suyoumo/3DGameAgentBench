@@ -1104,6 +1104,7 @@ else:
             self.assertEqual(peak, 2)
             manifest = json.loads((out / "run.json").read_text(encoding="utf-8"))
             self.assertEqual(set(manifest["inputs"]), {task.name for task in tasks})
+            self.assertEqual(manifest["run_config"]["gen_timeout"], 14400)
 
     def test_preflight_rejects_same_session_for_unsupported_harness(self):
         with tempfile.TemporaryDirectory() as directory:
