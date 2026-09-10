@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import httpx
@@ -369,32 +370,46 @@ class MimoFrameTests(unittest.TestCase):
 
 
 class MimoTurnDriverTests(unittest.TestCase):
-    def _client(self, frames: str, *, turn_status: int = 202, record=None) -> "mimo.MimoClient":
-        def handler(request: httpx.Request) -> httpx.Response:
-            path = request.url.path
-            if path.endswith("/sessions"):
-                return httpx.Response(200, json=[{"id": "ses_one"}, {"id": "ses_two"}])
-            if path.endswith("/health"):
-                return httpx.Response(200, json={"ok": True, "api": 1, "app": "1.0", "engine": "ready"})
-            if path.endswith("/events"):
-                if record is not None:
-                    record.append(("events", str(request.url)))
-                return httpx.Response(
-                    200, content=frames.encode("utf-8"),
-                    headers={"Content-Type": "text/event-stream"},
-                )
-            if path.endswith("/turns"):
-                if record is not None:
-                    record.append(("turns", json.loads(request.content.decode("utf-8"))))
-                return httpx.Response(turn_status, json={"ok": True})
-            if path.endswith("/messages"):
-                if record is not None:
-                    record.append(("messages", str(request.url)))
-                return httpx.Response(200, json=[])
-            raise AssertionError(f"unexpected path {path}")
+    def _route(
+        self,
+        request: httpx.Request,
+        frames: str,
+        *,
+        turn_status: int = 202,
+        record=None,
+    ) -> httpx.Response:
+        """The default desktop-api responses, shared by every driver fixture."""
+        path = request.url.path
+        if path.endswith("/sessions"):
+            return httpx.Response(200, json=[{"id": "ses_one"}, {"id": "ses_two"}])
+        if path.endswith("/health"):
+            return httpx.Response(200, json={"ok": True, "api": 1, "app": "1.0", "engine": "ready"})
+        if path.endswith("/events"):
+            if record is not None:
+                record.append(("events", str(request.url)))
+            return httpx.Response(
+                200, content=frames.encode("utf-8"),
+                headers={"Content-Type": "text/event-stream"},
+            )
+        if path.endswith("/turns"):
+            if record is not None:
+                record.append(("turns", json.loads(request.content.decode("utf-8"))))
+            return httpx.Response(turn_status, json={"ok": True})
+        if path.endswith("/messages"):
+            if record is not None:
+                record.append(("messages", str(request.url)))
+            return httpx.Response(200, json=[])
+        raise AssertionError(f"unexpected path {path}")
 
+    def _client_for(self, handler) -> "mimo.MimoClient":
         endpoint = mimo.MimoEndpoint(port=7681, token="fixture-token", pid=os.getpid())
         return mimo.MimoClient(endpoint, httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+
+    def _client(self, frames: str, *, turn_status: int = 202, record=None) -> "mimo.MimoClient":
+        def handler(request: httpx.Request) -> httpx.Response:
+            return self._route(request, frames, turn_status=turn_status, record=record)
+
+        return self._client_for(handler)
 
     def _run(self, client, **overrides):
         with tempfile.TemporaryDirectory() as directory:
@@ -472,11 +487,74 @@ class MimoTurnDriverTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "mimo_interaction_required")
 
     def test_a_busy_session_is_reported_rather_than_silently_interleaved(self):
-        client = self._client("event: idle\ndata: {}\n\n", turn_status=409)
-        with self.assertRaises(mimo.MimoError) as caught:
-            self._run(client)
+        posts: list = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/turns"):
+                posts.append(1)
+            return self._route(request, "event: idle\ndata: {}\n\n", turn_status=409)
+
+        client = self._client_for(handler)
+        # The real 2s/4s backoff would spend six seconds asleep to prove a
+        # behaviour that does not depend on the delay's length.
+        with unittest.mock.patch.object(mimo, "BUSY_RETRY_DELAY_SECONDS", 0.01):
+            with self.assertRaises(mimo.MimoError) as caught:
+                self._run(client)
         asyncio.run(client.close())
         self.assertEqual(caught.exception.code, "mimo_session_busy")
+        self.assertEqual(len(posts), mimo.BUSY_RETRY_LIMIT)
+
+    def test_a_teardown_error_cannot_undo_an_already_successful_turn(self):
+        # Closing the response can raise after ``idle`` was already read.  The
+        # round finished; reporting it as retryable would replay the prompt into
+        # a session that already holds the answer.
+        class ClosingErrorStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b"event: ui\ndata: {\"ui\": {\"kind\": \"text\", \"text\": \"done\"}}\n\n"
+                yield b"event: idle\ndata: {}\n\n"
+
+            async def aclose(self) -> None:
+                raise httpx.ReadError("connection reset during teardown")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/events"):
+                return httpx.Response(
+                    200, stream=ClosingErrorStream(),
+                    headers={"Content-Type": "text/event-stream"},
+                )
+            return self._route(request, "")
+
+        client = self._client_for(handler)
+        turn = self._run(client)
+        asyncio.run(client.close())
+        self.assertIs(turn.succeeded, True)
+        self.assertEqual(turn.reason, "success")
+        self.assertEqual(turn.text, "done")
+
+    def test_the_busy_backoff_is_not_billed_against_the_inactivity_budget(self):
+        # The backoff elapses before MiMo has any work to report, so charging it
+        # to the inactivity budget would diagnose an accepted turn as silence.
+        posts: list = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/turns"):
+                posts.append(1)
+                if len(posts) == 1:
+                    return httpx.Response(409, json={"code": "busy"})
+                return httpx.Response(202, json={"ok": True})
+            return self._route(
+                request,
+                "event: ui\ndata: {\"ui\": {\"kind\": \"text\", \"text\": \"ok\"}}\n\n"
+                "event: idle\ndata: {}\n\n",
+            )
+
+        client = self._client_for(handler)
+        with unittest.mock.patch.object(mimo, "BUSY_RETRY_DELAY_SECONDS", 0.05):
+            turn = self._run(client, inactivity_seconds=0.02)
+        asyncio.run(client.close())
+        self.assertEqual(len(posts), 2)
+        self.assertIs(turn.succeeded, True)
+        self.assertEqual(turn.reason, "success")
 
     def test_a_stream_that_ends_without_idle_consults_the_message_history(self):
         # The SSE stream has no cursor, unlike ZCode's afterSeq, so a stream

@@ -450,6 +450,11 @@ class MimoClient:
                         origin=f"arena-{attempt_id}",
                     )
                     posted = True
+                    # The 409 backoff above can burn seconds before MiMo has any
+                    # work; the inactivity budget measures silence after the turn
+                    # is accepted.  ``started`` is deliberately left alone: the
+                    # hard cap should cover the whole round, backoff included.
+                    last_activity = time.monotonic()
                     buffer = ""
                     chunks = response.aiter_text()
                     while True:
@@ -514,7 +519,13 @@ class MimoClient:
             except httpx.HTTPError as error:
                 if not posted:
                     raise MimoError("mimo_service_unreachable", "MiMo event stream failed") from error
-                outcome = None
+                # Past this point the turn is in flight, so a transport error is
+                # only swallowed: a terminal verdict already parsed off the
+                # stream must survive it.  Closing the response can itself raise
+                # after ``idle`` was read, and discarding ``outcome`` here would
+                # turn a finished round into a retryable "stream_closed".  When
+                # no verdict was reached, ``outcome`` is still None and the
+                # history fallback below runs.
 
             if outcome is None:
                 # The stream ended without a terminal frame.  Consult the
