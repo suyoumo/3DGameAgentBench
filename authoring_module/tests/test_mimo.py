@@ -736,3 +736,52 @@ class MimoServiceManagerTests(unittest.TestCase):
                 foreign_loop.call_soon_threadsafe(foreign_loop.stop)
                 foreign_thread.join(timeout=5)
                 foreign_loop.close()
+
+
+class MimoRegistrationTests(unittest.TestCase):
+    def test_both_text_models_are_registered_as_authoring_only_adapters(self):
+        from arena_authoring.services import authoring_adapters
+
+        for adapter_id, model_id in (
+            ("mimo+mimo-x-pro-preview", "mimo-x-pro-preview"),
+            ("mimo+mimo-x-flash-preview", "mimo-x-flash-preview"),
+        ):
+            spec = authoring_adapters.get_authoring_adapter_spec(adapter_id)
+            self.assertIsNotNone(spec, adapter_id)
+            self.assertEqual(spec.execution_mode, "mimo_session")
+            self.assertEqual(spec.selected_model_id, model_id)
+            self.assertTrue(spec.capabilities["filesystem"])
+            self.assertTrue(spec.binary, "a falsy binary fails registry validation")
+
+    def test_mimo_is_absent_from_the_evaluation_presets(self):
+        from arena_authoring.config import HARNESS_PRESETS
+
+        self.assertNotIn("mimo+mimo-x-pro-preview", HARNESS_PRESETS)
+
+    def test_the_registry_still_validates_after_adding_mimo(self):
+        from arena_authoring.services import authoring_adapters
+
+        specs = authoring_adapters.registered_authoring_adapters()
+        identifiers = [spec.id for spec in specs]
+        self.assertEqual(len(identifiers), len(set(identifiers)))
+
+    def test_watchdog_settings_exist_with_mimo_names(self):
+        from arena_authoring.config import settings
+
+        for name in (
+            "mimo_turn_hard_cap_seconds",
+            "mimo_attempt_hard_cap_seconds",
+            "mimo_continuation_hard_cap_seconds",
+            "mimo_continuation_inactivity_seconds",
+            "mimo_retry_initial_delay_seconds",
+            "mimo_retry_max_delay_seconds",
+            "mimo_pool_minimum",
+        ):
+            self.assertTrue(hasattr(settings, name), name)
+
+    def test_a_setup_guide_explains_the_session_pool_requirement(self):
+        from arena_authoring.config import AUTHORING_ADAPTER_SETUP_GUIDES
+
+        guide = AUTHORING_ADAPTER_SETUP_GUIDES["mimo"]
+        joined = " ".join(guide.configuration_steps)
+        self.assertIn("会话", joined)
