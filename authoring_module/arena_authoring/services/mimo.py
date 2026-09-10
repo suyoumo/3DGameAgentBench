@@ -298,3 +298,108 @@ class MimoClient:
         self.save_session(lane_id, candidate, workspace, state_directory, model_id)
         self._claimed.add(candidate)
         return candidate
+
+
+TRACE_TEXT_CAP = 800
+TERMINAL_EVENTS = frozenset({"idle", "error", "closed"})
+PROGRESS_EVENTS = frozenset({"busy", "ui", "text-partial", "permission"})
+# ``meta`` is the subscribe handshake and ``ping`` is a keepalive comment;
+# neither is assistant or tool activity.
+NON_PROGRESS_EVENTS = frozenset({"meta", "ping"})
+
+
+def parse_sse_lines(buffer: str) -> tuple[list[dict], str]:
+    """Split a text/event-stream buffer into whole frames plus a remainder."""
+    frames: list[dict] = []
+    while "\n\n" in buffer:
+        block, buffer = buffer.split("\n\n", 1)
+        event = None
+        payloads: list[str] = []
+        for line in block.split("\n"):
+            line = line.rstrip("\r")
+            if not line or line.startswith(":"):
+                continue
+            if line.startswith("event:"):
+                event = line[6:].strip()
+            elif line.startswith("data:"):
+                payloads.append(line[5:].strip())
+        if event is None and not payloads:
+            continue
+        raw = "\n".join(payloads)
+        try:
+            data = json.loads(raw) if raw else None
+        except ValueError:
+            data = raw
+        frames.append({"event": event or "message", "data": data})
+    return frames, buffer
+
+
+def _frame_status_type(frame: dict) -> str | None:
+    data = frame.get("data")
+    if not isinstance(data, dict):
+        return None
+    status = data.get("status")
+    if isinstance(status, dict) and isinstance(status.get("type"), str):
+        return status["type"]
+    return None
+
+
+def frame_is_terminal(frame: dict) -> str | None:
+    """Map one frame to a turn outcome, or None when the turn continues."""
+    event = str(frame.get("event") or "")
+    if event == "idle":
+        return "success"
+    if event in {"error", "closed"}:
+        return "error"
+    return None
+
+
+def frame_makes_progress(frame: dict) -> bool:
+    event = str(frame.get("event") or "")
+    if event in NON_PROGRESS_EVENTS:
+        return False
+    if _frame_status_type(frame) == "retry":
+        return False
+    return event in PROGRESS_EVENTS or event in TERMINAL_EVENTS
+
+
+def _clip(value: object, cap: int = TRACE_TEXT_CAP) -> str:
+    if isinstance(value, str):
+        text = value
+    else:
+        try:
+            text = json.dumps(value, ensure_ascii=False, sort_keys=True)
+        except (TypeError, ValueError):
+            text = str(value)
+    return text if len(text) <= cap else text[:cap] + "…"
+
+
+def normalize_trace_frame(frame: dict, *, text_cap: int = TRACE_TEXT_CAP) -> dict | None:
+    """Project one SSE frame into a bounded, durable arena trace row.
+
+    Partial text is dropped: it is superseded by the frame that follows it,
+    and keeping it would multiply the log without adding information.
+    """
+    event = str(frame.get("event") or "")
+    if event in {"ping", "meta", "text-partial"}:
+        return None
+    row: dict[str, object] = {"event": event}
+    data = frame.get("data")
+    if event == "ui" and isinstance(data, dict):
+        payload = data.get("ui") if isinstance(data.get("ui"), dict) else data
+        row["kind"] = payload.get("kind") if isinstance(payload, dict) else None
+        row["ui"] = _clip(payload, text_cap)
+        return row
+    if event == "error":
+        row["error"] = _clip(data, text_cap)
+        return row
+    if event in {"busy", "idle", "closed", "permission"}:
+        if isinstance(data, dict) and data:
+            row["data"] = _clip(data, text_cap)
+        return row
+    status_type = _frame_status_type(frame)
+    if status_type is not None:
+        row["status"] = status_type
+        return row
+    row["data"] = _clip(data, text_cap)
+    return row

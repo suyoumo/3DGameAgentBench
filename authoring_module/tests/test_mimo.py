@@ -299,3 +299,56 @@ class MimoSessionClaimTests(unittest.TestCase):
         asyncio.run(client.close())
         self.assertNotEqual(first, second)
         self.assertEqual({first, second}, {"ses_one", "ses_two"})
+
+
+class MimoFrameTests(unittest.TestCase):
+    def test_frames_are_parsed_and_the_remainder_is_preserved(self):
+        buffer = (
+            "event: meta\ndata: {\"api\": 1}\n\n"
+            ": ping\n\n"
+            "event: busy\ndata: {\"type\": \"busy\"}\n\n"
+            "event: idle\ndata: {\"ty"
+        )
+        frames, remainder = mimo.parse_sse_lines(buffer)
+
+        self.assertEqual([frame["event"] for frame in frames], ["meta", "busy"])
+        self.assertEqual(frames[0]["data"], {"api": 1})
+        self.assertEqual(remainder, "event: idle\ndata: {\"ty")
+
+    def test_a_split_frame_completes_on_the_next_chunk(self):
+        frames, remainder = mimo.parse_sse_lines("event: idle\ndata: {\"ty")
+        self.assertEqual(frames, [])
+        frames, remainder = mimo.parse_sse_lines(remainder + "pe\": \"idle\"}\n\n")
+        self.assertEqual(len(frames), 1)
+        self.assertEqual(frames[0]["data"], {"type": "idle"})
+        self.assertEqual(remainder, "")
+
+    def test_idle_is_the_success_terminal_and_error_is_a_failure(self):
+        self.assertEqual(mimo.frame_is_terminal({"event": "idle", "data": {}}), "success")
+        self.assertEqual(mimo.frame_is_terminal({"event": "error", "data": {}}), "error")
+        self.assertEqual(mimo.frame_is_terminal({"event": "closed", "data": {}}), "error")
+        self.assertIsNone(mimo.frame_is_terminal({"event": "busy", "data": {}}))
+        self.assertIsNone(mimo.frame_is_terminal({"event": "ui", "data": {}}))
+
+    def test_retry_and_keepalive_frames_do_not_count_as_progress(self):
+        # A healthy native retry emits frames every few seconds; treating
+        # them as progress would keep an otherwise idle watchdog alive.
+        self.assertFalse(mimo.frame_makes_progress({"event": "meta", "data": {}}))
+        self.assertFalse(mimo.frame_makes_progress({
+            "event": "status", "data": {"status": {"type": "retry"}},
+        }))
+        self.assertTrue(mimo.frame_makes_progress({"event": "busy", "data": {}}))
+        self.assertTrue(mimo.frame_makes_progress({"event": "ui", "data": {"kind": "text"}}))
+        self.assertTrue(mimo.frame_makes_progress({"event": "text-partial", "data": {}}))
+
+    def test_trace_rows_are_clipped_and_carry_no_raw_payload(self):
+        row = mimo.normalize_trace_frame({
+            "event": "ui",
+            "data": {"ui": {"kind": "tool", "title": "x" * 5000}},
+        })
+        self.assertEqual(row["event"], "ui")
+        self.assertLessEqual(len(json.dumps(row)), 2000)
+
+    def test_keepalive_and_partial_text_are_not_traced(self):
+        self.assertIsNone(mimo.normalize_trace_frame({"event": "ping", "data": None}))
+        self.assertIsNone(mimo.normalize_trace_frame({"event": "text-partial", "data": {}}))
