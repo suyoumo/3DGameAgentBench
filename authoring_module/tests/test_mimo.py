@@ -352,3 +352,17 @@ class MimoFrameTests(unittest.TestCase):
     def test_keepalive_and_partial_text_are_not_traced(self):
         self.assertIsNone(mimo.normalize_trace_frame({"event": "ping", "data": None}))
         self.assertIsNone(mimo.normalize_trace_frame({"event": "text-partial", "data": {}}))
+
+    def test_a_non_json_data_payload_is_kept_as_the_raw_string(self):
+        frames, remainder = mimo.parse_sse_lines("event: ui\ndata: {not json\n\n")
+        self.assertEqual(len(frames), 1)
+        self.assertEqual(frames[0]["data"], "{not json")
+        self.assertEqual(remainder, "")
+
+    def test_an_oversized_kind_is_clipped_and_stays_a_string(self):
+        row = mimo.normalize_trace_frame({
+            "event": "ui",
+            "data": {"ui": {"kind": "x" * 9000, "title": "y"}},
+        })
+        self.assertIsInstance(row["kind"], str)
+        self.assertLess(len(row["kind"]), 200)

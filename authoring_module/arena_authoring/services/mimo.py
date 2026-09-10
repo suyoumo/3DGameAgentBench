@@ -301,6 +301,11 @@ class MimoClient:
 
 
 TRACE_TEXT_CAP = 800
+# Wire-level discriminators (the SSE ``event`` name, a retry ``status`` type,
+# a UI ``kind``) are not free-form payload, but they still come straight off
+# provider JSON with no length guarantee. Cap them tightly rather than at
+# ``TRACE_TEXT_CAP``.
+DISCRIMINATOR_TEXT_CAP = 100
 TERMINAL_EVENTS = frozenset({"idle", "error", "closed"})
 PROGRESS_EVENTS = frozenset({"busy", "ui", "text-partial", "permission"})
 # ``meta`` is the subscribe handshake and ``ping`` is a keepalive comment;
@@ -383,11 +388,12 @@ def normalize_trace_frame(frame: dict, *, text_cap: int = TRACE_TEXT_CAP) -> dic
     event = str(frame.get("event") or "")
     if event in {"ping", "meta", "text-partial"}:
         return None
-    row: dict[str, object] = {"event": event}
+    row: dict[str, object] = {"event": _clip(event, DISCRIMINATOR_TEXT_CAP)}
     data = frame.get("data")
     if event == "ui" and isinstance(data, dict):
         payload = data.get("ui") if isinstance(data.get("ui"), dict) else data
-        row["kind"] = payload.get("kind") if isinstance(payload, dict) else None
+        kind = payload.get("kind") if isinstance(payload, dict) else None
+        row["kind"] = _clip(kind, DISCRIMINATOR_TEXT_CAP) if kind is not None else None
         row["ui"] = _clip(payload, text_cap)
         return row
     if event == "error":
@@ -399,7 +405,7 @@ def normalize_trace_frame(frame: dict, *, text_cap: int = TRACE_TEXT_CAP) -> dic
         return row
     status_type = _frame_status_type(frame)
     if status_type is not None:
-        row["status"] = status_type
+        row["status"] = _clip(status_type, DISCRIMINATOR_TEXT_CAP)
         return row
     row["data"] = _clip(data, text_cap)
     return row
