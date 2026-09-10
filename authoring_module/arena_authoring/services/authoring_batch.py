@@ -1146,16 +1146,6 @@ async def _run_batch(batch_id: str) -> None:
             targets = (await db.execute(select(AuthoringBatchTarget).where(
                 AuthoringBatchTarget.batch_id == batch_id,
             ))).scalars().all()
-            # This rollout is intentionally limited to the explicitly chosen
-            # seven games; all other batch targets remain untouched.
-            allowed_games = [
-                "817_1_3drpg_地下挽歌", "818_17_road_rash_fury_3d",
-                "818_18_steel_thunder_3d", "818_19_stormcaller_spire_3d",
-                "821_22_canyon_swing_hero_3d", "821_23_chrono_echo_vault_3d",
-                "821_24_glowwisp_grove_3d",
-            ]
-            targets = [target for target in targets if target.game_key in allowed_games]
-            targets.sort(key=lambda target: list(allowed_games).index(target.game_key))
             failed_sources = {
                 target.source_id for target in targets if target.status == "failed" and target.source_id
             }
