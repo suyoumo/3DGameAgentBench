@@ -630,6 +630,73 @@ def _clip(value: object, cap: int = TRACE_TEXT_CAP) -> str:
     return text if len(text) <= cap else text[:cap] + "…"
 
 
+class _MimoServiceManager:
+    """One HTTP client per event loop.
+
+    MiMo Desktop is user-owned, so there is no process to supervise here:
+    this only keeps a client (and its locks) from being shared between the
+    control loop and the detached execution loop.
+    """
+
+    def __init__(self) -> None:
+        self._clients: dict[asyncio.AbstractEventLoop, MimoClient] = {}
+        self._locks: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
+
+    def _loop_lock(self) -> tuple[asyncio.AbstractEventLoop, asyncio.Lock]:
+        loop = asyncio.get_running_loop()
+        lock = self._locks.get(loop)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[loop] = lock
+        return loop, lock
+
+    async def client(self, environment: dict[str, str] | None = None) -> MimoClient:
+        endpoint = discover_endpoint(environment)
+        loop, lock = self._loop_lock()
+        async with lock:
+            current = self._clients.get(loop)
+            if current is not None and current.endpoint == endpoint:
+                return current
+            if current is not None:
+                self._clients.pop(loop, None)
+                await current.close()
+            client = MimoClient(endpoint, httpx.AsyncClient())
+            self._clients[loop] = client
+            return client
+
+    async def shutdown(self) -> None:
+        current_loop = asyncio.get_running_loop()
+        entries = list(self._clients.items())
+        self._clients.clear()
+        self._locks.clear()
+        for owner_loop, client in entries:
+            if owner_loop is current_loop:
+                await client.close()
+            elif not owner_loop.is_closed():
+                future = asyncio.run_coroutine_threadsafe(client.close(), owner_loop)
+                with contextlib.suppress(Exception):
+                    await asyncio.wrap_future(future)
+
+
+_manager = _MimoServiceManager()
+
+
+async def mimo_client(*, environment: dict[str, str] | None = None) -> MimoClient:
+    return await _manager.client(environment)
+
+
+async def shutdown_mimo_service() -> None:
+    await _manager.shutdown()
+
+
+async def validate_configuration(environment: dict[str, str] | None = None) -> str:
+    """Prove MiMo is reachable and signed in, without exposing its token."""
+    client = await mimo_client(environment=environment)
+    health = await client.health()
+    app_version = health.get("app")
+    return f"MiMo Desktop {app_version}" if isinstance(app_version, str) and app_version else "MiMo Desktop"
+
+
 def normalize_trace_frame(frame: dict, *, text_cap: int = TRACE_TEXT_CAP) -> dict | None:
     """Project one SSE frame into a bounded, durable arena trace row.
 

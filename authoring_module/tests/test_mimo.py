@@ -648,3 +648,42 @@ class SharedBrowserValidationTests(unittest.TestCase):
                 asyncio.run(zcode.validate_rendered_checkpoint(
                     root, "index.html", Path(directory), "attempt-1",
                 ))
+
+
+class MimoServiceManagerTests(unittest.TestCase):
+    def _endpoint_environment(self, directory: str) -> dict[str, str]:
+        (Path(directory) / "desktop-api.json").write_text(json.dumps({
+            "api": 1, "port": 7681, "token": "fixture-token", "pid": os.getpid(),
+        }), encoding="utf-8")
+        return {"ARENA_MIMO_USERDATA": directory}
+
+    def test_one_client_is_reused_within_a_loop_and_rebuilt_across_loops(self):
+        with tempfile.TemporaryDirectory() as directory:
+            environment = self._endpoint_environment(directory)
+
+            async def scenario():
+                first = await mimo.mimo_client(environment=environment)
+                second = await mimo.mimo_client(environment=environment)
+                return first is second
+
+            self.assertTrue(asyncio.run(scenario()))
+
+            async def other_loop():
+                client = await mimo.mimo_client(environment=environment)
+                return id(client)
+
+            first_id = asyncio.run(other_loop())
+            second_id = asyncio.run(other_loop())
+            # Each fresh loop gets its own client; asyncio primitives must
+            # not be shared between the control and execution loops.
+            self.assertNotEqual(first_id, second_id)
+            asyncio.run(mimo.shutdown_mimo_service())
+
+    def test_shutdown_is_safe_when_no_client_was_ever_created(self):
+        asyncio.run(mimo.shutdown_mimo_service())
+
+    def test_validate_configuration_requires_a_running_desktop(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(mimo.MimoError) as caught:
+                asyncio.run(mimo.validate_configuration({"ARENA_MIMO_USERDATA": directory}))
+        self.assertEqual(caught.exception.code, "mimo_desktop_not_running")
