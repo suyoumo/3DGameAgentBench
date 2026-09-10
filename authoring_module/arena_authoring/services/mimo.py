@@ -16,9 +16,12 @@ Error codes: ``mimo_desktop_not_running``, ``mimo_endpoint_invalid``,
 (raised on HTTP 503 — the engine is starting up but not yet ready).
 """
 
+import asyncio
+import contextlib
 import json
 import os
 import sys
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,6 +29,8 @@ import httpx
 
 ENDPOINT_FILE = "desktop-api.json"
 SUPPORTED_API_VERSION = 1
+SESSION_STATE_FILE = "mimo-session.json"
+SESSION_STATE_VERSION = 1
 # ``mf.FullAccess`` in MiMo maps to {mode:"auto", reply:"always"}.  An
 # unattended round requires it: the desktop-api exposes no route for
 # answering a permission request, so any prompt would block forever.
@@ -145,6 +150,8 @@ class MimoClient:
     def __init__(self, endpoint: MimoEndpoint, http: httpx.AsyncClient):
         self._endpoint = endpoint
         self._http = http
+        self._claimed: set[str] = set()
+        self._lane_locks: dict[str, asyncio.Lock] = {}
 
     @property
     def endpoint(self) -> MimoEndpoint:
@@ -194,3 +201,97 @@ class MimoClient:
 
     async def close(self) -> None:
         await self._http.aclose()
+
+    def _state_path(self, state_directory: Path) -> Path:
+        return state_directory.resolve() / SESSION_STATE_FILE
+
+    def saved_session(
+        self,
+        lane_id: str,
+        workspace: Path,
+        state_directory: Path,
+        model_id: str,
+    ) -> str | None:
+        """Return the lane's durable binding when it still matches this lane."""
+        path = self._state_path(state_directory)
+        if not path.is_file() or path.is_symlink():
+            return None
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if (
+            not isinstance(state, dict)
+            or state.get("version") != SESSION_STATE_VERSION
+            or state.get("lane_id") != lane_id
+            or state.get("workspace") != str(workspace.resolve())
+            or state.get("model_id") != model_id
+        ):
+            return None
+        session_id = state.get("session_id")
+        return session_id if isinstance(session_id, str) and session_id else None
+
+    def save_session(
+        self,
+        lane_id: str,
+        session_id: str,
+        workspace: Path,
+        state_directory: Path,
+        model_id: str,
+    ) -> None:
+        state_directory = state_directory.resolve()
+        state_directory.mkdir(parents=True, exist_ok=True)
+        if state_directory.is_symlink():
+            raise MimoError("workspace_invalid", "MiMo state directory may not be a symlink")
+        state = {
+            "version": SESSION_STATE_VERSION,
+            "lane_id": lane_id,
+            "session_id": session_id,
+            "workspace": str(workspace.resolve()),
+            "model_id": model_id,
+        }
+        temporary = state_directory / f".mimo-session-{os.getpid()}-{uuid.uuid4().hex}.tmp"
+        try:
+            temporary.write_text(json.dumps(state, sort_keys=True), encoding="utf-8")
+            os.replace(temporary, self._state_path(state_directory))
+        except OSError as error:
+            with contextlib.suppress(OSError):
+                temporary.unlink()
+            raise MimoError("workspace_invalid", f"Cannot persist MiMo session state: {error}") from error
+
+    async def ensure_session(
+        self,
+        lane_id: str,
+        workspace: Path,
+        state_directory: Path,
+        model_id: str,
+        *,
+        exclude: frozenset[str] = frozenset(),
+    ) -> str:
+        """Bind one lane to one MiMo session for the life of the lane.
+
+        The desktop-api cannot create a session, so lanes claim from a pool
+        the operator pre-built in the app.  ``exclude`` supports rebuild: a
+        MiMo conversation cannot be cleared through this API, so a rebuild
+        must move to a different session rather than reuse dirty history.
+        """
+        available = await self.list_sessions()
+        saved = self.saved_session(lane_id, workspace, state_directory, model_id)
+        if saved is not None and saved not in exclude and saved in available:
+            self._claimed.add(saved)
+            return saved
+        candidate = next(
+            (
+                session_id for session_id in available
+                if session_id not in self._claimed and session_id not in exclude
+            ),
+            None,
+        )
+        if candidate is None:
+            raise MimoError(
+                "mimo_no_free_session",
+                "No unclaimed MiMo session is available; open more empty sessions in MiMo Desktop",
+            )
+        self.save_session(lane_id, candidate, workspace, state_directory, model_id)
+        self._claimed.add(candidate)
+        return candidate

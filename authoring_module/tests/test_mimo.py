@@ -156,3 +156,113 @@ class MimoClientTests(unittest.TestCase):
         client = self._client(lambda request: httpx.Response(200, json={}))
         self.assertEqual(client.redactions(), ("fixture-token",))
         asyncio.run(client.close())
+
+
+class MimoSessionClaimTests(unittest.TestCase):
+    def _client(self, sessions: list[str]) -> "mimo.MimoClient":
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=[{"id": value} for value in sessions])
+
+        endpoint = mimo.MimoEndpoint(port=7681, token="fixture-token", pid=os.getpid())
+        return mimo.MimoClient(endpoint, httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+
+    def test_two_lanes_never_claim_the_same_session(self):
+        client = self._client(["ses_one", "ses_two"])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = asyncio.run(client.ensure_session(
+                "lane-a", root / "wsa", root / "sa", "mimo-x-pro-preview",
+            ))
+            second = asyncio.run(client.ensure_session(
+                "lane-b", root / "wsb", root / "sb", "mimo-x-pro-preview",
+            ))
+        asyncio.run(client.close())
+        self.assertNotEqual(first, second)
+        self.assertEqual({first, second}, {"ses_one", "ses_two"})
+
+    def test_a_saved_claim_is_reused_after_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace, state = root / "ws", root / "state"
+            first_client = self._client(["ses_one", "ses_two"])
+            first = asyncio.run(first_client.ensure_session(
+                "lane-a", workspace, state, "mimo-x-pro-preview",
+            ))
+            asyncio.run(first_client.close())
+
+            # A fresh client models an arena restart: the in-memory claim
+            # table is empty but the durable binding must still win.
+            second_client = self._client(["ses_one", "ses_two"])
+            second = asyncio.run(second_client.ensure_session(
+                "lane-a", workspace, state, "mimo-x-pro-preview",
+            ))
+            asyncio.run(second_client.close())
+        self.assertEqual(first, second)
+
+    def test_a_saved_claim_is_ignored_when_the_model_changed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace, state = root / "ws", root / "state"
+            client = self._client(["ses_one", "ses_two"])
+            asyncio.run(client.ensure_session("lane-a", workspace, state, "mimo-x-pro-preview"))
+            self.assertIsNone(client.saved_session(
+                "lane-a", workspace, state, "mimo-x-flash-preview",
+            ))
+            asyncio.run(client.close())
+
+    def test_a_vanished_session_is_not_reused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace, state = root / "ws", root / "state"
+            first_client = self._client(["ses_one"])
+            asyncio.run(first_client.ensure_session(
+                "lane-a", workspace, state, "mimo-x-pro-preview",
+            ))
+            asyncio.run(first_client.close())
+
+            # The user deleted ses_one in MiMo; only ses_nine remains.
+            second_client = self._client(["ses_nine"])
+            claimed = asyncio.run(second_client.ensure_session(
+                "lane-a", workspace, state, "mimo-x-pro-preview",
+            ))
+            asyncio.run(second_client.close())
+        self.assertEqual(claimed, "ses_nine")
+
+    def test_an_exhausted_pool_reports_no_free_session(self):
+        client = self._client(["ses_one"])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            asyncio.run(client.ensure_session(
+                "lane-a", root / "wsa", root / "sa", "mimo-x-pro-preview",
+            ))
+            with self.assertRaises(mimo.MimoError) as caught:
+                asyncio.run(client.ensure_session(
+                    "lane-b", root / "wsb", root / "sb", "mimo-x-pro-preview",
+                ))
+        asyncio.run(client.close())
+        self.assertEqual(caught.exception.code, "mimo_no_free_session")
+
+    def test_a_rebuild_claims_a_different_session(self):
+        client = self._client(["ses_one", "ses_two"])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace, state = root / "ws", root / "state"
+            original = asyncio.run(client.ensure_session(
+                "lane-a", workspace, state, "mimo-x-pro-preview",
+            ))
+            rebuilt = asyncio.run(client.ensure_session(
+                "lane-a", workspace, state, "mimo-x-pro-preview",
+                exclude=frozenset({original}),
+            ))
+        asyncio.run(client.close())
+        self.assertNotEqual(rebuilt, original)
+
+    def test_the_state_file_never_contains_the_token(self):
+        client = self._client(["ses_one"])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state = root / "state"
+            asyncio.run(client.ensure_session("lane-a", root / "ws", state, "mimo-x-pro-preview"))
+            written = (state / mimo.SESSION_STATE_FILE).read_text(encoding="utf-8")
+        asyncio.run(client.close())
+        self.assertNotIn("fixture-token", written)
