@@ -366,3 +366,173 @@ class MimoFrameTests(unittest.TestCase):
         })
         self.assertIsInstance(row["kind"], str)
         self.assertLess(len(row["kind"]), 200)
+
+
+class MimoTurnDriverTests(unittest.TestCase):
+    def _client(self, frames: str, *, turn_status: int = 202, record=None) -> "mimo.MimoClient":
+        def handler(request: httpx.Request) -> httpx.Response:
+            path = request.url.path
+            if path.endswith("/sessions"):
+                return httpx.Response(200, json=[{"id": "ses_one"}, {"id": "ses_two"}])
+            if path.endswith("/health"):
+                return httpx.Response(200, json={"ok": True, "api": 1, "app": "1.0", "engine": "ready"})
+            if path.endswith("/events"):
+                if record is not None:
+                    record.append(("events", str(request.url)))
+                return httpx.Response(
+                    200, content=frames.encode("utf-8"),
+                    headers={"Content-Type": "text/event-stream"},
+                )
+            if path.endswith("/turns"):
+                if record is not None:
+                    record.append(("turns", json.loads(request.content.decode("utf-8"))))
+                return httpx.Response(turn_status, json={"ok": True})
+            if path.endswith("/messages"):
+                if record is not None:
+                    record.append(("messages", str(request.url)))
+                return httpx.Response(200, json=[])
+            raise AssertionError(f"unexpected path {path}")
+
+        endpoint = mimo.MimoEndpoint(port=7681, token="fixture-token", pid=os.getpid())
+        return mimo.MimoClient(endpoint, httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+
+    def _run(self, client, **overrides):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = root / "ws"
+            workspace.mkdir()
+            keywords = {
+                "lane_id": "lane-a",
+                "attempt_id": "attempt-1",
+                "workspace": workspace,
+                "state_directory": root / "state",
+                "model_id": "mimo-x-pro-preview",
+                "prompt": "build the game",
+                "inactivity_seconds": 30.0,
+                "hard_cap_seconds": 30.0,
+            }
+            keywords.update(overrides)
+            return asyncio.run(client.run_round(**keywords))
+
+    def test_the_stream_is_subscribed_before_the_turn_is_posted(self):
+        # A fast turn's idle frame is lost if the POST happens first.
+        record: list = []
+        client = self._client(
+            "event: busy\ndata: {}\n\nevent: idle\ndata: {}\n\n", record=record,
+        )
+        self._run(client)
+        asyncio.run(client.close())
+        kinds = [item[0] for item in record if item[0] in {"events", "turns"}]
+        self.assertEqual(kinds[:2], ["events", "turns"])
+
+    def test_idle_completes_the_turn_and_full_access_perm_is_sent(self):
+        record: list = []
+        client = self._client(
+            "event: busy\ndata: {}\n\n"
+            "event: ui\ndata: {\"ui\": {\"kind\": \"text\", \"text\": \"done\"}}\n\n"
+            "event: idle\ndata: {}\n\n",
+            record=record,
+        )
+        turn = self._run(client)
+        asyncio.run(client.close())
+
+        self.assertTrue(turn.succeeded)
+        self.assertEqual(turn.reason, "success")
+        self.assertEqual(turn.session_id, "ses_one")
+        body = next(item[1] for item in record if item[0] == "turns")
+        self.assertEqual(body["perm"], mimo.FULL_ACCESS_PERM)
+        self.assertEqual(body["model"], "mimo-x-pro-preview")
+        self.assertEqual(body["message"], "build the game")
+        self.assertEqual(body["origin"], "arena-attempt-1")
+        self.assertIn("ws", body["dir"])
+
+    def test_the_workspace_is_passed_as_dir_on_both_the_stream_and_the_turn(self):
+        record: list = []
+        client = self._client("event: idle\ndata: {}\n\n", record=record)
+        self._run(client)
+        asyncio.run(client.close())
+        events_url = next(item[1] for item in record if item[0] == "events")
+        self.assertIn("dir=", events_url)
+
+    def test_an_error_frame_is_a_retryable_failure(self):
+        client = self._client(
+            "event: busy\ndata: {}\n\n"
+            "event: error\ndata: {\"text\": \"provider exploded\"}\n\n",
+        )
+        turn = self._run(client)
+        asyncio.run(client.close())
+        self.assertFalse(turn.succeeded)
+        self.assertTrue(turn.retryable)
+
+    def test_a_permission_frame_fails_because_the_api_cannot_answer_it(self):
+        client = self._client("event: permission\ndata: {\"req\": {}}\n\n")
+        with self.assertRaises(mimo.MimoError) as caught:
+            self._run(client)
+        asyncio.run(client.close())
+        self.assertEqual(caught.exception.code, "mimo_interaction_required")
+
+    def test_a_busy_session_is_reported_rather_than_silently_interleaved(self):
+        client = self._client("event: idle\ndata: {}\n\n", turn_status=409)
+        with self.assertRaises(mimo.MimoError) as caught:
+            self._run(client)
+        asyncio.run(client.close())
+        self.assertEqual(caught.exception.code, "mimo_session_busy")
+
+    def test_a_stream_that_ends_without_idle_consults_the_message_history(self):
+        # The SSE stream has no cursor, unlike ZCode's afterSeq, so a stream
+        # that dies cannot be resumed exactly; the message history is the
+        # only way to learn whether the turn already finished.
+        record: list = []
+        client = self._client("event: busy\ndata: {}\n\n", record=record)
+        turn = self._run(client)
+        asyncio.run(client.close())
+        self.assertIn("messages", [item[0] for item in record])
+        self.assertFalse(turn.succeeded)
+
+    def test_an_inactive_turn_hits_the_wall_timeout(self):
+        client = self._client("event: busy\ndata: {}\n\n")
+        with self.assertRaises(mimo.MimoError) as caught:
+            self._run(client, inactivity_seconds=0.0, hard_cap_seconds=30.0)
+        asyncio.run(client.close())
+        self.assertEqual(caught.exception.code, "wall_timeout")
+
+    def test_the_trace_carries_frames_but_never_the_token(self):
+        client = self._client(
+            "event: ui\ndata: {\"ui\": {\"kind\": \"text\", \"text\": \"hello\"}}\n\n"
+            "event: idle\ndata: {}\n\n",
+        )
+        turn = self._run(client)
+        asyncio.run(client.close())
+        serialized = json.dumps(turn.trace, ensure_ascii=False)
+        self.assertIn("\"ui\"", serialized)
+        self.assertNotIn("fixture-token", serialized)
+
+    def test_the_same_lane_is_serial_while_different_lanes_overlap(self):
+        client = self._client("event: idle\ndata: {}\n\n")
+
+        async def scenario():
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                for name in ("wsa", "wsb"):
+                    (root / name).mkdir()
+
+                async def run(lane: str, workspace: str):
+                    return await client.run_round(
+                        lane_id=lane,
+                        attempt_id=f"attempt-{lane}",
+                        workspace=root / workspace,
+                        state_directory=root / f"state-{lane}",
+                        model_id="mimo-x-pro-preview",
+                        prompt="go",
+                        inactivity_seconds=30.0,
+                        hard_cap_seconds=30.0,
+                    )
+
+                same = await asyncio.gather(run("lane-a", "wsa"), run("lane-a", "wsa"))
+                different = await asyncio.gather(run("lane-a", "wsa"), run("lane-b", "wsb"))
+                return same, different
+
+        same, different = asyncio.run(scenario())
+        asyncio.run(client.close())
+        self.assertEqual({turn.session_id for turn in same}, {"ses_one"})
+        self.assertEqual({turn.session_id for turn in different}, {"ses_one", "ses_two"})

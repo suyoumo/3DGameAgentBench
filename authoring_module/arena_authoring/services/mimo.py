@@ -21,9 +21,11 @@ import contextlib
 import json
 import os
 import sys
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 
@@ -132,6 +134,37 @@ def discover_endpoint(environment: dict[str, str] | None = None) -> MimoEndpoint
 HEALTH_TIMEOUT_SECONDS = 10.0
 REQUEST_TIMEOUT_SECONDS = 30.0
 DEFAULT_SESSION_LIMIT = 200
+
+
+DEFAULT_MIMO_TURN_HARD_CAP_SECONDS = 14400
+BUSY_RETRY_DELAY_SECONDS = 2.0
+BUSY_RETRY_LIMIT = 3
+RETRYABLE_TURN_REASONS = frozenset({
+    "error",
+    "mimo_service_unreachable",
+    "mimo_engine_not_ready",
+    "stream_closed",
+    "wall_timeout",
+    "turn_hard_cap",
+})
+
+
+@dataclass(frozen=True, slots=True)
+class MimoTurn:
+    text: str
+    reason: str
+    session_id: str
+    trace: tuple[dict, ...]
+    token_count: int = 0
+    error_message: str | None = None
+
+    @property
+    def succeeded(self) -> bool:
+        return self.reason == "success"
+
+    @property
+    def retryable(self) -> bool:
+        return self.reason in RETRYABLE_TURN_REASONS
 
 
 def _session_id(entry: object) -> str | None:
@@ -298,6 +331,213 @@ class MimoClient:
         self.save_session(lane_id, candidate, workspace, state_directory, model_id)
         self._claimed.add(candidate)
         return candidate
+
+    def _directory_query(self, workspace: Path) -> str:
+        return f"?dir={quote(str(workspace.resolve()), safe='')}"
+
+    async def _final_message_text(self, session_id: str, workspace: Path) -> str | None:
+        """Ask the history whether a turn finished after the stream died.
+
+        The event stream carries no cursor (unlike ZCode's ``afterSeq``), so a
+        reconnect cannot be exact.  The message history is the only remaining
+        way to distinguish "already completed" from "still running".
+        """
+        try:
+            payload = await self._get(
+                f"/sessions/{quote(session_id, safe='')}/messages{self._directory_query(workspace)}",
+                timeout=REQUEST_TIMEOUT_SECONDS,
+            )
+        except MimoError:
+            return None
+        if not isinstance(payload, list) or not payload:
+            return None
+        last = payload[-1]
+        if not isinstance(last, dict):
+            return None
+        for key in ("text", "content", "message"):
+            value = last.get(key)
+            if isinstance(value, str) and value.strip():
+                return value
+        return None
+
+    async def _post_turn(
+        self,
+        session_id: str,
+        *,
+        workspace: Path,
+        model_id: str,
+        prompt: str,
+        origin: str,
+    ) -> None:
+        body = {
+            "message": prompt,
+            "model": model_id,
+            "dir": str(workspace.resolve()),
+            "perm": FULL_ACCESS_PERM,
+            "origin": origin,
+        }
+        url = f"{self._url(f'/sessions/{quote(session_id, safe="")}/turns')}"
+        for attempt in range(BUSY_RETRY_LIMIT):
+            try:
+                response = await self._http.post(
+                    url, headers=self._headers(), json=body, timeout=REQUEST_TIMEOUT_SECONDS,
+                )
+            except httpx.HTTPError as error:
+                raise MimoError("mimo_service_unreachable", "MiMo turn request failed") from error
+            if response.status_code in {200, 202}:
+                return
+            if response.status_code in {401, 403}:
+                raise MimoError("authentication_required", "MiMo rejected the desktop-api token")
+            if response.status_code == 503:
+                raise MimoError("mimo_engine_not_ready", "MiMo engine is not ready")
+            if response.status_code == 409:
+                if attempt == BUSY_RETRY_LIMIT - 1:
+                    raise MimoError(
+                        "mimo_session_busy",
+                        "The claimed MiMo session already has a turn in flight",
+                    )
+                await asyncio.sleep(BUSY_RETRY_DELAY_SECONDS * (attempt + 1))
+                continue
+            raise MimoError("mimo_protocol", f"MiMo turn returned {response.status_code}")
+
+    async def run_round(
+        self,
+        *,
+        lane_id: str,
+        attempt_id: str,
+        workspace: Path,
+        state_directory: Path,
+        model_id: str,
+        prompt: str,
+        inactivity_seconds: float,
+        hard_cap_seconds: float = DEFAULT_MIMO_TURN_HARD_CAP_SECONDS,
+        exclude_sessions: frozenset[str] = frozenset(),
+    ) -> MimoTurn:
+        """Drive one round to its terminal SSE frame.
+
+        The stream is subscribed before the turn is posted: ``POST /turns``
+        is accepted asynchronously (202) and the completion signal arrives
+        only on the stream, so posting first can lose a fast turn's ``idle``.
+        """
+        lock = self._lane_locks.setdefault(lane_id, asyncio.Lock())
+        async with lock:
+            session_id = await self.ensure_session(
+                lane_id, workspace, state_directory, model_id, exclude=exclude_sessions,
+            )
+            await self.health()
+            trace_rows: list[dict] = []
+            texts: list[str] = []
+            outcome: str | None = None
+            error_message: str | None = None
+            started = last_activity = time.monotonic()
+            events_url = self._url(
+                f"/sessions/{quote(session_id, safe='')}/events{self._directory_query(workspace)}"
+            )
+            posted = False
+            try:
+                async with self._http.stream(
+                    "GET", events_url, headers=self._headers(), timeout=None,
+                ) as response:
+                    if response.status_code in {401, 403}:
+                        raise MimoError("authentication_required", "MiMo rejected the desktop-api token")
+                    if response.status_code != 200:
+                        raise MimoError("mimo_protocol", f"MiMo event stream returned {response.status_code}")
+                    await self._post_turn(
+                        session_id,
+                        workspace=workspace,
+                        model_id=model_id,
+                        prompt=prompt,
+                        origin=f"arena-{attempt_id}",
+                    )
+                    posted = True
+                    buffer = ""
+                    chunks = response.aiter_text()
+                    while True:
+                        # The budgets must bound the *wait* for the next chunk,
+                        # not merely be checked after one arrives.  A stalled
+                        # MiMo simply stops writing, so an unbounded await here
+                        # would park forever and never reach either watchdog.
+                        now = time.monotonic()
+                        if now - last_activity >= inactivity_seconds:
+                            raise MimoError(
+                                "wall_timeout",
+                                f"MiMo session showed no event progress for {inactivity_seconds:.0f}s",
+                            )
+                        if now - started >= hard_cap_seconds:
+                            raise MimoError(
+                                "turn_hard_cap",
+                                f"MiMo turn exceeded the {hard_cap_seconds:.0f}s hard cap",
+                            )
+                        budget = min(
+                            inactivity_seconds - (now - last_activity),
+                            hard_cap_seconds - (now - started),
+                        )
+                        try:
+                            async with asyncio.timeout(budget):
+                                chunk = await anext(chunks)
+                        except StopAsyncIteration:
+                            break
+                        except TimeoutError:
+                            # Whichever budget elapsed is re-derived at the top
+                            # of the loop, which then raises the right code.
+                            continue
+                        now = time.monotonic()
+                        buffer += chunk
+                        frames, buffer = parse_sse_lines(buffer)
+                        for frame in frames:
+                            row = normalize_trace_frame(frame)
+                            if row is not None:
+                                trace_rows.append(row)
+                            if frame_makes_progress(frame):
+                                last_activity = now
+                            data = frame.get("data")
+                            if frame.get("event") == "ui" and isinstance(data, dict):
+                                payload = data.get("ui") if isinstance(data.get("ui"), dict) else data
+                                text = payload.get("text") if isinstance(payload, dict) else None
+                                if isinstance(text, str) and text:
+                                    texts.append(text)
+                            if frame.get("event") == "permission":
+                                raise MimoError(
+                                    "mimo_interaction_required",
+                                    "MiMo requested interactive permission during a batch round",
+                                )
+                            if frame.get("event") == "error":
+                                error_message = _clip(data, 800)
+                            terminal = frame_is_terminal(frame)
+                            if terminal is not None:
+                                outcome = terminal
+                                break
+                        if outcome is not None:
+                            break
+            except MimoError:
+                raise
+            except httpx.HTTPError as error:
+                if not posted:
+                    raise MimoError("mimo_service_unreachable", "MiMo event stream failed") from error
+                outcome = None
+
+            if outcome is None:
+                # The stream ended without a terminal frame.  Consult the
+                # history before declaring failure: the turn may have
+                # completed in the window the dead stream could not report.
+                final_text = await self._final_message_text(session_id, workspace)
+                if final_text is not None and not texts:
+                    texts.append(final_text)
+                outcome = "stream_closed"
+
+            if outcome == "success":
+                reason = "success"
+            elif outcome == "error":
+                reason = "error"
+            else:
+                reason = outcome
+            return MimoTurn(
+                text="\n".join(texts),
+                reason=reason,
+                session_id=session_id,
+                trace=tuple(trace_rows),
+                error_message=error_message,
+            )
 
 
 TRACE_TEXT_CAP = 800
