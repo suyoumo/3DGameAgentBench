@@ -1,0 +1,42 @@
+{
+  "source_format": "selfcontained",
+  "asset_strategy": "per-checkpoint hard-links where supported; copied otherwise",
+  "network_requirement": "cafe keeps source CDN importmaps; l4d/corner/selfcontained are local",
+  "models": [
+    "gpt-5.6-sol",
+    "qwen3_8_max"
+  ],
+  "model_round_sets": {
+    "gpt-5.6-sol": [
+      1,
+      2
+    ],
+    "qwen3_8_max": [
+      1,
+      2
+    ]
+  },
+  "round_sets_consistent": true,
+  "warnings": [],
+  "entry_fallbacks": [],
+  "rounds": [
+    {
+      "round": 1,
+      "source": "final_cumulative_evaluation_bilingual.md",
+      "confidence": "high-cumulative",
+      "points": 6,
+      "source_missing": false,
+      "warning": null
+    },
+    {
+      "round": 2,
+      "source": "final_cumulative_evaluation_bilingual.md",
+      "confidence": "high-cumulative",
+      "points": 6,
+      "source_missing": false,
+      "warning": null
+    }
+  ],
+  "practice_package": true,
+  "practice_note": "从 Tideglass 裁剪为 2 个模型 × 前 2 轮，仅用于试标练习。"
+}

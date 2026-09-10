@@ -1,0 +1,20 @@
+{
+  "format": "arena-authoring-task-package",
+  "version": 1,
+  "builds": [
+    {
+      "adapter_id": "gpt-5.6-sol",
+      "number": 1,
+      "path": "builds/001-gpt-5.6-sol",
+      "rounds": 2,
+      "checkpoints": 2
+    },
+    {
+      "adapter_id": "qwen3_8_max",
+      "number": 2,
+      "path": "builds/002-qwen3_8_max",
+      "rounds": 2,
+      "checkpoints": 2
+    }
+  ]
+}
