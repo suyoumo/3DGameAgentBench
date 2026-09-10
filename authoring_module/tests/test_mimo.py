@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import tempfile
+import threading
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -668,15 +669,16 @@ class MimoServiceManagerTests(unittest.TestCase):
 
             self.assertTrue(asyncio.run(scenario()))
 
-            async def other_loop():
-                client = await mimo.mimo_client(environment=environment)
-                return id(client)
+            clients = []
 
-            first_id = asyncio.run(other_loop())
-            second_id = asyncio.run(other_loop())
-            # Each fresh loop gets its own client; asyncio primitives must
-            # not be shared between the control and execution loops.
-            self.assertNotEqual(first_id, second_id)
+            async def other_loop():
+                clients.append(await mimo.mimo_client(environment=environment))
+
+            asyncio.run(other_loop())
+            asyncio.run(other_loop())
+            # Each fresh loop gets its own client; asyncio primitives must not be
+            # shared between the control and execution loops.
+            self.assertIsNot(clients[0], clients[1])
             asyncio.run(mimo.shutdown_mimo_service())
 
     def test_shutdown_is_safe_when_no_client_was_ever_created(self):
@@ -687,3 +689,50 @@ class MimoServiceManagerTests(unittest.TestCase):
             with self.assertRaises(mimo.MimoError) as caught:
                 asyncio.run(mimo.validate_configuration({"ARENA_MIMO_USERDATA": directory}))
         self.assertEqual(caught.exception.code, "mimo_desktop_not_running")
+
+    def test_an_endpoint_change_forces_a_new_client_and_closes_the_old_one(self):
+        # After a MiMo restart the port (and likely the token) differ, so the
+        # manager must never keep sending the old bearer token to whatever now
+        # owns the old port.
+        with tempfile.TemporaryDirectory() as directory:
+            environment = self._endpoint_environment(directory)
+
+            async def scenario():
+                first = await mimo.mimo_client(environment=environment)
+                (Path(directory) / "desktop-api.json").write_text(json.dumps({
+                    "api": 1, "port": 7682, "token": "fixture-token", "pid": os.getpid(),
+                }), encoding="utf-8")
+                second = await mimo.mimo_client(environment=environment)
+                return first, second
+
+            first, second = asyncio.run(scenario())
+            self.assertIsNot(first, second)
+            self.assertTrue(first._http.is_closed)
+            asyncio.run(mimo.shutdown_mimo_service())
+
+    def test_shutdown_closes_every_client_even_when_one_close_raises(self):
+        # One client's close() raising must not orphan the rest: shutdown()
+        # clears its bookkeeping dicts up front, so a propagating error used
+        # to leak every entry that had not been closed yet.
+        with tempfile.TemporaryDirectory() as directory:
+            environment = self._endpoint_environment(directory)
+
+            foreign_loop = asyncio.new_event_loop()
+            foreign_thread = threading.Thread(target=foreign_loop.run_forever, daemon=True)
+            foreign_thread.start()
+            try:
+                async def scenario():
+                    current_client = await mimo.mimo_client(environment=environment)
+                    current_client.close = unittest.mock.AsyncMock(side_effect=RuntimeError("boom"))
+                    foreign_client = asyncio.run_coroutine_threadsafe(
+                        mimo.mimo_client(environment=environment), foreign_loop,
+                    ).result(timeout=5)
+                    await mimo.shutdown_mimo_service()
+                    return foreign_client
+
+                foreign_client = asyncio.run(scenario())
+                self.assertTrue(foreign_client._http.is_closed)
+            finally:
+                foreign_loop.call_soon_threadsafe(foreign_loop.stop)
+                foreign_thread.join(timeout=5)
+                foreign_loop.close()

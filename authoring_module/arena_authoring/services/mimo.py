@@ -630,6 +630,38 @@ def _clip(value: object, cap: int = TRACE_TEXT_CAP) -> str:
     return text if len(text) <= cap else text[:cap] + "…"
 
 
+def normalize_trace_frame(frame: dict, *, text_cap: int = TRACE_TEXT_CAP) -> dict | None:
+    """Project one SSE frame into a bounded, durable arena trace row.
+
+    Partial text is dropped: it is superseded by the frame that follows it,
+    and keeping it would multiply the log without adding information.
+    """
+    event = str(frame.get("event") or "")
+    if event in {"ping", "meta", "text-partial"}:
+        return None
+    row: dict[str, object] = {"event": _clip(event, DISCRIMINATOR_TEXT_CAP)}
+    data = frame.get("data")
+    if event == "ui" and isinstance(data, dict):
+        payload = data.get("ui") if isinstance(data.get("ui"), dict) else data
+        kind = payload.get("kind") if isinstance(payload, dict) else None
+        row["kind"] = _clip(kind, DISCRIMINATOR_TEXT_CAP) if kind is not None else None
+        row["ui"] = _clip(payload, text_cap)
+        return row
+    if event == "error":
+        row["error"] = _clip(data, text_cap)
+        return row
+    if event in {"busy", "idle", "closed", "permission"}:
+        if isinstance(data, dict) and data:
+            row["data"] = _clip(data, text_cap)
+        return row
+    status_type = _frame_status_type(frame)
+    if status_type is not None:
+        row["status"] = _clip(status_type, DISCRIMINATOR_TEXT_CAP)
+        return row
+    row["data"] = _clip(data, text_cap)
+    return row
+
+
 class _MimoServiceManager:
     """One HTTP client per event loop.
 
@@ -670,12 +702,15 @@ class _MimoServiceManager:
         self._clients.clear()
         self._locks.clear()
         for owner_loop, client in entries:
-            if owner_loop is current_loop:
-                await client.close()
-            elif not owner_loop.is_closed():
-                future = asyncio.run_coroutine_threadsafe(client.close(), owner_loop)
-                with contextlib.suppress(Exception):
-                    await asyncio.wrap_future(future)
+            # One client's failure to close must not orphan the rest: the dicts are
+            # already cleared, so a propagating error leaks every later entry.
+            with contextlib.suppress(Exception):
+                if owner_loop is current_loop:
+                    await client.close()
+                elif not owner_loop.is_closed():
+                    await asyncio.wrap_future(
+                        asyncio.run_coroutine_threadsafe(client.close(), owner_loop)
+                    )
 
 
 _manager = _MimoServiceManager()
@@ -695,35 +730,3 @@ async def validate_configuration(environment: dict[str, str] | None = None) -> s
     health = await client.health()
     app_version = health.get("app")
     return f"MiMo Desktop {app_version}" if isinstance(app_version, str) and app_version else "MiMo Desktop"
-
-
-def normalize_trace_frame(frame: dict, *, text_cap: int = TRACE_TEXT_CAP) -> dict | None:
-    """Project one SSE frame into a bounded, durable arena trace row.
-
-    Partial text is dropped: it is superseded by the frame that follows it,
-    and keeping it would multiply the log without adding information.
-    """
-    event = str(frame.get("event") or "")
-    if event in {"ping", "meta", "text-partial"}:
-        return None
-    row: dict[str, object] = {"event": _clip(event, DISCRIMINATOR_TEXT_CAP)}
-    data = frame.get("data")
-    if event == "ui" and isinstance(data, dict):
-        payload = data.get("ui") if isinstance(data.get("ui"), dict) else data
-        kind = payload.get("kind") if isinstance(payload, dict) else None
-        row["kind"] = _clip(kind, DISCRIMINATOR_TEXT_CAP) if kind is not None else None
-        row["ui"] = _clip(payload, text_cap)
-        return row
-    if event == "error":
-        row["error"] = _clip(data, text_cap)
-        return row
-    if event in {"busy", "idle", "closed", "permission"}:
-        if isinstance(data, dict) and data:
-            row["data"] = _clip(data, text_cap)
-        return row
-    status_type = _frame_status_type(frame)
-    if status_type is not None:
-        row["status"] = _clip(status_type, DISCRIMINATOR_TEXT_CAP)
-        return row
-    row["data"] = _clip(data, text_cap)
-    return row
