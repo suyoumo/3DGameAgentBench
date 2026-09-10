@@ -1150,13 +1150,13 @@ async def _run_batch(batch_id: str) -> None:
                 target.source_id for target in targets if target.status == "failed" and target.source_id
             }
             for target in targets:
-                if target.status != "completed":
+                if target.status not in {"completed", "not_run"}:
                     target.status = "preparing"
                     target.error_code = None
             await db.commit()
             groups: dict[str, list[AuthoringBatchTarget]] = {}
             for target in targets:
-                if target.status != "completed":
+                if target.status not in {"completed", "not_run"}:
                     groups.setdefault(target.source_id, []).append(target)
             if failed_sources:
                 # Previously-failed sources dispatch first so a restart resumes
