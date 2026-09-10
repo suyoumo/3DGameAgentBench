@@ -762,6 +762,30 @@ def _round_history_state(root: Path) -> list[tuple[str, int, str]] | None:
     return _tree_state(rounds)
 
 
+def _strip_round_history(workspace: Path, attempt_id: str) -> None:
+    """Archive model-created ``rounds/`` copies out of the workspace before validation.
+
+    Some authoring models mirror the product into ``rounds/cp1/`` despite the
+    contract; the root product itself is unaffected, so with
+    ``ARENA_STRIP_ROUND_HISTORY`` set the copies are moved next to the
+    workspace (kept for audit) instead of failing the attempt as
+    ``shared_product_forked``. Off by default: the shared-product hash already
+    excludes ``rounds/``, so stripping changes no other validation outcome.
+    """
+    if os.environ.get("ARENA_STRIP_ROUND_HISTORY", "").strip().lower() not in {"1", "true", "yes"}:
+        return
+    rounds = workspace / "rounds"
+    if not rounds.exists():
+        return
+    archive = workspace.parent / "round-history-archive"
+    archive.mkdir(parents=True, exist_ok=True)
+    target = archive / f"{attempt_id or uuid.uuid4().hex}"
+    try:
+        shutil.move(str(rounds), str(target))
+    except OSError:
+        shutil.rmtree(rounds, ignore_errors=True)
+
+
 def _promote_workspace(workspace: Path, replacement: Path) -> None:
     state = workspace.parent / "state"
     state.mkdir(exist_ok=True)
@@ -1517,6 +1541,7 @@ async def _run_attempt(
             raise AuthoringExecutionError("wall_timeout")
         if exit_code != 0:
             raise AuthoringExecutionError("process_failed")
+        _strip_round_history(workspace, attempt_id)
         async with sessions() as db:
             if predecessor_checkpoint_id is not None:
                 predecessor = await db.scalar(select(AuthoringCheckpoint).where(
