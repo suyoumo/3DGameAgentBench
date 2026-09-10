@@ -940,6 +940,141 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
         self.assertIn('"delay_seconds": 0.25', retry_log)
         self.assertIn('"error_status": 429', retry_log)
 
+    def test_mimo_backend_drives_rounds_over_the_desktop_api_and_records_its_trace(self):
+        from arena_authoring.services import mimo
+
+        adapter = SimpleNamespace(
+            id="mimo+mimo-x-pro-preview",
+            display_name="MiMo Desktop + MiMo-X-Pro-Preview",
+            binary="mimo-desktop-api",
+            argv=(),
+            prompt_transport="argv_append",
+            cwd_binding="workspace",
+            environment_policy_id="local-trusted-mimo",
+            environment_allowlist=("PATH",),
+            version_probe_argv=(),
+            generation_parameters={},
+            capabilities={"filesystem": True, "network": True},
+            prompt_flag=None,
+            cwd_flag=None,
+            execution_mode="mimo_session",
+            acp_model_id=None,
+            acp_mode_id=None,
+            session_id_flag=None,
+            selected_model_id="mimo-x-pro-preview",
+            selected_model_provider=None,
+            dsh_preset=None,
+            kind="local_trusted",
+        )
+
+        observed: list[dict] = []
+
+        class FakeClient:
+            def __init__(self):
+                self.rounds = 0
+
+            async def run_round(self, **keywords):
+                self.rounds += 1
+                observed.append(keywords)
+                workspace = keywords["workspace"]
+                (workspace / "index.html").write_text(
+                    f"<!doctype html><title>mimo round {self.rounds}</title>",
+                    encoding="utf-8",
+                )
+                return mimo.MimoTurn(
+                    text=f"Built through MiMo round {self.rounds}.",
+                    reason="success",
+                    session_id="ses_fixture",
+                    trace=({"event": "ui", "kind": "text"},),
+                )
+
+        fake_client = FakeClient()
+        with patch(
+            "arena_authoring.services.authoring_adapters.get_authoring_adapter_spec",
+            return_value=adapter,
+        ), patch(
+            "arena_authoring.services.authoring_adapters.authoring_adapter_status",
+            new=AsyncMock(return_value=SimpleNamespace(
+                spec=adapter, available=True, eligible=True,
+                version="MiMo Desktop 1.0", reason=None, isolation_report=None,
+            )),
+        ), patch(
+            "arena_authoring.services.mimo.mimo_client",
+            new=AsyncMock(return_value=fake_client),
+        ), patch(
+            "arena_authoring.services.browser_validation.validate_rendered_checkpoint",
+            new=AsyncMock(return_value={"ok": True, "canvas": {"webgl": True}}),
+        ) as validate_render, patch(
+            "arena_authoring.services.authoring_execution._run_owned_process",
+            new=AsyncMock(side_effect=AssertionError("direct CLI must not run")),
+        ), patch(
+            "arena_authoring.services.authoring_execution._retry_pause",
+            new=AsyncMock(),
+        ):
+            draft = self.client.post("/api/drafts").json()
+            rounds = [{
+                "turn_type": "build",
+                "prompt": (
+                    f"Perform task {position} and observe result {position}. "
+                    + ("MIMO-EXACT-FIRST-MESSAGE" if position == 1 else f"MIMO-ROUND-{position}")
+                ),
+                "scoring_points": [{
+                    "point_id": f"P-{position}",
+                    "category": "new",
+                    "operation": f"Perform task {position}",
+                    "expected_result": f"observe result {position}",
+                }],
+            } for position in range(1, 6)]
+            saved = self.client.put(
+                f"/api/drafts/{draft['id']}/snapshot",
+                json={"base_revision": draft["revision"], "title": "MiMo fixture", "rounds": rounds},
+            ).json()
+            lane_set = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets",
+                json={
+                    "base_revision": saved["revision"],
+                    "selections": [{"adapter_id": adapter.id, "generation_parameters": {}}],
+                },
+            ).json()
+            lane = lane_set["lanes"][0]
+            started = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+                json={"expected_draft_revision": saved["revision"], "expected_state_generation": 0},
+            )
+            self.assertEqual(started.status_code, 202, started.text)
+            first = self.wait_for_lane_status(saved, lane_set, lane["id"])
+            self.assertEqual(first["status"], "succeeded")
+            continued = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/2/attempts",
+                json={
+                    "expected_draft_revision": saved["revision"],
+                    "expected_state_generation": first["state_generation"],
+                },
+            )
+            self.assertEqual(continued.status_code, 202, continued.text)
+            terminal = self.wait_for_lane_status(saved, lane_set, lane["id"])
+            self.assertEqual(terminal["status"], "succeeded")
+
+        self.assertEqual(fake_client.rounds, 2)
+        self.assertEqual(len(observed), 2)
+        self.assertIn("MIMO-EXACT-FIRST-MESSAGE", observed[0]["prompt"])
+        self.assertEqual(observed[0]["model_id"], "mimo-x-pro-preview")
+        self.assertEqual(observed[0]["state_directory"].name, "state")
+        # Round two is a new request in the same claimed session, so it must
+        # not repeat round one's text.
+        self.assertNotIn("MIMO-EXACT-FIRST-MESSAGE", observed[1]["prompt"])
+        self.assertEqual(validate_render.await_count, 2)
+        for attempt in terminal["attempts"]:
+            log_path = (
+                self.root / "sandbox" / "authoring-lanes" / lane_set["id"]
+                / "lane-1" / "logs" / f"attempt-{attempt['id']}.jsonl"
+            )
+            log = log_path.read_text(encoding="utf-8")
+            self.assertIn('"type": "arena_mimo_trace"', log)
+            self.assertIn('"type": "arena_mimo_turn"', log)
+            self.assertIn('"session_id": "ses_fixture"', log)
+            self.assertIn('"type": "arena_browser_validation"', log)
+
     def test_zcode_rebuild_uses_a_new_conversation_branch(self):
         from arena_authoring.services import zcode
 
