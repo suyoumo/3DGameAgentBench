@@ -266,3 +266,36 @@ class MimoSessionClaimTests(unittest.TestCase):
             written = (state / mimo.SESSION_STATE_FILE).read_text(encoding="utf-8")
         asyncio.run(client.close())
         self.assertNotIn("fixture-token", written)
+
+    def test_a_symlinked_state_directory_is_rejected(self):
+        client = self._client(["ses_one"])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            real_target = root / "real-state"
+            real_target.mkdir()
+            link = root / "state-link"
+            try:
+                os.symlink(real_target, link, target_is_directory=True)
+            except (OSError, NotImplementedError) as error:
+                asyncio.run(client.close())
+                self.skipTest(f"cannot create a directory symlink in this environment: {error}")
+            with self.assertRaises(mimo.MimoError) as caught:
+                asyncio.run(client.ensure_session("lane-a", root / "ws", link, "mimo-x-pro-preview"))
+        asyncio.run(client.close())
+        self.assertEqual(caught.exception.code, "workspace_invalid")
+
+    def test_two_concurrent_claims_never_collide(self):
+        client = self._client(["ses_one", "ses_two"])
+
+        async def claim_both() -> tuple[str, str]:
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                return await asyncio.gather(
+                    client.ensure_session("lane-a", root / "wsa", root / "sa", "mimo-x-pro-preview"),
+                    client.ensure_session("lane-b", root / "wsb", root / "sb", "mimo-x-pro-preview"),
+                )
+
+        first, second = asyncio.run(claim_both())
+        asyncio.run(client.close())
+        self.assertNotEqual(first, second)
+        self.assertEqual({first, second}, {"ses_one", "ses_two"})

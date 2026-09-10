@@ -239,10 +239,13 @@ class MimoClient:
         state_directory: Path,
         model_id: str,
     ) -> None:
-        state_directory = state_directory.resolve()
-        state_directory.mkdir(parents=True, exist_ok=True)
+        # Check the unresolved path: ``.resolve()`` follows symlinks to their
+        # target, so checking ``is_symlink()`` after resolving would always
+        # be False and silently follow an attacker- or mistake-planted link.
         if state_directory.is_symlink():
             raise MimoError("workspace_invalid", "MiMo state directory may not be a symlink")
+        state_directory = state_directory.resolve()
+        state_directory.mkdir(parents=True, exist_ok=True)
         state = {
             "version": SESSION_STATE_VERSION,
             "lane_id": lane_id,
