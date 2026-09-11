@@ -5,6 +5,19 @@ import math
 from pathlib import Path
 
 
+# ZCode and DSH name their terminal trace frames after the turn; MiMo's SSE
+# stream names them after the session state instead, so a MiMo row carrying
+# usage never says "turn.completed".  Mirrored from ``mimo.TERMINAL_EVENTS``
+# rather than imported so this exporter stays a leaf module with no adapter
+# (or httpx) dependency; a test asserts the two sets stay equal.
+MIMO_TERMINAL_EVENTS = frozenset({"idle", "error", "closed"})
+TERMINAL_TRACE_EVENTS = {
+    "arena_zcode_trace": frozenset({"turn.completed", "turn.failed"}),
+    "arena_dsh_trace": frozenset({"turn.completed", "turn.failed"}),
+    "arena_mimo_trace": frozenset({"turn.completed", "turn.failed"}) | MIMO_TERMINAL_EVENTS,
+}
+
+
 ALIASES = {
     "input_tokens": ("input_tokens", "inputTokens", "prompt_tokens", "promptTokenCount"),
     "output_tokens": ("output_tokens", "outputTokens", "completion_tokens", "candidatesTokenCount"),
@@ -113,8 +126,8 @@ def export_token_usage(log_path: Path, **metadata) -> Path:
                 flush()
                 continue
             raw = event.get("usage")
-            if kind in {"arena_zcode_trace", "arena_dsh_trace"}:
-                if event.get("event") not in {"turn.completed", "turn.failed"}:
+            if kind in TERMINAL_TRACE_EVENTS:
+                if event.get("event") not in TERMINAL_TRACE_EVENTS[kind]:
                     continue
                 if isinstance(raw, str):
                     try:

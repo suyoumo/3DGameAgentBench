@@ -80,14 +80,9 @@ class _BoundedRedactingLogCollector:
     def __init__(self, max_bytes: int, max_lines: int, redactions: list[str], line_sink=None) -> None:
         self.max_bytes = max_bytes
         self.max_lines = max_lines
-        redaction_lines = {
-            line
-            for value in redactions
-            if value
-            for line in (value, *value.splitlines())
-            if line
-        }
-        self.redactions = tuple(sorted(redaction_lines, key=len, reverse=True))
+        self._redaction_lines: set[str] = set()
+        self.redactions: tuple[str, ...] = ()
+        self.add_redactions(redactions)
         self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self._raw_line_tail = ""
         self._discarding_line = False
@@ -96,6 +91,25 @@ class _BoundedRedactingLogCollector:
         self.byte_count = 0
         self.truncated = False
         self.line_sink = line_sink
+
+    def add_redactions(self, redactions) -> None:
+        """Extend the redaction list in place, longest match first.
+
+        A secret is sometimes only discoverable after the collector already
+        exists (a bearer token learned once the service connects).  Rebuilding
+        the collector to add it would throw away everything collected so far,
+        so it is added here instead.  Redaction happens at feed time, so this
+        covers every line fed after the call; callers must not feed a secret's
+        value before registering it.
+        """
+        self._redaction_lines.update(
+            line
+            for value in redactions
+            if value
+            for line in (value, *value.splitlines())
+            if line
+        )
+        self.redactions = tuple(sorted(self._redaction_lines, key=len, reverse=True))
 
     def feed(self, chunk: bytes) -> None:
         self._accept_text(self._decoder.decode(chunk, final=False))
@@ -235,6 +249,7 @@ def _submit_attempt(coroutine):
 async def shutdown_authoring_execution() -> None:
     """Stop every owned tree before the control service releases its data paths."""
     from arena_authoring.services.dsh_web import shutdown_dsh_web_service
+    from arena_authoring.services.mimo import shutdown_mimo_service
     from arena_authoring.services.zcode import shutdown_zcode_service
 
     live_attempts = list(_LIVE_ATTEMPTS.values())
@@ -273,6 +288,10 @@ async def shutdown_authoring_execution() -> None:
         shutdown_zcode_service(), _execution_runner_loop(),
     )
     await asyncio.wrap_future(zcode_shutdown)
+    mimo_shutdown = asyncio.run_coroutine_threadsafe(
+        shutdown_mimo_service(), _execution_runner_loop(),
+    )
+    await asyncio.wrap_future(mimo_shutdown)
     with contextlib.suppress(Exception):
         await shutdown_dsh_web_service()
 
@@ -512,7 +531,7 @@ def _snapshot_invocation(
             ]
         else:
             argv = [*argv, session_id_flag, native_session_id]
-    if snapshot.get("execution_mode") in {"dsh_session", "zcode_session"}:
+    if snapshot.get("execution_mode") in {"dsh_session", "zcode_session", "mimo_session"}:
         # Session-backed rounds run through one arena-owned service process;
         # the invocation recorded here is provenance, not a per-round launch.
         binary, argv = authoring_adapters.resolve_authoring_command(binary, list(argv), env)
@@ -614,6 +633,18 @@ def _zcode_retry_delay_seconds(retry_number: int, turn) -> float:
         hinted = None
     if hinted is not None and hinted > 0:
         return min(hinted, maximum)
+    return min(initial * 2 ** max(0, retry_number - 1), maximum)
+
+
+def _mimo_retry_delay_seconds(retry_number: int, turn) -> float:
+    """Bound the Arena continuation delay after a failed MiMo turn.
+
+    MiMo exposes no provider retry RPC and no retry-after hint, so this is a
+    plain bounded backoff over the same persisted session.
+    """
+    del turn  # No provider hint is available on the desktop-api.
+    initial = max(0.1, float(getattr(settings, "mimo_retry_initial_delay_seconds", 5.0)))
+    maximum = max(initial, float(getattr(settings, "mimo_retry_max_delay_seconds", 5.0)))
     return min(initial * 2 ** max(0, retry_number - 1), maximum)
 
 
@@ -1456,6 +1487,143 @@ async def _run_attempt(
                     False,
                 )
                 set_output((log_lines, len(log_lines), len(text.encode("utf-8", errors="replace")), False))
+            elif execution_mode == "mimo_session":
+                from arena_authoring.services import mimo
+
+                set_tree(None)
+                model_id = selected_model_id or "mimo-x-pro-preview"
+                turn = None
+                client = None
+                last_mimo_error: str | None = None
+                # Arena adds at most one same-session continuation, with one
+                # aggregate deadline, so a failing turn cannot occupy a lane
+                # for the whole global retry budget.
+                mimo_retry_limit = min(1, max(0, int(settings.authoring_attempt_retry_count)))
+                mimo_attempt_cap_seconds = max(
+                    300.0,
+                    float(getattr(settings, "mimo_attempt_hard_cap_seconds", 14400)),
+                )
+                mimo_attempt_deadline = time.monotonic() + mimo_attempt_cap_seconds
+                mimo_turn_cap_seconds = max(
+                    0.1,
+                    float(getattr(settings, "mimo_turn_hard_cap_seconds", 14400)),
+                )
+                # A rebuild cannot clear a MiMo conversation through this API,
+                # so it must claim a different pooled session instead.
+                excluded_sessions: frozenset[str] = frozenset()
+                for retry_number in range(mimo_retry_limit + 1):
+                    turn = None
+                    remaining_seconds = mimo_attempt_deadline - time.monotonic()
+                    if remaining_seconds <= 0:
+                        last_mimo_error = last_mimo_error or "wall_timeout"
+                        break
+                    retry_attempt_id = (
+                        attempt_id
+                        if retry_number == 0
+                        else f"{attempt_id}-retry-{retry_number}"
+                    )
+                    retry_turn_prompt = (
+                        prompt
+                        if retry_number == 0
+                        else _accepted_turn_continuation_prompt()
+                    )
+                    inactivity_seconds = (
+                        settings.authoring_attempt_wall_timeout_seconds
+                        if retry_number == 0
+                        else min(
+                            float(getattr(settings, "mimo_continuation_inactivity_seconds", 900)),
+                            remaining_seconds,
+                        )
+                    )
+                    hard_cap_seconds = min(mimo_turn_cap_seconds, remaining_seconds)
+                    if retry_number > 0:
+                        hard_cap_seconds = min(
+                            hard_cap_seconds,
+                            float(getattr(settings, "mimo_continuation_hard_cap_seconds", 14400)),
+                        )
+                    try:
+                        client = await mimo.mimo_client(environment=env)
+                        if retry_number == 0 and (
+                            forced_reconstruction_reason is not None or fresh_session
+                        ):
+                            # Read the durable binding directly: a rebuild has
+                            # already minted a new branch id, so a lane_id match
+                            # would never find the session it must escape.
+                            stale = client.persisted_session_id(state_directory)
+                            if stale is not None:
+                                excluded_sessions = frozenset({stale})
+                        turn = await client.run_round(
+                            lane_id=session_branch_id,
+                            attempt_id=retry_attempt_id,
+                            workspace=workspace,
+                            state_directory=state_directory,
+                            model_id=model_id,
+                            prompt=retry_turn_prompt,
+                            inactivity_seconds=inactivity_seconds,
+                            hard_cap_seconds=hard_cap_seconds,
+                            exclude_sessions=excluded_sessions,
+                        )
+                    except mimo.MimoError as error:
+                        last_mimo_error = error.code
+                        if (
+                            retry_number < mimo_retry_limit
+                            and error.code in {
+                                "mimo_service_unreachable",
+                                "mimo_engine_not_ready",
+                                "mimo_session_busy",
+                                "wall_timeout",
+                                "turn_hard_cap",
+                            }
+                            and time.monotonic() < mimo_attempt_deadline
+                        ):
+                            write_full_log(json.dumps({
+                                "type": "arena_mimo_error",
+                                "retry_number": retry_number,
+                                "reason": error.code,
+                                "message": str(error)[:800],
+                            }, ensure_ascii=False))
+                            await record_retry(
+                                retry_number + 1,
+                                error.code,
+                                delay_seconds=_mimo_retry_delay_seconds(retry_number + 1, None),
+                                retry_limit=mimo_retry_limit,
+                            )
+                            continue
+                        raise AuthoringExecutionError(error.code) from error
+                    for entry in turn.trace:
+                        write_full_log(json.dumps({"type": "arena_mimo_trace", **entry}, ensure_ascii=False))
+                    turn_log = {
+                        "type": "arena_mimo_turn",
+                        "session_id": turn.session_id,
+                        "model": model_id,
+                        "reason": turn.reason,
+                        "retry_number": retry_number,
+                        "token_count": turn.token_count,
+                    }
+                    if turn.error_message:
+                        turn_log["error_message"] = str(turn.error_message)[:800]
+                    write_full_log(json.dumps(turn_log, ensure_ascii=False))
+                    if turn.succeeded or not turn.retryable or retry_number >= mimo_retry_limit:
+                        break
+                    await record_retry(
+                        retry_number + 1,
+                        turn.reason,
+                        delay_seconds=_mimo_retry_delay_seconds(retry_number + 1, turn),
+                        details={"session_id": turn.session_id},
+                        retry_limit=mimo_retry_limit,
+                    )
+                if turn is None:
+                    raise AuthoringExecutionError(last_mimo_error or "wall_timeout")
+                text = turn.text
+                log_lines = [text] if text else []
+                result = (
+                    0 if turn.succeeded else 1,
+                    log_lines,
+                    len(log_lines),
+                    len(text.encode("utf-8", errors="replace")),
+                    False,
+                )
+                set_output((log_lines, len(log_lines), len(text.encode("utf-8", errors="replace")), False))
             elif execution_mode == "dsh_session":
                 from arena_authoring.services import dsh_web
 
@@ -1617,6 +1785,25 @@ async def _run_attempt(
                         attempt.id,
                     )
                 except zcode.ZcodeError as error:
+                    authoring_checkpoints._remove_ineligible_final(checkpoint_root, attempt)
+                    raise AuthoringExecutionError(error.code) from error
+                write_full_log(json.dumps({
+                    "type": "arena_browser_validation",
+                    **render_evidence,
+                }, ensure_ascii=False))
+            if execution_mode == "mimo_session":
+                from arena_authoring.services import browser_validation
+
+                checkpoint_root = checkpoints / f"cp-{round_position}-{attempt.id}"
+                try:
+                    render_evidence = await browser_validation.validate_rendered_checkpoint(
+                        checkpoint_root,
+                        entry_path,
+                        full_log_path.parent,
+                        attempt.id,
+                        enabled=settings.mimo_browser_validation,
+                    )
+                except browser_validation.CheckpointValidationError as error:
                     authoring_checkpoints._remove_ineligible_final(checkpoint_root, attempt)
                     raise AuthoringExecutionError(error.code) from error
                 write_full_log(json.dumps({
@@ -1845,7 +2032,7 @@ async def start_round_attempt(
     retry_invocation = None
     if execution_mode == "cursor_cloud":
         binary, argv, env, stdin = "", [], {}, None
-    elif execution_mode in {"local_process", "native_cli_session", "dsh_session", "zcode_session"}:
+    elif execution_mode in {"local_process", "native_cli_session", "dsh_session", "zcode_session", "mimo_session"}:
         native_session_id = (
             session_branch.id
             if execution_mode == "native_cli_session"
@@ -2287,7 +2474,7 @@ async def recover_authoring_execution(db: AsyncSession) -> None:
             and latest_attempt.terminal_reason in {"index_missing", "browser_validation_failed"}
             and (
                 latest_attempt.terminal_reason == "index_missing"
-                or lane.adapter_snapshot_json.get("execution_mode") == "zcode_session"
+                or lane.adapter_snapshot_json.get("execution_mode") in {"zcode_session", "mimo_session"}
             )
             and latest_attempt.round_position == execution.next_round_position
             and not any(item.round_position == latest_attempt.round_position for item in lane.checkpoints)
@@ -2318,14 +2505,21 @@ async def recover_authoring_execution(db: AsyncSession) -> None:
                     )
                     continue
                 if recoverable_publication_attempt.terminal_reason == "browser_validation_failed":
-                    from arena_authoring.services import zcode
+                    from arena_authoring.services import browser_validation
 
+                    # Each session-backed adapter owns its own validation
+                    # switch; recovery must honour the same one the round did.
+                    recovery_validation_enabled = (
+                        settings.mimo_browser_validation
+                        if lane.adapter_snapshot_json.get("execution_mode") == "mimo_session"
+                        else settings.zcode_browser_validation
+                    )
                     checkpoint_root = (
                         checkpoints
                         / f"cp-{recoverable_publication_attempt.round_position}-{recoverable_publication_attempt.id}"
                     )
                     try:
-                        render_evidence = await zcode.validate_rendered_checkpoint(
+                        render_evidence = await browser_validation.validate_rendered_checkpoint(
                             checkpoint_root,
                             entry_path,
                             _attempt_log_path(
@@ -2334,8 +2528,9 @@ async def recover_authoring_execution(db: AsyncSession) -> None:
                                 recoverable_publication_attempt.id,
                             ).parent,
                             recoverable_publication_attempt.id,
+                            enabled=recovery_validation_enabled,
                         )
-                    except zcode.ZcodeError:
+                    except browser_validation.CheckpointValidationError:
                         authoring_checkpoints._remove_ineligible_final(
                             checkpoint_root,
                             recoverable_publication_attempt,

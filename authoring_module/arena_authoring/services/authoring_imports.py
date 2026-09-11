@@ -226,11 +226,92 @@ async def _run_zcode_adapter(spec: AuthoringAdapterSpec, workspace: Path, prompt
     return diagnostic
 
 
+async def _run_mimo_adapter(spec: AuthoringAdapterSpec, workspace: Path, prompt: str) -> dict:
+    """Run one isolated parser turn through MiMo Desktop.
+
+    Provided for completeness only.  A parser turn consumes one of the
+    pooled sessions a lane would otherwise claim, and MiMo's desktop-api
+    cannot create sessions, so the pool is a fixed resource the operator
+    pre-opens by hand.  A cheap local parser (``folder-draft+local``) is the
+    recommended configuration for batch imports.
+    """
+    from arena_authoring.services import mimo
+    from arena_authoring.services.authoring_execution import _BoundedRedactingLogCollector
+
+    env = {name: os.environ[name] for name in spec.environment_allowlist if name in os.environ}
+    client = None
+    error_code = None
+    redactions = [*env.values(), str(workspace.resolve()), spec.binary, prompt]
+    # One collector for both paths: a failed turn is exactly when its trace
+    # rows are wanted, and rebuilding the collector in the except branch would
+    # discard every row already fed to it.  The bearer token only exists after
+    # mimo_client() succeeds, so the redaction list is extended in place below
+    # -- the collector redacts at feed time, and nothing is fed before that.
+    collector = _BoundedRedactingLogCollector(
+        settings.authoring_log_max_bytes, 200, redactions,
+    )
+    try:
+        client = await mimo.mimo_client(environment=env)
+        collector.add_redactions(client.redactions())
+        turn = await client.run_round(
+            lane_id=f"import-{workspace.name}",
+            attempt_id=secrets.token_hex(16),
+            workspace=workspace,
+            state_directory=workspace / ".arena-mimo-state",
+            model_id=spec.selected_model_id or "mimo-x-pro-preview",
+            prompt=prompt,
+            inactivity_seconds=min(
+                settings.authoring_attempt_wall_timeout_seconds,
+                IMPORT_TIMEOUT_SECONDS,
+            ),
+        )
+        for event in turn.trace:
+            collector.feed((json.dumps({"type": "arena_mimo_trace", **event}, ensure_ascii=False) + "\n").encode())
+        collector.feed((json.dumps({
+            "type": "arena_mimo_turn",
+            "session_id": turn.session_id,
+            "reason": turn.reason,
+            "token_count": turn.token_count,
+        }, ensure_ascii=False) + "\n").encode())
+        if not turn.succeeded:
+            error_code = "process_failed"
+    except mimo.MimoError as error:
+        # run_round attaches whatever it parsed before failing; those rows are
+        # the diagnostic for a failed parser turn.  The collector redacts, so
+        # the bearer token cannot reach the diagnostic on this path either.
+        for event in getattr(error, "trace", ()):
+            collector.feed((json.dumps({"type": "arena_mimo_trace", **event}, ensure_ascii=False) + "\n").encode())
+        collector.feed((json.dumps({
+            "type": "arena_mimo_error",
+            "reason": error.code,
+            "message": str(error)[:800],
+        }, ensure_ascii=False) + "\n").encode())
+        error_code = "timed_out" if error.code in {"wall_timeout", "turn_hard_cap"} else "process_failed"
+
+    lines, line_count, byte_count, truncated = collector.finish()
+    diagnostic = {
+        "returncode": 0 if error_code is None else None if error_code == "timed_out" else 1,
+        "timed_out": error_code == "timed_out",
+        "stdout_tail": lines,
+        "stderr_tail": [],
+        "stdout_line_count": line_count,
+        "stderr_line_count": 0,
+        "stdout_byte_count": byte_count,
+        "stderr_byte_count": 0,
+        "output_truncated": truncated,
+    }
+    if error_code is not None:
+        raise AuthoringImportError(error_code, diagnostic=diagnostic)
+    return diagnostic
+
+
 async def _run_adapter(spec: AuthoringAdapterSpec, workspace: Path, prompt: str = IMPORT_PROMPT) -> dict:
     if spec.execution_mode == "acp_process":
         return await _run_acp_adapter(spec, workspace, prompt)
     if spec.execution_mode == "zcode_session":
         return await _run_zcode_adapter(spec, workspace, prompt)
+    if spec.execution_mode == "mimo_session":
+        return await _run_mimo_adapter(spec, workspace, prompt)
 
     invocation = _resolved_invocation(spec, workspace, prompt)
     tree = await owned_process.start_owned_process(owned_process.OwnedProcessSpec(

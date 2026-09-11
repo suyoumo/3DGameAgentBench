@@ -100,6 +100,7 @@ AUTHORING_EXECUTION_MODES = frozenset({
     "cursor_cloud",
     "dsh_session",
     "zcode_session",
+    "mimo_session",
 })
 SESSION_EXECUTION_MODES = AUTHORING_EXECUTION_MODES - {"local_process"}
 
@@ -110,6 +111,7 @@ LOCAL_TRUSTED_ENV = (
     "DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL", "QWEN_CODE_SUPPRESS_YOLO_WARNING",
     "QODER_MODEL_STREAM_IDLE_TIMEOUT_MS",
     "ARENA_ZCODE_CONFIG", "ARENA_ZCODE_PROVIDER", "ZCODE_API_KEY", "ZCODE_BENCH_API_KEY",
+    "ARENA_MIMO_USERDATA",
     "XAI_API_KEY", "XAI_API_BASE_URL", "GROK_HOME",
     # Zcode runtime model-request retry shaping; the service environment must
     # forward these so every spawned lane session inherits the same backoff.
@@ -152,6 +154,10 @@ ZCODE_CLI_BINARY = os.environ.get(
     "ARENA_ZCODE_CLI",
     "/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs",
 )
+# MiMo Desktop is reached over its localhost HTTP desktop-api, never
+# executed.  This identifier only satisfies the registry's non-empty binary
+# invariant and labels the adapter in provenance and logs.
+MIMO_ADAPTER_BINARY = "mimo-desktop-api"
 MODELHUB_GEMINI_WRAPPER = (
     Path(__file__).resolve().parent / "scripts" / "gemini_cli_modelhub.py"
 ).as_posix()
@@ -309,6 +315,24 @@ AUTHORING_ADAPTER_SETUP_GUIDES: dict[str, AuthoringAdapterSetupGuide] = {
         verification_commands=(f"{ZCODE_CLI_BINARY} version",),
         notes=("批量运行使用持久化 app-server 会话；不会把 API Key 写入 Prompt 或 trace。",),
     ),
+    "mimo": AuthoringAdapterSetupGuide(
+        harness_label="MiMo Desktop",
+        install_commands=("安装并登录 Xiaomi MiMo 桌面端；Arena 通过其本机 desktop-api 通信。",),
+        configuration_steps=(
+            "保持 MiMo Desktop 运行并已登录小米账号。",
+            "在 MiMo 中手动新建至少与并发数相同数量的空会话：desktop-api 无法创建会话，"
+            "每条 Lane 会认领一个空会话。重建（rebuild）还会额外占用一个，建议留有余量。",
+            "运行期间不要在已被认领的会话里输入，否则你与 Arena 会在同一对话中交错发言。",
+            "会话权限保持“完全访问权限”；Arena 每轮显式传入该权限以保证无人值守执行。",
+            "端点从用户数据目录的 desktop-api.json 读取，与安装位置无关；"
+            "如需指定其他用户数据目录，设置 ARENA_MIMO_USERDATA。",
+        ),
+        verification_commands=("在本页点击“重新检测当前选择”",),
+        notes=(
+            "并发上限由预建会话数量决定，--concurrency 必须与之匹配。",
+            "Arena 不会启动或关闭 MiMo Desktop；它是用户拥有的应用。",
+        ),
+    ),
 }
 
 
@@ -438,6 +462,20 @@ def _zcode_session_profile(model_id: str, provider_key: str) -> CommandProfile:
         execution_mode="zcode_session",
         selected_model_id=model_id,
         selected_model_provider=provider_key,
+    )
+
+
+def _mimo_session_profile(model_id: str) -> CommandProfile:
+    """MiMo rounds run over HTTP, so argv is provenance only."""
+    return CommandProfile(
+        argv=(),
+        prompt_transport="argv_append",
+        environment_policy_id="local-trusted-mimo",
+        environment_allowlist=LOCAL_TRUSTED_ENV,
+        version_probe_argv=(),
+        kind="local_trusted",
+        execution_mode="mimo_session",
+        selected_model_id=model_id,
     )
 
 
@@ -702,6 +740,22 @@ HARNESS_DEFINITIONS: tuple[HarnessDefinition, ...] = (
         binary=ZCODE_CLI_BINARY,
         evaluation=None,
         authoring=_zcode_session_profile("GLM-5.3-Flash", "zai-coding"),
+        capabilities={"filesystem": True, "network": True},
+    ),
+    HarnessDefinition(
+        id="mimo+mimo-x-pro-preview",
+        display_name="MiMo Desktop + MiMo-X-Pro-Preview",
+        binary=MIMO_ADAPTER_BINARY,
+        evaluation=None,
+        authoring=_mimo_session_profile("mimo-x-pro-preview"),
+        capabilities={"filesystem": True, "network": True},
+    ),
+    HarnessDefinition(
+        id="mimo+mimo-x-flash-preview",
+        display_name="MiMo Desktop + MiMo-X-Flash-Preview",
+        binary=MIMO_ADAPTER_BINARY,
+        evaluation=None,
+        authoring=_mimo_session_profile("mimo-x-flash-preview"),
         capabilities={"filesystem": True, "network": True},
     ),
 )
@@ -974,6 +1028,22 @@ class Settings(BaseSettings):
     # session/workspace.  Defaults avoid multi-minute 429 stalls.
     zcode_retry_initial_delay_seconds: float = Field(default=5.0, ge=0.1, le=60.0)
     zcode_retry_max_delay_seconds: float = Field(default=5.0, ge=0.1, le=300.0)
+    # MiMo Desktop is reached over HTTP and owns its own conversation
+    # history, so its bounds mirror the ZCode ones.  There is deliberately
+    # no tool-level watchdog: MiMo's SSE frames carry no per-tool-call
+    # lifecycle, so turn-level inactivity is the finest available grain.
+    mimo_turn_hard_cap_seconds: int = Field(default=14400, ge=300, le=86400)
+    mimo_attempt_hard_cap_seconds: int = Field(default=14400, ge=300, le=86400)
+    mimo_continuation_hard_cap_seconds: int = Field(default=14400, ge=60, le=14400)
+    mimo_continuation_inactivity_seconds: int = Field(default=900, ge=60, le=3600)
+    mimo_retry_initial_delay_seconds: float = Field(default=5.0, ge=0.1, le=60.0)
+    mimo_retry_max_delay_seconds: float = Field(default=5.0, ge=0.1, le=300.0)
+    # Checkpoint rendering shares ZCode's browser configuration; this flag
+    # only lets MiMo be turned off independently.
+    mimo_browser_validation: bool = True
+    # Advisory floor used by diagnostics: lanes claim from a pool the
+    # operator pre-built, so a run cannot exceed it.
+    mimo_pool_minimum: int = Field(default=1, ge=1, le=64)
     playwright_headless: bool = True
     playwright_viewport_width: int = 1280
     playwright_viewport_height: int = 720
