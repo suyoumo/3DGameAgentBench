@@ -40,7 +40,140 @@ uv run --frozen --no-dev arena-authoring
 uv run python -m arena_authoring.main
 ```
 
-## CLI
+## 网页跑题教程
+
+本节根据[造题器使用教程](https://hcnxqqmz1mv2.feishu.cn/wiki/BjqUwWEwfinZHdk23TEcizKKnWb)整理，并按当前版本更新。
+**现在只需要每轮 Prompt，不需要填写评分点，也不需要先做人工复核才能构建。**
+以下截图于 2026-09-10 从当前版本的本地造题器实际截取，展示无评分点的草稿编辑、GPT-6 Astra 配置和已完成的《地下挽歌》构建记录。
+
+### 1. 新建或打开任务草稿
+
+启动造题器并打开 `http://127.0.0.1:8400/`，在任务草稿列表点击「新建任务草稿」，或打开已有草稿。
+已有任务包也可使用「导入任务包 ZIP」或「导入文件夹」。
+
+![任务草稿列表](docs/images/tutorial/01-draft-list.jpg)
+
+### 2. 填写每轮需求
+
+填写任务名称，准备 **5–12 个连续轮次**。每轮选择 `build`（构建）、`add`（新增）、`modify`（修改）或 `remove`（移除），在「本轮用户需求」中写明这一步要完成的内容。第一轮建立游戏基础，后续轮次在同一游戏上继续迭代。
+
+只描述当前轮次的需求，不提前泄露后续任务。可通过轮次操作插入、复制、移动或删除轮次。
+草稿检查只需确认轮数、轮次类型和每轮需求完整。
+
+![轮次类型和本轮用户需求，无评分点编辑区域](docs/images/tutorial/02-round-prompt.jpg)
+
+### 3. 或者使用 LLM 智能导入设计案
+
+如果已有完整的多轮设计稿，点击「LLM 智能导入设计案」，选择可用的解析 Harness，粘贴设计稿，再点击「解析并替换当前草稿」。设计稿用 `Round 1`、`Round 2` 等标题划分各轮即可，无需附带评分点。
+
+解析完成后逐轮检查需求、顺序和轮次类型，再保存草稿。解析会替换当前未保存的草稿内容，不会自动开始构建。
+
+![粘贴多轮设计稿，使用 Codex + GPT-6-Astra 解析](docs/images/tutorial/03-smart-import.jpg)
+
+### 4. 保存并配置 Harness
+
+修正「草稿检查」中阻止构建的问题，点击「保存草稿」，然后进入构建页面。在「Harness / Model」中选择配置并添加；如果不可用，按页面提示完成安装、登录，再刷新 Harness 状态。
+
+Codex 已统一为 `codex+<model>`，例如 **`codex+gpt-6-astra`**。不需要再分别选择 Codex 和 Codex ACP。
+可以选择 1–10 个 Harness；「运行至轮次」留空表示跑完全部轮次，填写数字则只运行到指定轮次。
+
+![保存草稿并进入构建](docs/images/tutorial/04-enter-build.jpg)
+
+![选择 Codex / GPT-6-Astra 并按提示检测配置](docs/images/tutorial/05-select-harness.jpg)
+
+### 5. 构建并查看运行记录
+
+可逐轮运行，也可点击「批量构建」让所选 Harness 按顺序执行各轮。不同 Harness 拥有各自独立的构建记录。
+展开对应的 Harness Build，在 **Build conversation** 中查看每轮输入、Agent 回复、工具调用及原始日志；「尝试记录」可以回看不同轮次和重试记录。
+
+![真实构建记录与 Build conversation](docs/images/tutorial/06-build-conversation.jpg)
+
+### 6. 试玩 Checkpoint，继续或重建
+
+成功构建后，在 Checkpoint 列表点击「加载 cpN 预览」或「在新标签页打开 cpN」试玩对应轮次。
+逐轮运行时，确认效果后运行下一轮；需要重新生成时使用当前轮次的重建入口。失败时先查看对应尝试的错误日志，再重试或恢复运行。
+
+![每轮 Checkpoint、继续构建与试玩入口](docs/images/tutorial/07-checkpoints.jpg)
+
+下图为第 7 轮 Checkpoint 的实际游戏预览。试玩时按游戏页面的操作提示控制角色；切换 Checkpoint 可以对照不同轮次的结果。
+
+![地下挽歌第 7 轮的实际游戏预览](docs/images/tutorial/08-game-preview.jpg)
+
+Checkpoint 是同一工作区逐轮迭代后的快照，入口为根目录的 `index.html`。点击「基于 cpN 构建第 N+1 轮」可从对应快照继续；达到计划轮数且最后一个 Checkpoint 已发布后，本次跑题完成。截图中的历史导入 Prompt 可能包含 `rounds/cpN` 路径，新设计稿请按下文「多轮产物契约」编写。
+
+## CLI 跑题教程
+
+本节根据[CLI 跑题教程](https://hcnxqqmz1mv2.feishu.cn/wiki/TCpmwdDigi9gnPkxQVecQFKynSe)更新。以下命令均在 `authoring_module` 目录执行，使用独立模块的 `arena-authoring-batch` 入口。CLI 无需先启动网页服务，但需要先完成上面的依赖安装和 Harness 登录。
+
+### 准备游戏目录
+
+根目录下每个一级子文件夹对应一个游戏，每个游戏放置 5–12 个从 1 开始、编号连续的 Prompt 文件。文件只写本轮需求，不需要评分点。例如：
+
+```text
+游戏题目/
+  cat_cafe_manager_3d/
+    round1_prompt.md
+    round2_prompt.md
+    round3_prompt.md
+    round4_prompt.md
+    round5_prompt.md
+  another_game/
+    round1_prompt.md
+    ...
+    round7_prompt.md
+```
+
+### 检查 Harness 和输入
+
+```powershell
+uv run arena-authoring-batch adapters --refresh
+uv run arena-authoring-batch scan "C:\游戏题目"
+```
+
+使用探测结果中标记为 `eligible` 的完整 Harness ID。Codex 示例为 `codex+gpt-6-astra`，Gemini 示例为 `geminicli+default`；其他 Harness 和动态模型以本机探测结果为准。
+
+### 单个游戏跑题
+
+```powershell
+uv run arena-authoring-batch import "C:\游戏题目" --harness codex+gpt-6-astra --game "cat_cafe_manager_3d"
+```
+
+### 批量跑题
+
+```powershell
+uv run arena-authoring-batch import "C:\游戏题目" --harness codex+gpt-6-astra geminicli+default --concurrency 3
+```
+
+需要单独指定解析 Harness 或先只跑前几轮时：
+
+```powershell
+uv run arena-authoring-batch import "C:\游戏题目" --harness codex+gpt-6-astra --parser geminicli+default --through-round 3
+```
+
+| 参数 | 用法 |
+| --- | --- |
+| `ROOT_PATH` | 必填，包含各游戏子文件夹的根目录；路径含空格时加引号。 |
+| `--harness ADAPTER [ADAPTER ...]` | 必填，1–10 个不重复的目标 Harness ID。 |
+| `--parser ADAPTER` | 解析 Prompt 的 Harness，默认使用第一个目标 Harness。 |
+| `--game GAME_FOLDER` | 只跑指定游戏文件夹；可重复传入，最多 200 个；省略则跑全部。 |
+| `--concurrency N` | 同时运行的 Harness 任务数，正整数；当前默认 **8**。 |
+| `--through-round N` | 每个游戏只跑到第 N 轮；不能超过任一所选游戏的轮数；省略则跑完。 |
+| `-h` / `--help` | 查看命令帮助。 |
+
+### 查看状态和停止任务
+
+启动时会输出 Batch ID，将下面的 `BATCH_ID` 替换为该值：
+
+```powershell
+uv run arena-authoring-batch status BATCH_ID
+uv run arena-authoring-batch status BATCH_ID --json
+uv run arena-authoring-batch cancel BATCH_ID
+```
+
+`completed` 表示全部完成；`partial` 或 `failed` 时查看具体游戏 / Harness 的错误信息。
+再次导入时会补齐缺失的 Harness 轮次。`draft_parse` 阶段失败表示设计稿尚未解析成功，不是游戏代码的构建失败，应先检查解析 Harness 的可用性和错误日志。
+
+## 运行数据与 Token 统计
 
 ```powershell
 uv run arena-authoring-batch adapters --refresh
@@ -88,8 +221,3 @@ Checkpoint，再创建新的会话分支，只向它重放该 Checkpoint 之前�
 
 完整的 iframe、事件字段和 ASGI 生命周期边界见 [docs/integration.md](docs/integration.md)。
 
-## 安全说明
-
-本地 Harness 会以当前用户身份执行。工作目录、环境变量 allowlist 和进程树管理不是
-容器级安全边界；只应启用已安装且受信任的 Harness。自定义 Harness 在没有宿主提供的
-隔离能力报告时保持 fail-closed。
