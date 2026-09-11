@@ -29,6 +29,8 @@ from urllib.parse import quote
 
 import httpx
 
+from . import mimo_ipc
+
 ENDPOINT_FILE = "desktop-api.json"
 SUPPORTED_API_VERSION = 1
 SESSION_STATE_FILE = "mimo-session.json"
@@ -191,9 +193,10 @@ def _session_id(entry: object) -> str | None:
 class MimoClient:
     """One authenticated conversation with a running MiMo Desktop."""
 
-    def __init__(self, endpoint: MimoEndpoint, http: httpx.AsyncClient):
+    def __init__(self, endpoint: MimoEndpoint, http: httpx.AsyncClient, *, cdp_port: int = 0):
         self._endpoint = endpoint
         self._http = http
+        self.cdp_port = cdp_port
         self._claimed: set[str] = set()
         self._lane_locks: dict[str, asyncio.Lock] = {}
 
@@ -362,8 +365,8 @@ class MimoClient:
     ) -> str:
         """Bind one lane to one MiMo session for the life of the lane.
 
-        The desktop-api cannot create a session, so lanes claim from a pool
-        the operator pre-built in the app.  ``exclude`` supports rebuild: a
+        Prefer CDP creation, falling back to the operator's pool when the
+        renderer bridge is unavailable. ``exclude`` supports rebuild: a
         MiMo conversation cannot be cleared through this API, so a rebuild
         must move to a different session rather than reuse dirty history.
         """
@@ -372,6 +375,20 @@ class MimoClient:
         if saved is not None and saved not in exclude and saved in available:
             self._claimed.add(saved)
             return saved
+        if self.cdp_port:
+            try:
+                created = await mimo_ipc.create_session(
+                    port=self.cdp_port, workspace=workspace, title=f"Arena {lane_id}",
+                )
+            except mimo_ipc.MimoIpcError as error:
+                raise MimoError("mimo_session_creation_failed", str(error)) from error
+            if created is not None:
+                if (created in available or created in self._claimed or created in exclude
+                        or created not in await self.list_sessions()):
+                    raise MimoError("mimo_session_creation_failed", "Cannot verify the newly created MiMo session")
+                self.save_session(lane_id, created, workspace, state_directory, model_id)
+                self._claimed.add(created)
+                return created
         candidate = next(
             (
                 session_id for session_id in available
@@ -382,7 +399,7 @@ class MimoClient:
         if candidate is None:
             raise MimoError(
                 "mimo_no_free_session",
-                "No unclaimed MiMo session is available; open more empty sessions in MiMo Desktop",
+                "No unclaimed MiMo session is available; enable MiMo CDP or open more empty sessions in MiMo Desktop",
             )
         self.save_session(lane_id, candidate, workspace, state_directory, model_id)
         self._claimed.add(candidate)
@@ -847,15 +864,22 @@ class _MimoServiceManager:
 
     async def client(self, environment: dict[str, str] | None = None) -> MimoClient:
         endpoint = discover_endpoint(environment)
+        source = environment if environment is not None else os.environ
+        try:
+            cdp_port = int(source.get("ARENA_MIMO_CDP_PORT", "9229"))
+            if not 0 <= cdp_port <= 65535:
+                raise ValueError
+        except (TypeError, ValueError) as error:
+            raise MimoError("mimo_endpoint_invalid", "ARENA_MIMO_CDP_PORT must be 0 (disabled) or a valid port") from error
         loop, lock = self._loop_lock()
         async with lock:
             current = self._clients.get(loop)
-            if current is not None and current.endpoint == endpoint:
+            if current is not None and current.endpoint == endpoint and current.cdp_port == cdp_port:
                 return current
             if current is not None:
                 self._clients.pop(loop, None)
                 await current.close()
-            client = MimoClient(endpoint, httpx.AsyncClient())
+            client = MimoClient(endpoint, httpx.AsyncClient(), cdp_port=cdp_port)
             self._clients[loop] = client
             return client
 

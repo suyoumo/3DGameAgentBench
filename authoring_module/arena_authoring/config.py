@@ -111,7 +111,7 @@ LOCAL_TRUSTED_ENV = (
     "DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL", "QWEN_CODE_SUPPRESS_YOLO_WARNING",
     "QODER_MODEL_STREAM_IDLE_TIMEOUT_MS",
     "ARENA_ZCODE_CONFIG", "ARENA_ZCODE_PROVIDER", "ZCODE_API_KEY", "ZCODE_BENCH_API_KEY",
-    "ARENA_MIMO_USERDATA",
+    "ARENA_MIMO_USERDATA", "ARENA_MIMO_CDP_PORT",
     "XAI_API_KEY", "XAI_API_BASE_URL", "GROK_HOME",
     # Zcode runtime model-request retry shaping; the service environment must
     # forward these so every spawned lane session inherits the same backoff.
