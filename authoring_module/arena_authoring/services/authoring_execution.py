@@ -1842,7 +1842,10 @@ async def _run_attempt(
         raise
     except AuthoringExecutionError as error:
         terminal_reason = error.code
-        if error.code != "wall_timeout":
+        # MiMo may still hold the workspace while reporting a busy session.
+        # Rolling the directory back here races that live turn on Windows and
+        # masks the actionable error with workspace_recovery_failed.
+        if error.code not in {"wall_timeout", "mimo_session_busy"}:
             try:
                 await restore_nonresumable_failure()
             except Exception as recovery_error:
