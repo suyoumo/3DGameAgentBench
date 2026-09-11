@@ -159,7 +159,7 @@ class AuthoringBatchCliTests(unittest.TestCase):
         self.assertFalse(wait.await_args.kwargs["quiet"])
         materialize.assert_awaited_once()
         self.assertIn("Batch batch-1 started with 1 targets.", output.getvalue())
-        self.assertIn("Result: /tmp/OUTPUT_DATA/game/adapter/batch-1", output.getvalue())
+        self.assertIn(f"Result: {Path('/tmp/OUTPUT_DATA/game/adapter/batch-1')}", output.getvalue())
 
     def test_import_ctrl_c_stops_runners_and_finalizes_batch(self):
         args = SimpleNamespace(
