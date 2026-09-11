@@ -41,11 +41,17 @@ APPLICATION_DIRECTORY_NAME = "Xiaomi MiMo"
 
 
 class MimoError(RuntimeError):
-    """One stable arena-facing MiMo configuration or protocol failure."""
+    """One stable arena-facing MiMo configuration or protocol failure.
 
-    def __init__(self, code: str, message: str):
+    ``trace`` carries the bounded trace rows a failing round had already
+    parsed, when there are any.  A failed turn is exactly when they are
+    wanted, and the exception is the only thing that reaches the caller.
+    """
+
+    def __init__(self, code: str, message: str, trace: tuple[dict, ...] = ()):
         super().__init__(message)
         self.code = code
+        self.trace = trace
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +139,11 @@ def discover_endpoint(environment: dict[str, str] | None = None) -> MimoEndpoint
 
 HEALTH_TIMEOUT_SECONDS = 10.0
 REQUEST_TIMEOUT_SECONDS = 30.0
+# httpx raises a bare ``RuntimeError`` with no ``.code`` when a closed client
+# is used.  A detached round can still hold the client the manager replaced on
+# an endpoint change, and that must reach the caller as this retryable code
+# rather than escaping uncoded and being read as "the arena itself is broken".
+CLOSED_CLIENT_MESSAGE = "The MiMo client was closed; the desktop endpoint changed"
 DEFAULT_SESSION_LIMIT = 200
 
 
@@ -190,6 +201,21 @@ class MimoClient:
     def endpoint(self) -> MimoEndpoint:
         return self._endpoint
 
+    @property
+    def alive(self) -> bool:
+        """False once this client's transport has been closed.
+
+        ``_MimoServiceManager.client`` closes the client it replaces when the
+        endpoint changes (a MiMo restart), and a detached round may still be
+        holding the old one.  Exposed like ZCode's ``alive`` so callers can
+        tell a replaced client from a broken service.
+        """
+        return not self._http.is_closed
+
+    def _require_alive(self) -> None:
+        if not self.alive:
+            raise MimoError("mimo_service_unreachable", CLOSED_CLIENT_MESSAGE)
+
     def redactions(self) -> tuple[str, ...]:
         return (self._endpoint.token,)
 
@@ -200,6 +226,7 @@ class MimoClient:
         return f"{self._endpoint.base_url}/v{SUPPORTED_API_VERSION}{path}"
 
     async def _get(self, path: str, *, timeout: float) -> object:
+        self._require_alive()
         try:
             response = await self._http.get(
                 self._url(path), headers=self._headers(), timeout=timeout,
@@ -207,6 +234,15 @@ class MimoClient:
         except httpx.HTTPError as error:
             # Never interpolate the token; only the path is safe to surface.
             raise MimoError("mimo_service_unreachable", f"MiMo request failed: {path}") from error
+        except MimoError:
+            # Ordered strictly before the RuntimeError clause below, which it
+            # subclasses: a genuine MimoError must keep its own ``.code``.
+            raise
+        except RuntimeError:
+            # The liveness check above loses a race when the manager closes
+            # this client mid-request; httpx then raises a bare RuntimeError.
+            self._require_alive()
+            raise
         if response.status_code in {401, 403}:
             raise MimoError("authentication_required", "MiMo rejected the desktop-api token")
         if response.status_code == 503:
@@ -398,12 +434,18 @@ class MimoClient:
         }
         url = f"{self._url(f'/sessions/{quote(session_id, safe="")}/turns')}"
         for attempt in range(BUSY_RETRY_LIMIT):
+            self._require_alive()
             try:
                 response = await self._http.post(
                     url, headers=self._headers(), json=body, timeout=REQUEST_TIMEOUT_SECONDS,
                 )
             except httpx.HTTPError as error:
                 raise MimoError("mimo_service_unreachable", "MiMo turn request failed") from error
+            except MimoError:
+                raise
+            except RuntimeError:
+                self._require_alive()
+                raise
             if response.status_code in {200, 202}:
                 return
             if response.status_code in {401, 403}:
@@ -439,6 +481,7 @@ class MimoClient:
         is accepted asynchronously (202) and the completion signal arrives
         only on the stream, so posting first can lose a fast turn's ``idle``.
         """
+        self._require_alive()
         lock = self._lane_locks.setdefault(lane_id, asyncio.Lock())
         async with lock:
             session_id = await self.ensure_session(
@@ -449,6 +492,7 @@ class MimoClient:
             texts: list[str] = []
             outcome: str | None = None
             error_message: str | None = None
+            terminal_usage: dict[str, int] | None = None
             started = last_activity = time.monotonic()
             events_url = self._url(
                 f"/sessions/{quote(session_id, safe='')}/events{self._directory_query(workspace)}"
@@ -531,14 +575,27 @@ class MimoClient:
                             terminal = frame_is_terminal(frame)
                             if terminal is not None:
                                 outcome = terminal
+                                # Whether MiMo reports usage at all is unknown;
+                                # when it does not, this stays None and the
+                                # count stays 0 rather than being invented.
+                                terminal_usage = _frame_usage(frame) or terminal_usage
                                 break
                         if outcome is not None:
                             break
-            except MimoError:
+            except MimoError as error:
+                # Carry whatever was parsed before the failure: a failed turn
+                # is exactly when its diagnostics are wanted, and the
+                # exception is all the caller gets.
+                if not error.trace:
+                    error.trace = tuple(trace_rows)
                 raise
             except httpx.HTTPError as error:
                 if not posted:
-                    raise MimoError("mimo_service_unreachable", "MiMo event stream failed") from error
+                    raise MimoError(
+                        "mimo_service_unreachable",
+                        "MiMo event stream failed",
+                        tuple(trace_rows),
+                    ) from error
                 # Past this point the turn is in flight, so a transport error is
                 # only swallowed: a terminal verdict already parsed off the
                 # stream must survive it.  Closing the response can itself raise
@@ -546,6 +603,13 @@ class MimoClient:
                 # turn a finished round into a retryable "stream_closed".  When
                 # no verdict was reached, ``outcome`` is still None and the
                 # history fallback below runs.
+            except RuntimeError:
+                # Ordered after the MimoError clause above, which it
+                # subclasses.  httpx raises a bare RuntimeError when the
+                # manager closed this client mid-round after an endpoint
+                # change; that is a recoverable restart, not a broken arena.
+                self._require_alive()
+                raise
 
             if outcome is None:
                 # The stream ended without a terminal frame.  Consult the
@@ -554,7 +618,13 @@ class MimoClient:
                 final_text = await self._final_message_text(session_id, workspace)
                 if final_text is not None and not texts:
                     texts.append(final_text)
-                outcome = "stream_closed"
+                # A recovered answer is a finished turn.  Reporting
+                # "stream_closed" here would be retried, posting a
+                # continuation into a session that already holds the answer
+                # and dropping the recovered text when the turn is reset.
+                # The history, not ``texts``, is the witness: partial UI text
+                # can be present on a turn that never actually completed.
+                outcome = "success" if final_text is not None else "stream_closed"
 
             if outcome == "success":
                 reason = "success"
@@ -567,6 +637,7 @@ class MimoClient:
                 reason=reason,
                 session_id=session_id,
                 trace=tuple(trace_rows),
+                token_count=usage_token_count(terminal_usage),
                 error_message=error_message,
             )
 
@@ -585,7 +656,18 @@ NON_PROGRESS_EVENTS = frozenset({"meta", "ping"})
 
 
 def parse_sse_lines(buffer: str) -> tuple[list[dict], str]:
-    """Split a text/event-stream buffer into whole frames plus a remainder."""
+    """Split a text/event-stream buffer into whole frames plus a remainder.
+
+    The SSE spec allows CRLF as well as LF line endings, so the delimiter is
+    normalized before splitting rather than only looking for ``\\n\\n``: a
+    CRLF stream would otherwise yield no frames at all, buffer forever, and
+    surface as a ``wall_timeout`` against a perfectly healthy MiMo.  Only
+    ``\\r\\n`` is folded, never a lone ``\\r``: a chunk can end between the CR
+    and the LF, and rewriting that trailing CR would invent a frame boundary
+    the stream never sent.  The returned remainder stays normalized, which is
+    safe because it is only ever fed back into this function.
+    """
+    buffer = buffer.replace("\r\n", "\n")
     frames: list[dict] = []
     while "\n\n" in buffer:
         block, buffer = buffer.split("\n\n", 1)
@@ -639,6 +721,59 @@ def frame_makes_progress(frame: dict) -> bool:
     return event in PROGRESS_EVENTS or event in TERMINAL_EVENTS
 
 
+# Provider usage counts, if MiMo ever reports them, must survive as a real
+# mapping rather than a clipped JSON string, or the usage exporter cannot read
+# them.  Only short keys with non-negative integer values are copied, and only
+# a bounded number of them: this is the one place a provider object becomes a
+# durable structure instead of text, so it stays as narrow as the trace rows.
+USAGE_KEY_LIMIT = 24
+USAGE_KEY_CAP = 64
+
+
+def bounded_usage(value: object) -> dict[str, int] | None:
+    """Project a provider usage object into a bounded integer mapping."""
+    if not isinstance(value, dict):
+        return None
+    counts: dict[str, int] = {}
+    for key, count in value.items():
+        if len(counts) >= USAGE_KEY_LIMIT:
+            break
+        if not isinstance(key, str) or not key or len(key) > USAGE_KEY_CAP:
+            continue
+        if type(count) is not int or count < 0:
+            continue
+        counts[key] = count
+    return counts or None
+
+
+def _frame_usage(frame: dict) -> dict[str, int] | None:
+    data = frame.get("data")
+    if not isinstance(data, dict):
+        return None
+    return bounded_usage(data.get("usage"))
+
+
+# Ordered widest-first: a reported total supersedes a sum of the parts.
+_TOTAL_USAGE_KEYS = ("total_tokens", "totalTokens", "totalTokenCount", "tokenCount")
+_INPUT_USAGE_KEYS = ("input_tokens", "inputTokens", "prompt_tokens", "promptTokenCount")
+_OUTPUT_USAGE_KEYS = ("output_tokens", "outputTokens", "completion_tokens", "candidatesTokenCount")
+
+
+def usage_token_count(usage: dict[str, int] | None) -> int:
+    """Reduce a usage mapping to the single count a turn record carries."""
+    if not usage:
+        return 0
+    for key in _TOTAL_USAGE_KEYS:
+        if key in usage:
+            return usage[key]
+    # One alias per group only; two spellings of the same count would
+    # otherwise be added together.
+    return sum(
+        next((usage[key] for key in keys if key in usage), 0)
+        for keys in (_INPUT_USAGE_KEYS, _OUTPUT_USAGE_KEYS)
+    )
+
+
 def _clip(value: object, cap: int = TRACE_TEXT_CAP) -> str:
     if isinstance(value, str):
         text = value
@@ -655,12 +790,20 @@ def normalize_trace_frame(frame: dict, *, text_cap: int = TRACE_TEXT_CAP) -> dic
 
     Partial text is dropped: it is superseded by the frame that follows it,
     and keeping it would multiply the log without adding information.
+
+    A ``usage`` mapping is lifted to a top-level key rather than being left
+    inside the clipped ``data`` string, so the token-usage exporter can read
+    real counts if MiMo ever reports them.  It is bounded like everything
+    else here; no unbounded provider object reaches a durable row.
     """
     event = str(frame.get("event") or "")
     if event in {"ping", "meta", "text-partial"}:
         return None
     row: dict[str, object] = {"event": _clip(event, DISCRIMINATOR_TEXT_CAP)}
     data = frame.get("data")
+    usage = _frame_usage(frame)
+    if usage is not None:
+        row["usage"] = usage
     if event == "ui" and isinstance(data, dict):
         payload = data.get("ui") if isinstance(data.get("ui"), dict) else data
         kind = payload.get("kind") if isinstance(payload, dict) else None

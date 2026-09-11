@@ -80,14 +80,9 @@ class _BoundedRedactingLogCollector:
     def __init__(self, max_bytes: int, max_lines: int, redactions: list[str], line_sink=None) -> None:
         self.max_bytes = max_bytes
         self.max_lines = max_lines
-        redaction_lines = {
-            line
-            for value in redactions
-            if value
-            for line in (value, *value.splitlines())
-            if line
-        }
-        self.redactions = tuple(sorted(redaction_lines, key=len, reverse=True))
+        self._redaction_lines: set[str] = set()
+        self.redactions: tuple[str, ...] = ()
+        self.add_redactions(redactions)
         self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self._raw_line_tail = ""
         self._discarding_line = False
@@ -96,6 +91,25 @@ class _BoundedRedactingLogCollector:
         self.byte_count = 0
         self.truncated = False
         self.line_sink = line_sink
+
+    def add_redactions(self, redactions) -> None:
+        """Extend the redaction list in place, longest match first.
+
+        A secret is sometimes only discoverable after the collector already
+        exists (a bearer token learned once the service connects).  Rebuilding
+        the collector to add it would throw away everything collected so far,
+        so it is added here instead.  Redaction happens at feed time, so this
+        covers every line fed after the call; callers must not feed a secret's
+        value before registering it.
+        """
+        self._redaction_lines.update(
+            line
+            for value in redactions
+            if value
+            for line in (value, *value.splitlines())
+            if line
+        )
+        self.redactions = tuple(sorted(self._redaction_lines, key=len, reverse=True))
 
     def feed(self, chunk: bytes) -> None:
         self._accept_text(self._decoder.decode(chunk, final=False))

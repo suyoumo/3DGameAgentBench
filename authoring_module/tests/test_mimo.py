@@ -366,6 +366,37 @@ class MimoFrameTests(unittest.TestCase):
         self.assertEqual(frames[0]["data"], {"type": "idle"})
         self.assertEqual(remainder, "")
 
+    def test_crlf_delimiters_yield_the_same_frames_as_lf(self):
+        # The SSE spec permits CRLF.  Splitting on "\n\n" alone would produce
+        # no frames at all from a CRLF stream, buffer forever, and surface as
+        # a wall_timeout against a perfectly healthy MiMo.
+        payload = "event: idle\ndata: {\"type\": \"idle\"}\n\n"
+        lf_frames, lf_remainder = mimo.parse_sse_lines(payload)
+        crlf_frames, crlf_remainder = mimo.parse_sse_lines(payload.replace("\n", "\r\n"))
+
+        self.assertEqual(len(crlf_frames), 1)
+        self.assertEqual(crlf_frames, lf_frames)
+        self.assertEqual(crlf_remainder, lf_remainder)
+        self.assertEqual(crlf_remainder, "")
+
+    def test_a_crlf_frame_split_mid_json_completes_on_the_next_chunk(self):
+        frames, remainder = mimo.parse_sse_lines("event: idle\r\ndata: {\"ty")
+        self.assertEqual(frames, [])
+        frames, remainder = mimo.parse_sse_lines(remainder + "pe\": \"idle\"}\r\n\r\n")
+        self.assertEqual(len(frames), 1)
+        self.assertEqual(frames[0], {"event": "idle", "data": {"type": "idle"}})
+        self.assertEqual(remainder, "")
+
+    def test_a_chunk_boundary_between_cr_and_lf_does_not_invent_a_frame(self):
+        # Only "\r\n" is folded, never a lone "\r": treating a trailing CR as
+        # a newline would split a frame the stream had not finished sending.
+        frames, remainder = mimo.parse_sse_lines("event: idle\r\ndata: {}\r")
+        self.assertEqual(frames, [])
+        frames, remainder = mimo.parse_sse_lines(remainder + "\n\r\n")
+        self.assertEqual(len(frames), 1)
+        self.assertEqual(frames[0], {"event": "idle", "data": {}})
+        self.assertEqual(remainder, "")
+
     def test_idle_is_the_success_terminal_and_error_is_a_failure(self):
         self.assertEqual(mimo.frame_is_terminal({"event": "idle", "data": {}}), "success")
         self.assertEqual(mimo.frame_is_terminal({"event": "error", "data": {}}), "error")
@@ -409,6 +440,52 @@ class MimoFrameTests(unittest.TestCase):
         })
         self.assertIsInstance(row["kind"], str)
         self.assertLess(len(row["kind"]), 200)
+
+    def test_usage_survives_as_a_mapping_the_exporter_can_read(self):
+        # Left inside ``data`` it would only survive as a clipped JSON string,
+        # which the token-usage gate cannot read.
+        row = mimo.normalize_trace_frame({
+            "event": "idle",
+            "data": {"usage": {"input_tokens": 120, "output_tokens": 30}},
+        })
+        self.assertEqual(row["usage"], {"input_tokens": 120, "output_tokens": 30})
+
+    def test_a_usage_object_is_bounded_and_never_passed_through_raw(self):
+        row = mimo.normalize_trace_frame({
+            "event": "idle",
+            "data": {"usage": {
+                **{f"k{index}": index for index in range(200)},
+                "x" * 5000: 1,
+                "nested": {"deep": [1, 2, 3]},
+                "negative": -5,
+                "boolish": True,
+                "input_tokens": 7,
+            }},
+        })
+        usage = row["usage"]
+        self.assertLessEqual(len(usage), mimo.USAGE_KEY_LIMIT)
+        self.assertTrue(all(isinstance(value, int) for value in usage.values()))
+        self.assertNotIn("nested", usage)
+        self.assertNotIn("negative", usage)
+        self.assertNotIn("boolish", usage)
+        self.assertTrue(all(len(key) <= mimo.USAGE_KEY_CAP for key in usage))
+
+    def test_a_frame_without_usage_carries_no_usage_key(self):
+        row = mimo.normalize_trace_frame({"event": "idle", "data": {"state": "done"}})
+        self.assertNotIn("usage", row)
+
+    def test_a_usage_mapping_reduces_to_one_count_without_double_adding(self):
+        self.assertEqual(mimo.usage_token_count(None), 0)
+        self.assertEqual(mimo.usage_token_count({}), 0)
+        # A reported total wins over the parts.
+        self.assertEqual(mimo.usage_token_count({
+            "total_tokens": 150, "input_tokens": 120, "output_tokens": 30,
+        }), 150)
+        self.assertEqual(mimo.usage_token_count({"input_tokens": 120, "output_tokens": 30}), 150)
+        # Two spellings of the same count must not be summed twice.
+        self.assertEqual(mimo.usage_token_count({
+            "input_tokens": 120, "inputTokens": 120, "output_tokens": 30,
+        }), 150)
 
 
 class MimoTurnDriverTests(unittest.TestCase):
@@ -608,6 +685,114 @@ class MimoTurnDriverTests(unittest.TestCase):
         asyncio.run(client.close())
         self.assertIn("messages", [item[0] for item in record])
         self.assertFalse(turn.succeeded)
+        self.assertEqual(turn.reason, "stream_closed")
+
+    def test_a_recovered_answer_is_a_success_not_a_retryable_stream_closed(self):
+        # Forcing stream_closed here would be retried, posting a continuation
+        # into a session that already holds the answer, and the recovered text
+        # would be dropped when the turn is reset.
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/messages"):
+                return httpx.Response(200, json=[{"text": "the finished answer"}])
+            return self._route(request, "event: busy\ndata: {}\n\n")
+
+        client = self._client_for(handler)
+        turn = self._run(client)
+        asyncio.run(client.close())
+        self.assertEqual(turn.reason, "success")
+        self.assertTrue(turn.succeeded)
+        self.assertFalse(turn.retryable)
+        self.assertEqual(turn.text, "the finished answer")
+
+    def test_an_empty_history_still_reports_a_retryable_stream_closed(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/messages"):
+                return httpx.Response(200, json=[])
+            return self._route(request, "event: busy\ndata: {}\n\n")
+
+        client = self._client_for(handler)
+        turn = self._run(client)
+        asyncio.run(client.close())
+        self.assertEqual(turn.reason, "stream_closed")
+        self.assertTrue(turn.retryable)
+        self.assertEqual(turn.text, "")
+
+    def test_a_terminal_frames_usage_becomes_the_turn_token_count(self):
+        client = self._client(
+            "event: ui\ndata: {\"ui\": {\"kind\": \"text\", \"text\": \"done\"}}\n\n"
+            "event: idle\ndata: {\"usage\": {\"input_tokens\": 120, \"output_tokens\": 30}}\n\n",
+        )
+        turn = self._run(client)
+        asyncio.run(client.close())
+        self.assertEqual(turn.token_count, 150)
+        usage_rows = [row for row in turn.trace if "usage" in row]
+        self.assertEqual(len(usage_rows), 1)
+        self.assertEqual(usage_rows[0]["usage"], {"input_tokens": 120, "output_tokens": 30})
+
+    def test_a_turn_without_reported_usage_keeps_a_zero_token_count(self):
+        client = self._client("event: idle\ndata: {}\n\n")
+        turn = self._run(client)
+        asyncio.run(client.close())
+        self.assertEqual(turn.token_count, 0)
+
+    def test_a_closed_client_is_a_coded_retryable_error_not_a_bare_runtime_error(self):
+        # The manager closes the client it replaces when the endpoint changes
+        # (a MiMo restart).  A detached round still holding it used to get
+        # httpx's own uncoded RuntimeError, which escaped run_round's guards
+        # and was reported as runner_failed: "the arena itself is broken".
+        client = self._client("event: idle\ndata: {}\n\n")
+        asyncio.run(client.close())
+        self.assertFalse(client.alive)
+
+        with self.assertRaises(mimo.MimoError) as caught:
+            self._run(client)
+        self.assertEqual(caught.exception.code, "mimo_service_unreachable")
+        self.assertIn("mimo_service_unreachable", mimo.RETRYABLE_TURN_REASONS)
+        self.assertNotIn("fixture-token", str(caught.exception))
+
+    def test_a_closed_client_reports_the_same_code_from_a_plain_request(self):
+        client = self._client("event: idle\ndata: {}\n\n")
+        asyncio.run(client.close())
+        with self.assertRaises(mimo.MimoError) as caught:
+            asyncio.run(client.health())
+        self.assertEqual(caught.exception.code, "mimo_service_unreachable")
+
+    def test_a_genuine_mimo_error_keeps_its_own_code_through_the_new_clause(self):
+        # MimoError subclasses RuntimeError, so a RuntimeError clause ordered
+        # before it would relabel every real failure as unreachable.
+        client = self._client("event: idle\ndata: {}\n\n")
+
+        async def scenario():
+            with unittest.mock.patch.object(
+                client, "health",
+                new=unittest.mock.AsyncMock(
+                    side_effect=mimo.MimoError("mimo_engine_not_ready", "starting up"),
+                ),
+            ):
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    (root / "ws").mkdir()
+                    return await client.run_round(
+                        lane_id="lane-a",
+                        attempt_id="attempt-1",
+                        workspace=root / "ws",
+                        state_directory=root / "state",
+                        model_id="mimo-x-pro-preview",
+                        prompt="go",
+                        inactivity_seconds=30.0,
+                        hard_cap_seconds=30.0,
+                    )
+
+        with self.assertRaises(mimo.MimoError) as caught:
+            asyncio.run(scenario())
+        asyncio.run(client.close())
+        self.assertEqual(caught.exception.code, "mimo_engine_not_ready")
+
+    def test_a_live_client_reports_itself_alive(self):
+        client = self._client("event: idle\ndata: {}\n\n")
+        self.assertTrue(client.alive)
+        asyncio.run(client.close())
+        self.assertFalse(client.alive)
 
     def test_an_inactive_turn_hits_the_wall_timeout(self):
         client = self._client("event: busy\ndata: {}\n\n")
@@ -684,12 +869,19 @@ class SharedBrowserValidationTests(unittest.TestCase):
         from arena_authoring.services import zcode
 
         # authoring_execution catches zcode.ZcodeError around this call.
+        # The setting is patched rather than relied on: the wrapper defaults to
+        # settings.zcode_browser_validation, so with
+        # ARENA_ZCODE_BROWSER_VALIDATION=false in the environment the validator
+        # would short-circuit and never raise.
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "missing-checkpoint"
-            with self.assertRaises(zcode.ZcodeError):
-                asyncio.run(zcode.validate_rendered_checkpoint(
-                    root, "index.html", Path(directory), "attempt-1",
-                ))
+            with unittest.mock.patch.object(
+                zcode.settings, "zcode_browser_validation", True,
+            ):
+                with self.assertRaises(zcode.ZcodeError):
+                    asyncio.run(zcode.validate_rendered_checkpoint(
+                        root, "index.html", Path(directory), "attempt-1",
+                    ))
 
 
 class MimoServiceManagerTests(unittest.TestCase):
@@ -903,15 +1095,6 @@ class MimoParserLaneTests(unittest.TestCase):
 
         from arena_authoring.services import authoring_imports, mimo
 
-        spec = SimpleNamespace(
-            id="mimo+mimo-x-pro-preview",
-            binary="mimo-desktop-api",
-            environment_allowlist=("PATH",),
-            execution_mode="mimo_session",
-            selected_model_id="mimo-x-pro-preview",
-            selected_model_provider=None,
-        )
-
         class FakeClient:
             def redactions(self):
                 return ("fixture-token",)
@@ -921,7 +1104,7 @@ class MimoParserLaneTests(unittest.TestCase):
                     text="wrote draft.json",
                     reason="success",
                     session_id="ses_parser",
-                    trace=({"event": "ui", "kind": "text"},),
+                    trace=({"event": "ui", "kind": "text", "ui": "saw fixture-token"},),
                 )
 
         with tempfile.TemporaryDirectory() as directory, patch(
@@ -929,18 +1112,14 @@ class MimoParserLaneTests(unittest.TestCase):
             new=AsyncMock(return_value=FakeClient()),
         ):
             diagnostic = asyncio.run(
-                authoring_imports._run_mimo_adapter(spec, Path(directory), "parse this")
+                authoring_imports._run_mimo_adapter(self._spec(), Path(directory), "parse this")
             )
 
         self.assertEqual(diagnostic["returncode"], 0)
         self.assertNotIn("fixture-token", json.dumps(diagnostic))
 
-    def test_a_failed_parser_turn_raises_an_import_error(self):
-        from unittest.mock import AsyncMock, patch
-
-        from arena_authoring.services import authoring_imports, mimo
-
-        spec = SimpleNamespace(
+    def _spec(self):
+        return SimpleNamespace(
             id="mimo+mimo-x-pro-preview",
             binary="mimo-desktop-api",
             environment_allowlist=("PATH",),
@@ -949,13 +1128,58 @@ class MimoParserLaneTests(unittest.TestCase):
             selected_model_provider=None,
         )
 
+    def test_a_failed_parser_turn_raises_an_import_error(self):
+        from unittest.mock import AsyncMock, patch
+
+        from arena_authoring.services import authoring_imports, mimo
+
         with tempfile.TemporaryDirectory() as directory, patch(
             "arena_authoring.services.mimo.mimo_client",
             new=AsyncMock(side_effect=mimo.MimoError("wall_timeout", "stalled")),
         ):
             with self.assertRaises(authoring_imports.AuthoringImportError) as caught:
                 asyncio.run(
-                    authoring_imports._run_mimo_adapter(spec, Path(directory), "parse this")
+                    authoring_imports._run_mimo_adapter(self._spec(), Path(directory), "parse this")
                 )
 
         self.assertEqual(caught.exception.code, "timed_out")
+
+    def test_a_failed_parser_turn_keeps_its_trace_and_still_redacts_the_token(self):
+        # The failure path used to rebuild the collector, discarding every row
+        # already fed to it, so a FAILED turn reported no diagnostics at all --
+        # exactly when they are needed.
+        from unittest.mock import AsyncMock, patch
+
+        from arena_authoring.services import authoring_imports, mimo
+
+        class FakeClient:
+            def redactions(self):
+                return ("fixture-token",)
+
+            async def run_round(self, **keywords):
+                raise mimo.MimoError(
+                    "wall_timeout",
+                    "stalled",
+                    (
+                        {"event": "busy"},
+                        {"event": "ui", "kind": "tool", "ui": "ran fixture-token"},
+                    ),
+                )
+
+        with tempfile.TemporaryDirectory() as directory, patch(
+            "arena_authoring.services.mimo.mimo_client",
+            new=AsyncMock(return_value=FakeClient()),
+        ):
+            with self.assertRaises(authoring_imports.AuthoringImportError) as caught:
+                asyncio.run(
+                    authoring_imports._run_mimo_adapter(self._spec(), Path(directory), "parse this")
+                )
+
+        diagnostic = caught.exception.diagnostic
+        serialized = json.dumps(diagnostic, ensure_ascii=False)
+        self.assertEqual(caught.exception.code, "timed_out")
+        self.assertIn("arena_mimo_trace", serialized)
+        self.assertIn("\\\"event\\\": \\\"busy\\\"", serialized)
+        self.assertIn("wall_timeout", serialized)
+        self.assertNotIn("fixture-token", serialized)
+        self.assertIn("[redacted]", serialized)

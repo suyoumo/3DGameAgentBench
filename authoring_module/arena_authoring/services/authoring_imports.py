@@ -239,12 +239,17 @@ async def _run_mimo_adapter(spec: AuthoringAdapterSpec, workspace: Path, prompt:
     client = None
     error_code = None
     redactions = [*env.values(), str(workspace.resolve()), spec.binary, prompt]
+    # One collector for both paths: a failed turn is exactly when its trace
+    # rows are wanted, and rebuilding the collector in the except branch would
+    # discard every row already fed to it.  The bearer token only exists after
+    # mimo_client() succeeds, so the redaction list is extended in place below
+    # -- the collector redacts at feed time, and nothing is fed before that.
+    collector = _BoundedRedactingLogCollector(
+        settings.authoring_log_max_bytes, 200, redactions,
+    )
     try:
         client = await mimo.mimo_client(environment=env)
-        redactions.extend(client.redactions())
-        collector = _BoundedRedactingLogCollector(
-            settings.authoring_log_max_bytes, 200, redactions,
-        )
+        collector.add_redactions(client.redactions())
         turn = await client.run_round(
             lane_id=f"import-{workspace.name}",
             attempt_id=secrets.token_hex(16),
@@ -268,14 +273,16 @@ async def _run_mimo_adapter(spec: AuthoringAdapterSpec, workspace: Path, prompt:
         if not turn.succeeded:
             error_code = "process_failed"
     except mimo.MimoError as error:
-        # The collector is rebuilt here (rather than reused from the try
-        # branch) because the token redaction only becomes available after
-        # mimo_client() succeeds; a client that never connected has no
-        # redactions() to add, so the try-branch collector cannot be built
-        # early enough to cover this path.
-        collector = _BoundedRedactingLogCollector(
-            settings.authoring_log_max_bytes, 200, redactions,
-        )
+        # run_round attaches whatever it parsed before failing; those rows are
+        # the diagnostic for a failed parser turn.  The collector redacts, so
+        # the bearer token cannot reach the diagnostic on this path either.
+        for event in getattr(error, "trace", ()):
+            collector.feed((json.dumps({"type": "arena_mimo_trace", **event}, ensure_ascii=False) + "\n").encode())
+        collector.feed((json.dumps({
+            "type": "arena_mimo_error",
+            "reason": error.code,
+            "message": str(error)[:800],
+        }, ensure_ascii=False) + "\n").encode())
         error_code = "timed_out" if error.code in {"wall_timeout", "turn_hard_cap"} else "process_failed"
 
     lines, line_count, byte_count, truncated = collector.finish()

@@ -106,20 +106,102 @@ class TokenUsageTests(unittest.TestCase):
         legacy = get_authoring_adapter_spec("codex-acp+gpt-6-astra")
         self.assertEqual(legacy.acp_model_id, "gpt-6-astra")
 
-    def test_mimo_turn_usage_is_collected_from_its_trace(self):
+    def _mimo_log(self, directory: Path, frames: list[dict]) -> Path:
+        """Write a log exactly the way the MiMo lane writes one.
+
+        Frames go through the real ``normalize_trace_frame`` and are wrapped in
+        the same ``arena_mimo_trace`` envelope ``authoring_execution`` uses, so
+        this exercises the production shape rather than a hand-written row the
+        pipeline could never emit.
+        """
+        from arena_authoring.services.mimo import normalize_trace_frame
+
+        log = directory / "attempt-mimo.jsonl"
+        lines = [json.dumps({
+            "type": "arena_user_message", "role": "user", "content": "build the game",
+        })]
+        for frame in frames:
+            row = normalize_trace_frame(frame)
+            if row is not None:
+                lines.append(json.dumps({"type": "arena_mimo_trace", **row}, ensure_ascii=False))
+        log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return log
+
+    def test_mimo_turn_usage_is_collected_from_its_real_trace_rows(self):
+        # MiMo's terminal SSE events are idle/error/closed; it never emits a
+        # "turn.completed" event, and its usage counts only survive as a real
+        # mapping because normalize_trace_frame lifts them out of ``data``.
         with tempfile.TemporaryDirectory() as directory:
-            log = Path(directory) / "attempt-mimo.jsonl"
-            log.write_text("\n".join([
-                json.dumps({"type": "arena_mimo_trace", "event": "ui", "kind": "text"}),
-                json.dumps({
-                    "type": "arena_mimo_trace",
-                    "event": "turn.completed",
-                    "usage": {"input_tokens": 120, "output_tokens": 30},
-                }),
-            ]) + "\n", encoding="utf-8")
+            log = self._mimo_log(Path(directory), [
+                {"event": "meta", "data": {"api": 1}},
+                {"event": "busy", "data": {}},
+                {"event": "ui", "data": {"ui": {"kind": "text", "text": "done"}}},
+                {"event": "idle", "data": {"usage": {"input_tokens": 120, "output_tokens": 30}}},
+            ])
             destination = export_token_usage(log, attempt_id="attempt-mimo", round_position=1)
             payload = json.loads(destination.read_text(encoding="utf-8"))
 
         self.assertEqual(payload["status"], "reported")
+        self.assertIsNone(payload["estimation"])
         self.assertEqual(payload["totals"]["input_tokens"], 120)
         self.assertEqual(payload["totals"]["output_tokens"], 30)
+        self.assertEqual(payload["totals"]["total_tokens"], 150)
+        self.assertEqual([record["source"] for record in payload["records"]], ["turn.completed"])
+
+    def test_a_mimo_error_terminal_also_reports_the_usage_it_carried(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = self._mimo_log(Path(directory), [
+                {"event": "error", "data": {"text": "exploded", "usage": {"total_tokens": 42}}},
+            ])
+            payload = json.loads(
+                export_token_usage(log, attempt_id="attempt-mimo").read_text(encoding="utf-8")
+            )
+
+        self.assertEqual(payload["status"], "reported")
+        self.assertEqual(payload["totals"]["total_tokens"], 42)
+
+    def test_a_mimo_turn_without_reported_usage_falls_back_to_a_labeled_estimate(self):
+        # This is the sanctioned fallback: whether MiMo reports usage at all is
+        # unknown, and an honest "estimated" must not regress into a false
+        # "reported" zero.
+        with tempfile.TemporaryDirectory() as directory:
+            log = self._mimo_log(Path(directory), [
+                {"event": "busy", "data": {}},
+                {"event": "ui", "data": {"ui": {"kind": "text", "text": "done"}}},
+                {"event": "idle", "data": {}},
+            ])
+            payload = json.loads(
+                export_token_usage(log, attempt_id="attempt-mimo").read_text(encoding="utf-8")
+            )
+
+        self.assertEqual(payload["status"], "estimated")
+        self.assertTrue(payload["estimation"]["lower_bound"])
+        self.assertGreater(payload["totals"]["total_tokens"], 0)
+        self.assertEqual([record["source"] for record in payload["records"]], ["local_estimate"])
+
+    def test_the_mimo_terminal_event_names_stay_in_step_with_the_adapter(self):
+        from arena_authoring.services import mimo, token_usage
+
+        # The exporter mirrors these names rather than importing the adapter,
+        # so a rename there must not silently reopen the dead branch.
+        self.assertEqual(token_usage.MIMO_TERMINAL_EVENTS, mimo.TERMINAL_EVENTS)
+        self.assertLessEqual(
+            mimo.TERMINAL_EVENTS,
+            token_usage.TERMINAL_TRACE_EVENTS["arena_mimo_trace"],
+        )
+
+    def test_zcode_and_dsh_gates_are_unchanged_by_the_mimo_event_names(self):
+        from arena_authoring.services import token_usage
+
+        for kind in ("arena_zcode_trace", "arena_dsh_trace"):
+            self.assertEqual(
+                token_usage.TERMINAL_TRACE_EVENTS[kind],
+                frozenset({"turn.completed", "turn.failed"}),
+                kind,
+            )
+        # A zcode row named after a MiMo terminal event must still be ignored.
+        result = self.export([{
+            "type": "arena_zcode_trace", "event": "idle",
+            "usage": {"input_tokens": 10, "output_tokens": 3},
+        }])
+        self.assertEqual(result["status"], "unavailable")
