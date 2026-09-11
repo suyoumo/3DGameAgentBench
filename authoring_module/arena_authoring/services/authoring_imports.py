@@ -189,6 +189,9 @@ async def _run_zcode_adapter(spec: AuthoringAdapterSpec, workspace: Path, prompt
                 settings.authoring_attempt_wall_timeout_seconds,
                 IMPORT_TIMEOUT_SECONDS,
             ),
+            startup_inactivity_seconds=float(
+                getattr(settings, "zcode_startup_inactivity_seconds", 180)
+            ),
         )
         for event in turn.trace:
             collector.feed((json.dumps({"type": "arena_zcode_trace", **event}, ensure_ascii=False) + "\n").encode())

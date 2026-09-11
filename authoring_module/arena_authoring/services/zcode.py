@@ -90,7 +90,27 @@ NON_PROGRESS_EVENT_TYPES = frozenset({
     "model.network.failed",
     "model.sdk.stream.failed",
     "model.stream_attempt_cleanup.failed",
+    # These are lifecycle/setup markers.  They prove that the app-server
+    # started, but not that the turn has reached the model or a real tool.
+    "turn.started",
+    "mcp.tools.registered",
+    "mcp.startup.completed",
 })
+
+
+def _event_starts_model_or_tool_progress(event: dict) -> bool:
+    """Return whether a turn has reached a model request or real tool.
+
+    Retry/failure notifications intentionally count as a *startup signal*:
+    they prove a model request was attempted, so a temporary 429 storm is not
+    mistaken for the pre-model hang that the startup watchdog is meant to
+    catch.  They do not count as ordinary watchdog progress via
+    ``_event_makes_progress``.
+    """
+    event_type = str(event.get("type") or "")
+    if event_type in {"turn.started", "mcp.tools.registered", "mcp.startup.completed"}:
+        return False
+    return event_type.startswith("model.") or event_type.startswith("tool.") or event_type == "mcp.tool.call"
 
 
 def _event_makes_progress(event: dict) -> bool:
@@ -689,10 +709,11 @@ class ZcodeClient:
         }
         child_environment.update(environment)
         child_environment[RUNTIME_API_KEY_ENV] = runtime.api_key
-        # Trial: raise provider-429 retries from the runtime default of 10 to 20,
-        # with a flat ~5s retry delay (backoff factor 1; the runtime still adds
-        # its own jitter). Explicit environment variables still win.
-        child_environment.setdefault("ZCODE_MODEL_RETRY_MAX_RETRIES", "20")
+        # Match the official ZCode runtime default of ten provider retries;
+        # Arena still owns one bounded same-session continuation. Explicit
+        # environment variables win, so operators can override this for a
+        # controlled canary without changing the bridge.
+        child_environment.setdefault("ZCODE_MODEL_RETRY_MAX_RETRIES", "10")
         child_environment.setdefault("ZCODE_MODEL_RETRY_BASE_DELAY_MS", "5000")
         child_environment.setdefault("ZCODE_MODEL_RETRY_BACKOFF_FACTOR", "1")
         child_environment.setdefault("ZCODE_MODEL_RETRY_MAX_DELAY_MS", "5000")
@@ -955,6 +976,7 @@ class ZcodeClient:
         prompt: str,
         inactivity_seconds: float,
         hard_cap_seconds: float = DEFAULT_ZCODE_TURN_HARD_CAP_SECONDS,
+        startup_inactivity_seconds: float | None = None,
     ) -> ZcodeTurn:
         lock = self._lane_locks.setdefault(lane_id, asyncio.Lock())
         async with lock:
@@ -988,6 +1010,18 @@ class ZcodeClient:
                     "runtimeModel": self._runtime_model,
                 })
             started = last_activity = time.monotonic()
+            startup_last_activity = started
+            startup_progress_seen = any(
+                _event_starts_model_or_tool_progress(event) for event in matching
+            )
+            startup_timeout_seconds = max(
+                30.0,
+                float(
+                    startup_inactivity_seconds
+                    if startup_inactivity_seconds is not None
+                    else getattr(settings, "zcode_startup_inactivity_seconds", 180)
+                ),
+            )
             tool_last_activity: dict[str, float] = {}
             tool_timeout_seconds = max(
                 30.0,
@@ -1042,6 +1076,11 @@ class ZcodeClient:
                     event_now = time.monotonic() if events else None
                     if events and any(_event_makes_progress(event) for event in events):
                         last_activity = event_now
+                    if events and not startup_progress_seen and any(
+                        _event_starts_model_or_tool_progress(event) for event in events
+                    ):
+                        startup_progress_seen = True
+                        startup_last_activity = event_now
                     for event in events:
                         cursor = max(cursor, int(event.get("seq", cursor)))
                         if event.get("type") == "turn.started" and turn_id is None:
@@ -1106,6 +1145,14 @@ class ZcodeClient:
                     now = event_now if event_now is not None else time.monotonic()
                     if terminal is not None:
                         break
+                    if not startup_progress_seen and now - startup_last_activity > startup_timeout_seconds:
+                        if await cancel_with_grace():
+                            break
+                        raise ZcodeError(
+                            "wall_timeout",
+                            "ZCode session produced no model/tool event after MCP startup "
+                            f"for {startup_timeout_seconds:.0f}s",
+                        )
                     expired_tool = next(
                         (
                             tool_id

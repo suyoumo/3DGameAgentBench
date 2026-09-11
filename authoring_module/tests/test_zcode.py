@@ -140,6 +140,66 @@ class ZcodeConfigurationTests(unittest.TestCase):
         self.assertFalse(zcode._event_makes_progress({"type": "usage.tool.write.failed"}))
         self.assertTrue(zcode._event_makes_progress({"type": "tool.updated"}))
 
+    def test_mcp_registration_without_model_event_hits_startup_watchdog(self):
+        async def exercise():
+            client = zcode.ZcodeClient.__new__(zcode.ZcodeClient)
+            client._lane_locks = {}
+            client._active_sessions = set()
+            client._runtime_model = {"model": {"providerId": "provider", "modelId": "GLM-5.3-Flash"}}
+            event_batches = [
+                [],
+                [
+                    {
+                        "type": "turn.started",
+                        "seq": 1,
+                        "turnId": "turn-1",
+                        "payload": {"inputId": "arena-attempt"},
+                    },
+                    {"type": "mcp.tools.registered", "seq": 2, "turnId": "turn-1"},
+                ],
+                [],
+            ]
+
+            async def events(_session_id, after_seq=None):
+                return event_batches.pop(0) if event_batches else []
+
+            client.ensure_session = AsyncMock(return_value="sess-fixture")
+            client._events = events
+            client.request = AsyncMock(return_value={})
+            client._snapshot = AsyncMock(return_value={})
+            client.cancel = AsyncMock()
+            client.force_close_session = AsyncMock()
+            with (
+                patch.object(
+                    zcode,
+                    "settings",
+                    SimpleNamespace(
+                        zcode_tool_timeout_seconds=30,
+                        zcode_cancel_grace_seconds=0,
+                        zcode_startup_inactivity_seconds=180,
+                    ),
+                ),
+                patch.object(zcode, "POLL_INTERVAL_SECONDS", 0),
+                patch.object(zcode.time, "monotonic", side_effect=[0.0, 0.0, 181.0, 181.0, 181.0]),
+            ):
+                with self.assertRaises(zcode.ZcodeError) as caught:
+                    await client.run_round(
+                        lane_id="lane",
+                        attempt_id="attempt",
+                        workspace=Path.cwd(),
+                        state_directory=Path.cwd(),
+                        prompt="fixture",
+                        inactivity_seconds=3600,
+                        hard_cap_seconds=7200,
+                    )
+            return caught.exception, client.cancel, client.force_close_session
+
+        error, cancel, force_close = asyncio.run(exercise())
+        self.assertEqual(error.code, "wall_timeout")
+        self.assertIn("no model/tool event", str(error))
+        cancel.assert_awaited_once_with("sess-fixture")
+        force_close.assert_awaited_once_with("sess-fixture")
+
     def test_run_round_surfaces_wrapped_provider_failure_metadata(self):
         async def exercise():
             client = zcode.ZcodeClient.__new__(zcode.ZcodeClient)
