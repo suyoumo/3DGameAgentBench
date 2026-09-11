@@ -1514,9 +1514,10 @@ async def _run_attempt(
                         if retry_number == 0 and (
                             forced_reconstruction_reason is not None or fresh_session
                         ):
-                            stale = client.saved_session(
-                                session_branch_id, workspace, state_directory, model_id,
-                            )
+                            # Read the durable binding directly: a rebuild has
+                            # already minted a new branch id, so a lane_id match
+                            # would never find the session it must escape.
+                            stale = client.persisted_session_id(state_directory)
                             if stale is not None:
                                 excluded_sessions = frozenset({stale})
                         turn = await client.run_round(
@@ -2461,14 +2462,21 @@ async def recover_authoring_execution(db: AsyncSession) -> None:
                     )
                     continue
                 if recoverable_publication_attempt.terminal_reason == "browser_validation_failed":
-                    from arena_authoring.services import zcode
+                    from arena_authoring.services import browser_validation
 
+                    # Each session-backed adapter owns its own validation
+                    # switch; recovery must honour the same one the round did.
+                    recovery_validation_enabled = (
+                        settings.mimo_browser_validation
+                        if lane.adapter_snapshot_json.get("execution_mode") == "mimo_session"
+                        else settings.zcode_browser_validation
+                    )
                     checkpoint_root = (
                         checkpoints
                         / f"cp-{recoverable_publication_attempt.round_position}-{recoverable_publication_attempt.id}"
                     )
                     try:
-                        render_evidence = await zcode.validate_rendered_checkpoint(
+                        render_evidence = await browser_validation.validate_rendered_checkpoint(
                             checkpoint_root,
                             entry_path,
                             _attempt_log_path(
@@ -2477,8 +2485,9 @@ async def recover_authoring_execution(db: AsyncSession) -> None:
                                 recoverable_publication_attempt.id,
                             ).parent,
                             recoverable_publication_attempt.id,
+                            enabled=recovery_validation_enabled,
                         )
-                    except zcode.ZcodeError:
+                    except browser_validation.CheckpointValidationError:
                         authoring_checkpoints._remove_ineligible_final(
                             checkpoint_root,
                             recoverable_publication_attempt,

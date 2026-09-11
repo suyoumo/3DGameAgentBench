@@ -259,6 +259,46 @@ class MimoSessionClaimTests(unittest.TestCase):
         asyncio.run(client.close())
         self.assertNotEqual(rebuilt, original)
 
+    def test_the_persisted_binding_is_readable_after_the_branch_id_changed(self):
+        # A rebuild rebases the lane onto a NEW conversation-branch id, so the
+        # durable binding is keyed on the previous one.  ``saved_session`` is
+        # correctly lane-scoped and finds nothing; the exclusion needs "the
+        # session this lane last used" or a rebuild reclaims dirty history.
+        client = self._client(["ses_one", "ses_two"])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace, state = root / "ws", root / "state"
+            original = asyncio.run(client.ensure_session(
+                "lane-a-branch-one", workspace, state, "mimo-x-pro-preview",
+            ))
+            self.assertIsNone(client.saved_session(
+                "lane-a-branch-two", workspace, state, "mimo-x-pro-preview",
+            ))
+            persisted = client.persisted_session_id(state)
+            self.assertEqual(persisted, original)
+            rebuilt = asyncio.run(client.ensure_session(
+                "lane-a-branch-two", workspace, state, "mimo-x-pro-preview",
+                exclude=frozenset({persisted}),
+            ))
+        asyncio.run(client.close())
+        self.assertNotEqual(rebuilt, original)
+
+    def test_a_missing_or_corrupt_state_file_has_no_persisted_binding(self):
+        client = self._client(["ses_one"])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state = root / "state"
+            self.assertIsNone(client.persisted_session_id(state))
+            state.mkdir()
+            (state / mimo.SESSION_STATE_FILE).write_text("{not json", encoding="utf-8")
+            self.assertIsNone(client.persisted_session_id(state))
+            (state / mimo.SESSION_STATE_FILE).write_text(
+                json.dumps({"version": mimo.SESSION_STATE_VERSION + 1, "session_id": "ses_old"}),
+                encoding="utf-8",
+            )
+            self.assertIsNone(client.persisted_session_id(state))
+        asyncio.run(client.close())
+
     def test_the_state_file_never_contains_the_token(self):
         client = self._client(["ses_one"])
         with tempfile.TemporaryDirectory() as directory:

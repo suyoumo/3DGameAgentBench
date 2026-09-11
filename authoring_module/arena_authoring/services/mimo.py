@@ -264,6 +264,26 @@ class MimoClient:
         session_id = state.get("session_id")
         return session_id if isinstance(session_id, str) and session_id else None
 
+    def persisted_session_id(self, state_directory: Path) -> str | None:
+        """Return whichever session this lane last claimed, ignoring lane_id.
+
+        A rebuild mints a new conversation-branch id, so the durable binding
+        is keyed on the PREVIOUS id.  The exclusion needs "the session this
+        lane last used", not "the session matching this branch", or a rebuild
+        reclaims the history it exists to escape.
+        """
+        path = self._state_path(state_directory)
+        if not path.is_file() or path.is_symlink():
+            return None
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(state, dict) or state.get("version") != SESSION_STATE_VERSION:
+            return None
+        session_id = state.get("session_id")
+        return session_id if isinstance(session_id, str) and session_id else None
+
     def save_session(
         self,
         lane_id: str,

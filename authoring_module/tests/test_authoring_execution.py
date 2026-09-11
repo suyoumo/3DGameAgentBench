@@ -1161,6 +1161,156 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
         self.assertIn("ROUND-1-USER", observed[3]["prompt"])
         self.assertNotIn("ROUND-3-USER", observed[3]["prompt"])
 
+    def test_mimo_rebuild_excludes_the_session_the_lane_last_claimed(self):
+        import httpx
+
+        from arena_authoring.services import mimo
+
+        adapter = dataclasses.replace(
+            self.adapter,
+            id="mimo+mimo-x-pro-preview",
+            display_name="MiMo Desktop + MiMo-X-Pro-Preview",
+            binary="mimo-desktop-api",
+            argv=(),
+            prompt_transport="argv_append",
+            environment_policy_id="local-trusted-mimo",
+            environment_allowlist=(),
+            execution_mode="mimo_session",
+            selected_model_id="mimo-x-pro-preview",
+        )
+        availability = AuthoringAdapterAvailability(adapter, True, True, "MiMo Desktop 1.0", None)
+        observed = []
+        pool = ("ses_one", "ses_two")
+
+        class FakeClient:
+            """Fake only the transport; the claim and state file are real.
+
+            A rebuild must be excluded through the durable binding, so this
+            drives the genuine ``ensure_session`` / ``persisted_session_id``
+            code against a real state directory. A fresh inner client per
+            round models an arena restart, where the in-memory claim table is
+            empty and the exclusion is the only thing preventing the rebuild
+            from reclaiming dirty history.
+            """
+
+            @staticmethod
+            def _state_client() -> mimo.MimoClient:
+                def handler(request: httpx.Request) -> httpx.Response:
+                    return httpx.Response(200, json=[{"id": value} for value in pool])
+
+                return mimo.MimoClient(
+                    mimo.MimoEndpoint(port=7681, token="fixture-token", pid=os.getpid()),
+                    httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+                )
+
+            def persisted_session_id(self, state_directory):
+                # Reading the durable binding needs no transport at all.
+                return mimo.MimoClient.persisted_session_id(self, state_directory)
+
+            def saved_session(self, lane_id, workspace, state_directory, model_id):
+                # Delegated so that a regression to the lane-scoped reader
+                # fails on the exclusion assertion rather than on a missing
+                # attribute.
+                return mimo.MimoClient.saved_session(
+                    self, lane_id, workspace, state_directory, model_id,
+                )
+
+            def _state_path(self, state_directory):
+                return mimo.MimoClient._state_path(self, state_directory)
+
+            async def run_round(self, **keywords):
+                observed.append(keywords)
+                inner = self._state_client()
+                try:
+                    session_id = await inner.ensure_session(
+                        keywords["lane_id"],
+                        keywords["workspace"],
+                        keywords["state_directory"],
+                        keywords["model_id"],
+                        exclude=keywords["exclude_sessions"],
+                    )
+                finally:
+                    await inner.close()
+                (keywords["workspace"] / "index.html").write_text(
+                    f"<!doctype html><title>call {len(observed)}</title>", encoding="utf-8",
+                )
+                return mimo.MimoTurn(
+                    text=f"Built through MiMo call {len(observed)}.",
+                    reason="success",
+                    session_id=session_id,
+                    trace=({"event": "ui", "kind": "text"},),
+                )
+
+        with patch("arena_authoring.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (adapter,)), patch(
+            "arena_authoring.services.authoring_adapters.authoring_adapter_status",
+            new=AsyncMock(return_value=availability),
+        ), patch(
+            "arena_authoring.services.mimo.mimo_client", new=AsyncMock(return_value=FakeClient()),
+        ), patch(
+            "arena_authoring.services.browser_validation.validate_rendered_checkpoint",
+            new=AsyncMock(return_value={"ok": True}),
+        ):
+            draft = self.client.post("/api/drafts").json()
+            rounds = [{
+                "turn_type": "build",
+                "prompt": f"ROUND-{position}-USER",
+                "scoring_points": [{
+                    "point_id": f"P-{position}", "category": "new",
+                    "operation": f"Perform task {position}", "expected_result": f"observe result {position}",
+                }],
+            } for position in range(1, 6)]
+            saved = self.client.put(
+                f"/api/drafts/{draft['id']}/snapshot",
+                json={"base_revision": draft["revision"], "title": "MiMo rebuild fixture", "rounds": rounds},
+            ).json()
+            lane_set = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets",
+                json={
+                    "base_revision": saved["revision"],
+                    "selections": [{"adapter_id": adapter.id, "generation_parameters": {}}],
+                },
+            ).json()
+            lane = lane_set["lanes"][0]
+            state_generation = 0
+            for position in (1, 2, 3):
+                started = self.client.post(
+                    f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/{position}/attempts",
+                    json={
+                        "expected_draft_revision": saved["revision"],
+                        "expected_state_generation": state_generation,
+                    },
+                )
+                self.assertEqual(started.status_code, 202, started.text)
+                terminal = self.wait_for_lane_status(saved, lane_set, lane["id"])
+                self.assertEqual(terminal["status"], "succeeded", terminal)
+                state_generation = terminal["state_generation"]
+
+            cp1 = next(item for item in terminal["checkpoints"] if item["round_position"] == 1)
+            rebuilt = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/2/rebuild",
+                json={
+                    "expected_draft_revision": saved["revision"],
+                    "expected_state_generation": state_generation,
+                    "predecessor_checkpoint_id": cp1["id"],
+                },
+            )
+            self.assertEqual(rebuilt.status_code, 202, rebuilt.text)
+            terminal = self.wait_for_lane_status(saved, lane_set, lane["id"])
+            self.assertEqual(terminal["status"], "succeeded", terminal)
+
+        self.assertEqual(len(observed), 4)
+        # The first three rounds are one conversation on one claimed session.
+        self.assertEqual([item["lane_id"] for item in observed[:3]], [lane["id"]] * 3)
+        self.assertEqual({item["exclude_sessions"] for item in observed[:3]}, {frozenset()})
+        # The rebuild rebases onto a new branch id, so a lane_id-scoped lookup
+        # would find nothing; the exclusion must still name the dirty session.
+        self.assertNotEqual(observed[3]["lane_id"], lane["id"])
+        self.assertEqual(observed[3]["exclude_sessions"], frozenset({"ses_one"}))
+        rebuilt_session = json.loads(
+            (observed[3]["state_directory"] / mimo.SESSION_STATE_FILE).read_text(encoding="utf-8")
+        )["session_id"]
+        self.assertEqual(rebuilt_session, "ses_two")
+
     def test_rebuild_starts_a_fresh_acp_session_with_only_checkpoint_history(self):
         acp = dataclasses.replace(
             self.adapter,
@@ -3519,6 +3669,7 @@ class AuthoringRecoveryTests(_AuthoringExecutionFixture):
         self.assertEqual([item["round_position"] for item in recovered["checkpoints"]], [1])
 
     def test_restart_revalidates_browser_failure_without_rerunning_zcode(self):
+        from arena_authoring.config import settings as execution_settings
         from arena_authoring.models import AuthoringLane, AuthoringLaneExecution, AuthoringRoundAttempt
         from arena_authoring.services import authoring_execution
 
@@ -3550,12 +3701,16 @@ class AuthoringRecoveryTests(_AuthoringExecutionFixture):
                 session.add_all((execution, attempt))
                 await session.commit()
             with patch(
-                "arena_authoring.services.zcode.validate_rendered_checkpoint",
+                "arena_authoring.services.browser_validation.validate_rendered_checkpoint",
                 new=AsyncMock(return_value={"ok": True, "canvas": {"backend": "webgl"}}),
             ) as validate:
                 async with self.sessions() as session:
                     await authoring_execution.recover_authoring_execution(session)
                 self.assertEqual(validate.await_count, 1)
+                self.assertEqual(
+                    validate.await_args.kwargs["enabled"],
+                    execution_settings.zcode_browser_validation,
+                )
             async with self.sessions() as session:
                 return await authoring_execution.get_execution_projection(
                     session,
@@ -3567,6 +3722,60 @@ class AuthoringRecoveryTests(_AuthoringExecutionFixture):
         self.assertEqual(lane_projection["status"], "succeeded")
         self.assertEqual(lane_projection["next_round_position"], 2)
         self.assertEqual(lane_projection["attempts"][0]["status"], "succeeded")
+        self.assertEqual(len(lane_projection["checkpoints"]), 1)
+
+    def test_restart_revalidation_honours_the_mimo_browser_switch_not_the_zcode_one(self):
+        from arena_authoring.models import AuthoringLane, AuthoringLaneExecution, AuthoringRoundAttempt
+        from arena_authoring.services import authoring_execution
+
+        draft, lane_set = self.ready_lane()
+        lane = lane_set["lanes"][0]
+        workspace, _ = authoring_execution._lane_paths(lane_set["id"], lane["ordinal"])
+        entry = workspace / "rounds" / "cp1" / "index.html"
+        entry.parent.mkdir(parents=True)
+        entry.write_text("<!doctype html><canvas></canvas>", encoding="utf-8")
+
+        async def seed_and_recover():
+            async with self.sessions() as session:
+                stored_lane = await session.get(AuthoringLane, lane["id"])
+                stored_lane.adapter_snapshot_json = {
+                    **stored_lane.adapter_snapshot_json,
+                    "execution_mode": "mimo_session",
+                }
+                execution = AuthoringLaneExecution(
+                    lane_id=lane["id"], status="failed", next_round_position=1,
+                    active_attempt_id=None, state_generation=2,
+                )
+                attempt = AuthoringRoundAttempt(
+                    lane_id=lane["id"], round_position=1, attempt_ordinal=1,
+                    status="failed", prompt_sha256="0" * 64,
+                    adapter_id=self.adapter.id, adapter_version="fixture-cli 1.0",
+                    environment_policy_id="fixture-policy", owner_token="browser-owner",
+                    exit_code=0, terminal_reason="browser_validation_failed",
+                )
+                session.add_all((execution, attempt))
+                await session.commit()
+            # The two switches are given opposite values so the assertion can
+            # only pass if the MiMo lane reads the MiMo one.
+            with patch(
+                "arena_authoring.services.browser_validation.validate_rendered_checkpoint",
+                new=AsyncMock(return_value={"ok": True, "skipped": True}),
+            ) as validate, patch.object(
+                authoring_execution.settings, "mimo_browser_validation", False,
+            ), patch.object(
+                authoring_execution.settings, "zcode_browser_validation", True,
+            ):
+                async with self.sessions() as session:
+                    await authoring_execution.recover_authoring_execution(session)
+                self.assertEqual(validate.await_count, 1)
+                self.assertIs(validate.await_args.kwargs["enabled"], False)
+            async with self.sessions() as session:
+                return await authoring_execution.get_execution_projection(
+                    session, draft["id"], lane_set["id"],
+                )
+
+        lane_projection = asyncio.run(seed_and_recover())["lanes"][0]
+        self.assertEqual(lane_projection["status"], "succeeded")
         self.assertEqual(len(lane_projection["checkpoints"]), 1)
 
     def test_restart_marks_orphan_interrupted_and_resumes_last_valid_checkpoint(self):
