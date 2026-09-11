@@ -113,7 +113,7 @@ def export_token_usage(log_path: Path, **metadata) -> Path:
                 flush()
                 continue
             raw = event.get("usage")
-            if kind in {"arena_zcode_trace", "arena_dsh_trace"}:
+            if kind in {"arena_zcode_trace", "arena_dsh_trace", "arena_mimo_trace"}:
                 if event.get("event") not in {"turn.completed", "turn.failed"}:
                     continue
                 if isinstance(raw, str):

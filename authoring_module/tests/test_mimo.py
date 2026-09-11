@@ -6,6 +6,7 @@ import threading
 import unittest
 import unittest.mock
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 
@@ -894,3 +895,67 @@ class MimoProbeTests(unittest.TestCase):
 
         self.assertFalse(probe.available)
         self.assertEqual(probe.reason, "version_probe_failed")
+
+
+class MimoParserLaneTests(unittest.TestCase):
+    def test_a_parser_turn_reports_its_diagnostic_without_the_token(self):
+        from unittest.mock import AsyncMock, patch
+
+        from arena_authoring.services import authoring_imports, mimo
+
+        spec = SimpleNamespace(
+            id="mimo+mimo-x-pro-preview",
+            binary="mimo-desktop-api",
+            environment_allowlist=("PATH",),
+            execution_mode="mimo_session",
+            selected_model_id="mimo-x-pro-preview",
+            selected_model_provider=None,
+        )
+
+        class FakeClient:
+            def redactions(self):
+                return ("fixture-token",)
+
+            async def run_round(self, **keywords):
+                return mimo.MimoTurn(
+                    text="wrote draft.json",
+                    reason="success",
+                    session_id="ses_parser",
+                    trace=({"event": "ui", "kind": "text"},),
+                )
+
+        with tempfile.TemporaryDirectory() as directory, patch(
+            "arena_authoring.services.mimo.mimo_client",
+            new=AsyncMock(return_value=FakeClient()),
+        ):
+            diagnostic = asyncio.run(
+                authoring_imports._run_mimo_adapter(spec, Path(directory), "parse this")
+            )
+
+        self.assertEqual(diagnostic["returncode"], 0)
+        self.assertNotIn("fixture-token", json.dumps(diagnostic))
+
+    def test_a_failed_parser_turn_raises_an_import_error(self):
+        from unittest.mock import AsyncMock, patch
+
+        from arena_authoring.services import authoring_imports, mimo
+
+        spec = SimpleNamespace(
+            id="mimo+mimo-x-pro-preview",
+            binary="mimo-desktop-api",
+            environment_allowlist=("PATH",),
+            execution_mode="mimo_session",
+            selected_model_id="mimo-x-pro-preview",
+            selected_model_provider=None,
+        )
+
+        with tempfile.TemporaryDirectory() as directory, patch(
+            "arena_authoring.services.mimo.mimo_client",
+            new=AsyncMock(side_effect=mimo.MimoError("wall_timeout", "stalled")),
+        ):
+            with self.assertRaises(authoring_imports.AuthoringImportError) as caught:
+                asyncio.run(
+                    authoring_imports._run_mimo_adapter(spec, Path(directory), "parse this")
+                )
+
+        self.assertEqual(caught.exception.code, "timed_out")

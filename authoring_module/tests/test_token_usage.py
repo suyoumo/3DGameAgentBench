@@ -105,3 +105,21 @@ class TokenUsageTests(unittest.TestCase):
         from arena_authoring.services.authoring_adapters import get_authoring_adapter_spec
         legacy = get_authoring_adapter_spec("codex-acp+gpt-6-astra")
         self.assertEqual(legacy.acp_model_id, "gpt-6-astra")
+
+    def test_mimo_turn_usage_is_collected_from_its_trace(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "attempt-mimo.jsonl"
+            log.write_text("\n".join([
+                json.dumps({"type": "arena_mimo_trace", "event": "ui", "kind": "text"}),
+                json.dumps({
+                    "type": "arena_mimo_trace",
+                    "event": "turn.completed",
+                    "usage": {"input_tokens": 120, "output_tokens": 30},
+                }),
+            ]) + "\n", encoding="utf-8")
+            destination = export_token_usage(log, attempt_id="attempt-mimo", round_position=1)
+            payload = json.loads(destination.read_text(encoding="utf-8"))
+
+        self.assertEqual(payload["status"], "reported")
+        self.assertEqual(payload["totals"]["input_tokens"], 120)
+        self.assertEqual(payload["totals"]["output_tokens"], 30)
