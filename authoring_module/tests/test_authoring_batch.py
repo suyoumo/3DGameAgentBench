@@ -4,6 +4,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -84,6 +85,58 @@ class AuthoringBatchScannerTests(unittest.TestCase):
                 if path.is_file()
             }
             self.assertEqual(after, before)
+
+    def test_scanner_accepts_one_game_folder_directly(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            collection = Path(temporary) / "prompt-root"
+            game = _write_game(collection, "breakfast_table_dash_3d_817")
+
+            resolved, direct_collection_key, games = authoring_batch.scan_source_root(str(game))
+            parent_collection_key = authoring_batch.scan_source_root(str(collection))[1]
+
+            self.assertEqual(resolved, game.resolve())
+            self.assertEqual(direct_collection_key, parent_collection_key)
+            self.assertEqual([item.game_key for item in games], ["breakfast_table_dash_3d_817"])
+
+    def test_effective_prompt_targets_only_the_shared_root_product(self):
+        source = SimpleNamespace(
+            game_key="alpha",
+            manifest_json={"workspace_roots": [], "seed_root": None},
+        )
+
+        prompt = authoring_batch._effective_prompt(source, 1, "Build the game.", [])
+
+        self.assertIn("at index.html in the workspace root", prompt)
+        self.assertIn("Do not create per-round copies", prompt)
+        self.assertIn("response text is discarded", prompt)
+        self.assertNotIn("rounds/cp1/index.html", prompt)
+
+    def test_missing_product_continuation_demands_immediate_file_write(self):
+        prompt = authoring_batch.authoring_execution._interrupted_continuation_prompt(
+            "ORIGINAL",
+            "index_missing",
+        )
+
+        self.assertIn("without creating index.html", prompt)
+        self.assertIn("next tool call must create index.html", prompt)
+        self.assertIn("Do not use read, search, shell", prompt)
+        self.assertIn("ORIGINAL", prompt)
+
+    def test_prompt_contract_version_invalidates_persisted_source_fingerprint(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "prompt-root"
+            root.mkdir()
+            _write_game(root, "alpha")
+
+            first = authoring_batch.scan_source_root(str(root))[2][0].source_fingerprint
+            with patch.object(
+                authoring_batch,
+                "BATCH_PROMPT_VERSION",
+                authoring_batch.BATCH_PROMPT_VERSION + 1,
+            ):
+                second = authoring_batch.scan_source_root(str(root))[2][0].source_fingerprint
+
+        self.assertNotEqual(first, second)
 
     def test_scanner_rejects_gaps_before_creating_any_bundle(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -528,7 +581,253 @@ class AuthoringBatchAPITests(unittest.TestCase):
         self.assertEqual(resume_count, 1)
         self.assertEqual(start_count, 0)
 
-    def test_orphaned_active_attempt_is_terminalized_and_releases_target_slot(self):
+    def test_failed_target_in_a_new_batch_resumes_its_exact_session(self):
+        async def exercise():
+            async with self.sessions() as session:
+                batch = AuthoringBatch(
+                    source_root=str(self.source_root),
+                    collection_key="fixture",
+                    parser_adapter_id="fixture-parser",
+                    target_adapter_ids_json=["fixture-one"],
+                    concurrency=1,
+                    status="running",
+                )
+                session.add(batch)
+                await session.flush()
+                target = AuthoringBatchTarget(
+                    batch_id=batch.id,
+                    source_id="source",
+                    game_key="alpha",
+                    source_fingerprint="0" * 64,
+                    adapter_id="fixture-one",
+                    status="queued",
+                    draft_id="draft",
+                    lane_set_id="lane-set",
+                    lane_id="lane",
+                    total_rounds=1,
+                )
+                session.add(target)
+                await session.commit()
+
+            failed = {
+                "draft_revision": 4,
+                "lanes": [{
+                    "lane_id": "lane",
+                    "status": "failed",
+                    "next_round_position": 1,
+                    "state_generation": 2,
+                    "attempts": [{"terminal_reason": "process_failed"}],
+                    "checkpoints": [],
+                }],
+            }
+            completed = {
+                "draft_revision": 4,
+                "lanes": [{
+                    "lane_id": "lane",
+                    "status": "succeeded",
+                    "next_round_position": 2,
+                    "state_generation": 3,
+                    "attempts": [],
+                    "checkpoints": [{
+                        "round_position": 1,
+                        "publish_state": "ready",
+                        "preview_url": "/preview",
+                        "published_at": None,
+                    }],
+                }],
+            }
+            with patch.object(
+                authoring_batch,
+                "_cancel_requested",
+                new=AsyncMock(return_value=False),
+            ), patch.object(
+                authoring_batch.authoring_execution,
+                "get_lane_execution_projection",
+                new=AsyncMock(side_effect=(failed, completed)),
+            ), patch.object(
+                authoring_batch.authoring_execution,
+                "resume_lane",
+                new=AsyncMock(),
+            ) as resume, patch.object(
+                authoring_batch.authoring_execution,
+                "start_round_attempt",
+                new=AsyncMock(),
+            ) as start:
+                await authoring_batch._run_target(target.id, asyncio.Semaphore(1))
+            return resume.await_count, start.await_count
+
+        self.assertEqual(asyncio.run(exercise()), (1, 0))
+
+    def test_current_target_retries_exact_session_then_reconstructs_it(self):
+        async def exercise():
+            async with self.sessions() as session:
+                batch = AuthoringBatch(
+                    source_root=str(self.source_root),
+                    collection_key="fixture",
+                    parser_adapter_id="fixture-parser",
+                    target_adapter_ids_json=["fixture-one"],
+                    concurrency=1,
+                    status="running",
+                )
+                session.add(batch)
+                await session.flush()
+                target = AuthoringBatchTarget(
+                    batch_id=batch.id,
+                    source_id="source",
+                    game_key="alpha",
+                    source_fingerprint="0" * 64,
+                    adapter_id="fixture-one",
+                    status="running",
+                    draft_id="draft",
+                    lane_set_id="lane-set",
+                    lane_id="lane",
+                    total_rounds=1,
+                    started_at=authoring_batch._now(),
+                )
+                session.add(target)
+                await session.commit()
+
+            failed = {
+                "draft_revision": 4,
+                "lanes": [{
+                    "lane_id": "lane",
+                    "status": "failed",
+                    "next_round_position": 1,
+                    "state_generation": 2,
+                    "attempts": [{
+                        "attempt_ordinal": 1,
+                        "terminal_reason": "index_missing",
+                    }],
+                    "checkpoints": [],
+                }],
+            }
+            failed_again = {
+                "draft_revision": 4,
+                "lanes": [{
+                    "lane_id": "lane",
+                    "status": "failed",
+                    "next_round_position": 1,
+                    "state_generation": 3,
+                    "attempts": [{
+                        "attempt_ordinal": 2,
+                        "terminal_reason": "index_missing",
+                    }],
+                    "checkpoints": [],
+                }],
+            }
+            completed = {
+                "draft_revision": 4,
+                "lanes": [{
+                    "lane_id": "lane",
+                    "status": "succeeded",
+                    "next_round_position": 2,
+                    "state_generation": 4,
+                    "attempts": [],
+                    "checkpoints": [{
+                        "round_position": 1,
+                        "publish_state": "ready",
+                        "preview_url": "/preview",
+                        "published_at": None,
+                    }],
+                }],
+            }
+            with patch.object(
+                authoring_batch,
+                "_cancel_requested",
+                new=AsyncMock(return_value=False),
+            ), patch.object(
+                authoring_batch.authoring_execution,
+                "get_lane_execution_projection",
+                new=AsyncMock(side_effect=(failed, failed_again, completed)),
+            ), patch.object(
+                authoring_batch.authoring_execution,
+                "resume_lane",
+                new=AsyncMock(),
+            ) as resume, patch.object(authoring_batch, "POLL_SECONDS", 0):
+                await authoring_batch._run_target(target.id, asyncio.Semaphore(1))
+            async with self.sessions() as session:
+                persisted = await session.get(AuthoringBatchTarget, target.id)
+                return (
+                    resume.await_count,
+                    resume.await_args_list[0].kwargs["force_session_reconstruction"],
+                    resume.await_args_list[1].kwargs["force_session_reconstruction"],
+                    persisted.status,
+                )
+
+        self.assertEqual(asyncio.run(exercise()), (2, False, True, "completed"))
+
+    def test_resumed_target_completes_with_prior_and_batch_fresh_checkpoints(self):
+        async def exercise():
+            started_at = authoring_batch._now()
+            persisted_started_at = started_at.replace(tzinfo=None)
+            async with self.sessions() as session:
+                batch = AuthoringBatch(
+                    source_root=str(self.source_root),
+                    collection_key="fixture",
+                    parser_adapter_id="fixture-parser",
+                    target_adapter_ids_json=["fixture-one"],
+                    concurrency=1,
+                    status="running",
+                )
+                session.add(batch)
+                await session.flush()
+                target = AuthoringBatchTarget(
+                    batch_id=batch.id,
+                    source_id="source",
+                    game_key="alpha",
+                    source_fingerprint="0" * 64,
+                    adapter_id="fixture-one",
+                    status="running",
+                    draft_id="draft",
+                    lane_set_id="lane-set",
+                    lane_id="lane",
+                    total_rounds=3,
+                    started_at=started_at,
+                )
+                session.add(target)
+                await session.commit()
+
+            completed = {
+                "draft_revision": 4,
+                "lanes": [{
+                    "lane_id": "lane",
+                    "status": "succeeded",
+                    "active_attempt_id": None,
+                    "next_round_position": 4,
+                    "state_generation": 8,
+                    "attempts": [],
+                    "checkpoints": [
+                        {
+                            "round_position": position,
+                            "publish_state": "ready",
+                            "preview_url": f"/checkpoint/{position}/index.html",
+                            "published_at": (
+                                persisted_started_at - timedelta(hours=1)
+                                if position < 3
+                                else persisted_started_at + timedelta(minutes=1)
+                            ),
+                        }
+                        for position in range(1, 4)
+                    ],
+                }],
+            }
+            with patch.object(
+                authoring_batch,
+                "_cancel_requested",
+                new=AsyncMock(return_value=False),
+            ), patch.object(
+                authoring_batch.authoring_execution,
+                "get_lane_execution_projection",
+                new=AsyncMock(return_value=completed),
+            ):
+                await authoring_batch._run_target(target.id, asyncio.Semaphore(1))
+            async with self.sessions() as session:
+                target = await session.get(AuthoringBatchTarget, target.id)
+                return target.status, target.current_round, target.error_code
+
+        self.assertEqual(asyncio.run(exercise()), ("completed", 3, None))
+
+    def test_orphaned_active_attempt_resumes_before_releasing_target_slot(self):
         async def exercise():
             async with self.sessions() as session:
                 batch = AuthoringBatch(
@@ -568,13 +867,146 @@ class AuthoringBatchAPITests(unittest.TestCase):
                     "checkpoints": [],
                 }],
             }
-            failed = {
+            interrupted = {
                 "draft_revision": 4,
                 "lanes": [{
                     "lane_id": "lane",
-                    "status": "failed",
+                    "status": "interrupted",
                     "active_attempt_id": None,
                     "next_round_position": 1,
+                    "state_generation": 3,
+                    "attempts": [{"terminal_reason": "runner_lost"}],
+                    "checkpoints": [],
+                }],
+            }
+            completed = {
+                "draft_revision": 4,
+                "lanes": [{
+                    "lane_id": "lane",
+                    "status": "succeeded",
+                    "active_attempt_id": None,
+                    "next_round_position": 2,
+                    "state_generation": 4,
+                    "attempts": [{"terminal_reason": None}],
+                    "checkpoints": [{
+                        "round_position": 1,
+                        "publish_state": "ready",
+                        "preview_url": "/checkpoint/index.html",
+                        "published_at": None,
+                    }],
+                }],
+            }
+            with patch.object(authoring_batch, "_cancel_requested", new=AsyncMock(return_value=False)), patch.object(
+                authoring_batch.authoring_execution,
+                "get_lane_execution_projection",
+                new=AsyncMock(side_effect=(active, interrupted, completed)),
+            ), patch.object(
+                authoring_batch.authoring_execution,
+                "recover_orphaned_attempt",
+                new=AsyncMock(return_value="interrupted"),
+            ) as recover, patch.object(
+                authoring_batch.authoring_execution,
+                "resume_lane",
+                new=AsyncMock(),
+            ) as resume, patch.object(authoring_batch, "POLL_SECONDS", 0):
+                await authoring_batch._run_target(target.id, asyncio.Semaphore(1))
+            return recover.await_count, resume.await_count
+
+        self.assertEqual(asyncio.run(exercise()), (1, 1))
+
+    def test_orphaned_cancellation_is_not_resumed(self):
+        async def exercise():
+            async with self.sessions() as session:
+                batch = AuthoringBatch(
+                    source_root=str(self.source_root),
+                    collection_key="fixture",
+                    parser_adapter_id="fixture-parser",
+                    target_adapter_ids_json=["fixture-one"],
+                    concurrency=1,
+                    status="running",
+                )
+                session.add(batch)
+                await session.flush()
+                target = AuthoringBatchTarget(
+                    batch_id=batch.id, source_id="source", game_key="alpha",
+                    source_fingerprint="0" * 64, adapter_id="fixture-one",
+                    status="running", draft_id="draft", lane_set_id="lane-set",
+                    lane_id="lane", total_rounds=1,
+                )
+                session.add(target)
+                await session.commit()
+
+            cancelling = {
+                "draft_revision": 4,
+                "lanes": [{
+                    "lane_id": "lane", "status": "cancelling",
+                    "active_attempt_id": "orphan-attempt", "next_round_position": 1,
+                    "state_generation": 2, "attempts": [{"terminal_reason": None}],
+                    "checkpoints": [],
+                }],
+            }
+            cancelled = {
+                "draft_revision": 4,
+                "lanes": [{
+                    "lane_id": "lane", "status": "cancelled",
+                    "active_attempt_id": None, "next_round_position": 1,
+                    "state_generation": 3,
+                    "attempts": [{"terminal_reason": "cancelled"}],
+                    "checkpoints": [],
+                }],
+            }
+            with patch.object(authoring_batch, "_cancel_requested", new=AsyncMock(return_value=False)), patch.object(
+                authoring_batch.authoring_execution,
+                "get_lane_execution_projection",
+                new=AsyncMock(side_effect=(cancelling, cancelled)),
+            ), patch.object(
+                authoring_batch.authoring_execution,
+                "recover_orphaned_attempt",
+                new=AsyncMock(return_value="cancelled"),
+            ), patch.object(
+                authoring_batch.authoring_execution, "resume_lane", new=AsyncMock(),
+            ) as resume, patch.object(
+                authoring_batch.authoring_execution, "start_round_attempt", new=AsyncMock(),
+            ) as start, patch.object(authoring_batch, "POLL_SECONDS", 0):
+                await authoring_batch._run_target(target.id, asyncio.Semaphore(1))
+            return resume.await_count, start.await_count
+
+        self.assertEqual(asyncio.run(exercise()), (0, 0))
+
+    def test_non_resumable_orphan_failure_is_not_relaunched(self):
+        async def exercise():
+            async with self.sessions() as session:
+                batch = AuthoringBatch(
+                    source_root=str(self.source_root), collection_key="fixture",
+                    parser_adapter_id="fixture-parser",
+                    target_adapter_ids_json=["fixture-one"], concurrency=1,
+                    status="running",
+                )
+                session.add(batch)
+                await session.flush()
+                target = AuthoringBatchTarget(
+                    batch_id=batch.id, source_id="source", game_key="alpha",
+                    source_fingerprint="0" * 64, adapter_id="fixture-one",
+                    status="running", draft_id="draft", lane_set_id="lane-set",
+                    lane_id="lane", total_rounds=1,
+                )
+                session.add(target)
+                await session.commit()
+
+            active = {
+                "draft_revision": 4,
+                "lanes": [{
+                    "lane_id": "lane", "status": "running",
+                    "active_attempt_id": "cursor-orphan", "next_round_position": 1,
+                    "state_generation": 2, "attempts": [{"terminal_reason": None}],
+                    "checkpoints": [],
+                }],
+            }
+            failed = {
+                "draft_revision": 4,
+                "lanes": [{
+                    "lane_id": "lane", "status": "failed",
+                    "active_attempt_id": None, "next_round_position": 1,
                     "state_generation": 3,
                     "attempts": [{"terminal_reason": "runner_lost"}],
                     "checkpoints": [],
@@ -587,12 +1019,60 @@ class AuthoringBatchAPITests(unittest.TestCase):
             ), patch.object(
                 authoring_batch.authoring_execution,
                 "recover_orphaned_attempt",
-                new=AsyncMock(return_value=True),
-            ) as recover, patch.object(authoring_batch, "POLL_SECONDS", 0):
+                new=AsyncMock(return_value="failed"),
+            ), patch.object(
+                authoring_batch.authoring_execution, "resume_lane", new=AsyncMock(),
+            ) as resume, patch.object(
+                authoring_batch.authoring_execution, "start_round_attempt", new=AsyncMock(),
+            ) as start, patch.object(authoring_batch, "POLL_SECONDS", 0):
                 await authoring_batch._run_target(target.id, asyncio.Semaphore(1))
-            return recover.await_count
+            return resume.await_count, start.await_count
 
-        self.assertEqual(asyncio.run(exercise()), 1)
+        self.assertEqual(asyncio.run(exercise()), (0, 0))
+
+    def test_recovered_target_does_not_relaunch_runner_lost_failure(self):
+        async def exercise():
+            async with self.sessions() as session:
+                batch = AuthoringBatch(
+                    source_root=str(self.source_root), collection_key="fixture",
+                    parser_adapter_id="fixture-parser",
+                    target_adapter_ids_json=["fixture-one"], concurrency=1,
+                    status="queued",
+                )
+                session.add(batch)
+                await session.flush()
+                target = AuthoringBatchTarget(
+                    batch_id=batch.id, source_id="source", game_key="alpha",
+                    source_fingerprint="0" * 64, adapter_id="fixture-one",
+                    status="queued", draft_id="draft", lane_set_id="lane-set",
+                    lane_id="lane", total_rounds=1, started_at=authoring_batch._now(),
+                )
+                session.add(target)
+                await session.commit()
+
+            failed = {
+                "draft_revision": 4,
+                "lanes": [{
+                    "lane_id": "lane", "status": "failed",
+                    "active_attempt_id": None, "next_round_position": 1,
+                    "state_generation": 3,
+                    "attempts": [{"terminal_reason": "runner_lost"}],
+                    "checkpoints": [],
+                }],
+            }
+            with patch.object(authoring_batch, "_cancel_requested", new=AsyncMock(return_value=False)), patch.object(
+                authoring_batch.authoring_execution,
+                "get_lane_execution_projection",
+                new=AsyncMock(return_value=failed),
+            ), patch.object(
+                authoring_batch.authoring_execution, "resume_lane", new=AsyncMock(),
+            ) as resume, patch.object(
+                authoring_batch.authoring_execution, "start_round_attempt", new=AsyncMock(),
+            ) as start:
+                await authoring_batch._run_target(target.id, asyncio.Semaphore(1))
+            return resume.await_count, start.await_count
+
+        self.assertEqual(asyncio.run(exercise()), (0, 0))
 
     def test_repeated_prepare_installs_bundle_without_overwriting_authored_workspace(self):
         async def exercise():
@@ -703,6 +1183,25 @@ class GeminiAuthoringAdapterTests(unittest.TestCase):
         self.assertIsNone(spec.prompt_flag)
         self.assertEqual(spec.argv, ("--acp",))
         self.assertIn("GEMINI_API_KEY", spec.environment_allowlist)
+        self.assertIn("GEMINI_CLI_TRUST_WORKSPACE", spec.environment_allowlist)
+
+    def test_gemini_38_flash_is_registered_with_fixed_acp_model(self):
+        spec = authoring_adapters.get_authoring_adapter_spec(
+            "geminicli+gemini-3.8-flash"
+        )
+        self.assertIsNotNone(spec)
+        self.assertEqual(spec.binary, "gemini")
+        self.assertEqual(spec.execution_mode, "acp_process")
+        self.assertEqual(spec.argv, (
+            "--model", "gemini-3.8-flash",
+            "--approval-mode", "yolo",
+            "--acp",
+        ))
+        self.assertIsNone(spec.acp_model_id)
+        self.assertEqual(spec.selected_model_id, "gemini-3.8-flash")
+        self.assertIn("GEMINI_API_KEY", spec.environment_allowlist)
+        self.assertIn("GOOGLE_GEMINI_BASE_URL", spec.environment_allowlist)
+        self.assertIn("GEMINI_CLI_TRUST_WORKSPACE", spec.environment_allowlist)
 
     def test_modelhub_gemini_cli_is_a_separate_registered_adapter(self):
         spec = authoring_adapters.get_authoring_adapter_spec(

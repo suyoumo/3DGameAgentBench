@@ -694,6 +694,7 @@ async def scan_packs(db: AsyncSession = Depends(get_db)):
     registered: list[str] = []
     updated: list[dict] = []
     skipped: list[dict] = []
+    errors: list[dict] = []
     warnings: list[dict] = []
     for directory in sorted(path for path in PACKS_DIR.iterdir() if path.is_dir()):
         try:
@@ -713,7 +714,10 @@ async def scan_packs(db: AsyncSession = Depends(get_db)):
                 continue
             old_fingerprint = existing.content_sha256
             if old_fingerprint == fingerprint:
-                skipped.append({"directory": directory.name, "reason": f"unchanged pack {pack_id}"})
+                skipped.append({
+                    "directory": directory.name, "pack_id": pack_id, "reason": "unchanged",
+                    "message": "内容未变化，已在题目列表中，无需重新导入",
+                })
                 continue
 
             tasks = parsed_tasks
@@ -745,8 +749,8 @@ async def scan_packs(db: AsyncSession = Depends(get_db)):
             })
         except (ValueError, OSError) as exc:
             await db.rollback()
-            skipped.append({"directory": directory.name, "reason": str(exc)})
-    return {"registered": registered, "updated": updated, "skipped": skipped, "warnings": warnings}
+            errors.append({"directory": directory.name, "reason": str(exc)})
+    return {"registered": registered, "updated": updated, "skipped": skipped, "errors": errors, "warnings": warnings}
 
 
 @router.get("/annotators")
@@ -894,6 +898,63 @@ async def put_verdict(request: VerdictRequest, db: AsyncSession = Depends(get_db
     await db.commit()
     await db.refresh(row)
     return _verdict_payload(row, [])
+
+
+class AddScoringPointRequest(BaseModel):
+    pack_id: str
+    task_id: str
+    round_position: int
+    operation: str = Field(min_length=1)
+    expected_result: str = Field(min_length=1)
+    operation_en: str | None = None
+    expected_result_en: str | None = None
+    category: str = "new"
+
+
+@router.post("/scoring-point")
+async def add_scoring_point(request: AddScoringPointRequest, db: AsyncSession = Depends(get_db)):
+    task = await _annotation_task(db, request.pack_id, request.task_id)
+    round_data = next((r for r in task.rounds_json if r["position"] == request.round_position), None)
+    if not round_data:
+        raise HTTPException(422, "Unknown round position")
+    existing_ids = {p["point_id"] for p in round_data["scoring_points"]}
+    round_num = request.round_position + 1
+    base_id = f"r{round_num}-extra"
+    point_id = base_id
+    counter = 1
+    while point_id in existing_ids:
+        counter += 1
+        point_id = f"{base_id}-{counter}"
+    new_point = {
+        "id": point_id,
+        "point_id": point_id,
+        "position": len(round_data["scoring_points"]),
+        "category": request.category,
+        "operation": request.operation,
+        "expected_result": request.expected_result,
+    }
+    if request.operation_en:
+        new_point["operation_en"] = request.operation_en
+    if request.expected_result_en:
+        new_point["expected_result_en"] = request.expected_result_en
+    round_data["scoring_points"].append(new_point)
+    for build in task.builds_json:
+        build_round = next((r for r in build["rounds"] if r["position"] == request.round_position), None)
+        if build_round is not None:
+            build_round["scoring_points"].append(dict(new_point))
+    pack = await db.get(AnnotationPack, request.pack_id)
+    if pack:
+        json_path = PACKS_DIR / pack.id / task.package_path / "rounds-and-scoring.json"
+        if json_path.is_file():
+            disk_data = _read_json(json_path)
+            disk_rounds = disk_data.get("rounds") or []
+            for dr in disk_rounds:
+                if int(dr.get("position", -1)) == request.round_position:
+                    dr.setdefault("scoring_points", []).append(dict(new_point))
+                    break
+            json_path.write_text(json.dumps(disk_data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    await db.commit()
+    return {"point_id": point_id, "position": new_point["position"], "round_position": request.round_position}
 
 
 def _evidence_payload(row: AnnotationEvidence) -> dict:
@@ -1136,7 +1197,13 @@ async def upload_evidence(
         AnnotationVerdict.annotator_name == annotator,
     ))).scalar_one_or_none()
     evidence_id = str(uuid.uuid4())
-    relative = Path(pack_id) / f"{evidence_id}{EVIDENCE_SUFFIXES[kind]}"
+    suffix = EVIDENCE_SUFFIXES[kind]
+    if kind == "screenshot":
+        content_type = (file.content_type or "").lower()
+        suffix = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}.get(content_type, "")
+        if not suffix:
+            raise HTTPException(422, "截图仅支持 PNG、JPEG、WebP 或 GIF")
+    relative = Path(pack_id) / f"{evidence_id}{suffix}"
     target = _safe_path(EVIDENCE_DIR, relative.as_posix())
     if target is None:
         raise HTTPException(400, "Unsafe evidence path")

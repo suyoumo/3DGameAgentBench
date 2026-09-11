@@ -1,4 +1,4 @@
-"""Fail-closed ownership for authoring subprocess trees on every platform."""
+"""Fail-closed ownership for runtime subprocess trees on every platform."""
 
 import asyncio
 import ctypes
@@ -23,6 +23,7 @@ class OwnedProcessSpec:
     wall_timeout_seconds: int = 3600
     log_max_bytes: int = 24576
     log_max_lines: int = 200
+    stream_limit: int = 64 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,13 +57,12 @@ class OwnedProcessTree:
             job, self._job = self._job, None
             await asyncio.to_thread(_close_handle, job)
         elif os.name != "nt":
-            if self.process.returncode is None:
-                for sig in (signal.SIGTERM, signal.SIGKILL):
-                    try:
-                        os.killpg(self.process.pid, sig)
-                    except ProcessLookupError:
-                        pass
-                    await asyncio.sleep(0.1)
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                try:
+                    os.killpg(self.process.pid, sig)
+                except ProcessLookupError:
+                    break
+                await asyncio.sleep(0.1)
         else:
             raise RuntimeError("unowned Windows process tree")
         try:
@@ -154,6 +154,7 @@ async def start_owned_process(spec: OwnedProcessSpec) -> OwnedProcessTree:
     kwargs = {
         "cwd": str(spec.cwd), "env": spec.env, "stdin": asyncio.subprocess.PIPE,
         "stdout": asyncio.subprocess.PIPE, "stderr": asyncio.subprocess.PIPE,
+        "limit": spec.stream_limit,
     }
     if os.name != "nt":
         process = await asyncio.create_subprocess_exec(

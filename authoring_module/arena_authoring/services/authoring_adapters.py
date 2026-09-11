@@ -105,6 +105,40 @@ def _default_isolation_report(spec: AuthoringAdapterSpec) -> IsolationCapability
     return None
 
 
+def isolated_codex_environment(adapter_id: object, env: dict[str, str]) -> dict[str, str]:
+    """Give codex-family harness launches a plugin-free CODEX_HOME.
+
+    Codex loads interactive operator plugins (for example brainstorming skills
+    whose workflow waits for user approval) from its home directory. An
+    unattended arena turn must not follow those workflows, so evaluation
+    launches point CODEX_HOME at a sandbox home that carries only the shared
+    login credential. Operator-facing version probes keep the real home.
+    """
+    if not (isinstance(adapter_id, str) and adapter_id.startswith("codex")):
+        return env
+    # Absolute on purpose: the child runs with its own workspace cwd, so a
+    # relative CODEX_HOME would resolve against the workspace and fail.
+    home = (settings.sandbox_dir / "codex-home").resolve()
+    credential = Path.home() / ".codex" / "auth.json"
+    link = home / "auth.json"
+    try:
+        home.mkdir(parents=True, exist_ok=True)
+        if credential.is_file():
+            try:
+                if link.is_symlink() or link.exists():
+                    link.unlink()
+                link.symlink_to(credential)
+            except OSError:
+                # Windows without symlink privilege cannot link the credential.
+                # Fall back to copying it; a copy can go stale after a token
+                # refresh, so re-copy on every launch when the bytes differ.
+                if not link.is_file() or link.read_bytes() != credential.read_bytes():
+                    shutil.copy2(credential, link)
+    except OSError:
+        return env
+    return {**env, "CODEX_HOME": str(home)}
+
+
 def registered_authoring_adapters() -> tuple[AuthoringAdapterSpec, ...]:
     configured = (*AUTHORING_ADAPTER_SPECS, *load_authoring_adapter_specs(settings.authoring_adapter_config))
     dynamic = dict(_dynamic_model_specs)

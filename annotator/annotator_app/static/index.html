@@ -88,8 +88,10 @@
                         <button type="button" data-recorder-command="record" disabled>开始单点评分录制</button>
                         <button type="button" data-recorder-command="session" disabled>开始整场录制</button>
                         <button type="button" data-recorder-command="pause" hidden disabled>暂停</button>
-                        <button type="button" data-recorder-command="shot" disabled>截图</button>
+                        <button type="button" data-recorder-command="shot" disabled>自动截图</button>
+                        <button id="annotation-manual-shot-btn" type="button" disabled>手动上传截图</button><input id="annotation-manual-shot" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
                         <button id="annotation-upload-retry" type="button" hidden>重试失败上传</button>
+                        <strong id="annotation-evidence-target" class="annotation-evidence-target">当前取证目标：请先选择评分点</strong>
                         <span data-recorder-status>加载游戏后可录制；工具条不会遮挡游戏画面。</span>
                     </div>
                     <section id="annotation-session-panel" class="annotation-session-panel">
@@ -126,10 +128,16 @@
                 </div>
                 <aside class="annotation-scoring">
                     <section class="annotation-round-picker"><h3>选择轮次</h3><div id="annotation-rounds" class="annotation-rounds"></div></section>
-                    <details id="annotation-round-prompt" class="annotation-round-prompt"><summary><strong>本轮原始需求（怎么玩 / 这一轮怎么设计）</strong><span>展开全文</span></summary><pre id="annotation-round-prompt-text">请选择轮次。</pre></details>
+                    <details id="annotation-round-prompt" class="annotation-round-prompt"><summary><strong>本轮原始需求（怎么玩 / 这一轮怎么设计）</strong><span>展开全文</span></summary><div class="annotation-prompt-toolbar"><button id="annotation-prompt-copy-btn" type="button" disabled>📋 复制 Prompt</button></div><pre id="annotation-round-prompt-text">请选择轮次。</pre></details>
                     <div class="annotation-score-head">
-                        <h3>本轮评分点</h3><button id="annotation-next-incomplete" type="button">下一个未完成 ↓</button>
+                        <h3>本轮评分点</h3><button id="annotation-next-incomplete" type="button">下一个未完成 ↓</button><button id="annotation-suggest-points-btn" type="button">💡 建议评分点</button>
                         <span id="annotation-round-progress"></span>
+                    </div>
+                    <div id="annotation-suggest-panel" class="annotation-suggest-panel" hidden>
+                        <div class="annotation-suggest-head"><strong>建议新增评分点</strong><button id="annotation-suggest-close" type="button">✕</button></div>
+                        <p class="annotation-suggest-hint">基于本轮 Prompt 分析，以下是可能未被覆盖但值得补充的评分点。勾选后点击添加，新增的评分点可录制证据并参与导出。</p>
+                        <div id="annotation-suggest-list" class="annotation-suggest-list"></div>
+                        <div class="annotation-suggest-actions"><button id="annotation-suggest-add-selected" type="button" class="primary" disabled>添加所选评分点</button><button id="annotation-suggest-regenerate" type="button">重新分析</button></div>
                     </div>
                     <p id="annotation-round-next" class="annotation-round-next">请选择轮次并逐项评分。</p>
                     <div id="annotation-points"><p class="loading">请选择轮次。</p></div>

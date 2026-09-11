@@ -1,6 +1,7 @@
 import asyncio
 import io
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -138,11 +139,15 @@ class AuthoringBatchCliTests(unittest.TestCase):
                 authoring_batch_cli,
                 "_wait_for_terminal",
                 new=AsyncMock(return_value=_batch("completed")),
-            ) as wait:
+            ) as wait, patch.object(
+                authoring_batch_cli.authoring_results,
+                "materialize_batch_results",
+                new=AsyncMock(return_value=[Path("/tmp/OUTPUT_DATA/game/adapter/batch-1")]),
+            ) as materialize:
                 code = await authoring_batch_cli._command_import(args, output)
-                return code, start, wait
+                return code, start, wait, materialize
 
-        code, start, wait = asyncio.run(exercise())
+        code, start, wait, materialize = asyncio.run(exercise())
 
         self.assertEqual(code, 0)
         request = start.await_args.args[1]
@@ -152,7 +157,60 @@ class AuthoringBatchCliTests(unittest.TestCase):
         self.assertEqual(request.through_round, 1)
         wait.assert_awaited_once()
         self.assertFalse(wait.await_args.kwargs["quiet"])
+        materialize.assert_awaited_once()
         self.assertIn("Batch batch-1 started with 1 targets.", output.getvalue())
+        self.assertIn(f"Result: {Path('/tmp/OUTPUT_DATA/game/adapter/batch-1')}", output.getvalue())
+
+    def test_import_ctrl_c_stops_runners_and_finalizes_batch(self):
+        args = SimpleNamespace(
+            root_path="C:/prompts",
+            parser=None,
+            harnesses=["geminicli+default"],
+            games=[],
+            concurrency=1,
+            through_round=None,
+        )
+
+        async def exercise():
+            with patch.object(authoring_batch_cli, "async_session", _sessions), patch.object(
+                authoring_batch_cli.authoring_batch,
+                "start_batch",
+                new=AsyncMock(return_value=_batch("queued")),
+            ), patch.object(
+                authoring_batch_cli,
+                "_wait_for_terminal",
+                new=AsyncMock(side_effect=asyncio.CancelledError),
+            ), patch.object(
+                authoring_batch_cli.authoring_batch,
+                "cancel_batch",
+                new=AsyncMock(),
+            ) as cancel, patch.object(
+                authoring_batch_cli.authoring_batch,
+                "shutdown_batches",
+                new=AsyncMock(),
+            ) as shutdown_batches, patch.object(
+                authoring_batch_cli.authoring_execution,
+                "shutdown_authoring_execution",
+                new=AsyncMock(),
+            ) as shutdown_execution, patch.object(
+                authoring_batch_cli.authoring_batch,
+                "finalize_batch_cancellation",
+                new=AsyncMock(),
+            ) as finalize, patch.object(
+                authoring_batch_cli.authoring_results,
+                "materialize_batch_results",
+                new=AsyncMock(return_value=[]),
+            ) as materialize:
+                with self.assertRaises(asyncio.CancelledError):
+                    await authoring_batch_cli._command_import(args, io.StringIO())
+                return cancel, shutdown_batches, shutdown_execution, finalize, materialize
+
+        cancel, shutdown_batches, shutdown_execution, finalize, materialize = asyncio.run(exercise())
+        cancel.assert_awaited_once()
+        shutdown_batches.assert_awaited_once()
+        shutdown_execution.assert_awaited_once()
+        finalize.assert_awaited_once()
+        materialize.assert_awaited_once()
 
 
 if __name__ == "__main__":

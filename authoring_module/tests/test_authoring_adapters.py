@@ -12,7 +12,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from arena_authoring.config import AuthoringAdapterSpec
 from arena_authoring.schemas import AuthoringLaneSetupRequest
@@ -37,6 +37,88 @@ def _spec(*, adapter_id="fixture", kind="built_in"):
 
 
 class AuthoringAdapterTests(unittest.TestCase):
+    @staticmethod
+    def _fake_credential_home(root: Path) -> Path:
+        credential = root / ".codex" / "auth.json"
+        credential.parent.mkdir(parents=True)
+        credential.write_text('{"token": "fixture"}', encoding="utf-8")
+        return credential
+
+    def test_isolated_codex_environment_points_codex_at_plugin_free_home(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            credential = self._fake_credential_home(root)
+            sandbox = root / "sandbox"
+            with patch.object(authoring_adapters.settings, "sandbox_dir", sandbox), patch.object(
+                Path, "home", return_value=root
+            ):
+                isolated = authoring_adapters.isolated_codex_environment(
+                    "codex+gpt-6-astra", {"PATH": "/usr/bin"}
+                )
+                # Idempotent: a second launch must not break on the stale link.
+                isolated = authoring_adapters.isolated_codex_environment(
+                    "codex+gpt-6-astra", isolated
+                )
+            home = (sandbox / "codex-home").resolve()
+            self.assertEqual(isolated["CODEX_HOME"], str(home))
+            self.assertEqual(isolated["PATH"], "/usr/bin")
+            self.assertTrue(home.is_dir())
+            link = home / "auth.json"
+            # Symlink is preferred; platforms without the privilege (plain
+            # Windows) transparently take the copy fallback instead.
+            if link.is_symlink():
+                self.assertEqual(link.resolve(), credential.resolve())
+            else:
+                self.assertEqual(link.read_bytes(), credential.read_bytes())
+            self.assertFalse((home / "plugins").exists())
+
+    def test_isolated_codex_environment_copies_credential_when_symlink_unavailable(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            credential = self._fake_credential_home(root)
+            sandbox = root / "sandbox"
+
+            def isolated_launch():
+                with patch.object(authoring_adapters.settings, "sandbox_dir", sandbox), patch.object(
+                    Path, "home", return_value=root
+                ), patch.object(Path, "symlink_to", side_effect=OSError("privilege required")):
+                    return authoring_adapters.isolated_codex_environment("codex+fixture", {})
+
+            isolated = isolated_launch()
+            home = (sandbox / "codex-home").resolve()
+            self.assertEqual(isolated["CODEX_HOME"], str(home))
+            copy = home / "auth.json"
+            self.assertFalse(copy.is_symlink())
+            self.assertEqual(copy.read_bytes(), credential.read_bytes())
+            # A rotated token must be re-copied on the next launch.
+            credential.write_text('{"token": "rotated"}', encoding="utf-8")
+            isolated_launch()
+            self.assertEqual(copy.read_bytes(), credential.read_bytes())
+
+    def test_isolated_codex_environment_resolves_relative_sandbox_dir(self):
+        # The child codex process runs with the round workspace as its cwd, so
+        # CODEX_HOME must never inherit a relative sandbox path.
+        with tempfile.TemporaryDirectory() as temporary:
+            previous = os.getcwd()
+            os.chdir(temporary)
+            self.addCleanup(os.chdir, previous)
+            with patch.object(authoring_adapters.settings, "sandbox_dir", Path("./sandbox")):
+                isolated = authoring_adapters.isolated_codex_environment(
+                    "codex+gpt-6-astra", {}
+                )
+            code_home = Path(isolated["CODEX_HOME"])
+            self.assertTrue(code_home.is_absolute())
+            self.assertEqual(code_home, Path(temporary).resolve() / "sandbox" / "codex-home")
+            self.assertTrue(code_home.is_dir())
+
+    def test_isolated_codex_environment_ignores_other_families(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            with patch.object(authoring_adapters.settings, "sandbox_dir", Path(temporary)):
+                for adapter_id in ("opencode+glm-5.2", "kimi+kimi-k3", "cursor+default"):
+                    env = authoring_adapters.isolated_codex_environment(adapter_id, {"PATH": "/usr/bin"})
+                    self.assertEqual(env, {"PATH": "/usr/bin"})
+                self.assertNotIn("CODEX_HOME", authoring_adapters.isolated_codex_environment(None, {}))
+
     def _probe_spec(self, payload: str):
         return replace(_spec(), version_probe_argv=("-c", payload))
 
@@ -58,13 +140,18 @@ class AuthoringAdapterTests(unittest.TestCase):
         from arena_authoring.services import owned_process
 
         class CompletedProcess:
+            pid = 123
             returncode = 0
 
             async def wait(self):
                 return self.returncode
 
         tree = owned_process.OwnedProcessTree(CompletedProcess())
-        with patch.object(owned_process, "os", SimpleNamespace(name="posix")):
+        with patch.object(
+            owned_process,
+            "os",
+            SimpleNamespace(name="posix", killpg=Mock(side_effect=ProcessLookupError)),
+        ):
             asyncio.run(tree.terminate_and_reap())
 
     def test_timed_probe_terminates_complete_descendant_tree(self):

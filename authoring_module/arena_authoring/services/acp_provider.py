@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import json
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from acp import PROTOCOL_VERSION, connect_to_agent, text_block
 from acp.schema import ClientCapabilities, Implementation
@@ -21,6 +21,7 @@ from arena_authoring.services.acp_runtime import (
     write_session_id as _write_session_id,
 )
 
+from arena_authoring.services.capacity_backoff import matches_capacity_message
 from arena_authoring.services.owned_process import OwnedProcessSpec, OwnedProcessTree, start_owned_process
 
 
@@ -50,6 +51,9 @@ class _AcpSession:
         workspace: Path,
         adapter_identity: str,
         round_position: int,
+        continuity_mode: str,
+        previous_session_id: str | None = None,
+        reconstruction_reason: str | None = None,
     ) -> None:
         self.tree = tree
         self.client = client
@@ -58,6 +62,9 @@ class _AcpSession:
         self.workspace = workspace.resolve()
         self.adapter_identity = adapter_identity
         self.round_position = round_position
+        self.continuity_mode = continuity_mode
+        self.previous_session_id = previous_session_id
+        self.reconstruction_reason = reconstruction_reason
         self.stderr_reader: asyncio.Task | None = None
         self.closed = False
 
@@ -86,6 +93,28 @@ class _AcpSession:
 
 
 _SESSIONS: dict[str, _AcpSession] = {}
+
+
+def _resume_session_id(
+    state_directory: Path,
+    adapter_identity: str,
+    round_position: int,
+    *,
+    resume_interrupted: bool,
+) -> str | None:
+    if resume_interrupted:
+        saved = _read_session_id(
+            state_directory,
+            adapter_identity,
+            round_position,
+        )
+        if saved is not None:
+            return saved
+    return _read_session_id(
+        state_directory,
+        adapter_identity,
+        round_position - 1,
+    )
 
 
 async def _start_session(
@@ -123,34 +152,36 @@ async def _start_session(
             client_capabilities=ClientCapabilities(),
             client_info=Implementation(name="threejs-arena", title="Three.js Arena", version="0.1.0"),
         )
-        saved_session_id = None
-        if resume_interrupted and not fresh_session:
-            saved_session_id = _read_session_id(
+        saved_session_id = (
+            None
+            if fresh_session
+            else _resume_session_id(
                 state_directory,
                 adapter_identity,
                 round_position,
+                resume_interrupted=resume_interrupted,
             )
-        if saved_session_id is None and not fresh_session:
-            saved_session_id = _read_session_id(
-                state_directory,
-                adapter_identity,
-                round_position - 1,
-            )
+        )
         if saved_session_id is not None:
             capabilities = initialized.agent_capabilities
             if capabilities is None or not capabilities.load_session:
                 raise AcpProviderError("acp_session_resume_unsupported")
-            response = await connection.load_session(
-                cwd=str(workspace.resolve()),
-                session_id=saved_session_id,
-                mcp_servers=[],
-            )
+            try:
+                response = await connection.load_session(
+                    cwd=str(workspace.resolve()),
+                    session_id=saved_session_id,
+                    mcp_servers=[],
+                )
+            except Exception as error:
+                raise AcpProviderError("acp_session_load_failed") from error
             session_id = saved_session_id
+            continuity_mode = "native_resumed"
         else:
             if round_position != 1 and not fresh_session:
                 raise AcpProviderError("acp_session_missing")
             response = await connection.new_session(cwd=str(workspace.resolve()), mcp_servers=[])
             session_id = response.session_id
+            continuity_mode = "native_started"
         await _configure_session(connection, session_id, response, model_id, mode_id)
         _write_session_id(
             state_directory,
@@ -166,6 +197,12 @@ async def _start_session(
             workspace=workspace,
             adapter_identity=adapter_identity,
             round_position=round_position - 1,
+            continuity_mode=continuity_mode,
+            previous_session_id=(
+                saved_session_id
+                if continuity_mode == "native_resumed"
+                else None
+            ),
         )
 
         async def drain_stderr() -> None:
@@ -218,12 +255,27 @@ async def run_round(
     on_handle: Callable[[AcpRunHandle | None], None],
     resume_interrupted: bool = False,
     fresh_session: bool = False,
+    forced_reconstruction_reason: str | None = None,
+    allow_session_reconstruction: bool = False,
+    reconstruction_prompt: str | None = None,
+    on_reconstruction: Callable[[str], Awaitable[None]] | None = None,
 ) -> str:
     """Send one prompt on the Lane's live native ACP conversation."""
     key = str(state_directory.resolve())
     session = _SESSIONS.get(key)
+    forced_previous_session_id = None
     try:
         if fresh_session:
+            forced_previous_session_id = (
+                session.session_id
+                if session is not None
+                else _resume_session_id(
+                    state_directory,
+                    adapter_identity,
+                    round_position,
+                    resume_interrupted=True,
+                )
+            )
             if session is not None:
                 _SESSIONS.pop(key, None)
                 await session.close()
@@ -243,22 +295,79 @@ async def run_round(
             await session.close()
             session = None
         if session is None:
-            session = await _start_session(
-                binary=binary,
-                argv=argv,
-                workspace=workspace,
-                state_directory=state_directory,
-                env=env,
-                round_position=round_position,
-                adapter_identity=adapter_identity,
-                model_id=model_id,
-                mode_id=mode_id,
-                wall_timeout_seconds=wall_timeout_seconds,
-                log_max_bytes=log_max_bytes,
-                resume_interrupted=resume_interrupted,
-                fresh_session=fresh_session,
+            previous_session_id = (
+                None
+                if fresh_session
+                else _resume_session_id(
+                    state_directory,
+                    adapter_identity,
+                    round_position,
+                    resume_interrupted=resume_interrupted,
+                )
             )
+            try:
+                session = await _start_session(
+                    binary=binary,
+                    argv=argv,
+                    workspace=workspace,
+                    state_directory=state_directory,
+                    env=env,
+                    round_position=round_position,
+                    adapter_identity=adapter_identity,
+                    model_id=model_id,
+                    mode_id=mode_id,
+                    wall_timeout_seconds=wall_timeout_seconds,
+                    log_max_bytes=log_max_bytes,
+                    resume_interrupted=resume_interrupted,
+                    fresh_session=fresh_session,
+                )
+            except AcpProviderError as error:
+                if (
+                    not allow_session_reconstruction
+                    or error.code not in {
+                        "acp_session_load_failed",
+                        "acp_session_missing",
+                        "acp_session_resume_unsupported",
+                    }
+                ):
+                    raise
+                if on_reconstruction is not None:
+                    await on_reconstruction(error.code)
+                _clear_session_state(state_directory)
+                session = await _start_session(
+                    binary=binary,
+                    argv=argv,
+                    workspace=workspace,
+                    state_directory=state_directory,
+                    env=env,
+                    round_position=round_position,
+                    adapter_identity=adapter_identity,
+                    model_id=model_id,
+                    mode_id=mode_id,
+                    wall_timeout_seconds=wall_timeout_seconds,
+                    log_max_bytes=log_max_bytes,
+                    resume_interrupted=False,
+                    fresh_session=True,
+                )
+                session.continuity_mode = "session_reconstructed"
+                session.previous_session_id = previous_session_id
+                session.reconstruction_reason = error.code
             _SESSIONS[key] = session
+            if forced_reconstruction_reason is not None:
+                session.continuity_mode = "session_reconstructed"
+                session.previous_session_id = forced_previous_session_id
+                session.reconstruction_reason = forced_reconstruction_reason
+        else:
+            session.continuity_mode = "native_continued"
+            session.previous_session_id = session.session_id
+            session.reconstruction_reason = None
+        on_event({
+            "type": "arena_session_continuity",
+            "mode": session.continuity_mode,
+            "session_id": session.session_id,
+            "previous_session_id": session.previous_session_id,
+            "reason": session.reconstruction_reason,
+        })
         turn_error = None
 
         def record_event(event: dict) -> None:
@@ -269,8 +378,9 @@ async def run_round(
             if event.get("type") == "acp_session_update" and isinstance(update, dict):
                 content = update.get("content") or {}
                 if isinstance(content, dict) and content.get("type") == "text":
+                    text = content.get("text")
                     try:
-                        payload = json.loads(content.get("text", ""))
+                        payload = json.loads(text)
                     except (ValueError, TypeError):
                         payload = None
                     if isinstance(payload, dict) and payload.get("type") == "error":
@@ -282,13 +392,30 @@ async def run_round(
                                 if isinstance(message, str) and "requires a newer version of Codex" in message
                                 else "process_failed"
                             )
+                    elif (
+                        turn_error is None
+                        and update.get("sessionUpdate") == "agent_message_chunk"
+                        and matches_capacity_message(text)
+                    ):
+                        # Capacity exhaustion arrives as a plain agent message,
+                        # not a JSON error payload.
+                        turn_error = "model_at_capacity"
             on_event(event)
 
         session.client.set_event_sink(record_event)
         handle = AcpRunHandle(session)
         on_handle(handle)
         result = await asyncio.wait_for(
-            session.connection.prompt(session_id=session.session_id, prompt=[text_block(prompt)]),
+            session.connection.prompt(
+                session_id=session.session_id,
+                prompt=[text_block(
+                    prompt
+                    if forced_reconstruction_reason is not None
+                    else reconstruction_prompt
+                    if session.continuity_mode == "session_reconstructed" and reconstruction_prompt is not None
+                    else prompt
+                )],
+            ),
             timeout=wall_timeout_seconds,
         )
         on_event({

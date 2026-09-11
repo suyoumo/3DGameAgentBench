@@ -34,10 +34,12 @@ from arena_authoring.models import (
     AuthoringRoundAttempt,
 )
 from arena_authoring.config import SESSION_EXECUTION_MODES, settings
-from arena_authoring.services import acp_provider, authoring_adapters, authoring_checkpoints, authoring_lanes, authoring_sessions, browser_preflight, cursor_cloud
+from arena_authoring.services import acp_provider, authoring_adapters, authoring_checkpoints, authoring_lanes, authoring_sessions, browser_preflight, capacity_backoff, cursor_cloud
 from arena_authoring.services.harness_invocation import resolve_command
 from arena_authoring.services.owned_process import OwnedProcessSpec, OwnedProcessTree, start_owned_process
 from arena_authoring.services.token_usage import export_token_usage
+
+ORPHAN_RESUMABLE_EXECUTION_MODES = SESSION_EXECUTION_MODES - {"cursor_cloud"}
 
 
 class AuthoringExecutionError(ValueError):
@@ -407,6 +409,11 @@ async def _prompt_with_history(
             "assets are the single product that every later round will continue modifying in place.",
             "Do not create per-round copies such as rounds/cp1/index.html; Arena snapshots the workspace",
             "after the turn completes.",
+            "This is an unattended execution and implementation is already authorized. Do not enter plan",
+            "mode, ask for confirmation, or stop after describing a plan. Use the file tools now and do not",
+            "finish the turn until a complete runnable index.html exists in the workspace root.",
+            "Do not paste the implementation into your response: response text is discarded. Only changes",
+            "made through file-writing tools are retained and counted as completing this task.",
             "",
             "# Current round 1 task",
             "",
@@ -485,6 +492,7 @@ def _snapshot_invocation(
     if workspace.is_symlink() or not workspace.is_dir():
         raise AuthoringExecutionError("workspace_invalid")
     env = {key: os.environ[key] for key in allowlist if key in os.environ}
+    env = authoring_adapters.isolated_codex_environment(snapshot.get("id"), env)
     session_id_flag = snapshot.get("session_id_flag")
     if native_session_id is not None:
         if not isinstance(session_id_flag, str) or not session_id_flag:
@@ -536,15 +544,34 @@ def _snapshot_invocation(
     return binary, list(argv), resolved.env, resolved.stdin_payload
 
 
-def _interrupted_continuation_prompt(original_prompt: str) -> str:
-    return "\n".join((
+def _interrupted_continuation_prompt(
+    original_prompt: str,
+    terminal_reason: str | None = None,
+) -> str:
+    repair_instruction = {
+        "index_missing": (
+            "The previous turn ended without creating index.html. Stop investigating or planning: "
+            "your next tool call must create index.html. Do not use read, search, shell, or planning tools "
+            "until index.html exists; then verify it before finishing."
+        ),
+        "shared_product_unchanged": (
+            "The previous turn did not change the shared product. Stop investigating or planning: "
+            "modify index.html with a file-writing tool immediately and verify the change before finishing."
+        ),
+    }.get(terminal_reason)
+    lines = [
         "The previous turn was interrupted. Continue that same turn from the current native session and workspace.",
         "Do not repeat work that is already complete. If the earlier request was not received, complete it now.",
+    ]
+    if repair_instruction:
+        lines.append(repair_instruction)
+    lines.extend((
         "",
         "# Original turn request",
         "",
         original_prompt,
     ))
+    return "\n".join(lines)
 
 
 def _accepted_turn_continuation_prompt() -> str:
@@ -733,6 +760,30 @@ def _round_history_state(root: Path) -> list[tuple[str, int, str]] | None:
     if not rounds.exists():
         return []
     return _tree_state(rounds)
+
+
+def _strip_round_history(workspace: Path, attempt_id: str) -> None:
+    """Archive model-created ``rounds/`` copies out of the workspace before validation.
+
+    Some authoring models mirror the product into ``rounds/cp1/`` despite the
+    contract; the root product itself is unaffected, so with
+    ``ARENA_STRIP_ROUND_HISTORY`` set the copies are moved next to the
+    workspace (kept for audit) instead of failing the attempt as
+    ``shared_product_forked``. Off by default: the shared-product hash already
+    excludes ``rounds/``, so stripping changes no other validation outcome.
+    """
+    if os.environ.get("ARENA_STRIP_ROUND_HISTORY", "").strip().lower() not in {"1", "true", "yes"}:
+        return
+    rounds = workspace / "rounds"
+    if not rounds.exists():
+        return
+    archive = workspace.parent / "round-history-archive"
+    archive.mkdir(parents=True, exist_ok=True)
+    target = archive / f"{attempt_id or uuid.uuid4().hex}"
+    try:
+        shutil.move(str(rounds), str(target))
+    except OSError:
+        shutil.rmtree(rounds, ignore_errors=True)
 
 
 def _promote_workspace(workspace: Path, replacement: Path) -> None:
@@ -981,8 +1032,11 @@ async def _run_attempt(
     execution_mode: str,
     prompt: str,
     retry_prompt: str,
+    reconstruction_prompt: str,
     resume_interrupted: bool,
     fresh_session: bool,
+    forced_reconstruction_reason: str | None = None,
+    allow_session_reconstruction: bool,
     session_branch_id: str,
     state_directory: Path,
     adapter_identity: str,
@@ -1033,6 +1087,22 @@ async def _run_attempt(
         if execution_mode in SESSION_EXECUTION_MODES:
             authoring_sessions.rebase(state_directory, lane_id)
 
+    async def restore_for_session_reconstruction(_reason: str) -> None:
+        predecessor = None
+        if predecessor_checkpoint_id is not None:
+            async with sessions() as rollback_db:
+                predecessor = await rollback_db.scalar(select(AuthoringCheckpoint).where(
+                    AuthoringCheckpoint.id == predecessor_checkpoint_id,
+                    AuthoringCheckpoint.lane_id == lane_id,
+                    AuthoringCheckpoint.publish_state == "ready",
+                ))
+            if predecessor is None:
+                raise AuthoringExecutionError("predecessor_missing")
+        if predecessor is not None:
+            _restore_checkpoint(workspace, checkpoints, predecessor, seed=True)
+        elif round_position == 1:
+            _reset_workspace(workspace)
+
     try:
         full_log_path.parent.mkdir(parents=True, exist_ok=True)
         full_log = full_log_path.open("x", encoding="utf-8", newline="\n")
@@ -1071,12 +1141,10 @@ async def _run_attempt(
             payload = {
                 "type": "arena_retry",
                 "retry_number": retry_number,
-                "retry_limit": (
-                    settings.authoring_attempt_retry_count
-                    if retry_limit is None else retry_limit
-                ),
                 "reason": reason,
             }
+            if retry_limit is not None:
+                payload["retry_limit"] = retry_limit
             if delay_seconds is not None:
                 payload["delay_seconds"] = round(max(0.0, float(delay_seconds)), 3)
             if details:
@@ -1128,7 +1196,9 @@ async def _run_attempt(
             def set_acp(handle: acp_provider.AcpRunHandle | None) -> None:
                 live.acp = handle
 
-            for retry_number in range(settings.authoring_attempt_retry_count + 1):
+            retry_number = 0
+            capacity_retries = 0
+            while True:
                 try:
                     await acp_provider.run_round(
                         binary=binary,
@@ -1137,7 +1207,7 @@ async def _run_attempt(
                         state_directory=state_directory,
                         env=env,
                         prompt=(
-                            prompt if retry_number == 0
+                            prompt if retry_number == 0 and capacity_retries == 0
                             else _accepted_turn_continuation_prompt() if prompt_accepted
                             else retry_prompt
                         ),
@@ -1149,18 +1219,50 @@ async def _run_attempt(
                         log_max_bytes=settings.authoring_log_max_bytes,
                         on_event=record_event,
                         on_handle=set_acp,
-                        resume_interrupted=resume_interrupted or retry_number > 0,
-                        fresh_session=fresh_session and retry_number == 0,
+                        resume_interrupted=resume_interrupted or retry_number > 0 or capacity_retries > 0,
+                        fresh_session=fresh_session and retry_number == 0 and capacity_retries == 0,
+                        forced_reconstruction_reason=(
+                            forced_reconstruction_reason
+                            if retry_number == 0 and capacity_retries == 0
+                            else None
+                        ),
+                        allow_session_reconstruction=allow_session_reconstruction,
+                        reconstruction_prompt=reconstruction_prompt,
+                        on_reconstruction=restore_for_session_reconstruction,
                     )
                     lines, line_count, byte_count, truncated = collector.finish()
                     result = (0, lines, line_count, byte_count, truncated)
                     set_output((lines, line_count, byte_count, truncated))
                     break
                 except acp_provider.AcpProviderError as error:
+                    if error.code == capacity_backoff.CAPACITY_ERROR_CODE:
+                        # Provider capacity outages retry on the ramp then
+                        # steady schedule, separate from the transport retry
+                        # budget, until the outage ends or the run is
+                        # cancelled manually.
+                        capacity_retries += 1
+                        delay = capacity_backoff.capacity_retry_delay(capacity_retries)
+                        capacity_backoff.announce_capacity_retry(
+                            scope=f"round {round_position}",
+                            adapter_id=adapter_identity,
+                            retry=capacity_retries,
+                            delay_seconds=delay,
+                        )
+                        await record_retry(capacity_retries, error.code, delay_seconds=delay)
+                        continue
+                    # Any non-capacity outcome means the provider was reached:
+                    # the next capacity incident starts a fresh backoff
+                    # sequence instead of continuing the count.
+                    capacity_retries = 0
                     if retry_number < settings.authoring_attempt_retry_count and error.code in {
                         "acp_request_failed", "wall_timeout",
                     }:
-                        await record_retry(retry_number + 1, error.code)
+                        retry_number += 1
+                        await record_retry(
+                            retry_number,
+                            error.code,
+                            retry_limit=settings.authoring_attempt_retry_count,
+                        )
                         continue
                     lines, line_count, byte_count, truncated = collector.finish()
                     result = (
@@ -1439,6 +1541,7 @@ async def _run_attempt(
             raise AuthoringExecutionError("wall_timeout")
         if exit_code != 0:
             raise AuthoringExecutionError("process_failed")
+        _strip_round_history(workspace, attempt_id)
         async with sessions() as db:
             if predecessor_checkpoint_id is not None:
                 predecessor = await db.scalar(select(AuthoringCheckpoint).where(
@@ -1603,6 +1706,7 @@ async def start_round_attempt(
     workspace_prepared: bool = False,
     resume_interrupted: bool = False,
     fresh_session: bool = False,
+    force_session_reconstruction: bool = False,
 ) -> dict:
     lane_set, lane = await _load_lane(db, draft_id, lane_set_id, lane_id)
     if lane_set.draft_revision != expected_draft_revision:
@@ -1624,20 +1728,55 @@ async def start_round_attempt(
     lane_snapshot = lane.adapter_snapshot_json if isinstance(lane.adapter_snapshot_json, dict) else {}
     history_in_session = lane_snapshot.get("execution_mode") in SESSION_EXECUTION_MODES
     resume_interrupted = resume_interrupted and history_in_session
+    force_session_reconstruction = (
+        force_session_reconstruction and resume_interrupted and history_in_session
+    )
     state_directory = _lane_state_path(lane_set.id, lane.ordinal)
     session_branch = (
         authoring_sessions.rebase(state_directory, lane.id)
-        if fresh_session and history_in_session
+        if (fresh_session or force_session_reconstruction) and history_in_session
         else authoring_sessions.load(state_directory, lane.id)
     )
-    replay_history = history_in_session and session_branch.replay_required and not resume_interrupted
+    replay_history = (
+        history_in_session
+        and session_branch.replay_required
+        and (not resume_interrupted or force_session_reconstruction)
+    )
     fresh_session = replay_history
     base_prompt = await _prompt_with_history(
         db, lane_set, lane.id, round_position,
         include_transcripts=not history_in_session or replay_history,
     )
-    retry_prompt = _interrupted_continuation_prompt(base_prompt)
+    reconstruction_prompt = (
+        base_prompt
+        if not history_in_session or replay_history
+        else await _prompt_with_history(
+            db,
+            lane_set,
+            lane.id,
+            round_position,
+            include_transcripts=True,
+        )
+    )
+    previous_attempt = await db.scalar(
+        select(AuthoringRoundAttempt)
+        .where(
+            AuthoringRoundAttempt.lane_id == lane.id,
+            AuthoringRoundAttempt.round_position == round_position,
+        )
+        .order_by(AuthoringRoundAttempt.attempt_ordinal.desc())
+        .limit(1)
+    )
+    retry_prompt = _interrupted_continuation_prompt(
+        base_prompt,
+        previous_attempt.terminal_reason if previous_attempt is not None else None,
+    )
     prompt = retry_prompt if resume_interrupted else base_prompt
+    forced_reconstruction_reason = (
+        f"repeated_{previous_attempt.terminal_reason}"
+        if force_session_reconstruction and previous_attempt is not None
+        else None
+    )
     ordinal = (await db.scalar(select(func.count(AuthoringRoundAttempt.id)).where(AuthoringRoundAttempt.lane_id == lane.id, AuthoringRoundAttempt.round_position == round_position))) + 1
     predecessor = (await db.scalar(select(AuthoringCheckpoint).where(AuthoringCheckpoint.lane_id == lane.id, AuthoringCheckpoint.round_position == round_position - 1))) if round_position > 1 else None
     workspace, checkpoints = _lane_paths(lane_set.id, lane.ordinal)
@@ -1718,8 +1857,11 @@ async def start_round_attempt(
         execution_mode=execution_mode,
         prompt=prompt,
         retry_prompt=retry_prompt,
+        reconstruction_prompt=reconstruction_prompt,
         resume_interrupted=resume_interrupted,
         fresh_session=fresh_session,
+        forced_reconstruction_reason=forced_reconstruction_reason,
+        allow_session_reconstruction=history_in_session and not fresh_session,
         session_branch_id=session_branch.id,
         state_directory=state_directory,
         adapter_identity=f"{lane.adapter_id}@{lane.adapter_version}",
@@ -1774,7 +1916,8 @@ async def retry_attempt(db: AsyncSession, draft_id: str, lane_set_id: str, attem
         or execution.next_round_position != attempt.round_position
     ):
         raise AuthoringExecutionError("stale_state")
-    resume_interrupted = attempt.status in {"timed_out", "interrupted"}
+    session_mode = (lane.adapter_snapshot_json or {}).get("execution_mode") in SESSION_EXECUTION_MODES
+    resume_interrupted = attempt.status in {"failed", "timed_out", "interrupted"} and session_mode
     recovery_failed = attempt.terminal_reason == "workspace_recovery_failed"
     if recovery_failed:
         workspace, checkpoints = _lane_paths(lane_set.id, lane.ordinal)
@@ -1797,21 +1940,31 @@ async def retry_attempt(db: AsyncSession, draft_id: str, lane_set_id: str, attem
         expected_draft_revision, expected_state_generation,
         workspace_prepared=resume_interrupted or recovery_failed,
         resume_interrupted=resume_interrupted,
-        fresh_session=recovery_failed and (lane.adapter_snapshot_json or {}).get("execution_mode") in SESSION_EXECUTION_MODES,
+        fresh_session=False,
     )
 
 
-async def resume_lane(db: AsyncSession, draft_id: str, lane_set_id: str, lane_id: str, expected_draft_revision: int, expected_state_generation: int) -> dict:
+async def resume_lane(
+    db: AsyncSession,
+    draft_id: str,
+    lane_set_id: str,
+    lane_id: str,
+    expected_draft_revision: int,
+    expected_state_generation: int,
+    *,
+    force_session_reconstruction: bool = False,
+) -> dict:
     lane_set, lane = await _load_lane(db, draft_id, lane_set_id, lane_id)
     execution = lane.execution
     if execution is None:
         raise AuthoringExecutionError("stale_state")
-    resume_interrupted = execution.status in {"timed_out", "interrupted"}
+    resume_interrupted = execution.status in {"failed", "timed_out", "interrupted"}
     return await start_round_attempt(
         db, draft_id, lane_set.id, lane.id, execution.next_round_position,
         expected_draft_revision, expected_state_generation,
         workspace_prepared=resume_interrupted,
         resume_interrupted=resume_interrupted,
+        force_session_reconstruction=force_session_reconstruction,
     )
 
 
@@ -2098,6 +2251,10 @@ async def recover_authoring_execution(db: AsyncSession) -> None:
             and latest_attempt is not None
             and latest_attempt.status == "failed"
             and latest_attempt.exit_code == 0
+            # Only repair pre-ledger records. Current attempts already restore
+            # their predecessor before recording a terminal failure, so
+            # republishing that workspace would silently advance old bytes.
+            and not latest_attempt.events
             and latest_attempt.terminal_reason in {"index_missing", "browser_validation_failed"}
             and (
                 latest_attempt.terminal_reason == "index_missing"
@@ -2113,15 +2270,24 @@ async def recover_authoring_execution(db: AsyncSession) -> None:
         )
         if recoverable_publication_attempt is not None:
             try:
-                # Refresh framework-provided offline dependencies before
-                # republishing a checkpoint produced before the current seed.
-                authoring_lanes.seed_lane_workspace(workspace)
+                # Refresh runner-owned dependencies without re-injecting the
+                # source bundle over the model-authored recovery candidate.
+                authoring_lanes.seed_lane_runtime(workspace)
                 checkpoint_id, manifest_sha, artifact_sha, entry_path, file_count = _publish_checkpoint(
                     workspace, checkpoints, recoverable_publication_attempt,
                 )
             except AuthoringExecutionError:
                 pass
             else:
+                if required is not None and artifact_sha == required.artifact_sha256:
+                    # An eventless legacy/imported record does not prove that
+                    # the workspace still contains this round's candidate.
+                    # Never advance the cursor by republishing its predecessor.
+                    authoring_checkpoints._remove_ineligible_final(
+                        checkpoints / f"cp-{recoverable_publication_attempt.round_position}-{recoverable_publication_attempt.id}",
+                        recoverable_publication_attempt,
+                    )
+                    continue
                 if recoverable_publication_attempt.terminal_reason == "browser_validation_failed":
                     from arena_authoring.services import zcode
 
@@ -2235,9 +2401,20 @@ async def recover_authoring_execution(db: AsyncSession) -> None:
                 await _append_event(db, attempt, "recovery_published", execution.state_generation, to_status="succeeded")
                 continue
             if attempt is not None and attempt.status in {"starting", "running", "publishing"}:
-                attempt.status, attempt.terminal_reason, attempt.finished_at = "interrupted", "interrupted", _now()
-                execution.status, execution.active_attempt_id, execution.state_generation = "interrupted", None, execution.state_generation + 1
-                await _append_event(db, attempt, "recovery_interrupted", execution.state_generation, to_status="interrupted", reason_code="interrupted")
+                execution_mode = (lane.adapter_snapshot_json or {}).get("execution_mode")
+                resumable = execution_mode in ORPHAN_RESUMABLE_EXECUTION_MODES
+                terminal_status = "interrupted" if resumable else "failed"
+                terminal_reason = "interrupted" if resumable else "runner_lost"
+                attempt.status, attempt.terminal_reason, attempt.finished_at = terminal_status, terminal_reason, _now()
+                execution.status, execution.active_attempt_id, execution.state_generation = terminal_status, None, execution.state_generation + 1
+                await _append_event(
+                    db,
+                    attempt,
+                    "recovery_interrupted" if resumable else "terminal",
+                    execution.state_generation,
+                    to_status=terminal_status,
+                    reason_code=terminal_reason,
+                )
     await db.commit()
 
 
@@ -2245,7 +2422,7 @@ async def recover_orphaned_attempt(
     db: AsyncSession,
     lane_id: str,
     attempt_id: str,
-) -> bool:
+) -> str | None:
     """Terminalize an active attempt whose detached runner no longer exists.
 
     Batch workers normally keep the live attempt in ``_LIVE_ATTEMPTS``.  A
@@ -2255,12 +2432,12 @@ async def recover_orphaned_attempt(
     treated those rows as healthy forever.  Reconcile only the requested lane
     and never touch an attempt still owned by this process.
 
-    A ready checkpoint is adopted as success; otherwise the attempt is marked
-    failed with ``runner_lost`` so its target releases the global worker slot.
-    The operation is idempotent and safe for a stale projection race.
+    A ready checkpoint is adopted as success. A safely resumable session is
+    interrupted; non-resumable work fails; durable cancellation is completed.
+    The returned disposition lets the batch worker choose whether to resume.
     """
     if not attempt_id or attempt_id in _LIVE_ATTEMPTS:
-        return False
+        return None
     result = await db.execute(
         select(AuthoringLane)
         .where(AuthoringLane.id == lane_id)
@@ -2269,16 +2446,16 @@ async def recover_orphaned_attempt(
     lane = result.scalar_one_or_none()
     execution = lane.execution if lane is not None else None
     if lane is None or execution is None or execution.active_attempt_id != attempt_id:
-        return False
+        return None
     if execution.status not in {"starting", "running", "publishing", "cancelling"}:
-        return False
+        return None
     attempt = await db.get(AuthoringRoundAttempt, attempt_id)
     if attempt is None or attempt.lane_id != lane_id or attempt.status not in {"starting", "running", "publishing", "cancelling"}:
-        return False
+        return None
     # Re-check after the database read to avoid claiming the narrow window in
     # which a newly launched attempt registers its live handle.
     if attempt_id in _LIVE_ATTEMPTS:
-        return False
+        return None
 
     checkpoint = await db.scalar(
         select(AuthoringCheckpoint).where(
@@ -2286,6 +2463,47 @@ async def recover_orphaned_attempt(
             AuthoringCheckpoint.publish_state == "ready",
         )
     )
+    cancellation_status = (
+        "cancelling"
+        if execution.status == "cancelling" or attempt.status == "cancelling"
+        else None
+    )
+    if cancellation_status is not None:
+        workspace, checkpoints = _lane_paths(lane.lane_set_id, lane.ordinal)
+        try:
+            if attempt.round_position == 1:
+                _reset_workspace(workspace)
+            else:
+                predecessor = await db.get(AuthoringCheckpoint, attempt.predecessor_checkpoint_id)
+                if (
+                    predecessor is None
+                    or predecessor.lane_id != lane.id
+                    or predecessor.round_position != attempt.round_position - 1
+                    or not _verify_checkpoint(checkpoints, predecessor)
+                ):
+                    raise AuthoringExecutionError("predecessor_missing")
+                _restore_checkpoint(workspace, checkpoints, predecessor, seed=True)
+            if (lane.adapter_snapshot_json or {}).get("execution_mode") in SESSION_EXECUTION_MODES:
+                authoring_sessions.rebase(_lane_state_path(lane.lane_set_id, lane.ordinal), lane.id)
+        except (AuthoringExecutionError, OSError):
+            return None
+        attempt.status = "cancelled"
+        attempt.terminal_reason = "cancelled"
+        attempt.finished_at = _now()
+        execution.status = "cancelled"
+        execution.active_attempt_id = None
+        execution.state_generation += 1
+        await _append_event(
+            db,
+            attempt,
+            "recovery_cancelled",
+            execution.state_generation,
+            from_status=cancellation_status,
+            to_status="cancelled",
+            reason_code="cancelled",
+        )
+        await db.commit()
+        return "cancelled"
     adopted = False
     if checkpoint is not None:
         _workspace, checkpoints = _lane_paths(lane.lane_set_id, lane.ordinal)
@@ -2309,23 +2527,26 @@ async def recover_orphaned_attempt(
             reason_code="runner_lost",
         )
     else:
-        attempt.status = "failed"
+        execution_mode = (lane.adapter_snapshot_json or {}).get("execution_mode")
+        resumable = execution_mode in ORPHAN_RESUMABLE_EXECUTION_MODES
+        terminal_status = "interrupted" if resumable else "failed"
+        attempt.status = terminal_status
         attempt.terminal_reason = "runner_lost"
         attempt.finished_at = _now()
-        execution.status = "failed"
+        execution.status = terminal_status
         execution.active_attempt_id = None
         execution.state_generation += 1
         await _append_event(
             db,
             attempt,
-            "terminal",
+            "recovery_interrupted" if resumable else "terminal",
             execution.state_generation,
             from_status=previous_status,
-            to_status="failed",
+            to_status=terminal_status,
             reason_code="runner_lost",
         )
     await db.commit()
-    return True
+    return "succeeded" if adopted else terminal_status
 
 
 def _attempt_projection(item: AuthoringRoundAttempt) -> dict:

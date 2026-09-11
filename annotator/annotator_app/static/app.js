@@ -3,7 +3,7 @@ let previewOrigin = `${window.location.protocol}//${window.location.hostname}:84
 const knownAnnotatorNames = new Set();
 let committedAnnotatorName = '';
 const TURN_LABEL = { build: '构建', add: '加需求', modify: '改需求', remove: '撤需求' };
-const GROUP_LABEL = { new: '新增', regression: '回归', absence: '缺席' };
+const GROUP_LABEL = { new: '新增', regression: '回归', absence: '缺席', suggested: '💡 建议新增' };
 
 function esc(value) {
     if (!value) return '';
@@ -397,9 +397,12 @@ function renderRecorderDock() {
     const session = dock.querySelector('[data-recorder-command="session"]');
     const pause = dock.querySelector('[data-recorder-command="pause"]');
     const shot = dock.querySelector('[data-recorder-command="shot"]');
+    const manualShot = document.getElementById('annotation-manual-shot-btn');
     record.disabled = !loaded || recorderState.recording_mode === 'session';
     session.disabled = !loaded || recorderState.recording_mode === 'point';
     shot.disabled = !loaded || !annotationState.activePoint;
+    manualShot.disabled = !annotationState.activePoint;
+    document.getElementById('annotation-evidence-target').textContent = `当前取证目标：${annotationState.activePoint || '请先选择评分点'}`;
     record.textContent = recorderState.recording_mode === 'point' ? '停止单点评分录制' : '开始单点评分录制';
     session.textContent = recorderState.recording_mode === 'session' ? '停止整场录制' : '开始整场录制';
     pause.hidden = !recorderState.recording; pause.disabled = !recorderState.recording;
@@ -536,7 +539,12 @@ function selectAnnotationRound(position) {
     annotationState.activePoint = null;
     renderAnnotationRounds();
     renderAnnotationPoints();
-    document.getElementById('annotation-round-prompt-text').textContent = annotationState.round.prompt || '本轮未提供原始需求文本。';
+    const promptText = annotationState.round.prompt || '本轮未提供原始需求文本。';
+    document.getElementById('annotation-round-prompt-text').textContent = promptText;
+    const copyBtn = document.getElementById('annotation-prompt-copy-btn');
+    if (copyBtn) copyBtn.disabled = !annotationState.round.prompt;
+    const suggestPanel = document.getElementById('annotation-suggest-panel');
+    if (suggestPanel) suggestPanel.hidden = true;
     if (previousPosition !== position) { resetAnnotationPreview(); closeClipEditor(); }
     renderSessionPanel();
     const title = `${annotationState.task.title} · ${annotationState.model.adapter_id} · 第 ${annotationState.round.number} 轮`;
@@ -952,6 +960,11 @@ function restorePointFocus(snapshot) {
     target?.focus({preventScroll:true});
     if (target?.setSelectionRange && snapshot.start != null) target.setSelectionRange(snapshot.start, snapshot.end);
 }
+function setPointValidation(pointId, message = '') {
+    const card = annotationEls.points.querySelector(`[data-point="${CSS.escape(pointId)}"]`);
+    const target = card?.querySelector('.annotation-point-validation');
+    if (target) target.textContent = message;
+}
 function renderAnnotationPoints() {
     if (!annotationState.round) return;
     const focusSnapshot = pointFocusSnapshot();
@@ -962,8 +975,8 @@ function renderAnnotationPoints() {
         const draft = loadNoteDraft(annotationState.round.position, point.point_id);
         const incomplete = row && !annotationVerdictComplete(row, key);
         const required = row && ['partial', 'fail', 'unknown'].includes(row.verdict);
-        return `<article class="annotation-point ${annotationState.activePoint === point.point_id ? 'active' : ''} ${incomplete ? 'incomplete' : ''}" data-point="${esc(point.point_id)}">
-            <div class="annotation-point-title"><span class="group-badge grp-${esc(point.category)}">${esc(GROUP_LABEL[point.category] || point.category)}</span><code>${esc(point.point_id)}</code>${incomplete ? '<span class="annotation-note-help visible">待补充</span>' : ''}</div>
+        return `<article class="annotation-point ${annotationState.activePoint === point.point_id ? 'active' : ''} ${incomplete ? 'incomplete' : ''} ${point.category === 'suggested' ? 'suggested-point' : ''}" data-point="${esc(point.point_id)}">
+            <div class="annotation-point-title"><span class="group-badge grp-${esc(point.category)}">${esc(GROUP_LABEL[point.category] || point.category)}</span><code>${esc(point.point_id)}</code>${point.category === 'suggested' ? '<span class="annotation-suggested-tag">建议新增</span>' : ''}${incomplete ? '<span class="annotation-note-help visible">待补充</span>' : ''}</div>
             <div class="annotation-point-copy"><b>怎么测</b>${esc(point.operation)}</div>
             <div class="annotation-point-copy"><b>通过标准</b>${esc(point.expected_result)}</div>
             <div class="annotation-verdict-buttons">
@@ -974,6 +987,7 @@ function renderAnnotationPoints() {
             </label>
             <textarea class="annotation-note ${required ? 'required' : ''}" rows="2" placeholder="${required ? '必填：具体描述现象、期望与出问题的步骤/功能点（至少 10 字）' : '备注草稿会立即保存在本机，可最后再选判定'}">${esc(draft?.note ?? row?.note ?? '')}</textarea>
             <p class="annotation-note-help ${required ? 'visible' : ''}">${['partial','fail'].includes(row?.verdict) ? `${row.verdict === 'partial' ? '部分通过' : '不通过'}还必须附一张截图或一段合格录屏。` : '无法判断必须选择原因类别并具体说明。'}</p>
+            <p class="annotation-point-validation" role="alert"></p>
             <div class="annotation-evidence">${evidenceHtml(key)}</div>
         </article>`;
     }).join('') || '<p class="loading">本轮没有评分点。</p>';
@@ -997,7 +1011,8 @@ function renderAnnotationPoints() {
             note.classList.toggle('required', ['partial', 'fail', 'unknown'].includes(verdict));
             if (['partial', 'fail', 'unknown'].includes(verdict) && !substantiveAnnotationNote(note.value)) {
                 note.classList.add('invalid');
-                annotationStatus('备注请具体描述：看到了什么现象、期望应该怎样、在哪一步/哪个功能点出问题', true);
+                const message = '备注请具体描述：看到了什么现象、期望应该怎样、在哪一步/哪个功能点出问题';
+                setPointValidation(card.dataset.point, message); annotationStatus(message, true);
                 note.focus();
                 return;
             }
@@ -1083,6 +1098,8 @@ async function continueAnnotation() {
     const subjective = document.getElementById('annotation-subjective-panel'); subjective.classList.add('highlight'); subjective.scrollIntoView({behavior: 'smooth'}); setTimeout(() => subjective.classList.remove('highlight'), 2500);
 }
 async function submitAnnotationVerdict(payload) {
+    const pointKey = annotationKey(payload.round_position, payload.scoring_point_id);
+    const wasComplete = annotationVerdictComplete(annotationState.verdicts.get(pointKey), pointKey);
     const row = await annotationJson(`${API}/api/annotation/verdict`, {
         method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload),
     });
@@ -1092,7 +1109,9 @@ async function submitAnnotationVerdict(payload) {
         renderAnnotationRounds(); renderAnnotationPoints(); bindAllAnnotationPopups();
         await updateAnnotationProgress();
         await updateSubjectiveObjectiveHint();
-        setTimeout(activateNextIncomplete, 80);
+        const becameComplete = !wasComplete && annotationVerdictComplete(row, pointKey);
+        if (becameComplete) setTimeout(activateNextIncomplete, 80);
+        else setActiveAnnotationPoint(payload.scoring_point_id);
     }
     return row;
 }
@@ -1102,19 +1121,23 @@ async function saveAnnotationVerdict(pointId, verdict, note, noteCategory = null
     const context = annotationContext();
     const key = annotationKey(context.round_position, pointId);
     if (['partial', 'fail', 'unknown'].includes(verdict) && !substantiveAnnotationNote(note)) {
-        return annotationStatus('备注请具体描述：看到了什么现象、期望应该怎样、在哪一步/哪个功能点出问题', true);
+        const message = '备注请具体描述：看到了什么现象、期望应该怎样、在哪一步/哪个功能点出问题';
+        setPointValidation(pointId, message); annotationStatus(message, true); return;
     }
     if (['partial', 'fail'].includes(verdict) && !(annotationState.evidence.get(key) || []).some(item => ['screenshot','video','inputlog'].includes(item.kind)) && !(annotationState.clips.get(key) || []).length) {
-        return annotationStatus(`${verdict === 'partial' ? '部分通过' : '不通过'}需要附一张截图或一段录屏说明问题`, true);
+        const message = `${verdict === 'partial' ? '部分通过' : '不通过'}需要附一张截图或一段录屏说明问题`;
+        setPointValidation(pointId, message); annotationStatus(message, true); return;
     }
     if (verdict === 'unknown' && !UNKNOWN_NOTE_CATEGORIES.includes(noteCategory)) {
-        return annotationStatus('无法判断必须选择原因类别。', true);
+        const message = '无法判断必须选择原因类别。'; setPointValidation(pointId, message); annotationStatus(message, true); return;
     }
     try {
         annotationStatus('正在保存…');
         await submitAnnotationVerdict({...context, scoring_point_id: pointId, annotator_name: annotator, verdict, note, note_category: noteCategory});
         annotationStatus('已自动保存');
-    } catch (error) { annotationStatus(`保存失败：${error.message}`, true); }
+    } catch (error) {
+        const message = `保存失败：${error.message}`; setPointValidation(pointId, message); annotationStatus(message, true);
+    }
 }
 async function updateAnnotationProgress() {
     const annotator = annotationAnnotator();
@@ -1172,6 +1195,18 @@ function evidenceForm(message, annotator) {
     form.append('file', message.blob, `${message.kind}.${suffix}`);
     return form;
 }
+async function uploadManualScreenshot(file) {
+    const pointId = annotationState.activePoint;
+    if (!pointId || !file) return annotationStatus('请先选择评分点，再上传系统截图。', true);
+    const input = document.getElementById('annotation-manual-shot');
+    const item = await uploadAnnotationEvidence({
+        type: 'annotation-evidence', kind: 'screenshot', blob: file, duration_ms: null,
+        context: {...annotationContext(), scoring_point_id: pointId},
+        request_id: `manual-shot-${Date.now()}`,
+    });
+    input.value = '';
+    if (item) annotationStatus(`手动截图已保存到评分点 ${pointId}`);
+}
 function xhrEvidenceUpload(message, annotator) {
     return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest(); xhr.open('POST', `${API}/api/annotation/evidence`);
@@ -1213,7 +1248,8 @@ async function uploadAnnotationEvidence(message, replyTarget = null) {
             bindAllAnnotationPopups();
         }
         if (replyTarget && !replyTarget.closed) replyTarget.postMessage({type: 'annotation-evidence-result', request_id: message.request_id, ok: true, item}, trustedPreviewOrigin());
-        annotationStatus('证据已保存'); return item;
+        const targetPoint = item.scoring_point_id === '__session__' ? '本轮整场录像' : `评分点 ${item.scoring_point_id}`;
+        annotationStatus(`${message.kind === 'screenshot' ? '截图' : '证据'}已保存到${targetPoint}`); return item;
     } catch (error) {
         failedEvidenceUploads.set(uploadId, {message, replyTarget, annotator}); updateEvidenceRetryButton();
         if (replyTarget && !replyTarget.closed) replyTarget.postMessage({type: 'annotation-evidence-result', request_id: message.request_id, ok: false, error: `${error.message}；可在主页面重试上传`}, trustedPreviewOrigin());
@@ -1349,6 +1385,7 @@ async function updateSubjectiveObjectiveHint() {
 function renderAnnotationSubjective() {
     const active = document.activeElement;
     const focusId = active?.id || null, focusDimension = active?.closest?.('[data-dimension]')?.dataset.dimension || null;
+    const focusShotModel = active?.matches?.('[data-shot-note]') ? active.closest('[data-model]')?.dataset.model : null;
     const caret = active?.selectionStart != null ? [active.selectionStart, active.selectionEnd] : null;
     const data = annotationState.subjective || emptySubjective();
     const task = annotationState.task;
@@ -1367,7 +1404,7 @@ function renderAnnotationSubjective() {
     const shotRows = models.map(model => {
         const shot = data.screenshots?.[model.model_build] || {};
         const options = annotationState.subjectiveEvidenceOptions.filter(item => item.model_build === model.model_build);
-        return `<div class="subjective-shot" data-model="${esc(model.model_build)}"><strong>${esc(model.adapter_id)}</strong><div>${shot.url ? `<a href="${esc(shot.url)}" target="_blank"><img src="${esc(shot.url)}" alt="${esc(model.adapter_id)} 代表截图"></a><br><a class="annotation-download" href="${esc(shot.url)}?download=true" download>下载截图</a>` : '<span class="annotation-no-evidence">尚未选择截图</span>'}<input type="file" accept="image/*" data-subjective-shot><select data-existing-shot><option value="">从已有截图证据选择</option>${options.map(item => `<option value="${esc(item.id)}">第 ${item.round_position + 1} 轮 · ${esc(item.scoring_point_id)}</option>`).join('')}</select></div><input data-shot-note value="${esc(shot.note || '')}" placeholder="截图简短说明"></div>`;
+        return `<div class="subjective-shot" data-model="${esc(model.model_build)}"><strong>${esc(model.adapter_id)}</strong><div>${shot.url ? `<a href="${esc(shot.url)}" target="_blank"><img src="${esc(shot.url)}" alt="${esc(model.adapter_id)} 代表截图"></a><br><a class="annotation-download" href="${esc(shot.url)}?download=true" download>下载截图</a>` : '<span class="annotation-no-evidence">尚未选择截图</span>'}<input type="file" accept="image/*" data-subjective-shot><select data-existing-shot><option value="">从已有截图证据选择</option>${options.map(item => `<option value="${esc(item.id)}">第 ${item.round_position + 1} 轮 · ${esc(item.scoring_point_id)}</option>`).join('')}</select></div><label><input id="subjective-shot-note-${esc(model.model_build)}" data-shot-note value="${esc(shot.note || '')}" placeholder="${shot.url ? '截图简短说明' : '请先选择或上传代表截图'}" ${shot.url ? '' : 'disabled'}><small class="subjective-shot-note-hint">${shot.url ? '说明会自动保存' : '选择截图后即可填写说明'}</small></label></div>`;
     }).join('');
     const conclusion = data.conclusion || {};
     form.innerHTML = `
@@ -1399,7 +1436,7 @@ function renderAnnotationSubjective() {
         annotationState.subjective.screenshots[row.dataset.model] = {...selected, note: row.querySelector('[data-shot-note]').value.trim()};
         await saveAnnotationSubjective(); annotationStatus('已使用客观阶段的已有截图作为代表截图');
     }));
-    const restore = focusId ? document.getElementById(focusId) : focusDimension ? form.querySelector(`[data-dimension="${CSS.escape(focusDimension)}"] .subjective-reason`) : null;
+    const restore = focusId ? document.getElementById(focusId) : focusDimension ? form.querySelector(`[data-dimension="${CSS.escape(focusDimension)}"] .subjective-reason`) : focusShotModel ? form.querySelector(`[data-model="${CSS.escape(focusShotModel)}"] [data-shot-note]`) : null;
     restore?.focus({preventScroll:true}); if (restore?.setSelectionRange && caret) restore.setSelectionRange(...caret);
     updateSubjectiveObjectiveHint();
 }
@@ -1411,11 +1448,16 @@ function collectSubjectiveForm() {
         row.querySelectorAll('[data-score-model]').forEach(select => { scores[select.dataset.scoreModel] = select.value ? Number(select.value) : null; });
         dimensions[row.dataset.dimension] = {scores, reason: row.querySelector('.subjective-reason').value.trim()};
     });
+    const screenshots = {...(current.screenshots || {})};
+    document.querySelectorAll('#annotation-subjective-form [data-model]').forEach(row => {
+        const model = row.dataset.model, existing = screenshots[model];
+        if (existing) screenshots[model] = {...existing, note: row.querySelector('[data-shot-note]').value.trim()};
+    });
     return {
         pack_id: annotationState.pack.id, task_id: annotationState.task.task_id,
         annotator_name: annotationAnnotator(true),
         game_category: document.getElementById('subjective-game-category')?.value.trim() || '',
-        dimensions, screenshots: current.screenshots || {},
+        dimensions, screenshots,
         conclusion: {
             best_model: document.getElementById('subjective-best-model')?.value || '',
             best_reason: document.getElementById('subjective-best-reason')?.value.trim() || '',
@@ -1480,13 +1522,175 @@ annotationEls.annotator.addEventListener('change', async () => {
     }
     await applyAnnotatorName(name);
 });
+
+// --- Suggest scoring points feature ---
+let currentSuggestions = [];
+
+function extractPromptRequirements(promptText) {
+    const requirements = [];
+    const lines = promptText.split('\n');
+    let currentSection = '';
+    for (const line of lines) {
+        const trimmed = line.trim();
+        if (trimmed.startsWith('### ')) currentSection = trimmed.replace(/^###\s+/, '');
+        if (trimmed.startsWith('## ') && !trimmed.startsWith('## Task') && !trimmed.startsWith('## Output')) currentSection = trimmed.replace(/^##\s+/, '');
+        const mustMatch = trimmed.match(/must\s+(.+?)[\.\!](?:\s|$)/i);
+        if (mustMatch) requirements.push({section: currentSection, text: `must ${mustMatch[1]}`, source: trimmed});
+        const addMatch = trimmed.match(/^[-*]\s+(?:Add\s+)?(.+?)[\.\!](?:\s|$)/i);
+        if (addMatch && currentSection) requirements.push({section: currentSection, text: addMatch[1], source: trimmed});
+    }
+    return requirements;
+}
+
+function isRequirementCovered(requirement, existingPoints) {
+    const reqLower = requirement.text.toLowerCase();
+    const reqKeywords = reqLower.replace(/[^a-z0-9\s]/g, '').split(/\s+/).filter(w => w.length > 3);
+    for (const point of existingPoints) {
+        const opLower = (point.operation + ' ' + point.expected_result + ' ' + (point.operation_en || '') + ' ' + (point.expected_result_en || '')).toLowerCase();
+        let matchCount = 0;
+        for (const kw of reqKeywords) { if (opLower.includes(kw)) matchCount++; }
+        if (reqKeywords.length > 0 && matchCount / reqKeywords.length > 0.4) return true;
+        const reqCore = requirement.source.toLowerCase();
+        const keyPhrases = reqCore.match(/"[^"]+"/g) || [];
+        for (const phrase of keyPhrases) {
+            const clean = phrase.replace(/"/g, '').trim();
+            if (clean.length > 5 && opLower.includes(clean.toLowerCase())) return true;
+        }
+    }
+    return false;
+}
+
+function generateSuggestionText(requirement) {
+    const section = requirement.section || 'General';
+    const text = requirement.text;
+    return {
+        operation: `根据 Prompt「${section}」部分：验证 ${text.slice(0, 80)}${text.length > 80 ? '…' : ''}`,
+        expected_result: `${text.charAt(0).toUpperCase() + text.slice(1)} 按 Prompt 要求正确实现。`,
+        operation_en: `Verify from Prompt section "${section}": check that ${text.slice(0, 80)}${text.length > 80 ? '…' : ''}`,
+        expected_result_en: `${text.charAt(0).toUpperCase() + text.slice(1)} is correctly implemented as specified in the Prompt.`,
+        source_section: section,
+    };
+}
+
+function generateSuggestions() {
+    if (!annotationState.round?.prompt) {
+        annotationStatus('本轮没有 Prompt 文本，无法分析');
+        return;
+    }
+    const listEl = document.getElementById('annotation-suggest-list');
+    const addBtn = document.getElementById('annotation-suggest-add-selected');
+    if (!listEl) return;
+    listEl.innerHTML = '<p class="loading">分析 Prompt 中…</p>';
+    if (addBtn) addBtn.disabled = true;
+    currentSuggestions = [];
+
+    setTimeout(() => {
+        const prompt = annotationState.round.prompt;
+        const existingPoints = annotationState.round.scoring_points || [];
+        const requirements = extractPromptRequirements(prompt);
+        const uncovered = requirements.filter(req => !isRequirementCovered(req, existingPoints));
+        const seen = new Set();
+        const unique = [];
+        for (const req of uncovered) {
+            const key = req.text.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 60);
+            if (!seen.has(key) && key.length > 5) { seen.add(key); unique.push(req); }
+        }
+        currentSuggestions = unique.slice(0, 8).map((req, i) => {
+            const gen = generateSuggestionText(req);
+            return {index: i, ...gen, selected: false};
+        });
+        if (!currentSuggestions.length) {
+            listEl.innerHTML = '<p class="annotation-suggest-empty">未发现明显遗漏的评分点。当前评分点已覆盖 Prompt 中的主要需求。</p>';
+            return;
+        }
+        listEl.innerHTML = currentSuggestions.map((s, i) => `
+            <label class="annotation-suggest-item" data-suggest-idx="${i}">
+                <input type="checkbox" data-suggest-check="${i}">
+                <div class="annotation-suggest-content">
+                    <div class="annotation-suggest-section">来源：${esc(s.source_section)}</div>
+                    <div class="annotation-suggest-op"><b>怎么测</b> ${esc(s.operation)}</div>
+                    <div class="annotation-suggest-er"><b>通过标准</b> ${esc(s.expected_result)}</div>
+                </div>
+            </label>
+        `).join('');
+        listEl.querySelectorAll('[data-suggest-check]').forEach(cb => cb.addEventListener('change', () => {
+            currentSuggestions[Number(cb.dataset.suggestCheck)].selected = cb.checked;
+            const anySelected = currentSuggestions.some(s => s.selected);
+            if (addBtn) addBtn.disabled = !anySelected;
+        }));
+    }, 100);
+}
+
+async function addSelectedSuggestions() {
+    const selected = currentSuggestions.filter(s => s.selected);
+    if (!selected.length || !annotationState.round || !annotationState.pack || !annotationState.task || !annotationState.model) return;
+    const addBtn = document.getElementById('annotation-suggest-add-selected');
+    if (addBtn) { addBtn.disabled = true; addBtn.textContent = '添加中…'; }
+    let added = 0;
+    for (const s of selected) {
+        try {
+            const resp = await fetch('/api/annotation/scoring-point', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({
+                    pack_id: annotationState.pack.id,
+                    task_id: annotationState.task.task_id,
+                    round_position: annotationState.round.position,
+                    operation: s.operation,
+                    expected_result: s.expected_result,
+                    operation_en: s.operation_en,
+                    expected_result_en: s.expected_result_en,
+                    category: 'suggested',
+                }),
+            });
+            if (resp.ok) added++;
+            else { const err = await resp.json(); annotationStatus(`添加失败：${err.detail || '未知错误'}`, true); }
+        } catch (e) { annotationStatus(`添加失败：${e.message}`, true); }
+    }
+    if (added > 0) {
+        annotationStatus(`已添加 ${added} 个建议评分点`);
+        currentSuggestions = [];
+        const panel = document.getElementById('annotation-suggest-panel');
+        if (panel) panel.hidden = true;
+        const modelPayload = await fetch(`/api/annotation/packs/${annotationState.pack.id}`).then(r => r.json());
+        const taskData = modelPayload.tasks?.find(t => t.task_id === annotationState.task.task_id);
+        if (taskData) {
+            const buildData = taskData.models?.find(m => m.model_build === annotationState.model.model_build);
+            if (buildData) { annotationState.model = buildData; annotationState.round = buildData.rounds.find(r => r.position === annotationState.round.position); }
+        }
+        renderAnnotationRounds();
+        renderAnnotationPoints();
+    }
+    if (addBtn) { addBtn.textContent = '添加所选评分点'; }
+}
+
 document.getElementById('annotation-load-btn').addEventListener('click', loadAnnotationGame);
 document.getElementById('annotation-next-incomplete').addEventListener('click', activateNextIncomplete);
+document.getElementById('annotation-prompt-copy-btn')?.addEventListener('click', async () => {
+    const text = document.getElementById('annotation-round-prompt-text')?.textContent;
+    if (!text) return;
+    try { await navigator.clipboard.writeText(text); annotationStatus('Prompt 已复制到剪贴板'); }
+    catch { const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); annotationStatus('Prompt 已复制到剪贴板'); }
+});
+document.getElementById('annotation-suggest-points-btn')?.addEventListener('click', () => {
+    const panel = document.getElementById('annotation-suggest-panel');
+    if (!panel) return;
+    panel.hidden = !panel.hidden;
+    if (!panel.hidden) generateSuggestions();
+});
+document.getElementById('annotation-suggest-close')?.addEventListener('click', () => {
+    const panel = document.getElementById('annotation-suggest-panel');
+    if (panel) panel.hidden = true;
+});
+document.getElementById('annotation-suggest-regenerate')?.addEventListener('click', generateSuggestions);
+document.getElementById('annotation-suggest-add-selected')?.addEventListener('click', addSelectedSuggestions);
 document.getElementById('annotation-continue-btn').addEventListener('click', continueAnnotation);
 document.getElementById('annotation-prev-task').addEventListener('click', async () => { const tasks=annotationState.pack?.tasks||[], index=tasks.findIndex(t=>t.task_id===annotationState.task?.task_id); if(index>0) await selectAnnotationTask(tasks[index-1].task_id); });
 document.getElementById('annotation-next-task').addEventListener('click', async () => { const tasks=annotationState.pack?.tasks||[], index=tasks.findIndex(t=>t.task_id===annotationState.task?.task_id); if(index>=0&&index+1<tasks.length) await selectAnnotationTask(tasks[index+1].task_id); });
 document.getElementById('annotation-recorder-dock').querySelectorAll('[data-recorder-command]').forEach(button => button.addEventListener('click', () => sendRecorderCommand(button.dataset.recorderCommand)));
 document.getElementById('annotation-upload-retry').addEventListener('click', retryFailedEvidenceUploads);
+document.getElementById('annotation-manual-shot-btn').addEventListener('click', () => document.getElementById('annotation-manual-shot').click());
+document.getElementById('annotation-manual-shot').addEventListener('change', event => uploadManualScreenshot(event.target.files[0]));
 document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(focusAnnotationGame, 100); });
 document.addEventListener('keydown', event => {
     if (event.target.closest('input,textarea,select,[contenteditable]')) return;
@@ -1546,8 +1750,14 @@ document.getElementById('annotation-scan-btn').addEventListener('click', async (
         const result = await annotationJson(`${API}/api/annotation/scan`, {method: 'POST'});
         await loadAnnotationPacks(result.registered[0] || null);
         const orphaned = (result.updated || []).reduce((sum, item) => sum + item.orphaned_verdicts, 0);
-        const warnings = result.warnings || [];
-        annotationStatus(`扫描完成：新增 ${result.registered.length}，更新 ${(result.updated || []).length}，跳过 ${result.skipped.length}${orphaned ? `；${orphaned} 条旧标注已失去评分点对应关系` : ''}${warnings.length ? `；坐标告警 ${warnings.length} 条：${warnings.map(item => item.warning).join('；')}` : ''}`, orphaned > 0 || warnings.length > 0);
+        const warnings = result.warnings || [], errors = result.errors || [];
+        const unchanged = result.skipped || [];
+        const parts = [`扫描完成：新增 ${result.registered.length}，更新 ${(result.updated || []).length}`];
+        if (unchanged.length) parts.push(`跳过 ${unchanged.length} 个（内容未变化，已在题目列表中，无需重新导入）`);
+        if (errors.length) parts.push(`扫描失败 ${errors.length} 个：${errors.map(item => `${item.directory}：${item.reason}`).join('；')}`);
+        if (orphaned) parts.push(`${orphaned} 条旧标注已失去评分点对应关系`);
+        if (warnings.length) parts.push(`坐标告警 ${warnings.length} 条：${warnings.map(item => item.warning).join('；')}`);
+        annotationStatus(parts.join('；'), errors.length > 0 || orphaned > 0 || warnings.length > 0);
     } catch (error) { annotationStatus(`扫描失败：${error.message}`, true); }
 });
 function annotationExportQuery() {

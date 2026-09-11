@@ -4,9 +4,30 @@ import zipfile
 from pathlib import Path
 
 from tests.test_authoring_execution import _AuthoringExecutionFixture
+from arena_authoring.services import authoring_packages
 
 
 class AuthoringTaskPackageRoundTripTests(_AuthoringExecutionFixture):
+    def test_package_session_continuity_marks_reconstructed_fallback(self):
+        marker = {
+            "type": "arena_session_continuity",
+            "mode": "session_reconstructed",
+            "session_id": "new-session",
+            "previous_session_id": "old-session",
+            "reason": "acp_session_load_failed",
+        }
+
+        continuity = authoring_packages._session_continuity([
+            json.dumps(marker),
+        ])
+
+        self.assertEqual(continuity["final"], {
+            "mode": "session_reconstructed",
+            "session_id": "new-session",
+            "previous_session_id": "old-session",
+            "reason": "acp_session_load_failed",
+        })
+
     def _run_first_round(self):
         draft, lane_set = self.ready_lane()
         lane = lane_set["lanes"][0]

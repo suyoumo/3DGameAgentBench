@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from arena_authoring.services.token_usage import export_token_usage
+from arena_authoring.services.token_usage import aggregate_usage, export_token_usage
 
 
 class TokenUsageTests(unittest.TestCase):
@@ -49,6 +49,50 @@ class TokenUsageTests(unittest.TestCase):
             "usage": json.dumps({"prompt_tokens": 10, "completion_tokens": 3}),
         }])
         self.assertEqual(result["totals"]["total_tokens"], 13)
+
+    def test_missing_provider_usage_gets_labeled_local_estimate(self):
+        result = self.export([
+            {"type": "arena_user_message", "content": "Build breakfast table"},
+            {
+                "type": "acp_session_update",
+                "update": {
+                    "sessionUpdate": "agent_thought_chunk",
+                    "content": {"type": "text", "text": "需要先创建场景"},
+                },
+            },
+            {
+                "type": "acp_session_update",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "Done"},
+                },
+            },
+        ])
+
+        self.assertEqual(result["status"], "estimated")
+        self.assertTrue(result["estimation"]["lower_bound"])
+        self.assertGreater(result["totals"]["total_tokens"], 0)
+
+    def test_game_aggregate_marks_reported_and_estimated_attempts_mixed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            reported = root / "reported.usage.json"
+            estimated = root / "estimated.usage.json"
+            reported.write_text(json.dumps({
+                "attempt_id": "reported",
+                "status": "reported",
+                "totals": {"input_tokens": 10, "output_tokens": 2, "total_tokens": 12},
+            }), encoding="utf-8")
+            estimated.write_text(json.dumps({
+                "attempt_id": "estimated",
+                "status": "estimated",
+                "totals": {"input_tokens": 8, "output_tokens": 3, "total_tokens": 11},
+            }), encoding="utf-8")
+
+            result = aggregate_usage([reported, estimated])
+
+        self.assertEqual(result["status"], "mixed")
+        self.assertEqual(result["totals"]["total_tokens"], 23)
 
     def test_gpt6_registered_for_evaluation_and_authoring(self):
         from app.config import get_harness_spec

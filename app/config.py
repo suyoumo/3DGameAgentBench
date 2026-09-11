@@ -13,6 +13,8 @@ class HarnessSpec:
     args_template: tuple[str, ...]
     stdin_prompt: bool
     cwd_arg: str | None = None
+    session_start_flag: str | None = None
+    session_resume_flag: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,6 +24,8 @@ class EvaluationProfile:
     prompt_flag: str | None = None
     cwd_binding: str = "workspace"
     cwd_flag: str | None = None
+    session_start_flag: str | None = None
+    session_resume_flag: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +41,8 @@ def _preset(
     *,
     stdin_prompt: bool = False,
     cwd_arg: str | None = None,
+    session_start_flag: str | None = None,
+    session_resume_flag: str | None = None,
 ) -> dict:
     return {
         "display_name": display_name,
@@ -44,6 +50,8 @@ def _preset(
         "args_template": list(args),
         "stdin_prompt": stdin_prompt,
         **({"cwd_arg": cwd_arg} if cwd_arg else {}),
+        **({"session_start_flag": session_start_flag} if session_start_flag else {}),
+        **({"session_resume_flag": session_resume_flag} if session_resume_flag else {}),
     }
 
 
@@ -55,8 +63,21 @@ HARNESS_PRESETS: dict[str, dict] = {
     "opencode+minimax-m3": _preset("OpenCode + MiniMax-M3", "opencode", ("run", "--dangerously-skip-permissions", "-m", "minimax-cn-coding-plan/MiniMax-M3", "--"), cwd_arg="--dir"),
     "opencode+step-3.7-flash": _preset("OpenCode + Step-3.7-Flash", "opencode", ("run", "--dangerously-skip-permissions", "-m", "stepfun/step-3.7-flash", "--"), cwd_arg="--dir"),
     "opencode+mimo-v2.5-pro": _preset("OpenCode + MiMo-V2.5-Pro", "opencode", ("run", "--dangerously-skip-permissions", "-m", "xiaomi-token-plan-cn/mimo-v2.5-pro", "--"), cwd_arg="--dir"),
-    "qodercli+qwen3.8-max-preview": _preset("QoderCLI + Qwen3.8-Max-Preview", "qodercli", ("--print", "--dangerously-skip-permissions", "-m", "Qwen3.8-Max-Preview")),
-    "qodercli+qwen3.7-max": _preset("QoderCLI + Qwen3.7-Max", "qodercli", ("--print", "--dangerously-skip-permissions", "-m", "Qwen3.7-Max")),
+    "qodercli+qwen3.8-max-preview": _preset(
+        "QoderCLI + Qwen3.8-Max-Preview", "qodercli",
+        ("--print", "--dangerously-skip-permissions", "-m", "Qwen3.8-Max-Preview", "--"),
+        session_start_flag="--session-id", session_resume_flag="-r",
+    ),
+    "qodercli+qwen3.8-max-1m": _preset(
+        "QoderCLI + Qwen3.8-Max (1M)", "qodercli",
+        ("--print", "--dangerously-skip-permissions", "-m", "Qwen3.8-Max", "--context-window", "1000000", "--"),
+        session_start_flag="--session-id", session_resume_flag="-r",
+    ),
+    "qodercli+qwen3.7-max": _preset(
+        "QoderCLI + Qwen3.7-Max", "qodercli",
+        ("--print", "--dangerously-skip-permissions", "-m", "Qwen3.7-Max", "--"),
+        session_start_flag="--session-id", session_resume_flag="-r",
+    ),
     "qoderclicn+qwen3.8-max-preview": _preset("QoderCLI-CN + Qwen3.8-Max-Preview", "qoderclicn", ("--print", "--dangerously-skip-permissions", "-m", "Qwen3.8-Max-Preview")),
     "qoderclicn+default": _preset("QoderCLI-CN + Default Model", "qoderclicn", ("--print", "--dangerously-skip-permissions")),
     "qoderclicn+qwen3.7-max": _preset("QoderCLI-CN + Qwen3.7-Max", "qoderclicn", ("--print", "--dangerously-skip-permissions", "-m", "Qwen3.7-Max")),
@@ -95,6 +116,8 @@ def get_harness_spec(harness_id: str) -> HarnessSpec | None:
         args_template=tuple(raw["args_template"]),
         stdin_prompt=bool(raw["stdin_prompt"]),
         cwd_arg=raw.get("cwd_arg"),
+        session_start_flag=raw.get("session_start_flag"),
+        session_resume_flag=raw.get("session_resume_flag"),
     )
 
 
@@ -111,8 +134,18 @@ def get_harness_definition(harness_id: str) -> HarnessDefinition | None:
             prompt_flag=prompt_flag,
             cwd_binding="argument" if spec.cwd_arg else "workspace",
             cwd_flag=spec.cwd_arg,
+            session_start_flag=spec.session_start_flag,
+            session_resume_flag=spec.session_resume_flag,
         ),
     )
+
+
+def harness_supports_sessions(harness_id: str) -> bool:
+    definition = get_harness_definition(harness_id)
+    if definition is None:
+        return False
+    profile = definition.evaluation
+    return bool(profile.session_start_flag and profile.session_resume_flag)
 
 
 def generation_parameter_specs(harness_id: str) -> dict[str, dict[str, float | int]]:

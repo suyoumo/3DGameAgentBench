@@ -186,6 +186,40 @@ class AcpProviderTests(unittest.TestCase):
                         await acp_provider.shutdown_sessions()
         asyncio.run(exercise())
 
+    def test_capacity_message_cannot_be_reported_as_successful_end_turn(self):
+        async def exercise():
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                tree = _FakeTree()
+
+                async def capacity_prompt(connection, **kwargs):
+                    connection.client._emit({
+                        "type": "acp_session_update",
+                        "update": {
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": {"type": "text", "text": "Selected model is at capacity. Please try a different model.\n\n"},
+                        },
+                    })
+                    return PromptResponse(stop_reason="end_turn")
+
+                with patch.object(acp_provider, "start_owned_process", new=AsyncMock(return_value=tree)), patch.object(
+                    acp_provider, "connect_to_agent", side_effect=lambda client, *_: _FakeConnection(client, load=False),
+                ), patch.object(_FakeConnection, "prompt", new=capacity_prompt):
+                    try:
+                        with self.assertRaises(acp_provider.AcpProviderError) as caught:
+                            await acp_provider.run_round(
+                                binary="agent", argv=["acp"], workspace=root,
+                                state_directory=root / "state", env={}, prompt="parse",
+                                round_position=1, adapter_identity="codex-test",
+                                model_id="gpt-5.5", mode_id="agent-full-access",
+                                wall_timeout_seconds=5, log_max_bytes=8192,
+                                on_event=lambda event: None, on_handle=lambda handle: None,
+                            )
+                        self.assertEqual(caught.exception.code, "model_at_capacity")
+                    finally:
+                        await acp_provider.shutdown_sessions()
+        asyncio.run(exercise())
+
     def test_rounds_share_one_live_native_session(self):
         async def exercise():
             with tempfile.TemporaryDirectory() as temporary:
@@ -257,6 +291,7 @@ class AcpProviderTests(unittest.TestCase):
                 workspace.mkdir()
                 connections = []
                 trees = [_FakeTree(), _FakeTree(), _FakeTree()]
+                events = []
 
                 def connect(client, stdin, stdout):
                     connection = _FakeConnection(client, load=bool(connections))
@@ -277,7 +312,7 @@ class AcpProviderTests(unittest.TestCase):
                         mode_id="agent-full-access",
                         wall_timeout_seconds=5,
                         log_max_bytes=8192,
-                        on_event=lambda _event: None,
+                        on_event=events.append,
                         on_handle=lambda _handle: None,
                         resume_interrupted=resume_interrupted,
                     )
@@ -302,6 +337,237 @@ class AcpProviderTests(unittest.TestCase):
                 self.assertEqual(connections[1].prompts[0]["prompt"][0].text, "round two")
                 self.assertEqual(connections[2].load_calls, ["session-1"])
                 self.assertEqual(connections[2].prompts[0]["prompt"][0].text, "continue round two")
+                continuity = [event for event in events if event.get("type") == "arena_session_continuity"]
+                self.assertEqual(
+                    [event["mode"] for event in continuity],
+                    ["native_started", "native_resumed", "native_resumed"],
+                )
+                self.assertEqual(
+                    [event["session_id"] for event in continuity],
+                    ["session-1", "session-1", "session-1"],
+                )
+                self.assertEqual(
+                    [event["previous_session_id"] for event in continuity],
+                    [None, "session-1", "session-1"],
+                )
+
+        asyncio.run(exercise())
+
+    def test_failed_exact_load_reconstructs_with_replayed_prompt_and_marker(self):
+        class FailingLoadConnection(_FakeConnection):
+            async def load_session(self, **kwargs):
+                self.load_calls.append(kwargs["session_id"])
+                raise RuntimeError("session not found")
+
+        class ReconstructedConnection(_FakeConnection):
+            async def new_session(self, **kwargs):
+                self.new_calls += 1
+                return _session_response(NewSessionResponse, "session-2")
+
+        async def exercise():
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                workspace, state = root / "workspace", root / "state"
+                workspace.mkdir()
+                connections = []
+                trees = [_FakeTree(), _FakeTree(), _FakeTree()]
+                events = []
+                reconstructed = AsyncMock()
+
+                def connect(client, stdin, stdout):
+                    if not connections:
+                        connection = _FakeConnection(client, load=False)
+                    elif len(connections) == 1:
+                        connection = FailingLoadConnection(client, load=True)
+                    else:
+                        connection = ReconstructedConnection(client, load=False)
+                    connections.append(connection)
+                    return connection
+
+                async def run(position, prompt, **options):
+                    return await acp_provider.run_round(
+                        binary="agent",
+                        argv=["acp"],
+                        workspace=workspace,
+                        state_directory=state,
+                        env={"PATH": "safe"},
+                        prompt=prompt,
+                        round_position=position,
+                        adapter_identity="agent-acp+model@1.0",
+                        model_id="gpt-5.6-sol",
+                        mode_id="agent-full-access",
+                        wall_timeout_seconds=5,
+                        log_max_bytes=8192,
+                        on_event=events.append,
+                        on_handle=lambda _handle: None,
+                        **options,
+                    )
+
+                with patch.object(
+                    acp_provider,
+                    "start_owned_process",
+                    new=AsyncMock(side_effect=trees),
+                ), patch.object(acp_provider, "connect_to_agent", new=connect):
+                    await run(1, "round one")
+                    await acp_provider.shutdown_sessions()
+                    await run(
+                        2,
+                        "round two",
+                        allow_session_reconstruction=True,
+                        reconstruction_prompt="round one history plus round two",
+                        on_reconstruction=reconstructed,
+                    )
+                    await acp_provider.shutdown_sessions()
+
+                reconstructed.assert_awaited_once_with("acp_session_load_failed")
+                self.assertEqual(connections[1].load_calls, ["session-1"])
+                self.assertEqual(
+                    connections[2].prompts[0]["prompt"][0].text,
+                    "round one history plus round two",
+                )
+                marker = [
+                    event for event in events
+                    if event.get("type") == "arena_session_continuity"
+                ][-1]
+                self.assertEqual(marker["mode"], "session_reconstructed")
+                self.assertEqual(marker["previous_session_id"], "session-1")
+                self.assertEqual(marker["session_id"], "session-2")
+                self.assertEqual(marker["reason"], "acp_session_load_failed")
+
+        asyncio.run(exercise())
+
+    def test_forced_reconstruction_replaces_poisoned_live_session(self):
+        class ReconstructedConnection(_FakeConnection):
+            async def new_session(self, **kwargs):
+                self.new_calls += 1
+                return _session_response(NewSessionResponse, "session-2")
+
+        async def exercise():
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                workspace, state = root / "workspace", root / "state"
+                workspace.mkdir()
+                connections = []
+                events = []
+
+                def connect(client, stdin, stdout):
+                    connection = (
+                        _FakeConnection(client, load=False)
+                        if not connections
+                        else ReconstructedConnection(client, load=False)
+                    )
+                    connections.append(connection)
+                    return connection
+
+                async def run(prompt, **options):
+                    return await acp_provider.run_round(
+                        binary="agent",
+                        argv=["acp"],
+                        workspace=workspace,
+                        state_directory=state,
+                        env={"PATH": "safe"},
+                        prompt=prompt,
+                        round_position=1,
+                        adapter_identity="agent-acp+model@1.0",
+                        model_id="gpt-5.6-sol",
+                        mode_id="agent-full-access",
+                        wall_timeout_seconds=5,
+                        log_max_bytes=8192,
+                        on_event=events.append,
+                        on_handle=lambda _handle: None,
+                        **options,
+                    )
+
+                with patch.object(
+                    acp_provider,
+                    "start_owned_process",
+                    new=AsyncMock(side_effect=(_FakeTree(), _FakeTree())),
+                ), patch.object(acp_provider, "connect_to_agent", new=connect):
+                    await run("original")
+                    await run(
+                        "repair now",
+                        resume_interrupted=True,
+                        fresh_session=True,
+                        forced_reconstruction_reason="repeated_index_missing",
+                        reconstruction_prompt="historical replay",
+                    )
+                    await acp_provider.shutdown_sessions()
+
+                self.assertEqual(connections[1].prompts[0]["prompt"][0].text, "repair now")
+                marker = [
+                    event for event in events
+                    if event.get("type") == "arena_session_continuity"
+                ][-1]
+                self.assertEqual(marker["mode"], "session_reconstructed")
+                self.assertEqual(marker["previous_session_id"], "session-1")
+                self.assertEqual(marker["session_id"], "session-2")
+                self.assertEqual(marker["reason"], "repeated_index_missing")
+
+        asyncio.run(exercise())
+
+    def test_parallel_lane_restarts_load_each_lanes_exact_session_id(self):
+        class NamedSessionConnection(_FakeConnection):
+            def __init__(self, client, session_id, *, load):
+                super().__init__(client, load=load)
+                self.session_id = session_id
+
+            async def new_session(self, **kwargs):
+                self.new_calls += 1
+                return _session_response(NewSessionResponse, self.session_id)
+
+        async def exercise():
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                workspace_a, workspace_b = root / "workspace-a", root / "workspace-b"
+                state_a, state_b = root / "state-a", root / "state-b"
+                workspace_a.mkdir()
+                workspace_b.mkdir()
+                connections = []
+                specifications = (
+                    ("lane-a-session", False),
+                    ("lane-b-session", False),
+                    ("unused-a", True),
+                    ("unused-b", True),
+                )
+
+                def connect(client, stdin, stdout):
+                    session_id, load = specifications[len(connections)]
+                    connection = NamedSessionConnection(client, session_id, load=load)
+                    connections.append(connection)
+                    return connection
+
+                async def run(workspace, state, position):
+                    return await acp_provider.run_round(
+                        binary="agent",
+                        argv=["acp"],
+                        workspace=workspace,
+                        state_directory=state,
+                        env={"PATH": "safe"},
+                        prompt=f"round {position}",
+                        round_position=position,
+                        adapter_identity="agent-acp+model@1.0",
+                        model_id="gpt-5.6-sol",
+                        mode_id="agent-full-access",
+                        wall_timeout_seconds=5,
+                        log_max_bytes=8192,
+                        on_event=lambda _event: None,
+                        on_handle=lambda _handle: None,
+                    )
+
+                with patch.object(
+                    acp_provider,
+                    "start_owned_process",
+                    new=AsyncMock(side_effect=[_FakeTree() for _ in range(4)]),
+                ), patch.object(acp_provider, "connect_to_agent", new=connect):
+                    await run(workspace_a, state_a, 1)
+                    await run(workspace_b, state_b, 1)
+                    await acp_provider.shutdown_sessions()
+                    await run(workspace_a, state_a, 2)
+                    await run(workspace_b, state_b, 2)
+                    await acp_provider.shutdown_sessions()
+
+                self.assertEqual(connections[2].load_calls, ["lane-a-session"])
+                self.assertEqual(connections[3].load_calls, ["lane-b-session"])
 
         asyncio.run(exercise())
 

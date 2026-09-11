@@ -1,4 +1,4 @@
-﻿"""Durable batch Harness execution for folder-backed imports and existing drafts."""
+"""Durable batch Harness execution for folder-backed imports and existing drafts."""
 
 from __future__ import annotations
 
@@ -47,10 +47,13 @@ IGNORED_NAMES = {".DS_Store", "Thumbs.db"}
 IGNORED_DIRECTORIES = {".git", "node_modules", "__pycache__"}
 SOURCE_ROOT_NAME = "authoring-batch-sources"
 BUNDLE_MANIFEST = "bundle.json"
+BATCH_PROMPT_VERSION = 3
 ACTIVE_TARGET_STATES = {"queued", "preparing", "running"}
 TERMINAL_ATTEMPT_STATES = {"failed", "cancelled", "timed_out", "interrupted"}
 ACTIVE_ATTEMPT_STATES = {"starting", "running", "publishing", "cancelling"}
+REPAIRABLE_PRODUCT_ERRORS = {"index_missing", "shared_product_unchanged"}
 POLL_SECONDS = 1.0
+TARGET_HEARTBEAT_STALE_SECONDS = 120
 EXISTING_DRAFT_PARSER_ID = "__existing_draft__"
 
 BATCH_IMPORT_PROMPT = """You convert one folder-backed game task into a strict JSON draft.
@@ -172,9 +175,22 @@ def scan_source_root(root_path: str) -> tuple[Path, str, list[ScannedGame]]:
         raise AuthoringBatchError("source_root_unavailable") from error
     if root.is_symlink() or not root.is_dir():
         raise AuthoringBatchError("source_root_unavailable")
-    collection_key = _hash(os.path.normcase(str(root)).encode("utf-8"))
+    direct_game = any(
+        item.is_file() and ROUND_FILE.fullmatch(item.name)
+        for item in root.iterdir()
+    )
+    collection_root = root.parent if direct_game else root
+    collection_key = _hash(os.path.normcase(str(collection_root)).encode("utf-8"))
     games: list[ScannedGame] = []
-    for game in sorted((item for item in root.iterdir() if item.is_dir()), key=lambda item: item.name.casefold()):
+    candidates = (
+        [root]
+        if direct_game
+        else sorted(
+            (item for item in root.iterdir() if item.is_dir()),
+            key=lambda item: item.name.casefold(),
+        )
+    )
+    for game in candidates:
         if game.is_symlink():
             raise AuthoringBatchError("source_path_invalid")
         indexed: list[tuple[int, str, SourceFile]] = []
@@ -217,6 +233,7 @@ def scan_source_root(root_path: str) -> tuple[Path, str, list[ScannedGame]]:
         roots = tuple(sorted({item.relative.split("/", 1)[0] for item in payload if not item.relative.startswith("seed/")}))
         seed_root = "seed" if any(item.relative.startswith("seed/") for item in payload) else None
         fingerprint_data = {
+            "batch_prompt_version": BATCH_PROMPT_VERSION,
             "game_key": game.name,
             "prompts": [{
                 "relative": item[2].relative, "size": item[2].size, "sha256": item[2].sha256,
@@ -416,6 +433,56 @@ async def _ensure_dynamic_adapter_specs(adapter_ids: list[str]) -> None:
         await authoring_adapters.refresh_authoring_model_specs(force_refresh=True)
 
 
+async def _release_orphaned_active_target(
+    db: AsyncSession,
+    target: AuthoringBatchTarget,
+) -> bool:
+    if target.status != "running" or not target.draft_id or not target.lane_set_id or not target.lane_id:
+        return False
+    batch = await db.get(AuthoringBatch, target.batch_id)
+    updated_at = target.updated_at
+    now = _now()
+    if updated_at.tzinfo is None:
+        updated_at = updated_at.replace(tzinfo=timezone.utc)
+    stale = (now - updated_at).total_seconds() >= TARGET_HEARTBEAT_STALE_SECONDS
+    if not stale and not (batch and batch.cancel_requested):
+        return False
+    try:
+        projection = await authoring_execution.get_lane_execution_projection(
+            db,
+            target.draft_id,
+            target.lane_set_id,
+            target.lane_id,
+        )
+    except authoring_execution.AuthoringExecutionError:
+        return False
+    lane = next(
+        (item for item in projection["lanes"] if item["lane_id"] == target.lane_id),
+        None,
+    )
+    if lane is None:
+        return False
+    active_attempt_id = lane.get("active_attempt_id")
+    if active_attempt_id:
+        disposition = await authoring_execution.recover_orphaned_attempt(
+            db,
+            target.lane_id,
+            active_attempt_id,
+        )
+        if disposition is None:
+            return False
+    elif lane["status"] in ACTIVE_ATTEMPT_STATES:
+        return False
+    target.status = "cancelled" if batch and batch.cancel_requested else "failed"
+    target.error_code = "batch_cancelled" if batch and batch.cancel_requested else "runner_lost"
+    target.finished_at = target.finished_at or now
+    if batch is not None:
+        batch.status = "cancelled" if batch.cancel_requested else "partial"
+        batch.finished_at = batch.finished_at or now
+    await db.commit()
+    return True
+
+
 async def start_batch(db: AsyncSession, request: AuthoringBatchStartRequest) -> dict:
     target_ids = list(dict.fromkeys(request.target_adapter_ids))
     if len(target_ids) != len(request.target_adapter_ids):
@@ -451,12 +518,12 @@ async def start_batch(db: AsyncSession, request: AuthoringBatchStartRequest) -> 
     await db.flush()
     for game, source in sources:
         for adapter_id in target_ids:
-            active = await db.scalar(select(AuthoringBatchTarget.id).where(
+            active = await db.scalar(select(AuthoringBatchTarget).where(
                 AuthoringBatchTarget.source_id == source.id,
                 AuthoringBatchTarget.adapter_id == adapter_id,
                 AuthoringBatchTarget.status.in_(ACTIVE_TARGET_STATES),
             ))
-            if active is not None:
+            if active is not None and not await _release_orphaned_active_target(db, active):
                 raise AuthoringBatchError("target_already_active")
             db.add(AuthoringBatchTarget(
                 batch_id=batch.id,
@@ -495,13 +562,14 @@ async def start_draft_batch(
     for adapter_id in target_ids:
         if not await _draft_adapter_is_eligible(adapter_id):
             raise AuthoringBatchError("target_adapter_unavailable")
-    active = await db.scalar(select(AuthoringBatchTarget.id).where(
+    active_targets = list((await db.execute(select(AuthoringBatchTarget).where(
         AuthoringBatchTarget.draft_id == draft_id,
         AuthoringBatchTarget.adapter_id.in_(target_ids),
         AuthoringBatchTarget.status.in_(ACTIVE_TARGET_STATES),
-    ))
-    if active is not None:
-        raise AuthoringBatchError("target_already_active")
+    ))).scalars())
+    for active in active_targets:
+        if not await _release_orphaned_active_target(db, active):
+            raise AuthoringBatchError("target_already_active")
     lane_set = await _lane_set(db, draft_id, draft.revision)
     existing_ids = {lane.adapter_id for lane in lane_set.lanes} if lane_set is not None else set()
     if len(existing_ids | set(target_ids)) > 10:
@@ -563,7 +631,18 @@ def _effective_prompt(source: AuthoringBatchSource, position: int, original: str
         "Work only in the current Harness workspace. Any absolute path from another machine in the",
         "source request is historical and means this current workspace; do not access that old path.",
         f"Bundled task inputs available in the workspace: {input_note}.",
-        f"Create the playable deliverable at rounds/cp{position}/index.html. Keep prior cp directories unchanged.",
+        "Create or update the playable deliverable at index.html in the workspace root.",
+        "Start by writing a complete runnable index.html, then improve or validate it with remaining time.",
+        (
+            "Your first tool call must create index.html; do not inspect files first."
+            if position == 1
+            else "Modify index.html before doing optional investigation or validation."
+        ),
+        "Do not inspect parent directories, the benchmark repository, hidden tests, or unrelated examples.",
+        "When a detail is unspecified, choose a reasonable implementation instead of searching for conventions.",
+        "Do not create per-round copies under rounds/cpN; Arena publishes checkpoints automatically.",
+        "Do not paste the implementation into your response: response text is discarded and cannot satisfy",
+        "the task. You must call the file-writing tools and verify that index.html exists before finishing.",
     ]
     if position == 1 and contexts:
         sections.extend(("", "# Shared task context", "", "\n\n".join(contexts)))
@@ -834,14 +913,21 @@ async def _set_group_failed(batch_id: str, target_ids: list[str], error_code: st
 
 async def _run_target(target_id: str, semaphore: asyncio.Semaphore) -> None:
     async with semaphore:
-        launched = False
-        await _set_target(target_id, status="running", started_at=_now(), error_code=None)
+        async with async_session() as db:
+            existing_target = await db.get(AuthoringBatchTarget, target_id)
+            if existing_target is None:
+                return
+            launched = existing_target.started_at is not None
+            started_at = existing_target.started_at or _now()
+        await _set_target(target_id, status="running", started_at=started_at, error_code=None)
         # A target bound to an existing lane must not inherit checkpoints the
         # lane published before this batch existed: a fresh model run reuses
         # lanes, and stale checkpoints would mark every round complete
         # without a single new attempt. Only rounds published from the
         # target's own start onward count toward completion.
         target_started = None
+        repair_retries = 0
+        resumed_existing_product_failure = False
         while True:
             async with async_session() as db:
                 target = await db.get(AuthoringBatchTarget, target_id)
@@ -867,6 +953,10 @@ async def _run_target(target_id: str, semaphore: asyncio.Semaphore) -> None:
             if lane is None:
                 await _set_target(target_id, status="failed", finished_at=_now(), error_code="lane_unavailable")
                 return
+            all_ready_positions = {
+                item["round_position"] for item in lane["checkpoints"]
+                if item.get("publish_state") == "ready" and item.get("preview_url")
+            }
             ready_positions = {
                 item["round_position"] for item in lane["checkpoints"]
                 if item.get("publish_state") == "ready" and item.get("preview_url")
@@ -879,13 +969,20 @@ async def _run_target(target_id: str, semaphore: asyncio.Semaphore) -> None:
                     or item["published_at"] >= target_started
                 )
             }
-            complete = set(range(1, total_rounds + 1)).issubset(ready_positions)
+            status = lane["status"]
+            next_round = int(lane["next_round_position"])
+            required_positions = set(range(1, total_rounds + 1))
+            complete = required_positions.issubset(ready_positions) or (
+                status == "succeeded"
+                and next_round > total_rounds
+                and total_rounds in ready_positions
+                and required_positions.issubset(all_ready_positions)
+            )
             current = min(max(ready_positions, default=0), total_rounds)
-            await _set_target(target_id, current_round=current)
+            await _set_target(target_id, current_round=current, updated_at=_now())
             if complete:
                 await _set_target(target_id, status="completed", current_round=total_rounds, finished_at=_now())
                 return
-            status = lane["status"]
             if status in ACTIVE_ATTEMPT_STATES:
                 # A detached runner can disappear after ZCode has accepted a
                 # turn, leaving the durable lane active forever.  Reconcile
@@ -894,24 +991,58 @@ async def _run_target(target_id: str, semaphore: asyncio.Semaphore) -> None:
                 active_attempt_id = lane.get("active_attempt_id")
                 if active_attempt_id:
                     async with async_session() as db:
-                        orphaned = await authoring_execution.recover_orphaned_attempt(
+                        recovery_disposition = await authoring_execution.recover_orphaned_attempt(
                             db, lane_id, active_attempt_id,
                         )
-                    if orphaned:
-                        launched = True
+                    if recovery_disposition is not None:
+                        # Only a safely interrupted session is resumed.  A
+                        # cancellation, non-resumable orphan failure, or
+                        # adopted checkpoint remains terminal for this run.
+                        launched = recovery_disposition != "interrupted"
                         continue
                 await asyncio.sleep(POLL_SECONDS)
                 continue
-            if status in TERMINAL_ATTEMPT_STATES and launched:
+            if status in TERMINAL_ATTEMPT_STATES and status != "interrupted" and launched:
                 latest = lane["attempts"][0] if lane["attempts"] else None
+                terminal_reason = (latest or {}).get("terminal_reason") or status
+                if (
+                    terminal_reason in REPAIRABLE_PRODUCT_ERRORS
+                    and repair_retries < settings.authoring_attempt_retry_count
+                ):
+                    force_reconstruction = (
+                        resumed_existing_product_failure or repair_retries > 0
+                    )
+                    try:
+                        async with async_session() as db:
+                            await authoring_execution.resume_lane(
+                                db,
+                                draft_id,
+                                lane_set_id,
+                                lane_id,
+                                projection["draft_revision"],
+                                lane["state_generation"],
+                                force_session_reconstruction=force_reconstruction,
+                            )
+                    except authoring_execution.AuthoringExecutionError as error:
+                        if error.code != "stale_state":
+                            await _set_target(
+                                target_id,
+                                status="failed",
+                                finished_at=_now(),
+                                error_code=error.code,
+                            )
+                            return
+                    repair_retries += 1
+                    resumed_existing_product_failure = False
+                    await asyncio.sleep(POLL_SECONDS)
+                    continue
                 await _set_target(
                     target_id,
                     status="failed",
                     finished_at=_now(),
-                    error_code=(latest or {}).get("terminal_reason") or status,
+                    error_code=terminal_reason,
                 )
                 return
-            next_round = int(lane["next_round_position"])
             if not 1 <= next_round <= total_rounds:
                 # A reused lane whose cursor sits past the last round with no
                 # batch-fresh checkpoints means every prior round predates
@@ -935,10 +1066,25 @@ async def _run_target(target_id: str, semaphore: asyncio.Semaphore) -> None:
                     return
             try:
                 async with async_session() as db:
-                    if status == "interrupted":
+                    if status in {"failed", "timed_out", "interrupted"}:
+                        latest = lane["attempts"][0] if lane["attempts"] else None
+                        latest_reason = (latest or {}).get("terminal_reason")
+                        force_existing_reconstruction = (
+                            not launched
+                            and latest_reason in REPAIRABLE_PRODUCT_ERRORS
+                            and int((latest or {}).get("attempt_ordinal") or 1) > 1
+                        )
+                        resumed_existing_product_failure = (
+                            not launched
+                            and latest_reason in REPAIRABLE_PRODUCT_ERRORS
+                            and not force_existing_reconstruction
+                        )
+                        if force_existing_reconstruction:
+                            repair_retries += 1
                         await authoring_execution.resume_lane(
                             db, draft_id, lane_set_id, lane_id,
                             projection["draft_revision"], lane["state_generation"],
+                            force_session_reconstruction=force_existing_reconstruction,
                         )
                     else:
                         await authoring_execution.start_round_attempt(
@@ -1146,6 +1292,55 @@ async def cancel_batch(db: AsyncSession, batch_id: str) -> dict:
     if batch.status in {"completed", "partial", "failed", "cancelled"}:
         return await get_batch(db, batch_id)
     batch.cancel_requested = True
+    await db.commit()
+    return await get_batch(db, batch_id)
+
+
+async def finalize_batch_cancellation(db: AsyncSession, batch_id: str) -> dict:
+    """Finish cancellation after the owning CLI has stopped its local runners."""
+    batch = await db.get(AuthoringBatch, batch_id)
+    if batch is None:
+        raise AuthoringBatchError("batch_not_found")
+    batch.cancel_requested = True
+    await db.commit()
+    targets = list((await db.execute(
+        select(AuthoringBatchTarget).where(
+            AuthoringBatchTarget.batch_id == batch_id,
+            AuthoringBatchTarget.status.in_(ACTIVE_TARGET_STATES),
+        )
+    )).scalars())
+    for target in targets:
+        if target.draft_id and target.lane_set_id and target.lane_id:
+            try:
+                projection = await authoring_execution.get_lane_execution_projection(
+                    db,
+                    target.draft_id,
+                    target.lane_set_id,
+                    target.lane_id,
+                )
+                lane = next(
+                    (
+                        item for item in projection["lanes"]
+                        if item["lane_id"] == target.lane_id
+                    ),
+                    None,
+                )
+                if lane and lane.get("active_attempt_id"):
+                    await authoring_execution.cancel_attempt(
+                        db,
+                        target.draft_id,
+                        target.lane_set_id,
+                        lane["active_attempt_id"],
+                        projection["draft_revision"],
+                        lane["state_generation"],
+                    )
+            except authoring_execution.AuthoringExecutionError:
+                pass
+        target.status = "cancelled"
+        target.error_code = "batch_cancelled"
+        target.finished_at = target.finished_at or _now()
+    batch.status = "cancelled"
+    batch.finished_at = batch.finished_at or _now()
     await db.commit()
     return await get_batch(db, batch_id)
 
