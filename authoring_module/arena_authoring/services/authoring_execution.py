@@ -1589,6 +1589,16 @@ async def _run_attempt(
                                 retry_limit=mimo_retry_limit,
                             )
                             continue
+                        # A terminal MiMo failure is otherwise recorded by code
+                        # alone; the message is what distinguishes "renderer
+                        # rejected the create" from "cannot verify the created
+                        # session", so it must reach the durable attempt log.
+                        write_full_log(json.dumps({
+                            "type": "arena_mimo_error",
+                            "retry_number": retry_number,
+                            "reason": error.code,
+                            "message": str(error)[:800],
+                        }, ensure_ascii=False))
                         raise AuthoringExecutionError(error.code) from error
                     for entry in turn.trace:
                         write_full_log(json.dumps({"type": "arena_mimo_trace", **entry}, ensure_ascii=False))

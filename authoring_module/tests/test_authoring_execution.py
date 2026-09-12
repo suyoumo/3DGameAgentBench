@@ -1075,6 +1075,101 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
             self.assertIn('"session_id": "ses_fixture"', log)
             self.assertIn('"type": "arena_browser_validation"', log)
 
+    def test_mimo_terminal_error_message_reaches_the_attempt_log(self):
+        from arena_authoring.services import mimo
+
+        adapter = SimpleNamespace(
+            id="mimo+mimo-x-pro-preview",
+            display_name="MiMo Desktop + MiMo-X-Pro-Preview",
+            binary="mimo-desktop-api",
+            argv=(),
+            prompt_transport="argv_append",
+            cwd_binding="workspace",
+            environment_policy_id="local-trusted-mimo",
+            environment_allowlist=("PATH",),
+            version_probe_argv=(),
+            generation_parameters={},
+            capabilities={"filesystem": True, "network": True},
+            prompt_flag=None,
+            cwd_flag=None,
+            execution_mode="mimo_session",
+            acp_model_id=None,
+            acp_mode_id=None,
+            session_id_flag=None,
+            selected_model_id="mimo-x-pro-preview",
+            selected_model_provider=None,
+            dsh_preset=None,
+            kind="local_trusted",
+        )
+
+        class FakeClient:
+            async def run_round(self, **keywords):
+                raise mimo.MimoError(
+                    "mimo_session_creation_failed",
+                    "Cannot verify the newly created MiMo session",
+                )
+
+        with patch(
+            "arena_authoring.services.authoring_adapters.get_authoring_adapter_spec",
+            return_value=adapter,
+        ), patch(
+            "arena_authoring.services.authoring_adapters.authoring_adapter_status",
+            new=AsyncMock(return_value=SimpleNamespace(
+                spec=adapter, available=True, eligible=True,
+                version="MiMo Desktop 1.0", reason=None, isolation_report=None,
+            )),
+        ), patch(
+            "arena_authoring.services.mimo.mimo_client",
+            new=AsyncMock(return_value=FakeClient()),
+        ), patch(
+            "arena_authoring.services.authoring_execution._run_owned_process",
+            new=AsyncMock(side_effect=AssertionError("direct CLI must not run")),
+        ), patch(
+            "arena_authoring.services.authoring_execution._retry_pause",
+            new=AsyncMock(),
+        ):
+            draft = self.client.post("/api/drafts").json()
+            rounds = [{
+                "turn_type": "build" if position == 1 else "add",
+                "prompt": f"Perform task {position}; round 1 never reaches the model.",
+                "scoring_points": [{
+                    "point_id": f"P-{position}",
+                    "category": "new",
+                    "operation": f"Perform task {position}",
+                    "expected_result": "observe failure",
+                }],
+            } for position in range(1, 6)]
+            saved = self.client.put(
+                f"/api/drafts/{draft['id']}/snapshot",
+                json={"base_revision": draft["revision"], "title": "MiMo failure fixture", "rounds": rounds},
+            ).json()
+            lane_set = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets",
+                json={
+                    "base_revision": saved["revision"],
+                    "selections": [{"adapter_id": adapter.id, "generation_parameters": {}}],
+                },
+            ).json()
+            lane = lane_set["lanes"][0]
+            started = self.client.post(
+                f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
+                json={"expected_draft_revision": saved["revision"], "expected_state_generation": 0},
+            )
+            self.assertEqual(started.status_code, 202, started.text)
+            terminal = self.wait_for_lane_status(saved, lane_set, lane["id"])
+            self.assertEqual(terminal["status"], "failed")
+
+        attempt = terminal["attempts"][0]
+        self.assertEqual(attempt["terminal_reason"], "mimo_session_creation_failed")
+        log_path = (
+            self.root / "sandbox" / "authoring-lanes" / lane_set["id"]
+            / "lane-1" / "logs" / f"attempt-{attempt['id']}.jsonl"
+        )
+        log = log_path.read_text(encoding="utf-8")
+        self.assertIn('"type": "arena_mimo_error"', log)
+        self.assertIn('"reason": "mimo_session_creation_failed"', log)
+        self.assertIn("Cannot verify the newly created MiMo session", log)
+
     def test_zcode_rebuild_uses_a_new_conversation_branch(self):
         from arena_authoring.services import zcode
 
