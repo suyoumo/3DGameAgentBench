@@ -270,7 +270,11 @@ AUTHORING_ADAPTER_SETUP_GUIDES: dict[str, AuthoringAdapterSetupGuide] = {
     "kimi": AuthoringAdapterSetupGuide(
         harness_label="Kimi CLI",
         install_commands=("npm install -g @moonshot-ai/kimi-code",),
-        configuration_steps=("运行 kimi login，或在 kimi 交互界面执行 /login，完成 OAuth / API Key 配置。",),
+        configuration_steps=(
+            "运行 kimi login，或在 kimi 交互界面执行 /login，完成 OAuth / API Key 配置。",
+            "双 key 分摊额度可选：用 arena_authoring/scripts/kimicode_proxy/ 内置的故障转移代理"
+            "（见该目录 README），把 config.toml 的 provider 指到本地代理；额度耗尽自动换 key，会话不中断。",
+        ),
         verification_commands=("kimi --version", "kimi doctor"),
         docs_url="https://www.kimi.com/code/docs/en/kimi-code-cli/guides/getting-started",
     ),
