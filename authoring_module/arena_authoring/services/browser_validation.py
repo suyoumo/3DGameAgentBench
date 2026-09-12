@@ -6,6 +6,7 @@ itself.  Nothing here is specific to one adapter: it takes a checkpoint
 root and an entry path, and returns bounded evidence.
 """
 
+import asyncio
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -19,6 +20,16 @@ from arena_authoring.config import settings
 from arena_authoring.services.browser import browser_launch_args
 
 EVIDENCE_TEXT_CAP = 800
+# A launch can time out under transient machine load while the product under
+# validation is fine (three concurrent batches once starved Chrome for the
+# full 180s Playwright default).  Only launch TIMEOUTS are retried, and never
+# what the page then reports: a launch timeout is infrastructure, a console
+# error is a product verdict.  Other launch failures, such as Playwright's
+# "BrowserType.launch: Executable doesn't exist", are deterministic and fail
+# fast instead of burning the retry budget, so both markers must match.
+LAUNCH_RETRY_ATTEMPTS = 3
+LAUNCH_TIMEOUT_SECONDS = 60
+LAUNCH_RETRY_BASE_DELAY_SECONDS = 10
 DEFAULT_BROWSER_EXECUTABLES = (
     Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
     Path("/Applications/Chromium.app/Contents/MacOS/Chromium"),
@@ -108,6 +119,28 @@ class _QuietCheckpointHandler(SimpleHTTPRequestHandler):
         return
 
 
+def _is_launch_timeout(error: Exception) -> bool:
+    message = str(error)
+    return "BrowserType.launch" in message and "Timeout" in message
+
+
+async def _launch_browser_with_retry(playwright: object, browser_executable: str):
+    """Launch Chrome, retrying only launch-time timeout failures."""
+    for attempt in range(LAUNCH_RETRY_ATTEMPTS):
+        try:
+            return await playwright.chromium.launch(
+                headless=True,
+                executable_path=browser_executable,
+                args=browser_launch_args(),
+                timeout=LAUNCH_TIMEOUT_SECONDS * 1000,
+            )
+        except Exception as error:
+            if attempt == LAUNCH_RETRY_ATTEMPTS - 1 or not _is_launch_timeout(error):
+                raise
+            await asyncio.sleep(LAUNCH_RETRY_BASE_DELAY_SECONDS * (attempt + 1))
+    raise AssertionError("launch retry loop must return or raise")
+
+
 async def validate_rendered_checkpoint(
     checkpoint_root: Path,
     entry_path: str,
@@ -151,11 +184,7 @@ async def validate_rendered_checkpoint(
         failed_requests: list[str] = []
         timeout_ms = timeout_seconds * 1000
         async with async_playwright() as playwright:
-            browser = await playwright.chromium.launch(
-                headless=True,
-                executable_path=browser_executable,
-                args=browser_launch_args(),
-            )
+            browser = await _launch_browser_with_retry(playwright, browser_executable)
             try:
                 context = await browser.new_context(
                     viewport={
