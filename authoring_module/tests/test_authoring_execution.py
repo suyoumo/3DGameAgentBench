@@ -4246,3 +4246,33 @@ class StripRoundHistoryTests(unittest.TestCase):
             )
             archived = workspace.parent / "round-history-archive" / "attempt-1" / "cp1" / "index.html"
             self.assertEqual(archived.read_text(encoding="utf-8"), "copy")
+
+
+class DshNoSpawnGuardTests(unittest.TestCase):
+    """ARENA_DSH_NO_SPAWN makes every dsh client call adopt-only."""
+
+    def test_guard_disables_spawning_and_skips_chrome_prep(self):
+        import arena_authoring.services.dsh_web as dsh_web
+
+        manager = dsh_web._DshWebServiceManager()
+        with patch.dict(os.environ, {"ARENA_DSH_NO_SPAWN": "1"}), \
+                patch.object(dsh_web, "prepare_chrome_for_testing_unattended") as prep, \
+                patch.object(manager, "_adopt_recorded_service", new=AsyncMock(return_value=None)), \
+                patch.object(manager, "_spawn_service", new=AsyncMock()) as never:
+            with self.assertRaises(dsh_web.DshWebError) as raised:
+                asyncio.run(manager.client())
+            self.assertEqual(raised.exception.code, "service_not_running")
+            prep.assert_not_called()
+            never.assert_not_called()
+
+    def test_unset_guard_keeps_default_spawn_path(self):
+        import arena_authoring.services.dsh_web as dsh_web
+
+        manager = dsh_web._DshWebServiceManager()
+        sentinel = object()
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ARENA_DSH_NO_SPAWN", None)
+            with patch.object(dsh_web, "prepare_chrome_for_testing_unattended"), \
+                    patch.object(manager, "_adopt_recorded_service", new=AsyncMock(return_value=sentinel)), \
+                    patch.object(manager, "_spawn_service", new=AsyncMock()):
+                self.assertIs(asyncio.run(manager.client()), sentinel)

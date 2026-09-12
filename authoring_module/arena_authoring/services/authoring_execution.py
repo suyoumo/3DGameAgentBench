@@ -1689,6 +1689,11 @@ async def _run_attempt(
                             session_id,
                             inactivity_seconds=settings.authoring_attempt_wall_timeout_seconds,
                             retry_count=settings.authoring_attempt_retry_count,
+                            # Ops override for long authoring tasks: the 4h default
+                            # turn budget starves rounds that legitimately run
+                            # longer (multi-hour agentic builds). Unset keeps the
+                            # default exactly.
+                            hard_cap_seconds=float(os.environ.get("ARENA_TURN_HARD_CAP_SECONDS", "14400")),
                         )
                         turn = await client.read_turn(session_id, final_seq)
                         trace = await client.read_trace(session_id, final_seq, since_seq)
