@@ -332,6 +332,12 @@ class _DshWebServiceManager:
         return self.home / ".arena-web-state.json"
 
     async def client(self, *, binary: str = "dsh", spawn: bool = True) -> DshWebClient:
+        # Ops guard: when an external manager (e.g. a watchdog) owns the dsh
+        # web service, several import processes racing to spawn their own
+        # service climb ports and thrash the shared .arena-web-state.json.
+        # ARENA_DSH_NO_SPAWN makes every caller adopt-only — they fail fast
+        # with service_not_running and retry once the owner revives it.
+        spawn = spawn and os.environ.get("ARENA_DSH_NO_SPAWN", "").strip().lower() not in {"1", "true", "yes"}
         async with self._lock:
             if spawn:
                 prepare_chrome_for_testing_unattended()
