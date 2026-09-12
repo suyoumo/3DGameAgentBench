@@ -960,6 +960,7 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
             execution_mode="mimo_session",
             acp_model_id=None,
             acp_mode_id=None,
+            acp_thought_level=None,
             session_id_flag=None,
             selected_model_id="mimo-x-pro-preview",
             selected_model_provider=None,

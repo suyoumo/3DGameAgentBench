@@ -261,7 +261,7 @@ async def discover_models(
         await asyncio.gather(stderr_reader, return_exceptions=True)
 
 
-async def configure_session(connection, session_id: str, response, model_id: str | None, mode_id: str | None) -> None:
+async def configure_session(connection, session_id: str, response, model_id: str | None, mode_id: str | None, thought_level: str | None = None) -> None:
     if model_id is not None:
         model_options = [
             option for option in (response.config_options or [])
@@ -276,6 +276,21 @@ async def configure_session(connection, session_id: str, response, model_id: str
                 config_id=option.id,
                 session_id=session_id,
                 value=model_id,
+            )
+    if thought_level is not None:
+        effort_options = [
+            option for option in (response.config_options or [])
+            if isinstance(option, SessionConfigOptionSelect)
+            and (option.id == "thinking" or option.category == "thought_level")
+        ]
+        option = next((item for item in effort_options if thought_level in _select_values(item)), None)
+        if option is None:
+            raise AcpProviderError("acp_thought_level_unavailable")
+        if option.current_value != thought_level:
+            await connection.set_config_option(
+                config_id=option.id,
+                session_id=session_id,
+                value=thought_level,
             )
     if mode_id is not None:
         modes = response.modes
