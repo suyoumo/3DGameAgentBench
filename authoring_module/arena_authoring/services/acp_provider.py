@@ -464,10 +464,15 @@ async def run_round(
             raise AcpProviderError(turn_error)
         if detect_quota and not saw_content_update:
             # The kimi CLI can swallow an upstream quota/auth failure and still
-            # return end_turn with zero content updates; treating that as a
-            # completed empty turn made validation fail the round terminally
-            # (shared_product_unchanged) instead of retrying.
-            raise AcpProviderError("process_failed")
+            # return end_turn with zero content updates — including the local
+            # both-keys-exhausted rejection of the kimicode proxy, which the
+            # CLI surfaces nowhere at all.  Classification as quota_exhausted
+            # (rather than process_failed) makes the execution layer reset the
+            # proxy's exhausted markers and wait the quota cadence: a genuine
+            # quota stall clears once a window resets, and a non-quota empty
+            # turn merely costs one redundant reset before the bounded retry
+            # budget takes over.
+            raise AcpProviderError("quota_exhausted")
         if result.stop_reason == "cancelled":
             raise AcpProviderError("process_failed")
         session.round_position = round_position
