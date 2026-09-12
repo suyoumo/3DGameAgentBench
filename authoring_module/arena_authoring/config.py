@@ -36,6 +36,7 @@ class CommandProfile:
     execution_mode: str = "local_process"
     acp_model_id: str | None = None
     acp_mode_id: str | None = None
+    acp_thought_level: str | None = None
     session_id_flag: str | None = None
     selected_model_id: str | None = None
     selected_model_provider: str | None = None
@@ -75,6 +76,7 @@ class AuthoringAdapterSpec:
     execution_mode: str = "local_process"
     acp_model_id: str | None = None
     acp_mode_id: str | None = None
+    acp_thought_level: str | None = None
     session_id_flag: str | None = None
     selected_model_id: str | None = None
     selected_model_provider: str | None = None
@@ -148,6 +150,13 @@ MODELHUB_GEMINI_ENV = GEMINI_TRUSTED_ENV + (
     "ARENA_GEMINI_TIMEOUT_SECONDS", "ARENA_GEMINI_CLI_BIN", "ARENA_GEMINI_CLI_HOME",
     "ARENA_GEMINI_CONFIG_DIR",
 )
+
+# Kimi CLI auth routing: KIMI_API_KEY/KIMI_BASE_URL point the CLI at the local
+# kimicode failover proxy, which owns the real API keys and rotates them on
+# quota exhaustion without dropping the ACP conversation.  KIMI_CODE_HOME lets
+# one driver's kimi processes use a separate config (and therefore a separate
+# proxy/credential pool) without touching the shared ~/.kimi-code.
+KIMI_TRUSTED_ENV = LOCAL_TRUSTED_ENV + ("KIMI_API_KEY", "KIMI_BASE_URL", "KIMI_CODE_HOME")
 
 CODEX_ACP_PACKAGE = "@agentclientprotocol/codex-acp@1.10.0"
 ZCODE_CLI_BINARY = os.environ.get(
@@ -397,6 +406,7 @@ def _acp_profile(
     environment_allowlist: tuple[str, ...] = ACP_TRUSTED_ENV,
     version_probe_argv: tuple[str, ...] = ("--version",),
     mode_id: str | None = None,
+    thought_level: str | None = None,
 ) -> CommandProfile:
     return CommandProfile(
         argv=argv,
@@ -408,6 +418,7 @@ def _acp_profile(
         execution_mode="acp_process",
         acp_model_id=model_id,
         acp_mode_id=mode_id,
+        acp_thought_level=thought_level,
     )
 
 
@@ -636,6 +647,7 @@ def _acp_definition(
     *,
     version_probe_argv: tuple[str, ...] = ("--version",),
     mode_id: str | None = None,
+    thought_level: str | None = None,
 ) -> HarnessDefinition:
     return HarnessDefinition(
         id=adapter_id,
@@ -648,6 +660,7 @@ def _acp_definition(
             policy=f"local-trusted-acp-{binary}",
             version_probe_argv=version_probe_argv,
             mode_id=mode_id,
+            thought_level=thought_level,
         ),
         capabilities={"filesystem": True, "network": True},
     )
@@ -700,7 +713,17 @@ HARNESS_DEFINITIONS: tuple[HarnessDefinition, ...] = (
         ("-p",),
         "argv_after_flag",
         prompt_flag="-p",
-        authoring=_acp_profile(("acp",), None, policy="local-trusted-acp-kimi", environment_allowlist=LOCAL_TRUSTED_ENV),
+        # KIMI_TRUSTED_ENV routes the CLI through the local kimicode failover
+        # proxy (KIMI_API_KEY=proxy client token, KIMI_BASE_URL=proxy /v1);
+        # max thinking is the required effort for benchmark runs. Dynamic kimi
+        # model adapters inherit both via replace(base, ...).
+        authoring=_acp_profile(
+            ("acp",),
+            None,
+            policy="local-trusted-acp-kimi",
+            environment_allowlist=KIMI_TRUSTED_ENV,
+            thought_level="max",
+        ),
     ),
     _definition(
         "deepseek-harness+headless",
@@ -836,6 +859,7 @@ AUTHORING_ADAPTER_SPECS: tuple[AuthoringAdapterSpec, ...] = tuple(
         execution_mode=item.authoring.execution_mode,
         acp_model_id=item.authoring.acp_model_id,
         acp_mode_id=item.authoring.acp_mode_id,
+        acp_thought_level=item.authoring.acp_thought_level,
         session_id_flag=item.authoring.session_id_flag,
         selected_model_id=item.authoring.selected_model_id,
         selected_model_provider=item.authoring.selected_model_provider,
@@ -974,6 +998,12 @@ class Settings(BaseSettings):
     authoring_attempt_wall_timeout_seconds: int = Field(default=3600, ge=1, le=86400)
     # Automatic continuation attempts after a transient harness interruption.
     authoring_attempt_retry_count: int = Field(default=3, ge=0, le=10)
+    # Kimi quota recovery: seconds to wait after both kimicode failover keys
+    # are marked exhausted, and how many such wait cycles one attempt may
+    # spend before it terminally fails (the supervisor reschedules the same
+    # lane/session).
+    kimi_quota_retry_seconds: int = Field(default=60, ge=5, le=3600)
+    kimi_quota_max_retries: int = Field(default=240, ge=1, le=10000)
     # Avoid a burst of simultaneous model requests when a batch starts or a
     # completed target frees a slot; the gate also applies to replacement
     # targets and leaves already-running lanes untouched.

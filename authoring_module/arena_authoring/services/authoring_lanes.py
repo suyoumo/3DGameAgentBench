@@ -695,6 +695,7 @@ def _adapter_snapshot(spec: AuthoringAdapterSpec, version: str) -> dict:
         "execution_mode": spec.execution_mode,
         "acp_model_id": spec.acp_model_id,
         "acp_mode_id": spec.acp_mode_id,
+        "acp_thought_level": spec.acp_thought_level,
         "session_id_flag": spec.session_id_flag,
         "selected_model_id": spec.selected_model_id,
         "selected_model_provider": spec.selected_model_provider,

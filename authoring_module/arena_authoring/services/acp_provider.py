@@ -22,7 +22,19 @@ from arena_authoring.services.acp_runtime import (
 )
 
 from arena_authoring.services.capacity_backoff import matches_capacity_message
+from arena_authoring.services.kimi_failover import quota_signal
 from arena_authoring.services.owned_process import OwnedProcessSpec, OwnedProcessTree, start_owned_process
+
+
+def _quota_detection_enabled(adapter_identity: str) -> bool:
+    """Quota classification is a kimi-family extension only.
+
+    Other ACP adapters keep their existing failure semantics: a
+    gemini/codex stderr line that happens to say "Quota exceeded" must
+    still fail through the normal bounded-retry path instead of entering
+    the kimicode wait-and-reset loop.
+    """
+    return adapter_identity.split("@", 1)[0].split("+", 1)[0] == "kimi"
 
 
 class AcpRunHandle:
@@ -128,6 +140,7 @@ async def _start_session(
     adapter_identity: str,
     model_id: str | None,
     mode_id: str | None,
+    thought_level: str | None = None,
     wall_timeout_seconds: int,
     log_max_bytes: int,
     resume_interrupted: bool,
@@ -182,7 +195,7 @@ async def _start_session(
             response = await connection.new_session(cwd=str(workspace.resolve()), mcp_servers=[])
             session_id = response.session_id
             continuity_mode = "native_started"
-        await _configure_session(connection, session_id, response, model_id, mode_id)
+        await _configure_session(connection, session_id, response, model_id, mode_id, thought_level)
         _write_session_id(
             state_directory,
             adapter_identity,
@@ -249,6 +262,7 @@ async def run_round(
     adapter_identity: str,
     model_id: str | None,
     mode_id: str | None,
+    thought_level: str | None = None,
     wall_timeout_seconds: int,
     log_max_bytes: int,
     on_event: Callable[[dict[str, Any]], None],
@@ -316,6 +330,7 @@ async def run_round(
                     adapter_identity=adapter_identity,
                     model_id=model_id,
                     mode_id=mode_id,
+                    thought_level=thought_level,
                     wall_timeout_seconds=wall_timeout_seconds,
                     log_max_bytes=log_max_bytes,
                     resume_interrupted=resume_interrupted,
@@ -344,6 +359,7 @@ async def run_round(
                     adapter_identity=adapter_identity,
                     model_id=model_id,
                     mode_id=mode_id,
+                    thought_level=thought_level,
                     wall_timeout_seconds=wall_timeout_seconds,
                     log_max_bytes=log_max_bytes,
                     resume_interrupted=False,
@@ -369,12 +385,22 @@ async def run_round(
             "reason": session.reconstruction_reason,
         })
         turn_error = None
+        detect_quota = _quota_detection_enabled(adapter_identity)
 
         def record_event(event: dict) -> None:
             nonlocal turn_error
             # Codex ACP may report an API failure as a text chunk, then return
             # end_turn. Preserve that failure instead of accepting an empty build.
             update = event.get("update") or {}
+            if (
+                detect_quota
+                and event.get("type") == "acp_stderr"
+                and quota_signal(str(event.get("text", "")))
+            ):
+                # The kimicode failover proxy answers with an explicit
+                # quota payload once both keys are exhausted; the CLI
+                # surfaces it on stderr and may still end the turn.
+                turn_error = "quota_exhausted"
             if event.get("type") == "acp_session_update" and isinstance(update, dict):
                 content = update.get("content") or {}
                 if isinstance(content, dict) and content.get("type") == "text":
@@ -390,6 +416,8 @@ async def run_round(
                             turn_error = (
                                 "codex_upgrade_required"
                                 if isinstance(message, str) and "requires a newer version of Codex" in message
+                                else "quota_exhausted"
+                                if detect_quota and isinstance(message, str) and quota_signal(message)
                                 else "process_failed"
                             )
                     elif (
@@ -450,6 +478,14 @@ async def run_round(
         if session is not None:
             _SESSIONS.pop(key, None)
             await session.close()
+        # A failed session/prompt RPC whose message explicitly reports
+        # quota exhaustion (the kimicode proxy's both-keys-exhausted
+        # response) reaches the execution layer as a quota failure so it
+        # can wait out the quota window instead of burning the bounded
+        # retry budget.  Scoped to the kimi family so other adapters keep
+        # their existing failure semantics.
+        if detect_quota and quota_signal(str(error)):
+            raise AcpProviderError("quota_exhausted") from error
         raise AcpProviderError("acp_request_failed") from error
     finally:
         if session is not None and not session.closed:

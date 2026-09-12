@@ -45,7 +45,10 @@ ISOLATION_CONTROLS = (
     "output",
     "network",
 )
-PROBE_TIMEOUT_SECONDS = 3
+# ``kimi --version`` alone takes ~2s; during a parallel adapters refresh
+# several such CLIs contend for CPU, and a 3s cap produced spurious
+# version_probe_timeout.  Keep discovery bounded but above startup jitter.
+PROBE_TIMEOUT_SECONDS = 10
 # ``zcode.cjs version`` starts the full ZCode runtime on macOS.  A cold start
 # can exceed ten seconds while several authoring sessions are active, so keep
 # the probe bound above normal startup jitter without making discovery unbounded.

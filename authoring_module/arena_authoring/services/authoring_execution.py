@@ -34,7 +34,7 @@ from arena_authoring.models import (
     AuthoringRoundAttempt,
 )
 from arena_authoring.config import SESSION_EXECUTION_MODES, settings
-from arena_authoring.services import acp_provider, authoring_adapters, authoring_checkpoints, authoring_lanes, authoring_sessions, browser_preflight, capacity_backoff, cursor_cloud
+from arena_authoring.services import acp_provider, authoring_adapters, authoring_checkpoints, authoring_lanes, authoring_sessions, browser_preflight, capacity_backoff, cursor_cloud, kimi_failover
 from arena_authoring.services.harness_invocation import resolve_command
 from arena_authoring.services.owned_process import OwnedProcessSpec, OwnedProcessTree, start_owned_process
 from arena_authoring.services.token_usage import export_token_usage
@@ -1088,6 +1088,7 @@ async def _run_attempt(
     adapter_identity: str,
     acp_model_id: str | None,
     acp_mode_id: str | None,
+    acp_thought_level: str | None,
     selected_model_id: str | None,
     dsh_preset: str | None,
     selected_model_provider: str | None,
@@ -1244,6 +1245,7 @@ async def _run_attempt(
 
             retry_number = 0
             capacity_retries = 0
+            quota_retries = 0
             while True:
                 try:
                     await acp_provider.run_round(
@@ -1253,7 +1255,7 @@ async def _run_attempt(
                         state_directory=state_directory,
                         env=env,
                         prompt=(
-                            prompt if retry_number == 0 and capacity_retries == 0
+                            prompt if retry_number == 0 and capacity_retries == 0 and quota_retries == 0
                             else _accepted_turn_continuation_prompt() if prompt_accepted
                             else retry_prompt
                         ),
@@ -1261,15 +1263,16 @@ async def _run_attempt(
                         adapter_identity=adapter_identity,
                         model_id=acp_model_id,
                         mode_id=acp_mode_id,
+                        thought_level=acp_thought_level,
                         wall_timeout_seconds=_attempt_wall_timeout(),
                         log_max_bytes=settings.authoring_log_max_bytes,
                         on_event=record_event,
                         on_handle=set_acp,
-                        resume_interrupted=resume_interrupted or retry_number > 0 or capacity_retries > 0,
-                        fresh_session=fresh_session and retry_number == 0 and capacity_retries == 0,
+                        resume_interrupted=resume_interrupted or retry_number > 0 or capacity_retries > 0 or quota_retries > 0,
+                        fresh_session=fresh_session and retry_number == 0 and capacity_retries == 0 and quota_retries == 0,
                         forced_reconstruction_reason=(
                             forced_reconstruction_reason
-                            if retry_number == 0 and capacity_retries == 0
+                            if retry_number == 0 and capacity_retries == 0 and quota_retries == 0
                             else None
                         ),
                         allow_session_reconstruction=allow_session_reconstruction,
@@ -1281,6 +1284,21 @@ async def _run_attempt(
                     set_output((lines, line_count, byte_count, truncated))
                     break
                 except acp_provider.AcpProviderError as error:
+                    if error.code == "quota_exhausted" and quota_retries < settings.kimi_quota_max_retries:
+                        # Both kimicode failover keys are marked exhausted:
+                        # reset the proxy's markers so the next request
+                        # re-probes both quota windows, wait out the quota
+                        # cadence, and retry the SAME native session
+                        # instead of burning the transport retry budget.
+                        quota_retries += 1
+                        await kimi_failover.reset_failover_state()
+                        await record_retry(
+                            quota_retries,
+                            error.code,
+                            delay_seconds=float(settings.kimi_quota_retry_seconds),
+                            retry_limit=settings.kimi_quota_max_retries,
+                        )
+                        continue
                     if error.code == capacity_backoff.CAPACITY_ERROR_CODE:
                         # Provider capacity outages retry on the ramp then
                         # steady schedule, separate from the transport retry
@@ -1300,6 +1318,7 @@ async def _run_attempt(
                     # the next capacity incident starts a fresh backoff
                     # sequence instead of continuing the count.
                     capacity_retries = 0
+                    quota_retries = 0
                     if retry_number < settings.authoring_attempt_retry_count and error.code in {
                         "acp_request_failed", "wall_timeout",
                     }:
@@ -2086,6 +2105,7 @@ async def start_round_attempt(
         adapter_identity=f"{lane.adapter_id}@{lane.adapter_version}",
         acp_model_id=snapshot.get("acp_model_id"),
         acp_mode_id=snapshot.get("acp_mode_id"),
+        acp_thought_level=snapshot.get("acp_thought_level"),
         selected_model_id=snapshot.get("selected_model_id"),
         dsh_preset=snapshot.get("dsh_preset"),
         selected_model_provider=snapshot.get("selected_model_provider"),
