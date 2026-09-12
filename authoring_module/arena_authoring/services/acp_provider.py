@@ -386,12 +386,20 @@ async def run_round(
         })
         turn_error = None
         detect_quota = _quota_detection_enabled(adapter_identity)
+        saw_content_update = False
 
         def record_event(event: dict) -> None:
-            nonlocal turn_error
+            nonlocal turn_error, saw_content_update
             # Codex ACP may report an API failure as a text chunk, then return
             # end_turn. Preserve that failure instead of accepting an empty build.
             update = event.get("update") or {}
+            if event.get("type") == "acp_session_update":
+                content = update.get("content")
+                if isinstance(content, dict) and content:
+                    # Only content-bearing updates (text/thought/tool blocks)
+                    # prove the model is actually working; bare title or
+                    # status updates do not.
+                    saw_content_update = True
             if (
                 detect_quota
                 and event.get("type") == "acp_stderr"
@@ -454,6 +462,12 @@ async def run_round(
         })
         if turn_error is not None:
             raise AcpProviderError(turn_error)
+        if detect_quota and not saw_content_update:
+            # The kimi CLI can swallow an upstream quota/auth failure and still
+            # return end_turn with zero content updates; treating that as a
+            # completed empty turn made validation fail the round terminally
+            # (shared_product_unchanged) instead of retrying.
+            raise AcpProviderError("process_failed")
         if result.stop_reason == "cancelled":
             raise AcpProviderError("process_failed")
         session.round_position = round_position
