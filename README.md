@@ -102,9 +102,13 @@ uv run python scripts/run_archive_tasks.py \
   --allow-unsafe-local-agent
 ```
 
-这里 runner 的 `--resume` 表示恢复磁盘上的任务进度；QoderCLI 的跨进程会话恢复由 runner 内部使用 `-r <session-id>` 完成。根目录 `run.json` 固定整批任务和预算参数，每题 `report.json` 记录调用的 `start`/`resume` 动作、session UUID、模型与上下文参数、输入哈希、产物变化、smoke 结果及超时接受状态。同一 output root 同时只允许一个 runner；新 runner 会拒绝旧 schema、输入漂移或证据损坏的结果目录，不要复用旧实验的 output root。
+这里 runner 的 `--resume` 表示恢复磁盘上的任务进度；QoderCLI 的跨进程会话恢复由 runner 内部使用 `-r <session-id>` 完成。根目录 `run.json` 固定整批任务和预算参数，每题 `report.json` 记录调用的 `start`/`resume` 动作、session UUID、模型与上下文参数、输入哈希、产物变化、smoke 结果及超时接受状态。同一 output root 同时只允许一个 runner；新 runner 会拒绝输入漂移或证据损坏的结果目录，不要复用旧实验的 output root。
 
-正常完成且页面 smoke alive 的轮次允许推进；即使 `index.html` 未变化也会明确标记为 `no_op`，不会伪造变更。归档 runner 每次模型调用默认允许 4 小时；超时只有在本轮确实修改 `index.html`、页面 smoke alive 且原生会话可恢复时才接受，并标记为 `timeout_accepted`，旧页面仍能打开不能掩盖超时失败。普通失败在重试耗尽后记录为 failed，但继续发送后续轮 prompt，最终报告标记 `complete_with_failures`；认证、额度、二进制缺失、取消或 session/provenance 损坏等不可恢复错误才中止整条任务链。该语义使用新 report schema，不兼容旧 output root。模型调用并发默认最多 20，浏览器检查默认最多 4；中断恢复有独立的有限预算，不会无限续跑。
+新运行使用 report schema 3。运行中证据写入 `<task_out>/.archive-v3.inprogress`，只在任务 `complete`、`complete_with_failures` 或明确 chain-aborted 后生成 manifest 并原子重命名为 `<task_out>/archive-v3`。交付包的主构建位于 `builds/001-qodercli-qwen3-8-max/`：`logs/round-NN/attempt-MM/` 保存每次调用的原始/提交/有效 prompt、脱敏 invocation、完整 stdout/stderr、native trace、usage、metrics 和 attempt 结果；`evidence/` 保存 smoke 与真实截图证据；`checkpoints/cpNN/game/` 保存每个 accepted round 的只读完整工作区；`sessions/` 保存终态原生会话和解析摘要。旧的 `report.json`、`artifacts/` 和 `ws/` 仍保留兼容。
+
+schema 2 结果不能直接 `--resume`，需要用只读 backfill 在独立目录生成 v3 package。先运行 `uv run python scripts/backfill_archive_v3.py --task-output /absolute/path/to/task-output --output-root /absolute/path/to/backfilled --dry-run` 检查 session 与边界，再移除 `--dry-run` 生成，最后加 `--verify-only` 校验。批量迁移可重复传 `--task-output` 或使用 `--discover-root`；单题失败不会阻止其他题生成。历史 stdout/stderr 仅有旧 report 中的 tail，历史 checkpoint 或调试截图无法精确恢复时会明确标记 `partial` / `missing`，不会伪装为实时捕获。
+
+正常完成且页面 smoke alive 的轮次允许推进；即使 `index.html` 未变化也会明确标记为 `no_op`，不会伪造变更。归档 runner 每次模型调用默认允许 4 小时；超时只有在本轮确实修改 `index.html`、页面 smoke alive 且原生会话可恢复时才接受，并标记为 `timeout_accepted`，旧页面仍能打开不能掩盖超时失败。普通失败在重试耗尽后记录为 failed，但继续发送后续轮 prompt，最终报告标记 `complete_with_failures`；认证、额度、二进制缺失、取消或 session/provenance 损坏等不可恢复错误才中止整条任务链。模型调用并发默认最多 20，浏览器检查默认最多 4；中断恢复有独立的有限预算，不会无限续跑。
 
 attempt/timeout 的预算和恢复点是所有 Harness 共用的问题，但原生恢复机制取决于 CLI：显式 session-id 型、ACP 型和持久服务型不能混用同一套参数。本 runner 当前只为已经实测的 QoderCLI 开放 `same`，其他 Harness 使用 `fresh`，直到对应 adapter 有独立测试。
 

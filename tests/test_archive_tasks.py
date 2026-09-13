@@ -70,6 +70,7 @@ class ArchiveRunnerTests(unittest.TestCase):
             "artifact_changed": changed,
             "error": None if outcome == "completed" else "timed out",
             "generation_time_ms": 10,
+            "metrics": {"tool_calls": 2, "stdout_bytes": 12},
             "files_created": ["index.html"],
             "stdout_tail": "",
             "stderr_tail": "",
@@ -227,6 +228,207 @@ else:
                 )
             )
 
+    def test_real_executor_captures_qoder_session_and_streams_end_to_end(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            home = root / "home"
+            binary_dir = root / "bin"
+            home.mkdir()
+            binary_dir.mkdir()
+            task = self.make_task(root)
+            out = root / "out"
+            fake_cli = binary_dir / "qodercli"
+            fake_cli.write_text(
+                f"""#!{sys.executable}
+import json
+import pathlib
+import sys
+
+args = sys.argv[1:]
+flag = "--session-id" if "--session-id" in args else "-r"
+session_id = args[args.index(flag) + 1]
+workspace = pathlib.Path.cwd().resolve()
+session_dir = pathlib.Path.home() / ".qoder" / "projects" / "fake"
+session_dir.mkdir(parents=True, exist_ok=True)
+session = session_dir / f"{{session_id}}.jsonl"
+if flag == "--session-id":
+    session.write_text(json.dumps({{"type":"workspace-directories","sessionId":session_id,"directories":[str(workspace)]}}) + "\\n", encoding="utf-8")
+with session.open("a", encoding="utf-8") as handle:
+    handle.write(json.dumps({{"type":"runtime-config","timestamp":len(session.read_bytes()),"sessionId":session_id,"model":"qmodel_38max","contextWindow":1000000}}) + "\\n")
+    handle.write(json.dumps({{"type":"user","uuid":flag,"humanInput":{{"text":"round"}},"origin":{{"kind":"human"}}}}) + "\\n")
+pathlib.Path("index.html").write_text(flag, encoding="utf-8")
+print("captured stdout")
+print("captured stderr", file=sys.stderr)
+""",
+                encoding="utf-8",
+            )
+            fake_cli.chmod(0o755)
+            harness = "test+captured-qoder"
+            preset = {
+                "display_name": "Captured Qoder",
+                "binary": "qodercli",
+                "args_template": [],
+                "stdin_prompt": False,
+                "session_start_flag": "--session-id",
+                "session_resume_flag": "-r",
+            }
+            provenance = self.provenance(task, harness=harness)
+            provenance["binary"] = str(fake_cli)
+            provenance["argv"] = []
+            environment = {
+                "HOME": str(home),
+                "PATH": f"{binary_dir}:{os.environ.get('PATH', '')}",
+            }
+
+            with (
+                patch.dict(HARNESS_PRESETS, {harness: preset}, clear=False),
+                patch.dict(os.environ, environment),
+            ):
+                report = self.run_with_mocks(
+                    runner.run_task(
+                        task,
+                        harness,
+                        out,
+                        30,
+                        0,
+                        provenance,
+                        resume=False,
+                        session_mode="same",
+                    )
+                )
+
+            package = out / task.name / runner.PACKAGE_FINAL_NAME
+            logs = package / "builds" / runner.BUILD_ID / "logs"
+            first = logs / "round-01" / "attempt-01"
+            second = logs / "round-02" / "attempt-01"
+            full = package / "builds" / runner.BUILD_ID / "sessions" / "native-session.jsonl"
+            self.assertEqual(
+                (first / "native-trace.jsonl").read_bytes()
+                + (second / "native-trace.jsonl").read_bytes(),
+                full.read_bytes(),
+            )
+            self.assertEqual((first / "stdout.log").read_text(), "captured stdout\n")
+            self.assertEqual((second / "stderr.log").read_text(), "captured stderr\n")
+            self.assertTrue(
+                all(
+                    attempt["capture_required"]
+                    and attempt["session"]["status"] == "captured"
+                    for record in report["rounds"]
+                    for attempt in record["attempts"]
+                )
+            )
+
+    def test_native_start_and_resume_slices_reconstruct_full_session(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            task = self.make_task(root)
+            out = root / "out"
+            session = root / "session.jsonl"
+
+            def locate(*_args, **_kwargs):
+                if session.exists():
+                    return session
+                raise runner.ArchivePackageV3Error("session_missing")
+
+            async def start(*args, **kwargs):
+                session.write_text(
+                    json.dumps(
+                        {
+                            "type": "session",
+                            "sessionId": kwargs["session_id"],
+                            "directories": [str(args[2].resolve())],
+                        }
+                    )
+                    + "\n"
+                    + json.dumps({"type": "assistant", "uuid": "one"})
+                    + "\n",
+                    encoding="utf-8",
+                )
+                (args[2] / "index.html").write_text("one", encoding="utf-8")
+                return self.result()
+
+            async def resume_call(*args, **kwargs):
+                with session.open("a", encoding="utf-8") as handle:
+                    handle.write(json.dumps({"type": "assistant", "uuid": "two"}) + "\n")
+                (args[2] / "index.html").write_text("two", encoding="utf-8")
+                return self.result()
+
+            with (
+                patch.object(runner, "find_qoder_session_file", side_effect=locate),
+                patch.object(runner, "execute_harness", new=AsyncMock(side_effect=start)),
+                patch.object(
+                    runner,
+                    "continue_harness",
+                    new=AsyncMock(side_effect=resume_call),
+                ),
+            ):
+                report = self.run_with_mocks(
+                    runner.run_task(
+                        task,
+                        "qodercli+qwen3.8-max-1m",
+                        out,
+                        60,
+                        0,
+                        self.provenance(task),
+                        resume=False,
+                        session_mode="same",
+                    )
+                )
+
+            package = out / task.name / runner.PACKAGE_FINAL_NAME
+            logs = package / "builds" / runner.BUILD_ID / "logs"
+            first = logs / "round-01" / "attempt-01" / "native-trace.jsonl"
+            second = logs / "round-02" / "attempt-01" / "native-trace.jsonl"
+            full = (
+                package
+                / "builds"
+                / runner.BUILD_ID
+                / "sessions"
+                / "native-session.jsonl"
+            )
+            self.assertEqual(first.read_bytes() + second.read_bytes(), full.read_bytes())
+            self.assertEqual(report["archive_v3"]["status"], "finalized")
+
+    def test_metrics_and_immutable_full_workspace_checkpoint_are_archived(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            task = self.make_task(root, rounds=1)
+            out = root / "out"
+
+            async def start(*args, **kwargs):
+                (args[2] / "index.html").write_text("checkpoint", encoding="utf-8")
+                nested = args[2] / "src"
+                nested.mkdir()
+                (nested / "game.js").write_text("original", encoding="utf-8")
+                return self.result()
+
+            with patch.object(
+                runner, "execute_harness", new=AsyncMock(side_effect=start)
+            ):
+                report = self.run_with_mocks(
+                    runner.run_task(
+                        task,
+                        "qodercli+qwen3.8-max-1m",
+                        out,
+                        60,
+                        0,
+                        self.provenance(task),
+                        resume=False,
+                        session_mode="same",
+                    )
+                )
+
+            attempt = report["rounds"][0]["attempts"][0]
+            self.assertEqual(attempt["metrics"]["tool_calls"], 2)
+            package = out / task.name / runner.PACKAGE_FINAL_NAME
+            metrics_path = package / attempt["archive_files"]["metrics"]["path"]
+            self.assertEqual(json.loads(metrics_path.read_text())["stdout_bytes"], 12)
+            checkpoint = package / report["rounds"][0]["checkpoint"]["path"]
+            self.assertEqual((checkpoint / "src" / "game.js").read_text(), "original")
+            (out / task.name / "ws" / "src" / "game.js").write_text("later")
+            self.assertEqual((checkpoint / "src" / "game.js").read_text(), "original")
+            self.assertFalse((checkpoint / "src" / "game.js").stat().st_mode & 0o222)
+
     def test_round_one_retry_resumes_and_receives_crash_feedback(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -292,6 +494,19 @@ else:
                 ["start", "resume"],
             )
             self.assertEqual(report["status"], "complete")
+            logs = (
+                out
+                / task.name
+                / runner.PACKAGE_FINAL_NAME
+                / "builds"
+                / runner.BUILD_ID
+                / "logs"
+                / "round-01"
+            )
+            self.assertTrue((logs / "attempt-01" / "source.md").is_file())
+            submitted = (logs / "attempt-02" / "submitted.md").read_text()
+            self.assertIn("DOES NOT RUN", submitted)
+            self.assertNotEqual(logs / "attempt-01", logs / "attempt-02")
 
     def test_fresh_mode_never_adds_session_arguments(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -338,6 +553,28 @@ else:
             self.assertEqual(
                 [record["attempts"][0]["action"] for record in report["rounds"]],
                 ["execute", "continue"],
+            )
+            package = out / task.name / runner.PACKAGE_FINAL_NAME
+            session = json.loads(
+                (
+                    package
+                    / "builds"
+                    / runner.BUILD_ID
+                    / "sessions"
+                    / "session.json"
+                ).read_text()
+            )
+            self.assertEqual(session["status"], "not_applicable")
+            self.assertTrue(
+                (
+                    package
+                    / "builds"
+                    / runner.BUILD_ID
+                    / "logs"
+                    / "round-01"
+                    / "attempt-01"
+                    / "stdout.log"
+                ).is_file()
             )
 
     def test_timeout_requires_a_changed_live_artifact(self):
@@ -411,7 +648,7 @@ else:
                     )
                 )
 
-            smoke.assert_not_awaited()
+            smoke.assert_awaited_once()
             self.assertEqual(report["status"], "complete_with_failures")
             self.assertEqual(report["rounds"][0]["status"], "failed")
             self.assertEqual(report["summary"]["rounds_processed"], 1)
@@ -595,6 +832,41 @@ else:
             self.assertEqual(len(report["rounds"]), 1)
             self.assertTrue(report["rounds"][0]["chain_aborted"])
 
+    def test_non_retryable_infra_wins_over_old_live_page(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            task = self.make_task(root, rounds=1)
+            out = root / "out"
+            workspace = out / task.name / "ws"
+            workspace.mkdir(parents=True)
+            (workspace / "index.html").write_text("old", encoding="utf-8")
+
+            async def auth_output(*args, **kwargs):
+                return self.result(outcome="completed", changed=False)
+
+            with (
+                patch.object(runner, "classify_infra", return_value=("auth", "denied")),
+                patch.object(
+                    runner, "execute_harness", new=AsyncMock(side_effect=auth_output)
+                ),
+            ):
+                report = self.run_with_mocks(
+                    runner.run_task(
+                        task,
+                        "qodercli+qwen3.8-max-1m",
+                        out,
+                        60,
+                        0,
+                        self.provenance(task),
+                        resume=False,
+                        session_mode="same",
+                    )
+                )
+
+            self.assertEqual(report["status"], "failed")
+            self.assertTrue(report["rounds"][0]["chain_aborted"])
+            self.assertFalse(report["rounds"][0]["attempts"][0]["no_op"])
+
     def test_nested_c_numbered_prompts_are_supported(self):
         with tempfile.TemporaryDirectory() as directory:
             task = Path(directory) / "flight"
@@ -767,6 +1039,120 @@ else:
             self.assertEqual(follow_up.await_args.kwargs["session_mode"], "resume")
             self.assertEqual(report["status"], "complete")
 
+    def test_stage_initialization_failure_leaves_a_resumable_pending_report(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            task = self.make_task(root, rounds=1)
+            out = root / "out"
+            provenance = self.provenance(task)
+
+            with patch.object(
+                runner,
+                "ensure_archive_stage",
+                side_effect=RuntimeError("stage failed"),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "stage failed"):
+                    asyncio.run(
+                        runner.run_task(
+                            task,
+                            "qodercli+qwen3.8-max-1m",
+                            out,
+                            60,
+                            0,
+                            provenance,
+                            resume=False,
+                            session_mode="same",
+                        )
+                    )
+
+            task_out = out / task.name
+            pending = json.loads((task_out / "report.json").read_text())
+            self.assertEqual(pending["status"], "pending")
+            self.assertFalse((task_out / runner.PACKAGE_STAGE_NAME).exists())
+
+            async def finish(*args, **kwargs):
+                (args[2] / "index.html").write_text("resumed", encoding="utf-8")
+                return self.result()
+
+            with patch.object(
+                runner,
+                "execute_harness",
+                new=AsyncMock(side_effect=finish),
+            ):
+                report = self.run_with_mocks(
+                    runner.run_task(
+                        task,
+                        "qodercli+qwen3.8-max-1m",
+                        out,
+                        60,
+                        0,
+                        provenance,
+                        resume=True,
+                        session_mode="same",
+                    )
+                )
+            self.assertEqual(report["status"], "complete")
+
+    def test_unexpected_exception_is_resumable_and_keeps_stage(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            task = self.make_task(root, rounds=1)
+            out = root / "out"
+            provenance = self.provenance(task)
+
+            with patch.object(
+                runner,
+                "execute_harness",
+                new=AsyncMock(side_effect=RuntimeError("boom")),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "boom"):
+                    self.run_with_mocks(
+                        runner.run_task(
+                            task,
+                            "qodercli+qwen3.8-max-1m",
+                            out,
+                            60,
+                            0,
+                            provenance,
+                            resume=False,
+                            session_mode="same",
+                        )
+                    )
+
+            task_out = out / task.name
+            interrupted = json.loads((task_out / "report.json").read_text())
+            self.assertEqual(interrupted["status"], "interrupted")
+            self.assertIn("workspace_sha256", interrupted)
+            self.assertTrue((task_out / runner.PACKAGE_STAGE_NAME).is_dir())
+            self.assertFalse((task_out / runner.PACKAGE_FINAL_NAME).exists())
+
+            async def finish(*args, **kwargs):
+                (args[2] / "index.html").write_text("resumed", encoding="utf-8")
+                return self.result()
+
+            with (
+                patch.object(runner, "qoder_session_exists", return_value=True),
+                patch.object(
+                    runner, "continue_harness", new=AsyncMock(side_effect=finish)
+                ),
+            ):
+                report = self.run_with_mocks(
+                    runner.run_task(
+                        task,
+                        "qodercli+qwen3.8-max-1m",
+                        out,
+                        60,
+                        0,
+                        provenance,
+                        resume=True,
+                        session_mode="same",
+                    )
+                )
+
+            self.assertEqual(report["status"], "complete")
+            self.assertTrue((task_out / runner.PACKAGE_FINAL_NAME).is_dir())
+            self.assertEqual(len(report["rounds"][0]["attempts"]), 2)
+
     def test_interrupted_initial_call_recreates_only_when_session_is_absent(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -927,6 +1313,12 @@ else:
             report["rounds"][0].pop("snapshot_sha256")
             report["rounds"][0]["status"] = "running"
             report["status"] = "interrupted"
+            final = task_out / runner.PACKAGE_FINAL_NAME
+            stage = task_out / runner.PACKAGE_STAGE_NAME
+            os.replace(final, stage)
+            report["archive_v3"].update(
+                {"status": "in_progress", "path": runner.PACKAGE_STAGE_NAME}
+            )
             runner.atomic_write_json(task_out / "report.json", report)
 
             with (
@@ -980,7 +1372,7 @@ else:
                 )
 
             with (
-                patch.object(runner, "qoder_session_exists", return_value=True),
+                patch.object(runner, "qoder_session_exists", return_value=False),
                 patch.object(runner, "execute_harness", new=AsyncMock()) as execute,
                 patch.object(runner, "continue_harness", new=AsyncMock()) as follow_up,
             ):
@@ -999,6 +1391,26 @@ else:
             execute.assert_not_awaited()
             follow_up.assert_not_awaited()
             self.assertEqual(resumed["run_id"], original["run_id"])
+
+            workspace_index = out / task.name / "ws" / "index.html"
+            workspace_index.write_text("tampered workspace", encoding="utf-8")
+            with (
+                patch.object(runner, "qoder_session_exists", return_value=True),
+                self.assertRaisesRegex(ValueError, "workspace changed after completed run"),
+            ):
+                asyncio.run(
+                    runner.run_task(
+                        task,
+                        "qodercli+qwen3.8-max-1m",
+                        out,
+                        60,
+                        0,
+                        provenance,
+                        resume=True,
+                        session_mode="same",
+                    )
+                )
+            workspace_index.write_text("complete", encoding="utf-8")
 
             snapshot = out / task.name / original["rounds"][0]["snapshot"]
             snapshot.write_text("tampered", encoding="utf-8")
@@ -1121,10 +1533,10 @@ else:
             task_out = root / "out" / task.name
             task_out.mkdir(parents=True)
             report_path = task_out / "report.json"
-            report_path.write_text('{"schema_version": 0}', encoding="utf-8")
+            report_path.write_text('{"schema_version": 2}', encoding="utf-8")
             provenance = self.provenance(task)
 
-            with self.assertRaisesRegex(ValueError, "unsupported report schema"):
+            with self.assertRaisesRegex(ValueError, "requires archive-v3 backfill"):
                 runner.load_or_create_report(
                     task,
                     "qodercli+qwen3.8-max-1m",

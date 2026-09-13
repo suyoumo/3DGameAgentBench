@@ -6,9 +6,17 @@ import os
 import re
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Awaitable, Callable, Literal
+from typing import Literal
+
+from arena_runtime.harness_invocation import resolve_command
+from arena_runtime.owned_process import (
+    OwnedProcessSpec,
+    OwnedProcessTree,
+    start_owned_process,
+)
 
 from app.config import (
     HarnessSpec,
@@ -17,8 +25,12 @@ from app.config import (
     settings,
     validate_generation_parameters,
 )
-from arena_runtime.harness_invocation import resolve_command
-from arena_runtime.owned_process import OwnedProcessSpec, OwnedProcessTree, start_owned_process
+from app.services.archive_package_v3 import (
+    ArchivePackageV3Error,
+)
+from app.services.archive_package_v3 import (
+    find_qoder_session_file as find_archive_qoder_session_file,
+)
 
 log = logging.getLogger(__name__)
 
@@ -257,6 +269,14 @@ class HarnessInvocation:
     stdin_payload: bytes | None
 
 
+@dataclass(frozen=True, slots=True)
+class HarnessCapturePaths:
+    invocation_path: Path
+    effective_prompt_path: Path
+    stdout_path: Path
+    stderr_path: Path
+
+
 def harness_environment() -> dict[str, str]:
     env = os.environ.copy()
     env["PATH"] = (
@@ -268,23 +288,24 @@ def harness_environment() -> dict[str, str]:
     return env
 
 
-def qoder_session_exists(session_id: str, workspace: Path) -> bool:
+def find_qoder_session_file(
+    session_id: str,
+    workspace: Path,
+    projects_root: Path | None = None,
+) -> Path | None:
+    """Return the sole regular Qoder session file bound to this workspace."""
     try:
-        if uuid.UUID(session_id).version != 4:
-            return False
-    except ValueError:
-        return False
-    projects = Path.home() / ".qoder" / "projects"
-    for session_file in projects.glob(f"*/{session_id}.jsonl"):
-        try:
-            with session_file.open(encoding="utf-8") as handle:
-                event = json.loads(handle.readline(65536))
-        except (OSError, ValueError):
-            continue
-        directories = event.get("directories", [])
-        if event.get("sessionId") == session_id and str(workspace.resolve()) in directories:
-            return True
-    return False
+        return find_archive_qoder_session_file(
+            session_id,
+            workspace,
+            projects_root,
+        )
+    except ArchivePackageV3Error:
+        return None
+
+
+def qoder_session_exists(session_id: str, workspace: Path) -> bool:
+    return find_qoder_session_file(session_id, workspace) is not None
 
 
 def native_session_metadata(session_id: str, action: str) -> dict:
@@ -387,6 +408,102 @@ def _append_tail(buffer: bytearray, data: bytes, limit: int) -> None:
         del buffer[:-limit]
 
 
+_SENSITIVE_ENV_KEY = re.compile(
+    r"(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIALS?|AUTH|COOKIE)(?:_|$)",
+    re.IGNORECASE,
+)
+
+
+def _capture_reference(path: Path, size: int, sha256: str, complete: bool) -> dict:
+    return {
+        "path": str(path),
+        "size": size,
+        "sha256": sha256,
+        "complete": complete,
+    }
+
+
+def _write_all(fd: int, payload: bytes) -> None:
+    view = memoryview(payload)
+    while view:
+        written = os.write(fd, view)
+        if written == 0:
+            raise OSError("short write while capturing harness output")
+        view = view[written:]
+
+
+def _atomic_capture_write(path: Path, payload: bytes) -> dict:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    fd = None
+    try:
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        _write_all(fd, payload)
+        os.fsync(fd)
+        os.close(fd)
+        fd = None
+        os.replace(temporary, path)
+        os.chmod(path, 0o600)
+    except Exception:
+        if fd is not None:
+            os.close(fd)
+        temporary.unlink(missing_ok=True)
+        raise
+    return _capture_reference(
+        path, len(payload), hashlib.sha256(payload).hexdigest(), True,
+    )
+
+
+class _CaptureStream:
+    def __init__(self, path: Path):
+        self.path = path
+        self.partial_path = Path(f"{path}.partial")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._fd = os.open(
+            self.partial_path,
+            os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+            0o600,
+        )
+        if hasattr(os, "fchmod"):
+            os.fchmod(self._fd, 0o600)
+        self._digest = hashlib.sha256()
+        self._size = 0
+        self._complete = False
+        self._write_failed = False
+
+    def write(self, payload: bytes) -> None:
+        try:
+            _write_all(self._fd, payload)
+        except Exception:
+            self._write_failed = True
+            raise
+        self._digest.update(payload)
+        self._size += len(payload)
+
+    def finalize(self) -> dict:
+        synced = True
+        if self._fd is not None:
+            try:
+                os.fsync(self._fd)
+            except OSError:
+                synced = False
+            finally:
+                os.close(self._fd)
+                self._fd = None
+        if synced and not self._write_failed:
+            try:
+                os.replace(self.partial_path, self.path)
+                os.chmod(self.path, 0o600)
+                self._complete = True
+            except OSError:
+                self._complete = False
+        return _capture_reference(
+            self.path, self._size, self._digest.hexdigest(), self._complete,
+        )
+
+
 _RUNNABLE_SUFFIXES = {
     ".bin", ".css", ".fbx", ".frag", ".gif", ".glb", ".gltf", ".glsl",
     ".hdr", ".html", ".jpeg", ".jpg", ".js", ".json", ".mjs", ".mp3",
@@ -435,9 +552,18 @@ async def _run_harness_process(
     run_id: str | None,
     on_output: Callable[[str], Awaitable[None]] | None,
     before_signature: tuple[tuple[str, str], ...],
+    capture: HarnessCapturePaths | None = None,
+    effective_prompt: str | None = None,
 ) -> dict:
     start = time.monotonic()
-    metrics = {"tool_calls": 0, "stdout_lines": 0, "stderr_lines": 0}
+    metrics = {
+        "tool_calls": 0,
+        "stdout_lines": 0,
+        "stderr_lines": 0,
+        "stdout_bytes": 0,
+        "stderr_bytes": 0,
+        "stdout_display_truncated_lines": 0,
+    }
     effective_timeout = timeout or settings.cli_timeout
     stdout_tail = bytearray()
     stderr_tail = bytearray()
@@ -445,9 +571,76 @@ async def _run_harness_process(
     proc = None
     outcome = "failed"
     error = None
-    exit_code = None
+    stdout_capture = None
+    stderr_capture = None
+    capture_result = {} if capture is not None else None
+    reader_tasks: list[asyncio.Task] = []
+    process_wait_task = None
+    stdin_task = None
+    callback_task = None
+    output_callback_error: Exception | None = None
+    invocation_document: dict | None = None
+
+    async def terminate_and_drain() -> None:
+        if tree is None:
+            return
+        await tree.terminate_tree()
+        tasks = [*reader_tasks]
+        if stdin_task is not None:
+            tasks.append(stdin_task)
+        if process_wait_task is not None:
+            tasks.append(process_wait_task)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        if callback_task is not None and not callback_task.done():
+            callback_task.cancel()
+            await asyncio.gather(callback_task, return_exceptions=True)
+
+    async def finish_cleanup_uninterruptibly() -> None:
+        cleanup = asyncio.create_task(terminate_and_drain())
+        while True:
+            try:
+                await asyncio.shield(cleanup)
+                return
+            except asyncio.CancelledError:
+                if cleanup.done():
+                    cleanup.result()
+                    return
 
     try:
+        if capture is not None:
+            stdout_capture = _CaptureStream(capture.stdout_path)
+            stderr_capture = _CaptureStream(capture.stderr_path)
+            prompt_payload = (effective_prompt or "").encode("utf-8")
+            capture_result["effective_prompt"] = _atomic_capture_write(
+                capture.effective_prompt_path, prompt_payload,
+            )
+            stdin_payload = invocation.stdin_payload or b""
+            env_keys = sorted(invocation.env)
+            invocation_document = {
+                "binary": invocation.spec.binary,
+                "argv": invocation.args,
+                "cwd": invocation.cwd,
+                "stdin_bytes": len(stdin_payload),
+                "stdin_sha256": hashlib.sha256(stdin_payload).hexdigest(),
+                "env_keys": [
+                    key for key in env_keys if not _SENSITIVE_ENV_KEY.search(key)
+                ],
+                "omitted_sensitive_env_keys": [
+                    key for key in env_keys if _SENSITIVE_ENV_KEY.search(key)
+                ],
+                "process_id": None,
+                "process_group_id": None,
+            }
+            capture_result["invocation"] = _atomic_capture_write(
+                capture.invocation_path,
+                json.dumps(
+                    invocation_document,
+                    ensure_ascii=False,
+                    indent=2,
+                ).encode("utf-8"),
+            )
+
         if run_id and run_id in _cancel_requested:
             raise HarnessCancelled("Cancelled by user")
         tree = await start_owned_process(OwnedProcessSpec(
@@ -460,67 +653,153 @@ async def _run_harness_process(
             stream_limit=8 * 1024 * 1024,
         ))
         proc = tree.process
+        if capture is not None and invocation_document is not None:
+            invocation_document["process_id"] = proc.pid
+            try:
+                process_group_id = (
+                    os.getpgid(proc.pid) if hasattr(os, "getpgid") else None
+                )
+            except OSError:
+                process_group_id = None
+            invocation_document["process_group_id"] = process_group_id
+            capture_result["invocation"] = _atomic_capture_write(
+                capture.invocation_path,
+                json.dumps(
+                    invocation_document,
+                    ensure_ascii=False,
+                    indent=2,
+                ).encode("utf-8"),
+            )
         if run_id:
             _running_procs[run_id] = tree
             if run_id in _cancel_requested:
-                await tree.terminate_tree()
                 raise asyncio.CancelledError
 
-        if invocation.stdin_payload is not None:
-            proc.stdin.write(invocation.stdin_payload)
-            await proc.stdin.drain()
-        proc.stdin.close()
+        async def write_stdin() -> None:
+            if invocation.stdin_payload is not None:
+                proc.stdin.write(invocation.stdin_payload)
+                await proc.stdin.drain()
+            proc.stdin.close()
 
-        async def read_stream(stream, is_stderr: bool) -> None:
+        callback_queue = asyncio.Queue(maxsize=1000) if on_output else None
+
+        async def run_output_callbacks() -> None:
+            nonlocal output_callback_error
+            if callback_queue is None:
+                return
             while True:
-                line = await stream.readline()
-                if not line:
-                    break
-                decoded = line.decode(errors="replace").rstrip("\n")
-                if is_stderr:
-                    metrics["stderr_lines"] += 1
-                    _append_tail(stderr_tail, line, 4_000)
+                display = await callback_queue.get()
+                if display is None:
+                    return
+                if output_callback_error is not None:
                     continue
+                try:
+                    await asyncio.wait_for(on_output(display), timeout=5)
+                except Exception as exc:
+                    output_callback_error = exc
 
+        async def emit_stdout_line(line: bytes) -> None:
+            nonlocal output_callback_error
+            metrics["stdout_lines"] += 1
+            decoded = line.decode(errors="replace")
+            if any(token in decoded for token in (
+                '"tool_use"', '"tool_result"', '"function"', '"type":"tool',
+            )):
+                metrics["tool_calls"] += 1
+            if callback_queue is not None and output_callback_error is None:
+                display = _parse_stream_line(decoded)
+                if display:
+                    try:
+                        callback_queue.put_nowait(display)
+                    except asyncio.QueueFull:
+                        output_callback_error = RuntimeError(
+                            "output callback queue exceeded 1000 entries"
+                        )
+
+        async def read_stdout() -> None:
+            pending = bytearray()
+            display_truncated = False
+            max_display_line_bytes = 1024 * 1024
+            while chunk := await proc.stdout.read(64 * 1024):
+                metrics["stdout_bytes"] += len(chunk)
+                _append_tail(stdout_tail, chunk, 8_000)
+                if stdout_capture is not None:
+                    stdout_capture.write(chunk)
+                pending.extend(chunk)
+                while (newline := pending.find(b"\n")) >= 0:
+                    line = bytes(pending[:newline])
+                    del pending[:newline + 1]
+                    if display_truncated:
+                        metrics["stdout_lines"] += 1
+                        metrics["stdout_display_truncated_lines"] += 1
+                        display_truncated = False
+                    else:
+                        await emit_stdout_line(line)
+                if len(pending) > max_display_line_bytes:
+                    pending.clear()
+                    display_truncated = True
+            if display_truncated:
                 metrics["stdout_lines"] += 1
-                _append_tail(stdout_tail, line, 8_000)
-                if any(token in decoded for token in (
-                    '"tool_use"', '"tool_result"', '"function"', '"type":"tool',
-                )):
-                    metrics["tool_calls"] += 1
-                if on_output:
-                    display = _parse_stream_line(decoded)
-                    if display:
-                        await on_output(display)
+                metrics["stdout_display_truncated_lines"] += 1
+            elif pending:
+                await emit_stdout_line(bytes(pending))
 
+        async def read_stderr() -> None:
+            has_partial_line = False
+            while chunk := await proc.stderr.read(64 * 1024):
+                metrics["stderr_bytes"] += len(chunk)
+                metrics["stderr_lines"] += chunk.count(b"\n")
+                if b"\n" in chunk:
+                    has_partial_line = not chunk.endswith(b"\n")
+                elif chunk:
+                    has_partial_line = True
+                _append_tail(stderr_tail, chunk, 4_000)
+                if stderr_capture is not None:
+                    stderr_capture.write(chunk)
+            if has_partial_line:
+                metrics["stderr_lines"] += 1
+
+        stdin_task = asyncio.create_task(write_stdin())
+        callback_task = (
+            asyncio.create_task(run_output_callbacks())
+            if callback_queue is not None
+            else None
+        )
+        reader_tasks = [
+            asyncio.create_task(read_stdout()),
+            asyncio.create_task(read_stderr()),
+        ]
+        process_wait_task = asyncio.create_task(proc.wait())
         await asyncio.wait_for(
-            asyncio.gather(
-                read_stream(proc.stdout, False),
-                read_stream(proc.stderr, True),
-                proc.wait(),
-            ),
+            asyncio.shield(process_wait_task),
             timeout=effective_timeout,
         )
         if run_id and run_id in _cancel_requested:
             raise HarnessCancelled("Cancelled by user")
-        exit_code = proc.returncode
-        if exit_code == 0:
+        await asyncio.shield(tree.terminate_tree())
+        await asyncio.gather(stdin_task, *reader_tasks)
+        if callback_queue is not None and callback_task is not None:
+            try:
+                await asyncio.wait_for(callback_queue.put(None), timeout=1)
+                await asyncio.wait_for(callback_task, timeout=5)
+            except asyncio.TimeoutError:
+                output_callback_error = RuntimeError(
+                    "output callback did not drain within 5 seconds"
+                )
+                callback_task.cancel()
+                await asyncio.gather(callback_task, return_exceptions=True)
+        if output_callback_error is not None:
+            raise output_callback_error
+        if proc.returncode == 0:
             outcome = "completed"
         else:
-            error = f"CLI exited with code {exit_code}"
+            error = f"CLI exited with code {proc.returncode}"
     except asyncio.TimeoutError:
         outcome = "timeout"
         error = f"CLI timed out after {effective_timeout}s"
-        if tree is not None:
-            await asyncio.shield(tree.terminate_tree())
-            exit_code = proc.returncode
     except HarnessCancelled:
-        if tree is not None:
-            await asyncio.shield(tree.terminate_tree())
         raise
     except asyncio.CancelledError:
-        if tree is not None:
-            await asyncio.shield(tree.terminate_tree())
         raise
     except FileNotFoundError:
         outcome = "binary_missing"
@@ -528,17 +807,21 @@ async def _run_harness_process(
     except Exception as exc:
         outcome = "failed"
         error = f"{type(exc).__name__}: {exc}"
-        if tree is not None:
-            await asyncio.shield(tree.terminate_tree())
-            exit_code = proc.returncode
     finally:
-        if tree is not None:
-            await asyncio.shield(tree.close())
-        if run_id and _running_procs.get(run_id) is tree:
-            _running_procs.pop(run_id, None)
-        if run_id:
-            _cancel_requested.discard(run_id)
+        try:
+            if tree is not None:
+                await finish_cleanup_uninterruptibly()
+        finally:
+            if stdout_capture is not None:
+                capture_result["stdout"] = stdout_capture.finalize()
+            if stderr_capture is not None:
+                capture_result["stderr"] = stderr_capture.finalize()
+            if run_id and _running_procs.get(run_id) is tree:
+                _running_procs.pop(run_id, None)
+            if run_id:
+                _cancel_requested.discard(run_id)
 
+    exit_code = proc.returncode if proc is not None else None
     files = _list_files(sandbox_path)
     has_index = (sandbox_path / "index.html").is_file()
     after_signature = await asyncio.to_thread(_workspace_signature, sandbox_path)
@@ -550,7 +833,7 @@ async def _run_harness_process(
     elif error and stderr_text:
         error = f"{error}. Stderr: {stderr_text[-500:]}"
 
-    return {
+    result = {
         "success": success,
         "outcome": outcome,
         "exit_code": exit_code,
@@ -562,6 +845,9 @@ async def _run_harness_process(
         "stdout_tail": bytes(stdout_tail).decode(errors="replace")[-2000:],
         "stderr_tail": stderr_text[-1000:],
     }
+    if capture_result is not None:
+        result["capture"] = capture_result
+    return result
 
 
 async def execute_harness(
@@ -575,6 +861,7 @@ async def execute_harness(
     *,
     session_id: str | None = None,
     session_mode: Literal["start", "resume"] | None = None,
+    capture: HarnessCapturePaths | None = None,
 ) -> dict:
     abs_sandbox = str(sandbox_path.resolve())
     full_prompt = EXECUTION_PROMPT.format(prompt=prompt, sandbox_path=abs_sandbox)
@@ -595,6 +882,8 @@ async def execute_harness(
         run_id=run_id,
         on_output=on_output,
         before_signature=before_signature,
+        capture=capture,
+        effective_prompt=full_prompt,
     )
 
 
@@ -610,6 +899,7 @@ async def continue_harness(
     session_id: str | None = None,
     session_mode: Literal["start", "resume"] | None = None,
     prompt_template: str | None | _UseDefaultContinueTemplate = _DEFAULT_CONTINUE_TEMPLATE,
+    capture: HarnessCapturePaths | None = None,
 ) -> dict:
     """Send a follow-up prompt to fix issues from a previous run."""
     abs_sandbox = str(sandbox_path.resolve())
@@ -640,6 +930,8 @@ async def continue_harness(
         run_id=run_id,
         on_output=on_output,
         before_signature=before_signature,
+        capture=capture,
+        effective_prompt=full_prompt,
     )
 
 
