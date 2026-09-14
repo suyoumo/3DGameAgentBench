@@ -898,11 +898,37 @@ async def _set_target(target_id: str, **values) -> None:
                 for name, value in values.items():
                     setattr(target, name, value)
                 await db.commit()
+            if values.get("status") in {"completed", "failed"}:
+                await _export_finished_target(target_id)
             return
         except OperationalError:
             if attempt == 4:
                 raise
             await asyncio.sleep(0.5 * (attempt + 1))
+
+
+async def _export_finished_target(target_id: str) -> None:
+    """Export a finished game as an arena-authoring-task-package.
+
+    Completed and failed targets with a draft carry the per-round artifacts
+    (checkpoints, logs, conversations, token usage); exporting here makes the
+    canonical package appear automatically instead of depending on a manual
+    collector step. Best-effort by design: an export failure must never
+    change the batch result.
+    """
+    try:
+        from arena_authoring.services import authoring_packages
+        async with async_session() as db:
+            target = await db.get(AuthoringBatchTarget, target_id)
+            if target is None or not target.draft_id:
+                return
+            result = await authoring_packages.export_task_package(db, target.draft_id)
+        print(
+            f"[export] task package ready: {target.game_key} -> {result['folder_path']}",
+            flush=True,
+        )
+    except Exception as error:
+        print(f"[export] task package failed for target {target_id}: {error!r}", flush=True)
 
 
 def _worker_error_code(error: Exception) -> str:
