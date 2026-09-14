@@ -61,7 +61,13 @@ def build_parser() -> argparse.ArgumentParser:
     import_command.add_argument(
         "--parser",
         metavar="ADAPTER",
-        help="Adapter used to parse prompts; defaults to the first --harness adapter.",
+        help=(
+            "Prompt parser. Default is direct md import: each cN_model_input.md"
+            " becomes that round's prompt verbatim, with no model parsing or"
+            " scoring-point extraction. Pass a model adapter id (e.g. the first"
+            " --harness adapter) only for authoring/evaluation flows that need"
+            " per-round scoring points."
+        ),
     )
     import_command.add_argument(
         "--game",
@@ -185,7 +191,7 @@ async def _command_scan(args: argparse.Namespace, stream: TextIO) -> int:
 async def _command_import(args: argparse.Namespace, stream: TextIO) -> int:
     request = AuthoringBatchStartRequest(
         root_path=args.root_path,
-        parser_adapter_id=args.parser or args.harnesses[0],
+        parser_adapter_id=args.parser or authoring_batch.PASSTHROUGH_PARSER_ID,
         target_adapter_ids=args.harnesses,
         game_keys=args.games,
         concurrency=args.concurrency,

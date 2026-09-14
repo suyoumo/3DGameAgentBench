@@ -119,7 +119,7 @@ class AuthoringBatchCliTests(unittest.TestCase):
         self.assertEqual(scan.await_args.args[1], "C:/prompts")
         self.assertIn('"game_count": 1', output.getvalue())
 
-    def test_import_defaults_parser_to_first_harness_and_waits(self):
+    def test_import_defaults_to_passthrough_parser_and_waits(self):
         args = SimpleNamespace(
             root_path="C:/prompts",
             parser=None,
@@ -151,7 +151,7 @@ class AuthoringBatchCliTests(unittest.TestCase):
 
         self.assertEqual(code, 0)
         request = start.await_args.args[1]
-        self.assertEqual(request.parser_adapter_id, "geminicli+default")
+        self.assertEqual(request.parser_adapter_id, authoring_batch_cli.authoring_batch.PASSTHROUGH_PARSER_ID)
         self.assertEqual(request.target_adapter_ids, ["geminicli+default"])
         self.assertEqual(request.game_keys, [])
         self.assertEqual(request.through_round, 1)
