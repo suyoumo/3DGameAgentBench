@@ -89,7 +89,7 @@ export ARENA_STRIP_ROUND_HISTORY=1
   --concurrency 9
 ```
 
-`--parser __md_rounds__` 表示直通导入：每个 `cN_model_input.md` 原文作为该轮输入，不调用模型做解析，也不提取评分点；省略该参数则用第一个 `--harness` 适配器做模型解析并生成评分点。
+**纯跑题不需要"模型解析题目、构建评分点"的环节。** 加 `--parser __md_rounds__` 即为纯跑题模式：每个 `cN_model_input.md` 原文直接作为该轮输入，导入毫秒级完成、不调用模型，产物任务包照常包含逐轮 checkpoints、logs、conversations 与 token-usage，仅 `rounds-and-scoring.json` 中评分点为空。只有造题/评测用途（需要每轮评分点做自动判分）才省略 `--parser`，此时默认用第一个 `--harness` 适配器做模型解析并生成评分点——max 档思考下这一步可能耗时超过 10 分钟且对超时敏感。
 
 正式 Codex ACP preset 显式使用 `max` 思考强度；不要依赖用户目录中的默认 reasoning 配置。
 
