@@ -1,3 +1,15 @@
+"""DEPRECATED: legacy root evaluator implementation.
+
+This module is retained only as an internal compatibility layer for the
+root Arena API and the archive-only ``scripts/run_archive_tasks.py`` runner.
+It is not the current long-horizon evaluator and must not be used as a
+standalone entry point. Use ``authoring_module/arena_authoring/cli.py`` (or
+the ``arena-authoring-batch`` command) for new runs.
+
+The legacy path inherits the caller's Codex environment. It does not provide
+the plugin isolation used by the authoring runner.
+"""
+
 import asyncio
 import hashlib
 import json

@@ -32,6 +32,7 @@ These behavioral guidelines bias toward caution over speed. Use judgment for tri
 
 ## Archive Evaluation Runs
 
+- `app/services/executor.py` is deprecated legacy implementation code, not an evaluation entry point. Use the `authoring_module` runner for formal long-horizon runs; keep the root archive runner only for prompt-only archive tasks.
 - Run prompt-only archive tasks only through `scripts/run_archive_tasks.py` and run `--preflight-only` first.
 - Always select `--session-mode same` or `--session-mode fresh` explicitly. The canonical Qoder 1M condition is `--harness qodercli+qwen3.8-max-1m --session-mode same`.
 - Resume interrupted runs with the same task list, budgets, and output root plus runner `--resume`; never invoke Qoder `--session-id` or `-r` manually.

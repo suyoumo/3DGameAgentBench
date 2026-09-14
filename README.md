@@ -63,9 +63,44 @@ uv run arena                                   # 起服务
 只启动造题器时，Windows 可双击 `authoring_module/启动造题器.bat`；macOS/Linux 可运行
 `sh ./authoring_module/启动造题器.sh`。造题数据库和 Sandbox 保存在造题模块目录内。
 
+## 跑题器路径与产物格式（重要）
+
+### 入口分流（先看这里）
+
+#### 已弃用的根目录实现
+
+`app/services/executor.py` 是根目录旧评估器的内部实现，已弃用，不是跑题启动入口。它仅为根目录 Web/API 和归档 runner 提供兼容代码；不要直接运行或把它当作正式 long-horizon 评测器。正式入口见下方的 `authoring_module/arena_authoring/cli.py`，后者才使用隔离的 Codex 执行环境。
+
+#### 仅归档任务入口
+
+`scripts/run_archive_tasks.py` 是归档型、单文件 `index.html` 任务 runner。它会把结果写成 `report.json`、`ws/index.html` 等运行目录，不会生成正式的 `arena-authoring-task-package` 任务包；不要用它跑需要长期保存多轮历史和标准任务包的题目。旧版 archive runner 的输出目录（如 `*-results-run`）不是正式任务包，其中已有结果不得与新批次混用。
+
+### 正确入口
+
+正式 long-horizon 跑题器入口是 `authoring_module/arena_authoring/cli.py`（等价的模块命令为 `arena-batch` / `python -m arena_authoring.cli`），推荐通过模块命令启动：
+
+```bash
+export PYTHONPATH=authoring_module
+export ARENA_STRIP_ROUND_HISTORY=1
+.venv/bin/python -m arena_authoring.cli import \
+  "/absolute/path/to/game-collection" \
+  --harness codex+gpt-5.6-sol \
+  --concurrency 9
+```
+
+正式 Codex ACP preset 显式使用 `max` 思考强度；不要依赖用户目录中的默认 reasoning 配置。
+
+无人值守长跑可使用同一套正式入口的 `scripts/import_supervisor.sh`。它把进度保存到 `data/arena.db` 和 `sandbox/authoring-lanes/`，每个目标完成后自动导出正式任务包（见下）。
+
+### 正式产物
+
+标准产物是 `arena-authoring-task-package` 任务包目录，而不是 `ws/index.html` 结果目录。任务包根目录应包含 `task.json`、`rounds-and-scoring.json`、`assets/manifest.json`、`package.json`、`manifest.json` 和 `builds/`；每个 build 下保存 `build.json`、逐轮 `checkpoints/cpN/game/`、`logs/`、`conversations/`、`reviews.json` 与 `token-usage.json`。批次目标终态（完成或失败）时会自动调用导出代码生成任务包，落盘在 `sandbox/authoring-task-packages/<package_id>/`。
+
+正式 runner 在 macOS 浏览器验证中使用 `--password-store=basic` 和 `--use-mock-keychain`，不应反复弹出 Chromium Safe Storage 钥匙串密码提示。
+
 ## 运行归档多轮任务
 
-只有 prompt、没有 `suite.json` 的外部归档任务统一通过 `scripts/run_archive_tasks.py` 运行。该 runner 面向以自包含 `index.html` 为逐轮交付物的归档题，支持根目录的 `cN_model_input.md`、`roundN_prompt.md` 以及 `prompts/CN.md`；需要保存多文件历史版本时应使用正式 long-horizon runner。协议必须显式选择：`same` 表示每题共享一个原生 CLI 会话，`fresh` 表示仅依靠工作区文件延续、每次调用使用新会话。QoderCLI + Qwen3.8-Max 的标准 1M 条件使用专用 preset `qodercli+qwen3.8-max-1m`。
+只有 prompt、没有 `suite.json` 的外部归档任务统一通过 `scripts/run_archive_tasks.py` 运行。该 runner 面向以自包含 `index.html` 为逐轮交付物的归档题，支持根目录的 `cN_model_input.md`、`roundN_prompt.md` 以及 `prompts/CN.md`；需要保存多文件历史版本或正式任务包时，必须使用上面的 long-horizon runner。协议必须显式选择：`same` 表示每题共享一个原生 CLI 会话，`fresh` 表示仅依靠工作区文件延续、每次调用使用新会话。QoderCLI + Qwen3.8-Max 的标准 1M 条件使用专用 preset `qodercli+qwen3.8-max-1m`。
 
 先执行不消耗模型额度的预检：
 
