@@ -72,6 +72,32 @@ class AuthoringAdapterTests(unittest.TestCase):
                 self.assertEqual(link.read_bytes(), credential.read_bytes())
             self.assertFalse((home / "plugins").exists())
 
+    def test_isolated_codex_environment_preserves_custom_gateway_config(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._fake_credential_home(root)
+            (root / ".codex" / "config.toml").write_text(
+                'model_provider = "codex"\n'
+                'model = "gpt-5.6-sol"\n'
+                '[model_providers.codex]\n'
+                'name = "codex"\n'
+                'base_url = "https://gateway.example/v1"\n'
+                'wire_api = "responses"\n'
+                'requires_openai_auth = true\n',
+                encoding="utf-8",
+            )
+            sandbox = root / "sandbox"
+            with patch.object(authoring_adapters.settings, "sandbox_dir", sandbox), patch.object(
+                Path, "home", return_value=root
+            ):
+                isolated = authoring_adapters.isolated_codex_environment("codex+gpt-6-astra", {"PATH": "/usr/bin"})
+
+            override = json.loads(isolated["CODEX_CONFIG"])
+            self.assertEqual(isolated["MODEL_PROVIDER"], "codex")
+            self.assertEqual(override["model"], "gpt-5.6-sol")
+            self.assertEqual(override["model_providers"]["codex"]["base_url"], "https://gateway.example/v1")
+            self.assertFalse((sandbox / "codex-home" / "config.toml").exists())
+
     def test_isolated_codex_environment_copies_credential_when_symlink_unavailable(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

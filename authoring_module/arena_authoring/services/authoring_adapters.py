@@ -10,6 +10,7 @@ import re
 import secrets
 import shutil
 import time
+import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -108,6 +109,56 @@ def _default_isolation_report(spec: AuthoringAdapterSpec) -> IsolationCapability
     return None
 
 
+def _codex_config_override() -> tuple[str | None, str | None]:
+    config_path = Path.home() / ".codex" / "config.toml"
+    try:
+        config = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return None, None
+    if not isinstance(config, dict):
+        return None, None
+
+    provider_id = config.get("model_provider")
+    providers = config.get("model_providers")
+    provider = providers.get(provider_id) if isinstance(providers, dict) and isinstance(provider_id, str) else None
+    if not isinstance(provider, dict):
+        return None, None
+
+    provider_config = {
+        key: provider[key]
+        for key in (
+            "name",
+            "base_url",
+            "wire_api",
+            "requires_openai_auth",
+            "http_headers",
+            "env_http_headers",
+            "env_key",
+            "query_params",
+        )
+        if key in provider
+    }
+    if not isinstance(provider_config.get("base_url"), str) or not provider_config["base_url"]:
+        return None, None
+
+    override = {
+        key: config[key]
+        for key in (
+            "model",
+            "model_provider",
+            "model_reasoning_effort",
+            "service_tier",
+            "disable_response_storage",
+            "approval_policy",
+            "sandbox_mode",
+        )
+        if key in config
+    }
+    override["model_provider"] = provider_id
+    override["model_providers"] = {provider_id: provider_config}
+    return json.dumps(override, ensure_ascii=False, separators=(",", ":")), provider_id
+
+
 def isolated_codex_environment(adapter_id: object, env: dict[str, str]) -> dict[str, str]:
     """Give codex-family harness launches a plugin-free CODEX_HOME.
 
@@ -124,6 +175,7 @@ def isolated_codex_environment(adapter_id: object, env: dict[str, str]) -> dict[
     home = (settings.sandbox_dir / "codex-home").resolve()
     credential = Path.home() / ".codex" / "auth.json"
     link = home / "auth.json"
+    config_override, provider_id = _codex_config_override()
     try:
         home.mkdir(parents=True, exist_ok=True)
         if credential.is_file():
@@ -139,7 +191,12 @@ def isolated_codex_environment(adapter_id: object, env: dict[str, str]) -> dict[
                     shutil.copy2(credential, link)
     except OSError:
         return env
-    return {**env, "CODEX_HOME": str(home)}
+    isolated = {**env, "CODEX_HOME": str(home)}
+    if config_override is not None:
+        isolated["CODEX_CONFIG"] = config_override
+    if provider_id is not None and "MODEL_PROVIDER" not in isolated:
+        isolated["MODEL_PROVIDER"] = provider_id
+    return isolated
 
 
 def registered_authoring_adapters() -> tuple[AuthoringAdapterSpec, ...]:

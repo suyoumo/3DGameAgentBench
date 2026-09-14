@@ -131,7 +131,7 @@ CURSOR_TRUSTED_ENV = LOCAL_TRUSTED_ENV + (
 )
 
 ACP_TRUSTED_ENV = LOCAL_TRUSTED_ENV + (
-    "CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_PATH", "MODEL_PROVIDER",
+    "CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_PATH", "CODEX_CONFIG", "MODEL_PROVIDER",
     "DEFAULT_AUTH_REQUEST", "NO_BROWSER", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
     "NODE_EXTRA_CA_CERTS", "NODE_USE_ENV_PROXY",
 )
@@ -541,6 +541,7 @@ def _codex_definition(adapter_id: str, display_name: str, model: str) -> Harness
             policy="local-trusted-acp-codex",
             version_probe_argv=("--yes", CODEX_ACP_PACKAGE, "--version"),
             mode_id="agent-full-access",
+            thought_level="max",
         ),
     ), authoring_binary="npx")
 
