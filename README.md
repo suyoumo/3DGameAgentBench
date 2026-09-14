@@ -85,11 +85,10 @@ export ARENA_STRIP_ROUND_HISTORY=1
 .venv/bin/python -m arena_authoring.cli import \
   "/absolute/path/to/game-collection" \
   --harness codex+gpt-5.6-sol \
-  --parser __md_rounds__ \
   --concurrency 9
 ```
 
-**纯跑题不需要"模型解析题目、构建评分点"的环节。** 加 `--parser __md_rounds__` 即为纯跑题模式：每个 `cN_model_input.md` 原文直接作为该轮输入，导入毫秒级完成、不调用模型，产物任务包照常包含逐轮 checkpoints、logs、conversations 与 token-usage，仅 `rounds-and-scoring.json` 中评分点为空。只有造题/评测用途（需要每轮评分点做自动判分）才省略 `--parser`，此时默认用第一个 `--harness` 适配器做模型解析并生成评分点——max 档思考下这一步可能耗时超过 10 分钟且对超时敏感。
+**纯跑题（默认）不经过"模型解析题目、构建评分点"环节**：每个 `cN_model_input.md` 原文直接作为该轮输入，导入毫秒级完成、不调用模型；产物任务包照常包含逐轮 checkpoints、logs、conversations 与 token-usage，仅 `rounds-and-scoring.json` 中评分点为空。需要评分点做自动判分的**造题/评测场景**才显式传 `--parser <模型适配器>`（例如 `--parser codex+gpt-5.6-sol`）走模型解析——max 档思考下该步骤可能超过 10 分钟且对超时敏感，不要在纯跑题时使用。
 
 正式 Codex ACP preset 显式使用 `max` 思考强度；不要依赖用户目录中的默认 reasoning 配置。
 
