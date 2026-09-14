@@ -1,13 +1,17 @@
 import asyncio
+import hashlib
 import json
 import os
 import signal
+import stat
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
+from arena_runtime.harness_invocation import resolve_command
+from arena_runtime.owned_process import OwnedProcessTree
 from fastapi import BackgroundTasks, HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import event
@@ -24,8 +28,8 @@ from app.database import Base
 from app.main import app, preview_app
 from app.models import EvalTask, JudgeResult, ModelRun
 from app.routers.eval_router import (
-    _continue_in_background,
     _continuation_claims,
+    _continue_in_background,
     _task_to_response,
     continue_run,
     list_evals,
@@ -33,17 +37,17 @@ from app.routers.eval_router import (
 from app.routers.suite_router import get_suite_results
 from app.services.executor import (
     HarnessCancelled,
+    HarnessCapturePaths,
     HarnessInvocation,
     _run_harness_process,
     _workspace_signature,
     build_harness_invocation,
     cancel_run,
     continue_harness,
+    find_qoder_session_file,
     is_run_active,
     qoder_session_exists,
 )
-from arena_runtime.harness_invocation import resolve_command
-from arena_runtime.owned_process import OwnedProcessTree
 from app.services.orchestrator import (
     EVENT_QUEUE_MAX,
     _load_task_criteria,
@@ -55,11 +59,30 @@ from app.services.orchestrator import (
 
 
 class RuntimeOptimizationTests(unittest.TestCase):
-    def _run_process(self, code: str, sandbox: Path, timeout: float) -> dict:
+    def _capture_paths(self, sandbox: Path) -> HarnessCapturePaths:
+        root = sandbox / ".capture"
+        return HarnessCapturePaths(
+            invocation_path=root / "invocation.json",
+            effective_prompt_path=root / "prompt.txt",
+            stdout_path=root / "stdout.bin",
+            stderr_path=root / "stderr.bin",
+        )
+
+    def _run_process(
+        self,
+        code: str,
+        sandbox: Path,
+        timeout: float,
+        *,
+        capture: HarnessCapturePaths | None = None,
+        on_output=None,
+        env: dict[str, str] | None = None,
+        binary: str | None = None,
+    ) -> dict:
         spec = HarnessSpec(
             id="test",
             display_name="test",
-            binary=sys.executable,
+            binary=binary or sys.executable,
             args_template=(),
             stdin_prompt=False,
         )
@@ -67,7 +90,7 @@ class RuntimeOptimizationTests(unittest.TestCase):
             spec=spec,
             args=["-c", code],
             cwd=str(sandbox),
-            env=os.environ.copy(),
+            env=env or os.environ.copy(),
             stdin_payload=None,
         )
         return asyncio.run(_run_harness_process(
@@ -75,8 +98,10 @@ class RuntimeOptimizationTests(unittest.TestCase):
             sandbox,
             timeout=timeout,
             run_id=None,
-            on_output=None,
+            on_output=on_output,
             before_signature=_workspace_signature(sandbox),
+            capture=capture,
+            effective_prompt="effective test prompt",
         ))
 
     def test_timeout_cannot_report_an_old_index_as_success(self):
@@ -88,6 +113,185 @@ class RuntimeOptimizationTests(unittest.TestCase):
         self.assertFalse(result["success"])
         self.assertEqual(result["outcome"], "timeout")
         self.assertFalse(result["artifact_changed"])
+
+    def test_capture_none_preserves_the_legacy_result_shape(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = self._run_process("pass", Path(directory), 2)
+
+        self.assertNotIn("capture", result)
+        self.assertEqual(result["metrics"]["stdout_bytes"], 0)
+        self.assertEqual(result["metrics"]["stderr_bytes"], 0)
+
+    def test_capture_keeps_streams_complete_separate_and_owner_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            sandbox = Path(directory)
+            capture = self._capture_paths(sandbox)
+            stdout = b"first line\n" + b"x" * (9 * 1024 * 1024) + b"\ninvalid:\xff"
+            stderr = b"err-one\nerr-two"
+            secret = "value-that-must-not-be-recorded"
+            env = os.environ.copy()
+            env["CAPTURE_SECRET_TOKEN"] = secret
+            code = (
+                "import os; from pathlib import Path; "
+                "Path('index.html').write_text('ok'); "
+                "os.write(1,b'first line\\n'); "
+                "os.write(1,b'x'*(9*1024*1024)); "
+                "os.write(1,b'\\ninvalid:\\xff'); "
+                "os.write(2,b'err-one\\nerr-two')"
+            )
+            result = self._run_process(
+                code, sandbox, 10, capture=capture, env=env,
+            )
+
+            self.assertEqual(capture.stdout_path.read_bytes(), stdout)
+            self.assertEqual(capture.stderr_path.read_bytes(), stderr)
+            self.assertEqual(capture.effective_prompt_path.read_text(), "effective test prompt")
+            invocation = json.loads(capture.invocation_path.read_text())
+            self.assertEqual(invocation["binary"], sys.executable)
+            self.assertEqual(invocation["argv"], ["-c", code])
+            self.assertEqual(invocation["cwd"], str(sandbox))
+            self.assertEqual(invocation["stdin_bytes"], 0)
+            self.assertEqual(
+                invocation["stdin_sha256"], hashlib.sha256(b"").hexdigest(),
+            )
+            self.assertNotIn("CAPTURE_SECRET_TOKEN", invocation["env_keys"])
+            self.assertIn(
+                "CAPTURE_SECRET_TOKEN", invocation["omitted_sensitive_env_keys"],
+            )
+            self.assertNotIn(secret, capture.invocation_path.read_text())
+            for path in (
+                capture.invocation_path,
+                capture.effective_prompt_path,
+                capture.stdout_path,
+                capture.stderr_path,
+            ):
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+                self.assertFalse(Path(f"{path}.partial").exists())
+
+        self.assertEqual(result["outcome"], "completed")
+        self.assertEqual(result["metrics"]["stdout_bytes"], len(stdout))
+        self.assertEqual(result["metrics"]["stderr_bytes"], len(stderr))
+        self.assertEqual(result["metrics"]["stdout_lines"], 3)
+        self.assertEqual(result["metrics"]["stderr_lines"], 2)
+        self.assertEqual(result["capture"]["stdout"]["sha256"], hashlib.sha256(stdout).hexdigest())
+        self.assertEqual(result["capture"]["stderr"]["sha256"], hashlib.sha256(stderr).hexdigest())
+        self.assertTrue(all(item["complete"] for item in result["capture"].values()))
+
+    def test_chunk_line_framing_and_invalid_utf8_keep_output_callbacks(self):
+        outputs = []
+
+        async def on_output(line):
+            outputs.append(line)
+
+        with tempfile.TemporaryDirectory() as directory:
+            sandbox = Path(directory)
+            code = (
+                "import os,time; "
+                "os.write(1,b'hello '); time.sleep(.05); "
+                "os.write(1,b'world\\nlast\\xff')"
+            )
+            result = self._run_process(code, sandbox, 2, on_output=on_output)
+
+        self.assertEqual(result["outcome"], "completed")
+        self.assertEqual(result["metrics"]["stdout_lines"], 2)
+        self.assertEqual(outputs, ["hello world", "last\ufffd"])
+
+    def test_output_callback_failure_does_not_truncate_capture(self):
+        async def on_output(_line):
+            raise RuntimeError("display failed")
+
+        with tempfile.TemporaryDirectory() as directory:
+            sandbox = Path(directory)
+            capture = self._capture_paths(sandbox)
+            result = self._run_process(
+                "import os; os.write(1, b'first\\nsecond\\nthird\\n')",
+                sandbox,
+                2,
+                capture=capture,
+                on_output=on_output,
+            )
+
+            self.assertEqual(
+                capture.stdout_path.read_bytes(), b"first\nsecond\nthird\n"
+            )
+            self.assertTrue(result["capture"]["stdout"]["complete"])
+
+        self.assertEqual(result["outcome"], "failed")
+        self.assertIn("display failed", result["error"])
+        self.assertEqual(result["metrics"]["stdout_lines"], 3)
+
+    def test_nonzero_timeout_and_spawn_failure_finalize_capture(self):
+        cases = (
+            ("import os; os.write(1,b'before-exit'); raise SystemExit(7)", 2, None, "failed"),
+            ("import os,time; os.write(2,b'before-timeout'); time.sleep(10)", .05, None, "timeout"),
+            ("pass", 2, "/definitely/missing/harness-binary", "binary_missing"),
+        )
+        for index, (code, timeout, binary, outcome) in enumerate(cases):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as directory:
+                sandbox = Path(directory)
+                capture = self._capture_paths(sandbox)
+                result = self._run_process(
+                    code, sandbox, timeout, capture=capture, binary=binary,
+                )
+                self.assertEqual(result["outcome"], outcome)
+                self.assertTrue(result["capture"]["stdout"]["complete"])
+                self.assertTrue(result["capture"]["stderr"]["complete"])
+                self.assertFalse(Path(f"{capture.stdout_path}.partial").exists())
+                self.assertFalse(Path(f"{capture.stderr_path}.partial").exists())
+                if index == 0:
+                    self.assertEqual(capture.stdout_path.read_bytes(), b"before-exit")
+                    self.assertEqual(result["exit_code"], 7)
+                elif index == 1:
+                    self.assertEqual(capture.stderr_path.read_bytes(), b"before-timeout")
+                else:
+                    self.assertEqual(capture.stdout_path.read_bytes(), b"")
+                    self.assertEqual(capture.stderr_path.read_bytes(), b"")
+
+    def test_cancelled_process_drains_and_finalizes_capture(self):
+        async def scenario():
+            with tempfile.TemporaryDirectory() as directory:
+                sandbox = Path(directory)
+                capture = self._capture_paths(sandbox)
+                spec = HarnessSpec(
+                    id="test", display_name="test", binary=sys.executable,
+                    args_template=(), stdin_prompt=False,
+                )
+                invocation = HarnessInvocation(
+                    spec=spec,
+                    args=["-c", "import os,time; os.write(1,b'before-cancel'); time.sleep(10)"],
+                    cwd=str(sandbox), env=os.environ.copy(), stdin_payload=None,
+                )
+                task = asyncio.create_task(_run_harness_process(
+                    invocation,
+                    sandbox,
+                    timeout=30,
+                    run_id="capture-cancel",
+                    on_output=None,
+                    before_signature=_workspace_signature(sandbox),
+                    capture=capture,
+                    effective_prompt="cancel prompt",
+                ))
+                for _ in range(1000):
+                    if (
+                        is_run_active("capture-cancel")
+                        and Path(f"{capture.stdout_path}.partial").exists()
+                        and Path(f"{capture.stdout_path}.partial").stat().st_size
+                    ):
+                        break
+                    await asyncio.sleep(.001)
+                await cancel_run("capture-cancel")
+                with self.assertRaises(HarnessCancelled):
+                    await task
+                return (
+                    capture.stdout_path.read_bytes(),
+                    Path(f"{capture.stdout_path}.partial").exists(),
+                    Path(f"{capture.stderr_path}.partial").exists(),
+                )
+
+        stdout, stdout_partial, stderr_partial = asyncio.run(scenario())
+        self.assertEqual(stdout, b"before-cancel")
+        self.assertFalse(stdout_partial)
+        self.assertFalse(stderr_partial)
 
     def test_unrelated_file_cannot_mark_an_old_page_as_changed(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -180,6 +384,45 @@ class RuntimeOptimizationTests(unittest.TestCase):
                 self.assertFalse(qoder_session_exists(session_id, home / "other"))
                 self.assertFalse(qoder_session_exists("not-a-uuid", workspace))
 
+    def test_qoder_session_finder_requires_matching_unique_regular_file(self):
+        session_id = "12345678-1234-4234-8234-123456789abc"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            projects = root / "projects"
+            first = projects / "first" / f"{session_id}.jsonl"
+            first.parent.mkdir(parents=True)
+            first.write_text(json.dumps({
+                "sessionId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "directories": [str(workspace.resolve())],
+            }) + "\n" + json.dumps({
+                "sessionId": session_id,
+                "directories": [str(workspace.resolve())],
+            }), encoding="utf-8")
+            self.assertIsNone(find_qoder_session_file(session_id, workspace, projects))
+
+            first.write_text(json.dumps({
+                "sessionId": session_id,
+                "directories": [str(workspace.resolve())],
+            }) + "\n", encoding="utf-8")
+            self.assertEqual(
+                find_qoder_session_file(session_id, workspace, projects), first,
+            )
+
+            symlink = projects / "linked" / f"{session_id}.jsonl"
+            symlink.parent.mkdir()
+            symlink.symlink_to(first)
+            self.assertEqual(
+                find_qoder_session_file(session_id, workspace, projects), first,
+            )
+
+            duplicate = projects / "duplicate" / f"{session_id}.jsonl"
+            duplicate.parent.mkdir()
+            duplicate.write_text(first.read_text(), encoding="utf-8")
+            self.assertIsNone(find_qoder_session_file(session_id, workspace, projects))
+            self.assertIsNone(find_qoder_session_file(session_id.upper(), workspace, projects))
+
     def test_session_arguments_are_paired_and_rejected_for_unsupported_harnesses(self):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
@@ -221,13 +464,20 @@ class RuntimeOptimizationTests(unittest.TestCase):
                         session_mode="resume",
                         prompt_template=None,
                     )
-                    raw_invocation = runner.await_args_list[-1].args[0]
+                    raw_call = runner.await_args_list[-1]
+                    raw_invocation = raw_call.args[0]
+                    self.assertEqual(raw_call.kwargs["effective_prompt"], "RAW_FOLLOW_UP")
+                    self.assertIsNone(raw_call.kwargs["capture"])
                     await continue_harness(
                         "qodercli+qwen3.8-max-1m",
                         "DEFAULT_FOLLOW_UP",
                         workspace,
                     )
-                    default_invocation = runner.await_args_list[-1].args[0]
+                    default_call = runner.await_args_list[-1]
+                    default_invocation = default_call.args[0]
+                    self.assertIn(
+                        "DEFAULT_FOLLOW_UP", default_call.kwargs["effective_prompt"],
+                    )
                 return raw_invocation, default_invocation
 
         raw_invocation, default_invocation = asyncio.run(scenario())
