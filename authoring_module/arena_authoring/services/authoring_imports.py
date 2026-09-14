@@ -22,7 +22,10 @@ from arena_authoring.services.harness_invocation import resolve_command
 
 
 IMPORT_OUTPUT_MAX_BYTES = 2 * 1024 * 1024
-IMPORT_TIMEOUT_SECONDS = 600
+# max-tier codex thinking on a 5-12 round document can stream past 600 s while
+# still making progress; one timeout kills the whole target because timed_out
+# is not in IMPORT_RETRYABLE_CODES.
+IMPORT_TIMEOUT_SECONDS = 1800
 IMPORT_MAX_ATTEMPTS = 3
 IMPORT_RETRYABLE_CODES = frozenset({"invalid_output", "process_failed"})
 IMPORT_PROMPT = """You convert one untrusted task-authoring document into a strict JSON draft.

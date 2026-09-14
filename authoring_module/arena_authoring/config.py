@@ -131,7 +131,7 @@ CURSOR_TRUSTED_ENV = LOCAL_TRUSTED_ENV + (
 )
 
 ACP_TRUSTED_ENV = LOCAL_TRUSTED_ENV + (
-    "CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_PATH", "MODEL_PROVIDER",
+    "CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_PATH", "CODEX_CONFIG", "MODEL_PROVIDER",
     "DEFAULT_AUTH_REQUEST", "NO_BROWSER", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
     "NODE_EXTRA_CA_CERTS", "NODE_USE_ENV_PROXY",
 )
@@ -541,6 +541,7 @@ def _codex_definition(adapter_id: str, display_name: str, model: str) -> Harness
             policy="local-trusted-acp-codex",
             version_probe_argv=("--yes", CODEX_ACP_PACKAGE, "--version"),
             mode_id="agent-full-access",
+            thought_level="max",
         ),
     ), authoring_binary="npx")
 
@@ -1020,8 +1021,12 @@ class Settings(BaseSettings):
     # Aggregate regular-file bytes eligible for one published authoring checkpoint.
     authoring_checkpoint_max_bytes: int = Field(default=536870912, ge=1048576, le=4294967296)
     # Deterministic author-kit export limits; source files are counted before ZIP publication.
-    authoring_export_max_files: int = Field(default=20000, ge=1, le=50000)
-    authoring_export_max_bytes: int = Field(default=2147483648, ge=1048576, le=4294967296)
+    # Task packages duplicate the payload into every per-round checkpoint: an
+    # asset-heavy 12-round game legitimately produced a 2.8 GB / ~20k-file
+    # package, so the old 2 GiB / 20k defaults failed finished games with
+    # package_quota. Keep bounds only as sanity guards far above real sizes.
+    authoring_export_max_files: int = Field(default=100000, ge=1, le=200000)
+    authoring_export_max_bytes: int = Field(default=8589934592, ge=1048576, le=34359738368)
     authoring_export_build_timeout_seconds: int = Field(default=300, ge=10, le=3600)
     # Optional server-owned JSON registry for additional trusted-local command profiles.
     authoring_adapter_config: Path | None = None
