@@ -61,7 +61,11 @@ def build_parser() -> argparse.ArgumentParser:
     import_command.add_argument(
         "--parser",
         metavar="ADAPTER",
-        help="Adapter used to parse prompts; defaults to the first --harness adapter.",
+        help=(
+            "Adapter used to parse prompts; defaults to the first --harness adapter."
+            " Pass '__md_rounds__' to import each cN_model_input.md verbatim as that"
+            " round's prompt with no model parsing or scoring-point extraction."
+        ),
     )
     import_command.add_argument(
         "--game",

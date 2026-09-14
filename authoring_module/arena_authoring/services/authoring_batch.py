@@ -56,6 +56,9 @@ REPAIRABLE_PRODUCT_ERRORS = {"index_missing", "shared_product_unchanged"}
 POLL_SECONDS = 1.0
 TARGET_HEARTBEAT_STALE_SECONDS = 120
 EXISTING_DRAFT_PARSER_ID = "__existing_draft__"
+# Direct-import parser: every cN_model_input.md becomes that round's prompt
+# verbatim, with no LLM scoring-point extraction.
+PASSTHROUGH_PARSER_ID = "__md_rounds__"
 
 
 class _LaunchGate:
@@ -508,9 +511,12 @@ async def start_batch(db: AsyncSession, request: AuthoringBatchStartRequest) -> 
     target_ids = list(dict.fromkeys(request.target_adapter_ids))
     if len(target_ids) != len(request.target_adapter_ids):
         raise AuthoringBatchError("duplicate_adapter")
-    await _ensure_dynamic_adapter_specs([request.parser_adapter_id, *target_ids])
-    if not await _adapter_is_eligible(request.parser_adapter_id, parser=True):
-        raise AuthoringBatchError("parser_adapter_unavailable")
+    if request.parser_adapter_id == PASSTHROUGH_PARSER_ID:
+        await _ensure_dynamic_adapter_specs(target_ids)
+    else:
+        await _ensure_dynamic_adapter_specs([request.parser_adapter_id, *target_ids])
+        if not await _adapter_is_eligible(request.parser_adapter_id, parser=True):
+            raise AuthoringBatchError("parser_adapter_unavailable")
     for adapter_id in target_ids:
         if not await _adapter_is_eligible(adapter_id):
             raise AuthoringBatchError("target_adapter_unavailable")
@@ -728,11 +734,17 @@ async def _ensure_source_draft(source_id: str, parser_adapter_id: str) -> tuple[
             if draft is not None and draft.revision == source.draft_revision and draft.validation_status == "ready":
                 return draft.id, draft.revision
         prompts, contexts = _source_text(source)
-        parsed = await authoring_imports.parse_document(
-            parser_adapter_id,
-            _parser_document(source, prompts, contexts),
-            prompt=BATCH_IMPORT_PROMPT,
-        )
+        if parser_adapter_id == PASSTHROUGH_PARSER_ID:
+            parsed = {"rounds": [
+                {"turn_type": "build" if position == 1 else "modify", "scoring_points": []}
+                for position in range(1, len(prompts) + 1)
+            ]}
+        else:
+            parsed = await authoring_imports.parse_document(
+                parser_adapter_id,
+                _parser_document(source, prompts, contexts),
+                prompt=BATCH_IMPORT_PROMPT,
+            )
         draft = await _create_source_draft(db, source, parsed)
         return draft.id, draft.revision
 

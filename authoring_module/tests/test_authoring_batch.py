@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.orm import selectinload
 
 from arena_authoring.database import Base, get_db
 from arena_authoring.main import app
@@ -373,6 +374,49 @@ class AuthoringBatchAPITests(unittest.TestCase):
         })
 
         self.assertEqual(response.status_code, 422, response.text)
+
+    def test_passthrough_parser_imports_rounds_without_model_call(self):
+        async def exercise():
+            async with self.sessions() as session:
+                with patch.object(authoring_batch.settings, "sandbox_dir", self.root / "sandbox"), patch.object(
+                    authoring_batch, "_adapter_is_eligible", new=AsyncMock(return_value=True)
+                ), patch.object(
+                    authoring_batch, "_ensure_dynamic_adapter_specs", new=AsyncMock()
+                ), patch.object(
+                    authoring_batch.authoring_imports, "parse_document",
+                    new=AsyncMock(side_effect=AssertionError("passthrough must not call the model")),
+                ), patch.object(authoring_batch, "schedule_batch"):
+                    await authoring_batch.start_batch(session, authoring_batch.AuthoringBatchStartRequest(
+                        root_path=str(self.source_root),
+                        parser_adapter_id=authoring_batch.PASSTHROUGH_PARSER_ID,
+                        target_adapter_ids=["fixture-one"],
+                        game_keys=["alpha"],
+                        concurrency=1,
+                    ))
+                    source = (await session.execute(
+                        select(AuthoringBatchSource).where(AuthoringBatchSource.game_key == "alpha")
+                    )).scalar_one()
+                    draft_id, _revision = await authoring_batch._ensure_source_draft(
+                        source.id, authoring_batch.PASSTHROUGH_PARSER_ID,
+                    )
+                    draft = await session.get(DraftTask, draft_id)
+                    rounds = (await session.execute(
+                        select(DraftRound).where(DraftRound.draft_id == draft_id)
+                        .options(selectinload(DraftRound.scoring_points)).order_by(DraftRound.position)
+                    )).scalars().all()
+                    snapshots = [
+                        (item.position, item.turn_type, len(item.scoring_points), item.prompt)
+                        for item in rounds
+                    ]
+                    return draft.validation_status, snapshots
+
+        status, snapshots = asyncio.run(exercise())
+        self.assertEqual(status, "ready")
+        self.assertEqual([item[0] for item in snapshots], [0, 1, 2, 3, 4])
+        self.assertEqual(snapshots[0][1], "build")
+        self.assertEqual(snapshots[1][1], "modify")
+        self.assertTrue(all(item[2] == 0 for item in snapshots))
+        self.assertIn("Round 3", snapshots[2][3])
 
     def test_batch_prepare_failure_isolated_to_its_target(self):
         async def exercise():

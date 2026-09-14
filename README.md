@@ -85,8 +85,11 @@ export ARENA_STRIP_ROUND_HISTORY=1
 .venv/bin/python -m arena_authoring.cli import \
   "/absolute/path/to/game-collection" \
   --harness codex+gpt-5.6-sol \
+  --parser __md_rounds__ \
   --concurrency 9
 ```
+
+`--parser __md_rounds__` 表示直通导入：每个 `cN_model_input.md` 原文作为该轮输入，不调用模型做解析，也不提取评分点；省略该参数则用第一个 `--harness` 适配器做模型解析并生成评分点。
 
 正式 Codex ACP preset 显式使用 `max` 思考强度；不要依赖用户目录中的默认 reasoning 配置。
 
