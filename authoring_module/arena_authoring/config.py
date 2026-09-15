@@ -541,7 +541,7 @@ def _codex_definition(adapter_id: str, display_name: str, model: str) -> Harness
             policy="local-trusted-acp-codex",
             version_probe_argv=("--yes", CODEX_ACP_PACKAGE, "--version"),
             mode_id="agent-full-access",
-            thought_level="max",
+            thought_level="xhigh",
         ),
     ), authoring_binary="npx")
 
