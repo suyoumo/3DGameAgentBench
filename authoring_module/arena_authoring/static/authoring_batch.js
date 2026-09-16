@@ -4,6 +4,7 @@
 const API = window.ARENA_AUTHORING_API_BASE || '.';
     const ROOT_STORAGE_KEY = 'arena-authoring-batch-root:v1';
     const ACTIVE_STORAGE_KEY = 'arena-authoring-batch-active:v1';
+    const PASSTHROUGH_PARSER_ID = '__md_rounds__';
     const TERMINAL_BATCH_STATES = new Set(['completed', 'partial', 'failed', 'cancelled']);
     const STATUS_LABELS = {
         queued: '排队中', preparing: '准备题目', running: '构建中', completed: '已完成',
@@ -14,7 +15,7 @@ const API = window.ARENA_AUTHORING_API_BASE || '.';
         rootPath: localStorage.getItem(ROOT_STORAGE_KEY) || '',
         folderPending: false,
         adapters: [],
-        parserAdapterId: '',
+        parserAdapterId: PASSTHROUGH_PARSER_ID,
         targetAdapterIds: new Set(),
         scan: null,
         selectedGames: new Set(),
@@ -41,12 +42,6 @@ const API = window.ARENA_AUTHORING_API_BASE || '.';
             && adapter.kind !== 'built_in'
             && adapter.capabilities?.filesystem !== false
         );
-    }
-
-    function preferredParser(adapters) {
-        return adapters.find(item => adapterEligible(item) && item.id.startsWith('codex+'))
-            || adapters.find(adapterEligible)
-            || null;
     }
 
     function preferredTarget(adapters) {
@@ -89,8 +84,8 @@ const API = window.ARENA_AUTHORING_API_BASE || '.';
             const discovery = await responseBody(response);
             state.adapters = discovery.adapters || [];
             const eligibleIds = new Set(state.adapters.filter(adapterEligible).map(item => item.id));
-            if (!eligibleIds.has(state.parserAdapterId)) {
-                state.parserAdapterId = preferredParser(state.adapters)?.id || '';
+            if (state.parserAdapterId !== PASSTHROUGH_PARSER_ID && !eligibleIds.has(state.parserAdapterId)) {
+                state.parserAdapterId = PASSTHROUGH_PARSER_ID;
             }
             state.targetAdapterIds = new Set(
                 [...state.targetAdapterIds].filter(adapterId => eligibleIds.has(adapterId))
@@ -445,15 +440,19 @@ const API = window.ARENA_AUTHORING_API_BASE || '.';
         body.append(guidance, sourceRow);
 
         const parserLabel = element('label', 'authoring-batch-parser');
-        parserLabel.appendChild(element('span', 'field-caption', '结构解析 Harness'));
+        parserLabel.appendChild(element('span', 'field-caption', '解析方式（跑题用直通；造题选模型解析以生成评分点）'));
         const parser = document.createElement('select');
         const parserAdapters = state.adapters.filter(adapterEligible);
-        if (!parserAdapters.length) parser.appendChild(element('option', '', state.adapterPending ? '正在检测…' : '无可用 Harness'));
+        const passthrough = element('option', '', '直通（原文即轮次，不生成评分点）');
+        passthrough.value = PASSTHROUGH_PARSER_ID;
+        passthrough.selected = state.parserAdapterId === PASSTHROUGH_PARSER_ID;
+        parser.appendChild(passthrough);
+        if (!parserAdapters.length) parser.appendChild(element('option', '', state.adapterPending ? '正在检测…' : '无可用模型解析器'));
         parserAdapters.forEach(adapter => {
             const option = element('option', '', adapter.display_name || adapter.id);
             option.value = adapter.id; option.selected = adapter.id === state.parserAdapterId; parser.appendChild(option);
         });
-        parser.disabled = state.pending || !parserAdapters.length;
+        parser.disabled = state.pending;
         parser.addEventListener('change', () => { state.parserAdapterId = parser.value; });
         parserLabel.appendChild(parser); body.appendChild(parserLabel);
 
