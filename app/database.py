@@ -1,3 +1,4 @@
+from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase
 
@@ -21,6 +22,11 @@ async def get_db():
 async def init_db():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+
+        # Additive migration for existing local databases; old clients may still insert tasks.
+        columns = await conn.run_sync(lambda c: {col["name"] for col in inspect(c).get_columns("eval_tasks")})
+        if "record_video" not in columns:
+            await conn.execute(text("ALTER TABLE eval_tasks ADD COLUMN record_video BOOLEAN NOT NULL DEFAULT 1"))
 
         def _create_missing_indexes(sync_conn):
             # create_all does not add indexes to tables created by earlier versions.

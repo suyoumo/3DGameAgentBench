@@ -36,6 +36,7 @@ class CreateEvalRequest(BaseModel):
     judge_harness: str = "qwencli+qwen3.7-plus"
     cli_timeout: int | None = None
     judge_timeout: int | None = None
+    record_video: bool = True
 
 
 class CriterionSchema(BaseModel):
@@ -92,6 +93,8 @@ class RunMetrics(BaseModel):
 
 
 class ModelRunResult(BaseModel):
+    entry_path: str = "index.html"
+    imported: bool = False
     id: str
     model: str
     display_name: str
@@ -111,6 +114,7 @@ class EvalTaskResponse(BaseModel):
     display_title: str | None = None
     judge_model: str
     judge_harness: str = "qwencli+qwen3.7-plus"
+    record_video: bool = True
     status: str
     criteria: list[CriterionSchema] | None = None
     created_at: datetime

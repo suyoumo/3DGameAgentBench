@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="长程 Three.js 游戏开发 benchmark 的评测挑战、枪战 CP6 复盘、原子评分点与状态构造方案。研究说明，非新评测结果。">
+  <title>测游戏，还是测测试者？｜3D Game Eval 研究说明</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="research.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">跳到正文</a>
+<aside class="sidebar" aria-label="研究导航">
+  <a class="identity" href="#overview"><span class="identity-mark" aria-hidden="true">≋</span><span>3D Game<br><b>Eval Research</b></span></a>
+  <p class="sidebar-caption">长程开发的评测方法</p>
+  <nav>
+    <a href="#overview" aria-current="location">问题是什么</a>
+    <a href="#case">枪战 CP6 复盘</a>
+    <a href="#current">现有代码链路</a>
+    <a href="#taxonomy">评分点怎么拆</a>
+    <a href="#papers">相关研究的边界</a>
+    <a href="#options">三条候选路线</a>
+    <a href="#construction">如何自动构造状态</a>
+    <a href="#validation">怎样验证评测器</a>
+    <a href="#sources">证据与代码索引</a>
+  </nav>
+  <div class="sidebar-bottom"><span class="status-dot" aria-hidden="true"></span> 研究说明 · 非评测运行<br><time datetime="2026-09-17">2026 / 09 / 17</time><button class="text-button" id="print-button" type="button">打印 / 保存 PDF</button></div>
+</aside>
+<main id="main">
+  <div class="document-bar"><span>Three.js · 多轮产物 · 人工 rubric</span><span class="badge proposed">方案讨论稿</span></div>
+  <section id="overview" class="hero" aria-labelledby="hero-title">
+    <h1 id="hero-title">测游戏，<br>还是测测试者？</h1>
+    <p class="lead">我们要测的是模型在多轮开发中实现、修改、保留功能的能力。<br class="desktop-break">不应把“评测 agent 没打到 Boss”直接解释成“游戏没有 Boss”。</p>
+    <div class="horizons" aria-label="开发轮次与游戏进度是两个不同的长程维度">
+      <div class="horizon-row"><div class="horizon-label"><b>开发长程</b><span>benchmark 的目标</span></div><div class="track development"><span>CP1</span><i aria-hidden="true"></i><span>CP2</span><i aria-hidden="true"></i><span>…</span><i aria-hidden="true"></i><span class="selected">CP6</span><i aria-hidden="true"></i><span>CP7</span></div></div>
+      <div class="horizon-row"><div class="horizon-label"><b>游玩长程</b><span>测量的条件与成本</span></div><div class="track gameplay"><span>开始</span><i aria-hidden="true"></i><span>第 1 波</span><i aria-hidden="true"></i><span>…</span><i aria-hidden="true"></i><span>第 5 波</span><i aria-hidden="true"></i><span>Boss</span></div></div>
+      <p class="diagram-note">局部测试缩短第二条路径；正常入口的 E2E 仍须单独验证整条路径是否连通。</p>
+    </div>
+    <div class="decisions"><strong>本次已确认</strong><p>保留原 rubric 权重与正式总分定义。拆分子项只用于诊断，细粒度分数另列。最小状态适配器写为 <b>proposed</b>，不改原游戏、不修复玩法、不直接写入待测结果。</p></div>
+    <div class="reading-key"><span><i class="key observed"></i>实测记录 / 代码事实</span><span><i class="key inference"></i>分析与风险</span><span><i class="key proposal"></i>Proposed / 待验证</span></div>
+  </section>
+
+  <section id="case" aria-labelledby="case-title">
+    <div class="section-heading"><span class="badge observed">历史记录核对</span><h2 id="case-title">同一个 CP6，为什么从 1/10 到 8/10？</h2></div>
+    <p class="section-intro">两次保存的游戏快照各有 <b>33 个文件，逐文件哈希一致</b>。同名的 10 条 CP6 评分项，其描述与 verification hint 也一致。不同的是评测上下文与到达的游戏状态。<a class="source" href="#src-case">[本地证据]</a></p>
+    <div class="evidence-board">
+      <div class="board-heading"><h3>只对齐相同的 10 条评分项</h3><span>cp6_1 … cp6_10</span></div>
+      <div class="matrix-scroll" tabindex="0" role="region" aria-label="两次 CP6 逐项结果，可横向滚动">
+        <table class="verdict-matrix">
+          <caption class="sr-only">原始结果对比。问号表示证据不完整但历史结果判为 FAIL，不表示已经确认游戏功能失败。</caption>
+          <thead><tr><th scope="col">评测</th><th scope="col">1</th><th scope="col">2</th><th scope="col">3</th><th scope="col">4</th><th scope="col">5</th><th scope="col">6</th><th scope="col">7</th><th scope="col">8</th><th scope="col">9</th><th scope="col">10</th><th scope="col">通过</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">旧 CP6 单轮</th><td class="uncertain">?</td><td class="uncertain">?</td><td class="uncertain">?</td><td class="uncertain">?</td><td class="uncertain">?</td><td class="uncertain">?</td><td class="pass">✓</td><td class="uncertain">?</td><td class="uncertain">?</td><td class="uncertain">?</td><td class="total">1 / 10</td></tr>
+            <tr><th scope="row">全轮评测中的 CP6</th><td class="pass">✓</td><td class="pass">✓</td><td class="pass">✓</td><td class="pass">✓</td><td class="pass">✓</td><td class="pass">✓</td><td class="pass">✓</td><td class="uncertain">?</td><td class="uncertain">?</td><td class="pass">✓</td><td class="total">8 / 10</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="matrix-key"><span class="pass-text">✓ 原判 PASS</span><span class="unknown-text">? 原判 FAIL，但证据不完整</span><span>这是历史判定，不是本次复测或人工裁决。</span></div>
+      <div class="case-comparison"><div><h4>第一次：仅到第 2 波</h4><p>Boss 深层功能没有被实际覆盖，未完成的验证被低置信度 FAIL 纳入分数。</p></div><div><h4>第二次：到达 Boss 与胜利</h4><p>评分采用重试后的结果；前一次超时。该轮还同时评测回归项，总上下文为 39 条。</p></div></div>
+    </div>
+    <aside class="callout warning"><h3>能说明混淆因素，不能当作受控重复实验</h3><p>两次 rubric 总数为 10 / 39，录制、执行路径和重试条件也不同。不能据此估算“纯 judge 翻转率”，也不能拿旧 1/10 直接对比新界面的 8/11：后者还包含替换引入的 cp4_1_v2。</p></aside>
+    <p class="takeaway">观察到的分数混合了：<b>游戏正确性、前置状态可达性、测试路径选择、判定器误差，以及运行环境波动。</b> 先把这些来源拆开，才能解释模型之间和轮次之间的差别。</p>
+  </section>
+
+  <section id="current" aria-labelledby="current-title">
+    <div class="section-heading"><span class="badge observed">现有代码</span><h2 id="current-title">不是“只有 LLM 看截图”，而是链路还没接齐</h2></div>
+    <p class="section-intro">已沿 folder import → judge → fusion → scoring → trajectory → evidence / replay 检查相关实现，并检查 probe 与 annotator。这里描述的是实际走到的路径，不声称通读了整个仓库。</p>
+    <ol class="pipeline">
+      <li><b>导入已有游戏</b><span>复制 web 产物<br>不生成游戏</span><a href="#src-import">folder_eval</a></li>
+      <li><b>准备评测证据</b><span>通用探针；有断言时<br>额外跑确定性测试</span><a href="#src-judge">judge_run</a></li>
+      <li><b>动态游玩 / 判定</b><span>LLM 调用浏览器工具<br>采集证据、输出 verdict</span><a href="#src-judge">JUDGE_PROMPT</a></li>
+      <li><b>融合与计分</b><span>rubric 级融合<br>New / Reg / Removal</span><a href="#src-score">scoring / trajectory</a></li>
+    </ol>
+    <p class="note">确定性断言和 LLM 游玩使用不同页面 / 运行过程，不是一条同步 trace。当前枪战评分项没有 deterministic assertions，因此没有用上该分支。</p>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="现有能力与缺口对照表"><table>
+      <thead><tr><th scope="col">已有基础</th><th scope="col">这次任务暴露的缺口</th></tr></thead>
+      <tbody>
+        <tr><td><b>评分项和 verification hint</b><br>check_type 指定大致验证通道</td><td>缺少原子命题、需求出处、前置条件和依赖图；一条 interaction rubric 常包含视觉、数值与时序要求。</td></tr>
+        <tr><td><b>确定性断言引擎</b><br>字段、阈值、采样、输入 setup</td><td>依赖约定的状态接口；没有通用的跨实现状态绑定与前置状态构造。导入游戏不会自动获得这些能力。</td></tr>
+        <tr><td><b>FAIL、置信度、失败类别</b><br>也有 not_evaluated / unmeasurable 分支</td><td>LLM 的“未测到、低置信度 FAIL”仍计为失败；分数里的 verdict coverage 不等于行为确实被测试的 coverage。</td></tr>
+        <tr><td><b>截图分组、视频、动作回放</b><br>可回看评测过程</td><td>分组依靠 criterion 标记 / 文件名；不是原子行为的覆盖证明。回放输入不等于复现当时的 RNG、物理状态、焦点或时钟。</td></tr>
+        <tr><td><b>flake / mutation / judge variance 工具</b><br>以及独立人工 annotator</td><td>已有校验以固定 suite / golden 为基础；尚未串成任意导入游戏的通用校准流程。人工标注可复用，不必重做一个标注平台。</td></tr>
+      </tbody>
+    </table></div>
+    <aside class="callout risk"><h3>先拆判定单元，再做 deterministic-first</h3><p>当前 <code>_fuse_verdicts</code> 可用确定性 PASS 覆盖同一 rubric 的 LLM FAIL。若“伤害数值正确”和“火球外观正确”合在一项，数值断言通过不应盖掉视觉失败。应按子项融合，并检查证据覆盖完整性后再汇总。<a class="source" href="#src-fusion">[代码依据]</a></p><p class="note">这是代码层面的潜在风险，不是已证实导致本次枪战波动的原因。</p></aside>
+    <details><summary>当前视频、截图和 replay 分别证明什么？</summary><div class="details-body"><p><b>视频：</b>动态 Judge 页上的游玩记录，不包含另一页面上独立执行的全部 probe / deterministic 测试。视频可供审计，不表示当前模型一定读取了完整视频。</p><p><b>截图：</b>被 rubric 标记关联的离散时刻；同一项可以有多张，但数量不等于覆盖所有动作、边界与时间关系。</p><p><b>Replay：</b>重放已记录的输入，不重放所有任意 JS 操作；同一动作序列可能因状态、帧率、随机性、pointer lock 等得到不同结果。视频是历史记录，replay 是一次新的运行。<a href="#src-evidence">[实现索引]</a></p></div></details>
+  </section>
+
+  <section id="taxonomy" aria-labelledby="taxonomy-title">
+    <div class="section-heading"><span class="badge proposed">Proposed</span><h2 id="taxonomy-title">每个子项，要能回答“在什么条件下，证明了什么”</h2></div>
+    <p class="section-intro">现有 TASK_TAXONOMY 面向游戏类型、输入方式和变更特征；这里补充的是 <b>评分命题级 taxonomy</b>，不替换任务分类。领域、命题形式、证据通道、跨轮生命周期是独立的轴，不应混为一个互斥分类。</p>
+    <div class="taxonomy-axes">
+      <dl><dt>测哪个系统</dt><dd>关卡 / 战斗 / AI / 物理 / 资源 / UI / 音画 / 性能</dd></dl>
+      <dl><dt>测哪种命题</dt><dd>存在 / 因果转换 / 数值 / 时序 / 空间关系 / 视觉语义 / 不变量</dd></dl>
+      <dl><dt>凭什么判定</dt><dd>运行状态 / 事件 / 场景几何 / 图像序列 / 视频 / 混合证据</dd></dl>
+      <dl><dt>在哪轮生效</dt><dd>新增 / 修改 / 持续有效 / 退役；稳定 ID 与版本</dd></dl>
+    </div>
+    <div class="interactive-example">
+      <div class="example-heading"><div><span class="badge demo">交互示例 · 非评测结果</span><h3>“第五关出现 Boss，可以向玩家发火球”</h3></div><p>用用户提出的假设说明拆解。真实枪战 CP6 要求的是能量炮、导弹、激光等，不能把“火球”加入它的正式评分。</p></div>
+      <div class="mode-switch" role="group" aria-label="选择测试路径"><button type="button" data-mode="e2e" aria-pressed="true">正常入口 E2E</button><button type="button" data-mode="local" aria-pressed="false">构造局部前置状态</button></div>
+      <p id="mode-note" class="mode-note">E2E 检查路径是否自然连通。上游未到达时，下游缺少证据，不应伪装成独立的功能失败。</p>
+      <div class="dependency-nodes" role="group" aria-label="选择原子评分点查看测试设计">
+        <button type="button" data-atom="reach" aria-pressed="true"><span>A</span><b>第五关能到达</b><small>关卡转换</small></button><i aria-hidden="true">→</i>
+        <button type="button" data-atom="spawn" aria-pressed="false"><span>B</span><b>Boss 自然出现</b><small>因果 / 生成</small></button><i aria-hidden="true">→</i>
+        <button type="button" data-atom="attack" aria-pressed="false"><span>C</span><b>Boss 攻击玩家</b><small>AI / 行为</small></button><i aria-hidden="true">→</i>
+        <button type="button" data-atom="visual" aria-pressed="false"><span>D</span><b>攻击看起来是火球</b><small>视觉语义</small></button>
+      </div>
+      <div class="atom-detail" id="atom-detail" aria-live="polite" aria-atomic="true"></div>
+      <p class="note">碰撞是否命中、伤害多少、蓄力持续多久可以再拆，但<b>只有原 prompt / rubric 要求时才新增计分命题</b>。验证手段可以补充，不允许借“细化”偷偷增加功能要求或自定阈值。</p>
+    </div>
+    <div class="claim-contract"><h3>可复用的是语义测试规范，不是某个游戏的变量名</h3><p class="contract-line"><span>需求出处</span><span>原子命题</span><span>前置条件 P</span><span>短交互 a</span><span>预期 Q</span><span>证据与判定器</span></p><p>再附带：parent ID / 版本、依赖、允许与禁止的干预、预算、seed / 环境、适配器与产物哈希、失败归因。对比不同模型时固定 P–a–Q 的语义；实现绑定可以不同，但须单独校验。</p></div>
+    <details><summary>另两个例子：数值与物理为什么不能只看一张图？</summary><div class="details-body"><p><b>6 秒回声与 40 秒冷却：</b>持续时长、冷却、回声射击方向、伤害和不拾取道具是不同命题。需输入时间线与连续运行状态；“有分身的截图”不能证明其余内容。这里的 6 / 40 秒来自真实 CP6 prompt，容差仍需事先定义。</p><p><b>掩体摧毁：</b>视觉破碎、碰撞体消失、寻路更新与范围伤害不能互相代替。几何状态可验证是否移除碰撞体，但最终还应通过实际移动 / 碰撞验证其效果；画面需要前后序列。<a href="#src-game">[真实需求与代码]</a></p></div></details>
+    <div class="score-demo">
+      <div><span class="badge demo">计分展示示意</span><h3>原分数不动，诊断另列</h3><p>演示采用四个等权诊断子项。<b>不读取、不改写任何历史评测。</b> 切换“视觉子项”的状态，观察覆盖率和分数区间。</p><label for="demo-verdict">视觉子项 D</label><select id="demo-verdict"><option value="unknown">未验证</option><option value="fail">已验证失败</option><option value="pass">已验证通过</option></select></div>
+      <div id="score-output" aria-live="polite" aria-atomic="true"></div>
+    </div>
+    <p class="note">推荐诊断同时报告覆盖率、已验证项通过率，以及固定分母的确认通过下界 / 可能通过上界。父项内部先归一化，再按原 rubric 权重汇总，避免拆得越细权重越大。未知既不等于通过，也不等于已确认的游戏缺陷。此诊断规则仍是 proposed，不回写旧榜单。</p>
+  </section>
+
+  <section id="papers" aria-labelledby="papers-title">
+    <div class="section-heading"><span class="badge literature">原始来源</span><h2 id="papers-title">相关工作能借什么，不能替我们解决什么</h2></div>
+    <article class="paper-feature"><div><h3>GameGen-Verifier</h3><p class="paper-meta">2026 · arXiv preprint · 有公开代码</p><p>§4.1 把需求写成前置条件、短交互、预期结果；§4.2 构造参数状态并注入；§4.3 调度隔离的验证单元。Web 映射见附录 B.1。</p><p>论文与公开 pipeline 应分开看：仓库的准备阶段会生成带数据文档和状态注入接口的游戏。它不是已经验证过的“任意旧 Three.js 产物自动适配器”。</p><p><a href="https://arxiv.org/html/2605.07442v1#S4.SS2" target="_blank" rel="noopener noreferrer">§4.2 原文</a> · <a href="https://github.com/NetX-lab/GameGen-Verifier" target="_blank" rel="noopener noreferrer">公开仓库</a></p></div><div class="paper-code"><h4>对应 parameter construction 的代码入口</h4><ul>
+      <li><a href="https://github.com/NetX-lab/GameGen-Verifier/blob/main/skills/game-gen-with-data/SKILL.md" target="_blank" rel="noopener noreferrer">game-gen-with-data</a><span>生成游戏及数据 / 注入接口文档</span></li>
+      <li><a href="https://github.com/NetX-lab/GameGen-Verifier/blob/main/skills/generative-state-construction/SKILL.md" target="_blank" rel="noopener noreferrer">generative-state-construction</a><span>LLM 根据文档生成状态配置；不是通用约束求解器</span></li>
+      <li><a href="https://github.com/NetX-lab/GameGen-Verifier/blob/main/skills/short-interaction-verification/SKILL.md" target="_blank" rel="noopener noreferrer">short-interaction-verification</a><span>注入、短交互与采证</span></li>
+      <li><a href="https://github.com/NetX-lab/GameGen-Verifier/blob/main/harness/run_normal_eval.py" target="_blank" rel="noopener noreferrer">harness/run_normal_eval.py</a><span>已有准备产物之上的执行入口</span></li>
+    </ul></div></article>
+    <p class="note">重要区别：论文将部分状态构造失败计为 FAIL，并采用反例传播式汇总。我们的 proposed 方案需要显式区分适配器失败与游戏失败；不能直接照搬“未发现反例即通过”的语义。以上阅读了论文与源码，但未在本地复现实验。</p>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="相关研究比较"><table class="papers-table"><thead><tr><th scope="col">工作</th><th scope="col">值得借鉴</th><th scope="col">迁移到我们这里的边界</th></tr></thead><tbody>
+      <tr><td><a href="https://arxiv.org/html/2602.11103v1" target="_blank" rel="noopener noreferrer"><b>GameDevBench</b></a><br>§2.2–2.4 / §3.2<br><a href="https://github.com/waynchi/gamedevbench" target="_blank" rel="noopener noreferrer">代码</a></td><td>围绕开发需求生成测试，经过自动修订与人工审查；引擎测试也可检查相机可见性与碰撞等行为。</td><td>依赖教程 / 解法上下文与引擎测试能力，不代表所有视觉语义都能用变量判断，也不是异构 Three.js 自动适配的现成方案。</td></tr>
+      <tr><td><a href="https://arxiv.org/html/2404.07972v1" target="_blank" rel="noopener noreferrer"><b>OSWorld</b></a><br>§3.2<br><a href="https://github.com/xlang-ai/OSWorld" target="_blank" rel="noopener noreferrer">代码</a></td><td>把任务初始配置、状态提取与结果 evaluator 分开；评测看环境中的结果。</td><td>配置和 evaluator 的构建经过人工设计 / 验证，不能作为“任意游戏参数可自动构建”的证据。</td></tr>
+      <tr><td><a href="https://arxiv.org/html/2307.13854" target="_blank" rel="noopener noreferrer"><b>WebArena</b></a><br>§3.2</td><td>用功能结果与环境状态评估，不要求 agent 逐动作模仿唯一参考路径。</td><td>环境相对固定，状态查询可人工定义。我们每个模型、每个 CP 的实现绑定都可能变化。</td></tr>
+      <tr><td><a href="https://vgbench.com/" target="_blank" rel="noopener noreferrer"><b>VideoGameBench</b></a><br>含 Lite 变体</td><td>Lite 在等待模型动作时暂停环境，减少推理延迟的干扰。</td><td>测的是游戏玩家 agent。暂停不能解决前置状态、证据覆盖或判定误差；还需避免改变待测冷却 / 时序语义。</td></tr>
+    </tbody></table></div>
+  </section>
+
+  <section id="options" aria-labelledby="options-title">
+    <div class="section-heading"><span class="badge proposed">均为候选设计</span><h2 id="options-title">三条路线，不把干预程度混成一个分数</h2></div>
+    <div class="routes">
+      <article class="route"><div class="route-label">A <span>基线</span></div><h3>强化黑盒游玩</h3><p>冻结语义测试计划；闭环输入与里程碑检查；固定预算，多次独立运行。保存成功的测试路径作为候选，不假设动作重放必然重现状态。</p><dl><dt>优势</dt><dd>不改游戏，最接近用户真实体验。</dd><dt>瓶颈</dt><dd>深层状态仍受 CUA 能力限制；一次长轨迹难隔离失败原因。</dd><dt>适合</dt><dd>E2E、入口 / 基础交互、与新方法对照。</dd></dl></article>
+      <article class="route recommended"><div class="route-label">B <span>优先探索 · 用户接受列为 proposed</span></div><h3>事后适配器 + 双轨测试</h3><p>保留原产物；在评测副本中自动绑定状态，构造合规前置条件，执行真实短交互。另在未插桩原产物副本上验证正常入口 E2E。</p><dl><dt>优势</dt><dd>直接覆盖已有多模型 / 多轮游戏；局部失败容易复现与归因。</dd><dt>瓶颈</dt><dd>适配器本身可能错；构造的状态可能正常游玩根本到不了。</dd><dt>适合</dt><dd>当前数据集的研究主线，但须先做构造正确性实验。</dd></dl></article>
+      <article class="route"><div class="route-label">C <span>未来数据集条件</span></div><h3>生成阶段统一测试接口</h3><p>让所有模型按同一契约提供 reset、状态读取、允许的状态设置、事件与可控时钟 / seed，再验证接口与真实运行一致。</p><dl><dt>优势</dt><dd>减少每个产物的重复适配，便于规模化执行。</dd><dt>瓶颈</dt><dd>改变生成任务；自报状态不一定可信，可能出现针对测试的实现。</dd><dt>适合</dt><dd>新版本 benchmark，单独实验条件，不能直接混入旧榜单。</dd></dl></article>
+    </div>
+    <p class="takeaway">建议：<b>A 是参照，B 是当前研究重点，C 是未来受控条件。</b> 还没有证据证明 B 更准确或更便宜，需要用同一组冻结产物比较。</p>
+  </section>
+
+  <section id="construction" aria-labelledby="construction-title">
+    <div class="section-heading"><span class="badge proposed">重点提案</span><h2 id="construction-title">如何 scale 参数构造，而不是逐游戏手写脚本</h2></div>
+    <p class="section-intro">不能假设“都是 Three.js”就共享状态接口。Three.js 提供渲染对象，不替游戏定义波次、Boss AI、冷却、碰撞或胜利状态。可探索的是<b>语义模板共享、实现绑定自动生成、验证失败明确退出</b>的流水线。</p>
+    <ol class="construction-steps">
+      <li><div class="step-number">1</div><div><h3>先冻结“应该测什么”</h3><p>由原 prompt + 人工 rubric 拆成 P–a–Q 与依赖。记录需求原文位置、parent 权重、版本和退休关系。模糊项走人工确认；不能根据产物“恰好实现了什么”改写要求。</p><p class="output">输出：可跨模型共享的 claim specification</p></div></li>
+      <li><div class="step-number">2</div><div><h3>每个 CP 构建一次实现映射</h3><p>代码检索找入口、对象、状态机、更新循环、事件与碰撞系统。LLM 输出“语义字段 ↔ 代码位置”的候选映射及证据；只在评测副本加最小桥接，不修改玩法逻辑。</p><p class="output">输出：adapter + 绑定依据 + 允许操作清单 + patch diff</p></div></li>
+      <li><div class="step-number">3</div><div><h3>从模板实例化合法前置状态</h3><p>复用“阈值前一刻”“冷却可用”“目标在攻击范围内”等模板。同步实体、场景、物理体、计时器和事件订阅；优先用既有初始化 / reset 路径。一次写对 <code>wave</code> 不等于世界状态正确。</p><p class="output">输出：fixture 参数、操作记录、禁止修改字段</p></div></li>
+      <li><div class="step-number">4</div><div><h3>先验证 setup，再执行待测行为</h3><p>读取前置条件、验证场景 / 状态一致性、检查不变量，推进少量 tick 检查是否立即崩坏。状态无法确认时报告 SETUP_ERROR / UNVERIFIED，不自动记成游戏 FAIL。构造失败只允许有限次修订，预算单列。</p><p class="output">输出：setup receipt 与干预审计；未通过则不进入功能判定</p></div></li>
+      <li><div class="step-number">5</div><div><h3>短交互触发，按证据通道判子项</h3><p>执行真实输入或正常游戏更新。记录事件、数值序列、关键帧、视频区间和输入时间线。能确定计算的用断言；视觉语义用盲化的图像 / 视频 judge。不能用注入的预期字段作为唯一“成功”证据。</p><p class="output">输出：每个 claim 的 verdict、证据引用与可复现实验 manifest</p></div></li>
+      <li><div class="step-number">6</div><div><h3>冻结成功测试，再跨轮复用与回归</h3><p>缓存“产物哈希 + adapter + fixture + 测试脚本 + oracle + 环境配置”。CP 变化后做绑定差异检查和再验证；不可直接复用旧变量。开发阶段可修复测试，正式测量时不得针对失败无限改测试或选最好一次。</p><p class="output">输出：版本化测试包；局部结果与 E2E 结果分别进入诊断报告</p></div></li>
+    </ol>
+    <div class="guardrails"><div><h3>可以构造前提</h3><p>测 Boss AI 时，将玩家放在规定范围、设置合法战斗阶段，并确认 Boss、物理体、计时器一致。随后让游戏自己的更新逻辑作出攻击。</p></div><div><h3>不能写入答案</h3><p>测“清波后自动出现 Boss”时，不能调用 <code>spawnBoss()</code>；测伤害时不能预扣 HP；测火球外观时不能注入一个正确火球模型。</p></div></div>
+    <details><summary>真实 CP6 的落点与边界：不只是修改 wave = 5</summary><div class="details-body"><p>CP6 暴露的是 <code>window.__NEON_OUTPOST__</code>，而不是通用 <code>__arena_state</code>。<code>main.js</code> 将 <code>waves.onVictory</code> 连接到 <code>_summonBoss()</code>；<code>waves.js</code> 还维护活动波次、存活敌人、准备计时与升级状态。</p><p>测清波触发时，候选 fixture 应位于合法的最终波次临界状态，随后让最后一个敌人经正常机制被消灭。测 Boss 后续 AI 可使用独立 Boss fixture，但它的成功不能补成“清波触发成功”。这里只给出设计，不声称已自动构造或运行。<a href="#src-game">[代码路径]</a></p></div></details>
+    <aside class="callout warning"><h3>局部合法 ≠ 正常可达，也不等于适配器无副作用</h3><p>状态自洽只是必要条件。还要用可自然到达的场景，对比原版 / 插桩版 / 注入版的行为；用负向测试确认关键路径被破坏时确实能检出。对深层状态无法证明正常可达的，只报告条件性功能结果，把可达性留在独立 E2E 项中。</p></aside>
+    <div class="evidence-spec"><h3>每个子项的证据包，建议固定成同一结构</h3><div class="evidence-line"><span>前置状态回执</span><span>动作时间线</span><span>状态 / 事件序列</span><span>截图与视频区间</span><span>判定理由</span></div><p>未来前端应能从 rubric 展开子项，看到“准备 → 触发 → 观察”的视频片段和截图序列、允许的干预、oracle 结果，以及固定测试包的重跑入口。<b>本页只是研究说明，不是已经接入这一新评测 UI。</b></p></div>
+  </section>
+
+  <section id="validation" aria-labelledby="validation-title">
+    <div class="section-heading"><span class="badge proposed">尚未执行</span><h2 id="validation-title">先证明测得准，再讨论测得快</h2></div>
+    <p class="section-intro">以冻结 CP6 与相同 10 条 rubric 做先导实验，再扩展到不同游戏、模型、CP 和证据维度。不能用这两次非受控历史运行证明新方法的提升。</p>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="重复性实验设计"><table><thead><tr><th scope="col">实验</th><th scope="col">保持不变</th><th scope="col">重复什么 / 看什么</th></tr></thead><tbody>
+      <tr><td><b>判定器方差</b></td><td>同一份完整证据包、相同 rubric 与上下文</td><td>只重跑 judge；看逐项翻转、与盲审参考的误差。</td></tr>
+      <tr><td><b>运行 / 控制方差</b></td><td>冻结 adapter、fixture、输入策略、oracle 与配置</td><td>重新启动运行；看 setup 成功率、状态 / 帧时间差、判定一致性。</td></tr>
+      <tr><td><b>构造方差</b></td><td>同一产物、语义测试规范与预算</td><td>独立生成绑定 / fixture；看合规率、行为等价性、人工修订成本。</td></tr>
+      <tr><td><b>A / B 方法比较</b></td><td>同一父 rubric、产物、校准集与预算口径</td><td>分别报告局部覆盖与 E2E；成本同时计入构造、重试、采证和判定。</td></tr>
+    </tbody></table></div>
+    <div class="validation-columns"><article><h3>不是“跑通就算可靠”</h3><ul><li>先导每个条件可做 3–5 次，估算成本和明显波动；这不是统计充分性的承诺。</li><li>冻结测试前用正确 / 错误对照校验。例如破坏 Boss 触发、移除碰撞、将伤害归零；对真实枪战不凭空加入“火球”要求。</li><li>盲审按维度、PASS / FAIL / UNKNOWN 分层抽样；历史人工标签与机器结果冲突时要裁决，不把任一方默认成真值。</li><li>基础设施重试与独立重复分开记录；不拿 best-of-k 对比 first-try。</li></ul></article><article><h3>至少同时报告这些量</h3><ul><li>行为覆盖率、setup 成功率、未知原因分布。</li><li>相对人工裁决的 false PASS / false FAIL、失败检出率和不确定性。</li><li>逐项翻转率；同一 evidence 与重新采 evidence 分开。</li><li>每 CP 适配成本、每子项执行成本、墙钟时间与模型用量。</li><li>原版 / 插桩版行为差异，以及局部通过但 E2E 不通的比例。</li></ul></article></div>
+    <h3 class="subheading">多轮指标沿用定义，别把“恢复”自动叫成“修复”</h3>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="跨轮指标定义"><table class="metrics"><thead><tr><th scope="col">现有口径</th><th scope="col">含义</th><th scope="col">解释时的约束</th></tr></thead><tbody>
+      <tr><td>New</td><td>本轮引入的要求，含替换版本。</td><td>保持 parent 权重；不能按拆出的子项数量直接加权。</td></tr>
+      <tr><td>Regression</td><td>先前引入且本轮仍有效的要求。</td><td>并非只检查以前通过的项。跨轮要匹配语义测试条件。</td></tr>
+      <tr><td>Removal</td><td>要求退役后，相应旧行为应消失的验证。</td><td>不是“没观察到就算消失”；需要能激活旧行为的测试条件。</td></tr>
+      <tr><td>Survival</td><td>引入时已通过项的后续保留情况，按有效范围处理退役。</td><td>与所有 active 旧项的回归通过率分母不同。</td></tr>
+      <tr><td>Fix / recovery 诊断</td><td>可额外标注显式修复请求与 FAIL → PASS。</td><td>不是现有独立官方分数。FAIL → PASS 可能来自覆盖变化；归因为修复需要可比证据。</td></tr>
+    </tbody></table></div>
+    <p class="note">父项正式分数保持原协议；若未来改变 unknown 或父项汇总规则，应发布新评测协议版本并重算可比结果，不能静默修改历史榜单。现有组合总分不替代上述分项。<a href="#src-score">[实现与定义]</a></p>
+    <div class="closing-decision"><h3>下一步的研究问题</h3><p>在不泄漏答案、不修复游戏的前提下，能否自动构造足够多的合法局部状态，并使其判定比全程游玩更稳定、更接近独立人工裁决？</p><span>尚待实验回答。本文不报告新方法准确率，也未启动新的游戏生成或自动评测。</span></div>
+  </section>
+
+  <section id="sources" aria-labelledby="sources-title">
+    <div class="section-heading"><span class="badge observed">可核对</span><h2 id="sources-title">证据与代码索引</h2></div>
+    <p class="section-intro">本地工作树调研，分支 <code>codex/eval-research</code>，包含已有未提交修改；不是可复现的 release 声明。以下路径相对 <code>C:\Github\3DGameAgentBench</code>。静态说明页不开放源码或评测目录下载。</p>
+    <details id="src-case"><summary>CP6 文件一致性、逐项判定与两次运行</summary><div class="details-body"><p>旧任务 <code>88997e56-750a-4796-b2e9-21e8b0cc6651</code>，run <code>f6582474-a1d6-473c-b67b-ec3937d4d9c6</code>；新任务 <code>df737975-ac12-4718-b5ba-79e7ac885750</code>，run <code>d37396cd-4aef-4597-b631-d4d26b128263</code>。</p><ul><li><code>sandbox/&lt;task&gt;/&lt;run&gt;/opus5_rounds/cp6/</code>：逐文件哈希，33 / 33 相同。</li><li><code>sandbox/&lt;task&gt;/judge_&lt;run&gt;/criteria.json</code> 与 <code>verdict.json</code>；新结果使用 <code>judge_&lt;run&gt;_retry/</code>。相同 cp6_1–10 的描述、hint 一致。</li><li><code>data/neon-outpost-cp6-eval-report.md</code></li><li><code>data/neon-outpost-all-rounds-eval-report.md</code></li><li><code>data/trajectories/neon-opus5-all-rounds-video-20260912.json</code></li></ul><p>新 CP6 全上下文 39 条；原始 10 项中的 8 项 PASS；New 显示 8/11 是另含替换项。原始低置信度 FAIL 是报告事实，不代表本页已经判定了每项的真实质量。</p></div></details>
+    <details id="src-import"><summary>导入与编排：评测已有产物，不生成游戏</summary><div class="details-body"><ul><li><code>app/routers/folder_eval_router.py</code>：导入评分项与创建评测任务。</li><li><code>app/services/folder_eval.py</code>：扫描、复制 HTML / web assets。</li><li><code>app/services/orchestrator.py</code>：<code>run_rejudge</code> / <code>_run_judging</code>，可重试的 unmeasurable 错误与评分结果处理。</li><li><code>docs/folder-evaluation.md</code> / <code>docs/folder-trajectories.md</code></li></ul></div></details>
+    <details id="src-judge"><summary>LLM judge、探针与断言入口</summary><div class="details-body"><ul><li><code>app/services/judge.py</code>：<code>JUDGE_PROMPT</code>、<code>judge_run</code>、<code>_run_deterministic_fusion</code>。</li><li><code>app/services/browser_tool.py</code>：浏览器输入、JS eval 与取证接口。</li><li><code>app/schemas.py</code>：<code>CriterionSchema</code>。</li><li><code>probe_longhorizon/assertion_schema.json</code> / <code>assert_engine.py</code>：确定性字段与采样 / setup 契约。</li></ul><p>Judge prompt 要求只读状态、不修改玩法；浏览器任意 JS eval 本身并非技术层面的只读沙箱。新的注入方案需要明确干预权限和审计，不应仅靠一句 prompt。</p></div></details>
+    <details id="src-fusion"><summary>融合粒度与未覆盖项计分风险</summary><div class="details-body"><ul><li><code>app/services/judge.py</code>：<code>_fuse_verdicts</code> 在 criterion 粒度覆盖结果；UNVERIFIED 回退 LLM；保留 dispute 信息。</li><li><code>tests/test_assert_hardening.py</code>：有 deterministic PASS 覆盖 LLM FAIL 的预期测试。</li><li><code>app/services/scoring.py</code>：低置信度本身不会把普通 FAIL 变为未知。</li><li><code>app/models.py</code>：<code>JudgeResult</code> 以 criterion/run 和 boolean passed 为核心。</li></ul></div></details>
+    <details id="src-evidence"><summary>视频、截图分组与输入回放</summary><div class="details-body"><ul><li><code>app/services/evidence_groups.py</code>：criterion 标记 / 文件名关联。</li><li><code>app/services/replay.py</code> / <code>replay_recording.py</code>：输入日志与新运行中的重放。</li><li><code>app/static/test_replay.js</code> / <code>docs/test-replay.md</code></li><li><code>annotator/README.md</code>：人工逐项判定、无法判断、截图 / 视频及输入证据。</li></ul></div></details>
+    <details id="src-score"><summary>跨轮口径与已有可靠性工具</summary><div class="details-body"><ul><li><code>app/services/trajectory_eval.py</code>：<code>compile_rounds</code> 与跨轮汇总。</li><li><code>app/services/scoring.py</code> / <code>app/static/trajectory_eval.js</code></li><li><code>probe_longhorizon/TASK_TAXONOMY.md</code> / <code>probe_longhorizon/CHANGE_PROTOCOL.md</code></li><li><code>probe_longhorizon/flake_check.py</code>、<code>mutation_gate.py</code>、<code>judge_variance.py</code>。</li></ul><p>注意：现有 mutation gate 将 FAIL 或 UNVERIFIED 都视为 killed，不能把这个数字直接解释为可靠的缺陷识别率。judge_variance 脚本还含固定任务 / 路径设置，未直接用于这次枪战复核。</p><p>指标定义另对照用户提供的 §4 草稿：附件 <code>89c820a8-ebd9-4703-9ca0-9f2283bc4ef8/pasted-text.txt</code>。未把草稿中的其他实验数字当作这次枪战的测量结果。</p></div></details>
+    <details id="src-game"><summary>真实枪战 prompt 与状态机代码</summary><div class="details-body"><p>本机实际路径为 <code>C:\Github\3dgamebench_tasks\Built_Games\3D未来感枪战Game</code>，不是先前对话中带 <code>_tasks\Built\_Games</code> 的旧路径。</p><ul><li><code>prompts/c6_model_input.md</code>：5 波后 Boss、阶段机制、回声与可破坏掩体。</li><li><code>opus5_rounds/cp6/js/main.js</code>：全局 Game 实例与 waves / Boss 衔接。</li><li><code>opus5_rounds/cp6/js/waves.js</code>：波次状态机。</li><li><code>opus5_rounds/cp6/js/boss.js</code> / <code>echo.js</code>：阶段、攻击与回声逻辑。</li></ul><p>本次研究读取代码与已有记录，没有执行新的 Boss fixture、生成新游戏或重新评分。</p></div></details>
+    <div class="scope-note"><b>交付范围</b><p>只有这份独立研究网页及其说明 / 检查文件。论文阅读不等于复现；状态构造流程、原子诊断与实验设计均为 proposed。原产物、已有 evaluator、历史分数保持不变。</p></div>
+  </section>
+  <footer><span>3D Game Eval Research</span><a href="#overview">回到开头</a></footer>
+</main>
+<noscript><div class="no-script">正文与来源可正常阅读；请启用 JavaScript 使用评分点切换和诊断演示。</div></noscript>
+</body>
+</html>

@@ -44,6 +44,10 @@ import os
 import json
 import time
 import signal
+try:
+    from replay_recording import InputRecorder, INPUT_RECORDER_JS
+except ImportError:
+    from app.services.replay_recording import InputRecorder, INPUT_RECORDER_JS
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PORT_FILE = os.path.join(SCRIPT_DIR, ".browser_port")
@@ -101,18 +105,69 @@ def _gpu_args():
     return common
 
 
+def _video_status(**data):
+    """Publish only complete metadata, including failures that must not affect scoring."""
+    path = os.path.join(SCRIPT_DIR, "video.json")
+    with open(path + ".tmp", "w", encoding="utf-8") as output:
+        json.dump(data, output, ensure_ascii=False)
+    os.replace(path + ".tmp", path)
+
+
 def run_server(url, port=0):
-    """Start headless browser + HTTP command server. Blocks until killed."""
+    """Record the Judge's actual browser session, flushing video before exiting."""
     from playwright.sync_api import sync_playwright
+
+    enabled = os.environ.get("ARENA_RECORD_VIDEO", "1").lower() not in ("0", "false", "no")
+    _video_status(status="recording" if enabled else "disabled")
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True, args=_gpu_args())
+        context = None
+        video = None
+        try:
+            options = {"viewport": {"width": 1280, "height": 720}}
+            if enabled:
+                options.update(record_video_dir=os.path.join(SCRIPT_DIR, "videos"),
+                               record_video_size={"width": 1280, "height": 720})
+            try:
+                context = browser.new_context(**options)
+                page = context.new_page()
+                video = page.video
+            except Exception as error:
+                if not enabled:
+                    raise
+                # E.g. missing Playwright ffmpeg: keep the judge usable without video.
+                _video_status(status="failed", error=str(error)[:500])
+                if context:
+                    context.close()
+                context = browser.new_context(viewport={"width": 1280, "height": 720})
+                page = context.new_page()
+            _serve_commands(url, port, page)
+        finally:
+            try:
+                if context:
+                    context.close()  # Required: Playwright finalizes the WebM on context close.
+                if video:
+                    path = video.path()
+                    if not os.path.isfile(path) or not os.path.getsize(path):
+                        raise RuntimeError("Video recording is empty")
+                    _video_status(status="available", path="videos/" + os.path.basename(path),
+                                  width=1280, height=720, audio=False)
+            except Exception as error:
+                if enabled:
+                    _video_status(status="failed", error=str(error)[:500])
+            finally:
+                browser.close()
+
+
+def _serve_commands(url, port, page):
     from http.server import HTTPServer, BaseHTTPRequestHandler
     import threading
 
     os.makedirs(SCREENSHOT_DIR, exist_ok=True)
-
-    pw = sync_playwright().start()
-    browser = pw.chromium.launch(headless=True, args=_gpu_args())
-    context = browser.new_context(viewport={"width": 1280, "height": 720})
-    page = context.new_page()
+    recorder = InputRecorder(os.path.join(SCRIPT_DIR, "replay.jsonl"))
+    page.expose_binding("__arenaRecordInput", recorder.input)
+    page.add_init_script(INPUT_RECORDER_JS)
+    page.on("framenavigated", recorder.navigation)
 
     console_errors = []
     page.on("console", lambda msg: console_errors.append(f"[{msg.type}] {msg.text}") if msg.type in ("error", "warning") else None)
@@ -120,11 +175,12 @@ def run_server(url, port=0):
 
     page.goto(url, wait_until="networkidle", timeout=30000)
     page.wait_for_timeout(3000)
+    recorder.start(url, os.environ.get("ARENA_REPLAY_HTML_SHA256", ""))
 
     # Take initial screenshot
     page.screenshot(path=os.path.join(SCREENSHOT_DIR, "initial.png"))
 
-    server_state = {"page": page, "browser": browser, "pw": pw, "errors": console_errors}
+    server_state = {"page": page, "errors": console_errors}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a): pass
@@ -147,12 +203,22 @@ def run_server(url, port=0):
             self.wfile.write(b'{"status":"alive"}')
 
         def _dispatch(self, cmd, args):
+            if cmd == "mark":
+                recorder.criteria = [str(value) for value in args]
+            row = recorder.begin(cmd, args)
+            result = self._execute(cmd, args)
+            recorder.end(row, result)
+            return result
+
+        def _execute(self, cmd, args):
             p = server_state["page"]
             try:
-                if cmd == "screenshot":
+                if cmd == "mark":
+                    return {"ok": True, "criteria": list(recorder.criteria)}
+                elif cmd == "screenshot":
                     fn = args[0] if args else f"ss_{int(time.time()*1000)}.png"
                     if not fn.endswith(".png"): fn += ".png"
-                    path = os.path.join(SCREENSHOT_DIR, fn)
+                    path = os.path.join(SCREENSHOT_DIR, os.path.basename(fn))
                     p.screenshot(path=path)
                     return {"ok": True, "path": path}
 
@@ -288,7 +354,7 @@ def run_server(url, port=0):
                                 p.wait_for_timeout(int(a.get("duration", 1) * 1000))
                             elif act == "screenshot":
                                 fn = a.get("filename", f"seq_{int(time.time()*1000)}.png")
-                                path = os.path.join(SCREENSHOT_DIR, fn)
+                                path = os.path.join(SCREENSHOT_DIR, os.path.basename(fn))
                                 p.screenshot(path=path)
                                 results.append({"action": act, "path": path})
                                 continue
@@ -316,21 +382,14 @@ def run_server(url, port=0):
                     return {"ok": True, "results": results}
 
                 elif cmd == "close":
-                    threading.Thread(target=self._shutdown, daemon=True).start()
+                    # shutdown must run off the HTTP loop; Playwright cleanup must NOT.
+                    threading.Thread(target=server.shutdown, daemon=True).start()
                     return {"ok": True, "status": "closing"}
 
                 else:
                     return {"error": f"Unknown command: {cmd}"}
             except Exception as e:
                 return {"error": str(e)}
-
-        def _shutdown(self):
-            time.sleep(0.5)
-            try: server_state["browser"].close()
-            except: pass
-            try: server_state["pw"].stop()
-            except: pass
-            os._exit(0)
 
     server = HTTPServer(("127.0.0.1", port), Handler)
     actual_port = server.server_address[1]
@@ -340,18 +399,19 @@ def run_server(url, port=0):
 
     # Cleanup on signal
     def cleanup(sig, frame):
-        try: server_state["browser"].close()
-        except: pass
-        try: server_state["pw"].stop()
-        except: pass
-        if os.path.exists(PORT_FILE): os.remove(PORT_FILE)
+        # Unwind on the Playwright thread, including context.close() / video finalization.
         sys.exit(0)
     signal.signal(signal.SIGTERM, cleanup)
     signal.signal(signal.SIGINT, cleanup)
 
     print(json.dumps({"status": "server_started", "port": actual_port, "url": url}))
     sys.stdout.flush()
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+        if os.path.exists(PORT_FILE):
+            os.remove(PORT_FILE)
 
 
 # ═══════════════════════════════════════════════════

@@ -32,6 +32,7 @@ class SuiteRunConfig(BaseModel):
     judge_harness: str = "qwencli+qwen3.7-plus"
     cli_timeout: int | None = None
     judge_timeout: int | None = None
+    record_video: bool = True
     prompt_ids: list[str] | None = None  # Run only specific prompts, None = all
     auto_approve: bool = True  # Skip criteria review for batch runs
 
@@ -131,6 +132,7 @@ async def run_suite(req: SuiteRunConfig, bg: BackgroundTasks, db: AsyncSession =
             judge_harness=req.judge_harness,
             cli_timeout=req.cli_timeout,
             judge_timeout=req.judge_timeout,
+            record_video=req.record_video,
             suite_id=req.suite_id,
             prompt_id=prompt_entry["id"],
             display_title=f"[{suite['name']}] {prompt_entry['id']}",

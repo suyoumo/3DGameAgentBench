@@ -38,6 +38,7 @@ from app.services.executor import (
 )
 from app.plugin_host import PluginError, contract_hash, plugin_registry
 from app.config import HARNESS_PRESETS, settings, validate_generation_parameters
+from app.services.folder_eval import entry_path
 
 router = APIRouter(prefix="/api/eval", tags=["eval"])
 _continuation_claims: set[str] = set()
@@ -88,6 +89,7 @@ async def create_eval(req: CreateEvalRequest, bg: BackgroundTasks, db: AsyncSess
         criteria_json=source_contract["criteria"] if source_contract else None,
         judge_model=req.judge_model, judge_harness=req.judge_harness,
         cli_timeout=req.cli_timeout, judge_timeout=req.judge_timeout,
+        record_video=req.record_video,
     )
     db.add(task)
     await db.flush()
@@ -236,6 +238,8 @@ async def continue_run(task_id: str, run_id: str, bg: BackgroundTasks, db: Async
     run = await db.get(ModelRun, run_id)
     if not run or run.task_id != task_id:
         raise HTTPException(404, "Run not found")
+    if (run.metrics_json or {}).get("imported"):
+        raise HTTPException(409, "Imported games cannot be regenerated; use Rejudge instead.")
 
     task = await db.get(EvalTask, task_id)
     if not task:
@@ -425,6 +429,8 @@ async def _task_to_response(task: EvalTask, db: AsyncSession) -> EvalTaskRespons
         generation_config = (run.metrics_json or {}).get("generation_config")
 
         run_results.append(ModelRunResult(
+            entry_path=entry_path(run.generated_html_path, settings.sandbox_dir / task.id / run.id),
+            imported=bool((run.metrics_json or {}).get("imported")),
             id=run.id, model=run.model, display_name=run.display_name,
             status=run.status, score=run.score,
             generation_time_ms=run.generation_time_ms, error=run.error,
@@ -440,6 +446,7 @@ async def _task_to_response(task: EvalTask, db: AsyncSession) -> EvalTaskRespons
         id=task.id, prompt=task.prompt, display_title=task.display_title,
         judge_model=task.judge_model,
         judge_harness=task.judge_harness or "qwencli+qwen3.7-plus",
+        record_video=task.record_video,
         status=task.status, criteria=criteria, created_at=task.created_at,
         runs=run_results,
     )
