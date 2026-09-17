@@ -14,6 +14,7 @@ async function loadRuntimeConfig() {
         if (!response.ok) return;
         const config = await response.json();
         if (config.preview_origin) previewOrigin = config.preview_origin;
+        else if (config.preview_port) previewOrigin = `${window.location.protocol}//${window.location.hostname}:${config.preview_port}`;
     } catch (error) {
         console.warn('Using default preview origin:', error);
     }
@@ -31,6 +32,11 @@ function showView(view) {
         document.getElementById('create-section').classList.remove('hidden');
         renderNewEvalVersionContext();
     } else if (view === 'tasks') {
+        document.getElementById('task-list').classList.remove('hidden');
+        document.getElementById('task-trajectory').classList.add('hidden');
+        const url = new URL(location.href);
+        url.searchParams.delete('trajectory');
+        history.replaceState(null, '', url);
         document.getElementById('tasks-section').classList.remove('hidden'); loadTasks();
     } else if (view === 'authoring') {
         document.getElementById('authoring-section').classList.remove('hidden'); mountAuthoringPlugin();
@@ -189,9 +195,28 @@ async function loadTasks() {
                     <span>${t.completed_count}/${t.run_count} done</span>
                     <span>${new Date(t.created_at).toLocaleString()}</span>
                 </div>
+                <div class="task-actions">
+                    <button type="button" data-open-task="${esc(t.id)}">游戏 / 评测详情</button>
+                    ${['completed', 'unmeasurable'].includes(t.status) ? `<button type="button" class="task-evidence" data-task="${esc(t.id)}">截图 / 录像 / Judge 评价</button>` : ''}
+                </div>
             </div>`;
         }).join('');
-        c.querySelectorAll('.task-card').forEach(el => el.addEventListener('click', () => showResults(el.dataset.id)));
+        c.querySelectorAll('[data-id]').forEach(el => el.addEventListener('click', event => {
+            if (!event.target.closest('button')) showResults(el.dataset.id);
+        }));
+        c.querySelectorAll('[data-open-task]').forEach(el => el.addEventListener('click', () => showResults(el.dataset.openTask)));
+        c.querySelectorAll('.task-evidence').forEach(button => button.addEventListener('click', async () => {
+            button.disabled = true;
+            try {
+                const response = await fetch(`${API}/api/eval/${encodeURIComponent(button.dataset.task)}`);
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const task = await response.json();
+                if (task.runs.length !== 1) { showResults(task.id); return; }
+                await window.showTestEvidence(task.id, task.runs[0].id);
+            } catch (error) {
+                button.textContent = `读取失败，点击重试（${error.message}）`;
+            } finally { button.disabled = false; }
+        }));
     } catch (e) { console.error(e); }
 }
 
@@ -374,11 +399,14 @@ async function showResults(taskId) {
     judgeLog = {};
     modelOutput = {};
     showView('results');
+    loadTaskTrajectory(taskId);
+    document.getElementById('runs-comparison').innerHTML = '<p class="loading">正在读取本轮详情…</p>';
+    document.getElementById('criteria-display').replaceChildren();
     try {
         const resp = await fetch(`${API}/api/eval/${taskId}`);
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const task = await resp.json();
-
+        if (currentTaskId !== taskId) return;
         document.getElementById('results-title').textContent = task.display_title || (task.prompt.length > 100 ? task.prompt.slice(0, 100) + '...' : task.prompt);
         const statusEl = document.getElementById('results-status');
         statusEl.textContent = task.status.replace(/_/g,' ');
@@ -395,6 +423,7 @@ async function showResults(taskId) {
         renderRuns(task);
         if (!['completed','failed'].includes(task.status)) subscribeStream(taskId);
     } catch (e) {
+        if (currentTaskId !== taskId) return;
         document.getElementById('runs-comparison').innerHTML = `<div class="run-error">Failed to load: ${esc(e.message)}</div>`;
     }
 }
@@ -458,13 +487,16 @@ function renderRuns(task) {
         if (run.status === 'running') {
             actions += `<button class="btn-cancel" data-task="${task.id}" data-run="${run.id}">✕ Cancel</button>`;
         }
-        if (run.status === 'failed' || run.status === 'cancelled') {
+        if (!run.imported && (run.status === 'failed' || run.status === 'cancelled')) {
             actions += `<button class="btn-continue" data-task="${task.id}" data-run="${run.id}">↻ Retry / Continue</button>`;
         }
-        if (run.status === 'completed') {
+        if (!run.imported && run.status === 'completed') {
             actions += `<button class="btn-continue" data-task="${task.id}" data-run="${run.id}">Improve</button>`;
         }
         actions += `<button class="btn-folder" data-task="${task.id}" data-run="${run.id}">📁 Folder</button>`;
+        if (['completed', 'unmeasurable'].includes(run.status)) {
+            actions += `<button class="btn-test-replay" data-task="${task.id}" data-run="${run.id}">查看证据 / 录像</button>`;
+        }
         actions += '</div>';
 
         const judgeHtml = run.judge_results.map(jr => {
@@ -505,8 +537,12 @@ function renderRuns(task) {
     }).join('');
 
     // Bind action buttons
+    const runPreviewUrl = runId => {
+        const entry = task.runs.find(run => run.id === runId)?.entry_path || 'index.html';
+        return previewUrl(`/sandbox/${task.id}/${runId}/${entry.split('/').map(encodeURIComponent).join('/')}`);
+    };
     el.querySelectorAll('.fullscreen-btn').forEach(btn => btn.addEventListener('click', () => {
-        window.open(previewUrl(`/sandbox/${btn.dataset.task}/${btn.dataset.run}/index.html`), '_blank', 'noopener');
+        window.open(runPreviewUrl(btn.dataset.run), '_blank', 'noopener');
     }));
     el.querySelectorAll('.iframe-overlay').forEach(overlay => overlay.addEventListener('click', () => {
         const iframe = document.getElementById(`iframe-${overlay.dataset.run}`);
@@ -520,7 +556,7 @@ function renderRuns(task) {
         const iframe = document.createElement('iframe');
         iframe.className = 'run-preview';
         iframe.id = `iframe-${btn.dataset.run}`;
-        iframe.src = previewUrl(`/sandbox/${btn.dataset.task}/${btn.dataset.run}/index.html`);
+        iframe.src = runPreviewUrl(btn.dataset.run);
         iframe.setAttribute('sandbox', 'allow-scripts');
         iframe.tabIndex = 0;
         const ov = document.createElement('div');
@@ -585,10 +621,11 @@ function toggleEvidence(taskId, runId, el) {
         Promise.all([
             fetch(`/judge-evidence/${taskId}/${runId}/verdict.json`).then(r=>r.ok?r.json():null).catch(()=>null),
             fetch(`/judge-evidence/${taskId}/${runId}/scene_info.json`).then(r=>r.ok?r.json():null).catch(()=>null),
-        ]).then(([verdict, sceneInfo]) => {
+            fetch(`${API}/api/eval/${taskId}/runs/${runId}/replay-evidence`).then(r=>r.ok?r.json():null).catch(()=>null),
+        ]).then(([verdict, sceneInfo, evidence]) => {
             let html = '<div>';
-            ['initial','after_1s','after_wasd'].forEach(s => {
-                html += `<img src="/judge-evidence/${taskId}/${runId}/screenshots/${runId}_${s}.png" onerror="this.style.display='none'" title="${s}">`;
+            (evidence?.screenshots || []).forEach(shot => {
+                html += `<a href="${esc(shot.url)}" target="_blank" rel="noopener"><img src="${esc(shot.url)}" loading="lazy" alt="${esc(shot.name)}" title="${esc(shot.name)}"></a>`;
             });
             html += '</div>';
             if (verdict) html += `<h4 style="margin-top:0.5rem;font-size:0.75rem;color:#888">Verdict</h4><pre>${esc(JSON.stringify(verdict,null,2))}</pre>`;
@@ -705,6 +742,7 @@ document.getElementById('eval-form').addEventListener('submit', async (e) => {
         judge_harness: document.getElementById('judge-harness').value,
         cli_timeout: parseInt(document.getElementById('cli-timeout').value) || null,
         judge_timeout: parseInt(document.getElementById('judge-timeout').value) || null,
+        record_video: document.getElementById('record-video').checked,
     };
     const btn = document.getElementById('submit-btn'); btn.disabled=true; btn.textContent='Creating...';
     try {

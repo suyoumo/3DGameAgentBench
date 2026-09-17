@@ -13,6 +13,10 @@ from app.config import settings
 from app.database import init_db
 from app.plugin_host import plugin_registry
 from app.routers import eval_router, model_router, leaderboard_router, plugin_router, suite_router, experiment_router
+from app.routers import folder_eval_router
+from app.routers import replay_router
+from app.routers import trajectory_router
+from app.services.replay import stop_all as stop_replays
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
@@ -76,6 +80,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        await stop_replays()
         await plugin_registry.stop_all()
         if preview_server and preview_thread:
             preview_server.should_exit = True
@@ -85,6 +90,9 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Three.js Arena", version="0.3.0", lifespan=lifespan)
 
 app.include_router(eval_router.router)
+app.include_router(folder_eval_router.router)
+app.include_router(replay_router.router)
+app.include_router(trajectory_router.router)
 app.include_router(model_router.router)
 app.include_router(leaderboard_router.router)
 app.include_router(suite_router.router)
@@ -139,7 +147,7 @@ async def serve_judge_evidence(task_id: str, run_id: str, file_path: str):
     suffix = target.suffix.lower()
     if suffix in {".html", ".htm", ".js", ".mjs"}:
         return HTMLResponse("Executable evidence is available only through the preview origin", status_code=403)
-    media_types = {".json": "application/json", ".png": "image/png"}
+    media_types = {".json": "application/json", ".png": "image/png", ".webm": "video/webm"}
     return FileResponse(str(target), media_type=media_types.get(suffix, "application/octet-stream"))
 
 

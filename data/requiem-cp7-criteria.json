@@ -1,0 +1,11 @@
+[
+  {"id":"cp7_1","description":"收集 2 个印记并穿过黄金封印门后，门关闭并显示 THE FIRST ARCHBISHOP / 第一大主教名称和 200 生命条。","check_type":"interaction","verification_hint":"从初始状态通过正常操作收集印记并进入 Boss 房间；以画面及状态变化交叉验证，不修改游戏状态。"},
+  {"id":"cp7_2","description":"Boss 高于 100 生命时以约 2.5 米/秒追击，每次近战命中玩家固定扣 20 生命。","check_type":"interaction","verification_hint":"原始 c7：进入 2 米内每 1.5 秒近战一次。用时间、位置变化和受击前后生命验证；忽略文档末轮追加修改。"},
+  {"id":"cp7_3","description":"保持在 2 米外，Boss 固定交替发射瞄准骨矛和三方向灵火，命中分别扣 15 和 10 生命。","check_type":"interaction","verification_hint":"原始 c7：骨矛蓄力 0.6 秒、速度 8 米/秒；灵火为左中右三枚；远程间隔 2 秒。有可见弹道，通过实际接触验证伤害。"},
+  {"id":"cp7_4","description":"Boss 首次降到 100 生命或以下时显示“圣堂正在苏醒”约 2 秒、体型放大 3 倍，期间攻击不能扣血。","check_type":"interaction","verification_hint":"通过正常攻击触发转阶段，验证 transition 状态、视觉体型变化和无敌。使用原始 cp7 的三倍体型要求，不采用末轮不变大要求。"},
+  {"id":"cp7_5","description":"转阶段后 Boss 固定交替使用五方向灵火和扩散至 10 米的冲击波，命中分别扣 12 和 25 生命。","check_type":"interaction","verification_hint":"原始 c7：二阶段追击速度 1.5 米/秒，每 2 秒交替远程，弹道/扩散清晰可见。不要求末轮闪现、冲锋或双倍速度。"},
+  {"id":"cp7_6","description":"分别在骨矛、灵火和冲击波命中时翻滚，invulnerable 为 true 且玩家生命不减少。","check_type":"interaction","verification_hint":"右键翻滚的 0.45 秒无敌帧需在真实接触时验证；攻击继续原轨迹或扩散，不能追踪或再次立刻命中。只读遥测可辅助，不得写入生命或无敌标志。"},
+  {"id":"cp7_7","description":"Boss 生命到 0 后停止行动，显示“VICTORY — 挽歌止息”，gamePhase 变为 victory。","check_type":"interaction","verification_hint":"通过正常战斗击败 Boss，验证画面、生命和状态一致；不能直接写 Boss 生命触发胜利。"},
+  {"id":"cp7_8","description":"暂停时 Boss 和远程攻击冻结；按 R 后 Boss、投射物及第六轮规定的全部状态一起重置。","check_type":"interaction","verification_hint":"P 暂停后再次 P 恢复。R 在 1 秒内重置出生位置、玩家生命 100、三名骑士、两个印记、关闭的门、冷却、粒子、初始镜头以及 Boss 和投射物；验证进行中、暂停和死亡状态的重开。"},
+  {"id":"cp7_9","description":"能完成“收集 2 个印记→打开黄金封印门→进入 Boss 房间→击败两阶段 Boss→胜利”的完整流程。","check_type":"interaction","verification_hint":"连续正常游玩完成流程并记录证据，不能用脚本直接改位置、生命、Boss 阶段或胜负状态。原始规则：WASD 移动、左键单击攻击 25 伤害且冷却 0.6 秒、左键拖动镜头、右键翻滚。"}
+]

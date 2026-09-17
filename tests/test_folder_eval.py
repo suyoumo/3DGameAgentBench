@@ -1,0 +1,268 @@
+"""Folder import tests never execute a paid model or touch the production DB."""
+import asyncio
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from urllib.parse import quote
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.config import settings
+from app.database import Base, get_db
+from app.main import app, preview_app
+from app.routers import folder_eval_router
+from app.services import orchestrator
+from app.services.folder_eval import entry_path, scan_folder
+
+
+@pytest.fixture
+def built(tmp_path):
+    root = tmp_path / "built"
+    entry = root / "游戏 #1" / "model" / "rounds" / "cp1" / "index.html"
+    entry.parent.mkdir(parents=True)
+    entry.write_text('<script src="../../../assets/game.js"></script>', encoding="utf-8")
+    assets = root / "游戏 #1" / "assets"
+    assets.mkdir()
+    (assets / "game.js").write_text("window.loaded = true", encoding="utf-8")
+    (entry.parent / "standalone.html").write_text("alternate", encoding="utf-8")
+    (root / ".env").write_text("SECRET=must-not-copy", encoding="utf-8")
+    (root / "archive.zip").write_bytes(b"not a web asset")
+    return root, entry.relative_to(root).as_posix()
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/test.db")
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    async def setup():
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+    asyncio.run(setup())
+    async def db():
+        async with factory() as session:
+            yield session
+    seen = []
+    async def judge(**kwargs):
+        seen.append(kwargs)
+        return [{"criterion_id": c["id"], "passed": True, "evidence_type": "interaction",
+                 "judge_reasoning": "Mocked runtime evidence"} for c in kwargs["criteria"]]
+    async def background(task_id):
+        await orchestrator.run_rejudge(task_id, factory)
+    monkeypatch.setattr(settings, "sandbox_dir", tmp_path / "sandbox")
+    monkeypatch.setattr(orchestrator, "judge_run", judge)
+    async def no_generation(*args, **kwargs):
+        pytest.fail("Folder evaluation must never generate games")
+    monkeypatch.setattr(orchestrator, "execute_harness", no_generation)
+    monkeypatch.setattr(folder_eval_router, "_rejudge_in_background", background)
+    app.dependency_overrides[get_db] = db
+    try:
+        with TestClient(preview_app) as preview:
+            yield TestClient(app), preview, seen
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        asyncio.run(engine.dispose())
+
+
+def payload(built):
+    root, entry = built
+    return {"root": str(root), "entries": [entry],
+            "criteria": [{"id": "C1", "description": "Player can move", "check_type": "interaction"}]}
+
+
+def test_scan_prefers_index_and_reports_invalid_root(client, built):
+    api, _, _ = client
+    root, entry = built
+    result = api.post("/api/folder-eval/scan", json={"root": str(root)})
+    assert result.status_code == 200
+    assert result.json()["entries"] == [entry]
+    assert api.post("/api/folder-eval/scan", json={"root": str(root / 'missing')}).status_code == 400
+    assert api.post("/api/folder-eval/scan", json={"root": "."}).status_code == 400
+
+
+def test_import_judges_snapshot_with_nested_assets_and_no_generation(client, built):
+    api, preview, seen = client
+    body = payload(built)
+    body["criteria"][0]["assertions"] = [{"id": "assertion-preserved"}]
+    response = api.post("/api/folder-eval", json=body)
+    assert response.status_code == 200, response.text
+    task_id = response.json()["id"]
+    task = api.get(f"/api/eval/{task_id}").json()
+    assert task["status"] == "completed"
+    run = task["runs"][0]
+    assert run["score"] == 1
+    assert run["imported"] is True
+    assert run["entry_path"] == built[1]
+    assert len(seen) == 1
+    assert task["record_video"] is True
+    assert seen[0]["record_video"] is True
+    assert seen[0]["criteria"][0]["assertions"] == [{"id": "assertion-preserved"}]
+    assert seen[0]["html_url"].endswith(quote(built[1], safe="/"))
+    prefix = f"/sandbox/{task_id}/{run['id']}/"
+    assert preview.get(prefix + quote(built[1], safe="/")).status_code == 200
+    asset = "游戏 #1/assets/game.js"
+    assert preview.get(prefix + quote(asset, safe="/")).text == "window.loaded = true"
+    snapshot = settings.sandbox_dir / task_id / run["id"]
+    assert not (snapshot / ".env").exists()
+    assert not (snapshot / "archive.zip").exists()
+    (snapshot / asset).write_text("changed snapshot", encoding="utf-8")
+    assert (built[0] / asset).read_text(encoding="utf-8") == "window.loaded = true"
+    assert api.post(f"/api/eval/{task_id}/runs/{run['id']}/continue").status_code == 409
+
+
+def test_video_can_be_disabled_and_is_passed_to_judge(client, built):
+    api, _, seen = client
+    task = api.post("/api/folder-eval", json={**payload(built), "record_video": False}).json()
+    assert task["record_video"] is False
+    assert seen[0]["record_video"] is False
+    assert api.get(f"/api/eval/{task['id']}").json()["record_video"] is False
+
+
+@pytest.mark.parametrize("entries", [["../index.html"], ["/index.html"], ["missing.html"], []])
+def test_reject_invalid_selection(client, built, entries):
+    api, _, seen = client
+    body = {**payload(built), "entries": entries}
+    assert api.post("/api/folder-eval", json=body).status_code in (400, 422)
+    assert not seen
+
+
+def test_criteria_required_unique_and_nonempty(client, built):
+    api, _, _ = client
+    body = payload(built)
+    for criteria in ([], [body["criteria"][0]] * 2, [{"id": "C1", "description": " "}]):
+        assert api.post("/api/folder-eval", json={**body, "criteria": criteria}).status_code in (400, 422)
+
+
+def test_reject_source_that_contains_snapshot_directory(client, built, monkeypatch):
+    api, _, _ = client
+    monkeypatch.setattr(settings, "sandbox_dir", built[0] / "snapshots")
+    assert api.post("/api/folder-eval", json=payload(built)).status_code == 400
+
+
+def test_copy_failure_rolls_back_task(client, built, monkeypatch):
+    api, _, _ = client
+    def fail(*args):
+        raise OSError("disk full")
+    monkeypatch.setattr(folder_eval_router, "snapshot", fail)
+    with pytest.raises(OSError, match="disk full"):
+        api.post("/api/folder-eval", json=payload(built))
+    assert api.get("/api/eval").json() == []
+
+
+def test_legacy_entry_path():
+    assert entry_path("/another-machine/run/index.html", Path("sandbox/task/run")) == "index.html"
+
+
+def test_replay_evidence_lists_legacy_screenshots_and_rejects_fake_replay(client, built):
+    api, _, _ = client
+    task = api.post("/api/folder-eval", json=payload(built)).json()
+    run_id = task["runs"][0]["id"]
+    shots = settings.sandbox_dir / task["id"] / f"judge_{run_id}" / "screenshots"
+    shots.mkdir(parents=True)
+    for name in ("initial.png", "boss_transition.png", "victory.png"):
+        (shots / name).write_bytes(b"fixture")
+    path = f"/api/eval/{task['id']}/runs/{run_id}"
+    response = api.get(path + "/replay-evidence")
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert not data["recording"]["available"]
+    assert len(data["screenshots"]) == 3
+    assert all(s["criterion_ids"] == [] and s["association_source"] == "unassigned" for s in data["screenshots"])
+    assert data["verdicts"][0]["passed"]
+    assert data["video"]["status"] == "missing"
+    assert api.post(path + "/replay").status_code == 409
+    assert api.get(f"/api/eval/no-such-task/runs/{run_id}/replay-evidence").status_code == 404
+
+
+def test_judge_environment_preserves_native_path(monkeypatch):
+    from app.services.judge import _judge_environment
+    monkeypatch.setenv("PATH", "original-path")
+    assert _judge_environment()["PATH"].split(os.pathsep)[-1] == "original-path"
+
+
+def test_judge_browser_wrapper(tmp_path):
+    from app.services.judge import _write_browser_wrapper
+    folder = tmp_path / "judge workspace"
+    folder.mkdir()
+    (folder / "browser_tool.py").write_text("import sys; print(sys.argv[1])", encoding="utf-8")
+    command = _write_browser_wrapper(folder, sys.executable, windows=os.name == "nt")
+    if os.name == "nt":
+        result = subprocess.run(["cmd.exe", "/c", str(folder / "bt.cmd"), "state"],
+                                cwd=folder, capture_output=True, text=True)
+    else:
+        result = subprocess.run([str(folder / command.removeprefix("./")), "state"],
+                                cwd=folder, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "state"
+
+
+def test_folder_frontend_scan_select_submit_and_invalidation():
+    """Exercise the actual folder UI in Chromium, mocking only HTTP and navigation."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    static = Path(__file__).resolve().parents[1] / "app" / "static"
+    calls = []
+    bootstrap = """
+        const API = ''; let judgeLog = {}, modelOutput = {};
+        function showResults(id) { window.shownTask = id; }
+        function subscribeStream(id) { window.subscribedTask = id; }
+        function loadTasks() {}
+    """
+    def respond(route):
+        path = route.request.url.split("arena.test", 1)[1].split("?", 1)[0]
+        if path == "/api/folder-eval/scan":
+            route.fulfill(json={"root": "C:/Games", "entries": ["游戏/model/cp1/index.html", "游戏/model/cp2/index.html"], "resource_bytes": 1024})
+        elif path == "/api/folder-eval":
+            calls.append(route.request.post_data_json)
+            route.fulfill(json={"id": "imported-task"})
+        elif path == "/app.js":
+            route.fulfill(content_type="application/javascript", body=bootstrap)
+        elif path == "/plugin_host.js":
+            route.fulfill(content_type="application/javascript", body="")
+        elif path == "/":
+            route.fulfill(content_type="text/html", body=(static / "index.html").read_text(encoding="utf-8"))
+        elif path in ("/folder_eval.js", "/style.css"):
+            route.fulfill(content_type="text/css" if path.endswith(".css") else "application/javascript",
+                          body=(static / path[1:]).read_text(encoding="utf-8"))
+        else:
+            route.abort()
+    with playwright.sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch()
+        except playwright.Error as error:
+            if "Executable doesn't exist" in str(error):
+                pytest.skip("Install Playwright Chromium for the folder UI smoke test")
+            raise
+        try:
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.route("http://arena.test/**", respond)
+            page.goto("http://arena.test/")
+            page.locator("#folder-eval-panel summary").click()
+            page.locator("#folder-root").fill("C:/Games")
+            page.locator("#folder-scan").click()
+            playwright.expect(page.locator("#folder-entries input")).to_have_count(2)
+            playwright.expect(page.locator("#folder-start")).to_be_disabled()
+            page.locator("#folder-entries input").first.check()
+            page.locator("#folder-criteria").fill("玩家可以移动\n分数增加")
+            playwright.expect(page.locator("#folder-record-video")).to_be_checked()
+            page.locator("#folder-start").click()
+            page.wait_for_function("window.shownTask === 'imported-task'")
+            assert calls[0]["entries"] == ["游戏/model/cp1/index.html"]
+            assert [c["description"] for c in calls[0]["criteria"]] == ["玩家可以移动", "分数增加"]
+            assert "harness_pairs" not in calls[0]
+            assert calls[0]["record_video"] is True
+            page.locator("#folder-record-video").uncheck()
+            page.locator("#folder-start").click()
+            page.wait_for_function("!document.querySelector('#folder-start').disabled")
+            assert calls[-1]["record_video"] is False
+            assert page.evaluate("window.subscribedTask") == "imported-task"
+            page.locator("#folder-root").fill("C:/Changed")
+            playwright.expect(page.locator("#folder-entries input")).to_have_count(0)
+            playwright.expect(page.locator("#folder-start")).to_be_disabled()
+            assert errors == []
+        finally:
+            browser.close()

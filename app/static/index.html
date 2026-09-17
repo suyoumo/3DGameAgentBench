@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Three.js Arena</title>
-    <link rel="stylesheet" href="/style.css">
+    <link rel="stylesheet" href="/style.css?v=inline-summary-20260917">
 </head>
 <body>
     <header>
@@ -23,6 +23,27 @@
         <!-- Create -->
         <section id="create-section" class="view">
             <h2>New Evaluation</h2>
+            <details id="folder-eval-panel">
+                <summary>评测已有游戏 · 从本机文件夹导入（不重新生成）</summary>
+                <p class="section-desc">输入 Arena 服务所在电脑的绝对路径。扫描后选择游戏/模型/轮次；同一批产物使用同一套评分标准。只支持已构建的 HTML 游戏，不解压 ZIP、不执行构建脚本。</p>
+                <div class="form-group">
+                    <label for="folder-root">游戏资源根目录（应包含共享 assets）</label>
+                    <input id="folder-root" type="text" placeholder="C:\Github\3dgamebench_tasks\Built_Games">
+                </div>
+                <button id="folder-scan" type="button">扫描文件夹</button>
+                <p id="folder-status" role="status" aria-live="polite"></p>
+                <div id="folder-entries" style="max-height:300px;overflow:auto"></div>
+                <div class="form-group">
+                    <label for="folder-criteria">评分标准：每行一条，或粘贴 criteria JSON 数组</label>
+                    <textarea id="folder-criteria" rows="6" placeholder="例如：按 W 键后玩家向前移动&#10;击败敌人后分数增加"></textarea>
+                    <p class="section-desc">请使用所选轮次的要求，不要包含历史人工得分。支持 JSON 中的 check_type、verification_hint、assertions。使用下方 Judge Agent 和 Judge Timeout；不调用生成模型或自动生成评分标准。</p>
+                </div>
+                <div class="record-video-option">
+                    <label for="folder-record-video"><input id="folder-record-video" name="record_video" type="checkbox" checked aria-describedby="folder-record-video-help"> 录制 Judge 评测视频</label>
+                    <p id="folder-record-video-help" class="section-desc">保存原 Judge 动态评测会话的实际画面（无音频），评测后可在证据中观看。</p>
+                </div>
+                <button id="folder-start" type="button" class="primary" disabled>仅评测所选产物</button>
+            </details>
             <form id="eval-form">
                 <div class="form-group">
                     <label for="prompt">Prompt (describe the 3D game/scene)</label>
@@ -60,6 +81,10 @@
                         <label for="judge-timeout">Judge Timeout (s)</label>
                         <input type="number" id="judge-timeout" value="3600" min="60" max="7200">
                     </div>
+                </div>
+                <div class="record-video-option">
+                    <label for="record-video"><input id="record-video" name="record_video" type="checkbox" checked aria-describedby="record-video-help"> 录制 Judge 评测视频</label>
+                    <p id="record-video-help" class="section-desc">保存原 Judge 动态评测会话的实际画面（无音频），评测后可在证据中观看。</p>
                 </div>
                 <button type="submit" id="submit-btn" class="primary">Start Evaluation</button>
             </form>
@@ -159,6 +184,12 @@
 
         <!-- Results -->
         <section id="results-section" class="view hidden">
+            <div id="task-trajectory" class="hidden">
+                <h3 id="trajectory-title"></h3>
+                <div class="trajectory-controls"><button id="trajectory-refresh" type="button">刷新汇总</button></div>
+                <p id="trajectory-status" role="status"></p>
+                <div id="trajectory-report"></div>
+            </div>
             <div class="results-header">
                 <h2 id="results-title">Results</h2>
                 <div>
@@ -182,7 +213,78 @@
         </section>
     </main>
 
-    <script src="/app.js"></script>
+    <dialog id="test-replay" aria-labelledby="replay-title">
+        <div class="replay-header">
+            <div><h2 id="replay-title">Rubric 评测证据</h2><p id="replay-overview" class="replay-help"></p></div>
+            <button id="replay-close" type="button" aria-label="关闭测试回放">关闭</button>
+        </div>
+        <p id="replay-notice" role="status"></p>
+        <p id="replay-grouping-note" class="replay-help"></p>
+        <div class="replay-layout">
+            <aside class="replay-rubric-sidebar">
+                <h3>选择评分项</h3>
+                <nav id="replay-rubrics" aria-label="Rubric 评分项"></nav>
+            </aside>
+            <section class="replay-evidence-content" aria-label="所选评分项的证据">
+                <div id="replay-verdicts"></div>
+                <section id="replay-video-section" aria-labelledby="replay-video-title" hidden>
+                    <div class="replay-video-header">
+                        <h3 id="replay-video-title">原评测录像（无音频）</h3>
+                        <button id="replay-video-toggle" type="button" aria-expanded="false" aria-controls="replay-video-content" hidden>查看录像</button>
+                    </div>
+                    <p id="replay-video-status" class="replay-help" role="status"></p>
+                    <div id="replay-video-content" hidden>
+                        <video id="replay-video" controls preload="metadata" playsinline aria-labelledby="replay-video-title" aria-describedby="replay-video-status">
+                            <source id="replay-video-source" type="video/webm">
+                            浏览器不支持视频播放，请使用下方链接打开录像。
+                        </video>
+                        <p id="replay-video-error" role="status" hidden>录像播放失败或浏览器不支持 WebM，请打开原始录像查看。</p>
+                        <a id="replay-video-link" target="_blank" rel="noopener">打开原始录像（WebM）</a>
+                    </div>
+                </section>
+                <div class="replay-gallery-header"><h3 id="replay-gallery-title">证据截图</h3><span id="replay-shot-count" aria-live="polite"></span></div>
+                <p id="replay-group-note" class="replay-help"></p>
+                <p id="replay-empty" class="replay-empty" hidden></p>
+                <button id="replay-shared-shortcut" type="button" hidden>查看公共 / 未归属截图</button>
+                <div id="replay-thumbnails" aria-label="本组截图缩略图"></div>
+                <div id="replay-viewer" hidden>
+                    <div class="replay-image-toolbar">
+                        <button id="replay-prev" type="button" aria-label="上一张截图">上一张</button>
+                        <span id="replay-shot-position" aria-live="polite"></span>
+                        <button id="replay-next" type="button" aria-label="下一张截图">下一张</button>
+                    </div>
+                    <a id="replay-shot-link" target="_blank" rel="noopener"><img id="replay-shot" alt="原评测截图" hidden></a>
+                    <p id="replay-image-error" role="status" hidden>截图加载失败，可点击缩略图重试或打开原图查看。</p>
+                    <p id="replay-shot-caption" class="replay-help"></p>
+                </div>
+            </section>
+        </div>
+        <details id="replay-playback">
+            <summary>实时回放（重新运行输入）与原始动作</summary>
+            <p class="replay-help">从头重新运行原游戏，保留原始键鼠间隔，不是录像。选择 rubric 或截图只切换证据，不跳转游戏进度，不调用 Judge 或改变分数。</p>
+            <div class="replay-toolbar">
+                <button id="replay-start" type="button" class="primary" disabled>从头实时回放</button>
+                <button id="replay-stop" type="button" disabled>停止</button>
+                <span id="replay-clock">尚未回放</span>
+                <label><input id="replay-follow" type="checkbox" checked> 跟随回放动作查看证据</label>
+            </div>
+            <p id="replay-warnings" class="replay-help"></p>
+            <div class="replay-playback-layout">
+                <div id="replay-player"><h3>原游戏实时画面</h3><div class="replay-screen"><img id="replay-live" alt="Playwright 回放中的游戏画面" hidden><span id="replay-placeholder">点击“从头实时回放”启动独立游戏</span></div></div>
+                <div id="replay-timeline" class="replay-inspector">
+                    <label for="replay-steps">Judge 动作时间线</label>
+                    <select id="replay-steps" size="7" aria-label="选择 Judge 动作"></select>
+                    <p id="replay-link-note" class="replay-help"></p>
+                    <details><summary>动作参数与返回值（仅查看）</summary><pre id="replay-command"></pre></details>
+                </div>
+            </div>
+        </details>
+    </dialog>
+
+    <script src="/app.js?v=inline-summary-20260917"></script>
+    <script src="/folder_eval.js"></script>
+    <script src="/trajectory_eval.js?v=inline-summary-20260917"></script>
+    <script src="/test_replay.js?v=task-items-20260917"></script>
     <script src="/plugin_host.js"></script>
 </body>
 </html>

@@ -25,6 +25,27 @@ log = logging.getLogger(__name__)
 
 BROWSER_TOOL_SRC = Path(__file__).parent / "browser_tool.py"
 
+
+def _write_browser_wrapper(judge_dir: Path, python_exe: str, *, windows: bool) -> str:
+    """Expose browser control to the judge's native shell on either OS."""
+    if windows:
+        wrapper = judge_dir / "bt.cmd"
+        wrapper.write_text(f'@echo off\n"{python_exe}" "%~dp0browser_tool.py" %*\n', encoding="utf-8")
+        return "./bt.cmd"
+    wrapper = judge_dir / "bt"
+    wrapper.write_text(f'#!/bin/sh\nexec "{python_exe}" "$(dirname "$0")/browser_tool.py" "$@"\n', encoding="utf-8")
+    wrapper.chmod(0o755)
+    return "./bt"
+
+
+def _judge_environment() -> dict[str, str]:
+    env = os.environ.copy()
+    additions = [str(Path.home() / ".local" / "bin"), str(Path.home() / ".kimi-code" / "bin")]
+    if os.name != "nt":
+        additions += ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+    env["PATH"] = os.pathsep.join([*additions, env.get("PATH", "")])
+    return env
+
 JUDGE_PROMPT = """You are an expert game QA judge. Evaluate every entry in `criteria.json` from runtime evidence, then write `verdict.json` as your final action.
 
 ## Evidence-first workflow
@@ -60,6 +81,7 @@ Rules:
 - Be strict: absence of evidence is not evidence of success.
 
 For an unresolved runtime criterion, the browser server is available through:
+Before each criterion's test, call `./bt mark criterion_id` so the replay timeline and screenshots can link to your verdict. Re-mark when you switch tests; do not mark every criterion for the entire session. Use multiple IDs only when that particular test genuinely covers those criteria. Name screenshots `criterion_id_description.png`; for multi-step or before/after claims, capture the relevant sequence of images, not just the final state. Prefer browser input commands. If you need JavaScript, dispatch normal input events or read state; do not mutate gameplay state to fabricate success. Capture a named screenshot for each criterion's decisive evidence.
 `./bt state`, `./bt hold KeyW 2`, `./bt press Enter`, `./bt click`, `./bt drag 500 300 800 400`, `./bt wheel 0 -300`, `./bt screenshot test.png`, `./bt eval "expression"`, and `./bt wait_until "expr" 10`.
 
 Write `verdict.json` as a JSON array:
@@ -997,6 +1019,7 @@ async def judge_run(
     on_step: Callable[[dict], Awaitable[None]] | None = None,
     timeout: int | None = None,
     provenance: dict | None = None,
+    record_video: bool = True,
 ) -> list[dict]:
     """Run judge: collect static evidence, start browser server, spawn CLI agent to play + evaluate."""
 
@@ -1011,6 +1034,9 @@ async def judge_run(
     judge_dir.mkdir(parents=True, exist_ok=True)
     judge_screenshots = judge_dir / "screenshots"
     judge_screenshots.mkdir(parents=True, exist_ok=True)
+    # Reset attempt metadata before any work so a rejudge never exposes an older video.
+    (judge_dir / "video.json").write_text(
+        json.dumps({"status": "recording" if record_video else "disabled"}), encoding="utf-8")
 
     # ── Step 1: Static evidence collection ──
     await _emit({"step": 0, "action": "collecting_evidence", "detail": "Taking screenshots and collecting scene info"})
@@ -1027,13 +1053,12 @@ async def judge_run(
     # Copy browser_tool.py to judge workspace
     if BROWSER_TOOL_SRC.exists():
         shutil.copy2(BROWSER_TOOL_SRC, judge_dir / "browser_tool.py")
+        shutil.copy2(BROWSER_TOOL_SRC.with_name("replay_recording.py"), judge_dir / "replay_recording.py")
 
     # Write ./bt wrapper so judge agent can use browser_tool with correct python (has playwright)
-    bt_wrapper = judge_dir / "bt"
-    venv_py = Path(__file__).parent.parent.parent / ".venv" / "bin" / "python3"
+    venv_py = Path(__file__).parent.parent.parent / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python3")
     bt_python = str(venv_py) if venv_py.exists() else sys.executable
-    bt_wrapper.write_text(f"#!/bin/sh\nexec {bt_python} \"$(dirname \"$0\")/browser_tool.py\" \"$@\"\n")
-    bt_wrapper.chmod(0o755)
+    browser_command = _write_browser_wrapper(judge_dir, bt_python, windows=os.name == "nt")
 
     await _emit({"step": 1, "action": "evidence_collected",
                  "detail": (f"Game type: {scene_info.get('game_type','?')}, "
@@ -1053,13 +1078,13 @@ async def judge_run(
     try:
         await _emit({"step": 2, "action": "starting_browser_server", "detail": f"Opening {html_url} in headless browser"})
 
-        env = os.environ.copy()
-        env["PATH"] = f"{Path.home()}/.local/bin:{Path.home()}/.kimi-code/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:{env.get('PATH', '')}"
+        env = _judge_environment()
         env["PYTHONUNBUFFERED"] = "1"
+        env["ARENA_REPLAY_HTML_SHA256"] = hashlib.sha256(sandbox_html_path.read_bytes()).hexdigest()
+        env["ARENA_RECORD_VIDEO"] = "1" if record_video else "0"
 
         # Use venv python explicitly (sys.executable may point to system python in uvicorn)
-        venv_python = Path(__file__).parent.parent.parent / ".venv" / "bin" / "python3"
-        python_exe = str(venv_python) if venv_python.exists() else sys.executable
+        python_exe = bt_python
         log.info(f"Browser server launch: python={python_exe}, cwd={judge_dir}")
 
         browser_proc = await asyncio.create_subprocess_exec(
@@ -1092,9 +1117,10 @@ async def judge_run(
     # ── Step 3: Spawn CLI agent as judge ──
     harness = get_harness_spec(judge_harness_id) or get_harness_spec("qwencli+qwen3.7-plus")
     if harness is None:
+        await _cleanup_browser(browser_proc, judge_dir)
         raise JudgeUnmeasurable("binary_missing", "No judge harness is configured")
     binary = harness.binary
-    judge_prompt = JUDGE_PROMPT.replace("<<EVIDENCE_BRIEF>>", _build_evidence_brief(scene_info))
+    judge_prompt = JUDGE_PROMPT.replace("./bt", browser_command).replace("<<EVIDENCE_BRIEF>>", _build_evidence_brief(scene_info))
 
     # Provenance for the judge_results rows the caller will persist: which model and
     # which exact prompt produced this judgment.
@@ -1112,14 +1138,13 @@ async def judge_run(
     else:
         args.append(judge_prompt)
 
-    agent_env = os.environ.copy()
-    agent_env["PATH"] = f"{Path.home()}/.local/bin:{Path.home()}/.kimi-code/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:{agent_env.get('PATH', '')}"
+    agent_env = _judge_environment()
     agent_env["QWEN_CODE_SUPPRESS_YOLO_WARNING"] = "1"
 
-    await _emit({"step": 3, "action": "starting_judge_agent", "detail": f"Spawning {binary} as judge agent with browser control"})
-
     stderr_text = ""
+    proc = None
     try:
+        await _emit({"step": 3, "action": "starting_judge_agent", "detail": f"Spawning {binary} as judge agent with browser control"})
         proc = await asyncio.create_subprocess_exec(
             binary, *args,
             cwd=str(judge_dir),
@@ -1143,7 +1168,6 @@ async def judge_run(
         proc.kill()
         await proc.wait()
         await _emit({"step": 4, "action": "judge_timeout", "detail": f"Judge timed out after {effective_timeout}s"})
-        _cleanup_browser(browser_proc, judge_dir)
         # A judge that finished its verdict and then hung is still usable.
         salvaged = _read_verdict_file(judge_dir / "verdict.json", criteria)
         if salvaged is not None:
@@ -1153,20 +1177,21 @@ async def judge_run(
             return salvaged
         raise JudgeUnmeasurable("timeout", f"judge agent exceeded {effective_timeout}s with no verdict")
     except asyncio.CancelledError:
-        proc.kill()
-        await proc.wait()
-        _cleanup_browser(browser_proc, judge_dir)
+        if proc and proc.returncode is None:
+            proc.kill()
+            await proc.wait()
         raise JudgeUnmeasurable("cancelled", "run was cancelled before the judge produced a verdict")
     except FileNotFoundError:
-        _cleanup_browser(browser_proc, judge_dir)
         raise JudgeUnmeasurable("binary_missing", f"judge binary {binary!r} not found on PATH")
     finally:
-        if model_id:
-            from app.services.executor import _running_procs
-            _running_procs.pop(f"judge_{model_id}", None)
+        try:
+            await _cleanup_browser(browser_proc, judge_dir)
+        finally:
+            if model_id:
+                from app.services.executor import _running_procs
+                _running_procs.pop(f"judge_{model_id}", None)
 
     # ── Step 4: Parse verdict ──
-    _cleanup_browser(browser_proc, judge_dir)
 
     results = _read_verdict_file(judge_dir / "verdict.json", criteria)
     if results is not None:
@@ -1203,8 +1228,8 @@ def _read_verdict_file(verdict_path: Path, criteria: list[dict]) -> list[dict] |
     if not verdict_path.exists():
         return None
     try:
-        verdict = json.loads(verdict_path.read_text())
-    except (json.JSONDecodeError, OSError) as e:
+        verdict = json.loads(verdict_path.read_text(encoding="utf-8-sig"))
+    except (json.JSONDecodeError, UnicodeError, OSError) as e:
         log.warning(f"verdict.json unusable: {e}")
         return None
     if not isinstance(verdict, list):
@@ -1246,14 +1271,46 @@ def _build_results(arr: list, criteria: list[dict]) -> list[dict]:
     return results
 
 
-def _cleanup_browser(proc, judge_dir: Path):
-    """Kill browser server process and clean up port file."""
+async def _cleanup_browser(proc, judge_dir: Path):
+    """Flush the video before exiting, including on timeout/cancellation (Windows too)."""
+    cleanup = asyncio.create_task(_close_browser_process(proc, judge_dir))
+    cancelled = False
+    while not cleanup.done():
+        try:
+            await asyncio.shield(cleanup)
+        except asyncio.CancelledError:
+            # Finish bounded cleanup even if another cancel arrives while finalizing video.
+            cancelled = True
+    cleanup.result()
+    if cancelled:
+        raise asyncio.CancelledError
+
+
+async def _close_browser_process(proc, judge_dir: Path):
+    import httpx
+
+    port_file = judge_dir / ".browser_port"
     if proc and proc.returncode is None:
         try:
-            proc.terminate()
+            port = int(port_file.read_text().strip())
+            if 0 < port < 65536:
+                async with httpx.AsyncClient(timeout=5, trust_env=False) as client:
+                    await client.post(f"http://127.0.0.1:{port}", json={"cmd": "close", "args": []})
         except Exception:
             pass
-    port_file = judge_dir / ".browser_port"
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=30)
+        except asyncio.TimeoutError:
+            # A wedged browser must not hold up the task forever; its video stays unavailable.
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=5)
+            except asyncio.TimeoutError:
+                log.warning("Browser process did not finish closing: %s", judge_dir)
     if port_file.exists():
         try:
             port_file.unlink()

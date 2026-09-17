@@ -27,6 +27,7 @@ class EvalTask(Base):
     judge_harness: Mapped[str] = mapped_column(String(100), default="qwencli+qwen3.7-plus")
     cli_timeout: Mapped[int | None] = mapped_column(Integer, nullable=True)
     judge_timeout: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    record_video: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1", nullable=False)
     suite_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     prompt_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     display_title: Mapped[str | None] = mapped_column(String(300), nullable=True)

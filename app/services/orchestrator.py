@@ -4,6 +4,8 @@ import logging
 import os
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from pathlib import Path
+from urllib.parse import quote
+from app.services.folder_eval import entry_path
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -428,7 +430,8 @@ async def _run_judging(task_id: str, db_factory, criteria: list[dict]):
                 preview_origin = (
                     settings.preview_origin or f"http://127.0.0.1:{settings.preview_port}"
                 ).rstrip("/")
-                html_url = f"{preview_origin}/sandbox/{task_id}/{run_id}/index.html"
+                relative_entry = entry_path(html_path, settings.sandbox_dir / task_id / run_id)
+                html_url = f"{preview_origin}/sandbox/{task_id}/{run_id}/{quote(relative_entry, safe='/')}"
                 await emit_event(task_id, {"phase": "judging_run", "run_id": run_id, "display_name": display_name})
 
                 async def on_judge_step(step_info: dict):
@@ -453,6 +456,7 @@ async def _run_judging(task_id: str, db_factory, criteria: list[dict]):
                         judge_harness_id=task.judge_harness or "qwencli+qwen3.7-plus",
                         on_step=on_judge_step,
                         timeout=task.judge_timeout,
+                        record_video=task.record_video,
                         provenance=judge_prov,
                     )
 
