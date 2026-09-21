@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from app.services.archive_package_v3 import verify_checkpoint, verify_package
 from scripts import backfill_archive_v3 as backfill
-from scripts.run_archive_tasks import BUILD_ID, sha256_file, sha256_tree
+from scripts.run_archive_tasks import build_id_for_harness, sha256_file, sha256_tree
 
 
 class BackfillArchiveV3Tests(unittest.TestCase):
@@ -238,10 +238,10 @@ class BackfillArchiveV3Tests(unittest.TestCase):
             verify_package(package)
             self.assertEqual(backfill.snapshot_source(task_output), baseline)
 
-            logs = package / "builds" / BUILD_ID / "logs"
+            logs = package / "builds" / build_id_for_harness("qodercli+qwen3.8-max-1m") / "logs"
             first_trace = logs / "round-01" / "attempt-01" / "native-trace.jsonl"
             second_trace = logs / "round-02" / "attempt-01" / "native-trace.jsonl"
-            full_trace = package / "builds" / BUILD_ID / "sessions" / "native-session.jsonl"
+            full_trace = package / "builds" / build_id_for_harness("qodercli+qwen3.8-max-1m") / "sessions" / "native-session.jsonl"
             self.assertEqual(first_trace.read_bytes() + second_trace.read_bytes(), full_trace.read_bytes())
             self.assertIn(b'"type": "compact"', first_trace.read_bytes())
             self.assertFalse(first_trace.stat().st_mode & 0o077)
@@ -254,15 +254,15 @@ class BackfillArchiveV3Tests(unittest.TestCase):
             self.assertEqual(invocation["confidence"], "high")
             self.assertEqual(invocation["prompts"]["effective"], "inferred_from_source")
 
-            evidence = package / "builds" / BUILD_ID / "evidence" / "round-02" / "attempt-01"
+            evidence = package / "builds" / build_id_for_harness("qodercli+qwen3.8-max-1m") / "evidence" / "round-02" / "attempt-01"
             self.assertTrue((evidence / "formal-round.png").is_file())
             attachments = json.loads((evidence / "attachments.json").read_text())
             self.assertEqual(
                 [item["status"] for item in attachments["attachments"]],
                 ["reconstructed"],
             )
-            first_checkpoint = package / "builds" / BUILD_ID / "checkpoints" / "cp01" / "game"
-            second_checkpoint = package / "builds" / BUILD_ID / "checkpoints" / "cp02" / "game"
+            first_checkpoint = package / "builds" / build_id_for_harness("qodercli+qwen3.8-max-1m") / "checkpoints" / "cp01" / "game"
+            second_checkpoint = package / "builds" / build_id_for_harness("qodercli+qwen3.8-max-1m") / "checkpoints" / "cp02" / "game"
             verify_checkpoint(first_checkpoint)
             verify_checkpoint(second_checkpoint)
             self.assertEqual((first_checkpoint / "game.js").read_text(), "game one")
@@ -307,7 +307,7 @@ class BackfillArchiveV3Tests(unittest.TestCase):
                 )
             package = output_root / task_output.name / "archive-v3"
             build = json.loads(
-                (package / "builds" / BUILD_ID / "build.json").read_text()
+                (package / "builds" / build_id_for_harness("qodercli+qwen3.8-max-1m") / "build.json").read_text()
             )
             second = build["attempts"][1]
             invocation_path = package / second["logs"] / "invocation.json"
@@ -341,7 +341,7 @@ class BackfillArchiveV3Tests(unittest.TestCase):
                 (
                     package
                     / "builds"
-                    / BUILD_ID
+                    / build_id_for_harness("qodercli+qwen3.8-max-1m")
                     / "logs"
                     / "round-01"
                     / "attempt-01"
@@ -349,7 +349,7 @@ class BackfillArchiveV3Tests(unittest.TestCase):
                 ).read_text()
             )
             self.assertEqual(invocation["capture"], "inferred")
-            build = json.loads((package / "builds" / BUILD_ID / "build.json").read_text())
+            build = json.loads((package / "builds" / build_id_for_harness("qodercli+qwen3.8-max-1m") / "build.json").read_text())
             self.assertEqual(build["checkpoints"][0]["completeness"], "partial")
             self.assertTrue(build["checkpoints"][0]["hash_mismatches"])
 
@@ -472,7 +472,7 @@ class BackfillArchiveV3Tests(unittest.TestCase):
                 )
 
             self.assertEqual(result["attempts"], 2)
-            logs = output_root / task_output.name / "archive-v3" / "builds" / BUILD_ID / "logs"
+            logs = output_root / task_output.name / "archive-v3" / "builds" / build_id_for_harness("qodercli+qwen3.8-max-1m") / "logs"
             first = logs / "round-01" / "attempt-01" / "native-trace.jsonl"
             second = logs / "round-01" / "attempt-02" / "native-trace.jsonl"
             self.assertTrue(first.is_file())

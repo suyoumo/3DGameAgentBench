@@ -44,7 +44,7 @@ from app.services.archive_package_v3 import (
     file_reference as _package_reference,
 )
 from scripts.run_archive_tasks import (  # noqa: E402
-    BUILD_ID,
+    build_id_for_harness,
     TaskOutputLock,
     sha256_tree,
 )
@@ -1005,10 +1005,10 @@ def publish_round_checkpoints(
     return checkpoints, warnings
 
 
-def _build_roots(container: Path) -> tuple[Path, Path, Path]:
+def _build_roots(container: Path, harness: str) -> tuple[Path, Path, Path]:
     stage = container / PACKAGE_STAGE_NAME
     final = container / PACKAGE_FINAL_NAME
-    return stage, final, stage / "builds" / BUILD_ID
+    return stage, final, stage / "builds" / build_id_for_harness(harness)
 
 
 def _backfill_stage_marker(
@@ -1185,7 +1185,7 @@ def _backfill_task_locked(
     baseline = snapshot_source(task_output)
     baseline_sha256 = source_snapshot_sha256(baseline)
     report = load_schema2_report(task_output)
-    stage, final, build = _build_roots(container)
+    stage, final, build = _build_roots(container, report["harness"])
     stage_marker = _backfill_stage_marker(report, baseline_sha256)
     stage_created = False
     try:
@@ -1389,7 +1389,7 @@ def _backfill_task_locked(
                 "round": record["round"],
                 "file": record.get("prompt_file"),
                 "sha256": record.get("prompt_sha256"),
-                "source": f"builds/{BUILD_ID}/logs/round-{record['round']:02d}/attempt-01/source.md",
+                "source": f"builds/{build.name}/logs/round-{record['round']:02d}/attempt-01/source.md",
             }
             for record in report["rounds"]
         ]
@@ -1428,7 +1428,7 @@ def _backfill_task_locked(
         atomic_write_json(
             build / "build.json",
             {
-                "build_id": BUILD_ID,
+                "build_id": build.name,
                 "generation_mode": "backfill",
                 "harness": report.get("harness"),
                 "session_mode": "same",
@@ -1446,7 +1446,7 @@ def _backfill_task_locked(
             "format": "archive-v3",
             "version": 3,
             "task": report.get("task") or task_output.name,
-            "builds": [f"builds/{BUILD_ID}"],
+            "builds": [f"builds/{build.name}"],
             "generation_mode": "backfill",
             "source_report_sha256": source_report_sha256,
             "source_snapshot_sha256": baseline_sha256,
