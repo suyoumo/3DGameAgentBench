@@ -65,7 +65,6 @@ from probe_longhorizon.run_probe import classify_infra, crash_report  # noqa: E4
 from probe_longhorizon.smoke import smoke_check  # noqa: E402
 
 SCHEMA_VERSION = 3
-BUILD_ID = "001-qodercli-qwen3-8-max"
 FULL_REWRITE_THRESHOLD = 0.5
 PROMPT_NAME = re.compile(
     r"^(?:c(\d+)_model_input|round(\d+)_prompt|C(\d+))\.md$"
@@ -212,18 +211,37 @@ def ensure_package_file(package_root: Path, path: Path, payload: bytes = b"") ->
         archive_write_bytes(path, payload, root=package_root)
 
 
-def archive_roots(task_out: Path) -> tuple[Path, Path, Path]:
+def build_id_for_harness(harness: str) -> str:
+    """Derive a filesystem-safe name from the registered harness/model identity."""
+    slug = re.sub(r"[^a-z0-9]+", "-", harness.lower()).strip("-")
+    if not slug:
+        raise ValueError("empty harness build identity")
+    return f"001-{slug}"
+
+
+def report_build_id(report: dict) -> str:
+    """Keep existing build paths stable, including legacy Qwen-named Kimi runs."""
+    recorded = (report.get("archive_v3") or {}).get("build")
+    if recorded is not None:
+        match = re.fullmatch(r"builds/([a-zA-Z0-9][a-zA-Z0-9._-]*)", recorded)
+        if match is None:
+            raise ValueError("invalid recorded archive build path")
+        return match[1]
+    return build_id_for_harness(report["harness"])
+
+
+def archive_roots(task_out: Path, report: dict) -> tuple[Path, Path, Path]:
     stage = task_out / PACKAGE_STAGE_NAME
     final = task_out / PACKAGE_FINAL_NAME
-    return stage, final, stage / "builds" / BUILD_ID
+    return stage, final, stage / "builds" / report_build_id(report)
 
 
 def ensure_archive_stage(task_out: Path, report: dict, *, resume: bool) -> tuple[Path, Path]:
-    stage, final, build = archive_roots(task_out)
+    stage, final, build = archive_roots(task_out, report)
     if final.exists() or final.is_symlink():
         if stage.exists() or stage.is_symlink():
             raise ValueError(f"archive v3 stage/final collision for {task_out.name}")
-        return final, final / "builds" / BUILD_ID
+        return final, final / "builds" / build.name
     if stage.is_symlink():
         raise ValueError(f"archive v3 stage must not be a symlink: {stage}")
     if stage.exists() and not resume:
@@ -243,7 +261,7 @@ def ensure_archive_stage(task_out: Path, report: dict, *, resume: bool) -> tuple
         "status": "in_progress",
         "path": PACKAGE_STAGE_NAME,
         "final_path": PACKAGE_FINAL_NAME,
-        "build": f"builds/{BUILD_ID}",
+        "build": f"builds/{build.name}",
     }
     return stage, build
 
@@ -575,7 +593,7 @@ def new_report(
             "status": "pending",
             "path": PACKAGE_STAGE_NAME,
             "final_path": PACKAGE_FINAL_NAME,
-            "build": f"builds/{BUILD_ID}",
+            "build": f"builds/{build_id_for_harness(harness)}",
         },
         "rounds": [],
     }
@@ -1486,7 +1504,7 @@ def finalize_archive(
     harness: str,
     report: dict,
 ) -> dict:
-    stage, final, build = archive_roots(task_out)
+    stage, final, build = archive_roots(task_out, report)
     if final.exists():
         verified = verify_package(final)
     else:
@@ -1531,7 +1549,7 @@ def finalize_archive(
         archive_write_json(
             build / "build.json",
             {
-                "build_id": BUILD_ID,
+                "build_id": build.name,
                 "harness": harness,
                 "session_mode": report["session_mode"],
                 "status": report["status"],
@@ -1546,7 +1564,7 @@ def finalize_archive(
                 "format": "archive-v3",
                 "version": SCHEMA_VERSION,
                 "task": report["task"],
-                "builds": [f"builds/{BUILD_ID}"],
+                "builds": [f"builds/{build.name}"],
                 "confidentiality": {
                     "native_traces": "confidential",
                     "contains_credentials": "unknown",
@@ -1569,7 +1587,7 @@ def finalize_archive(
         "status": "finalized",
         "path": PACKAGE_FINAL_NAME,
         "final_path": PACKAGE_FINAL_NAME,
-        "build": f"builds/{BUILD_ID}",
+        "build": f"builds/{build.name}",
         "manifest_sha256": verified["manifest_sha256"],
         "file_count": verified["file_count"],
         "total_bytes": verified["total_bytes"],
