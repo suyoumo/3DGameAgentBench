@@ -114,6 +114,7 @@ class EvalTaskResponse(BaseModel):
     display_title: str | None = None
     judge_model: str
     judge_harness: str = "qwencli+qwen3.7-plus"
+    progress_harness: str | None = None
     record_video: bool = True
     status: str
     criteria: list[CriterionSchema] | None = None

@@ -15,6 +15,8 @@ from app.plugin_host import plugin_registry
 from app.routers import eval_router, model_router, leaderboard_router, plugin_router, suite_router, experiment_router
 from app.routers import folder_eval_router
 from app.routers import replay_router
+from app.routers import scene_progress_router
+from app.routers import progress_plugin_router
 from app.routers import trajectory_router
 from app.services.replay import stop_all as stop_replays
 
@@ -81,6 +83,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         await stop_replays()
+        await progress_plugin_router.stop_all()
         await plugin_registry.stop_all()
         if preview_server and preview_thread:
             preview_server.should_exit = True
@@ -92,6 +95,8 @@ app = FastAPI(title="Three.js Arena", version="0.3.0", lifespan=lifespan)
 app.include_router(eval_router.router)
 app.include_router(folder_eval_router.router)
 app.include_router(replay_router.router)
+app.include_router(scene_progress_router.router)
+app.include_router(progress_plugin_router.router)
 app.include_router(trajectory_router.router)
 app.include_router(model_router.router)
 app.include_router(leaderboard_router.router)
@@ -216,6 +221,7 @@ preview_app.add_api_route(
 
 
 preview_app.include_router(experiment_router.files_router)
+preview_app.include_router(scene_progress_router.preview_router)
 preview_app.add_api_route("/assets/{file_path:path}", serve_assets, methods=["GET", "HEAD"])
 preview_app.add_api_route("/games", serve_games, methods=["GET", "HEAD"])
 preview_app.add_api_route("/games/{file_path:path}", serve_games, methods=["GET", "HEAD"])

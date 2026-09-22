@@ -383,6 +383,12 @@ async def run_rejudge(task_id: str, db_factory):
             task = await db.get(EvalTask, task_id)
             if not task or not task.criteria_json:
                 return
+            runs = (await db.execute(select(ModelRun).where(ModelRun.task_id == task_id))).scalars().all()
+            if runs and all((r.metrics_json or {}).get("scene_harness") for r in runs):
+                from app.services.scene_evaluation import run_scene_judging
+                await run_scene_judging(task_id, db_factory, emit_event)
+                _cleanup_task(task_id)
+                return
             await _run_judging(task_id, db_factory, task.criteria_json)
     except Exception as e:
         log.exception(f"Rejudge {task_id} failed")

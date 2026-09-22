@@ -50,6 +50,16 @@ async def evidence(task_id, run_id, db):
     task = await db.get(EvalTask, task_id)
     if not run or not task or run.task_id != task_id:
         raise HTTPException(404, "Run not found")
+    if (run.metrics_json or {}).get("scene_harness"):
+        from app.services.scene_evidence import scene_evidence
+        result = await _task_to_response(task, db)
+        judged = next(r for r in result.runs if r.id == run_id)
+        try:
+            payload = scene_evidence(task_id, run, task.criteria_json or [],
+                                     [v.model_dump() for v in judged.judge_results])
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
+        return run, payload["recording"], payload
     base = (settings.sandbox_dir / task_id).resolve()
     if not base.is_relative_to(settings.sandbox_dir.resolve()):
         raise HTTPException(400, "Invalid task path")
@@ -92,6 +102,12 @@ async def create_replay(task_id: str, run_id: str, db: AsyncSession = Depends(ge
     run, recording, _ = await evidence(task_id, run_id, db)
     if not recording["available"]:
         raise HTTPException(409, recording["reason"])
+    if (run.metrics_json or {}).get("scene_harness"):
+        from app.services.scene_evidence import accepted_work, start_scene_replay
+        try:
+            return start_scene_replay(accepted_work(task_id, run), recording).response()
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
     origin = (settings.preview_origin or f"http://127.0.0.1:{settings.preview_port}").rstrip("/")
     entry = entry_path(run.generated_html_path, settings.sandbox_dir / task_id / run_id)
     try:

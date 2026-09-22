@@ -22,6 +22,7 @@ sandbox/*
 !sandbox/_selftest/
 # 数据库备份与浏览器端口标记
 /data/arena.db
+/data/scene-validation-*/
 /data/authoring/
 /data/dsh-web-home/
 data/arena.db.bak*
