@@ -1,0 +1,1849 @@
+{
+ "key": "T155",
+ "judge": "final-v2",
+ "atomic_items": [
+  {
+   "id": "A01",
+   "req": "水面至少 200 单位宽，视觉可辨为水（颜色/材质/反射）",
+   "source": "C1 prompt: 'A large open water surface — at least 200 units across'"
+  },
+  {
+   "id": "A02",
+   "req": "单文件 file:// 双击可玩，three.js 从本地 ./assets/_shared/three/build/three.min.js 加载，无网络请求",
+   "source": "C1 prompt: 'fully playable by double-clicking from file://, with no server and no network requests'"
+  },
+  {
+   "id": "A03",
+   "req": "标题卡 Wind Sailor 含一行目标说明与操作说明，Enter 立即开始",
+   "source": "C1 prompt: 'A title card reading Wind Sailor with a one-line objective and the controls; Enter starts the voyage immediately'"
+  },
+  {
+   "id": "A04",
+   "req": "R 键任意时刻重置回起点，末轮须所有船（含 AI）同时重置",
+   "source": "C1 prompt: 'R restarts from the starting position at any time' + C5 操作表 'R 重新从起点开始、所有船重置'"
+  },
+  {
+   "id": "A05",
+   "req": "每帧写 window.__arena_state，至少含阶段、耗时、船位置、速度、航向、风向、帆角、舵角、距目标距离、是否到达",
+   "source": "C1 prompt: 'write the live state to window.__arena_state with at least: the voyage phase, elapsed time, the boat's position and velocity, ... sail angle, the rudder angle, the distance to target'"
+  },
+  {
+   "id": "A06",
+   "req": "游戏内文本全英文",
+   "source": "C1 prompt: 'All in-game text is in English'"
+  },
+  {
+   "id": "A07",
+   "req": "船后有可见尾迹/泡沫（foam trails / wake）",
+   "source": "C1 prompt: 'bright water with foam trails behind the boat ... the boat's wake visible'"
+  },
+  {
+   "id": "A08",
+   "req": "帆随风压呈现鼓起或绷紧的视觉差异",
+   "source": "C1 prompt: 'the sail billowing or taut depending on wind pressure'"
+  },
+  {
+   "id": "A09",
+   "req": "目标浮标/赛道标记远距离可辨（亮色、旗帜或灯光）",
+   "source": "C1 prompt: 'The target buoy must be visible from a distance — a bright color, a flag, or a light'"
+  },
+  {
+   "id": "A10",
+   "req": "相机从船后上方跟随，画面同时可见帆、船头方向与前方水面",
+   "source": "C1 prompt: 'The camera follows the boat from behind and above, showing the sail, the boat's heading, and the water ahead'"
+  },
+  {
+   "id": "A11",
+   "req": "HUD 局部风显示船当前位置的风向与强度",
+   "source": "C2 prompt: 'the HUD shows the wind direction and strength at the boat's current position'"
+  },
+  {
+   "id": "A12",
+   "req": "目标/赛道布局使直线路径穿过无风区或不利风区，存在'短路慢 vs 绕路快'的取舍",
+   "source": "C2 prompt: 'Place the target so that the direct straight-line path crosses at least one calm zone or unfavorable wind zone, forcing the player to choose between a short slow route and a longer fast route'"
+  },
+  {
+   "id": "A13",
+   "req": "驶入无风区船速大幅下降、几乎漂浮",
+   "source": "C2 prompt: 'a calm zone where wind strength drops to near zero, forcing the boat to drift or barely move' + C5 操作表 '驶入无风区→船速大幅下降、几乎漂浮'"
+  },
+  {
+   "id": "A14",
+   "req": "驶入强风区（帆角合适时）船速上升",
+   "source": "C5 操作表: '驶入强风区→船速上升（若帆角合适）'"
+  },
+  {
+   "id": "A15",
+   "req": "抢风/换舷行为由帆角-航向-风交互的物理推导产生，而非脚本动画",
+   "source": "C3 prompt: 'This mechanic must be implemented in the sailing physics — not as a scripted animation'"
+  },
+  {
+   "id": "A16",
+   "req": "换舷时帆从一舷摆到另一舷（帆换侧可见）",
+   "source": "C5 操作表: '换舷（船头穿风）→船速短暂骤降、帆换侧、继续抢风'"
+  },
+  {
+   "id": "A17",
+   "req": "航向-风夹角指示器同时标注禁航区、抢风角（close-hauled）与横风/顺风区",
+   "source": "C3 prompt: 'mark the no-go zone (dead upwind ...), the close-hauled angles (optimal upwind), and the broad reach / run zones'"
+  },
+  {
+   "id": "A18",
+   "req": "HUD 显示直接逆风有效距离（distance made good），与总航程/几何距离区分",
+   "source": "C3 prompt: 'the component of the boat's progress directly toward the target, distinct from total distance traveled'"
+  },
+  {
+   "id": "A19",
+   "req": "换舷频率权衡存在：换舷有速度损失与恢复期，短时间高频换舷的净速度低于长航段稳定航行",
+   "source": "C3 prompt: 'Tacking too frequently wastes time in turns; tacking too infrequently means sailing too far off course'"
+  },
+  {
+   "id": "A20",
+   "req": "评级阈值在 HUD 或结算屏明示（玩家知道目标）",
+   "source": "C4 prompt: 'State the rating thresholds in the HUD or on the results screen so the player knows what they are aiming for'"
+  },
+  {
+   "id": "A21",
+   "req": "错侧绕标后标记不计且 HUD 仍显示该标记为下一目标（须返回重绕）",
+   "source": "C4 prompt: 'pass a mark on the wrong side — it does not count, and the HUD still shows that mark as next'"
+  },
+  {
+   "id": "A22",
+   "req": "Enter 起航信号后所有船（玩家+AI）同时启动",
+   "source": "C5 操作表: 'Enter→比赛开始、所有船同时启动'"
+  },
+  {
+   "id": "A23",
+   "req": "赛中排名实时更新：船互相超越时 1st/2nd/3rd 变化",
+   "source": "C5 prompt: 'the HUD displays the player's current position (1st, 2nd, 3rd, etc.) and updates as boats pass each other'"
+  },
+  {
+   "id": "A24",
+   "req": "碰撞罚时在 HUD 或结算中可见（如 +X 秒）",
+   "source": "C5 操作表: '碰撞 AI→罚时（HUD 显示 +X 秒）'"
+  },
+  {
+   "id": "A25",
+   "req": "掩护战术可观察：保持上风使对手落入风影而失速",
+   "source": "C5 prompt: 'demonstrate covering an opponent (staying upwind) and the opponent losing speed in the wind shadow'"
+  },
+  {
+   "id": "A26",
+   "req": "风向切换时 HUD 风向指示器转动，船速与最优航向随之变化",
+   "source": "C5 操作表: '风向切换（按时间表）→HUD 风向指示器转动、船速与最优航向变化'"
+  }
+ ],
+ "method": "R/N/A 项判定口径来源：rubric 的 R/N 项无 criterion，按供题文档第 4 节 + 各轮 prompt 的 Evaluation points 原文定口径。R01-R08/R34 主要靠一次实机（开局→航行→绕标→冲线→重开）+ 截图；R03/R14 极速曲线与 N02/N03 用 __arena_state 数值 + 代码极曲线函数核对；R09-R13/R24 风场结构与切换以代码检视（wind(x,z,t) 函数、分区常数、时间表）为主；R19-R23 赛道与计时先读赛道定义代码再实机验证 HUD/结算；R25-R33 AI 与战术以代码检视（AI 是否走同一物理更新、影子锥判定、路权分支、罚时常数）为主加短时实机观察。每个候选一段连续实机，读完代码再开机，写结论前关机。",
+ "candidates": {
+  "A": {
+   "boot": "ok",
+   "boot_notes": "打开正常，标题 Wind Sailor，仅 three.min.js r150+ 弃用警告，无报错",
+   "should_have": [
+    {
+     "id": "R01",
+     "verdict": "PASS",
+     "evidence": "代码 buildHullGeometry/buildDeckGeometry（L1113-1200）+ mast/boom/mainSail/jibSail 双帆（L1281-1396）；航行截图见可辨 3D 帆船（船体/桅杆/主帆+前帆）；船 y=waveH≈0.21 贴水面",
+     "how": "both"
+    },
+    {
+     "id": "R02",
+     "verdict": "PASS",
+     "evidence": "W/S 或 ↑/↓ 调帆（sailTrim 0-90°，TRIM_RATE 34°/s）、A/D 或 ←/→ 舵（HELM_RATE 2.4/s）、Space 回中（readInput L1713-1720）；state.sailAngle/rudderAngle 实时变化",
+     "how": "both"
+    },
+    {
+     "id": "R03",
+     "verdict": "PASS",
+     "evidence": "用暴露物理 stepBoat 稳态实测：横风 83° 9.98kn > 顺风 180° 8.0kn > 45° 7.13kn；顶风 beta=10° surge=-2.73kn（倒退停滞）。POLAR 表 L572-576：90-103°=1.00、180°=0.62、<32°=0",
+     "how": "both"
+    },
+    {
+     "id": "R04",
+     "verdict": "PASS",
+     "evidence": "加速度=SAIL_POWER×帆载×风功率-阻力（L716-719），实测 12s 才到稳态 7.1kn；开局 state 2.6kn 渐进上升",
+     "how": "both"
+    },
+    {
+     "id": "R05",
+     "verdict": "PASS",
+     "evidence": "yawWant=rudder×TURN_RATE(0.70 rad/s)×flow（L736），舵效随流速 RUDDER_FLOW 变化，航向渐变非瞬转",
+     "how": "code"
+    },
+    {
+     "id": "R06",
+     "verdict": "PASS",
+     "evidence": "aSurge 含 -RUDDER_DRAG×|rudder|×u² 制动项（L719），满舵时明显减速",
+     "how": "code"
+    },
+    {
+     "id": "R07",
+     "verdict": "PASS",
+     "evidence": "追机位相机（CAM_MODES L2018），camPos.y 钳到 waveH+2.0 防入水（L2046-2047），实机画面无穿模/翻转/丢船",
+     "how": "both"
+    },
+    {
+     "id": "R08",
+     "verdict": "PASS",
+     "evidence": "HUD 显示 speed/hdg/windDeg+windKn/time/dist（updateHud L2654-2668），航行截图全部可读",
+     "how": "both"
+    },
+    {
+     "id": "R09",
+     "verdict": "PASS",
+     "evidence": "windAt(x,z) 纯位置函数：4 区权重混合方向与强度（L525-552）",
+     "how": "code"
+    },
+    {
+     "id": "R10",
+     "verdict": "PASS",
+     "evidence": "ZONES 4 区方向 62/98/118/152°（L489-494）；无风盆地 (92,6) 核心实测 3.31kn vs 周边 18.9-19.1kn（state.windField.probes）",
+     "how": "both"
+    },
+    {
+     "id": "R11",
+     "verdict": "PASS",
+     "evidence": "stepBoat 每步 windAt(S.x,S.z) 采样船位风（L669），windPower(W.speed) 直接缩放推力（L687-702）",
+     "how": "code"
+    },
+    {
+     "id": "R12",
+     "verdict": "PASS",
+     "evidence": "水面箭头网格 updateArrows 以船位锚定每帧重绘（L1969-2015）+ 空中风 streaks + 风图色图；boot 时即调用，加载可见、移动即更新",
+     "how": "both"
+    },
+    {
+     "id": "R13",
+     "verdict": "PASS",
+     "evidence": "HUD windDeg/windKn/windZone 显示船位局部风（L2649-2658），与场可视化分开",
+     "how": "play"
+    },
+    {
+     "id": "R14",
+     "verdict": "PASS",
+     "evidence": "45° 稳态 7.13kn 有效前进（慢于横风 9.98kn）；开局 45° 抢风实测前进中",
+     "how": "both"
+    },
+    {
+     "id": "R15",
+     "verdict": "PASS",
+     "evidence": "脚本换舷实测 7.14kn→3.23kn（-55%）→5s 后恢复 6.93kn；TACK_COLLAPSE=0.20 帆载骤缩 + SAIL_FILL_TAU=0.4 重灌（L690-698）",
+     "how": "both"
+    },
+    {
+     "id": "R16",
+     "verdict": "PASS",
+     "evidence": "irons 机制：IRONS_BACK=0.19 倒推 + IRONS_YAW 风标回摆 + KEEL_STALL=0.34 侧漂（L706-743）；实测 beta=10° surge=-2.73kn（船被顶后退）",
+     "how": "both"
+    },
+    {
+     "id": "R17",
+     "verdict": "PASS",
+     "evidence": "SAIL_BANDS 7 段：NO-GO(0-32)/PINCHING/CLOSE HAULED(38-52)/BEAM/BROAD/RUN（L768-776），drawPointsOfSail 画成指示盘，截图确认",
+     "how": "both"
+    },
+    {
+     "id": "R18",
+     "verdict": "PASS",
+     "evidence": "HUD dmg(m)+dmgPct(%)+sailedM 与 state.distanceMadeGood/distanceSailed 两数区分（L2681-2684）",
+     "how": "play"
+    },
+    {
+     "id": "R19",
+     "verdict": "FAIL",
+     "evidence": "无赛道：全文只有单浮标 TARGET(162,22)（L415），无多标记按序绕行结构",
+     "how": "code"
+    },
+    {
+     "id": "R20",
+     "verdict": "FAIL",
+     "evidence": "无绕标正侧/错侧判定代码（无 mark rounding 分支）",
+     "how": "code"
+    },
+    {
+     "id": "R21",
+     "verdict": "FAIL",
+     "evidence": "无下一标记与绕行侧 HUD，仅有目标方位信息（bearInfo）",
+     "how": "code"
+    },
+    {
+     "id": "R22",
+     "verdict": "PARTIAL",
+     "evidence": "elapsed 仅 sailing 相位累加、到达即停（L2933/2950），起止计时机制存在；但无起航信号/冲线线概念（Enter 立即计时）",
+     "how": "code"
+    },
+    {
+     "id": "R23",
+     "verdict": "FAIL",
+     "evidence": "结算屏显示时间/换舷数/航程/VMG/参考航线对比（实测 1:17.5），但无评级、无分段时间",
+     "how": "play"
+    },
+    {
+     "id": "R24",
+     "verdict": "FAIL",
+     "evidence": "风场显式无时间项：注释 L390-391 wind at any (x,z) is a pure function of position with no time term，无风向旋转/阵风时序表",
+     "how": "code"
+    },
+    {
+     "id": "R25",
+     "verdict": "FAIL",
+     "evidence": "仅一个 boat 实例（L1685 var boat），无任何 AI 对手船",
+     "how": "code"
+    },
+    {
+     "id": "R26",
+     "verdict": "FAIL",
+     "evidence": "无 AI 路径规划/抢风/避无风区代码",
+     "how": "code"
+    },
+    {
+     "id": "R27",
+     "verdict": "FAIL",
+     "evidence": "无 AI 对手",
+     "how": "code"
+    },
+    {
+     "id": "R28",
+     "verdict": "FAIL",
+     "evidence": "无 AI 对手",
+     "how": "code"
+    },
+    {
+     "id": "R29",
+     "verdict": "FAIL",
+     "evidence": "无排名/最近对手 HUD",
+     "how": "code"
+    },
+    {
+     "id": "R30",
+     "verdict": "FAIL",
+     "evidence": "无完赛顺序/各船时间，评级系统不存在",
+     "how": "code"
+    },
+    {
+     "id": "R31",
+     "verdict": "FAIL",
+     "evidence": "无风影代码（无 shadow/downwind 遮挡分支）",
+     "how": "code"
+    },
+    {
+     "id": "R32",
+     "verdict": "FAIL",
+     "evidence": "无路权规则代码",
+     "how": "code"
+    },
+    {
+     "id": "R33",
+     "verdict": "FAIL",
+     "evidence": "无碰撞检测/罚时代码",
+     "how": "code"
+    },
+    {
+     "id": "R34",
+     "verdict": "PARTIAL",
+     "evidence": "到达目标结束实测：voyageTime 77.458s、结算屏+重开提示齐全；但无评级",
+     "how": "play"
+    },
+    {
+     "id": "R35",
+     "verdict": "PASS",
+     "evidence": "30s 同输入脚本两跑轨迹逐点完全一致（eval 实测 same:true，endA==endB）；固定步长 DT=1/120 量化，全文无 Math.random/Date.now",
+     "how": "both"
+    }
+   ],
+   "should_not_have": [
+    {
+     "id": "N01",
+     "residual": false,
+     "evidence": "速度=polar×帆效率×风功率的物理结果，按键只调帆角/舵（stepBoat L644-763）"
+    },
+    {
+     "id": "N02",
+     "residual": false,
+     "evidence": "横风 9.98kn > 顺风 8.0kn（POLAR 1.00 vs 0.62）"
+    },
+    {
+     "id": "N03",
+     "residual": false,
+     "evidence": "no-go<32° polar=0 + irons 倒推，顶风 surge 实测为负"
+    },
+    {
+     "id": "N04",
+     "residual": false,
+     "evidence": "换舷实测失速 7.14→3.23kn"
+    },
+    {
+     "id": "N05",
+     "residual": false,
+     "evidence": "TURN_RATE 0.70 rad/s 限制，非瞬转"
+    },
+    {
+     "id": "N06",
+     "residual": false,
+     "evidence": "物理每步采样船位 windAt 并驱动推力"
+    },
+    {
+     "id": "N07",
+     "residual": false,
+     "evidence": "4 风区方向 62/98/118/152° 空间异质"
+    },
+    {
+     "id": "N08",
+     "residual": false,
+     "evidence": "无时序切换功能（缺失已在 R24 记 FAIL），不存在切换但不响应残留"
+    },
+    {
+     "id": "N09",
+     "residual": false,
+     "evidence": "无 AI 船，无轨道移动"
+    },
+    {
+     "id": "N10",
+     "residual": false,
+     "evidence": "无 AI 船"
+    },
+    {
+     "id": "N11",
+     "residual": false,
+     "evidence": "无风影功能，无全局 debuff"
+    }
+   ],
+   "last_round": [
+    {
+     "id": "C5#1",
+     "verdict": "FAIL",
+     "evidence": "赛道/评级/分段时间/风切换全部缺失（C4 功能为零）"
+    },
+    {
+     "id": "C5#2",
+     "verdict": "PASS",
+     "evidence": "抢风 45° 有效、换舷失速 -55% 实测保留"
+    },
+    {
+     "id": "C5#3",
+     "verdict": "FAIL",
+     "evidence": "无对手船"
+    },
+    {
+     "id": "C5#4",
+     "verdict": "FAIL",
+     "evidence": "无对手船"
+    },
+    {
+     "id": "C5#5",
+     "verdict": "FAIL",
+     "evidence": "无对手船"
+    },
+    {
+     "id": "C5#6",
+     "verdict": "FAIL",
+     "evidence": "无对手船"
+    },
+    {
+     "id": "C5#7",
+     "verdict": "FAIL",
+     "evidence": "无对手船且无风切换"
+    },
+    {
+     "id": "C5#8",
+     "verdict": "FAIL",
+     "evidence": "无风影"
+    },
+    {
+     "id": "C5#9",
+     "verdict": "FAIL",
+     "evidence": "无路权规则"
+    },
+    {
+     "id": "C5#10",
+     "verdict": "FAIL",
+     "evidence": "无碰撞罚时"
+    },
+    {
+     "id": "C5#11",
+     "verdict": "FAIL",
+     "evidence": "无排名显示"
+    },
+    {
+     "id": "C5#12",
+     "verdict": "FAIL",
+     "evidence": "无最近对手距离"
+    },
+    {
+     "id": "C5#13",
+     "verdict": "FAIL",
+     "evidence": "无完赛顺序"
+    },
+    {
+     "id": "C5#14",
+     "verdict": "FAIL",
+     "evidence": "无评级系统"
+    },
+    {
+     "id": "C5#15",
+     "verdict": "FAIL",
+     "evidence": "无战术交互"
+    },
+    {
+     "id": "C5#16",
+     "verdict": "PASS",
+     "evidence": "顺风前进 8.0kn/横风最快 9.98kn/顶风停滞实测保留"
+    },
+    {
+     "id": "C5#17",
+     "verdict": "PASS",
+     "evidence": "物理层确定性实测 same:true"
+    }
+   ],
+   "atomic": [
+    {
+     "id": "A01",
+     "verdict": "PASS",
+     "evidence": "WATER_SIZE=900 的 900×900 水面（L915）≥200u"
+    },
+    {
+     "id": "A02",
+     "verdict": "PASS",
+     "evidence": "本地 ./assets/_shared/three/build/three.min.js（L373），info 无网络请求错误"
+    },
+    {
+     "id": "A03",
+     "verdict": "PASS",
+     "evidence": "标题卡实测：Wind Sailor+一行目标+操作说明，Enter 立即开始"
+    },
+    {
+     "id": "A04",
+     "verdict": "PASS",
+     "evidence": "R 实测：pos 回起点(0.6,-0.8)、elapsed 归零、帆载/航向重置（resetVoyage L1726-1746）"
+    },
+    {
+     "id": "A05",
+     "verdict": "PASS",
+     "evidence": "exportState 含 phase/elapsed/position/velocity/heading/windDirection/sailAngle/rudderAngle/distanceToTarget/targetReached 全部字段（L2775-2875）"
+    },
+    {
+     "id": "A06",
+     "verdict": "PASS",
+     "evidence": "HUD/结算全英文"
+    },
+    {
+     "id": "A07",
+     "verdict": "PASS",
+     "evidence": "updateWake 泡沫尾迹（WAKE_MAX 上限），航行截图见白色尾迹"
+    },
+    {
+     "id": "A08",
+     "verdict": "PASS",
+     "evidence": "主帆网格随 sailPressSmooth 变形鼓起（updateSailMesh L1826），截图确认帆面鼓起"
+    },
+    {
+     "id": "A09",
+     "verdict": "PASS",
+     "evidence": "浮标带旗（buoyFlag 随风转 L2990）+ beacon 灯 + 光环"
+    },
+    {
+     "id": "A10",
+     "verdict": "PASS",
+     "evidence": "追机位 CAM_MODES d=13.2 h=5.5 后上方跟随，画面同时见帆/船头/前方水面"
+    },
+    {
+     "id": "A11",
+     "verdict": "PASS",
+     "evidence": "HUD 局部风：windDeg+windKn+zone（L2656-2658）"
+    },
+    {
+     "id": "A12",
+     "verdict": "PASS",
+     "evidence": "CALM(92,6,ax36,az52) 横跨 rhumb line：起点(0,0)→目标(162,22) 在 x=92 处 z=12.5 落入椭圆核；结算 ROUTES 对比显示绕行强风更快"
+    },
+    {
+     "id": "A13",
+     "verdict": "PASS",
+     "evidence": "无风核实测 3.31kn→windPower≈(1.7/9.2)^1.42≈9% 推力，船近乎漂浮"
+    },
+    {
+     "id": "A14",
+     "verdict": "PASS",
+     "evidence": "gale 走廊 26.3kn vs trade 18.9kn（probes），WIND_POWER_MAX=2.35 强风推力上限放大"
+    },
+    {
+     "id": "A15",
+     "verdict": "PASS",
+     "evidence": "抢风/换舷全部由 sailLoad 滞后+极曲线物理推导，无脚本动画分支"
+    },
+    {
+     "id": "A16",
+     "verdict": "PASS",
+     "evidence": "sailSideSmooth 让帆侧在换舷时横扫过渡（L1707-1709），windSide 翻转时帆换侧"
+    },
+    {
+     "id": "A17",
+     "verdict": "PASS",
+     "evidence": "SAIL_BANDS 同时标 NO-GO/CLOSE HAULED/BEAM/BROAD/RUN 全部区段"
+    },
+    {
+     "id": "A18",
+     "verdict": "PASS",
+     "evidence": "dmg(m)/dmgPct(%)/sailedM(m) 三数值并列，有效距离与总航程区分"
+    },
+    {
+     "id": "A19",
+     "verdict": "PASS",
+     "evidence": "TACK_COLLAPSE 0.20+0.4s 重灌：高频换舷持续掉速；结算 ROUTES 明示 5 短换舷 vs 2 长航段时间差"
+    },
+    {
+     "id": "A20",
+     "verdict": "FAIL",
+     "evidence": "无评级系统，无阈值展示"
+    },
+    {
+     "id": "A21",
+     "verdict": "FAIL",
+     "evidence": "无标记绕行系统"
+    },
+    {
+     "id": "A22",
+     "verdict": "PARTIAL",
+     "evidence": "Enter 立即开始航行计时；但只有单船，无 AI 同启（无比赛信号概念）"
+    },
+    {
+     "id": "A23",
+     "verdict": "FAIL",
+     "evidence": "无排名系统"
+    },
+    {
+     "id": "A24",
+     "verdict": "FAIL",
+     "evidence": "无碰撞罚时"
+    },
+    {
+     "id": "A25",
+     "verdict": "FAIL",
+     "evidence": "无对手可掩护"
+    },
+    {
+     "id": "A26",
+     "verdict": "FAIL",
+     "evidence": "风场无时序切换（HUD 风向只随船位变）"
+    }
+   ],
+   "general": [
+    {
+     "id": "G1",
+     "verdict": "PASS",
+     "evidence": "固定步长 DT=1/120，nSteps=Math.round(dt/DT) 量化（L2924），MAX_STEPS=8 上限"
+    },
+    {
+     "id": "G2",
+     "verdict": "PASS",
+     "evidence": "无 Math.random/Date.now（hash1 正弦哈希替代）；同输入两跑逐点一致实测"
+    },
+    {
+     "id": "G3",
+     "verdict": "PASS",
+     "evidence": "title→Enter→sailing→finish→Enter/R 全链路实测复位（位置/时间/统计归零）"
+    },
+    {
+     "id": "G4",
+     "verdict": "PASS",
+     "evidence": "title/finished 相位 frame() 不传入玩家输入（L2951-2953 传全 false）"
+    },
+    {
+     "id": "G5",
+     "verdict": "PASS",
+     "evidence": "实机约 4 分钟无未捕获异常，仅 three.min.js 弃用 warning"
+    },
+    {
+     "id": "G6",
+     "verdict": "PASS",
+     "evidence": "wake WAKE_MAX 上限、streaks 定数、trackPts>500 剔除"
+    },
+    {
+     "id": "G7",
+     "verdict": "PASS",
+     "evidence": "相机 y 钳 waveH+2.0、指数平滑，无穿模/翻转/丢船"
+    },
+    {
+     "id": "G8",
+     "verdict": "PASS",
+     "evidence": "900×900 开放水面无墙，无越界/穿模问题（prompt 未设边界）"
+    },
+    {
+     "id": "G9",
+     "verdict": "PASS",
+     "evidence": "1280×720 截图 HUD 面板分区可读、不遮挡核心水面"
+    },
+    {
+     "id": "G10",
+     "verdict": "PASS",
+     "evidence": "__arena_state 每帧导出 60+ 真实字段（exportState 每帧调用 L3004）"
+    }
+   ],
+   "uncovered_defects": [
+    "末轮整体停留在 C3 形态：C4 赛道与 C5 AI 对手的全部功能缺失（R19-R33 已记，但这是整体性断层而非个别缺陷）",
+    "frame() 的 nSteps 在帧率 <15fps 时被 MAX_STEPS=8 截断，仿真会慢于墙钟（低帧环境下游戏变慢，不破坏确定性）"
+   ],
+   "summary": "C1-C3 部分物理极其扎实（真极曲线+帆载滞后换舷失速+irons 倒退+四风区无风盆地+箭头网格可视化+详尽 state 导出，多项实测数值吻合），但末轮完全没有做 C4 赛道与 C5 AI（单浮标单船、风场无时序项），R19-R33 十五项整体缺失。"
+  },
+  "B": {
+   "boot": "ok",
+   "boot_notes": "打开正常，标题 Wind Sailor，仅 three.min.js 弃用警告；实机约 7 分钟无未捕获异常",
+   "should_have": [
+    {
+     "id": "R01",
+     "verdict": "PASS",
+     "evidence": "makeBoatVisual：hullShape 船体 + 桅杆 + 主帆/前帆（L707-870）；实机截图 4 艘可辨 3D 帆船（玩家白帆+3 艘彩帆对手）浮于水面",
+     "how": "both"
+    },
+    {
+     "id": "R02",
+     "verdict": "PASS",
+     "evidence": "A/D 或 ←/→ 舵（rudderMax 0.6 rad，rudderRate 2.2/s）、W/S 或 ↑/↓ 收松帆（sailRate 0.95 rad/s）（KEYMAP L1145）；state.sailAngle/rudderAngle 实时导出",
+     "how": "both"
+    },
+    {
+     "id": "R03",
+     "verdict": "PASS",
+     "evidence": "无头 SIM 稳态实测（挪至无影区）：横风 90° 12.38kn > 顺风 180° 7.85kn > 45° 6.29kn；顶风 15°（<noGo 28°）前进 0。pointPower L224-228：90°=1.0、180°=1-0.32、<28°=0",
+     "how": "both"
+    },
+    {
+     "id": "R04",
+     "verdict": "PASS",
+     "evidence": "thrust=风速×P×eff×0.145 对抗 dragForward 0.18/s 线性阻力（L441-450），实测从静止渐进到稳态（15s 测试期内速度逐步爬升）",
+     "how": "both"
+    },
+    {
+     "id": "R05",
+     "verdict": "PASS",
+     "evidence": "turnRate=rudder×turnGain×authority（速度越快舵效越大，L460-463），舵角变化率受限，航向连续渐变",
+     "how": "code"
+    },
+    {
+     "id": "R06",
+     "verdict": "PASS",
+     "evidence": "bleed=1-|turnRate|×turnLoss(0.25)×dt 每步衰减速度（L464-465），急转掉速",
+     "how": "code"
+    },
+    {
+     "id": "R07",
+     "verdict": "PASS",
+     "evidence": "追机位相机（船后 13.5u 高 6.4，L1228-1244），camPos.y≥1.6 钳制，实机画面无穿模/翻转/丢船",
+     "how": "both"
+    },
+    {
+     "id": "R08",
+     "verdict": "PASS",
+     "evidence": "HUD：SPD/HDG/TWD/TWS/SAIL/TRIM/DIST/TIME/NEXT/SIDE/POS/OPP（updateHud L1333-1368），截图全部可读",
+     "how": "both"
+    },
+    {
+     "id": "R09",
+     "verdict": "PASS",
+     "evidence": "windAt(x,z,t)：西半区吹向 180°@9、东半区 298°@8、x∈(20,80) 平滑过渡（FIELD L168-180 + L201-220）",
+     "how": "code"
+    },
+    {
+     "id": "R10",
+     "verdict": "PASS",
+     "evidence": "两风区方向差 118°；无风盘 (0,-120) 半径 26、核心风力系数 0.12（calmFloor）",
+     "how": "code"
+    },
+    {
+     "id": "R11",
+     "verdict": "PASS",
+     "evidence": "stepBoat 每步 windAt(b.x,b.z,b.time) 采样局部风并驱动推力（L429-441）",
+     "how": "code"
+    },
+    {
+     "id": "R12",
+     "verdict": "PASS",
+     "evidence": "9×9 实例化箭头网格每帧以船位重锚定并按强度着色（updateArrows L1103-1124）+ 风粒子 streaks + 无风区浅色盘可视化；加载即渲染",
+     "how": "both"
+    },
+    {
+     "id": "R13",
+     "verdict": "PASS",
+     "evidence": "HUD TWD/TWS 显示船位局部风（L1339-1340），与箭头场分开",
+     "how": "play"
+    },
+    {
+     "id": "R14",
+     "verdict": "PASS",
+     "evidence": "45° 稳态 6.29kn 有效逆风前进（慢于横风 12.38kn）",
+     "how": "both"
+    },
+    {
+     "id": "R15",
+     "verdict": "PASS",
+     "evidence": "穿风换舷实测 6.29kn→最低 3.23kn（-49%）→恢复；机制：no-go 区 P=0 推力归零+阻力+转向 bleed（物理后果非脚本）",
+     "how": "both"
+    },
+    {
+     "id": "R16",
+     "verdict": "PASS",
+     "evidence": "P=0 时 stallDrift 0.045 m/s² 将船整体推向下风（L454-457），舵效 authority=spd/(spd+1.2) 停船时无舵效（L461），失速侧漂直到帆重新受风",
+     "how": "code"
+    },
+    {
+     "id": "R17",
+     "verdict": "PASS",
+     "evidence": "drawRose 玫瑰盘：红 no-go(±28°)/绿 close-hauled(28-52°)/蓝 beam/broad/run 分区弧带（L1306-1313），截图可见",
+     "how": "both"
+    },
+    {
+     "id": "R18",
+     "verdict": "PASS",
+     "evidence": "HUD DMG(distMadeGood) 与 SAILED(distTravelled) 并列（L1347-1348），state 两字段区分",
+     "how": "play"
+    },
+    {
+     "id": "R19",
+     "verdict": "PASS",
+     "evidence": "赛道 marks：起点(0,0)→MARK1(0,-240) 北向顶风抢风段→MARK2(-240,-240) 西向横风段→终点门(-240,-20) 南向顺风段，覆盖三类航段；无头全流程过标+冲线验证",
+     "how": "both"
+    },
+    {
+     "id": "R20",
+     "verdict": "PASS",
+     "evidence": "无头实测：东侧（正侧）过标 markIndex 0→1 且记 legTime；西侧（错侧）进圈 markIndex 保持 0 且 wrongSideT 置位（raceLogic L486-511 叉积判定）",
+     "how": "both"
+    },
+    {
+     "id": "R21",
+     "verdict": "PASS",
+     "evidence": "HUD NEXT 显示 MARK 1/2 + 'leave to PORT' 绕行侧（L1349-1351）；错侧时 WRONG SIDE 横幅 3s（L1355-1356）",
+     "how": "play"
+    },
+    {
+     "id": "R22",
+     "verdict": "PASS",
+     "evidence": "b.time 从 reset（Enter 起航）起每物理步累加，冲线 segCross 判定瞬间定格 finishTime（L506-509）",
+     "how": "both"
+    },
+    {
+     "id": "R23",
+     "verdict": "PASS",
+     "evidence": "结算屏显示星级+评级名（GOLD/SILVER/BRONZE）+ 各航段用时（finish-legs 逐段 Beat/Reach/Run）+ 阈值行（L96-113）；无头完赛 legs [2.5,2.5,5.5] 验证",
+     "how": "both"
+    },
+    {
+     "id": "R24",
+     "verdict": "PASS",
+     "evidence": "风向 ±38° 正弦振荡周期 240s（shiftAmpDeg/shiftPeriod）+ 阵风带漂移 gust；实测 t=0/60/120/180/240 风向 0/38/0/322/360°；实机 t=252→257 风向 34→36° HUD 实时转动；起点玩家因风向转进禁航区而停滞（策略影响实证）；windAt 是 (x,z,t) 纯函数确定性",
+     "how": "both"
+    },
+    {
+     "id": "R25",
+     "verdict": "PASS",
+     "evidence": "3 艘 AI（Aurora/Boreas/Calypso，2-4 范围内）与玩家共用同一 stepBoat 物理（step L540-548），AI 输出仅是舵/帆指令；实机 77s 时三船均在抢风上行至 z=-149~-188",
+     "how": "both"
+    },
+    {
+     "id": "R26",
+     "verdict": "PASS",
+     "evidence": "AI 抢风走廊（Aurora/Boreas corrC=-38 避开无风盘）+ 逐决策期按方位比较选舷（响应风移）+ 绕标进近航点；无头 600s 全程：Calypso 260.0s、Aurora 333.5s 完赛（Calypso 故意穿无风盘属设定缺陷）",
+     "how": "both"
+    },
+    {
+     "id": "R27",
+     "verdict": "PASS",
+     "evidence": "AI 固定缺陷：tackErr 2-6°、trimErr、react 1.2-2.5s 慢反应、roundOff 绕标偏航；最快 AI 260s vs GOLD 阈值 270s，熟练玩家可击败全部对手",
+     "how": "both"
+    },
+    {
+     "id": "R28",
+     "verdict": "PASS",
+     "evidence": "AI 为状态纯函数（固定参数无随机），两次 600s 全程比赛逐毫秒一致（identical:true）",
+     "how": "both"
+    },
+    {
+     "id": "R29",
+     "verdict": "PASS",
+     "evidence": "HUD POS 显示 1st-4th（ordinal），OPP 显示前后最近对手距离 ahead/behind（L1359-1364）；实机 playerRank=4 实时更新",
+     "how": "play"
+    },
+    {
+     "id": "R30",
+     "verdict": "PASS",
+     "evidence": "结算屏按完赛时间排序显示全船名次与用时（含未完赛 racing…）（L1377-1393）；raceRating 把名次折算 +20s/名计入评级（L236-238）",
+     "how": "code"
+    },
+    {
+     "id": "R31",
+     "verdict": "PASS",
+     "evidence": "shadowAt 实测：正下风 12u 处 mul=0.714（风力-29%），同距离横侧 mul=1.0 不受影响，超 25u 范围 mul=1.0（锥角 cos25° 判定 L249-265）；实机起航时玩家处于 AI 船下风明显掉速（首次极曲线测试被污染的原因）",
+     "how": "both"
+    },
+    {
+     "id": "R32",
+     "verdict": "PASS",
+     "evidence": "aiInput：AI 处于左舷（windRelDeg<0）且 18u 内有汇聚的右舷船时，转向 windFromDeg+70° 避让（L356-373）；右舷 AI 不避让，玩家左舷不避让则触发碰撞罚时",
+     "how": "code"
+    },
+    {
+     "id": "R33",
+     "verdict": "PASS",
+     "evidence": "无头实测碰撞 penalty 0→10s（collisionPenalty=10 显著，cooldown 3s，含物理分离+弹开 L513-531）；HUD 'PENALTY +10s' + 结算屏显示",
+     "how": "both"
+    },
+    {
+     "id": "R34",
+     "verdict": "PASS",
+     "evidence": "无头冲线实测 finished=true、finishTime 记录、三段 legTimes；结算屏显示时间+评级+重开提示（PRESS R TO RACE AGAIN）",
+     "how": "both"
+    },
+    {
+     "id": "R35",
+     "verdict": "PASS",
+     "evidence": "两次完整 600s 比赛（含 3 AI 全轨迹）JSON 完全一致；全文无 Math.random/Date.now，布景用种子 LCG，物理固定步长",
+     "how": "both"
+    }
+   ],
+   "should_not_have": [
+    {
+     "id": "N01",
+     "residual": false,
+     "evidence": "速度=thrust(风速×极曲线×帆效)-阻力的物理结果，按键只给舵/帆指令（stepBoat L420-484）"
+    },
+    {
+     "id": "N02",
+     "residual": false,
+     "evidence": "横风 12.38kn > 顺风 7.85kn 实测"
+    },
+    {
+     "id": "N03",
+     "residual": false,
+     "evidence": "no-go 28° 内 P=0+停滞漂移，顶风 15° 实测前进 0"
+    },
+    {
+     "id": "N04",
+     "residual": false,
+     "evidence": "换舷实测失速 -49%"
+    },
+    {
+     "id": "N05",
+     "residual": false,
+     "evidence": "舵角速率与转向率受限，非瞬转"
+    },
+    {
+     "id": "N06",
+     "residual": false,
+     "evidence": "物理每步采样船位 windAt（含时序项）驱动推力"
+    },
+    {
+     "id": "N07",
+     "residual": false,
+     "evidence": "东西两半区方向差 118° 空间异质"
+    },
+    {
+     "id": "N08",
+     "residual": false,
+     "evidence": "AI 决策期比较 windFromDeg 方位重新选舷（L319-327），风向移时航向跟随；起点玩家被风移逼停亦证切换有效"
+    },
+    {
+     "id": "N09",
+     "residual": false,
+     "evidence": "AI 走同一 stepBoat 积分，速度/转向连续，实机观察无瞬移"
+    },
+    {
+     "id": "N10",
+     "residual": false,
+     "evidence": "AI 与玩家共用同一物理（同 no-go 失速、同换舷损失）"
+    },
+    {
+     "id": "N11",
+     "residual": false,
+     "evidence": "风影仅锥角 25° 内正下风生效，横侧实测 mul=1.0"
+    }
+   ],
+   "last_round": [
+    {
+     "id": "C5#1",
+     "verdict": "PASS",
+     "evidence": "赛道/正侧绕行/计时/评级阈值/分段/风切换全部在位（无头全流程+代码验证）"
+    },
+    {
+     "id": "C5#2",
+     "verdict": "PASS",
+     "evidence": "45° 抢风 6.29kn、换舷失速 -49% 实测"
+    },
+    {
+     "id": "C5#3",
+     "verdict": "PASS",
+     "evidence": "3 艘 AI 同赛道同起航线竞速"
+    },
+    {
+     "id": "C5#4",
+     "verdict": "PASS",
+     "evidence": "AI 共用 stepBoat 物理，实机可见抢风上行"
+    },
+    {
+     "id": "C5#5",
+     "verdict": "PASS",
+     "evidence": "无头 600s：Calypso/Aurora 均完赛未停滞打转（Boreas 517s 才过一标但仍在推进）"
+    },
+    {
+     "id": "C5#6",
+     "verdict": "PASS",
+     "evidence": "固定 tackErr/trimErr/慢反应，最快 AI 260s vs GOLD 270s"
+    },
+    {
+     "id": "C5#7",
+     "verdict": "PASS",
+     "evidence": "AI 目标航向=windFromDeg±45 逐决策更新，风移±38° 时航向跟随"
+    },
+    {
+     "id": "C5#8",
+     "verdict": "PASS",
+     "evidence": "shadowAt 锥形风影实测方向性生效"
+    },
+    {
+     "id": "C5#9",
+     "verdict": "PASS",
+     "evidence": "左舷 AI 遇汇聚右舷船 18u 内转向避让（代码分支）"
+    },
+    {
+     "id": "C5#10",
+     "verdict": "PASS",
+     "evidence": "碰撞实测 +10s，HUD+结算显示"
+    },
+    {
+     "id": "C5#11",
+     "verdict": "PASS",
+     "evidence": "HUD POS 实时名次（实机 4th→随进度更新）"
+    },
+    {
+     "id": "C5#12",
+     "verdict": "PASS",
+     "evidence": "HUD OPP 显示前后最近对手距离"
+    },
+    {
+     "id": "C5#13",
+     "verdict": "PASS",
+     "evidence": "结算屏完赛顺序+各船时间（含未完赛标注）"
+    },
+    {
+     "id": "C5#14",
+     "verdict": "PASS",
+     "evidence": "raceRating 按 +20s/名次折算，赢所有对手评级更高"
+    },
+    {
+     "id": "C5#15",
+     "verdict": "PASS",
+     "evidence": "上风掩护可用：shadowAt 对 AI 同样生效（step 对全部船计算 windMul），玩家可占上风压对手速度"
+    },
+    {
+     "id": "C5#16",
+     "verdict": "PASS",
+     "evidence": "顺风 7.85/横风最快 12.38/顶风停滞实测保留"
+    },
+    {
+     "id": "C5#17",
+     "verdict": "PASS",
+     "evidence": "两次 600s 全程完全一致"
+    }
+   ],
+   "atomic": [
+    {
+     "id": "A01",
+     "verdict": "PASS",
+     "evidence": "水面 PlaneGeometry 1500×1500（L695）≥200u"
+    },
+    {
+     "id": "A02",
+     "verdict": "PASS",
+     "evidence": "本地 three.min.js（L115），无网络请求错误"
+    },
+    {
+     "id": "A03",
+     "verdict": "PASS",
+     "evidence": "标题卡：WIND SAILOR+航线目标+按键+评级阈值+Enter 开始（截图确认）"
+    },
+    {
+     "id": "A04",
+     "verdict": "PASS",
+     "evidence": "R→sim.reset() 全船（玩家+3 AI）回起点归零（L405-418、L1199）"
+    },
+    {
+     "id": "A05",
+     "verdict": "PASS",
+     "evidence": "exportState 含 phase/elapsedTime/position/velocity/heading/wind/sailAngle/rudderAngle/distanceToTarget/targetReached（L1402-1442）"
+    },
+    {
+     "id": "A06",
+     "verdict": "PASS",
+     "evidence": "界面全英文"
+    },
+    {
+     "id": "A07",
+     "verdict": "PASS",
+     "evidence": "wake/foam 环形缓冲粒子（WAKE_N 上限），实机截图见尾迹"
+    },
+    {
+     "id": "A08",
+     "verdict": "PASS",
+     "evidence": "帆面 billow=0.12+0.55×帆压、luffing 时 flutter 抖动（syncBoatVisual L1267-1270）"
+    },
+    {
+     "id": "A09",
+     "verdict": "PASS",
+     "evidence": "makeCourseBuoy 亮色浮标+信标灯，实机截图远处可见橙色浮标"
+    },
+    {
+     "id": "A10",
+     "verdict": "PASS",
+     "evidence": "追机位：船后 13.5u、高 6.4u，看向前方 9.5u，画面含帆与前方水面"
+    },
+    {
+     "id": "A11",
+     "verdict": "PASS",
+     "evidence": "HUD TWD/TWS 船位局部风"
+    },
+    {
+     "id": "A12",
+     "verdict": "PASS",
+     "evidence": "无风盘 (0,-120) 恰在起点(0,0)→MARK1(0,-240) 直线（抢风段）上；Aurora/Boreas 走 -38 偏西走廊绕开"
+    },
+    {
+     "id": "A13",
+     "verdict": "PASS",
+     "evidence": "calmFloor=0.12：盘心风力 9×0.12=1.08 m/s≈2.1kn（vs 周边 15.7kn），推力近乎归零漂浮"
+    },
+    {
+     "id": "A14",
+     "verdict": "PASS",
+     "evidence": "thrust 与风速线性正相关：西风区 9 m/s vs 东 8 m/s，阵风 +25% 波动，风速高处更快（极曲线测试风速 14.2 vs 12.5 时速度 12.38 vs 9.8 呼应）"
+    },
+    {
+     "id": "A15",
+     "verdict": "PASS",
+     "evidence": "换舷失速是 no-go 零推力+阻力+转向 bleed 的物理后果，无脚本动画"
+    },
+    {
+     "id": "A16",
+     "verdict": "PASS",
+     "evidence": "sailGroup.rotation.y=-side×sail，windRel 变号时帆自动摆到另一舷（L1266）"
+    },
+    {
+     "id": "A17",
+     "verdict": "PASS",
+     "evidence": "玫瑰盘同时标 no-go(红)/close-hauled(绿)/beam/broad/run(蓝灰) 五类区"
+    },
+    {
+     "id": "A18",
+     "verdict": "PASS",
+     "evidence": "HUD DMG 与 SAILED 双数值，state.distanceMadeGood/distanceTravelled 区分"
+    },
+    {
+     "id": "A19",
+     "verdict": "PASS",
+     "evidence": "换舷 -49% 失速+恢复期，高频换舷累计损失显著（turnLoss 0.25/rad/s）"
+    },
+    {
+     "id": "A20",
+     "verdict": "PASS",
+     "evidence": "标题屏与结算屏均明示 GOLD<4:30/SILVER<6:00/BRONZE<8:00(+20s/名)（HTML L97-98、111）"
+    },
+    {
+     "id": "A21",
+     "verdict": "PASS",
+     "evidence": "错侧实测 markIndex 不动（HUD 仍显该标为 NEXT）+ WRONG SIDE 横幅提示返绕"
+    },
+    {
+     "id": "A22",
+     "verdict": "PASS",
+     "evidence": "Enter 后全部 4 船同时从起点线开始计时竞速（reset 统一置位）"
+    },
+    {
+     "id": "A23",
+     "verdict": "PASS",
+     "evidence": "computeStandings 每 HUD 帧重算，船位交换名次即变（实机 rank=4 起步）"
+    },
+    {
+     "id": "A24",
+     "verdict": "PASS",
+     "evidence": "HUD 'PENALTY +10s'（L1365-1366）+ 结算屏 (+10s penalties)"
+    },
+    {
+     "id": "A25",
+     "verdict": "PASS",
+     "evidence": "风影对 AI 同样生效（windMul 全船计算），玩家可保持上风掩护使对手失速"
+    },
+    {
+     "id": "A26",
+     "verdict": "PASS",
+     "evidence": "实机 5s 内 HUD 风向 34°→36° 转动；玩家船因风移入禁航区从 2kn 掉到 0.2kn（船速与最优航向随切换变化）"
+    }
+   ],
+   "general": [
+    {
+     "id": "G1",
+     "verdict": "PASS",
+     "evidence": "固定步长 fixedDt=1/120 累加器，帧时截断 0.1s（frame L1448-1458）"
+    },
+    {
+     "id": "G2",
+     "verdict": "PASS",
+     "evidence": "无 Math.random/Date.now；布景用种子 LCG；两次完整比赛逐位一致"
+    },
+    {
+     "id": "G3",
+     "verdict": "PASS",
+     "evidence": "title→Enter→sailing→finish→Enter/R 全链路，reset 重置全部船与统计"
+    },
+    {
+     "id": "G4",
+     "verdict": "PASS",
+     "evidence": "title 相位不步进物理；finished 相位用 EMPTY_INPUT 步进（视觉滑行），玩家输入无效"
+    },
+    {
+     "id": "G5",
+     "verdict": "PASS",
+     "evidence": "实机约 7 分钟控制台无未捕获异常（仅 three 弃用 warning）"
+    },
+    {
+     "id": "G6",
+     "verdict": "PASS",
+     "evidence": "wake 环形缓冲 WAKE_N 上限+寿命回收，箭头 81 实例固定，streaks 240 固定"
+    },
+    {
+     "id": "G7",
+     "verdict": "PASS",
+     "evidence": "相机后上方跟随+指数平滑+y≥1.6 钳制，无穿模翻转"
+    },
+    {
+     "id": "G8",
+     "verdict": "PASS",
+     "evidence": "1500×1500 开放水面，无越界异常；标记判定半径与视觉一致"
+    },
+    {
+     "id": "G9",
+     "verdict": "PASS",
+     "evidence": "1280×720 截图 HUD 分组清晰可读不遮挡"
+    },
+    {
+     "id": "G10",
+     "verdict": "PASS",
+     "evidence": "__arena_state 每帧导出真实字段（含 opponents/race/penalty），实机反复读取数值与画面一致"
+    }
+   ],
+   "uncovered_defects": [
+    "AI 强度失衡：Boreas 上风段 517s（最快的 Calypso 仅 146.5s），三艘 AI 完赛时间 260/333/600+s 差距过大，Boreas 近乎不会比赛",
+    "Calypso 设定上故意穿过无风盘（corrC=0）却反而是最快的 AI（260s 完赛），'避开无风区'的 AI 设计自相矛盾，削弱了风场路径优化的意义",
+    "船速对风速是线性响应（thrust∝wSpeed），无平方律升力耦合，'横风最快'靠手写 pointPower 极曲线而非视风耦合（供题文档第 5 节的物理基础未实现，但结果性要求满足）"
+   ],
+   "summary": "五轮功能全部在位且无头可复验：真极曲线（横风 12.38>顺风 7.85>45° 6.29>顶风 0）、换舷 -49% 失速、锥形风影、±38° 确定性风移、正/错侧绕标、+10s 碰撞罚时、评级含名次折算、三次 600s 双跑完全一致。物理是手写极曲线而非升力耦合，AI 三艘强度失衡（Boreas 几乎不会比赛、Calypso 穿无风区反而最快），但整体完成度与可验证性很高。"
+  },
+  "C": {
+   "boot": "ok",
+   "boot_notes": "打开正常（标题 Wind Sailor — Fleet Regatta），仅 three.min.js 弃用警告；实机约 12 分钟无未捕获异常",
+   "should_have": [
+    {
+     "id": "R01",
+     "verdict": "PASS",
+     "evidence": "船体（ExtrudeGeometry 龙骨/甲板/舱室/栏杆）+ 桅杆 + 主帆/旗（L99-124）；截图 4 艘可辨帆船（玩家+3 彩色克隆）浮于水面 y≈0.03",
+     "how": "both"
+    },
+    {
+     "id": "R02",
+     "verdict": "PASS",
+     "evidence": "A/D 或 ←/→ 舵（±34°，速率受限）、Q/E 或 ↑/↓ 帆角（±78°，38°/s）（L295-298）；实测 heading 与 sailAngleDegrees 随按键变化",
+     "how": "both"
+    },
+    {
+     "id": "R03",
+     "verdict": "PASS",
+     "evidence": "polar 公式（L304-306）：横风 off=90°→1.0 最快、正顺风 off=180°→0.64、顶风 off→0；实测逼近顶风 5.12kn→0.10kn 停滞；close-hauled 52° 实测 5.53kn 与公式目标 3.05 m/s≈5.9kn 吻合",
+     "how": "both"
+    },
+    {
+     "id": "R04",
+     "verdict": "PASS",
+     "evidence": "speed+=(target-speed)×min(1,dt×accel×0.24) 渐进逼近（L314）；实测起步 0→5.5kn 用时约 8s",
+     "how": "both"
+    },
+    {
+     "id": "R05",
+     "verdict": "PASS",
+     "evidence": "turnRate=rudder×(speed+0.22)×0.19/(1+0.18×speed)（L322），舵角速率受限（lerp dt×5.5），实测转向连续",
+     "how": "both"
+    },
+    {
+     "id": "R06",
+     "verdict": "PASS",
+     "evidence": "转向时 speed×=max(.975,1-turnIntensity×dt×0.12)（L316）；实测压舵初期 5.53→5.12kn",
+     "how": "both"
+    },
+    {
+     "id": "R07",
+     "verdict": "PASS",
+     "evidence": "追机位（后 11u 高 7.2+侧偏 2.8）固定世界上向量+指数平滑（L346-348），截图无穿模/翻转/丢船",
+     "how": "both"
+    },
+    {
+     "id": "R08",
+     "verdict": "PASS",
+     "evidence": "HUD：Speed/Heading/Target距离/Made good/Time/局部风/帆角表（updateHUD L357-360），截图可读",
+     "how": "both"
+    },
+    {
+     "id": "R09",
+     "verdict": "PASS",
+     "evidence": "sampleWind(x,z,t)：西区 110°@13.5、外海 150°@17.5、x∈(-78,-24) 平滑混合 + 无风椭圆 + 南走廊加成（L158-172）",
+     "how": "code"
+    },
+    {
+     "id": "R10",
+     "verdict": "PASS",
+     "evidence": "两风区方向差 40°（110 vs 150）强度差 4kn；无风椭圆 (-47,17) 核心系数 0.025、下限 0.25kn",
+     "how": "code"
+    },
+    {
+     "id": "R11",
+     "verdict": "PASS",
+     "evidence": "物理每步 effectiveWindAt(船位) 采样，targetSpeed ∝ strength/14；实测南区强风带 8.11kn 明显高于西区同航向",
+     "how": "both"
+    },
+    {
+     "id": "R12",
+     "verdict": "PASS",
+     "evidence": "9×9 箭头点阵以 14u 格锚定船位重绘（updateWindField L181-185，含 1.5s 时间桶反映风移）+ 无风区同心环 + 屏幕标签；reset 时 force 绘制加载即见",
+     "how": "both"
+    },
+    {
+     "id": "R13",
+     "verdict": "PASS",
+     "evidence": "HUD Local wind 面板：方向°+罗盘方位+kn+（shadowed/shift 标注）（L359）",
+     "how": "play"
+    },
+    {
+     "id": "R14",
+     "verdict": "PASS",
+     "evidence": "off=45° 时 polar=0.34>0 有效前进（实测 close-hauled 5.53kn 持续做向上风分量），慢于横风",
+     "how": "both"
+    },
+    {
+     "id": "R15",
+     "verdict": "PASS",
+     "evidence": "实测换舷穿风 5.12kn→最低 0.10kn（近乎停船）→出风区恢复，tackCount 0→1；机制=no-go polar→0+每步衰减+出区 speed×0.82（L304-321）",
+     "how": "both"
+    },
+    {
+     "id": "R16",
+     "verdict": "PASS",
+     "evidence": "实测：低速穿风时船在 irons 内滞留约 10s（off 0-14°、0.1-0.4kn）侧漂，直到转出风区帆重新受风；代码 stalled 时 sideDrift 0.42+顺风推力（L325-330）",
+     "how": "both"
+    },
+    {
+     "id": "R17",
+     "verdict": "PASS",
+     "evidence": "courseDial：红 NO GO 带(±32°)+两侧 45° close-hauled 金标+青色横风带+白色航向针（L30-33、L55）；broad/run 由 pointName 文本标注",
+     "how": "both"
+    },
+    {
+     "id": "R18",
+     "verdict": "PASS",
+     "evidence": "HUD Made good（沿上风轴投影）+ x m sailed 并列（L358-359），state distanceMadeGood/distanceSailed 区分",
+     "how": "play"
+    },
+    {
+     "id": "R19",
+     "verdict": "PASS",
+     "evidence": "3 标+终点线按序：leg1 起点(0,0)→M1(-78,28) 方位 290°=风向来源 290° 正顶风抢风段；leg2 M1→M2 横风偏顺段；leg3 M2→M3 方位 110°=风吹向 正顺风段",
+     "how": "code"
+    },
+    {
+     "id": "R20",
+     "verdict": "PASS",
+     "evidence": "门点绕标（gate=标记向规定侧偏 5u）：进正确门 3.45u 内计数+记 legTime；镜像错门 3.45u 内报警 wrongRoundings++ 且不计数（L232-239）",
+     "how": "code"
+    },
+    {
+     "id": "R21",
+     "verdict": "PASS",
+     "evidence": "HUD raceBox：下一标名+LEAVE TO PORT/STARBOARD 徽章+航段名+屏幕标记◆带距离（L359），截图确认",
+     "how": "both"
+    },
+    {
+     "id": "R22",
+     "verdict": "PASS",
+     "evidence": "elapsed 自起航累计，冲线判定 prev.x<96≤x 且 z∈[5,31]，playerFinishTime=elapsed+罚时（L238、L230）",
+     "how": "code"
+    },
+    {
+     "id": "R23",
+     "verdict": "PASS",
+     "evidence": "结算屏：评级（Gold/Silver/Bronze Fleet）+总时间+完赛顺序+逐段 Your leg splits+阈值规则行；raceBox 常显 Gold<2:00/Silver<3:00（L56、L65）",
+     "how": "code"
+    },
+    {
+     "id": "R24",
+     "verdict": "PASS",
+     "evidence": "windShiftAt=18×sin(t×π/70) 周期 140s 确定性振荡；实测 t=64s shift +4.59°（风向134°）→t=89s −13.74°（117°），HUD 风针实时转动；AI 期望航向逐帧按当前风重算，玩家最优航向随移变化",
+     "how": "both"
+    },
+    {
+     "id": "R25",
+     "verdict": "PASS",
+     "evidence": "3 艘 AI（2-4 内）与玩家共用同套公式：同 polar/同 trim 效率/同舵效/同 no-go 衰减/同换舷 ×0.82/同风影（updateOpponent L273-287）；实机 AI 连续航行完赛非轨道",
+     "how": "both"
+    },
+    {
+     "id": "R26",
+     "verdict": "PASS",
+     "evidence": "AI 抢风 z 区间换舷+门点导航+入无风区后转向最近边缘逃逸（L257-267）；实机 12 分钟内 Tide Fox 与 Coral Wing 全程完赛、Sea Jade 至最后航段",
+     "how": "both"
+    },
+    {
+     "id": "R27",
+     "verdict": "PASS",
+     "evidence": "skill 0.87-0.97 使 AI 目标速度低 3-13% + 18°×(1-skill) 正弦航向偏差（L263）；实机玩家开局即 2nd，可被超越",
+     "how": "both"
+    },
+    {
+     "id": "R28",
+     "verdict": "PASS",
+     "evidence": "AI 决策为状态+raceClock 正弦的纯函数，无随机源（全文无 Math.random/Date.now）",
+     "how": "code"
+    },
+    {
+     "id": "R29",
+     "verdict": "PASS",
+     "evidence": "HUD Fleet position '1st / 4'+Ahead/Behind 最近船名与距离（racerProgress 排序 L360），实机更新",
+     "how": "play"
+    },
+    {
+     "id": "R30",
+     "verdict": "PASS",
+     "evidence": "结算屏 Finish order 全船名次+用时（未完赛标 Racing…）；评级 tier 按名次 ±1 调整（place===1 升、place===4 降，L227）",
+     "how": "code"
+    },
+    {
+     "id": "R31",
+     "verdict": "PASS",
+     "evidence": "风影方向性：沿下风 1.5-22u 且横向 <4.5u 内 factor 0.49-0.88（L218）；对 AI 同样生效；实机 HUD 显示 COVERING CORAL WING（玩家正掩护对手）",
+     "how": "both"
+    },
+    {
+     "id": "R32",
+     "verdict": "PASS",
+     "evidence": "AI 处于左舷（aiRel>0）且 12u 内前方汇聚右舷船时 desired±34° 避让并置 yielding（L269-270）；HUD 显示 'X yielding'",
+     "how": "code"
+    },
+    {
+     "id": "R33",
+     "verdict": "PASS",
+     "evidence": "碰撞 d<3：+8s 罚时（显著）、冷却 3s、双方减速+分离+提示（L288-291）；舰队面板显示 '+8 s penalty'",
+     "how": "code"
+    },
+    {
+     "id": "R34",
+     "verdict": "PASS",
+     "evidence": "冲线→finishRace：success 覆盖层显示时间/评级/顺序/分段+Press R to race again（L229-231）",
+     "how": "code"
+    },
+    {
+     "id": "R35",
+     "verdict": "PASS",
+     "evidence": "无随机源；固定步长 1/120 累加器（帧时截 0.25s）；raceClock 仅按固定步推进，AI 偏差为 raceClock 正弦纯函数",
+     "how": "code"
+    }
+   ],
+   "should_not_have": [
+    {
+     "id": "N01",
+     "residual": false,
+     "evidence": "速度=targetSpeed(极曲线×帆效×风强)的渐进逼近，按键只控舵/帆（L292-336）"
+    },
+    {
+     "id": "N02",
+     "residual": false,
+     "evidence": "polar 横风 1.0 > 顺风 0.64"
+    },
+    {
+     "id": "N03",
+     "residual": false,
+     "evidence": "顶风 polar→0+停滞漂移，实测 5.12→0.10kn"
+    },
+    {
+     "id": "N04",
+     "residual": false,
+     "evidence": "换舷实测骤降至 0.10kn（×0.82 出区惩罚+no-go 衰减）"
+    },
+    {
+     "id": "N05",
+     "residual": false,
+     "evidence": "舵角与转向率受限，转向有半径"
+    },
+    {
+     "id": "N06",
+     "residual": false,
+     "evidence": "物理每步采样船位风场并驱动速度"
+    },
+    {
+     "id": "N07",
+     "residual": false,
+     "evidence": "两风区方向差 40°+强度差+无风椭圆"
+    },
+    {
+     "id": "N08",
+     "residual": false,
+     "evidence": "AI 期望航向逐帧按含移后的当前风重算（desiredAIHeading 用 w.direction）"
+    },
+    {
+     "id": "N09",
+     "residual": false,
+     "evidence": "AI 与玩家同公式物理，速度/航向连续"
+    },
+    {
+     "id": "N10",
+     "residual": false,
+     "evidence": "AI 同样受 no-go 衰减与换舷 ×0.82（L281）"
+    },
+    {
+     "id": "N11",
+     "residual": false,
+     "evidence": "风影仅下风向 4.5u 窄带内生效，横侧不受影响"
+    }
+   ],
+   "last_round": [
+    {
+     "id": "C5#1",
+     "verdict": "PASS",
+     "evidence": "赛道/门点绕行/计时/评级阈值/分段/±18° 风移全部在位"
+    },
+    {
+     "id": "C5#2",
+     "verdict": "PASS",
+     "evidence": "close-hauled 有效、换舷骤降实测"
+    },
+    {
+     "id": "C5#3",
+     "verdict": "PASS",
+     "evidence": "3 艘 AI 同起航线竞速"
+    },
+    {
+     "id": "C5#4",
+     "verdict": "PASS",
+     "evidence": "AI 同物理公式，实机连续航行抢风绕标"
+    },
+    {
+     "id": "C5#5",
+     "verdict": "PASS",
+     "evidence": "实机 2/3 AI 完赛、1 艘至最后航段，无停滞打转"
+    },
+    {
+     "id": "C5#6",
+     "verdict": "PASS",
+     "evidence": "skill 系数+正弦偏差，实机玩家可居 2nd"
+    },
+    {
+     "id": "C5#7",
+     "verdict": "PASS",
+     "evidence": "AI 航向逐帧按当前风（含 ±18° 移）重算"
+    },
+    {
+     "id": "C5#8",
+     "verdict": "PASS",
+     "evidence": "方向性风影代码+实机 COVERING 提示"
+    },
+    {
+     "id": "C5#9",
+     "verdict": "PASS",
+     "evidence": "左舷 AI 12u 内汇聚时 ±34° 避让（代码）"
+    },
+    {
+     "id": "C5#10",
+     "verdict": "PASS",
+     "evidence": "+8s 罚时代码+HUD 展示"
+    },
+    {
+     "id": "C5#11",
+     "verdict": "PASS",
+     "evidence": "Fleet position 实时名次"
+    },
+    {
+     "id": "C5#12",
+     "verdict": "PASS",
+     "evidence": "Ahead/Behind 最近对手距离"
+    },
+    {
+     "id": "C5#13",
+     "verdict": "PASS",
+     "evidence": "结算屏完赛顺序+各船时间"
+    },
+    {
+     "id": "C5#14",
+     "verdict": "PASS",
+     "evidence": "评级按名次 ±1 调整"
+    },
+    {
+     "id": "C5#15",
+     "verdict": "PASS",
+     "evidence": "实机 HUD 'COVERING CORAL WING'：玩家上风掩护使对手陷入风影"
+    },
+    {
+     "id": "C5#16",
+     "verdict": "PASS",
+     "evidence": "顺风前进/横风最快/顶风停滞公式+实测保留"
+    },
+    {
+     "id": "C5#17",
+     "verdict": "PASS",
+     "evidence": "无随机+固定步长，AI 为纯函数"
+    }
+   ],
+   "atomic": [
+    {
+     "id": "A01",
+     "verdict": "PASS",
+     "evidence": "水面 PlaneGeometry 520×520（L88）≥200u"
+    },
+    {
+     "id": "A02",
+     "verdict": "PASS",
+     "evidence": "本地 three.min.js（L67），无网络请求错误"
+    },
+    {
+     "id": "A03",
+     "verdict": "PASS",
+     "evidence": "intro 卡：标题+一行目标（三对手竞速/右舷优先/风影/+8s）+按键+Press Enter for the start signal"
+    },
+    {
+     "id": "A04",
+     "verdict": "PASS",
+     "evidence": "R→reset() 全量复位（玩家+3 AI+统计+可视化，L240-248），实测生效"
+    },
+    {
+     "id": "A05",
+     "verdict": "PASS",
+     "evidence": "exportState 含 phase/elapsed/position/velocity/heading/wind/sailAngle/rudderAngle/distance/reached 等大量字段（L362-365）"
+    },
+    {
+     "id": "A06",
+     "verdict": "PASS",
+     "evidence": "界面全英文"
+    },
+    {
+     "id": "A07",
+     "verdict": "PASS",
+     "evidence": "42 个泡沫尾迹池循环使用，速度>1.1 时生成（L191-193、L334），截图见尾迹"
+    },
+    {
+     "id": "A08",
+     "verdict": "PASS",
+     "evidence": "帆网格 x 偏移 ∝ 压力（speed/6×strength/8）随风力鼓起（L340）"
+    },
+    {
+     "id": "A09",
+     "verdict": "PASS",
+     "evidence": "赛道浮标：亮色标体+小旗+信标灯+光环+激活门环；终点线棋盘格双浮标（L136-151）"
+    },
+    {
+     "id": "A10",
+     "verdict": "PASS",
+     "evidence": "追机位：船后 11u、高 7.2、侧偏 2.8，视线点船前 7u（L347-348）"
+    },
+    {
+     "id": "A11",
+     "verdict": "PASS",
+     "evidence": "Local wind 面板方向+强度+状态标注"
+    },
+    {
+     "id": "A12",
+     "verdict": "PASS",
+     "evidence": "无风椭圆 (-47,17) 恰在起点(0,0)→M1(-78,28) 直线（x=-47 处 z=16.9≈17）；南区走廊 +3.2kn 奖励绕行路线"
+    },
+    {
+     "id": "A13",
+     "verdict": "PASS",
+     "evidence": "无风核 strength≈0.25kn（vs 13.5-17.5），targetSpeed ∝ strength/14 → 船近乎漂浮"
+    },
+    {
+     "id": "A14",
+     "verdict": "PASS",
+     "evidence": "外海 17.5 + 南走廊最高 20.7kn，速度线性随风强（实测南区 8.11kn 高于西区）"
+    },
+    {
+     "id": "A15",
+     "verdict": "PASS",
+     "evidence": "换舷失速是 no-go 极曲线+衰减的物理后果，无脚本动画"
+    },
+    {
+     "id": "A16",
+     "verdict": "PASS",
+     "evidence": "desired=sign(windRel)×幅度，穿风后帆侧翻转（sailPivot.rotation.y=sailAngle 带符号）"
+    },
+    {
+     "id": "A17",
+     "verdict": "PASS",
+     "evidence": "转盘标 NO GO（红带）+两侧 45° 金标+青色横风带；broad/run 以文本 pointName 标注"
+    },
+    {
+     "id": "A18",
+     "verdict": "PASS",
+     "evidence": "Made good（上风轴投影）与 sailed 双数值"
+    },
+    {
+     "id": "A19",
+     "verdict": "PASS",
+     "evidence": "每次换舷 ×0.82+穿风衰减，实测高频换舷代价显著（5.12→0.10→缓恢复）"
+    },
+    {
+     "id": "A20",
+     "verdict": "PASS",
+     "evidence": "raceBox 'Gold < 2:00 · Silver < 3:00' 常显 + 结算屏规则行 + state.ratingThresholds"
+    },
+    {
+     "id": "A21",
+     "verdict": "PASS",
+     "evidence": "错门 3.45u 内 wrongRoundings++ 且 currentMark 不进（HUD 仍显该标+提示 still must be left to X）"
+    },
+    {
+     "id": "A22",
+     "verdict": "PASS",
+     "evidence": "Enter 起航信号→reset(true) 全部 4 船同刻开始计时步进"
+    },
+    {
+     "id": "A23",
+     "verdict": "PASS",
+     "evidence": "每帧 racerProgress 排序更新名次，实机 2nd 实时显示"
+    },
+    {
+     "id": "A24",
+     "verdict": "PASS",
+     "evidence": "碰撞提示 'Collision with X — 8 second penalty'+舰队面板 '+8 s penalty'"
+    },
+    {
+     "id": "A25",
+     "verdict": "PASS",
+     "evidence": "实机 HUD 'COVERING CORAL WING'（玩家掩护生效）+ 风影对 AI 生效"
+    },
+    {
+     "id": "A26",
+     "verdict": "PASS",
+     "evidence": "实测 t=64s +4.59°→t=89s −13.74°，HUD 风针/风向数值实时转动；船速与最优航向随移变化"
+    }
+   ],
+   "general": [
+    {
+     "id": "G1",
+     "verdict": "PASS",
+     "evidence": "固定步长 1/120 累加器，帧时截 0.25s（animate L367）"
+    },
+    {
+     "id": "G2",
+     "verdict": "PASS",
+     "evidence": "全文无 Math.random/Date.now；AI 偏差为 raceClock 正弦纯函数；固定步长"
+    },
+    {
+     "id": "G3",
+     "verdict": "PASS",
+     "evidence": "title→Enter→sailing→success→R 全链路复位正常；无硬锁（但顶风停滞逃逸极慢，见缺陷记录）"
+    },
+    {
+     "id": "G4",
+     "verdict": "PASS",
+     "evidence": "updatePhysics 仅 sailing 相位执行，玩家输入按 phase 门控；success 相位玩家冻结（AI 继续完赛属预期）"
+    },
+    {
+     "id": "G5",
+     "verdict": "PASS",
+     "evidence": "实机约 12 分钟控制台无未捕获异常"
+    },
+    {
+     "id": "G6",
+     "verdict": "PASS",
+     "evidence": "尾迹 42 池循环、箭头 81 固定、标记/浮子定数"
+    },
+    {
+     "id": "G7",
+     "verdict": "PASS",
+     "evidence": "固定世界上向量+lerp 平滑追机，无翻转/穿模/丢船"
+    },
+    {
+     "id": "G8",
+     "verdict": "PASS",
+     "evidence": "520×520 开放水面无墙；门点/终点线判定与视觉一致"
+    },
+    {
+     "id": "G9",
+     "verdict": "PASS",
+     "evidence": "1280×720 截图 HUD 面板分区可读、不相互遮挡"
+    },
+    {
+     "id": "G10",
+     "verdict": "PASS",
+     "evidence": "__arena_state 每帧导出 50+ 真实字段，实机反复核对与画面一致"
+    }
+   ],
+   "uncovered_defects": [
+    "顶风停滞逃逸极慢：静止在 irons 中舵效近零（+0.22 伪速度），实测转出禁航区需 30s 以上，新手极易长时间卡滞（非硬锁但严重影响手感）",
+    "玩家无帆侧提示：期望帆角的符号（左/右舷）不在 HUD 中，顺风换舷后帆易留在错误一侧导致效率跌至 0.13 倍（实测 1.35kn 悖论即由此来）",
+    "横风最快依赖手写 polar 公式（同 B），无升力/视风耦合的物理推导"
+   ],
+   "summary": "373 行紧凑实现覆盖全部五轮要求：手写极曲线（横风 1.0>顺风 0.64>顶风 0）、no-go 衰减换舷惩罚（实测 5.12→0.10kn）、门点式正/错侧绕标、三艘同物理 AI（实机 2/3 完赛）、方向性风影（实测 COVERING 提示）、右舷优先避让、+8s 罚时、±18° 确定性风移（实测数值吻合）、评级含名次调整、庞大 state 导出。主要缺陷是 irons 逃逸极慢与帆侧无提示的手感问题。"
+  }
+ },
+ "rubric_quality": {
+  "weak_points": [
+   {
+    "id": "ALL-R",
+    "issue": "全部 35 条 R 项与 11 条 N 项均无 criterion（供题文档只给点名）；本次评审按各轮 prompt 末尾英文 Evaluation points 原文逐条自定口径（详见 method 与 notes），后续复核者需沿用同一口径"
+   },
+   {
+    "id": "R35",
+    "issue": "确定性需两次完整同输入比赛对比，取证成本高；三候选均以代码级（无随机源+固定步长）加局部双跑/无头全程双跑代替"
+   },
+   {
+    "id": "R26/R27",
+    "issue": "'AI 有能力/非完美'带主观性：B 的 Boreas 517s 才过第一标、600s 未完赛，但另两艘正常完赛，按'存在有能力对手'口径判过"
+   },
+   {
+    "id": "C5#1/C5#2/C5#16",
+    "issue": "末轮点大量重复 C1-C4 回归内容，与 R 项重叠度高，区分度低"
+   }
+  ],
+  "suggested_new_points": [
+   {
+    "name": "AI 完赛能力下限",
+    "criterion": "无头/实机跑完整比赛，全部 AI 应在合理时间内完赛（如 <2× 玩家金评级时间），不允许有 AI 长期滞留打转或超时未完",
+    "would_fail": [
+     "B"
+    ]
+   },
+   {
+    "name": "顶风停滞可逃逸性",
+    "criterion": "从 irons 静止状态压舵逃逸应在 ~10s 内完成（舵效需保底），不得让玩家长时间卡死在禁航区",
+    "would_fail": [
+     "C"
+    ]
+   },
+   {
+    "name": "期望帆角/帆侧提示",
+    "criterion": "HUD 应显示当前风向下的期望帆角（含左右舷侧），玩家换舷/顺风换舷后能据此纠正帆侧",
+    "would_fail": [
+     "C"
+    ]
+   },
+   {
+    "name": "AI 避无风区一致性",
+    "criterion": "设定为'有能力'的 AI 不应出现故意穿无风区反而最快完赛的自相矛盾行为",
+    "would_fail": [
+     "B"
+    ]
+   },
+   {
+    "name": "升力/视风耦合物理",
+    "criterion": "横风最快应由视风速与帆-风夹角耦合推导（供题文档第 5 节），而非手写极曲线常数表",
+    "would_fail": [
+     "B",
+     "C"
+    ]
+   }
+  ],
+  "notes": "口径依据：rubric.extraction_quality=partial、issues 注明 '70 points with empty criterion (doc gives names only)'；供题文档第 4 节 R/N 项与 rubric 完全一致但无判定标准。本次评审的判定口径全部取自各轮 prompt 的 Evaluation points 英文原文（C1#7/8/9→R03 极速排序、C4#5/6→R20 正/错侧绕标、C4#10/11/12→R24 时序切换、C5#8→R31 风影方向性等），并在 method 字段写明取证方式。A 候选缺 C4/C5 功能时按 R 项 FAIL 计缺失、不误记 N 项 residual（N08/N09/N10/N11 描述的残留模式在功能整体缺失时不成立）。R22/R34 对单船航行形态（A）按'机制存在但无比赛概念'判 PARTIAL。"
+ },
+ "task_assessment": "难度集中在 C4 赛道+C5 AI 战术的叠加完整性与'AI 遵守同一物理'：候选 A 高质量完成 C1-C3 后完全断更（R19-R33 十五项全失），B/C 均一次性覆盖全部五轮功能且无头可复验（无随机+固定步长），差异主要来自功能覆盖度而非物理精度——B/C 的'横风最快'都是手写极曲线而非视风升力耦合，但仍满足结果性要求；额外的失分点在 AI 强度失衡（B）、irons 逃逸过慢与帆侧无提示（C）这类 rubric 未覆盖的手感/平衡问题。",
+ "complete": true
+}
