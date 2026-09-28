@@ -296,6 +296,21 @@ async def shutdown_authoring_execution() -> None:
         await shutdown_dsh_web_service()
 
 
+def _dsh_binary_version(binary: str = "dsh") -> str | None:
+    """Version string of the dsh binary actually on PATH, for the run record."""
+    import subprocess
+
+    resolved = shutil.which(binary) or binary
+    try:
+        completed = subprocess.run(
+            [resolved, "--version"], capture_output=True, text=True, timeout=20, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    value = (completed.stdout or completed.stderr or "").strip()
+    return value.splitlines()[0][:120] if value else None
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -1319,14 +1334,31 @@ async def _run_attempt(
                     # sequence instead of continuing the count.
                     capacity_retries = 0
                     quota_retries = 0
-                    if retry_number < settings.authoring_attempt_retry_count and error.code in {
-                        "acp_request_failed", "wall_timeout",
-                    }:
+                    budget = int(settings.authoring_attempt_retry_count)
+                    if error.code in {"acp_request_failed", "wall_timeout"} and (
+                        budget < 0 or retry_number < budget
+                    ):
                         retry_number += 1
+                        # The provider layer raises acp_request_failed from a
+                        # bare ``raise ... from error``, so the underlying mcode
+                        # message never reached the log. Every retry then
+                        # looked identical and undiagnosable; record the
+                        # original text so a recurring failure is actionable.
+                        cause = error.__cause__ or error
+                        detail = f"{type(cause).__name__}: {cause}"[:400]
+                        # A transient transport failure recovers on its own
+                        # given a little time, so space retries out instead of
+                        # re-firing the same request immediately. The ramp
+                        # mirrors the capacity backoff schedule.
+                        delay = capacity_backoff.capacity_retry_delay(retry_number)
+                        if retry_number > 1:
+                            await asyncio.sleep(min(delay, 30.0))
                         await record_retry(
                             retry_number,
                             error.code,
-                            retry_limit=settings.authoring_attempt_retry_count,
+                            delay_seconds=float(delay),
+                            retry_limit=None if budget < 0 else budget,
+                            details={"cause": detail} if detail else None,
                         )
                         continue
                     lines, line_count, byte_count, truncated = collector.finish()
@@ -1355,7 +1387,13 @@ async def _run_attempt(
                 # same-session continuation, with one aggregate deadline, so
                 # exhausted turns cannot occupy a lane for the global retry
                 # budget or race the next round indefinitely.
-                zcode_retry_limit = min(1, max(0, int(settings.authoring_attempt_retry_count)))
+                # Deliberately capped at one even when the transport budget is
+                # unbounded: a single aggregate deadline already bounds this
+                # path, and an unbounded count here would let a broken session
+                # hold the lane for the whole cap.
+                zcode_retry_limit = 0 if int(settings.authoring_attempt_retry_count) < 0 else min(
+                    1, max(0, int(settings.authoring_attempt_retry_count))
+                )
                 zcode_attempt_cap_seconds = max(
                     300.0,
                     float(getattr(settings, "zcode_attempt_hard_cap_seconds", 14400)),
@@ -1517,7 +1555,12 @@ async def _run_attempt(
                 # Arena adds at most one same-session continuation, with one
                 # aggregate deadline, so a failing turn cannot occupy a lane
                 # for the whole global retry budget.
-                mimo_retry_limit = min(1, max(0, int(settings.authoring_attempt_retry_count)))
+                # One same-session continuation, even under an unbounded
+                # transport budget: the aggregate deadline bounds this path and
+                # MiMo owns its own session lifetime.
+                mimo_retry_limit = 0 if int(settings.authoring_attempt_retry_count) < 0 else min(
+                    1, max(0, int(settings.authoring_attempt_retry_count))
+                )
                 mimo_attempt_cap_seconds = max(
                     300.0,
                     float(getattr(settings, "mimo_attempt_hard_cap_seconds", 14400)),
@@ -1664,10 +1707,17 @@ async def _run_attempt(
                 prompt_sent = False
                 turn = final_seq = None
                 trace: list[dict] = []
-                # One reconnect pass: the dsh web service is disposable (its
+                attempt_started = time.monotonic()
+                # Reconnect passes: the dsh web service is disposable (its
                 # sessions persist on disk), so a dead service is respawned and
                 # the same conversation continues instead of failing the round.
-                for reconnect in range(2):
+                # More than one pass is required in practice: when a burst of
+                # lanes hits the same dead service they all respawn at once, and
+                # the losers fail their first reconnect with EADDRINUSE against
+                # the winner that is still binding its port. One pass turned a
+                # single service death into N target failures.
+                reconnect_limit = max(1, int(os.environ.get("ARENA_DSH_RECONNECT_LIMIT", "4")))
+                for reconnect in range(reconnect_limit + 1):
                     try:
                         if client is None:
                             client = await dsh_web.dsh_web_client(binary=binary or "dsh")
@@ -1699,10 +1749,20 @@ async def _run_attempt(
                         trace = await client.read_trace(session_id, final_seq, since_seq)
                         break
                     except dsh_web.DshWebError as error:
-                        if reconnect == 0 and error.code in {
+                        if reconnect < reconnect_limit and error.code in {
                             "service_unreachable", "service_not_running", "service_unauthorized",
                         }:
                             client = None
+                            write_full_log(json.dumps({
+                                "type": "arena_dsh_error",
+                                "reconnect_number": reconnect + 1,
+                                "reconnect_limit": reconnect_limit,
+                                "reason": error.code,
+                                "message": str(error)[:800],
+                            }, ensure_ascii=False))
+                            # Back off so the winning lane finishes binding the
+                            # port before the rest try to spawn or adopt.
+                            await asyncio.sleep(min(2.0 * (reconnect + 1), 10.0))
                             continue
                         raise AuthoringExecutionError(error.code) from error
                     except asyncio.CancelledError:
@@ -1710,6 +1770,7 @@ async def _run_attempt(
                             await client.cancel(session_id)
                         raise
                 assert turn is not None and final_seq is not None
+                elapsed_seconds = round(time.monotonic() - attempt_started, 3)
                 for entry in trace:
                     write_full_log(json.dumps({"type": "arena_dsh_trace", **entry}, ensure_ascii=False))
                 write_full_log(json.dumps({
@@ -1717,7 +1778,23 @@ async def _run_attempt(
                     "session_id": session_id,
                     "preset": preset,
                     "seq": final_seq,
+                    "round_position": round_position,
                     "reason": turn.reason,
+                    "elapsed_seconds": elapsed_seconds,
+                    "model": {
+                        "provider": selected_model_provider,
+                        "id": selected_model_id,
+                    },
+                }, ensure_ascii=False))
+                # What dsh is actually running with: preset variant, model id,
+                # context window and reasoning effort. Read from dsh's own
+                # dump-config rather than inferred, so the benchmark record
+                # states the effective configuration instead of what we hoped
+                # was configured.
+                write_full_log(json.dumps({
+                    "type": "arena_dsh_service_config",
+                    "binary_version": _dsh_binary_version(binary or "dsh"),
+                    "config": dsh_web.describe_service_config(binary or "dsh"),
                 }, ensure_ascii=False))
                 text = turn.text
                 log_lines = [text] if text else []

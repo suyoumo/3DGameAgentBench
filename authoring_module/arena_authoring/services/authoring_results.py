@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import uuid
@@ -37,6 +38,75 @@ def result_path(target: AuthoringBatchTarget) -> Path:
         / _component(target.adapter_id)
         / target.batch_id
     ).resolve()
+
+
+def _elapsed_and_config(log_paths: list[Path]) -> tuple[dict[int, float], dict | None]:
+    """Collect per-round wall time and the harness's own effective config.
+
+    Read back out of the attempt logs the runner already writes, so no harness
+    needs a new reporting hook: ``arena_dsh_turn`` carries the elapsed seconds
+    and the model actually selected, ``arena_dsh_service_config`` carries the
+    resolved dsh generation config (context window, reasoning effort, max
+    tokens, preset variant, binary version). A game that never reached a turn
+    still reports whatever the lane knew, and ``None`` means "not captured".
+    """
+    elapsed: dict[int, float] = {}
+    config: dict | None = None
+    for log_path in log_paths:
+        try:
+            lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            kind = event.get("type")
+            if kind == "arena_dsh_turn":
+                seconds = event.get("elapsed_seconds")
+                if type(seconds) in {int, float}:
+                    position = int(event.get("round_position") or 0)
+                    elapsed[position] = max(elapsed.get(position, 0.0), float(seconds))
+                if config is None:
+                    config = {
+                        "preset": event.get("preset"),
+                        "model": event.get("model"),
+                        "status": "reported",
+                    }
+            elif kind == "arena_dsh_service_config" and isinstance(event.get("config"), dict):
+                reported = dict(event["config"])
+                if config is None:
+                    config = {}
+                config.setdefault("preset", None)
+                config["binary_version"] = event.get("binary_version")
+                config["service"] = reported
+    return elapsed, config
+
+
+def _harness_run(elapsed_by_round: dict[int, float], snapshot: dict | None) -> dict:
+    """The adapter's own view of itself, for the run record.
+
+    Taken from the lane snapshot rather than by asking the harness, because the
+    snapshot is the arena's own record of what it dispatched and therefore does
+    not depend on any harness keeping a stable reporting interface.
+    """
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
+    elapsed_by_round = elapsed_by_round if isinstance(elapsed_by_round, dict) else {}
+    return {
+        "execution_mode": snapshot.get("execution_mode"),
+        "display_name": snapshot.get("display_name"),
+        "binary": snapshot.get("binary"),
+        "binary_version": (snapshot.get("probe") or {}).get("version"),
+        "provider": snapshot.get("selected_model_provider"),
+        "model": snapshot.get("selected_model_id"),
+        "dsh_preset": snapshot.get("dsh_preset"),
+        "acp_model_id": snapshot.get("acp_model_id"),
+        "acp_thought_level": snapshot.get("acp_thought_level"),
+        "elapsed_seconds_by_round": {key: round(value, 3) for key, value in sorted(elapsed_by_round.items())},
+    }
 
 
 def _continuity(log_path: Path) -> list[dict]:
@@ -83,8 +153,14 @@ async def materialize_target_result(db: AsyncSession, target_id: str) -> Path | 
     temporary = destination.parent / f".{destination.name}-{uuid.uuid4().hex}.tmp"
     temporary.mkdir(parents=True)
     usage_paths = []
+    attempt_logs: list[Path] = []
+    _elapsed: dict[int, float] = {}
+    _config: dict | None = None
+    snapshot = None
     continuity = []
     completed_rounds = []
+    if lane is not None:
+        snapshot = lane.adapter_snapshot_json or None
     try:
         if lane is not None:
             lane_root = authoring_execution._lane_paths(lane.lane_set_id, lane.ordinal)[0].parent
@@ -114,6 +190,8 @@ async def materialize_target_result(db: AsyncSession, target_id: str) -> Path | 
                 shutil.copy2(usage_path, logs_destination / usage_path.name)
                 usage_paths.append(usage_path)
                 continuity.extend(_continuity(log_path))
+                attempt_logs.append(log_path)
+            _elapsed, _config = _elapsed_and_config(attempt_logs)
 
             checkpoints_destination = temporary / "checkpoints"
             checkpoints_destination.mkdir()
@@ -163,6 +241,9 @@ async def materialize_target_result(db: AsyncSession, target_id: str) -> Path | 
                 "completed_rounds": sorted(set(completed_rounds)),
                 "total_rounds": target.total_rounds,
                 "session_continuity": continuity,
+                "elapsed_seconds": round(sum(_elapsed.values()), 3),
+                "elapsed_by_round": {key: round(value, 3) for key, value in sorted(_elapsed.items())},
+                "harness_run": _harness_run(_elapsed, snapshot),
                 "token_usage": {
                     "status": usage["status"],
                     "totals": usage["totals"],
@@ -185,7 +266,19 @@ async def materialize_batch_results(db: AsyncSession, batch_id: str) -> list[Pat
     )).scalars())
     results = []
     for target in targets:
-        result = await materialize_target_result(db, target.id)
+        # Result export is bookkeeping, not the benchmark itself. A defect here
+        # used to propagate out of the batch CLI and kill the runner process,
+        # which orphaned every in-flight lane and turned one bad report into a
+        # whole batch of service_unreachable failures. Losing one target's
+        # exported directory is strictly better than losing the run.
+        try:
+            result = await materialize_target_result(db, target.id)
+        except Exception:  # noqa: BLE001 - never let reporting end the run
+            logging.getLogger(__name__).exception(
+                "result export failed for target %s (%s); continuing",
+                target.id, target.game_key,
+            )
+            continue
         if result is not None:
             results.append(result)
     return results

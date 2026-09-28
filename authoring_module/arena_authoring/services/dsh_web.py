@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import shutil
+import subprocess
 import time
 import uuid
 from pathlib import Path
@@ -25,6 +26,7 @@ from pathlib import Path
 import httpx
 
 from arena_authoring.config import settings
+from arena_authoring.services import token_usage
 from arena_authoring.services.browser import prepare_chrome_for_testing_unattended
 
 log = logging.getLogger(__name__)
@@ -32,6 +34,163 @@ log = logging.getLogger(__name__)
 READINESS_TIMEOUT_SECONDS = 120.0
 POLL_INTERVAL_SECONDS = 1.0
 RPC_TIMEOUT_SECONDS = 60.0
+
+# How deep to walk an event payload hunting for token counts. Deep enough for
+# dsh's current data.stream[].chunk.usage shape, shallow enough that a large
+# page of message text cannot turn the scan into real work.
+_USAGE_SEARCH_DEPTH = 6
+
+
+def _extract_token_usage(payload: object, _depth: int = 0) -> dict | None:
+    """Return a token-usage record from an arbitrary dsh event payload.
+
+    Deliberately structure-agnostic. dsh reshapes its session events between
+    releases and has already moved token counts between at least three places
+    (``data.usage``, ``data.chunk.usage``, ``data.stream[].chunk.usage``), so
+    keying off a literal event type or a fixed path would mean re-adapting the
+    runner after every dsh upgrade. This walks the payload instead and returns
+    the first mapping that actually carries token counts, handed over
+    untouched; :func:`token_usage.normalize_usage` already understands every
+    spelling the known providers use.
+
+    A payload we do not understand yields ``None``, and the caller then falls
+    back to the text estimator — the honest outcome rather than a guess.
+    """
+    if _depth > _USAGE_SEARCH_DEPTH:
+        return None
+    if isinstance(payload, dict):
+        for field, aliases in token_usage.ALIASES.items():
+            for alias in aliases:
+                value = payload.get(alias)
+                if type(value) is int and value >= 0:
+                    return {
+                        key: item for key, item in payload.items()
+                        if type(item) is int and item >= 0
+                    }
+        for value in payload.values():
+            found = _extract_token_usage(value, _depth + 1)
+            if found is not None:
+                return found
+    elif isinstance(payload, list):
+        for item in payload:
+            found = _extract_token_usage(item, _depth + 1)
+            if found is not None:
+                return found
+    return None
+
+
+def _permissive_yaml(text: str):
+    """Parse dsh's ``--dump-config`` YAML, tolerating its ``!!js`` expressions.
+
+    dsh emits a few values as JavaScript source (``disabled: !!js '!ctx.get(...)'``).
+    They are irrelevant to what the benchmark records, so they are decoded as
+    an opaque string instead of aborting the whole parse.
+    """
+    import yaml
+
+    class _Loader(yaml.SafeLoader):
+        pass
+
+    _Loader.add_multi_constructor("tag:yaml.org,2002:js", lambda loader, suffix, node: loader.construct_scalar(node))
+    _Loader.add_multi_constructor("!!js", lambda loader, suffix, node: loader.construct_scalar(node))
+    return yaml.load(text, Loader=_Loader)
+
+
+def describe_service_config(binary: str = "dsh") -> dict:
+    """Capture dsh's *effective* generation config for the benchmark record.
+
+    Read through dsh's documented ``--dump-config`` CLI rather than its session
+    events, so this stays correct across dsh releases: the interface is a
+    command-line contract, whereas event names and payload shapes are internal
+    details that change without notice. The raw dump is kept alongside the
+    parsed summary so a future reader can see exactly what dsh reported even if
+    a key moves.
+
+    Never raises — a benchmark record is not worth failing a round over.
+    """
+    resolved = shutil.which(binary) or binary
+    env = {
+        name: os.environ[name]
+        for name in ("PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "DSH_HOME")
+        if name in os.environ
+    }
+    if "DSH_HOME" not in env:
+        env["DSH_HOME"] = str(_manager.home)
+    try:
+        completed = subprocess.run(
+            [resolved, "--profile", "web", "--dump-config"],
+            capture_output=True, text=True, timeout=60, env=env, check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        return {"status": "unavailable", "reason": str(error)[:300]}
+    raw = completed.stdout or ""
+    if completed.returncode != 0 or not raw.strip():
+        return {
+            "status": "unavailable",
+            "reason": (completed.stderr or "empty dump-config output")[:300],
+        }
+    try:
+        entries = _permissive_yaml(raw)
+    except Exception as error:  # noqa: BLE001 - a parse miss must not fail a round
+        return {"status": "unparsed", "reason": str(error)[:300], "raw_bytes": len(raw)}
+    if not isinstance(entries, list):
+        return {"status": "unparsed", "reason": "dump-config is not a plugin list", "raw_bytes": len(raw)}
+
+    def entry_with(marker: str) -> dict:
+        for item in entries:
+            if isinstance(item, dict) and marker in str(item.get("id", "")) or (
+                isinstance(item, dict) and marker in str(item.get("name", ""))
+            ):
+                return item
+        return {}
+
+    default_model = entry_with("agent-default-model").get("config") or {}
+    llm = entry_with("llm-deepseek").get("config") or {}
+    model_id = default_model.get("model")
+    declared = {
+        item.get("id"): item for item in llm.get("models", []) if isinstance(item, dict)
+    }
+    return {
+        "status": "reported",
+        "source": "dsh --profile web --dump-config",
+        "default_model": {
+            "provider": default_model.get("provider"),
+            "model": model_id,
+            "reasoning_effort": default_model.get("reasoningEffort"),
+        },
+        "llm": {
+            "base_url_host": _url_host(llm.get("baseURL")),
+            "thinking": llm.get("thinking"),
+            "reasoning_effort": llm.get("reasoningEffort"),
+            "max_tokens": llm.get("maxTokens"),
+            "default_context_window": llm.get("defaultContextWindow"),
+            "stream_idle_timeout_ms": llm.get("streamIdleTimeoutMs"),
+            "api_key_env": llm.get("apiKeyEnv"),
+        },
+        "selected_model": {
+            "id": model_id,
+            "name": (declared.get(model_id) or {}).get("name"),
+            "context_window": (declared.get(model_id) or {}).get("contextWindow"),
+            "input_modalities": (declared.get(model_id) or {}).get("inputModalities"),
+        },
+        "declared_models": [
+            {
+                "id": key,
+                "name": value.get("name"),
+                "context_window": value.get("contextWindow"),
+            }
+            for key, value in sorted(declared.items())
+        ],
+    }
+
+
+def _url_host(value: object) -> str | None:
+    """Host of a configured base URL, so the record never stores a full URL."""
+    if not isinstance(value, str) or "://" not in value:
+        return None
+    from urllib.parse import urlsplit
+
+    return urlsplit(value).hostname
 
 
 class DshWebError(RuntimeError):
@@ -308,6 +467,17 @@ class DshWebClient:
                     "event": "turn_end",
                     "reason": data.get("reason", {}).get("kind"),
                 })
+            # Token usage is discovered by shape, not by event name, so a dsh
+            # upgrade that renames or re-homes the usage event keeps working.
+            usage = _extract_token_usage(data)
+            if usage is not None and event_type not in {"tool/result"}:
+                trace.append({
+                    "seq": seq,
+                    "event": "usage",
+                    "turn": data.get("turn"),
+                    "step": data.get("step"),
+                    "usage": usage,
+                })
         trace.sort(key=lambda entry: entry["seq"])
         if value.get("hasMore"):
             trace.append({"event": "trace_truncated", "note": "older records beyond one page were not pulled"})
@@ -396,6 +566,14 @@ class _DshWebServiceManager:
         if await self._probe(client):
             return client
         await client._http.aclose()
+        # The record names a service that no longer answers. Leaving it in
+        # place makes every later lane re-probe a dead port and then race to
+        # spawn, and the ones that lose the port race fail the round with
+        # service_unreachable even though a healthy service came up seconds
+        # later. Retire the record so the next caller spawns (or adopts the
+        # fresh one) deterministically.
+        with contextlib.suppress(OSError):
+            state_path.replace(state_path.with_name(f".arena-web-state-stale-{uuid.uuid4().hex}.json"))
         return None
 
     async def _spawn_service(self, binary: str) -> DshWebClient:
@@ -408,7 +586,8 @@ class _DshWebServiceManager:
             name: os.environ[name]
             for name in (
                 "PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR",
-                "DEEPSEEK_API_KEY", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+                "DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL",
+                "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
                 "http_proxy", "https_proxy", "no_proxy",
                 "NODE_EXTRA_CA_CERTS", "NODE_USE_ENV_PROXY", "SSL_CERT_FILE",
             )
@@ -427,6 +606,12 @@ class _DshWebServiceManager:
                 stderr=handle,
                 env=env,
                 cwd=str(settings.data_dir.resolve()),
+                # Own session: the shared web service outlives individual
+                # lanes, so it must not sit in the arena process group where a
+                # per-round tree reap (owned_process terminates whole groups)
+                # could take the service down with it — one dead service takes
+                # every in-flight lane to service_unreachable.
+                start_new_session=True,
             )
             token = await self._await_token(process, port)
             if token is None:
