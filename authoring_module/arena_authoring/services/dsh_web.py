@@ -35,6 +35,11 @@ READINESS_TIMEOUT_SECONDS = 120.0
 POLL_INTERVAL_SECONDS = 1.0
 RPC_TIMEOUT_SECONDS = 60.0
 
+# The trace row name that carries one request's real token counts.  token_usage
+# mirrors this name (it stays a leaf module and does not import us); a test asserts
+# the two stay equal.
+USAGE_TRACE_EVENT = "usage"
+
 # How deep to walk an event payload hunting for token counts. Deep enough for
 # dsh's current data.stream[].chunk.usage shape, shallow enough that a large
 # page of message text cannot turn the scan into real work.
@@ -473,7 +478,7 @@ class DshWebClient:
             if usage is not None and event_type not in {"tool/result"}:
                 trace.append({
                     "seq": seq,
-                    "event": "usage",
+                    "event": USAGE_TRACE_EVENT,
                     "turn": data.get("turn"),
                     "step": data.get("step"),
                     "usage": usage,
