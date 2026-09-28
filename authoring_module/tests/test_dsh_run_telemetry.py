@@ -132,6 +132,58 @@ class TestExportReportsRealUsage:
         assert written["totals"]["output_tokens"] == 14011
         assert written["totals"]["cached_input_tokens"] == 512
 
+    def test_the_step_usage_rows_dsh_actually_writes_are_recorded(self, tmp_path):
+        """``read_trace`` labels each step's usage row ``event="usage"``.
+
+        Regression: the exporter recognised only ``turn.completed`` on an
+        ``arena_dsh_trace`` row, so every row the runner actually produced was
+        dropped and each round fell back to the text estimate — the archived
+        ``token-usage.json`` said ``estimated`` with ``output_tokens`` 0 even
+        though the real counts were sitting in the attempt log.
+        """
+        log = tmp_path / "attempt.jsonl"
+        usage = dsh_web._extract_token_usage(_DEEPSEEK_NESTED["data"])
+        log.write_text("\n".join([
+            json.dumps({"type": "arena_user_message", "content": "go"}),
+            json.dumps({"type": "arena_dsh_trace", "seq": 1,
+                        "event": dsh_web.USAGE_TRACE_EVENT, "usage": usage}),
+        ]), encoding="utf-8")
+
+        written = json.loads(token_usage.export_token_usage(log).read_text())
+
+        assert written["status"] == "reported"
+        assert written["totals"]["input_tokens"] == 1574
+        assert written["totals"]["cached_input_tokens"] == 512
+        assert written["records"][0]["source"] == dsh_web.USAGE_TRACE_EVENT
+
+    def test_step_usage_rows_accumulate_across_a_turn(self, tmp_path):
+        """One turn writes many step rows; the attempt total is their sum."""
+        log = tmp_path / "attempt.jsonl"
+        usage = dsh_web._extract_token_usage(_DEEPSEEK_NESTED["data"])
+        log.write_text("\n".join([
+            json.dumps({"type": "arena_dsh_trace", "seq": seq,
+                        "event": dsh_web.USAGE_TRACE_EVENT, "usage": usage})
+            for seq in (1, 2, 3)
+        ]), encoding="utf-8")
+
+        written = json.loads(token_usage.export_token_usage(log).read_text())
+
+        assert written["status"] == "reported"
+        assert written["totals"]["input_tokens"] == 3 * 1574
+        assert written["totals"]["output_tokens"] == 3 * 14011
+
+    def test_an_unknown_trace_row_is_still_ignored(self, tmp_path):
+        """Only the known step row opens the gate; other names stay ignored."""
+        log = tmp_path / "attempt.jsonl"
+        log.write_text(json.dumps({
+            "type": "arena_dsh_trace", "seq": 1, "event": "something_else",
+            "usage": {"input_tokens": 10, "output_tokens": 3},
+        }), encoding="utf-8")
+
+        written = json.loads(token_usage.export_token_usage(log).read_text())
+
+        assert written["status"] != "reported"
+
 
 # --- run record ----------------------------------------------------------
 

@@ -17,6 +17,9 @@ TERMINAL_TRACE_EVENTS = {
     "arena_mimo_trace": frozenset({"turn.completed", "turn.failed"}) | MIMO_TERMINAL_EVENTS,
 }
 
+# The row name dsh_web labels each step's real usage with.  Mirrored rather than
+# imported for the same reason as the set above; a test asserts they stay equal.
+DSH_USAGE_EVENT = "usage"
 
 ALIASES = {
     "input_tokens": ("input_tokens", "inputTokens", "prompt_tokens", "promptTokenCount"),
@@ -136,7 +139,19 @@ def export_token_usage(log_path: Path, **metadata) -> Path:
                 continue
             raw = event.get("usage")
             if kind in TERMINAL_TRACE_EVENTS:
-                if event.get("event") not in TERMINAL_TRACE_EVENTS[kind]:
+                name = event.get("event")
+                if name == DSH_USAGE_EVENT and kind == "arena_dsh_trace":
+                    # dsh_web records the real per-step usage as ``event="usage"``
+                    # rows (see dsh_web._extract_token_usage).  Recognising only
+                    # terminal events dropped every one of them and made each
+                    # round fall back to the text estimate.  Everything else on a
+                    # trace row must stay ignored, so this is name-gated rather
+                    # than shape-gated.
+                    counts = normalize_usage(raw) if isinstance(raw, dict) else {}
+                    if any(value is not None for value in counts.values()):
+                        records.append({"source": name, **counts})
+                    continue
+                if name not in TERMINAL_TRACE_EVENTS[kind]:
                     continue
                 if isinstance(raw, str):
                     try:
