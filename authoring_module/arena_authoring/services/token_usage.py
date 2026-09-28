@@ -22,9 +22,18 @@ ALIASES = {
     "input_tokens": ("input_tokens", "inputTokens", "prompt_tokens", "promptTokenCount"),
     "output_tokens": ("output_tokens", "outputTokens", "completion_tokens", "candidatesTokenCount"),
     "total_tokens": ("total_tokens", "totalTokens", "totalTokenCount"),
-    "cached_input_tokens": ("cached_input_tokens", "cachedReadTokens", "cache_read_input_tokens"),
-    "cache_write_tokens": ("cachedWriteTokens", "cache_creation_input_tokens"),
-    "reasoning_tokens": ("reasoning_tokens", "thoughtTokens", "thoughtsTokenCount"),
+    # Anthropic reports "cached*"; DeepSeek (and the gateway in front of it)
+    # reports "cache*". Both spellings have to be listed or a DeepSeek round
+    # silently reports cached_input_tokens/cache_write_tokens as null.
+    "cached_input_tokens": (
+        "cached_input_tokens", "cachedReadTokens", "cacheReadTokens", "cache_read_input_tokens",
+    ),
+    "cache_write_tokens": (
+        "cachedWriteTokens", "cacheWriteTokens", "cache_creation_input_tokens",
+    ),
+    "reasoning_tokens": (
+        "reasoning_tokens", "reasoningTokens", "thoughtTokens", "thoughtsTokenCount",
+    ),
 }
 
 

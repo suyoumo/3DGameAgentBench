@@ -346,6 +346,20 @@ AUTHORING_ADAPTER_SETUP_GUIDES: dict[str, AuthoringAdapterSetupGuide] = {
             "Arena 不会启动或关闭 MiMo Desktop；它是用户拥有的应用。",
         ),
     ),
+    "minimaxcli": AuthoringAdapterSetupGuide(
+        harness_label="MiniMax Code (mcode)",
+        install_commands=("npm install -g @minimax-ai/code",),
+        configuration_steps=(
+            "运行 mcode login 登录 MiniMax 账号（OAuth 托管登录，凭据保存在 ~/.minimax）。",
+            "mcode provider list 应显示 minimax_oauth 为 active。",
+            "跑题通过 mcode acp（Agent Client Protocol）无人值守执行，会话权限为完全访问。",
+        ),
+        verification_commands=("mcode --version",),
+        notes=(
+            "思考强度由 Arena 经 ACP 设为 max（thinkingEffort）。",
+            "模型上下文由所选模型决定（MiniMax-M3.1-Flash-Preview 为 1M）。",
+        ),
+    ),
 }
 
 
@@ -786,6 +800,30 @@ HARNESS_DEFINITIONS: tuple[HarnessDefinition, ...] = (
         authoring=_mimo_session_profile("mimo-x-flash-preview"),
         capabilities={"filesystem": True, "network": True},
     ),
+    HarnessDefinition(
+        id="mimo+mimo-v2.6-pro",
+        display_name="MiMo Desktop + MiMo-V2.6-Pro",
+        binary=MIMO_ADAPTER_BINARY,
+        evaluation=None,
+        authoring=_mimo_session_profile("mimo-v2.6-pro"),
+        capabilities={"filesystem": True, "network": True},
+    ),
+    _definition(
+        "minimaxcli+minimax-m3.1-flash-preview",
+        "MiniMax CLI + MiniMax-M3.1-Flash-Preview",
+        "mcode",
+        ("exec", "--permission", "full", "-m", "minimax/MiniMax-M3.1-Flash-Preview"),
+        "argv_append",
+        # mcode exposes ACP config options "model" and "thinkingEffort"; the
+        # ":thinking" model variant keeps reasoning forced on and thought_level
+        # "max" is the required benchmark effort (same policy as kimi).
+        authoring=_acp_profile(
+            ("acp",),
+            "m:minimax:MiniMax-M3.1-Flash-Preview:v:thinking",
+            policy="local-trusted-acp-mcode",
+            thought_level="max",
+        ),
+    ),
 )
 
 
@@ -1002,7 +1040,13 @@ class Settings(BaseSettings):
     # Seconds an authoring harness may remain without assistant-output activity.
     authoring_attempt_wall_timeout_seconds: int = Field(default=3600, ge=1, le=86400)
     # Automatic continuation attempts after a transient harness interruption.
-    authoring_attempt_retry_count: int = Field(default=3, ge=0, le=10)
+    # -1 means "keep retrying until the round succeeds or the run is cancelled".
+    # A bounded budget turns one flaky session into a failed round that has to
+    # be re-run by hand; these errors are transient by nature (a dropped ACP
+    # request, a provider that was briefly at capacity), so the round is worth
+    # more than the retry counter. Set a finite value to opt back into the
+    # bounded behaviour.
+    authoring_attempt_retry_count: int = Field(default=-1, ge=-1, le=10)
     # Kimi quota recovery: seconds to wait after both kimicode failover keys
     # are marked exhausted, and how many such wait cycles one attempt may
     # spend before it terminally fails (the supervisor reschedules the same

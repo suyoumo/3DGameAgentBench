@@ -160,6 +160,26 @@ uv run arena-authoring-batch import "C:\游戏题目" --harness codex+gpt-6-astr
 | `--through-round N` | 每个游戏只跑到第 N 轮；不能超过任一所选游戏的轮数；省略则跑完。 |
 | `-h` / `--help` | 查看命令帮助。 |
 
+#### 倒序排队（`ARENA_GAME_ORDER`）
+
+默认按目录名升序排队（`T001`、`T003` … `U046`）。大批次跑不完时，升序会让每次
+重新导入都先重排 `T001`，尾部题目一直排不上。设置环境变量可反转排队顺序，把
+剩余预算用在尾部：
+
+```bash
+ARENA_GAME_ORDER=reverse uv run arena-authoring-batch import "<数据集>" \
+  --harness mimo+mimo-v2.6-pro --concurrency 10
+```
+
+| 值 | 排队顺序 |
+| --- | --- |
+| `asc`（默认，未设置或无法识别的值） | `T001` → `U046` |
+| `desc` / `reverse` | `U046` → `T001` |
+
+**只影响排队顺序**，不影响选中哪些游戏、也不改变单题的扫描结果与产物格式。
+无法识别的值静默回退到升序。`--game` 与本变量同时使用时，以 `--game` 选中的
+集合为准，顺序仍由本变量决定。
+
 ### 查看状态和停止任务
 
 启动时会输出 Batch ID，将下面的 `BATCH_ID` 替换为该值：
@@ -193,6 +213,69 @@ CLI 最终汇总替代中间消息计数，重试调用的消耗累计。未返�
 
 GPT-6 的 Harness ID 为 `codex+gpt-6-astra`，使用模型 `gpt-6-astra`。
 造题器统一显示 Codex，内部使用 ACP；旧 `codex-acp+…` ID 继续兼容。
+
+## 产物目录契约
+
+用 `arena-authoring-batch import` 跑题，产物目录**由跑题器自动生成，不需要手工整理**。
+每个「题目 × Harness × 批次」三元组对应一个目录：
+
+```
+OUTPUT_DATA/<题目>/<harness-id>/<batch-id>/
+├── run.json                              # 运行元信息：状态、错误码、轮次、耗时、模型与配置
+├── token-usage.json                      # 整题 token 汇总
+├── checkpoints/
+│   ├── cp1/game/                         # 第 1 轮结束时冻结的完整工作区
+│   └── cp2/game/                         # 第 N 轮同上，不可变
+├── logs/
+│   ├── round-01-attempt-01-<uuid>.jsonl  # 该轮完整对话、工具调用与 trace
+│   └── attempt-<uuid>.usage.json         # 该轮 token 明细
+└── final/game/                           # 最终工作区（含交付的 index.html）
+```
+
+`run.json` 记录每题的完整可追溯信息：
+
+```json
+{
+  "schema_version": 1,
+  "game_name": "U003",
+  "adapter_id": "deepseek-harness+model-947f03b3c9d15a63",
+  "status": "failed",
+  "error_code": "process_failed",
+  "completed_rounds": [],
+  "total_rounds": 6,
+  "elapsed_seconds": 1832.44,
+  "elapsed_by_round": { "1": 1832.44 },
+  "harness_run": {
+    "execution_mode": "dsh_session",
+    "binary": "dsh",
+    "binary_version": "0.1.7-rc.2",
+    "provider": "deepseek-official",
+    "model": "deepseek-v4-flash",
+    "dsh_preset": "minimal",
+    "acp_thought_level": null
+  },
+  "token_usage": { "status": "reported", "totals": { "input_tokens": 1574 } }
+}
+```
+
+- `harness_run` 说明**这次到底跑的是什么**：执行模式、CLI 二进制与版本、模型
+  provider 与 id、preset 变体（如 dsh 的 `minimal` / `standard`）、ACP 思考档位。
+  它取自 lane 快照与 harness 自身的生效配置，不是人工填写的。
+- `elapsed_seconds` 是整题墙钟耗时，`elapsed_by_round` 按轮次拆分。
+- `token_usage.status`：`reported` 表示后端返回了真实用量；`estimated` 表示后端未
+  返回、由本地按文本估算；`unavailable` 表示无法统计。三者不可混为一谈。
+
+**导出时机**：`run.json` / `token-usage.json` / `checkpoints` / `final` 在**整个批次结束
+时**统一写入（`cli.py` 在 `import` 返回前调用 `materialize_batch_results`），不是每轮
+实时落盘。中途拷贝 `OUTPUT_DATA` 会拿到不完整目录。中途的实时产物在
+`sandbox/authoring-lanes/<lane-set>/lane-N/workspace/index.html`。
+
+以下情况会产生「看起来不像这个格式」的目录，请对照排查：
+
+- 没有用 `arena-authoring-batch import`，而是在 Web UI 里单题执行或直接调 CLI；
+- 批次尚未结束就拷走了 `OUTPUT_DATA`；
+- 只拷了 `workspace/index.html`，没拷 `OUTPUT_DATA/`（前者是工作区，不是交付目录）；
+- 把不同批次/不同 Harness 的目录混在一起比较（`batch-id` 段不同即为不同批次）。
 
 ## 多轮产物契约
 
