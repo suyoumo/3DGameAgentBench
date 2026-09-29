@@ -36,10 +36,14 @@ def _serve_workspace(workspace: Path):
 async def validate_workspace(
     workspace: Path,
     *,
-    # A published 130-230 KB single-file 3D game builds its whole scene on the
-    # main thread and needs 12-16s to fire ``load`` on a loaded host, so a 10s
-    # budget rejected finished, working games as ``browser_startup_failed``.
-    timeout_ms: int = 30_000,
+    # A published 130-370 KB single-file 3D game builds its whole scene on the
+    # main thread before ``load`` fires.  Measured on a loaded host (7 lanes at
+    # once) the same artefact ranged from 0.2s to 18s, and the biggest games need
+    # more still: a 10s budget rejected finished, working games as
+    # ``browser_startup_failed``, and 30s still failed one 7k-line round.  Keep a
+    # generous multiple of the worst observed build so machine load decides
+    # nothing about publication.
+    timeout_ms: int = 60_000,
     settle_ms: int = 750,
 ) -> None:
     """Load index.html in Chromium and reject startup, local-load, or external-network errors."""
