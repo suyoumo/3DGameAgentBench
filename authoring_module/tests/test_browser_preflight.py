@@ -53,6 +53,21 @@ class BrowserPreflightTests(unittest.TestCase):
             ):
                 asyncio.run(browser_preflight.validate_workspace(workspace, settle_ms=100))
 
+    def test_a_slow_but_working_scene_build_is_not_rejected(self):
+        """A big single-file game builds its scene on the main thread before ``load``.
+
+        Published 130-230 KB games legitimately need 12-16s on a loaded host.  A
+        10s budget rejected them as ``browser_startup_failed`` even though they
+        rendered fine, so the page-load budget has to cover that build.
+        """
+        self._validate(
+            "<!doctype html><canvas id='game'></canvas><script>"
+            "const deadline = performance.now() + 11500;"
+            "while (performance.now() < deadline) {}"
+            "document.querySelector('#game').dataset.ready = 'yes';"
+            "</script>"
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

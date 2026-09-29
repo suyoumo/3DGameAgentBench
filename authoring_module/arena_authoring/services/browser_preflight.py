@@ -36,7 +36,10 @@ def _serve_workspace(workspace: Path):
 async def validate_workspace(
     workspace: Path,
     *,
-    timeout_ms: int = 10_000,
+    # A published 130-230 KB single-file 3D game builds its whole scene on the
+    # main thread and needs 12-16s to fire ``load`` on a loaded host, so a 10s
+    # budget rejected finished, working games as ``browser_startup_failed``.
+    timeout_ms: int = 30_000,
     settle_ms: int = 750,
 ) -> None:
     """Load index.html in Chromium and reject startup, local-load, or external-network errors."""
