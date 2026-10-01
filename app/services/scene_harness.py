@@ -302,7 +302,7 @@ def source_bundle(source_dir: Path, entry: str):
 
 
 async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeout: int,
-                      scenario_ids=None):
+                      scenario_ids=None, *, data_only=False):
     """Pure model worker: supply source/evidence as data; no shell access needed."""
     spec = get_harness_spec(harness_id)
     if not spec or spec.binary != "codex":
@@ -314,9 +314,13 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
     model = args[args.index("-m") + 1]
     output = work / f"{name}.json"
     request = json.loads((work / "request.json").read_text(encoding="utf-8"))
-    source_dir = (work / "source").resolve()
-    sources, omitted = source_bundle(source_dir, request["entry"])
-    material = {"request.json": request,
+    material = {"request.json": request}
+    if data_only and (scenario_ids is not None or name == "judgment"):
+        raise ValueError("data-only calls cannot request game judgment")
+    if not data_only:
+        source_dir = (work / "source").resolve()
+        sources, omitted = source_bundle(source_dir, request["entry"])
+        material.update({
                 "driver_contract": {
                     "ms": "Only hold and wait consume ms. click/press/move/key_down/key_up/mouse_down/mouse_up/wheel ignore ms, even when the schema default is 200.",
                     "order": "For every action: perform input (hold/wait includes its delay), evaluate observe_js immediately, then await screenshot. Screenshot I/O adds unspecified real elapsed time before the next action; it is NOT a fixed 200 ms action delay.",
@@ -324,8 +328,9 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
                 },
                 "omitted_engine_libraries": [p for p, reason in omitted.items() if reason == "engine_library"],
                 "omitted_source_files": omitted,
-                "source_files": sources}
-    for filename in ("schema.json", "plan.json", "runtime.json", "interventions.json", "discovery.json"):
+                "source_files": sources})
+    filenames = ("schema.json",) if data_only else ("schema.json", "plan.json", "runtime.json", "interventions.json", "discovery.json")
+    for filename in filenames:
         if (work / filename).is_file():
             material[filename] = json.loads((work / filename).read_text(encoding="utf-8"))
     prompt += ("\nAll relevant files are supplied below as DATA. Do not call shell or other tools; "
