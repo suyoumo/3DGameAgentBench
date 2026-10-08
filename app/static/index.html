@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Three.js Arena</title>
     <link rel="stylesheet" href="/style.css?v=inline-summary-20260917">
+    <link rel="stylesheet" href="/scene_progress.css?v=1">
 </head>
 <body>
     <header>
@@ -12,6 +13,7 @@
         <nav>
             <button class="nav-btn active" data-view="create">New Eval</button>
             <button class="nav-btn" data-view="tasks">Tasks</button>
+            <button class="nav-btn" data-view="progress-plugins">进度插件</button>
             <button class="nav-btn" data-view="authoring">构建题目</button>
             <button class="nav-btn" data-view="longhorizon">长程 Long-Horizon</button>
             <button class="nav-btn" data-view="leaderboard">Leaderboard</button>
@@ -20,6 +22,24 @@
     </header>
 
     <main>
+        <section id="progress-plugins-section" class="view hidden">
+            <h2>进度控制插件</h2>
+            <p class="section-desc">已有游戏 → 自动发现阶段 → 生成跳转插件 → 逐项验证 → 手动使用。独立于 New Eval：不需要评分项，不调用评分 Judge，不生成游戏或分数。</p>
+            <form id="plugin-build-form">
+                <div class="form-group"><label for="plugin-root">游戏资源根目录（本机绝对路径）</label><input id="plugin-root" required placeholder="C:\Github\3dgamebench_tasks\Built_Games\某游戏\某模型\cp6"></div>
+                <button id="plugin-scan" type="button">扫描入口</button>
+                <div class="form-group"><label for="plugin-entry">HTML 入口</label><select id="plugin-entry" required></select></div>
+                <p class="section-desc">默认从源码发现所有有限、可继续游玩的阶段，不预设数量；分支按转换关系展示。发现阶段不等于跳转已验证。</p>
+                <details><summary>高级：手动指定目标（可选）</summary><div class="form-group"><label for="plugin-targets">留空使用自动发现；填写后改为仅构建所填目标，每行一项</label><textarea id="plugin-targets" rows="4" placeholder="留空，自动发现阶段"></textarea></div></details>
+                <div class="form-group"><label for="plugin-harness">进度控制模型（发现、生成与代码审查）</label><select id="plugin-harness" required></select></div>
+                <button id="plugin-build" type="submit" class="primary">仅构建跳转插件</button>
+                <p class="section-desc">最多自动尝试三次；逐项记录到达目标、输入响应及安装／卸载验证。只在副本注入；卸载重开原版，不保留当前战局。</p>
+            </form>
+            <p id="plugin-build-status" role="status" aria-live="polite"></p>
+            <p id="plugin-build-context" class="section-desc"></p>
+            <button id="plugin-open" type="button" hidden>打开已验证的跳转控制</button>
+            <div id="plugin-build-results"></div>
+        </section>
         <!-- Create -->
         <section id="create-section" class="view">
             <h2>New Evaluation</h2>
@@ -41,6 +61,15 @@
                 <div class="record-video-option">
                     <label for="folder-record-video"><input id="folder-record-video" name="record_video" type="checkbox" checked aria-describedby="folder-record-video-help"> 录制 Judge 评测视频</label>
                     <p id="folder-record-video-help" class="section-desc">保存原 Judge 动态评测会话的实际画面（无音频），评测后可在证据中观看。</p>
+                    <label for="folder-scene-harness"><input id="folder-scene-harness" type="checkbox"> 自动准备评测场景（实验功能，需要 Codex judge）</label>
+                    <p class="section-desc">LLM 根据评分项构造前置状态，仅操作副本。准备代码出错会作废重试，不覆盖已有结果；不提供人工调试。</p>
+                </div>
+                <div class="form-group">
+                    <label for="folder-progress-harness">进度控制模型（Harness）</label>
+                    <select id="folder-progress-harness" disabled aria-describedby="folder-progress-help">
+                        <option value="">跟随 Judge Agent（默认）</option>
+                    </select>
+                    <p id="folder-progress-help" class="section-desc">启用自动场景准备后可单独选择。用于生成和审查进度适配器；最终判分仍使用下方 Judge Agent。当前仅支持 Codex 预设。</p>
                 </div>
                 <button id="folder-start" type="button" class="primary" disabled>仅评测所选产物</button>
             </details>
@@ -261,7 +290,7 @@
         </div>
         <details id="replay-playback">
             <summary>实时回放（重新运行输入）与原始动作</summary>
-            <p class="replay-help">从头重新运行原游戏，保留原始键鼠间隔，不是录像。选择 rubric 或截图只切换证据，不跳转游戏进度，不调用 Judge 或改变分数。</p>
+            <p id="replay-method" class="replay-help">从头重新运行原游戏，保留原始键鼠间隔，不是录像。选择 rubric 或截图只切换证据，不跳转游戏进度，不调用 Judge 或改变分数。</p>
             <div class="replay-toolbar">
                 <button id="replay-start" type="button" class="primary" disabled>从头实时回放</button>
                 <button id="replay-stop" type="button" disabled>停止</button>
@@ -281,10 +310,37 @@
         </details>
     </dialog>
 
-    <script src="/app.js?v=inline-summary-20260917"></script>
-    <script src="/folder_eval.js"></script>
+    <dialog id="scene-progress" aria-labelledby="progress-title">
+        <div class="replay-header"><div><h2 id="progress-title">自动进度跳转</h2><p class="progress-help">检查自动生成的跳转目标，在游戏里继续手动体验。手动使用不调用 LLM，不修改分数。</p></div><button id="progress-close" type="button">关闭</button></div>
+        <label for="progress-attempt">适配器版本</label><select id="progress-attempt"></select>
+        <p id="progress-provenance" class="progress-warning"></p>
+        <details id="progress-rejection"><summary>查看整次评测未通过的原因</summary><p id="progress-rejection-text"></p></details>
+        <p id="progress-notice" role="status" aria-live="polite"></p>
+        <div class="progress-layout">
+            <aside><h3>可跳转场景 <span id="progress-count"></span></h3><p class="progress-help">点击场景即可跳转；每次从新页面准备，不沿用上次游玩状态。</p><nav id="progress-scenes" aria-label="自动跳转场景"></nav></aside>
+            <section id="progress-detail" hidden aria-label="场景与游戏">
+                <h3 id="progress-goal"></h3><p id="progress-criterion" class="progress-help"></p>
+                <div class="progress-toolbar"><button id="progress-jump" type="button" class="primary">跳转到此场景</button><button id="progress-focus" type="button" disabled>聚焦游戏</button><button id="progress-inspect" type="button" disabled>读取当前状态</button></div>
+                <div class="progress-toolbar"><button id="progress-install" type="button">应用 / Reapply 插件</button><button id="progress-uninstall" type="button" disabled>卸载插件 · 重载原版</button><a id="progress-plugin-download">下载插件包</a></div>
+                <p id="progress-plugin-status" class="progress-help">插件尚未应用。</p>
+                <p class="progress-help">应用只加载控制接口，不自动跳转；卸载或重新应用会重开游戏，当前战局不保留。原文件和评分不变。</p>
+                <p id="progress-controls" class="progress-help"></p>
+                <div id="progress-game"><img id="progress-reference" alt="上次验证中到达目标后的截图"><iframe id="progress-frame" title="手动体验自动跳转场景" sandbox="allow-scripts allow-pointer-lock" hidden></iframe></div>
+                <p class="progress-help">未启动时显示历史准备截图；跳转后显示可操作的游戏，不会自动执行测试动作。</p>
+                <div id="progress-changes" aria-label="本次跳转的状态变化"></div>
+                <details><summary>当前状态（点击“读取当前状态”更新）</summary><pre id="progress-current"></pre></details>
+                <details><summary>跳转前 / 跳转后完整状态</summary><div class="progress-state-pair"><pre id="progress-before"></pre><pre id="progress-after"></pre></div></details>
+                <details><summary>准备方式、校验条件与禁止干预</summary><pre id="progress-contract"></pre><a id="progress-plan" target="_blank" rel="noopener">查看原始适配器方案</a></details>
+            </section>
+        </div>
+    </dialog>
+
+    <script src="/app.js?v=progress-model-20260917"></script>
+    <script src="/folder_eval.js?v=progress-model-20260917"></script>
     <script src="/trajectory_eval.js?v=inline-summary-20260917"></script>
     <script src="/test_replay.js?v=task-items-20260917"></script>
+    <script src="/scene_progress.js?v=independent-20260918"></script>
+    <script src="/progress_plugins.js?v=discovery-20260919"></script>
     <script src="/plugin_host.js"></script>
 </body>
 </html>

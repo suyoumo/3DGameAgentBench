@@ -53,7 +53,7 @@ def summarize(rounds):
         rows = {}
         if valid:
             for row in run.get("judge_results", []):
-                if row.get("evidence_type") != "not_evaluated":
+                if row.get("evidence_type") not in {"not_evaluated", "undiscover"}:
                     rows.setdefault(row["criterion_id"], row)
         groups = {"new": item["new_ids"], "reg": item["regression_ids"],
                   "rem": list(item["absence_ids"])}

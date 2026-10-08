@@ -188,15 +188,17 @@ def test_additive_migration_preserves_old_tasks_and_is_repeatable(monkeypatch):
             async with engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
                 await conn.execute(text("ALTER TABLE eval_tasks DROP COLUMN record_video"))
+                await conn.execute(text("ALTER TABLE eval_tasks DROP COLUMN progress_harness"))
                 await conn.execute(text("INSERT INTO eval_tasks (id,prompt,judge_model,judge_harness,status,created_at,updated_at) "
                                         "VALUES ('old','keep me','judge','harness','completed',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)"))
             await database.init_db()
             await database.init_db()
             async with engine.connect() as conn:
-                row = (await conn.execute(text("SELECT prompt,record_video FROM eval_tasks WHERE id='old'"))).one()
-                assert tuple(row) == ("keep me", 1)
+                row = (await conn.execute(text("SELECT prompt,record_video,progress_harness FROM eval_tasks WHERE id='old'"))).one()
+                assert tuple(row) == ("keep me", 1, None)
                 columns = await conn.run_sync(lambda c: inspect(c).get_columns("eval_tasks"))
                 assert sum(col["name"] == "record_video" for col in columns) == 1
+                assert sum(col["name"] == "progress_harness" for col in columns) == 1
         finally:
             await engine.dispose()
     asyncio.run(scenario())

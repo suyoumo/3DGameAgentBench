@@ -5,6 +5,21 @@
     const start = document.getElementById('folder-start');
     const status = document.getElementById('folder-status');
     const list = document.getElementById('folder-entries');
+    const sceneMode = document.getElementById('folder-scene-harness');
+    const progressHarness = document.getElementById('folder-progress-harness');
+    // Share the existing harness registry and availability check; no separate model list.
+    window.renderProgressHarnesses = presets => {
+        const selected = progressHarness.value;
+        progressHarness.replaceChildren(new Option('跟随 Judge Agent（默认）', ''));
+        for (const preset of presets.filter(p => p.binary === 'codex')) {
+            const option = new Option(preset.display_name + (preset.available ? '' : '（不可用）'), preset.id);
+            option.disabled = !preset.available;
+            progressHarness.append(option);
+        }
+        progressHarness.value = Array.from(progressHarness.options).some(o => o.value === selected) ? selected : '';
+    };
+    if (typeof harnesses !== 'undefined') window.renderProgressHarnesses(harnesses);
+    sceneMode.addEventListener('change', () => { progressHarness.disabled = !sceneMode.checked; });
     let scannedRoot = null;
     let requestVersion = 0;
     const updateSelection = () => {
@@ -76,6 +91,8 @@
                 judge_model: document.getElementById('judge-model').value,
                 judge_timeout: parseInt(document.getElementById('judge-timeout').value) || 3600,
                 record_video: document.getElementById('folder-record-video').checked,
+                scene_harness: sceneMode.checked,
+                progress_harness: sceneMode.checked ? progressHarness.value || null : null,
             });
             status.textContent = '已创建目录评测任务；原目录未修改。';
             judgeLog = {}; modelOutput = {};

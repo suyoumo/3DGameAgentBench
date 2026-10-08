@@ -27,6 +27,8 @@ async def init_db():
         columns = await conn.run_sync(lambda c: {col["name"] for col in inspect(c).get_columns("eval_tasks")})
         if "record_video" not in columns:
             await conn.execute(text("ALTER TABLE eval_tasks ADD COLUMN record_video BOOLEAN NOT NULL DEFAULT 1"))
+        if "progress_harness" not in columns:
+            await conn.execute(text("ALTER TABLE eval_tasks ADD COLUMN progress_harness VARCHAR(100)"))
 
         def _create_missing_indexes(sync_conn):
             # create_all does not add indexes to tables created by earlier versions.

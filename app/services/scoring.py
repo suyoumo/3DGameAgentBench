@@ -99,7 +99,7 @@ def detect_infra_failure(text: str | None) -> tuple[str, str] | None:
 
 @dataclass
 class ScoreOutcome:
-    score: float
+    score: float | None
     passed: int
     judged: int                 # criteria with a real judgment (score denominator)
     declared: int               # criteria the suite asked about
@@ -163,6 +163,20 @@ def score_run(criteria: list[dict], results: list[dict]) -> tuple[ScoreOutcome, 
         raise JudgeUnmeasurable("no_criteria", "run has no declared criteria")
 
     rows, duplicates, unknown = dedupe_results(criteria, results)
+
+    if results and all(r.get("evidence_type") in {"scene_harness", "undiscover"} for r in results):
+        if duplicates or unknown or len(rows) != declared:
+            raise JudgeUnmeasurable("partial_verdict", "Scene evaluation must cover every original rubric exactly once")
+        measured = [r for r in rows if r["evidence_type"] != "undiscover"]
+        weights = {c["id"]: float(c.get("weight", 1)) for c in criteria}
+        import math
+        if any(not math.isfinite(w) or w <= 0 for w in weights.values()):
+            raise JudgeUnmeasurable("invalid_weights", "Rubric weights must be finite and positive")
+        total = sum(weights[r["criterion_id"]] for r in measured)
+        earned = sum(weights[r["criterion_id"]] for r in measured if r["passed"])
+        return ScoreOutcome(score=earned / total if total else None,
+                            passed=sum(r["passed"] for r in measured), judged=len(measured), declared=declared,
+                            not_evaluated=[r["criterion_id"] for r in rows if r["evidence_type"] == "undiscover"]), rows
 
     judged_rows = [r for r in rows if r.get("evidence_type") != EVIDENCE_NOT_EVALUATED]
     not_evaluated = [r["criterion_id"] for r in rows if r.get("evidence_type") == EVIDENCE_NOT_EVALUATED]

@@ -446,6 +446,7 @@ async def _task_to_response(task: EvalTask, db: AsyncSession) -> EvalTaskRespons
         id=task.id, prompt=task.prompt, display_title=task.display_title,
         judge_model=task.judge_model,
         judge_harness=task.judge_harness or "qwencli+qwen3.7-plus",
+        progress_harness=task.progress_harness,
         record_video=task.record_video,
         status=task.status, criteria=criteria, created_at=task.created_at,
         runs=run_results,

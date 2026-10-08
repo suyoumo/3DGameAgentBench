@@ -58,6 +58,7 @@ def client(tmp_path, monkeypatch):
         pytest.fail("Folder evaluation must never generate games")
     monkeypatch.setattr(orchestrator, "execute_harness", no_generation)
     monkeypatch.setattr(folder_eval_router, "_rejudge_in_background", background)
+    monkeypatch.setattr("app.routers.eval_router._rejudge_in_background", background)
     app.dependency_overrides[get_db] = db
     try:
         with TestClient(preview_app) as preview:
@@ -156,6 +157,57 @@ def test_legacy_entry_path():
     assert entry_path("/another-machine/run/index.html", Path("sandbox/task/run")) == "index.html"
 
 
+@pytest.mark.parametrize("progress_harness", [None, "codex+gpt-5.6-terra"])
+def test_scene_invalid_rejudge_preserves_rows_score_status_and_evidence(client, built, monkeypatch, progress_harness):
+    from app.services.scene_harness import InvalidAttempt
+    api, _, _ = client
+    async def valid(**kwargs):
+        assert kwargs["progress_harness"] == progress_harness
+        assert kwargs["harness_id"] == "codex+gpt-5.6-sol"
+        return ([{"criterion_id": "C1", "passed": True, "evidence_type": "scene_harness",
+                  "scene_status": "PASS", "diagnostics": [], "judge_reasoning": "Observed movement"}],
+                {"directory": "accepted", "attempt": 1, "plan_sha256": "a" * 64})
+    monkeypatch.setattr("app.services.scene_evaluation.evaluate_scenes", valid)
+    created = api.post("/api/folder-eval", json={**payload(built), "scene_harness": True,
+                                               "progress_harness": progress_harness,
+                                               "judge_harness": "codex+gpt-5.6-sol"})
+    assert created.status_code == 200
+    task_id = created.json()["id"]
+    before = api.get(f"/api/eval/{task_id}").json()
+    assert created.json()["progress_harness"] == before["progress_harness"] == progress_harness
+    assert before["status"] == "completed" and before["runs"][0]["score"] == 1
+    monkeypatch.setattr("app.services.scene_evidence.scene_evidence",
+                        lambda _task, run, *_: {"recording": {}, "metrics": run.metrics_json})
+    evidence_url = f"/api/eval/{task_id}/runs/{before['runs'][0]['id']}/replay-evidence"
+    previous_evidence = api.get(evidence_url).json()
+    async def invalid(**kwargs):
+        assert kwargs["progress_harness"] == progress_harness
+        assert kwargs["harness_id"] == "codex+gpt-5.6-sol"
+        raise InvalidAttempt("LLM setup code is wrong")
+    monkeypatch.setattr("app.services.scene_evaluation.evaluate_scenes", invalid)
+    assert api.post(f"/api/eval/{task_id}/rejudge").status_code == 200
+    after = api.get(f"/api/eval/{task_id}").json()
+    assert after == before
+    assert api.get(evidence_url).json() == previous_evidence
+
+
+def test_scene_mode_rejects_unsupported_judge(client, built):
+    api, _, _ = client
+    assert api.post("/api/folder-eval", json={**payload(built), "scene_harness": True}).status_code == 400
+
+
+@pytest.mark.parametrize("scene_mode,progress_harness", [
+    (True, "unknown"), (True, "qwencli+qwen3.7-plus"), (False, "codex+gpt-5.6-terra"),
+])
+def test_reject_invalid_progress_configuration(client, built, scene_mode, progress_harness):
+    api, _, seen = client
+    response = api.post("/api/folder-eval", json={**payload(built), "scene_harness": scene_mode,
+                        "judge_harness": "codex+gpt-5.6-sol", "progress_harness": progress_harness})
+    assert response.status_code == 400
+    assert api.get("/api/eval").json() == []
+    assert not seen
+
+
 def test_replay_evidence_lists_legacy_screenshots_and_rejects_fake_replay(client, built):
     api, _, _ = client
     task = api.post("/api/folder-eval", json=payload(built)).json()
@@ -206,6 +258,12 @@ def test_folder_frontend_scan_select_submit_and_invalidation():
     calls = []
     bootstrap = """
         const API = ''; let judgeLog = {}, modelOutput = {};
+        const harnesses = [
+            {id: 'codex+gpt-5.6-sol', display_name: 'Sol', binary: 'codex', available: true},
+            {id: 'codex+gpt-5.6-terra', display_name: 'Terra', binary: 'codex', available: true},
+            {id: 'unavailable', display_name: 'Unavailable', binary: 'codex', available: false},
+            {id: 'qwen', display_name: 'Qwen', binary: 'qwen', available: true}
+        ];
         function showResults(id) { window.shownTask = id; }
         function subscribeStream(id) { window.subscribedTask = id; }
         function loadTasks() {}
@@ -255,10 +313,25 @@ def test_folder_frontend_scan_select_submit_and_invalidation():
             assert [c["description"] for c in calls[0]["criteria"]] == ["玩家可以移动", "分数增加"]
             assert "harness_pairs" not in calls[0]
             assert calls[0]["record_video"] is True
+            assert calls[0]["progress_harness"] is None
+            playwright.expect(page.locator("#folder-progress-harness")).to_be_disabled()
+            page.locator("#folder-scene-harness").check()
+            playwright.expect(page.locator("#folder-progress-harness")).to_be_enabled()
+            playwright.expect(page.locator("#folder-progress-harness option")).to_have_count(4)
+            playwright.expect(page.locator('#folder-progress-harness option[value="unavailable"]')).to_be_disabled()
+            assert page.locator("#folder-progress-harness").input_value() == ""
+            page.locator("#folder-progress-harness").select_option("codex+gpt-5.6-terra")
+            page.locator("#judge-harness").select_option("codex+gpt-5.6-sol")
             page.locator("#folder-record-video").uncheck()
             page.locator("#folder-start").click()
             page.wait_for_function("!document.querySelector('#folder-start').disabled")
             assert calls[-1]["record_video"] is False
+            assert calls[-1]["progress_harness"] == "codex+gpt-5.6-terra"
+            assert calls[-1]["judge_harness"] == "codex+gpt-5.6-sol"
+            page.locator("#folder-scene-harness").uncheck()
+            page.locator("#folder-start").click()
+            page.wait_for_function("!document.querySelector('#folder-start').disabled")
+            assert calls[-1]["progress_harness"] is None
             assert page.evaluate("window.subscribedTask") == "imported-task"
             page.locator("#folder-root").fill("C:/Changed")
             playwright.expect(page.locator("#folder-entries input")).to_have_count(0)

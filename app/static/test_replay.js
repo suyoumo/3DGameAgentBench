@@ -15,7 +15,9 @@
     let groups = [], selectedGroup = null, visibleShots = [], shotIndex = -1;
     const stamp = ms => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
     const option = (label, value) => new Option(label, String(value));
-    const sources = {judge_mark: 'Judge 明确标记', filename_id: '按文件名归类', global_mark: 'Judge 标记了全部评分项', unassigned: '未记录归属'};
+    const sources = {scene_harness: '场景测试明确归属', judge_mark: 'Judge 明确标记', filename_id: '按文件名归类', global_mark: 'Judge 标记了全部评分项', unassigned: '未记录归属'};
+    const verdictStatus = row => row?.fusion?.scene_status || (row?.evidence_type === 'undiscover' ? 'UNDISCOVER' : row?.passed ? 'PASS' : 'FAIL');
+    const verdictClass = row => verdictStatus(row) === 'UNDISCOVER' ? 'judge-undiscover' : row.passed ? 'judge-pass' : 'judge-fail';
     const manual = () => { byId('replay-follow').checked = false; };
     function element(tag, text, className = '') {
         const node = document.createElement(tag);
@@ -101,6 +103,7 @@
     }
     function showVerdicts() {
         const target = byId('replay-verdicts');
+        target.querySelectorAll('video').forEach(player => player.pause());
         target.replaceChildren();
         const group = groups.find(g => g.key === selectedGroup);
         if (!group) return;
@@ -116,12 +119,43 @@
         const heading = document.createElement('h4');
         heading.textContent = `${criterion.id} · ${criterion.description}`;
         const result = document.createElement('p');
-        result.className = verdict ? (verdict.passed ? 'judge-pass' : 'judge-fail') : '';
-        result.textContent = verdict ? `${verdict.passed ? 'PASS' : 'FAIL'} · Judge 置信度 ${Math.round((verdict.confidence ?? 0) * 100)}%` : '暂无判分';
+        result.className = verdict ? verdictClass(verdict) : '';
+        result.textContent = verdict ? `${verdictStatus(verdict)}${verdict.confidence != null ? ` · Judge 置信度 ${Math.round(verdict.confidence * 100)}%` : ''}` : '暂无判分';
         const reason = document.createElement('p');
         reason.textContent = verdict?.judge_reasoning || '暂无评价。';
-        section.append(heading, result, reason);
+        section.append(heading, result);
+        const judgment = element('details');
+        judgment.append(element('summary', '查看 LLM Judge 的评价'), reason);
+        section.append(judgment);
+        const diagnostics = verdict?.fusion?.diagnostics || [];
+        if (diagnostics.length) section.append(element('p',
+            `细粒度诊断：${diagnostics.filter(d => d.status === 'PASS').length}/${diagnostics.length} 子项通过，${diagnostics.filter(d => d.status === 'UNDISCOVER').length} 未发现。子项不改变原 rubric 权重。`, 'replay-help'));
         target.append(section);
+        for (const scene of (data.scenarios || []).filter(s => s.criterion_id === criterion.id)) {
+            const detail = element('details', null, 'scene-evidence');
+            detail.append(element('summary', `${scene.id} · 场景准备、测试过程与录像`));
+            detail.append(element('p', `准备目标：${scene.goal}`),
+                element('p', `测试内容：${scene.tests}`),
+                element('p', `禁止干预：${scene.forbidden.join('；')}`),
+                element('p', scene.missing_reason ? `必要功能缺失：${scene.missing_reason}` : '前置状态校验通过；随后仅执行键鼠输入或等待。'));
+            if (scene.video_url) {
+                const recording = element('video');
+                recording.controls = true; recording.preload = 'none'; recording.src = scene.video_url;
+                const poster = data.screenshots.find(s => s.name === scene.events.find(e => e.stage === 'prepared')?.screenshot?.split('/').pop());
+                if (poster) recording.poster = poster.url;
+                recording.setAttribute('aria-label', `${scene.id} 原始评测录像`);
+                detail.append(recording);
+            }
+            const audit = element('details');
+            audit.append(element('summary', '查看准备操作与逐步状态'),
+                         element('pre', JSON.stringify({preparation: scene.preparation, events: scene.events}, null, 2)));
+            detail.append(audit);
+            target.append(detail);
+        }
+        if (data.plan_url) {
+            const link = element('a', '查看冻结适配器与场景方案', 'scene-plan-link'); link.href = data.plan_url; link.target = '_blank'; link.rel = 'noopener';
+            target.append(link);
+        }
     }
     function renderGroup(key, preferredShot = null) {
         const group = groups.find(g => g.key === key);
@@ -151,7 +185,7 @@
             button.type = 'button'; button.dataset.shot = String(i);
             button.setAttribute('aria-label', `查看截图 ${shot.name}`);
             const img = element('img'); img.src = shot.url; img.alt = ''; img.loading = 'lazy';
-            const title = shot.name.replace(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}_/i, '').replace(/\.png$/i, '').replaceAll('_', ' ');
+            const title = shot.label || shot.name.replace(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}_/i, '').replace(/\.png$/i, '').replaceAll('_', ' ');
             button.append(img, element('span', title), element('small', `${shot.t_ms != null ? stamp(shot.t_ms) + ' · ' : ''}${sources[shot.association_source] || sources.unassigned}`));
             button.addEventListener('click', () => { manual(); selectShot(i); });
             thumbnails.append(button);
@@ -174,14 +208,14 @@
             if (group.criterion) {
                 const verdict = data.verdicts.find(v => v.criterion_id === group.criterion.id);
                 button.append(element('span', group.criterion.description, 'replay-rubric-description'),
-                    element('small', verdict ? (verdict.passed ? 'PASS' : 'FAIL') : '暂无评价', verdict ? (verdict.passed ? 'judge-pass' : 'judge-fail') : ''));
+                    element('small', verdict ? verdictStatus(verdict) : '暂无评价', verdict ? verdictClass(verdict) : ''));
             }
             button.addEventListener('click', () => { manual(); renderGroup(group.key); });
             rubrics.append(button);
         });
         const named = data.screenshots.filter(s => s.association_source === 'filename_id').length;
         const shared = groups.find(g => g.key === 'shared').shots.length;
-        byId('replay-overview').textContent = `以下证据来自第 ${data.attempt ?? 1} 次 Judge 尝试：${data.criteria.length} 项 rubric，${data.screenshots.length} 张截图。选择评分项，查看评价和整组证据。`;
+        byId('replay-overview').textContent = `${data.scenarios ? '有效场景评测证据（本次调用的第 ' + (data.attempt ?? 1) + ' 次尝试）' : '以下证据来自第 ' + (data.attempt ?? 1) + ' 次 Judge 尝试'}：${data.criteria.length} 项 rubric，${data.screenshots.length} 张截图。选择评分项，查看评价和整组证据。`;
         byId('replay-grouping-note').textContent = `${named ? `${named} 张按文件名编号归类；` : ''}${shared} 张公共 / 未归属。分组不改变 Judge 原始判分。`;
         renderGroup(groups.find(g => g.criterion && g.shots.length)?.key || (shared ? 'shared' : groups[0].key));
     }
@@ -287,6 +321,13 @@
                 throw new Error('截图分组接口尚未更新，请重启评测服务后刷新页面，或打开已更新的服务地址。');
             }
             data = result;
+            start.textContent = data.scenarios ? '回放场景准备与测试' : '从头实时回放';
+            byId('replay-placeholder').textContent = data.scenarios
+                ? '点击“回放场景准备与测试”启动独立评测副本' : '点击“从头实时回放”启动独立游戏';
+            byId('replay-method').textContent = data.scenarios
+                ? '按冻结方案重建各个场景并运行固定测试动作，不调用 LLM，不更新评分。不是从正常入口连续通关，也不是录像。'
+                : '从头重新运行原游戏，保留原始键鼠间隔，不是录像。不调用 Judge 或改变分数。';
+            if (data.scenarios) byId('replay-follow').checked = false;
             notice.textContent = data.recording.reason || '';
             byId('replay-warnings').textContent = (data.recording.warnings || []).join(' ');
             start.disabled = !data.recording.available;
@@ -327,6 +368,7 @@
     dialog.addEventListener('close', () => {
         // A queued close event from the previous run must not invalidate a reopened dialog.
         if (dialog.open) return;
+        dialog.querySelectorAll('.scene-evidence video').forEach(player => player.pause());
         version++; releaseVideo(); stopSession().catch(() => {});
     });
     steps.addEventListener('change', () => { manual(); showStep(); });

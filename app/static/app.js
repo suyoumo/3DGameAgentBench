@@ -52,6 +52,8 @@ function showView(view) {
         document.getElementById('results-section').classList.remove('hidden');
     } else if (view === 'criteria') {
         document.getElementById('criteria-section').classList.remove('hidden');
+    } else if (view === 'progress-plugins') {
+        document.getElementById('progress-plugins-section').classList.remove('hidden');
     }
     const navView = view === 'expdetail' ? 'longhorizon' : view;
     document.querySelectorAll('.nav-btn').forEach(button => {
@@ -95,6 +97,8 @@ async function loadHarnesses() {
         const resp = await fetch(`${API}/api/harnesses`);
         harnesses = await resp.json();
         renderHarnessCheckboxes();
+        window.renderProgressHarnesses?.(harnesses);
+        window.renderPluginHarnesses?.(harnesses);
     } catch (e) {
         document.getElementById('harness-list').innerHTML = '<p class="loading">Failed to load.</p>';
     }
@@ -496,6 +500,7 @@ function renderRuns(task) {
         actions += `<button class="btn-folder" data-task="${task.id}" data-run="${run.id}">📁 Folder</button>`;
         if (['completed', 'unmeasurable'].includes(run.status)) {
             actions += `<button class="btn-test-replay" data-task="${task.id}" data-run="${run.id}">查看证据 / 录像</button>`;
+            actions += `<button class="btn-scene-progress" data-task="${task.id}" data-run="${run.id}">进度跳转</button>`;
         }
         actions += '</div>';
 
@@ -510,7 +515,7 @@ function renderRuns(task) {
             const tm = (jr.fusion && jr.fusion.telemetry_mismatches && jr.fusion.telemetry_mismatches.length)
                 ? `<span style="font-size:0.62rem;padding:0.05rem 0.3rem;border-radius:3px;margin-left:0.3rem;background:#606;color:#fcf" title="telemetry mismatch — 遥测被判不可信">telemetry⚠</span>` : '';
             return `<div class="judge-item">
-                <span class="${jr.passed?'judge-pass':'judge-fail'}">${jr.passed?'PASS':'FAIL'}${conf}</span>
+                <span class="${jr.evidence_type === 'undiscover' ? 'judge-undiscover' : jr.passed?'judge-pass':'judge-fail'}">${jr.evidence_type === 'undiscover' ? 'UNDISCOVER' : jr.passed?'PASS':'FAIL'}${conf}</span>
                 <div><div>${esc(jr.criterion_description)}${det}${disp}${tm}</div>${jr.judge_reasoning?`<div class="judge-reasoning">${esc(jr.judge_reasoning)}</div>`:''}</div>
             </div>`;
         }).join('');
@@ -646,8 +651,9 @@ function renderJudgeStep(e) {
     else if (e.action==='collecting_evidence') c = 'Collecting evidence...';
     else if (e.action==='starting_judge_agent') c = 'Starting judge agent...';
     else if (e.action==='judge_agent_done') c = `Judge done: ${esc(e.detail||'')}`;
+    else if (e.action?.startsWith('scene_')) c = `${esc(e.action)}: ${esc(e.detail || '')}`;
     else c = `${esc(e.action)} ${esc(JSON.stringify(e.args||{}).slice(0,50))}`;
-    return `<div class="judge-step">[${e.step}] ${c}</div>`;
+    return `<div class="judge-step">[${e.scene_attempt ? `尝试 ${e.scene_attempt}` : e.step ?? '评测'}] ${c}</div>`;
 }
 
 let sseRetries = 0;
@@ -688,6 +694,11 @@ function subscribeStream(taskId) {
                 log.insertAdjacentHTML('beforeend', renderJudgeStep(d));
                 log.scrollTop = log.scrollHeight;
             }
+        } else if (d.phase==='scene_retry_required') {
+            eventSource.close();
+            const label = document.getElementById('results-status');
+            label.textContent = '评测尝试无效，原结果未更新；请查看日志并重评';
+            label.title = d.error || '';
         } else if (d.phase==='model_done') {
             // Refresh the whole view to show updated status
             fetch(`${API}/api/eval/${taskId}`).then(r=>r.json()).then(t=>{ renderRuns(t); });
@@ -1228,6 +1239,22 @@ document.getElementById('run-suite-btn').addEventListener('click', async () => {
 (async () => {
     await loadRuntimeConfig();
     await Promise.all([loadHarnesses(), loadTasks()]);
+    const query = new URLSearchParams(location.search);
+    const linkedPlugin = query.get('progress_plugin');
+    if (/^[a-f0-9-]{36}$/i.test(linkedPlugin || '') && window.loadProgressPlugin) {
+        showView('progress-plugins');
+        await window.loadProgressPlugin(linkedPlugin);
+        return;
+    }
+    const linkedTask = query.get('task');
+    const linkedRun = query.get('run');
+    if (/^[a-f0-9-]{36}$/i.test(linkedTask || '')) {
+        await showResults(linkedTask);
+        if (/^[a-f0-9-]{36}$/i.test(linkedRun || '')) {
+            if (query.get('panel') === 'progress' && window.showSceneProgress) await window.showSceneProgress(linkedTask, linkedRun);
+            else if (window.showTestEvidence) await window.showTestEvidence(linkedTask, linkedRun);
+        }
+    }
 })();
 setInterval(() => {
     if (document.visibilityState === 'hidden') return;
