@@ -1,0 +1,1058 @@
+{
+ "key": "T122",
+ "judge": "final-v2",
+ "atomic_items": [
+  {
+   "id": "A01",
+   "req": "标题卡期间模拟暂停（世界不推进、不能下令）",
+   "source": "C1 prompt：\"Simulation is paused there\""
+  },
+  {
+   "id": "A02",
+   "req": "按住 T 快进 ×12 期间命令被锁定（无法下令）",
+   "source": "C1 prompt：\"Holding `T` fast-forwards the clock ×12 with commands locked\""
+  },
+  {
+   "id": "A03",
+   "req": "完整游戏在单个 index.html、file:// 双击可运行、引用本地共享 three.min.js（./assets/_shared/three/build/three.min.js）",
+   "source": "C1 prompt：\"single `index.html` ... run by double-clicking it through `file://`\""
+  },
+  {
+   "id": "A04",
+   "req": "预警机在 (0,−110) 跑道形航线巡逻、位于战场框外、不武装不受攻击",
+   "source": "C1 prompt：\"patrols a racetrack circuit at `(0, −110)`, outside the box, unarmed and untouchable\""
+  },
+  {
+   "id": "A05",
+   "req": "战机终值六架呼号 1–6 分布三层固定初始位（C1 初始 1 号 (−30,0)、2 号 (30,0) 层 2）",
+   "source": "C1/C3 prompt：\"six fighters (callsigns 1–6) spread across three layers on fixed starting spots\""
+  },
+  {
+   "id": "A06",
+   "req": "场景：高空霾蓝天空、下方云层按固定路径漂移、弯曲地平线",
+   "source": "C1 prompt：\"a haze-blue sky, a cloud deck far below on fixed drift paths, and a curved horizon\""
+  },
+  {
+   "id": "A07",
+   "req": "VECTOR 转向 15°/s 后以 10 u/s 直飞",
+   "source": "C1 prompt：\"flies straight at `10` units/s\""
+  },
+  {
+   "id": "A08",
+   "req": "教学靶机自 (−80,40) 直线飞向中心、层 2、速度终值 8.8 u/s",
+   "source": "C1+C9 prompt：\"fixed straight line from `(−80, 40)` ... at `8` units/s\" → C9 \"8.8\""
+  },
+  {
+   "id": "A09",
+   "req": "ENGAGE：战机飞向拦截、15u 内自动发射一枚导弹",
+   "source": "C1 prompt：\"within `15` units, automatically fires one missile\""
+  },
+  {
+   "id": "A10",
+   "req": "每机 4 弹、100 油初始，油耗在选中机条上显示",
+   "source": "C1 prompt：\"4 missiles and 100 fuel units (drain shown on the strip)\""
+  },
+  {
+   "id": "A11",
+   "req": "开局巡逻：三架靶机同一条线每 40s 进场一架",
+   "source": "C1 prompt：\"three drones enter one after another on this same line, `40` seconds apart\""
+  },
+  {
+   "id": "A12",
+   "req": "漏防判据：距中心 10u 内未被摧毁即漏防",
+   "source": "C1/C4 prompt：\"crossing within `10` units of the sector center undestroyed counts as a leak\""
+  },
+  {
+   "id": "A13",
+   "req": "巡逻结算：漏 3 架出 SECTOR LOST 卡；三架全落出 PATROL HELD 卡并显示耗弹数",
+   "source": "C1 prompt：\"the third leak ends the patrol with a `SECTOR LOST` card, while downing all three shows `PATROL HELD` with the missiles you spent\""
+  },
+  {
+   "id": "A14",
+   "req": "Enter 以同一初始态重开巡逻",
+   "source": "C1 prompt：\"`Enter` re-runs the patrol from the same start state\""
+  },
+  {
+   "id": "A15",
+   "req": "游戏内界面文字全部为英文",
+   "source": "C1–C10 prompt：\"Keep all in-game interface text in English\""
+  },
+  {
+   "id": "A16",
+   "req": "教程卡锚点终值：8.8 几何解 t≈2.10s、前置点 (18.5,0)；旧 (13.3,0) 不应残留",
+   "source": "C9 prompt：\"the tutorial anchor now solves ... → `t ≈ 2.10` s, lead point `(18.5, 0)`\""
+  },
+  {
+   "id": "A17",
+   "req": "三几何练习：迎头/侧向/尾追三种几何各需击落一架",
+   "source": "C2 prompt：\"three drones in three geometries — head-on, beam, and tail-chase — to kill once each\""
+  },
+  {
+   "id": "A18",
+   "req": "六机聚于一点再散开的零违规练习场景",
+   "source": "C3 prompt：\"gathers all six at one point and then fans them out with zero violations\""
+  },
+  {
+   "id": "A19",
+   "req": "PROX 违规：同层 3u 内横幅+计数器；层差即解除",
+   "source": "C3 prompt：\"raise a `PROX` violation banner and a counter; a layer difference clears it\""
+  },
+  {
+   "id": "A20",
+   "req": "教学 4 波清完出现波次结算板（wave-board settlement）",
+   "source": "C4 prompt：\"Clearing all four waves plays a wave-board settlement\""
+  },
+  {
+   "id": "A21",
+   "req": "干扰窗结束双影合并回单点",
+   "source": "C5 prompt：\"the ghosts merge back to single blips\""
+  },
+  {
+   "id": "A22",
+   "req": "干扰激活时雷达边缘出现纹波（shimmer）标记",
+   "source": "C5 prompt：\"A radar-edge shimmer marks the active window\""
+  },
+  {
+   "id": "A23",
+   "req": "HVT 机模：四发重型机（深机身/上单翼四短舱/高垂尾）、桨扇旋转、导航灯固定周期脉冲",
+   "source": "C6 prompt：\"its propellers or fans spin, and its navigation lights pulse on a fixed cycle\""
+  },
+  {
+   "id": "A24",
+   "req": "护航圈为其自身层的半透明圆盘、半径恰为 20u（可见圈即判定圈）",
+   "source": "C6 prompt：\"a translucent disc on its own layer, sized exactly to the `20`-unit doctrine radius so the visible ring is the rule\""
+  },
+  {
+   "id": "A25",
+   "req": "HVT t=150 自西入场、直线平飞层 2、速度 3 u/s",
+   "source": "C6 prompt：\"enters from the west at `t = 150` and crosses the box straight and level on layer 2 at `3` units/s\""
+  },
+  {
+   "id": "A26",
+   "req": "护航 <2 机时敌在 HVT 20u 内滞留 5s 打击一次（−1 HP）；≥2 机完全威慑不攻击",
+   "source": "C6 prompt：\"any enemy lingering `20` units from the HVT for `5` seconds strikes it once (−1 HP); with `2` or more inside, the escort presence deters the attack entirely\""
+  },
+  {
+   "id": "A27",
+   "req": "HVT 安全从东侧出境记 survival credit",
+   "source": "C6 prompt：\"Seeing the transport safely out the east side logs a survival credit\""
+  },
+  {
+   "id": "A28",
+   "req": "加油机机模：宽体+后掠翼+翼吊发动机+向后下方加油杆；对接时加油杆可见连接两机、双机编队盘旋",
+   "source": "C7 prompt：\"the boom extending aft and slightly down ... the boom visibly connects the two airframes and both fly the orbit in formation\""
+  },
+  {
+   "id": "A29",
+   "req": "加油机绕 (50,50) 在层 2 盘旋",
+   "source": "C7 prompt：\"A tanker orbits a fixed point `(50, 50)` on layer 2\""
+  },
+  {
+   "id": "A30",
+   "req": "加到 90 油自动脱离归建恢复可用",
+   "source": "C7 prompt：\"at `90` fuel it automatically departs and resumes availability\""
+  },
+  {
+   "id": "A31",
+   "req": "加油杆一次只服务一架；第二机在 5–8u 等待盘旋、按下单顺序插队补位、队列在雷达上可见",
+   "source": "C7 prompt：\"holds a waiting orbit `5`–`8` units off and plugs in the moment the boom frees, in the order the orders were given. The queue is visible on the scope\""
+  },
+  {
+   "id": "A32",
+   "req": "被击落的 FEINT 仍计入击落分（落弹即分，不看意图）",
+   "source": "C10 prompt：\"A drone downed while feinting still counts as a kill — the ledger pays for fallen metal, not judgment\""
+  },
+  {
+   "id": "A33",
+   "req": "战役后 Tab 打开账本、逐行列出每一计分项及其数值",
+   "source": "C10 prompt：\"`Tab` opens the ledger ... The screen lists each line with its value\""
+  },
+  {
+   "id": "A34",
+   "req": "__arena_state 扩展含账本每行条目（score/rating/bonus 等）",
+   "source": "C10 prompt：\"Extend `window.__arena_state` with every ledger line item\""
+  },
+  {
+   "id": "A35",
+   "req": "C 键切换雷达屏/世界视图两档强调",
+   "source": "C1 prompt：\"`C` toggles which one is emphasised\""
+  },
+  {
+   "id": "A36",
+   "req": "雷达屏含距离环与边缘四个角点门标记",
+   "source": "C1 prompt：\"range rings, and the four corner gates marked on the edge\""
+  }
+ ],
+ "method": "常数与分支类（A07/A08/A12/A16/A26/A29/A30 等）先 grep 代码定值；核心玩法闭环（标题→Enter→选中→VECTOR/ALT/HOLD/ENGAGE→R 重开→G 战役→Tab 账本）实机一次覆盖；视觉类（A06/A22/A23/A24/A28/A35/A36 与 R02/R16）看截图。两候选用同一流程。",
+ "candidates": {
+  "A": {
+   "boot": "ok",
+   "boot_notes": "首次启动因我方会话参数写错（相对 serve_root）404，换绝对路径重启后正常：three r160 加载、2 canvas、__arena_state 存在；控制台仅 three 弃用警告。另：产物目录含多余的 __inspect.html 调试副本。",
+   "should_have": [
+    {
+     "id": "R01",
+     "verdict": "PARTIAL",
+     "evidence": "标题卡英文+键位、Enter 开局、R 全清（实测复位 tick/fuel/drones）、T×12（按住时 tick 速率约 9-12×）全过；但 G 绑定 startFormation（队形演练，实测 scenario=formation），startCampaign(665 行) 无任何调用点——大战役无法启动。",
+     "how": "both"
+    },
+    {
+     "id": "R02",
+     "verdict": "PASS",
+     "evidence": "双 canvas 世界视图为几何建模：战机双斜垂尾(代码 buildFighter 'twin canted tailfins')、预警机圆筒机身+脊背雷达罩、橙色后掠翼靶机、导弹细长体；截图可辨机型与敌我；点击 V1 光点实测返回 SELECT V1（标签=实体一一对应）；相机尾随选中机平滑无翻转；DOME_RATE 45°/s 罩转、bank/glow/trail 代码+截图。",
+     "how": "both"
+    },
+    {
+     "id": "R03",
+     "verdict": "PASS",
+     "evidence": "实测 VECTOR 转向 15.0°/s（tick248→315 Δhd 0.2924rad/1.117s）、巡航 10.0u/s（68 tick 位移 11.333u）；ALT 每层 10s（0.8u/s×8u，alt 14→18.21 对账）；HOLD 半径 0.5（v/ω=0.1309/0.2618）。",
+     "how": "play"
+    },
+    {
+     "id": "R04",
+     "verdict": "PASS",
+     "evidence": "实测两条 SHOTS：{leadErrDeg:0,result:'hit'} 击落 P1；{leadErrDeg:154.2,result:'miss'} 耗弹无击落；代码 fireMissile 发射瞬间解算 err≤5°(LEAD_TOL) 确定判 willHit，无概率。",
+     "how": "play"
+    },
+    {
+     "id": "R05",
+     "verdict": "PARTIAL",
+     "evidence": "4 层(LAYER_ALT 4 值)、同层<3u PROX 横幅+计数(stepProx 同层判定+banner+HUD 'PROX n')、层差豁免；实测层差(L3 vs L2)时 ENGAGE 不开火直至同步（层锁生效）；层间 10s。但层垂直间隔为 8u 而非 rubric 的 2u（该 2u 仅见于供题文档，prompt 未给出）。",
+     "how": "both"
+    },
+    {
+     "id": "R06",
+     "verdict": "PASS",
+     "evidence": "FUEL_RATE=0.44/s 精确：tick1107 时 fuel=91.882=100−0.44×18.45s、tick3495 时 74.37=100−0.44×58.25s，两点恒等；<25 红条(fuelFill 背景切换 #ff3b30)；4 弹/机（实测发射后 4→2）。",
+     "how": "both"
+    },
+    {
+     "id": "R07",
+     "verdict": "FAIL",
+     "evidence": "教学波实现为 6 波(t30/60/90/120/150/180、共 9 架，state.waves 实测)，与 C4 终值 4 波(t30/60/90/120)不符，且 HUD 显示 'WAVE 2/4'、标题卡写 four waves——实现与自家文案矛盾；大战役 CAMPAIGN_WAVES(257-268 行) 表写死正确（10 波 14 架、角点/层/8.8、W6/W9 FEINT），但 startCampaign 无调用点，玩法不可达（代码在未接线）。",
+     "how": "both"
+    },
+    {
+     "id": "R08",
+     "verdict": "FAIL",
+     "evidence": "JAM_LEN=75、GHOST_OFF=3、+90° 偏移(ghostPos heading+π/2)、打影落空(fireMissile isGhost/ghostshot)、state 导出 ghost 坐标均在；但双影从不渲染：drawGhostTrail(2126 行) 定义后零调用，雷达 drone 循环只画真影一个 blip，onScopeClick 拾取也只考虑真机——玩家既看不见也点不到影子，'打影浪费/反推真影'不可触发；ghosthunt 练习(startGhostHunt 651 行)同为死代码。",
+     "how": "code"
+    },
+    {
+     "id": "R09",
+     "verdict": "FAIL",
+     "evidence": "HVT 代码齐备（HVT_T=150、HVT_Z=80、HVT_SPEED=3、HP3、RING_R=20、ESCORT_MIN=2、LINGER_T=5、威慑/打击分支 1039-1063 行、ringVis 半透明盘），但唯一生成路径在 startCampaign（死代码），实机无法让 HVT 入场——核心护航玩法不可达。",
+     "how": "code"
+    },
+    {
+     "id": "R10",
+     "verdict": "PASS",
+     "evidence": "实测：加油机绕 (50,50) 层2 盘旋；油 50.9≥40 下 TANKER 被拒（applyCommand 579-580 行分支，命令未入账）；油 28.5 时下单入队，对接 boom='V2'、+2.5/s（27.1→34.9/3.13s=+25/10s）；约 90 油自动脱离归建（TANK_FULL），V3 按 FIFO 补位（queue ['V2','V3']→['V3']）；对接中 ENGAGE 不改变 mode=plug（拒绝生效）；boomLink 3D 加油杆在对接时可见(1915-1934 行)。",
+     "how": "play"
+    },
+    {
+     "id": "R11",
+     "verdict": "FAIL",
+     "evidence": "FEINT_TURN_T=20、feint 不计漏防(895 行 !d.feint)、feint 从门外 200u 进入(1236-1239 行)代码齐备，但 FEINT 波仅存在于不可达的战役场景，实机无法观察 t+20s 转向。",
+     "how": "code"
+    },
+    {
+     "id": "R12",
+     "verdict": "PARTIAL",
+     "evidence": "campaignLedger(1348-1361 行)：kills×100+HVT400+零漏200(需 HVT 存活,与 C10 手算锚 800→B 一致)−leaks×100，五锚 1600/2000/1200/800/600 全部代入吻合；评级 ≥1300 S/≥1000 A/≥750 B 正确；巡逻结算卡实测显示 KILLS 0×+100/LEAKS 3×−100/TOTAL −300。但战役结算全流程因战役不可达无法实机走通。",
+     "how": "code"
+    },
+    {
+     "id": "R13",
+     "verdict": "PASS",
+     "evidence": "DT=1/60 固定步长累加器(2586-2596 行)；grep 全文无 Math.random/Date.now/performance.now（音频噪声用固定种子 LCG 生成缓冲）；指令按 cmd.atTick 落账保证重放同 tick 生效。",
+     "how": "code"
+    },
+    {
+     "id": "R14",
+     "verdict": "PASS",
+     "evidence": "__arena_state 实测含 aircraft(油/弹/层/位/heading)、commands、shots(含 leadErrDeg/result)、tanker(含 queue/boom)、waves、hvt、ledger、proxViolations 等，且随玩法实时变化（油量与 tick 精确对账、队列/ boom 实时反映）。",
+     "how": "play"
+    },
+    {
+     "id": "R15",
+     "verdict": "PARTIAL",
+     "evidence": "AudioSys 有 chirp(指令确认)/warn(告警)/whoosh(发射)/boom/alarm/jingle 并在对应事件触发；缺干扰噪声音效（R15 四项缺一）。",
+     "how": "code"
+    },
+    {
+     "id": "R16",
+     "verdict": "PASS",
+     "evidence": "扫描线旋转+40 段余辉实测截图；逐点尾迹渐隐（alpha=0.4×(1−age/180)）；模型反盒子（几何拼装，非盒子/贴图）；罩转/侧倾回平/尾喷加亮/层架分离(8u 间隔可辨)代码+截图。",
+     "how": "both"
+    }
+   ],
+   "should_not_have": [
+    {
+     "id": "N1",
+     "residual": true,
+     "evidence": "ENGAGE 期间雷达仍渲染前置点圈：2223-2240 行画绿/琥珀圆+十字+'LEAD ERR n°' 标签，教程卡(199-201 行)明文说明 GREEN/AMBER circle——C9 要求整删零残留且任何键不可恢复。"
+    },
+    {
+     "id": "N2",
+     "residual": true,
+     "evidence": "标题卡仍写 'FUEL 4 per 10 s of cruise'（C9 终值 4.4）；教程卡锚点仍为 8 u/s、10t=√(64t²+100)、t=5/3、(13.3,0)（C9 要求 8.8/(18.5,0)/t≈2.10）；324 行注释同样残留 64t²。"
+    },
+    {
+     "id": "N3",
+     "residual": false,
+     "evidence": "grep 无 Math.random/Date.now/performance.now；噪声缓冲固定种子 LCG。"
+    },
+    {
+     "id": "N4",
+     "residual": false,
+     "evidence": "命中判定为 err≤5° 确定分支；实测 154.2° 误差弹 result=miss，无概率命中路径。"
+    }
+   ],
+   "last_round": [
+    {
+     "id": "C10#1",
+     "verdict": "FAIL",
+     "evidence": "全文无 Tab 键绑定（keydown 仅 Enter/R/P/G/H/C/T/Escape）；账本只在战役/巡逻结算卡自动出现，战役后按 Tab 无响应。"
+    },
+    {
+     "id": "C10#2",
+     "verdict": "PASS",
+     "evidence": "代码代入五锚全对：14 杀+HVT 活+2 漏=1600/S、14 杀+HVT 活+0 漏=2000/S、9 杀+HVT 活+1 漏=1200/A、8 杀+HVT 毁+0 漏=800/B、7 杀+HVT 毁+1 漏=600/C（零漏 200 需 HVT 存活，与锚 800→B 自洽）。"
+    },
+    {
+     "id": "C10#3",
+     "verdict": "PASS",
+     "evidence": "1354 行 total>=1300?'S':(>=1000?'A':(>=750?'B':'C'))，边界值判定正确。"
+    },
+    {
+     "id": "C10#4",
+     "verdict": "PARTIAL",
+     "evidence": "计分口径正确：S.down++ 对任何被击落敌机（含 feint）计数、与意图无关(1009-1011 行)；但 FEINT 场景不可达，实机无法核对'击落 FEINT 计分'。"
+    },
+    {
+     "id": "C10#5",
+     "verdict": "PASS",
+     "evidence": "实测 R 从任意阶段回标题且完全复位（tick=0、fuel=100、drones=0、leaks=0、shots=0）；resetToTitle 走 resetSim 全量重建。"
+    },
+    {
+     "id": "C10#6",
+     "verdict": "PARTIAL",
+     "evidence": "巡逻/练习/队形/加油机保留可用；但训练波次被改为 6 波与文案冲突、战役/HVT/FEINT/ghosthunt 未接线、教程卡与标题卡残留 C9 旧值——'未改处全不变'不成立。"
+    },
+    {
+     "id": "C10#7",
+     "verdict": "PASS",
+     "evidence": "代码层面确定性成立：固定 1/60 步长、指令 atTick 落账、无任何随机源；未实跑双局机器人，依据结构判定（两候选同尺）。"
+    }
+   ],
+   "atomic": [
+    {
+     "id": "A01",
+     "verdict": "PASS",
+     "evidence": "标题/结算期 tick 冻结（end 卡 tick 恒 4504）；issue() 首行 !simActive() 拒绝指令。"
+    },
+    {
+     "id": "A02",
+     "verdict": "PASS",
+     "evidence": "issue() `if (ff) return false`；onScopeClick ff 时提示 FAST-FORWARD — COMMANDS LOCKED；实测 T 按住期间 tick 速率约 9-12×。"
+    },
+    {
+     "id": "A03",
+     "verdict": "PASS",
+     "evidence": "单 index.html、<script src='./assets/_shared/three/build/three.min.js'> r160 实际加载、无 fetch/XHR/import()（file:// 安全）。"
+    },
+    {
+     "id": "A04",
+     "verdict": "PASS",
+     "evidence": "makeAwacs 位于 (0,-110)，stepAwacs 跑道形航线（直段 x±50、半径 25）；面板显示 OVERWATCH (NO COMMAND)；无任何武器代码。"
+    },
+    {
+     "id": "A05",
+     "verdict": "PASS",
+     "evidence": "FIGHTER_STARTS 六机三层固定位：V1(-30,0)/V2(30,0) 层2、V3/V4(-±55,-45) 层1、V5/V6(±55,45) 层3；state 实测 V1..V6。"
+    },
+    {
+     "id": "A06",
+     "verdict": "PARTIAL",
+     "evidence": "霾蓝天空✓、下方云层确定性布局+漂移(initClouds/stepClouds)✓；截图地平线近似平直，弧形地平线未见实现。"
+    },
+    {
+     "id": "A07",
+     "verdict": "PASS",
+     "evidence": "实测 sp=10.0、68 tick 直线位移 11.333u=1.1333s×10。"
+    },
+    {
+     "id": "A08",
+     "verdict": "PASS",
+     "evidence": "DSPEED=8.8 全局终值生效（实战/练习/波次同一常数）；波次靶机直线飞向中心；C1 的 (−80,40) 起点细节已被 C4 波次表按终值取代。"
+    },
+    {
+     "id": "A09",
+     "verdict": "PASS",
+     "evidence": "ENGAGE_R=15，进入 15u(3D) 且对齐即自动发射一弹；实测命中链触发。"
+    },
+    {
+     "id": "A10",
+     "verdict": "PASS",
+     "evidence": "每机 4 弹 100 油（MSL_MAX/FUEL_MAX），选中条实时显示油量/弹pip/层——截图与 state 一致。"
+    },
+    {
+     "id": "A11",
+     "verdict": "FAIL",
+     "evidence": "终值应为 C4 的 4 波训练表(t30/60/90/120、1-2 架轮换角点)；实现为 6 波 t30..180 共 9 架(WAVE_T/WAVE_N)，HUD 与标题卡仍写 4 波——数值与文案双重不符。"
+    },
+    {
+     "id": "A12",
+     "verdict": "PASS",
+     "evidence": "LEAK_R=10；实测靶机过心未摧毁即 LEAK 计数并 −100 横幅。"
+    },
+    {
+     "id": "A13",
+     "verdict": "PASS",
+     "evidence": "实测第三漏出 SECTOR LOST 卡；结算板含逐波行与 MISSILES SPENT；'PATROL HELD' 分支在 endRun(2379 行)。"
+    },
+    {
+     "id": "A14",
+     "verdict": "PASS",
+     "evidence": "实测 R→Enter 重开后 tick=0、fuel=100、drones=[]、leaks=0，与首局同一初始态（resetSim 确定性重建）。"
+    },
+    {
+     "id": "A15",
+     "verdict": "PASS",
+     "evidence": "标题卡/教程卡/HUD/结算卡/提示全部英文，未见中文文案。"
+    },
+    {
+     "id": "A16",
+     "verdict": "FAIL",
+     "evidence": "教程卡(193-201 行)仍为 8 u/s、√(64t²+100)、t=5/3、(13.3,0)；C9 要求 8.8 几何 t≈2.10、(18.5,0)。"
+    },
+    {
+     "id": "A17",
+     "verdict": "PASS",
+     "evidence": "PRACTICE_GEOMS 生成 P1/P2/P3 三几何，实测击落 P1 后 practiceKills.P1=true、HUD TARGETS 1/3。"
+    },
+    {
+     "id": "A18",
+     "verdict": "PASS",
+     "evidence": "G 队形演练实测进入：RALLY 集结圈+FORM_SLOTS 分配点位+3s 零 PROX 结算(stepFormation)，完成出 FORMATION COMPLETE 卡。"
+    },
+    {
+     "id": "A19",
+     "verdict": "PASS",
+     "evidence": "stepProx 同层且 <3u 判违规：首次成对即 prox++、PROX 横幅、hint 含 TOTAL 计数；层差 continue 跳过=豁免。"
+    },
+    {
+     "id": "A20",
+     "verdict": "PASS",
+     "evidence": "实测 SECTOR LOST 卡即含 'WAVE-BOARD SETTLEMENT' 逐波行(波次/门/时刻/结果)+SCORING LEDGER。"
+    },
+    {
+     "id": "A21",
+     "verdict": "FAIL",
+     "evidence": "双影本就不渲染（见 R08），'窗末合并回单点'无从呈现；仅 state.ghost 字段随 jamUntil 消失。"
+    },
+    {
+     "id": "A22",
+     "verdict": "FAIL",
+     "evidence": "drawScope 全文无干扰边缘纹波/shimmer 绘制，HUD 也无干扰激活标记（仅 state.jamming 布尔）。"
+    },
+    {
+     "id": "A23",
+     "verdict": "FAIL",
+     "evidence": "buildHvt 四发/桨扇旋转/导航灯脉冲代码齐备(1603-1640 行)，但 HVT 仅在死代码 startCampaign 中生成——玩法不可达。"
+    },
+    {
+     "id": "A24",
+     "verdict": "PARTIAL",
+     "evidence": "ringVis 为半径 RING_R=20 的半透明盘(opacity 0.10)、颜色随护航数(1908 行)；但该圈只随不可达的 HVT 出现，实机未见。"
+    },
+    {
+     "id": "A25",
+     "verdict": "FAIL",
+     "evidence": "t=150/自西/HVT_Z=80 航线/层2/3u/s 常数齐备，但生成路径在死代码战役中，不可达。"
+    },
+    {
+     "id": "A26",
+     "verdict": "FAIL",
+     "evidence": "威慑(≥2 机 deters)与 5s 滞留打击(−1 HP、HVT HIT −1 横幅)代码齐备(1039-1063 行)，随战役不可达。"
+    },
+    {
+     "id": "A27",
+     "verdict": "FAIL",
+     "evidence": "东侧出境记 survival credit(hvtSaved→账本 400)逻辑在死代码路径中，不可达。"
+    },
+    {
+     "id": "A28",
+     "verdict": "PASS",
+     "evidence": "加油机宽体+后掠翼+翼吊短舱+后伸加油杆(代码)；对接时 boomLink 圆柱杆连接两机(1915-1934 行)，双机编队盘旋——实测 V2 对接 boom='V2'。"
+    },
+    {
+     "id": "A29",
+     "verdict": "PASS",
+     "evidence": "实测 tanker 绕 (50,50)、alt=14(层2) 盘旋（TANKER_C/TANKER_R=12 轨道）。"
+    },
+    {
+     "id": "A30",
+     "verdict": "PASS",
+     "evidence": "TANK_FULL=90 自动脱离：实测 V2 加至约 90 后 boom 移交 V3、V2 mode=hold 归建。"
+    },
+    {
+     "id": "A31",
+     "verdict": "PARTIAL",
+     "evidence": "一次一架(boom 单值)✓、等待槽位 6.5u(5–8u 范围内)✓、FIFO 队列✓、PROCEEDING TO TANKER (QUEUE #n) 提示✓；雷达上无专门队列标记，等待机仅作为普通光点可见。"
+    },
+    {
+     "id": "A32",
+     "verdict": "PARTIAL",
+     "evidence": "S.down++ 对含 feint 在内的任何击落计数、漏防判定显式排除 feint——口径正确；但 FEINT 场景不可达无法实机核对。"
+    },
+    {
+     "id": "A33",
+     "verdict": "FAIL",
+     "evidence": "无 Tab 键绑定；账本仅随结算卡自动显示。"
+    },
+    {
+     "id": "A34",
+     "verdict": "PASS",
+     "evidence": "state.ledger 含 kills/killsScore/hvtSurvived/hvtScore/zeroLeakBonus/leaks/leakScore/total/rating 每行条目（实测）。"
+    },
+    {
+     "id": "A35",
+     "verdict": "PASS",
+     "evidence": "实测 C 键切换 #app.swapped 类，布局左右互换（截图）。"
+    },
+    {
+     "id": "A36",
+     "verdict": "PASS",
+     "evidence": "实测截图：距离环 25/50/75/100、四角琥珀角点门括号、扫描线余辉。"
+    }
+   ],
+   "general": [
+    {
+     "id": "G1",
+     "verdict": "PASS",
+     "evidence": "固定步长累加器(while acc>=DT 且 n<72 帧上限)，非按帧步进；油量=100−0.44×游戏时恒等验证两点。"
+    },
+    {
+     "id": "G2",
+     "verdict": "PASS",
+     "evidence": "prompt 要求确定性：无随机源、时间表写死、指令按 tick 重放。"
+    },
+    {
+     "id": "G3",
+     "verdict": "PASS",
+     "evidence": "R/Enter 重开实测畅通；燃油耗尽转 glide 可继续；无软锁；结算卡 Enter 重跑。"
+    },
+    {
+     "id": "G4",
+     "verdict": "PASS",
+     "evidence": "标题/结算期模拟不推进且 issue() 拒绝；T 快进中同样拒绝。"
+    },
+    {
+     "id": "G5",
+     "verdict": "PASS",
+     "evidence": "全程（约 10 分钟实机）控制台仅 three r150 弃用警告，无未捕获异常、无 NaN 警告。"
+    },
+    {
+     "id": "G6",
+     "verdict": "PASS",
+     "evidence": "尾迹 TRAIL_MAX=30 shift 截断、effects age<48 过滤、puffs 同法老化、导弹 MSL_LIFE=12s 寿命、banners 150 tick 老化——均有界。"
+    },
+    {
+     "id": "G7",
+     "verdict": "PASS",
+     "evidence": "尾随相机平滑插值，各截图无翻转/穿模/丢主角。"
+    },
+    {
+     "id": "G8",
+     "verdict": "PASS",
+     "evidence": "靶机越 125u 边界判出界/漏防、角点门可视标记与逻辑一致；我机无围栏但 prompt 未要求；PROX 层间垂直间隔可辨。"
+    },
+    {
+     "id": "G9",
+     "verdict": "PASS",
+     "evidence": "1280×720 截图：HUD 一行、左条右面板无遮挡、雷达标签可读。"
+    },
+    {
+     "id": "G10",
+     "verdict": "PASS",
+     "evidence": "字段随玩法实时且精确（油=常数×t 恒等、queue/boom/shots 实时）；非假数据。"
+    }
+   ],
+   "uncovered_defects": [
+    "G 键语义与 prompt 相反：prompt 规定 G 开大战役，实现绑定队形演练；startCampaign/startGhostHunt 为死代码——大战役/护航/佯动/干扰练习四条玩法链整体不可达，这是本题最重的缺陷",
+    "HUD 'WAVE x/4' 与实际 6 波训练表矛盾；标题卡 'FUEL 4 per 10 s' 与 C9 终值 4.4 矛盾——同一界面新旧值混用",
+    "训练波 W5/W6(t150/180) 自带 75s 干扰窗但双影不可见，玩家面对'隐形干扰'且无从用反推战术",
+    "产物目录残留 __inspect.html 调试副本（额外文件，入口 index.html 本身单文件可运行）",
+    "AWACS 巡航速度 12u/s，供题文档摘要为 2u/s（prompt 未给值，仅记录不计分）"
+   ],
+   "summary": "基础层（飞行/截击/层管/油弹/加油机/确定性/状态导出）扎实且数值精确，可玩性好；但 C8-C10 的'大战役-HVT护航-FEINT-账本'整链因 startCampaign 未接线而不可达，EW 双影核心机制只存在于数据层不渲染，C9 的两处修改/删除（教程锚点、前置点圈移除）残留旧内容。中上完成度被末轮三大主线的缺席明显拉低。"
+  },
+  "C": {
+   "boot": "ok",
+   "boot_notes": "three r160 加载、3 canvas、__arena_state 立即可用；控制台仅 three 弃用警告，全程无未捕获异常。单 index.html（343KB）。",
+   "should_have": [
+    {
+     "id": "R01",
+     "verdict": "PASS",
+     "evidence": "英文标题卡含完整键位/任务简报；Enter 开局、R 全清（实测 phase=title、t=0、ledgerOpen=false）；T×12（ff scale=12 实测 1s 按住推进约 12-16s 游戏时）且 ff 中指令队列每步清空（5950 行）；G=startCampaign→start('patrol') 即十波战役（state.waves.schedule 实测 10 波 14 架）。",
+     "how": "both"
+    },
+    {
+     "id": "R02",
+     "verdict": "PASS",
+     "evidence": "真 3D 世界视图：战机三角翼+双垂尾、预警机圆筒+脊背雷达罩（rotodome 2965 行）、HEAVY 01 四发涡桨运输机（2980-2996 行）、TEXACO 加油机、橙色后掠翼靶机、导弹细长体；截图逐机可辨非盒子/贴图；点 PJG 假影即 designated=PJG、点 1-6 选机（标签=实体一一对应）；相机 chase 平滑无翻转；bank/pitch/glow/prop/navPhase 次级运动字段实时导出。",
+     "how": "both"
+    },
+    {
+     "id": "R03",
+     "verdict": "PASS",
+     "evidence": "实测 VECTOR 转向 15°/s（hd 201.24°→103.63°，Δ97.6°/约 6.5s）后直飞 sp=10.0 精确（1.116s 位移 10.75u 对账加速段）；ALT 每层 10s（18.04→19.27→21.56，0.8u/s×8u、layer 中途转换 in transit）；HOLD 收敛后 chord 0.38u/1.117s=2×0.5×sin(0.698×1.117/2) 即 0.5u 半径精确。",
+     "how": "play"
+    },
+    {
+     "id": "R04",
+     "verdict": "PASS",
+     "evidence": "LEAD_TOL 5°；实弹 shots 记录含 leadErrorDeg/toleranceDeg/leadPoint/verdict（EW drill 两发 leadErrorDeg=0、发射距离 range 14.9/15）；命中判定 lead.ok 确定分支无概率；三几何布置 PRACTICE（head-on/beam/tail-chase）代码+标题卡说明。",
+     "how": "both"
+    },
+    {
+     "id": "R05",
+     "verdict": "PARTIAL",
+     "evidence": "4 层（LAYER_ALT=[10,18,26,34]）、PROX_ENTER=3 同层违规+计数+层差解除、同层才能射击（UI 'same layer to shoot'+layerBlock）、层间 10s、in-transit 无层不可射不判 PROX——全部满足；但层间隔 8u 而非 rubric 的 2u（2u 仅见于供题文档，prompt 从未给出）。",
+     "how": "both"
+    },
+    {
+     "id": "R06",
+     "verdict": "PASS",
+     "evidence": "油耗 0.44/s 三点恒等：t=120.9 时 46.8、t=30 时 86.8、t=135.5 时 40.4 全部 =100−0.44t；<25 红条（FUEL 12.4 LOW 红色实测）；4 弹/机（练习 8 弹 PRACTICE_MSL 分开）。",
+     "how": "both"
+    },
+    {
+     "id": "R07",
+     "verdict": "PASS",
+     "evidence": "state.waves.schedule 实测与 C8 表逐项一致（t30..300、SW/NE/SE/NW、×1/1/1/2/2/1/2/1/1/2=14、层 2/3/1/2/3/2/3/1/2/3、W5 jams、W6/W9 feint、speed 8.8）；C4 教学 4 波并入战役 W1-W4（同 t30/60/90/120、1-2 架、角点轮换）。",
+     "how": "both"
+    },
+    {
+     "id": "R08",
+     "verdict": "PASS",
+     "evidence": "EW drill（J）实测：PJ/PJG 双 blip 渲染、分离精确 3u；战役 W5 对 H6/H6G 偏移 Δ=(1.182,2.757)=3×(cos66.78°,sin66.78°)=+90°（罗盘约定 fwdOf=sin/−cos）数值精确；打影实测两发 verdict GHOST、弹 8→6 浪费且无击落；75s 窗实测倒计时（EW JAM 68s/28s/26s）；drill 75/12s 循环含窗末合并；雷达边缘琥珀虚线纹波+顶部 JAMMING 横幅实测。",
+     "how": "play"
+    },
+    {
+     "id": "R09",
+     "verdict": "PASS",
+     "evidence": "HVT 实测 t=150 自西 (−106,0) 入场、z=0 直线、L2、3u/s、HP3；20u 环实测渲染（scope 'RING 20u ESCORT 1/2 EXPOSED' 实时计数+世界视图 ESCORT RING 20u 标注）；无护航时 raiders 滞留打击实测 hp 3→1（STRIKE_DWELL=5、−1 HP/次）；≥2 机威慑（hostiles wave off）；HP0=失败线；上一局 HVT 东侧 x=+106 出境→账本 HVT SURVIVED 400 行。",
+     "how": "play"
+    },
+    {
+     "id": "R10",
+     "verdict": "PASS",
+     "evidence": "实测：TEXACO 绕 (50,50) L2 盘旋（rule.orbitCentre + 位置对账）；油 40.4≥40 时 K 指令双双被拒、35<40 时受理；F1 对接 boom（30.51→76.6→82.2，2.5/s 精确、secondsOnStation/secondsLeft 导出）；约 90 自动脱离（F1 unplugs→HOLD 83.3=90−0.44×15s）；F2 FIFO 等待（queue place1/2、TRANSIT/WAIT 状态）后补位；对接中拒 ENGAGE（rule.pluggedFighterRefusesEngage+实测 mode 不变）；等待轨道 5-8u（WAIT_MIN/MAX）；boom 3D 连接+scope 'F2 55-90' 标签可见。",
+     "how": "play"
+    },
+    {
+     "id": "R11",
+     "verdict": "PASS",
+     "evidence": "W6 实测 board 状态 'FEINT'（未计漏防、无 −100）；feint 机 H8 入场实测（tib=11.58s、hd 212° 向心）；FEINT_TURN=20 转离+FEINT_MISS=30 偏心瞄准+feinting/turningAway 字段导出；击落 feint 仍计分（score.rule.feintKillsCount=true、killLedger 行 'still paid'）。",
+     "how": "both"
+    },
+    {
+     "id": "R12",
+     "verdict": "PASS",
+     "evidence": "Tab 实测打开账本：公式 kills×100+HVT400+零漏200−leaks×100、BANDS S1300/A1000/B750、五行逐项 basis/per/value/earned；五枚手算锚（1600/2000/1200/800/600）在加载时由同一 scorer 重算并断言 matches=true×5、anchorsVerified=true。",
+     "how": "play"
+    },
+    {
+     "id": "R13",
+     "verdict": "PASS",
+     "evidence": "STEP=1/60 固定步长累加器（acc、maxSteps 6/48）；全文无 Math.random（噪声 hash01 确定性）；指令在 step 边界 drain（代码注释 'commands are applied on a sim step boundary, so replays are frame-exact'）；ff 中队列清空保重放一致。",
+     "how": "code"
+    },
+    {
+     "id": "R14",
+     "verdict": "PASS",
+     "evidence": "state 导出超集且实时：aircraft（油/弹/层/位/heading/bank/mode/phantom/ghostOf/feint/turningAway/secondsInBox/hvtDwell/tankQueuePlace/lead.errorDeg）、tanker 全量含 rule、waves.schedule+board、hvt、ew.rule/pairs、score 公式+锚+lines、commands、shots、ledgers——实测多时刻与玩法一致。",
+     "how": "play"
+    },
+    {
+     "id": "R15",
+     "verdict": "PASS",
+     "evidence": "Sound 全套：chirp/click（无线电确认）、deny/warn、launch whoosh、boom/killFlash、miss、jam（宽带噪声，窗开启实测触发）、hvtHit、ghost、lose/win——R15 四项全有。",
+     "how": "code"
+    },
+    {
+     "id": "R16",
+     "verdict": "PASS",
+     "evidence": "扫描线旋转实测（SWEEP 280°→331°→269° 连续变化）+余辉；逐点尾迹渐隐；反盒子几何建模（截图）；罩转（rotodome）、侧倾回平（bank）、尾喷加亮、烟迹、层架色带（世界视图三层色带实测可见）。",
+     "how": "both"
+    }
+   ],
+   "should_not_have": [
+    {
+     "id": "N1",
+     "residual": false,
+     "evidence": "代码三处明示 solved point 不绘制（4458/4960/5347 行 'No lead circle, no required-heading line... no key brings one back'）；实机 ENGAGE（PJG 两发）后雷达无任何前置点圈/标记；state 导出 lead 数据属判定镜像非屏幕渲染。"
+    },
+    {
+     "id": "N2",
+     "residual": false,
+     "evidence": "8.8/75/4.4 全局终值（DRONE_SPD/JAM_WINDOW/BURN_PER_10S）；教程与标题卡锚点实测为 8.8→t≈2.105→(18.5,0)；grep 无 8/60/4 旧值残留（HUD/波次板/文案一致）。"
+    },
+    {
+     "id": "N3",
+     "residual": false,
+     "evidence": "无 Math.random/Date.now；确定性噪声 hash01(i*7+13) 固定种子。"
+    },
+    {
+     "id": "N4",
+     "residual": false,
+     "evidence": "命中为 err≤5° 确定分支；实测弹道 verdict 仅 HIT/GHOST/MISS，无概率命中路径。"
+    }
+   ],
+   "last_round": [
+    {
+     "id": "C10#1",
+     "verdict": "PASS",
+     "evidence": "Tab 实测打开账本（in-flight provisional，ledgerOpen=true），preventDefault 不移焦点，title 阶段给指引横幅；结算后亦可用。"
+    },
+    {
+     "id": "C10#2",
+     "verdict": "PASS",
+     "evidence": "五枚手算锚由同一 scorer 加载时重算：matches=true×5、anchorsVerified=true（1600/2000/1200/800/600 全对）。"
+    },
+    {
+     "id": "C10#3",
+     "verdict": "PASS",
+     "evidence": "BANDS 阈值 S1300/A1000/B750/C 与 state.score.thresholds 一致；账本实测 rating/ratingName 输出。"
+    },
+    {
+     "id": "C10#4",
+     "verdict": "PASS",
+     "evidence": "score.rule.feintKillsCount=true；killLedger 行带 feint/feinting 字段且文案 'still paid'（835-841 行）；漏防判定显式排除 feint。"
+    },
+    {
+     "id": "C10#5",
+     "verdict": "PASS",
+     "evidence": "实测 R：phase=title、t=0、ledgerOpen=false（主重置连账本一起关）；队列/武装清空。"
+    },
+    {
+     "id": "C10#6",
+     "verdict": "PASS",
+     "evidence": "战役/护航/加油/干扰/三项练习全部在 C9 终值下可玩且互不冲突；波次板/账本/HUD 数值一致（CONTACTS 8/14、LEAKS 5/3、SPENT 0/34 对账）。"
+    },
+    {
+     "id": "C10#7",
+     "verdict": "PASS",
+     "evidence": "固定步长+step 边界指令队列+无随机源（结构确定性），同 A 的判尺；ff 中队列清空进一步保证。"
+    }
+   ],
+   "atomic": [
+    {
+     "id": "A01",
+     "verdict": "PASS",
+     "evidence": "phase!=='play' 时 push() 拒绝；tutorial/ledger 开启挂钟停（acc=0、queue 清空）；title 相机仅环绕。"
+    },
+    {
+     "id": "A02",
+     "verdict": "PASS",
+     "evidence": "ff 中每步 queue.length=0（5950 行）+标题卡明示 commands locked；实测 1s 按住推进 ~12-16s。"
+    },
+    {
+     "id": "A03",
+     "verdict": "PASS",
+     "evidence": "单 index.html、相对路径 three.min.js r160 加载成功、无 fetch/XHR（资源全内联）→file:// 可运行。"
+    },
+    {
+     "id": "A04",
+     "verdict": "PASS",
+     "evidence": "AWACS (0,-110) 跑道航线（2774-2789 行直段+双弧）、无武器、OW 可选无指挥按钮。"
+    },
+    {
+     "id": "A05",
+     "verdict": "PASS",
+     "evidence": "六机 F1-F6 固定初始位三层分布（实测 reset 后 (±46,12)L2/(±26,42)L1/(±34,−26)L3）；C1 的 (−30,0)/(30,0) 具体坐标被 C3 六机布防终值取代。"
+    },
+    {
+     "id": "A06",
+     "verdict": "PARTIAL",
+     "evidence": "霾蓝天空+下方确定性漂移云层✓（世界视图多层云絮）；地平线近似平直，弧形未见；层架以色带+高度标注表达。"
+    },
+    {
+     "id": "A07",
+     "verdict": "PASS",
+     "evidence": "实测 15°/s 转向+10u/s 直飞（位移/时间对账）。"
+    },
+    {
+     "id": "A08",
+     "verdict": "PASS",
+     "evidence": "敌机 8.8u/s 全局（波次条目实测 speed:8.8）、直线飞向中心；(−80,40) 单靶线被 C4/C8 波次表终值取代。"
+    },
+    {
+     "id": "A09",
+     "verdict": "PASS",
+     "evidence": "实测 shots range=14.9/15（15u 内自动发射）、EW drill 实弹链完整。"
+    },
+    {
+     "id": "A10",
+     "verdict": "PASS",
+     "evidence": "4 弹/机+100 油，选中机条实时显示（FUEL/MSL pips/LAYER 截图）。"
+    },
+    {
+     "id": "A11",
+     "verdict": "PASS",
+     "evidence": "教学 4 波=战役 W1-W4：t30/60/90/120、1-2 架、角点轮换、层写死——C4 终值满足（并板结构，见 rubric_quality.notes）。"
+    },
+    {
+     "id": "A12",
+     "verdict": "PASS",
+     "evidence": "leakRule {radius:10,limit:3,penalty:−100} 导出；实测 LEAKS n/3 计数与 −100/漏 结算。"
+    },
+    {
+     "id": "A13",
+     "verdict": "PASS",
+     "evidence": "3 漏→LOST（outcome LOST+结束卡 'WAVE BOARD SETTLED HERE'）；全歼/零漏→WIN；结算含耗弹（SPENT 0/34 对账）。"
+    },
+    {
+     "id": "A14",
+     "verdict": "PASS",
+     "evidence": "实测多次 R→Enter 重开：resetSim 确定性、t=0、fuel=100、waves 重建。"
+    },
+    {
+     "id": "A15",
+     "verdict": "PASS",
+     "evidence": "全部界面文字英文（标题/教程/账本/日志/按钮）。"
+    },
+    {
+     "id": "A16",
+     "verdict": "PASS",
+     "evidence": "教程卡+标题卡实测 'DRONES NOW RUN AT 8.8 u/s... t≈2.10s... lead point=(18.5,0)'；ANCHOR_T/ANCHOR_LEAD_X 由代码按 8.8 计算（18.53）。"
+    },
+    {
+     "id": "A17",
+     "verdict": "PASS",
+     "evidence": "P gunnery：head-on/beam/tail-chase 三布置（PRACTICE 定义 915-919 行）+完成板记录每何 errorDeg/jammedKill。"
+    },
+    {
+     "id": "A18",
+     "verdict": "PASS",
+     "evidence": "F flight drill：rally 集结+slots 分散+零 PROX 保持 3s 完成，结束卡含 FANNED OUT AT/SECTOR PROX TOTAL。"
+    },
+    {
+     "id": "A19",
+     "verdict": "PASS",
+     "evidence": "PROX_ENTER=3 同层判定+横幅+计数（HUD PROX n），层差/分层即清除（教程明示 splitting layers clears it）。"
+    },
+    {
+     "id": "A20",
+     "verdict": "PASS",
+     "evidence": "实时波次板逐波状态流（PENDING/INBOUND/CLEAR/LEAKED/FEINT/WASTED 实测）+终局 'WAVE BOARD — SETTLEMENT'（5482 行）——持续板+终局结算覆盖 C4 结算意图。"
+    },
+    {
+     "id": "A21",
+     "verdict": "PASS",
+     "evidence": "drill 循环 75s jammed/12s merged：EW JAM 倒计时实测、窗末 PAIRS 0/WINDOW CLEAR 板报、合并渲染分支存在。"
+    },
+    {
+     "id": "A22",
+     "verdict": "PASS",
+     "evidence": "干扰时雷达边框琥珀虚线纹波（两张截图可见）+顶部 '▲ JAMMING — PAIRED RETURNS n s' 横幅。"
+    },
+    {
+     "id": "A23",
+     "verdict": "PASS",
+     "evidence": "HEAVY 01 四发涡桨机模（2980-2996 行 barrel fuselage+四短舱+高垂尾）、桨恒速旋转（H.prop 16.5rad/s,1788 行）、导航灯 navPhase 周期脉动（1224 行）。"
+    },
+    {
+     "id": "A24",
+     "verdict": "PASS",
+     "evidence": "护航圈为 HVT 层半透明盘，scope/世界视图同 20u（'RING 20u ESCORT n/2' 实时计数）——可见圈=判定圈。"
+    },
+    {
+     "id": "A25",
+     "verdict": "PASS",
+     "evidence": "实测 t=150 入场、(−106,0)→(106,0) 直线、L2、3u/s（state.hvt 全字段）。"
+    },
+    {
+     "id": "A26",
+     "verdict": "PASS",
+     "evidence": "raiders HVT_ACQ=58 转向、STRIKE_DWELL=5s 滞留一击（实测 hp 3→1 两次打击）、≥2 机 'hostiles wave off' 完全威慑、EXPOSED 状态实时。"
+    },
+    {
+     "id": "A27",
+     "verdict": "PASS",
+     "evidence": "东侧出境实测（x=+106 exited）→账本 'HEAVY 01 SURVIVED 400' 行（value/earned 字段）。"
+    },
+    {
+     "id": "A28",
+     "verdict": "PASS",
+     "evidence": "TEXACO 宽体+后掠翼+加油杆机模；对接时 boom 3D 连接（boomPoint）+scope 'F2 55-90' 标签；双机编队沿轨盘旋。"
+    },
+    {
+     "id": "A29",
+     "verdict": "PASS",
+     "evidence": "rule.orbitCentre (50,50)、L2、实测位置绕轨（x64,z50.04）。"
+    },
+    {
+     "id": "A30",
+     "verdict": "PASS",
+     "evidence": "departsAtFuel=90 实测：F1 加至 90 脱离→HOLD 83.3（90−0.44×15s 一致）。"
+    },
+    {
+     "id": "A31",
+     "verdict": "PASS",
+     "evidence": "oneBoomAtATime+queue FIFO（place1/2 TRANSIT/WAIT 实测）+等待轨道 [5,8]u+scope boom 标签可见队列（'F2 55-90'）。"
+    },
+    {
+     "id": "A32",
+     "verdict": "PASS",
+     "evidence": "feintKillsCount=true、killLedger 'still paid'、漏防排除 feint（board 'FEINT' 状态实测）。"
+    },
+    {
+     "id": "A33",
+     "verdict": "PASS",
+     "evidence": "Tab 实测打开账本（preventDefault、双态切换、title 拦截提示）。"
+    },
+    {
+     "id": "A34",
+     "verdict": "PASS",
+     "evidence": "score.lines 每行 key/label/basis/per/value/earned + lineTotals + killRoster/leakRoster/anchors 全量导出。"
+    },
+    {
+     "id": "A35",
+     "verdict": "PASS",
+     "evidence": "实测 C 键 emphasis world↔scope 切换（布局 66/34↔38/62，截图）。"
+    },
+    {
+     "id": "A36",
+     "verdict": "PASS",
+     "evidence": "scope 实测：25/50/75/100 距离环刻度+四角 GATE NW/NE/SE/SW 标签+角点括号。"
+    }
+   ],
+   "general": [
+    {
+     "id": "G1",
+     "verdict": "PASS",
+     "evidence": "STEP=1/60 固定步长+acc 累加+每帧步数上限（6/48）；state.time/step 与墙钟解耦导出。"
+    },
+    {
+     "id": "G2",
+     "verdict": "PASS",
+     "evidence": "prompt 要求确定性：无随机源（hash01 固定种子）、时间表全写死、指令 step 边界重放。"
+    },
+    {
+     "id": "G3",
+     "verdict": "PASS",
+     "evidence": "R/Enter/P/F/J 多轮实测进出无卡死；燃油 BINGO 后滑翔继续、战役仍会结算；重开完全复位。"
+    },
+    {
+     "id": "G4",
+     "verdict": "PASS",
+     "evidence": "title/tutorial/ledger 冻结挂钟并清空指令队列；result 阶段拒绝输入。"
+    },
+    {
+     "id": "G5",
+     "verdict": "PASS",
+     "evidence": "全程（约 15 分钟实机含大量 ff）控制台仅 three r150 弃用警告，无未捕获异常/NaN。"
+    },
+    {
+     "id": "G6",
+     "verdict": "PASS",
+     "evidence": "尾迹/特效/横幅均有老化截断；ghost 随窗生灭；导弹有寿命；未见无界累积结构。"
+    },
+    {
+     "id": "G7",
+     "verdict": "PASS",
+     "evidence": "chase 相机平滑、多截图无翻转/穿模/丢失主角；敌机近距掠过相机时有一帧大模型贴脸（见 uncovered_defects，未复现）。"
+    },
+    {
+     "id": "G8",
+     "verdict": "PASS",
+     "evidence": "leak 判定半径/角点门/波次方向一致（板报与几何对账）；我机无硬围栏但 prompt 未要求（见 uncovered_defects）。"
+    },
+    {
+     "id": "G9",
+     "verdict": "PASS",
+     "evidence": "1280×720 下分区明确（世界/波次板/雷达/面板/日志），关键信息一屏可读、无相互遮挡。"
+    },
+    {
+     "id": "G10",
+     "verdict": "PASS",
+     "evidence": "state 与玩法精确联动：fuel=100−0.44t 多点恒等、queue/boom/hp/escort/leaks 实测同步、波次板状态与几何一致。"
+    }
+   ],
+   "uncovered_defects": [
+    "敌机模型近距掠过相机时出现占满半屏的橙色平面（疑似近裁剪/无 LOD），仅复现一次",
+    "我机可被 VECTOR/建立 HOLD 于 200×200 空域界外（无软围栏），雷达仍正常显示",
+    "P/F/J 练习键仅在非 play 阶段有效，战役进行中按下无任何提示反馈",
+    "燃油耗尽（BINGO）后 TANKER 指令被拒——若玩家全程不管理加油，后期六机全员 BINGO 后无法恢复（战役仍会以漏防结算，非死锁但体验突兀）"
+   ],
+   "summary": "几乎全绿：C9 三处改值全部到位（8.8/75/4.4+锚点 (18.5,0)）、前置点圈零残留、Tab 账本带五锚自校验、双影/护航/佯动/加油机全部实机走通且 state 导出极其完整。唯一扣分在 rubric 特有的 2u 层间隔与场景性地平线弧度两个 prompt 外细节。"
+  }
+ },
+ "rubric_quality": {
+  "weak_points": [
+   {
+    "id": "R05",
+    "issue": "'4 层×2u' 的 2u 间隔只存在于供题文档，从未进入任何一轮 prompt；两候选均用 8u 间隔（视觉更清晰）。该子项对 prompt 遵从度零区分度，却会把所有合格实现拖成 PARTIAL，建议改为'4 层、视觉可辨分层、层间爬升 10s'。"
+   },
+   {
+    "id": "R13",
+    "issue": "每轮的'双局重放一致'（C1#6…C10#7 共 9 处）人工取证成本极高（需两组逐帧相同的指令序列），实际只能按代码结构判；建议提供官方重放工具或将其并为一个低权重点。"
+   },
+   {
+    "id": "R02",
+    "issue": "'反盒子+五条次级运动'判据偏宽：模型非方块+代码出现对应动画常数即过，无法区分模型精细度；两候选均 PASS，区分度为零。"
+   },
+   {
+    "id": "R12",
+    "issue": "计分公式与评级阈值在 C10 prompt 中逐字给出，候选照抄即可全对（两候选均满分），无区分度；真正有区分度的是账本是否接 Tab/是否可达。"
+   },
+   {
+    "id": "N2",
+    "issue": "check '末轮任一处旧值即中' 未区分严重性：常数级残留（会改变玩法）与文案级残留（仅误导）应分档。"
+   }
+  ],
+  "suggested_new_points": [
+   {
+    "name": "场景可达性（键位接线）",
+    "criterion": "从标题分别按 G/P/F/J，state.mode 应分别为战役/枪术/队形/EW 且波次表/靶机配置正确加载",
+    "would_fail": [
+     "A"
+    ]
+   },
+   {
+    "name": "双影可视可点",
+    "criterion": "干扰窗内雷达同时渲染真假两点（分离 3u/+90°），点假影 ENGAGE 后弹药 −1 且击落计数不变",
+    "would_fail": [
+     "A"
+    ]
+   },
+   {
+    "name": "C9 删除项 UI 零残留",
+    "criterion": "标题卡/教程卡/提示中不得再出现 8 u/s、(13.3,0)、4 per 10s 等旧值",
+    "would_fail": [
+     "A"
+    ]
+   },
+   {
+    "name": "Tab 账本接线",
+    "criterion": "游玩中按 Tab 打开逐行账本且页面不滚动/不移焦点",
+    "would_fail": [
+     "A"
+    ]
+   },
+   {
+    "name": "HUD 波次数一致",
+    "criterion": "HUD 波次计数分母与实际波次表长度一致（如 WAVE x/10）",
+    "would_fail": [
+     "A"
+    ]
+   }
+  ],
+  "notes": "C 把 C4 教学四波并入战役 W1-W4（同时刻/角点/层数完全一致）并用实时波次板+终局结算覆盖 C4#5 的'结算仪式'——这是对两轮要求的合理统一实现，rubric 按两套独立结构提取，建议注明允许并入式实现。A 的教学波则是 6 波（t150/180 超纲）且 HUD 仍写 /4，属真缺陷。state 导出丰富度两候选差异极大（C 含规则自描述字段，评审取证成本显著更低），可考虑把'导出含账本每行+规则常数'设为评分点。"
+ },
+ "task_assessment": "末轮难度集中在十轮积累的'接线完整性'：基础层（飞行/截击/层管/油弹/确定性）两候选都合格，分水岭在 C8-C10 大战役链路（场景可达、HVT 护航、FEINT、Tab 账本）与 C9 删除纪律——A 的 startCampaign 是死代码、双影只存在于数据层不渲染、教程/标题卡残留旧锚点与旧油耗文案，三大末轮主线整体失守；C 全部达成，并把五枚手算锚做成加载时自校验，完成度显著更高。",
+ "complete": true
+}

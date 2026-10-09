@@ -104,6 +104,75 @@ class ArchiveRunnerTests(unittest.TestCase):
         self.assertTrue(fake_server.close_called)
         return result
 
+    def test_fresh_archive_names_follow_harness(self):
+        for harness, expected in (
+            ("kimi+kimi-k3", "001-kimi-kimi-k3"),
+            ("codex+gpt-5.6-sol", "001-codex-gpt-5-6-sol"),
+            ("qodercli+qwen3.8-max-1m", "001-qodercli-qwen3-8-max-1m"),
+        ):
+            with self.subTest(harness=harness), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                task = self.make_task(root, rounds=1)
+                out = root / "out"
+
+                async def generate(*args, **kwargs):
+                    (args[2] / "index.html").write_text("game", encoding="utf-8")
+                    return self.result()
+
+                with patch.object(runner, "execute_harness", new=AsyncMock(side_effect=generate)):
+                    report = self.run_with_mocks(runner.run_task(
+                        task, harness, out, 60, 1, self.provenance(task, harness),
+                        resume=False, session_mode="fresh",
+                    ))
+                package = out / task.name / "archive-v3"
+                self.assertEqual(report["archive_v3"]["build"], f"builds/{expected}")
+                self.assertEqual([p.name for p in (package / "builds").iterdir()], [expected])
+                self.assertEqual(json.loads((package / "package.json").read_text())["builds"],
+                                 [f"builds/{expected}"])
+                build = json.loads((package / "builds" / expected / "build.json").read_text())
+                self.assertEqual((build["build_id"], build["harness"]), (expected, harness))
+                runner.verify_package(package)
+
+    def test_legacy_kimi_build_path_survives_finalize_and_resume(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            task = self.make_task(root, rounds=1)
+            out = root / "out"
+            harness = "kimi+kimi-k3"
+            provenance = self.provenance(task, harness)
+            original_new_report = runner.new_report
+            legacy = "builds/001-qodercli-qwen3-8-max"
+
+            def legacy_report(*args, **kwargs):
+                report = original_new_report(*args, **kwargs)
+                report["archive_v3"]["build"] = legacy
+                return report
+
+            async def generate(*args, **kwargs):
+                (args[2] / "index.html").write_text("legacy game", encoding="utf-8")
+                return self.result()
+
+            with (patch.object(runner, "new_report", side_effect=legacy_report),
+                  patch.object(runner, "execute_harness", new=AsyncMock(side_effect=generate))):
+                report = self.run_with_mocks(runner.run_task(
+                    task, harness, out, 60, 1, provenance, resume=False, session_mode="fresh",
+                ))
+            package = out / task.name / "archive-v3"
+            before = runner.verify_package(package)["manifest_sha256"]
+            with patch.object(runner, "execute_harness", new=AsyncMock()) as execute:
+                resumed = asyncio.run(runner.run_task(
+                    task, harness, out, 60, 1, provenance, resume=True, session_mode="fresh",
+                ))
+            execute.assert_not_awaited()
+            self.assertEqual(resumed["archive_v3"]["build"], legacy)
+            self.assertEqual(runner.verify_package(package)["manifest_sha256"], before)
+            self.assertEqual(json.loads((package / legacy / "build.json").read_text())["harness"], harness)
+
+    def test_recorded_build_path_cannot_escape_builds(self):
+        for value in ("../outside", "builds/../../outside", "/tmp/outside", "builds/."):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                runner.report_build_id({"harness": "kimi+kimi-k3", "archive_v3": {"build": value}})
+
     def test_same_session_starts_once_then_resumes_each_later_round(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -298,10 +367,10 @@ print("captured stderr", file=sys.stderr)
                 )
 
             package = out / task.name / runner.PACKAGE_FINAL_NAME
-            logs = package / "builds" / runner.BUILD_ID / "logs"
+            logs = package / "builds" / runner.build_id_for_harness(harness) / "logs"
             first = logs / "round-01" / "attempt-01"
             second = logs / "round-02" / "attempt-01"
-            full = package / "builds" / runner.BUILD_ID / "sessions" / "native-session.jsonl"
+            full = package / "builds" / runner.build_id_for_harness(harness) / "sessions" / "native-session.jsonl"
             self.assertEqual(
                 (first / "native-trace.jsonl").read_bytes()
                 + (second / "native-trace.jsonl").read_bytes(),
@@ -376,13 +445,13 @@ print("captured stderr", file=sys.stderr)
                 )
 
             package = out / task.name / runner.PACKAGE_FINAL_NAME
-            logs = package / "builds" / runner.BUILD_ID / "logs"
+            logs = package / "builds" / runner.build_id_for_harness("qodercli+qwen3.8-max-1m") / "logs"
             first = logs / "round-01" / "attempt-01" / "native-trace.jsonl"
             second = logs / "round-02" / "attempt-01" / "native-trace.jsonl"
             full = (
                 package
                 / "builds"
-                / runner.BUILD_ID
+                / runner.build_id_for_harness("qodercli+qwen3.8-max-1m")
                 / "sessions"
                 / "native-session.jsonl"
             )
@@ -499,7 +568,7 @@ print("captured stderr", file=sys.stderr)
                 / task.name
                 / runner.PACKAGE_FINAL_NAME
                 / "builds"
-                / runner.BUILD_ID
+                / runner.build_id_for_harness("qodercli+qwen3.8-max-1m")
                 / "logs"
                 / "round-01"
             )
@@ -559,7 +628,7 @@ print("captured stderr", file=sys.stderr)
                 (
                     package
                     / "builds"
-                    / runner.BUILD_ID
+                    / runner.build_id_for_harness("qodercli+qwen3.8-max-1m")
                     / "sessions"
                     / "session.json"
                 ).read_text()
@@ -569,7 +638,7 @@ print("captured stderr", file=sys.stderr)
                 (
                     package
                     / "builds"
-                    / runner.BUILD_ID
+                    / runner.build_id_for_harness("qodercli+qwen3.8-max-1m")
                     / "logs"
                     / "round-01"
                     / "attempt-01"

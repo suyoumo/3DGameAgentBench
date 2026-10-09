@@ -1,0 +1,61 @@
+import copy
+
+import pytest
+
+from app.services.rubric_specification import specification_hash, validate_rubric_specification
+from test_rubric_decomposition import request_data, response_data, review_data
+
+
+def specification():
+    return {"module": "rubric_decomposition", "version": "2.0.0", "status": "SPECIFICATION_ONLY",
+            "harness": "codex+gpt-6-astra", "attempt": 1, "prompt_sha256": "a" * 64,
+            "review_prompt_sha256": "b" * 64, "input": request_data(),
+            "detailed_rubrics": response_data(), "semantic_review": review_data()}
+
+
+def parent_criteria(spec):
+    return [{"id": r["id"], "description": r["text"], "weight": r["weight"] or 1}
+            for r in spec["input"]["rubrics"]]
+
+
+def test_frozen_spec_preserves_input_and_detaches_from_caller():
+    spec = specification()
+    saved = validate_rubric_specification(spec, parent_criteria(spec), prompt=spec["input"]["task_prompt"])
+    assert saved == spec
+    original_hash = specification_hash(saved)
+    spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]["contract"]["expected"] = "changed"
+    assert specification_hash(saved) == original_hash
+    assert specification_hash(spec) != original_hash
+
+
+@pytest.mark.parametrize("field,value", [("description", "different criterion"), ("weight", 1), ("id", "other")])
+def test_rejects_specification_from_different_scoring_input(field, value):
+    spec = specification()
+    criteria = parent_criteria(spec)
+    criteria[0][field] = value
+    with pytest.raises(ValueError):
+        validate_rubric_specification(spec, criteria)
+    with pytest.raises(ValueError, match="prompt"):
+        validate_rubric_specification(spec, prompt="another checkpoint")
+
+
+def test_null_weight_uses_existing_default_without_rewriting_original():
+    spec = specification()
+    spec["input"]["rubrics"][0]["weight"] = None
+    spec["detailed_rubrics"]["rubrics"][0]["weight"] = None
+    saved = validate_rubric_specification(spec, parent_criteria(spec))
+    assert saved["input"]["rubrics"][0]["weight"] is None
+
+
+def test_unresolved_original_is_retained_but_review_rejection_is_not_admitted():
+    spec = specification()
+    row = spec["detailed_rubrics"]["rubrics"][0]
+    row["requirements"], row["atoms"] = [], []
+    row["unresolved"] = [{"source_quote": row["original_text"], "reason": "Source conflict"}]
+    assert validate_rubric_specification(spec)["detailed_rubrics"]["rubrics"][0]["unresolved"]
+    rejected = copy.deepcopy(spec)
+    rejected["semantic_review"]["rubrics"][0]["issues"] = [{
+        "kind": "OMITTED_REQUIREMENT", "atom_ids": [], "source_quote": row["original_text"],
+        "explanation": "Requirement omitted", "counterexample": "The requested shot is not checked"}]
+    with pytest.raises(ValueError, match="rejections"):
+        validate_rubric_specification(rejected)

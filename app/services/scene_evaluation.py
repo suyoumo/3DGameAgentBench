@@ -37,7 +37,7 @@ def _claim(task_id):
     return handle
 
 
-async def run_scene_judging(task_id, db_factory, emit):
+async def run_scene_judging(task_id, db_factory, emit, *, recovery_from=None):
     if task_id in _active:
         return
     claim = _claim(task_id)
@@ -49,11 +49,20 @@ async def run_scene_judging(task_id, db_factory, emit):
         async with db_factory() as db:
             task = await db.get(EvalTask, task_id)
             runs = (await db.execute(select(ModelRun).where(ModelRun.task_id == task_id))).scalars().all()
+            frozen_mode = task.rubric_specification_json is not None
+            previous_status = task.status
+            if frozen_mode:
+                task.status = "judging"
+                await db.commit()
             completed = True
             for run in runs:
                 async def on_step(info):
                     await emit(task_id, {"phase": "judge_step", "run_id": run.id, **info})
                 try:
+                    if frozen_mode:
+                        run.metrics_json = {**(run.metrics_json or {}),
+                                            "evaluation_attempt": {"status": "running"}}
+                        await db.commit()
                     root = settings.sandbox_dir / task_id / run.id
                     results, evidence = await evaluate_scenes(
                         source=root, entry=entry_path(run.generated_html_path, root),
@@ -61,7 +70,9 @@ async def run_scene_judging(task_id, db_factory, emit):
                         destination=settings.sandbox_dir / task_id / f"judge_{run.id}" / "scene-attempts",
                         harness_id=task.judge_harness, timeout=task.judge_timeout or 900,
                         progress_harness=task.progress_harness,
-                        record_video=task.record_video, on_step=on_step)
+                        rubric_specification=task.rubric_specification_json,
+                        record_video=task.record_video, on_step=on_step,
+                        **({"recovery_from": recovery_from} if recovery_from is not None else {}))
                     outcome, rows = score_run(task.criteria_json, results)
                     # All validation has finished. Replace rows, score and evidence pointer
                     # in ONE transaction, never clear an earlier result at attempt start.
@@ -77,25 +88,41 @@ async def run_scene_judging(task_id, db_factory, emit):
                     run.score = outcome.score
                     run.status = "completed"
                     run.unmeasurable_reason = None
+                    run.error = None
                     run.metrics_json = {**(run.metrics_json or {}), "scene_evidence": evidence,
                                         "scoring": outcome.as_metrics()}
+                    if frozen_mode:
+                        run.metrics_json = {**run.metrics_json, "evaluation_attempt": {"status": "completed"}}
                     await db.commit()
                     await emit(task_id, {"phase": "judge_done", "run_id": run.id, "score": run.score})
                 except asyncio.CancelledError:
                     raise
                 except Exception as error:
-                    # No status/score/evidence mutation on invalid or exhausted attempts.
+                    # Preserve any accepted scores/evidence. A first failed frozen
+                    # evaluation must still reach a terminal state for batch polling.
                     await db.rollback()
                     await db.refresh(task)
                     for existing in runs:
                         await db.refresh(existing)
                     completed = False
+                    if frozen_mode:
+                        run.metrics_json = {**(run.metrics_json or {}),
+                                            "evaluation_attempt": {"status": "failed", "error": str(error)}}
+                        if not run.metrics_json.get("scene_evidence"):
+                            run.status = "unmeasurable"
+                            run.unmeasurable_reason = str(error)
+                            run.error = str(error)
+                        await db.commit()
                     await emit(task_id, {"phase": "scene_retry_required", "error": str(error),
                                          "detail": "No result updated. Retry after resolving the evaluation error."})
             if completed:
                 task.status = "completed"
                 await db.commit()
                 await emit(task_id, {"phase": "completed"})
+            elif frozen_mode:
+                task.status = (previous_status if all((r.metrics_json or {}).get("scene_evidence") for r in runs)
+                               else "unmeasurable")
+                await db.commit()
     finally:
         _active.discard(task_id)
         claim.close()

@@ -6,11 +6,14 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import HARNESS_PRESETS, settings
-from app.database import get_db
+from app.database import get_db, async_session
 from app.models import EvalTask, ModelRun
 from app.routers.eval_router import _rejudge_in_background, _task_to_response
 from app.schemas import CriterionSchema, EvalTaskResponse
 from app.services.folder_eval import MAX_BYTES, folder_root, scan_folder, snapshot, web_files
+from app.services.rubric_specification import validate_rubric_specification
+from app.services.rubric_decomposition import DecompositionRequest, decompose_rubrics
+from sqlalchemy import select
 
 router = APIRouter(prefix="/api/folder-eval", tags=["folder-eval"])
 
@@ -41,6 +44,9 @@ class FolderEvalRequest(ScanRequest):
     judge_timeout: int = Field(default=3600, ge=60, le=7200)
     record_video: bool = True
     scene_harness: bool = False
+    decompose_rubrics: bool = False
+    checkpoint: int = Field(default=1, ge=1)
+    rubric_specification: dict | None = None
     display_title: str | None = Field(default=None, max_length=300)
 
 
@@ -54,6 +60,23 @@ async def scan(req: ScanRequest):
 
 @router.post("", response_model=EvalTaskResponse)
 async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession = Depends(get_db)):
+    specification = None
+    if req.decompose_rubrics:
+        if req.rubric_specification is not None:
+            raise HTTPException(400, "请选择自动拆分或提供已冻结评分表，不能同时使用。")
+        if not req.prompt.strip() or req.prompt == FolderEvalRequest.model_fields["prompt"].default:
+            raise HTTPException(400, "拆分评分点需要填写当前 CP 的原始 prompt。")
+        req.scene_harness = True
+        req.judge_harness = "codex+gpt-6-astra"
+        req.progress_harness = "codex+gpt-6-astra"
+    if req.rubric_specification is not None:
+        if not req.scene_harness:
+            raise HTTPException(400, "Frozen rubric specifications require scene_harness=true")
+        try:
+            specification = validate_rubric_specification(
+                req.rubric_specification, [c.model_dump() for c in req.criteria], prompt=req.prompt)
+        except (ValueError, TypeError) as error:
+            raise HTTPException(400, str(error)) from error
     if req.judge_harness not in HARNESS_PRESETS:
         raise HTTPException(400, "Unknown judge harness")
     if req.scene_harness and HARNESS_PRESETS[req.judge_harness]["binary"] != "codex":
@@ -87,6 +110,7 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
                     progress_harness=req.progress_harness,
                     judge_timeout=req.judge_timeout,
                     record_video=req.record_video,
+                    rubric_specification_json=specification,
                     criteria_json=[c.model_dump() for c in req.criteria])
     db.add(task)
     await db.flush()
@@ -110,5 +134,32 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
             await asyncio.to_thread(shutil.rmtree, task_dir)
         raise
     await db.refresh(task)
-    bg.add_task(_rejudge_in_background, task.id)
+    if req.decompose_rubrics:
+        request = DecompositionRequest(checkpoint=req.checkpoint, task_prompt=req.prompt,
+            rubrics=[{"id": c.id, "text": c.description, "weight": c.weight} for c in req.criteria])
+        bg.add_task(_decompose_and_rejudge, task.id, request.model_dump(mode="json"), req.judge_timeout)
+    else:
+        bg.add_task(_rejudge_in_background, task.id)
     return await _task_to_response(task, db)
+
+
+async def _decompose_and_rejudge(task_id: str, request: dict, timeout: int):
+    try:
+        artifact = await decompose_rubrics(request, settings.sandbox_dir / task_id / "rubric-specification",
+                                         harness_id="codex+gpt-6-astra", timeout=timeout)
+        async with async_session() as db:
+            task = await db.get(EvalTask, task_id)
+            task.rubric_specification_json = validate_rubric_specification(
+                artifact, task.criteria_json, prompt=task.prompt)
+            await db.commit()
+    except Exception as error:
+        async with async_session() as db:
+            task = await db.get(EvalTask, task_id)
+            task.status = "failed"
+            runs = (await db.execute(select(ModelRun).where(ModelRun.task_id == task_id))).scalars()
+            for run in runs:
+                run.status = "unmeasurable"
+                run.error = f"Rubric decomposition failed: {error}"
+            await db.commit()
+        return
+    await _rejudge_in_background(task_id)

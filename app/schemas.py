@@ -81,6 +81,7 @@ class JudgeResultSchema(BaseModel):
     disputed: bool | None = None
     deterministic_verdict: str | None = None
     fusion: dict | None = None
+    status: str | None = None
 
 
 class RunMetrics(BaseModel):
@@ -90,6 +91,9 @@ class RunMetrics(BaseModel):
     # Advisory visual-floor axis (sub-floor / normal / anchor-class). Display only —
     # never part of the score. None for runs judged before the axis existed.
     visual_floor: dict | None = None
+    scoring: dict | None = None
+    scene_evidence: dict | None = None
+    evaluation_attempt: dict | None = None
 
 
 class ModelRunResult(BaseModel):
@@ -118,6 +122,7 @@ class EvalTaskResponse(BaseModel):
     record_video: bool = True
     status: str
     criteria: list[CriterionSchema] | None = None
+    rubric_specification_sha256: str | None = None
     created_at: datetime
     runs: list[ModelRunResult] = []
 

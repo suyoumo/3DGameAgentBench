@@ -52,7 +52,7 @@ def _write_game(root: Path, name: str, *, family: str = "round") -> Path:
 
 class AuthoringBatchScannerTests(unittest.TestCase):
     def test_effective_round_prompt_keeps_one_shared_root_product(self):
-        source = SimpleNamespace(manifest_json={"workspace_roots": []})
+        source = SimpleNamespace(game_key="G1", manifest_json={"workspace_roots": []})
 
         prompt = authoring_batch._effective_prompt(source, 4, "Add the next feature", [])
 
@@ -417,6 +417,49 @@ class AuthoringBatchAPITests(unittest.TestCase):
         self.assertEqual(snapshots[1][1], "modify")
         self.assertTrue(all(item[2] == 0 for item in snapshots))
         self.assertIn("Round 3", snapshots[2][3])
+
+    def test_passthrough_import_accepts_single_round_game(self):
+        """A scan-legal 1-round game must import instead of failing parsed_draft_invalid.
+
+        The authoring-UI advisory wants 5..12 rounds; batch sources are bounded
+        by scan (MIN_ROUNDS_PER_GAME=1), and T005 in the 131-game collection
+        ships exactly one round.
+        """
+        solo = self.source_root / "solo"
+        solo.mkdir()
+        (solo / "round1_prompt.md").write_text("Build the whole game in one round", encoding="utf-8")
+
+        async def exercise():
+            async with self.sessions() as session:
+                with patch.object(authoring_batch.settings, "sandbox_dir", self.root / "sandbox"), patch.object(
+                    authoring_batch, "_adapter_is_eligible", new=AsyncMock(return_value=True)
+                ), patch.object(
+                    authoring_batch, "_ensure_dynamic_adapter_specs", new=AsyncMock()
+                ), patch.object(authoring_batch, "schedule_batch"):
+                    await authoring_batch.start_batch(session, authoring_batch.AuthoringBatchStartRequest(
+                        root_path=str(self.source_root),
+                        parser_adapter_id=authoring_batch.PASSTHROUGH_PARSER_ID,
+                        target_adapter_ids=["fixture-one"],
+                        game_keys=["solo"],
+                        concurrency=1,
+                    ))
+                    source = (await session.execute(
+                        select(AuthoringBatchSource).where(AuthoringBatchSource.game_key == "solo")
+                    )).scalar_one()
+                    draft_id, _revision = await authoring_batch._ensure_source_draft(
+                        source.id, authoring_batch.PASSTHROUGH_PARSER_ID,
+                    )
+                    draft = await session.get(DraftTask, draft_id)
+                    rounds = (await session.execute(
+                        select(DraftRound).where(DraftRound.draft_id == draft_id).order_by(DraftRound.position)
+                    )).scalars().all()
+                    return draft.validation_status, [(item.position, item.turn_type, item.prompt) for item in rounds]
+
+        status, rounds = asyncio.run(exercise())
+        self.assertEqual(status, "ready")
+        self.assertEqual(len(rounds), 1)
+        self.assertEqual(rounds[0][1], "build")
+        self.assertIn("Build the whole game in one round", rounds[0][2])
 
     def test_batch_prepare_failure_isolated_to_its_target(self):
         async def exercise():

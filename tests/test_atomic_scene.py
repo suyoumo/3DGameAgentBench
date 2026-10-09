@@ -1,0 +1,522 @@
+import asyncio
+import copy
+import json
+from pathlib import Path
+
+import pytest
+
+from app.services.atomic_scene import aggregate_atomic, atomic_cases
+from app.services.scene_harness import InvalidAttempt, Plan, evaluate_scenes, execute_plan
+
+
+def specification(*, cases=None, visual=False, unresolved=False):
+    text = "Click creates one projectile and displays it."
+    atom = {
+        "id": "C1.a1", "requirement_id": "C1.q1", "dimension": "LOGIC", "category": "MECHANICS",
+        "template": {"property": "count", "observable": "projectile count", "numeric_mode": "absolute",
+                     "temporal_mode": None, "throughout": False},
+        "role": None, "role_reason": "No earlier checkpoint supplied.",
+        "source_refs": [{"kind": "rubric", "checkpoint": 1, "criterion_id": "C1",
+                         "quote": "creates one projectile", "purpose": "requirement", "supports": "projectile count"}],
+        "shared_execution_id": "shot", "open_questions": ["Role is unknown."],
+        "contract": {"target": {"description": "projectile", "identity_rule": "new projectile after input"},
+                     "conditions": ["weapon ready"], "input_or_trigger": "click",
+                     "expected": "one projectile", "evidence": [{"kind": "state", "requirement": "count"}],
+                     "observation": {"start": "click", "end": "spawn", "clock": None, "sampling": None},
+                     "tolerance": {"value": "0", "basis": "exact count"}, "cases": cases or []}}
+    atoms = [atom]
+    requirements = [{"id": "C1.q1", "source_quote": "creates one projectile", "observable": "projectile count"}]
+    if visual:
+        image_atom = copy.deepcopy(atom)
+        image_atom.update(id="C1.a2", requirement_id="C1.q2", dimension="VISUAL", category="ENTITY")
+        image_atom["template"]["observable"] = "projectile visibility"
+        image_atom["contract"]["evidence"] = [{"kind": "image", "requirement": "rendered projectile"}]
+        image_atom["contract"]["expected"] = "projectile visible"
+        atoms.append(image_atom)
+        requirements.append({"id": "C1.q2", "source_quote": "displays it", "observable": "projectile visibility"})
+    parent = {"criterion_id": "C1", "original_text": text, "weight": 3,
+              "requirements": requirements, "atoms": atoms,
+              "unresolved": [{"source_quote": "displays it", "reason": "Missing visual definition."}] if unresolved else []}
+    return {"module": "rubric_decomposition", "version": "2.0.0", "status": "SPECIFICATION_ONLY",
+            "harness": "codex+gpt-6-astra", "attempt": 1, "prompt_sha256": "0" * 64,
+            "review_prompt_sha256": "1" * 64,
+            "semantic_review": {"rubrics": [{"criterion_id": "C1", "issues": []}]},
+            "input": {"checkpoint": 1, "task_prompt": "Click to shoot", "history": [],
+                      "rubrics": [{"id": "C1", "text": text, "weight": 3}]},
+            "detailed_rubrics": {"checkpoint": 1, "rubrics": [parent]}}
+
+
+def criteria(spec):
+    return [{"id": row["id"], "description": row["text"], "weight": row["weight"]}
+            for row in spec["input"]["rubrics"]]
+
+
+def candidate(spec):
+    return {"summary": "native shot", "scenarios": [
+        {"id": "shot", "criterion_id": "C1", "goal": "ready weapon", "tests": "shoot",
+         "forbidden": ["assign projectile count"], "source_evidence": ["index.html:1"],
+         "actions": [{"kind": "click"}],
+         "atomic_checks": [{"atom_id": row["atom_id"], "case_id": row["case_id"]}
+                           for row in atomic_cases(spec)]}]}
+
+
+def records():
+    return [{"id": "shot", "criterion_id": "C1", "errors": [], "events": [
+        {"stage": "prepared", "t_ms": 0, "state": {"count": 0}, "screenshot": "screenshots/before.png"},
+        {"stage": "action", "t_ms": 100, "state": {"count": 1}, "screenshot": "screenshots/after.png"}]}]
+
+
+def verdict(spec):
+    return {"valid": True, "issues": [], "scenarios": [{"id": "shot", "checks": [
+        {"atom_id": row["atom_id"], "case_id": row["case_id"], "status": "PASS",
+         "reasoning": "native input creates and renders the projectile", "unknown_reason": None,
+         "evidence_refs": [{"kind": "image" if row["atom"]["dimension"] == "VISUAL" else "state",
+                            "event_index": 1}]}
+        for row in atomic_cases(spec)]}]}
+
+
+@pytest.mark.parametrize("defect", ["missing_case", "unknown_atom", "duplicate", "wrong_parent"])
+def test_plan_must_bind_exact_frozen_cases(defect):
+    spec = specification(cases=["standing", "moving"])
+    raw = candidate(spec)
+    checks = raw["scenarios"][0]["atomic_checks"]
+    if defect == "missing_case":
+        checks.pop()
+    elif defect == "unknown_atom":
+        checks[0]["atom_id"] = "invented"
+    elif defect == "duplicate":
+        checks.append(copy.deepcopy(checks[0]))
+    else:
+        raw["scenarios"][0]["criterion_id"] = "C2"
+    with pytest.raises(InvalidAttempt):
+        Plan.model_validate(raw).check_coverage(criteria(spec), spec)
+
+
+def test_shared_scene_has_independent_atom_results_and_preserves_metadata():
+    spec = specification(visual=True)
+    raw = verdict(spec)
+    raw["scenarios"][0]["checks"][1].update(status="FAIL", reasoning="projectile invisible")
+    result = aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, records())[0]
+    assert result["scene_status"] == "FAIL"
+    assert [atom["status"] for atom in result["atoms"]] == ["PASS", "FAIL"]
+    assert [part["dimension"] for part in result["diagnostics"]] == ["LOGIC", "VISUAL"]
+    assert all(part["role"] is None for part in result["diagnostics"])
+    assert result["diagnostics"][1]["evidence_refs"] == [
+        {"scenario_id": "shot", "kind": "image", "event_index": 1}]
+
+
+@pytest.mark.parametrize("defect", ["missing", "duplicate", "unknown_case"])
+def test_judge_must_return_each_atomic_case_once(defect):
+    spec = specification(cases=["standing", "moving"])
+    raw = verdict(spec)
+    checks = raw["scenarios"][0]["checks"]
+    if defect == "missing":
+        checks.pop()
+    elif defect == "duplicate":
+        checks[1] = copy.deepcopy(checks[0])
+    else:
+        checks[1]["case_id"] = "made-up-case"
+    with pytest.raises(InvalidAttempt):
+        aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, records())
+
+
+def test_visual_state_only_cannot_pass_and_explicit_unknown_needs_a_reason():
+    spec = specification(visual=True)
+    raw = verdict(spec)
+    raw["scenarios"][0]["checks"][1]["evidence_refs"] = [{"kind": "state", "event_index": 1}]
+    with pytest.raises(InvalidAttempt, match="VISUAL requires rendered"):
+        aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, records())
+    raw["scenarios"][0]["checks"][1]["status"] = "UNKNOWN"
+    with pytest.raises(InvalidAttempt, match="unknown_reason"):
+        aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, records())
+    raw["scenarios"][0]["checks"][1]["unknown_reason"] = "insufficient_evidence"
+    result = aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, records())[0]
+    assert result["scene_status"] == "UNKNOWN" and result["evidence_type"] == "undiscover"
+    assert result["diagnostics"][1]["unknown_reason"] == "insufficient_evidence"
+
+
+def test_throughout_visual_cannot_pass_with_only_state_samples_and_endpoint_images():
+    spec = specification(visual=True)
+    spec["detailed_rubrics"]["rubrics"][0]["atoms"][1]["template"]["throughout"] = True
+    raw = verdict(spec)
+    raw["scenarios"][0]["checks"][1]["evidence_refs"] = [
+        {"kind": "image", "event_index": 0}, {"kind": "image", "event_index": 1},
+        {"kind": "state", "sample_index": 0}]
+    raw["scenarios"][0]["checks"][1]["temporal_evidence"] = {
+        "basis": "rendered_sequence", "reasoning": "The endpoints show the projectile."}
+    runtime = records()
+    runtime[0]["samples"] = [{"stage": "sample", "t_ms": 50, "state": {"count": 1}}]
+    with pytest.raises(InvalidAttempt, match="intermediate"):
+        aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, runtime)
+    raw["scenarios"][0]["checks"][1].update(status="UNKNOWN", unknown_reason="insufficient_evidence",
+                                            reasoning="Rendered frames do not span the interval.")
+    result = aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, runtime)[0]
+    assert result["diagnostics"][1]["status"] == "UNKNOWN"
+
+
+@pytest.mark.parametrize("temporal_mode", ["duration", "sequence"])
+def test_native_complete_event_log_does_not_require_repeated_snapshots(temporal_mode):
+    spec = specification()
+    atom = spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]
+    atom["template"].update(temporal_mode=temporal_mode, throughout=True)
+    atom["contract"]["evidence"] = [{"kind": "event", "requirement": "native timestamped event log"}]
+    raw = verdict(spec)
+    check = raw["scenarios"][0]["checks"][0]
+    check["evidence_refs"] = [{"kind": "event", "event_index": 1}]
+    check["temporal_evidence"] = {
+        "basis": "native_log", "reasoning": "Original game log records start/end game-clock timestamps and every transition."}
+    runtime = records()
+    runtime[0]["events"][1]["state"] = {"events": [{"kind": "start", "at": 10},
+                                                   {"kind": "end", "at": 210}],
+                                        "tracked_from": 10, "tracked_until": 210}
+    result = aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, runtime)[0]
+    assert result["scene_status"] == "PASS"
+    assert result["diagnostics"][0]["temporal_evidence"] == check["temporal_evidence"]
+
+
+def test_temporal_pass_without_coverage_explanation_is_invalid():
+    spec = specification()
+    spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]["template"]["temporal_mode"] = "duration"
+    with pytest.raises(InvalidAttempt, match="temporal_evidence"):
+        aggregate_atomic(Plan.model_validate(candidate(spec)), verdict(spec), criteria(spec), spec, records())
+
+
+def navigation_case():
+    spec = specification()
+    atom = spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]
+    atom.update(dimension="VISUAL", category="ENTITY")
+    atom["template"].update(temporal_mode="response_delay")
+    atom["contract"].update(input_or_trigger="open page", expected="visible within 1000 ms",
+                            evidence=[{"kind": "video", "requirement": "visible by the launch deadline"}])
+    plan = candidate(spec)
+    plan["scenarios"][0]["atomic_checks"][0].update(trigger_phase="navigation", navigation_deadline_ms=1000)
+    raw = verdict(spec)
+    check = raw["scenarios"][0]["checks"][0]
+    check.update(evidence_refs=[{"kind": "image", "event_index": 0}],
+                 temporal_evidence={"basis": "rendered_sequence",
+                                    "reasoning": "Target is visible in the native launch image completed at 300 ms, before 1000 ms."})
+    runtime = records()
+    runtime[0]["navigation"] = {"page_clock": {"time_origin_ms": 10000, "now_ms": 100}}
+    runtime[0]["events"] = [{"stage": "original", "t_ms": 200,
+                              "screenshot": "screenshots/original.png", "capture": {"screenshot": {
+                                  "page_clock_before": {"time_origin_ms": 10000, "now_ms": 200},
+                                  "page_clock_after": {"time_origin_ms": 10000, "now_ms": 300}}}}]
+    return spec, plan, raw, runtime
+
+
+def test_native_navigation_image_proves_response_upper_bound_without_two_frames():
+    spec, plan, raw, runtime = navigation_case()
+    result = aggregate_atomic(Plan.model_validate(plan), raw, criteria(spec), spec, runtime)[0]
+    assert result["scene_status"] == "PASS"
+    assert result["diagnostics"][0]["temporal_evidence"]["basis"] == "rendered_sequence"
+
+
+@pytest.mark.parametrize("defect", ["late", "different_origin", "missing_clock", "nonfinite",
+                                   "clock_reversed", "before_navigation", "prepared", "action_trigger",
+                                   "missing_deadline", "throughout", "trajectory", "no_temporal_reason"])
+def test_navigation_image_requires_original_trigger_and_verified_capture_bounds(defect):
+    spec, plan, raw, runtime = navigation_case()
+    event = runtime[0]["events"][0]
+    capture = event["capture"]["screenshot"]
+    binding = plan["scenarios"][0]["atomic_checks"][0]
+    template = spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]["template"]
+    if defect == "late":
+        capture["page_clock_after"]["now_ms"] = 1001
+    elif defect == "different_origin":
+        capture["page_clock_after"]["time_origin_ms"] = 9999
+    elif defect == "missing_clock":
+        del capture["page_clock_before"]
+    elif defect == "nonfinite":
+        capture["page_clock_after"]["now_ms"] = float("nan")
+    elif defect == "clock_reversed":
+        capture["page_clock_before"]["now_ms"] = 350
+    elif defect == "before_navigation":
+        runtime[0]["navigation"]["page_clock"]["now_ms"] = 400
+    elif defect == "prepared":
+        event["stage"] = "prepared"
+    elif defect == "action_trigger":
+        binding.update(trigger_phase="action", navigation_deadline_ms=None)
+    elif defect == "missing_deadline":
+        binding["navigation_deadline_ms"] = None
+    elif defect == "throughout":
+        template["throughout"] = True
+    elif defect == "trajectory":
+        template["temporal_mode"] = "sequence"
+    else:
+        del raw["scenarios"][0]["checks"][0]["temporal_evidence"]
+    with pytest.raises(InvalidAttempt, match="unsupported PASS"):
+        aggregate_atomic(Plan.model_validate(plan), raw, criteria(spec), spec, runtime)
+
+
+@pytest.mark.parametrize("basis", ["sampled_state", "native_log"])
+def test_navigation_image_does_not_relax_unrelated_state_video_evidence(basis):
+    spec, plan, raw, runtime = navigation_case()
+    atom = spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]
+    atom["dimension"] = "LOGIC"
+    atom["contract"]["evidence"].append({"kind": "state", "requirement": "state within deadline"})
+    runtime[0]["events"].append({"stage": "action", "t_ms": 2000, "state": {"count": 1}})
+    check = raw["scenarios"][0]["checks"][0]
+    check["evidence_refs"].append({"kind": "state", "event_index": 1})
+    check["temporal_evidence"]["basis"] = basis
+    with pytest.raises(InvalidAttempt, match="Video contract requires"):
+        aggregate_atomic(Plan.model_validate(plan), raw, criteria(spec), spec, runtime)
+
+
+def test_runtime_errors_require_source_attribution_and_adapter_errors_invalidate():
+    spec = specification()
+    runtime = records()
+    runtime[0]["errors"] = ["TypeError: missing telemetry field"]
+    raw = verdict(spec)
+    plan = Plan.model_validate(candidate(spec))
+    with pytest.raises(InvalidAttempt, match="source attribution"):
+        aggregate_atomic(plan, raw, criteria(spec), spec, runtime)
+    attribution = {"index": 0, "origin": "adapter", "reasoning": "Inserted bridge reads absent field",
+                   "source_evidence": ["index.html:1 bridge insertion"]}
+    raw["scenarios"][0]["runtime_errors"] = [attribution]
+    with pytest.raises(InvalidAttempt, match="adapter runtime error"):
+        aggregate_atomic(plan, raw, criteria(spec), spec, runtime)
+    attribution.update(origin="game", reasoning="Original unrelated audio handler references missing field",
+                       source_evidence=["index.html:1 original audio handler"])
+    result = aggregate_atomic(plan, raw, criteria(spec), spec, runtime)[0]
+    assert result["scene_status"] == "PASS"
+    assert result["diagnostics"][0]["runtime_errors"] == [attribution]
+
+
+def test_fabricated_or_missing_image_pointer_invalidates_attempt(tmp_path):
+    spec = specification(visual=True)
+    raw = verdict(spec)
+    with pytest.raises(InvalidAttempt, match="screenshot is missing"):
+        aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, records(), tmp_path)
+    raw["scenarios"][0]["checks"][1]["evidence_refs"][0]["event_index"] = 99
+    with pytest.raises(InvalidAttempt, match="out of range"):
+        aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, records())
+
+
+def test_unresolved_requirement_is_preserved_and_fail_still_dominates():
+    spec = specification(unresolved=True)
+    raw = verdict(spec)
+    result = aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, records())[0]
+    assert result["scene_status"] == "UNKNOWN"
+    assert result["diagnostics"][-1]["unknown_reason"] == "unresolved_specification"
+    assert result["diagnostics"][-1]["source_quote"] == "displays it"
+    raw["scenarios"][0]["checks"][0]["status"] = "FAIL"
+    result = aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, records())[0]
+    assert result["scene_status"] == "FAIL"
+
+
+@pytest.mark.parametrize("prerequisite_status", ["FAIL", "UNKNOWN"])
+def test_atomic_dependencies_propagate_without_losing_cases(prerequisite_status):
+    spec = specification(cases=["normal", "dependent"])
+    raw = candidate(spec)
+    first = raw["scenarios"][0]
+    second = copy.deepcopy(first)
+    first["atomic_checks"] = first["atomic_checks"][:1]
+    second.update(id="dependent", depends_on=["shot"], atomic_checks=second["atomic_checks"][1:])
+    raw["scenarios"].append(second)
+    judgment = verdict(spec)
+    checks = judgment["scenarios"][0]["checks"]
+    checks[0].update(status=prerequisite_status,
+                     unknown_reason="unreachable_target" if prerequisite_status == "UNKNOWN" else None)
+    judgment["scenarios"] = [{"id": "shot", "checks": checks[:1]},
+                             {"id": "dependent", "checks": checks[1:]}]
+    runtime = records()
+    runtime.append({**copy.deepcopy(runtime[0]), "id": "dependent"})
+    result = aggregate_atomic(Plan.model_validate(raw), judgment, criteria(spec), spec, runtime)[0]
+    assert result["scene_status"] == prerequisite_status
+    assert [part["status"] for part in result["diagnostics"]] == [prerequisite_status] * 2
+    assert len(result["atoms"][0]["cases"]) == 2
+
+
+def test_atomic_prompt_and_checks_survive_image_batching(tmp_path, monkeypatch):
+    from app.services.atomic_scene import JUDGE_PROMPT
+    from app.services.scene_harness import invoke_json
+    (tmp_path / "source").mkdir()
+    (tmp_path / "source/index.html").write_text("<html>game</html>")
+    (tmp_path / "request.json").write_text(json.dumps({"entry": "index.html", "rubric_specification": specification()}))
+    (tmp_path / "screenshots").mkdir()
+    runtime = []
+    for name, count in [("first", 60), ("second", 53)]:
+        events = []
+        for index in range(count):
+            filename = f"screenshots/{name}-{index}.png"
+            (tmp_path / filename).write_bytes(b"image")
+            events.append({"screenshot": filename})
+        runtime.append({"id": name, "events": events})
+    (tmp_path / "runtime.json").write_text(json.dumps(runtime))
+    calls = []
+
+    async def launch(*args, **kwargs):
+        output = Path(args[args.index("--output-last-message") + 1])
+
+        class Process:
+            pid = 1234
+            returncode = 0
+
+            async def communicate(self, payload):
+                prompt = payload.decode()
+                assert "Judge exactly the" in prompt and "scenario.atomic_checks" in prompt
+                assert "PASS|FAIL|UNKNOWN" in prompt
+                data = json.loads('{"request.json":' + prompt.split('{"request.json":', 1)[1])
+                calls.append(data["judgment_scope"])
+                output.write_text(json.dumps({"valid": True, "scenarios": [
+                    {"id": name, "checks": [{"atom_id": name, "case_id": "default", "status": "PASS"}]}
+                    for name in data["judgment_scope"]]}))
+                return b"", b""
+
+        return Process()
+
+    monkeypatch.setattr("app.services.scene_harness.asyncio.create_subprocess_exec", launch)
+    monkeypatch.setattr("app.services.scene_harness.shutil.which", lambda _: "codex")
+    result = asyncio.run(invoke_json(tmp_path, JUDGE_PROMPT, "judgment", "codex+gpt-6-astra", 60))
+    assert calls == [["first"], ["second"]]
+    assert [row["checks"][0]["atom_id"] for row in result["scenarios"]] == ["first", "second"]
+
+
+def test_frozen_specification_is_supplied_to_all_stages_and_all_retries(tmp_path, monkeypatch):
+    from app.services.atomic_scene import EVIDENCE_CAPABILITIES
+    from app.services.rubric_specification import specification_hash
+    spec = specification()
+    original = copy.deepcopy(spec)
+    source = tmp_path / "game"
+    source.mkdir()
+    (source / "index.html").write_text("original")
+    seen = []
+
+    async def model(work, prompt, name, harness, timeout):
+        request = json.loads((work / "request.json").read_text())
+        seen.append((name, request["rubric_specification"]))
+        assert request["rubric_specification_sha256"] == specification_hash(original)
+        assert request["atomic_cases"] == [{"criterion_id": "C1", "atom_id": "C1.a1",
+                                             "case_id": "default", "case_text": None}]
+        assert "frozen" in prompt.lower()
+        assert EVIDENCE_CAPABILITIES in prompt
+        if name == "build":
+            # A caller editing the original object during a retry must not change the frozen copy.
+            spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]["contract"]["expected"] = "ten"
+            return candidate(original)
+        if name == "review":
+            return {"approved": not work.name.startswith("attempt-1-"), "issues": ["bad binding"]}
+        return verdict(original)
+
+    async def run(*args):
+        return records()
+
+    monkeypatch.setattr("app.services.scene_harness.execute_plan", run)
+    results, proof = asyncio.run(evaluate_scenes(
+        source=source, entry="index.html", criteria=criteria(original), prompt="Click to shoot",
+        destination=tmp_path / "attempts", harness_id="mock", model_call=model,
+        rubric_specification=spec))
+    assert results[0]["passed"] and proof["attempt"] == 2
+    assert proof["rubric_specification_sha256"] == specification_hash(original)
+    assert [name for name, _ in seen] == ["build", "review", "build", "review", "judgment"]
+    assert all(value == original for _, value in seen)
+
+
+def test_all_model_stages_receive_identical_actual_acquisition_limits(tmp_path, monkeypatch):
+    from app.services.atomic_scene import BUILD_RULES, REVIEW_RULES, JUDGE_PROMPT
+    from app.services.scene_harness import BUILD_PROMPT, REVIEW_PROMPT, invoke_json
+    (tmp_path / "source").mkdir()
+    (tmp_path / "source/index.html").write_text("<html>game</html>")
+    (tmp_path / "request.json").write_text(json.dumps({"entry": "index.html"}))
+    captured = {}
+
+    async def launch(*args, **kwargs):
+        output = Path(args[args.index("--output-last-message") + 1])
+
+        class Process:
+            pid = 1234
+            returncode = 0
+
+            async def communicate(self, payload):
+                text = payload.decode()
+                material = json.loads('{"request.json":' + text.split('{"request.json":', 1)[1])
+                captured[output.stem] = material["driver_contract"]
+                assert "Raw whole-scenario" in text and "NOT attached, decoded or viewable" in text
+                assert "Source must substantiate this limitation" in text
+                assert "reject/retry them, never relabel them UNKNOWN" in text
+                if output.stem == "review":
+                    assert "identify a feasible repair" in text
+                    assert "approve an otherwise valid plan" in text
+                    assert "Still reject fixable observation mistakes" in text
+                output.write_text("{}")
+                return b"", b""
+
+        return Process()
+
+    async def stages():
+        for name, prompt in [("build", BUILD_PROMPT + BUILD_RULES),
+                             ("review", REVIEW_PROMPT + REVIEW_RULES), ("judgment", JUDGE_PROMPT)]:
+            await invoke_json(tmp_path, prompt, name, "codex+gpt-6-astra", 60)
+
+    monkeypatch.setattr("app.services.scene_harness.asyncio.create_subprocess_exec", launch)
+    monkeypatch.setattr("app.services.scene_harness.shutil.which", lambda _: "codex")
+    asyncio.run(stages())
+    assert captured["build"] == captured["review"] == captured["judgment"]
+    assert "Raw video is NOT attached" in captured["review"]["video"]
+    assert "Samples contain no images" in captured["review"]["sampling"]
+    assert "cannot cover every update" in captured["review"]["sampling"]
+
+
+def test_request_tampering_invalidates_attempt_before_publication(tmp_path):
+    spec = specification()
+    source = tmp_path / "game"
+    source.mkdir()
+    (source / "index.html").write_text("original")
+
+    async def model(work, *args):
+        (work / "request.json").write_text("{}")
+        return candidate(spec)
+
+    with pytest.raises(InvalidAttempt, match="frozen rubric request changed"):
+        asyncio.run(evaluate_scenes(
+            source=source, entry="index.html", criteria=criteria(spec), prompt="Click to shoot",
+            destination=tmp_path / "attempts", harness_id="mock", model_call=model,
+            rubric_specification=spec, max_attempts=1))
+    assert not list((tmp_path / "attempts").glob("*/result.json"))
+
+
+def test_only_unresolved_needs_no_model_or_browser(tmp_path, monkeypatch):
+    spec = specification(unresolved=True)
+    parent = spec["detailed_rubrics"]["rubrics"][0]
+    parent.update(atoms=[], requirements=[])
+    source = tmp_path / "game"
+    source.mkdir()
+    (source / "index.html").write_text("original")
+
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("unresolved-only specification has no executable tests")
+
+    monkeypatch.setattr("app.services.scene_harness.execute_plan", forbidden)
+    results, proof = asyncio.run(evaluate_scenes(
+        source=source, entry="index.html", criteria=criteria(spec), prompt="Click to shoot",
+        destination=tmp_path / "attempts", harness_id="mock", model_call=forbidden,
+        rubric_specification=spec))
+    assert results[0]["scene_status"] == "UNKNOWN" and proof["attempt"] == 1
+    work = tmp_path / "attempts" / proof["directory"]
+    assert json.loads((work / "runtime.json").read_text()) == []
+    assert json.loads((work / "result.json").read_text())["results"] == results
+
+
+def test_browser_samples_real_state_during_hold_without_inventing_frames(tmp_path):
+    source = tmp_path / "game"
+    source.mkdir()
+    (source / "index.html").write_text(
+        '<html><script>window.count=0;window.down=false;'
+        'addEventListener("keydown",()=>window.down=true);'
+        'addEventListener("keyup",()=>window.down=false);'
+        'setInterval(()=>{if(window.down)window.count++},20);</script></html>')
+    spec = specification()
+    raw = candidate(spec)
+    raw["scenarios"][0].update(observe_js="({count:window.count,down:window.down})",
+                                sample_interval_ms=50,
+                                actions=[{"kind": "hold", "key": "Space", "ms": 250}])
+    work = tmp_path / "evidence"
+    work.mkdir()
+    runtime = asyncio.run(execute_plan(source, "index.html", Plan.model_validate(raw), work, record_video=False))
+    row = runtime[0]
+    assert len(row["events"]) == 3
+    assert len(row["samples"]) >= 2
+    assert all(sample["state"]["down"] for sample in row["samples"])
+    assert row["samples"][-1]["state"]["count"] > row["samples"][0]["state"]["count"]
+    assert row["events"][-1]["state"]["down"] is False
+    assert all("screenshot" not in sample for sample in row["samples"])

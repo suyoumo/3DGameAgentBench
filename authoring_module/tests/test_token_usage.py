@@ -190,6 +190,14 @@ class TokenUsageTests(unittest.TestCase):
             token_usage.TERMINAL_TRACE_EVENTS["arena_mimo_trace"],
         )
 
+    def test_the_dsh_step_usage_row_name_stays_in_step_with_the_runner(self):
+        from arena_authoring.services import dsh_web, token_usage
+
+        # Same mirroring rule: dsh_web writes the per-step usage rows and the
+        # exporter recognises them by name.  When the two drift apart every
+        # round silently falls back to the text estimate.
+        self.assertEqual(token_usage.DSH_USAGE_EVENT, dsh_web.USAGE_TRACE_EVENT)
+
     def test_zcode_and_dsh_gates_are_unchanged_by_the_mimo_event_names(self):
         from arena_authoring.services import token_usage
 

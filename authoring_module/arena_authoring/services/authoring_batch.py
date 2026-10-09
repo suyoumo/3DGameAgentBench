@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -42,10 +42,29 @@ from arena_authoring.schemas import (
 from arena_authoring.services import authoring_adapters, authoring_execution, authoring_imports, authoring_lanes, task_authoring
 
 
-ROUND_FILE = re.compile(r"^(?:round(?P<round>\d+)_prompt|c(?P<change>\d+)_model_input)\.md$", re.IGNORECASE)
+# Round files come in two layouts: a game root holding ``round1_prompt.md`` /
+# ``c1_model_input.md``, and a ``prompts/`` subdirectory holding
+# ``round-01.md``. Both describe the same thing — the Nth round's request — and
+# benchmark collections ship either, so the scanner has to accept both rather
+# than silently finding no rounds in a whole collection.
+ROUND_FILE = re.compile(
+    r"^(?:round(?P<round>\d+)_prompt|c(?P<change>\d+)_model_input"
+    r"|round-(?P<padded>\d+))\.md$",
+    re.IGNORECASE,
+)
+#: Round-count bounds. The lower bound is 1 because single-round games are a
+#: legitimate benchmark case; the 5–12 window is an authoring-pipeline
+#: recommendation, not a correctness requirement, and rejecting a 3-round game
+#: silently dropped it from the whole collection.
+MIN_ROUNDS_PER_GAME = 1
+MAX_ROUNDS_PER_GAME = 12
 LEGACY_PATH = re.compile(r"(?:/Users/[^\s`]+|~/Desktop/[^\s`]+|[A-Za-z]:\\[^\s`]+)")
 IGNORED_NAMES = {".DS_Store", "Thumbs.db"}
 IGNORED_DIRECTORIES = {".git", "node_modules", "__pycache__"}
+#: Directories that may hold a game's round files. ``prompts/`` is listed
+#: because a shipped collection keeps the per-round requests out of the game
+#: root next to the assets tree.
+ROUND_SOURCE_DIRECTORIES = ("", "prompts")
 SOURCE_ROOT_NAME = "authoring-batch-sources"
 BUNDLE_MANIFEST = "bundle.json"
 BATCH_PROMPT_VERSION = 3
@@ -53,6 +72,10 @@ ACTIVE_TARGET_STATES = {"queued", "preparing", "running"}
 TERMINAL_ATTEMPT_STATES = {"failed", "cancelled", "timed_out", "interrupted"}
 ACTIVE_ATTEMPT_STATES = {"starting", "running", "publishing", "cancelling"}
 REPAIRABLE_PRODUCT_ERRORS = {"index_missing", "shared_product_unchanged"}
+#: Ceiling for session-rebuild repairs of a product-level failure. Independent of
+#: the transport retry budget: a model that will not write index.html is fixed by
+#: reconstructing the session, not by retrying the same request forever.
+PRODUCT_REPAIR_RETRY_LIMIT = 3
 POLL_SECONDS = 1.0
 TARGET_HEARTBEAT_STALE_SECONDS = 120
 EXISTING_DRAFT_PARSER_ID = "__existing_draft__"
@@ -192,6 +215,23 @@ def _payload_file(game: Path, path: Path) -> SourceFile:
     return SourceFile(path.relative_to(game).as_posix(), len(payload), _hash(payload))
 
 
+def _round_source_files(game: Path) -> list[Path]:
+    """Every file that may be a round request or a shared context document.
+
+    A game keeps these either directly in its root or under ``prompts/``; both
+    layouts are live in shipped collections, so both are read. Missing
+    subdirectories are skipped rather than raising, which keeps a root-only
+    game (and a ``prompts/``-only game) working.
+    """
+    files: list[Path] = []
+    for name in ROUND_SOURCE_DIRECTORIES:
+        directory = game if not name else game / name
+        if not directory.is_dir() or directory.is_symlink():
+            continue
+        files.extend(item for item in directory.iterdir() if item.is_file())
+    return files
+
+
 def scan_source_root(root_path: str) -> tuple[Path, str, list[ScannedGame]]:
     try:
         root = Path(root_path).expanduser().resolve(strict=True)
@@ -201,7 +241,7 @@ def scan_source_root(root_path: str) -> tuple[Path, str, list[ScannedGame]]:
         raise AuthoringBatchError("source_root_unavailable")
     direct_game = any(
         item.is_file() and ROUND_FILE.fullmatch(item.name)
-        for item in root.iterdir()
+        for item in _round_source_files(root)
     )
     collection_root = root.parent if direct_game else root
     collection_key = _hash(os.path.normcase(str(collection_root)).encode("utf-8"))
@@ -219,19 +259,36 @@ def scan_source_root(root_path: str) -> tuple[Path, str, list[ScannedGame]]:
             raise AuthoringBatchError("source_path_invalid")
         indexed: list[tuple[int, str, SourceFile]] = []
         contexts: list[tuple[str, SourceFile]] = []
-        for path in sorted((item for item in game.iterdir() if item.is_file()), key=lambda item: item.name.casefold()):
+        for path in sorted(_round_source_files(game), key=lambda item: item.name.casefold()):
             match = ROUND_FILE.fullmatch(path.name)
             if match:
                 text, source = _read_utf8(path)
-                indexed.append((int(match.group("round") or match.group("change")), text, source))
+                position = int(match.group("round") or match.group("change") or match.group("padded"))
+                # Keep the path relative to the game root. A round file read
+                # from prompts/ is recorded as prompts/c1_model_input.md, so
+                # freezing the bundle copies the real file; recording only the
+                # bare name makes the freeze look for <game>/c1_model_input.md,
+                # which does not exist.
+                indexed.append((
+                    position, text,
+                    replace(source, relative=path.relative_to(game).as_posix()),
+                ))
             elif path.suffix.lower() == ".md" and path.name not in IGNORED_NAMES:
                 text, source = _read_utf8(path)
-                contexts.append((text, source))
+                # Mirror the round branch: a context file that lives in a
+                # subdirectory (e.g. prompts/README.md) keeps its path relative
+                # to the game root, so freezing the bundle copies the real file
+                # instead of a non-existent game-root name.
+                contexts.append((
+                    text, replace(source, relative=path.relative_to(game).as_posix()),
+                ))
         if not indexed:
             continue
         indexed.sort(key=lambda item: item[0])
         positions = [item[0] for item in indexed]
-        if positions != list(range(1, len(indexed) + 1)) or not 5 <= len(indexed) <= 12:
+        if positions != list(range(1, len(indexed) + 1)) or not (
+            MIN_ROUNDS_PER_GAME <= len(indexed) <= MAX_ROUNDS_PER_GAME
+        ):
             raise AuthoringBatchError("source_round_sequence_invalid")
         source_names = {item[2].relative for item in indexed} | {item[1].relative for item in contexts}
         payload: list[SourceFile] = []
@@ -692,7 +749,14 @@ async def _create_source_draft(db: AsyncSession, source: AuthoringBatchSource, p
         })
     payload = DraftDocumentPayload.model_validate({"title": source.game_key, "rounds": rounds})
     issues = task_authoring.validate_draft_snapshot(payload)
-    if task_authoring.blocking_issues(issues):
+    # The 5..12 round_count advisory targets the interactive authoring UI. Batch
+    # sources are already bounded by scan (MIN_ROUNDS_PER_GAME..MAX_ROUNDS_PER_GAME),
+    # and a legitimate 1-round game (e.g. T005) must import instead of failing
+    # instantly with parsed_draft_invalid.
+    blocking = task_authoring.blocking_issues(
+        [issue for issue in issues if issue["code"] != "round_count"]
+    )
+    if blocking:
         raise AuthoringBatchError("parsed_draft_invalid")
     draft = DraftTask(title=source.game_key, revision=1, validation_status="ready")
     for round_position, round_payload in enumerate(rounds):
@@ -1073,10 +1137,17 @@ async def _run_target(
             if status in TERMINAL_ATTEMPT_STATES and status != "interrupted" and launched:
                 latest = lane["attempts"][0] if lane["attempts"] else None
                 terminal_reason = (latest or {}).get("terminal_reason") or status
-                if (
-                    terminal_reason in REPAIRABLE_PRODUCT_ERRORS
-                    and repair_retries < settings.authoring_attempt_retry_count
-                ):
+                # A product-level failure (index.html missing or unchanged) is
+                # repaired by rebuilding the session, not by waiting, so it
+                # keeps a small budget even when the transport budget is
+                # unbounded: one unrepairable lane must not retry forever inside
+                # a single round.
+                repair_budget = int(settings.authoring_attempt_retry_count)
+                if repair_budget < 0:
+                    repair_allowed = repair_retries < PRODUCT_REPAIR_RETRY_LIMIT
+                else:
+                    repair_allowed = repair_retries < min(repair_budget, PRODUCT_REPAIR_RETRY_LIMIT)
+                if terminal_reason in REPAIRABLE_PRODUCT_ERRORS and repair_allowed:
                     force_reconstruction = (
                         resumed_existing_product_failure or repair_retries > 0
                     )

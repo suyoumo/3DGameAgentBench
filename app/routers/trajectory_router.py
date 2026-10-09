@@ -9,7 +9,7 @@ from app.config import settings
 from app.database import get_db
 from app.models import EvalTask, ModelRun
 from app.routers.eval_router import _task_to_response
-from app.services.trajectory_eval import summarize
+from app.services.trajectory_eval import RUBRIC_CP_PROTOCOL, summarize
 
 router = APIRouter(prefix="/api/trajectories", tags=["trajectories"])
 
@@ -34,15 +34,22 @@ async def report(report_id: str, db: AsyncSession = Depends(get_db)):
     if not path.is_file():
         raise HTTPException(404, "Report not found")
     data = json.loads(path.read_text(encoding="utf-8"))
+    integrity_error = "source_changed" if data.get("source_unchanged") is False else None
     for item in data["rounds"]:
         task = await db.get(EvalTask, item.get("task_id")) if item.get("task_id") else None
         if task:
             response = await _task_to_response(task, db)
+            if (data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL
+                    and response.rubric_specification_sha256 != item.get("rubric_specification_sha256")):
+                integrity_error = "specification_mismatch"
             item["task_status"] = response.status
             item["run"] = response.runs[0].model_dump() if response.runs else None
             if response.runs:
                 run = await db.get(ModelRun, response.runs[0].id)
                 item["recovery"] = (run.metrics_json or {}).get("verdict_recovery")
+    summary = summarize(data["rounds"])
+    if data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL and integrity_error:
+        summary.update(complete=False, trajectory=None, integrity_error=integrity_error)
     return {"id": report_id, "title": data["title"], "notes": data.get("notes", []),
             "judge_harness": data["judge_harness"], "record_video": data["record_video"],
-            **summarize(data["rounds"])}
+            **summary}

@@ -17,7 +17,7 @@
     const option = (label, value) => new Option(label, String(value));
     const sources = {scene_harness: '场景测试明确归属', judge_mark: 'Judge 明确标记', filename_id: '按文件名归类', global_mark: 'Judge 标记了全部评分项', unassigned: '未记录归属'};
     const verdictStatus = row => row?.fusion?.scene_status || (row?.evidence_type === 'undiscover' ? 'UNDISCOVER' : row?.passed ? 'PASS' : 'FAIL');
-    const verdictClass = row => verdictStatus(row) === 'UNDISCOVER' ? 'judge-undiscover' : row.passed ? 'judge-pass' : 'judge-fail';
+    const verdictClass = row => ['UNDISCOVER', 'UNKNOWN'].includes(verdictStatus(row)) ? 'judge-undiscover' : row.passed ? 'judge-pass' : 'judge-fail';
     const manual = () => { byId('replay-follow').checked = false; };
     function element(tag, text, className = '') {
         const node = document.createElement(tag);
@@ -129,7 +129,15 @@
         section.append(judgment);
         const diagnostics = verdict?.fusion?.diagnostics || [];
         if (diagnostics.length) section.append(element('p',
-            `细粒度诊断：${diagnostics.filter(d => d.status === 'PASS').length}/${diagnostics.length} 子项通过，${diagnostics.filter(d => d.status === 'UNDISCOVER').length} 未发现。子项不改变原 rubric 权重。`, 'replay-help'));
+            `细粒度诊断：${diagnostics.filter(d => d.status === 'PASS').length}/${diagnostics.length} 子项通过，${diagnostics.filter(d => ['UNDISCOVER', 'UNKNOWN'].includes(d.status)).length} 未判定。子项不改变原 rubric 权重。`, 'replay-help'));
+        for (const item of diagnostics.filter(d => d.atom_id || d.dimension)) {
+            const detail = element('details');
+            detail.append(element('summary', `${item.atom_id || item.id} · ${item.case_id || ''} · ${item.status}`),
+                element('p', [item.dimension, item.category, item.role].filter(Boolean).join(' / ')),
+                element('p', item.reasoning || item.reason || ''),
+                element('pre', JSON.stringify({case: item.case_text, evidence: item.evidence_refs}, null, 2)));
+            section.append(detail);
+        }
         target.append(section);
         for (const scene of (data.scenarios || []).filter(s => s.criterion_id === criterion.id)) {
             const detail = element('details', null, 'scene-evidence');
@@ -148,7 +156,7 @@
             }
             const audit = element('details');
             audit.append(element('summary', '查看准备操作与逐步状态'),
-                         element('pre', JSON.stringify({preparation: scene.preparation, events: scene.events}, null, 2)));
+                         element('pre', JSON.stringify({preparation: scene.preparation, events: scene.events, samples: scene.samples}, null, 2)));
             detail.append(audit);
             target.append(detail);
         }

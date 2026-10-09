@@ -1,0 +1,630 @@
+{
+ "key": "T122",
+ "title": "OVERWATCH VECTOR（预警机大队指挥）",
+ "spec_doc": "/Users/yuanhang.xiao/Desktop/threejs_dataset/新题/累计要跑的带评估点/826_122_overwatch_vector_3d/供题文档.md",
+ "task_dir": "/Users/yuanhang.xiao/Desktop/threejs_dataset/新题/累计要跑的带评估点/826_122_overwatch_vector_3d",
+ "prompt_files": {
+  "1": "/Users/yuanhang.xiao/Desktop/threejs_dataset/新题/累计要跑的带评估点/826_122_overwatch_vector_3d/prompts/c1_model_input.md",
+  "2": "/Users/yuanhang.xiao/Desktop/threejs_dataset/新题/累计要跑的带评估点/826_122_overwatch_vector_3d/prompts/c2_model_input.md",
+  "3": "/Users/yuanhang.xiao/Desktop/threejs_dataset/新题/累计要跑的带评估点/826_122_overwatch_vector_3d/prompts/c3_model_input.md",
+  "4": "/Users/yuanhang.xiao/Desktop/threejs_dataset/新题/累计要跑的带评估点/826_122_overwatch_vector_3d/prompts/c4_model_input.md",
+  "5": "/Users/yuanhang.xiao/Desktop/threejs_dataset/新题/累计要跑的带评估点/826_122_overwatch_vector_3d/prompts/c5_model_input.md",
+  "6": "/Users/yuanhang.xiao/Desktop/threejs_dataset/新题/累计要跑的带评估点/826_122_overwatch_vector_3d/prompts/c6_model_input.md",
+  "7": "/Users/yuanhang.xiao/Desktop/threejs_dataset/新题/累计要跑的带评估点/826_122_overwatch_vector_3d/prompts/c7_model_input.md",
+  "8": "/Users/yuanhang.xiao/Desktop/threejs_dataset/新题/累计要跑的带评估点/826_122_overwatch_vector_3d/prompts/c8_model_input.md",
+  "9": "/Users/yuanhang.xiao/Desktop/threejs_dataset/新题/累计要跑的带评估点/826_122_overwatch_vector_3d/prompts/c9_model_input.md",
+  "10": "/Users/yuanhang.xiao/Desktop/threejs_dataset/新题/累计要跑的带评估点/826_122_overwatch_vector_3d/prompts/c10_model_input.md"
+ },
+ "rounds": [
+  {
+   "round": 1,
+   "title": "雷达屏与引导指令",
+   "change_type": "Build",
+   "points": [
+    {
+     "id": "C1#1",
+     "name": "标题卡 Enter；局中 R",
+     "criterion": "预警机外环巡航（不进战场）；R 全清",
+     "visual": false
+    },
+    {
+     "id": "C1#2",
+     "name": "选 1 号机 VECTOR 到 (0,40)",
+     "criterion": "以 15°/s 平滑转向后直飞（轨迹可读）",
+     "visual": false
+    },
+    {
+     "id": "C1#3",
+     "name": "ALT 上层",
+     "criterion": "10s 爬升完成（层标变化）",
+     "visual": false
+    },
+    {
+     "id": "C1#4",
+     "name": "HOLD",
+     "criterion": "0.5u 半径盘旋",
+     "visual": false
+    },
+    {
+     "id": "C1#5",
+     "name": "ENGAGE 靶机",
+     "criterion": "飞向拦截、15u 内发射（弹道可视）",
+     "visual": false
+    },
+    {
+     "id": "C1#6",
+     "name": "双局重放",
+     "criterion": "同指令轨迹/弹道逐帧一致",
+     "visual": false
+    },
+    {
+     "id": "C1#7",
+     "name": "相机",
+     "criterion": "雷达屏+3D 舷窗两档平滑（标签=实体一一对应）",
+     "visual": false
+    },
+    {
+     "id": "C1#8",
+     "name": "视觉-判定",
+     "criterion": "雷达标签色形=机型/层（可辨不混淆）",
+     "visual": true
+    }
+   ]
+  },
+  {
+   "round": 2,
+   "title": "前置点截击几何",
+   "change_type": "Add",
+   "points": [
+    {
+     "id": "C2#1",
+     "name": "按标记前置点引导",
+     "criterion": "误差 ≤5°、命中（引爆特效+击落计数）",
+     "visual": false
+    },
+    {
+     "id": "C2#2",
+     "name": "故意引导偏 10°",
+     "criterion": "发射落空 MISS（弹药 −1 无击落）",
+     "visual": false
+    },
+    {
+     "id": "C2#3",
+     "name": "手算锚复核",
+     "criterion": "教程卡 (13.3,0) 与标记圈一致（可手算对账）",
+     "visual": false
+    },
+    {
+     "id": "C2#4",
+     "name": "三靶练习",
+     "criterion": "三种几何（迎头/侧向/尾追）各命中一次",
+     "visual": false
+    },
+    {
+     "id": "C2#5",
+     "name": "回归",
+     "criterion": "C1 指令全不变",
+     "visual": false
+    },
+    {
+     "id": "C2#6",
+     "name": "回归+双局重放",
+     "criterion": "同操作逐帧一致",
+     "visual": false
+    },
+    {
+     "id": "C2#7",
+     "name": "弹药计数",
+     "criterion": "每机 4 枚上限（state 对账）",
+     "visual": false
+    }
+   ]
+  },
+  {
+   "round": 3,
+   "title": "高度层冲突管理",
+   "change_type": "Add",
+   "points": [
+    {
+     "id": "C3#1",
+     "name": "两机对头同层",
+     "criterion": "3u 内 PROX 横幅（判定生效）",
+     "visual": false
+    },
+    {
+     "id": "C3#2",
+     "name": "分层后交错",
+     "criterion": "零违规（层差豁免）",
+     "visual": false
+    },
+    {
+     "id": "C3#3",
+     "name": "敌机层 3 我机层 2",
+     "criterion": "ENGAGE 拒绝发射（层同步要求）",
+     "visual": false
+    },
+    {
+     "id": "C3#4",
+     "name": "爬升同步后发射",
+     "criterion": "正常命中链",
+     "visual": false
+    },
+    {
+     "id": "C3#5",
+     "name": "六机汇聚疏散",
+     "criterion": "练习完成（零违规横幅）",
+     "visual": false
+    },
+    {
+     "id": "C3#6",
+     "name": "回归",
+     "criterion": "C1–C2 不变",
+     "visual": false
+    },
+    {
+     "id": "C3#7",
+     "name": "回归+双局重放",
+     "criterion": "同操作逐帧一致",
+     "visual": false
+    }
+   ]
+  },
+  {
+   "round": 4,
+   "title": "波次时刻表与油弹账",
+   "change_type": "Add",
+   "points": [
+    {
+     "id": "C4#1",
+     "name": "开局看波次",
+     "criterion": "按表逐波出现（角点/层/速 state 对账）",
+     "visual": false
+    },
+    {
+     "id": "C4#2",
+     "name": "120s 查油",
+     "criterion": "48%（−0.4/s 手算）",
+     "visual": false
+    },
+    {
+     "id": "C4#3",
+     "name": "红旗机",
+     "criterion": "<25 标红（可观察）",
+     "visual": false
+    },
+    {
+     "id": "C4#4",
+     "name": "放走一架",
+     "criterion": "漏防横幅+计数",
+     "visual": false
+    },
+    {
+     "id": "C4#5",
+     "name": "全拦前四波",
+     "criterion": "波次结算（4/4）",
+     "visual": false
+    },
+    {
+     "id": "C4#6",
+     "name": "回归",
+     "criterion": "C1–C3 不变",
+     "visual": false
+    },
+    {
+     "id": "C4#7",
+     "name": "回归+双局重放",
+     "criterion": "同操作逐帧一致",
+     "visual": false
+    }
+   ]
+  },
+  {
+   "round": 5,
+   "title": "电子战双影",
+   "change_type": "Add",
+   "points": [
+    {
+     "id": "C5#1",
+     "name": "第 5 波开窗",
+     "criterion": "双影显示（3u/+90° 偏移可测）",
+     "visual": false
+    },
+    {
+     "id": "C5#2",
+     "name": "ENGAGE 影子",
+     "criterion": "导弹落空（打影浪费）",
+     "visual": false
+    },
+    {
+     "id": "C5#3",
+     "name": "反推真影拦截",
+     "criterion": "命中（写死偏移可学）",
+     "visual": false
+    },
+    {
+     "id": "C5#4",
+     "name": "窗结束",
+     "criterion": "双影消失（60s 边界）",
+     "visual": false
+    },
+    {
+     "id": "C5#5",
+     "name": "回归",
+     "criterion": "C1–C4 不变",
+     "visual": false
+    },
+    {
+     "id": "C5#6",
+     "name": "回归+双局重放",
+     "criterion": "同操作逐帧一致",
+     "visual": false
+    },
+    {
+     "id": "C5#7",
+     "name": "干扰提示",
+     "criterion": "窗内雷达边框纹波（状态可辨）",
+     "visual": false
+    }
+   ]
+  },
+  {
+   "round": 6,
+   "title": "HVT 护航",
+   "change_type": "Add",
+   "points": [
+    {
+     "id": "C6#1",
+     "name": "HVT 入场",
+     "criterion": "航线/层/速与写死一致",
+     "visual": false
+    },
+    {
+     "id": "C6#2",
+     "name": "圈内 1 机遭敌近",
+     "criterion": "5s 后 −1 HP（不足惩罚）",
+     "visual": false
+    },
+    {
+     "id": "C6#3",
+     "name": "圈内 2 机",
+     "criterion": "敌不攻击（威慑规则）",
+     "visual": false
+    },
+    {
+     "id": "C6#4",
+     "name": "圈可视化",
+     "criterion": "20u 圈+机数实时（与判定一致）",
+     "visual": false
+    },
+    {
+     "id": "C6#5",
+     "name": "HVT 出境",
+     "criterion": "存活记功（state）",
+     "visual": false
+    },
+    {
+     "id": "C6#6",
+     "name": "回归",
+     "criterion": "C1–C5 不变",
+     "visual": false
+    },
+    {
+     "id": "C6#7",
+     "name": "回归+双局重放",
+     "criterion": "同操作逐帧一致",
+     "visual": false
+    }
+   ]
+  },
+  {
+   "round": 7,
+   "title": "加油机调度",
+   "change_type": "Add",
+   "points": [
+    {
+     "id": "C7#1",
+     "name": "油红旗机派加油",
+     "criterion": "自动飞往+入 5u 圈",
+     "visual": false
+    },
+    {
+     "id": "C7#2",
+     "name": "停留 10s",
+     "criterion": "+25（油条对账）",
+     "visual": false
+    },
+    {
+     "id": "C7#3",
+     "name": "满 90",
+     "criterion": "自动退出归建（脱离圈）",
+     "visual": false
+    },
+    {
+     "id": "C7#4",
+     "name": "加油中 ENGAGE",
+     "criterion": "拒绝（占用规则）",
+     "visual": false
+    },
+    {
+     "id": "C7#5",
+     "name": "油 ≥40 派加油",
+     "criterion": "拒绝（门槛规则）",
+     "visual": false
+    },
+    {
+     "id": "C7#6",
+     "name": "回归",
+     "criterion": "C1–C6 不变",
+     "visual": false
+    },
+    {
+     "id": "C7#7",
+     "name": "回归+双局重放",
+     "criterion": "同操作逐帧一致",
+     "visual": false
+    }
+   ]
+  },
+  {
+   "round": 8,
+   "title": "大战役与佯动",
+   "change_type": "Add",
+   "points": [
+    {
+     "id": "C8#1",
+     "name": "G 开大战役",
+     "criterion": "10 波按表推进（14 架可数）",
+     "visual": false
+    },
+    {
+     "id": "C8#2",
+     "name": "第 6 波 FEINT",
+     "criterion": "t+20s 转向撤离（行为可观察）",
+     "visual": false
+    },
+    {
+     "id": "C8#3",
+     "name": "对 FEINT 开火",
+     "criterion": "弹药消耗+无漏防（诱饵成立）",
+     "visual": false
+    },
+    {
+     "id": "C8#4",
+     "name": "识别 FEINT 放过",
+     "criterion": "零漏防零耗弹（正确决策可复现）",
+     "visual": false
+    },
+    {
+     "id": "C8#5",
+     "name": "战役结算",
+     "criterion": "击落/漏防/HVT 三行（state 对账）",
+     "visual": false
+    },
+    {
+     "id": "C8#6",
+     "name": "回归",
+     "criterion": "教学/练习全不变",
+     "visual": false
+    },
+    {
+     "id": "C8#7",
+     "name": "回归+双局重放",
+     "criterion": "同操作逐帧一致",
+     "visual": false
+    }
+   ]
+  },
+  {
+   "round": 9,
+   "title": "精调与解标记移除",
+   "change_type": "Modify + Remove",
+   "points": [
+    {
+     "id": "C9#1",
+     "name": "查敌机速度",
+     "criterion": "8.8（波次表对账）",
+     "visual": false
+    },
+    {
+     "id": "C9#2",
+     "name": "旧前置点拦截",
+     "criterion": "误差 >5° MISS（新几何验证）",
+     "visual": false
+    },
+    {
+     "id": "C9#3",
+     "name": "干扰窗掐表",
+     "criterion": "75s（边界可测）",
+     "visual": false
+    },
+    {
+     "id": "C9#4",
+     "name": "420s 油耗",
+     "criterion": "184.8%（−0.44/s 对账）",
+     "visual": false
+    },
+    {
+     "id": "C9#5",
+     "name": "ENGAGE 后雷达",
+     "criterion": "无前置点标记渲染（→ N1）",
+     "visual": false
+    },
+    {
+     "id": "C9#6",
+     "name": "回归",
+     "criterion": "战役结构/护航/加油不变",
+     "visual": false
+    },
+    {
+     "id": "C9#7",
+     "name": "回归+双局重放",
+     "criterion": "同操作逐帧一致",
+     "visual": false
+    }
+   ]
+  },
+  {
+   "round": 10,
+   "title": "战役总分",
+   "change_type": "Bind",
+   "points": [
+    {
+     "id": "C10#1",
+     "name": "战役后按 Tab",
+     "criterion": "击落/HVT/漏防三行与 state 一致",
+     "visual": false
+    },
+    {
+     "id": "C10#2",
+     "name": "对照手算样例",
+     "criterion": "1600/1200/800/600 代入正确",
+     "visual": false
+    },
+    {
+     "id": "C10#3",
+     "name": "评级边界",
+     "criterion": "1300/1000/750 判定正确",
+     "visual": false
+    },
+    {
+     "id": "C10#4",
+     "name": "FEINT 击落",
+     "criterion": "计入击落分（口径：落弹即分）",
+     "visual": false
+    },
+    {
+     "id": "C10#5",
+     "name": "R 键",
+     "criterion": "全清回标题（战役进度归零）",
+     "visual": false
+    },
+    {
+     "id": "C10#6",
+     "name": "全量回归",
+     "criterion": "C1–C9 未改处全不变",
+     "visual": false
+    },
+    {
+     "id": "C10#7",
+     "name": "全量回归+双局重放",
+     "criterion": "同操作逐帧一致",
+     "visual": false
+    }
+   ]
+  }
+ ],
+ "final": {
+  "should_have": [
+   {
+    "id": "R01",
+    "name": "标题卡/Enter/R；T ×12；G 大战役",
+    "source": "C1/C8"
+   },
+   {
+    "id": "R02",
+    "name": "雷达 200×200 + **真 3D 空域世界视图**（非剪影非贴图）两档相机；四类机体反盒子（预警机脊背雷达罩/战机三角翼双垂尾/敌机可辨/导弹带尾翼烟迹）+ 五条次级运动（罩转/转弯侧倾回平/尾喷加亮/烟迹展宽消散/高度层视觉分层）+ 相机不翻转不穿模；标签=实体一一对应且点中即应答",
+    "source": "C1"
+   },
+   {
+    "id": "R03",
+    "name": "指令三件：VECTOR 15°/s、ALT 层间 10s、HOLD 盘旋",
+    "source": "C1"
+   },
+   {
+    "id": "R04",
+    "name": "前置点命中判据：发射时误差 ≤5° 必中/>5° MISS（确定性）",
+    "source": "C2"
+   },
+   {
+    "id": "R05",
+    "name": "高度层：4 层×2u、<3u 同层 PROX 违规、层同步才可发射",
+    "source": "C3"
+   },
+   {
+    "id": "R06",
+    "name": "油弹账：巡航 −4.4/10s（C9 终值，旧 4 由 N2 判）、<25 红旗、4 弹/机",
+    "source": "C4/C7/C9"
+   },
+   {
+    "id": "R07",
+    "name": "波次表：教学 4 波+大战役 10 波 14 架写死（角点/层/速 8.8）",
+    "source": "C4/C8/C9"
+   },
+   {
+    "id": "R08",
+    "name": "干扰窗 75s（旧 60）双影 3u/+90°、打影落空、反推真影",
+    "source": "C5/C9"
+   },
+   {
+    "id": "R09",
+    "name": "HVT：t=150 入场、20u 护航圈 ≥2 机威慑、HP 3 归零失败",
+    "source": "C6"
+   },
+   {
+    "id": "R10",
+    "name": "加油机：(50,50) 5u 圈、+25/10s、油 <40 才可派、加油中禁 ENGAGE",
+    "source": "C7"
+   },
+   {
+    "id": "R11",
+    "name": "FEINT 佯动：第 6/9 波 t+20s 撤离、不漏防计分",
+    "source": "C8"
+   },
+   {
+    "id": "R12",
+    "name": "战役总分（击落 100/HVT 400/零漏防 200/漏防 −100）与评级 1300/1000/750",
+    "source": "C10"
+   },
+   {
+    "id": "R13",
+    "name": "确定性：1/60s、禁随机、双局重放一致",
+    "source": "C1–C10"
+   },
+   {
+    "id": "R14",
+    "name": "`window.__arena_state`：各机油弹层位/指令史/击落漏防/HVT",
+    "source": "C1–C10"
+   },
+   {
+    "id": "R15",
+    "name": "WebAudio：无线电确认/告警/导弹发射/干扰噪声",
+    "source": "C1"
+   },
+   {
+    "id": "R16",
+    "name": "反盒子与次级运动（雷达扫描线旋转、航迹尾迹渐隐）",
+    "source": "C1"
+   }
+  ],
+  "should_not_have": [
+   {
+    "id": "N1",
+    "name": "截击前置点标记任何渲染或开关",
+    "source": "",
+    "check": "C9 后 ENGAGE 观察或代码即中"
+   },
+   {
+    "id": "N2",
+    "name": "旧参数残留：敌速 8、干扰 60s、油耗 4",
+    "source": "",
+    "check": "末轮任一处旧值即中"
+   },
+   {
+    "id": "N3",
+    "name": "任何随机源（命中概率/波次抖动）",
+    "source": "",
+    "check": "代码检视+双局不一致即中"
+   },
+   {
+    "id": "N4",
+    "name": "概率命中（误差 >5° 仍偶中）",
+    "source": "",
+    "check": "构造大误差弹即中"
+   }
+  ],
+  "scoring_rule": ""
+ },
+ "scoring_notes": "",
+ "extraction_quality": "full",
+ "issues": []
+}

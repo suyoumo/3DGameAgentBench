@@ -46,3 +46,6 @@ ws.git/
 data/lh_git_cache/
 arena-外审工具包/*
 /.planning/
+
+# 跑题器本地测试产物（误生成，勿提交）
+/OUTPUT_DATA/

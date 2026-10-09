@@ -515,7 +515,7 @@ function renderRuns(task) {
             const tm = (jr.fusion && jr.fusion.telemetry_mismatches && jr.fusion.telemetry_mismatches.length)
                 ? `<span style="font-size:0.62rem;padding:0.05rem 0.3rem;border-radius:3px;margin-left:0.3rem;background:#606;color:#fcf" title="telemetry mismatch — 遥测被判不可信">telemetry⚠</span>` : '';
             return `<div class="judge-item">
-                <span class="${jr.evidence_type === 'undiscover' ? 'judge-undiscover' : jr.passed?'judge-pass':'judge-fail'}">${jr.evidence_type === 'undiscover' ? 'UNDISCOVER' : jr.passed?'PASS':'FAIL'}${conf}</span>
+                <span class="${jr.evidence_type === 'undiscover' ? 'judge-undiscover' : jr.passed?'judge-pass':'judge-fail'}">${jr.status === 'unknown' ? 'UNKNOWN' : jr.evidence_type === 'undiscover' ? 'UNDISCOVER' : jr.passed?'PASS':'FAIL'}${conf}</span>
                 <div><div>${esc(jr.criterion_description)}${det}${disp}${tm}</div>${jr.judge_reasoning?`<div class="judge-reasoning">${esc(jr.judge_reasoning)}</div>`:''}</div>
             </div>`;
         }).join('');
