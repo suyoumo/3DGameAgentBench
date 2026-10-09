@@ -1,0 +1,127 @@
+"""Verify and copy fully captured attempts whose only failure was final teardown."""
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import uuid
+from pathlib import Path
+
+from app.services.atomic_scene import atomic_cases
+from app.services.rubric_specification import specification_hash, validate_rubric_specification
+from app.services.scene_harness import (
+    InvalidAttempt, Plan, digest_files, insert_bytes, post_capture_timeouts_only,
+    source_bundle, validate_captured_runtime, write_json,
+)
+
+
+def _read(work, name):
+    return json.loads((work / name).read_text(encoding="utf-8"))
+
+
+def _file_hashes(root):
+    hashes = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink() or getattr(path, "is_junction", lambda: False)() or not path.resolve().is_relative_to(root):
+            raise InvalidAttempt("recovery inputs must not contain links outside their frozen directory")
+        if path.is_file():
+            hashes[path.relative_to(root).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return hashes
+
+
+def validate_recovery(source_attempt: Path, *, source: Path, entry: str, criteria: list,
+                      prompt: str, rubric_specification: dict, harness_id: str,
+                      progress_harness: str | None = None, record_video=False):
+    """Read-only admission; require independently reviewed source and complete capture."""
+    work, source = Path(source_attempt).resolve(), Path(source).resolve()
+    if not work.is_dir() or not source.is_dir():
+        raise InvalidAttempt("recovery source directory does not exist")
+    if (work / "judgment.json").exists() or (work / "result.json").exists():
+        raise InvalidAttempt("recovery accepts only captured evidence awaiting its first judgment")
+    input_hashes = _file_hashes(work)
+    spec = validate_rubric_specification(rubric_specification, criteria, prompt=prompt)
+    request = _read(work, "request.json")
+    expected = {"entry": entry, "criteria": criteria, "task_prompt": prompt,
+                "rubric_specification": spec, "rubric_specification_sha256": specification_hash(spec),
+                "judge_harness": harness_id, "progress_harness": progress_harness or harness_id,
+                "atomic_cases": [{key: value for key, value in row.items() if key != "atom"}
+                                 for row in atomic_cases(spec)]}
+    if any(request.get(key) != value for key, value in expected.items()):
+        raise InvalidAttempt("recovery request differs from current task/specification/harness")
+    invalid, cleanup = _read(work, "invalid.json"), _read(work, "cleanup.json")
+    errors = cleanup.get("cleanup_errors")
+    if (not isinstance(invalid.get("error"), str)
+            or not invalid["error"].startswith("invalid_scene_attempt: browser cleanup failed:")
+            or invalid.get("result_updated") is not False or not post_capture_timeouts_only(errors)):
+        raise InvalidAttempt("recovery requires only post-capture browser/driver timeouts")
+    raw_plan, review = _read(work, "plan.json"), _read(work, "review.json")
+    plan = Plan.model_validate(raw_plan)
+    plan.check_coverage(criteria, spec)
+    if review.get("approved") is not True or review.get("issues"):
+        raise InvalidAttempt("recovery plan has no approved independent review")
+    review_prompt = _read(work, "review-request.json").get("prompt", "")
+    try:
+        reviewed = json.loads(review_prompt[review_prompt.index('{"request.json":'):])
+    except (ValueError, TypeError) as error:
+        raise InvalidAttempt("recovery review request material is missing or malformed") from error
+    sources, omitted = source_bundle(work / "source", entry)
+    if (reviewed.get("request.json") != request or reviewed.get("plan.json") != raw_plan
+            or reviewed.get("source_files") != sources or reviewed.get("omitted_source_files") != omitted):
+        raise InvalidAttempt("recovery request/plan/source differs from material actually reviewed")
+    source_hashes = digest_files(source)
+    if not source_hashes or digest_files(work / "source") != source_hashes:
+        raise InvalidAttempt("recovery original source differs from the current game artifact")
+    audit = _read(work, "interventions.json")
+    if not isinstance(audit, list) or len(audit) != len(plan.insertions):
+        raise InvalidAttempt("recovery insertion audit does not match the reviewed plan")
+    expected_game, modified = dict(source_hashes), {}
+    for edit, record in zip(plan.insertions, audit, strict=True):
+        if any(record.get(key) != value for key, value in edit.model_dump().items()):
+            raise InvalidAttempt("recovery insertion differs from reviewed plan")
+        path = (work / "source" / edit.path).resolve()
+        if not path.is_relative_to((work / "source").resolve()) or path.suffix.lower() not in {".html", ".js", ".mjs"}:
+            raise InvalidAttempt("unsafe recovery insertion path")
+        name = path.relative_to((work / "source").resolve()).as_posix()
+        if name not in expected_game:
+            raise InvalidAttempt("recovery insertion source file is missing")
+        old = modified.get(name, path.read_bytes())
+        if hashlib.sha256(old).hexdigest() != record.get("before_sha256"):
+            raise InvalidAttempt("recovery insertion input hash differs from audit")
+        new = insert_bytes(old, edit)
+        expected_game[name] = hashlib.sha256(new).hexdigest()
+        if expected_game[name] != record.get("after_sha256"):
+            raise InvalidAttempt("recovery insertion output hash differs from audit")
+        modified[name] = new
+    if digest_files(work / "game") != expected_game:
+        raise InvalidAttempt("recovery game differs from the audited additive insertions")
+    runtime = _read(work, "runtime.json")
+    validate_captured_runtime(plan, runtime, work, record_video)
+    runtime_errors = [error for row in runtime for error in row.get("cleanup_errors", [])]
+    if runtime_errors != errors:
+        raise InvalidAttempt("recovery cleanup diagnostics disagree with captured runtime")
+    # Record exact bytes and refuse races while the admission checks were running.
+    if _file_hashes(work) != input_hashes:
+        raise InvalidAttempt("recovery inputs changed during validation")
+    return plan, {"source_attempt": str(work), "source_file_sha256": input_hashes,
+                  "source_sha256": source_hashes, "game_sha256": expected_game,
+                  "rubric_specification_sha256": specification_hash(spec),
+                  "reason": "complete capture; only post-capture browser/driver cleanup timed out",
+                  "cleanup_errors": errors}
+
+
+def prepare_recovery(source_attempt: Path, *, destination: Path, **validation):
+    """Copy validated inputs to a new attempt; never alter the rejected original."""
+    plan, proof = validate_recovery(source_attempt, **validation)
+    original = Path(proof["source_attempt"])
+    destination = Path(destination).resolve()
+    if destination.is_relative_to(original):
+        raise InvalidAttempt("recovery destination must be outside the original attempt")
+    destination.mkdir(parents=True, exist_ok=True)
+    work = destination / f"attempt-recovery-{uuid.uuid4().hex[:8]}"
+    shutil.copytree(original, work)
+    if _file_hashes(work) != proof["source_file_sha256"] or _file_hashes(original) != proof["source_file_sha256"]:
+        raise InvalidAttempt("recovery inputs changed while copying")
+    # The old rejection remains both in its original directory and in provenance.
+    (work / "invalid.json").rename(work / "recovery-source-invalid.json")
+    write_json(work / "recovery.json", proof)
+    return work, plan

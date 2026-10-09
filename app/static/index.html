@@ -61,6 +61,14 @@
                 <div class="record-video-option">
                     <label for="folder-record-video"><input id="folder-record-video" name="record_video" type="checkbox" checked aria-describedby="folder-record-video-help"> 录制 Judge 评测视频</label>
                     <p id="folder-record-video-help" class="section-desc">保存原 Judge 动态评测会话的实际画面（无音频），评测后可在证据中观看。</p>
+                    <label for="folder-decompose-rubrics"><input id="folder-decompose-rubrics" type="checkbox"> 拆分评分点后评测</label>
+                    <p class="section-desc">使用 GPT-6 Astra medium 拆分并审查当前 CP 的原评分表，再自动准备场景取证、判分。</p>
+                    <div id="folder-rubric-inputs" hidden>
+                        <label for="folder-cp-prompt">当前 CP 的原始 prompt</label>
+                        <textarea id="folder-cp-prompt" rows="4"></textarea>
+                        <label for="folder-checkpoint">CP 编号</label>
+                        <input id="folder-checkpoint" type="number" min="1" value="1">
+                    </div>
                     <label for="folder-scene-harness"><input id="folder-scene-harness" type="checkbox"> 自动准备评测场景（实验功能，需要 Codex judge）</label>
                     <p class="section-desc">LLM 根据评分项构造前置状态，仅操作副本。准备代码出错会作废重试，不覆盖已有结果；不提供人工调试。</p>
                 </div>
@@ -336,7 +344,7 @@
     </dialog>
 
     <script src="/app.js?v=progress-model-20260917"></script>
-    <script src="/folder_eval.js?v=progress-model-20260917"></script>
+    <script src="/folder_eval.js?v=rubric-option-20261009"></script>
     <script src="/trajectory_eval.js?v=inline-summary-20260917"></script>
     <script src="/test_replay.js?v=task-items-20260917"></script>
     <script src="/scene_progress.js?v=independent-20260918"></script>

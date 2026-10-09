@@ -58,6 +58,7 @@ def client(tmp_path, monkeypatch):
         pytest.fail("Folder evaluation must never generate games")
     monkeypatch.setattr(orchestrator, "execute_harness", no_generation)
     monkeypatch.setattr(folder_eval_router, "_rejudge_in_background", background)
+    monkeypatch.setattr(folder_eval_router, "async_session", factory)
     monkeypatch.setattr("app.routers.eval_router._rejudge_in_background", background)
     app.dependency_overrides[get_db] = db
     try:
@@ -72,6 +73,37 @@ def payload(built):
     root, entry = built
     return {"root": str(root), "entries": [entry],
             "criteria": [{"id": "C1", "description": "Player can move", "check_type": "interaction"}]}
+
+
+def test_decomposition_option_requires_prompt_and_freezes_before_judging(client, built, monkeypatch):
+    from test_rubric_specification import specification, parent_criteria
+    api, _, _ = client
+    body = {**payload(built), "decompose_rubrics": True}
+    assert api.post("/api/folder-eval", json=body).status_code == 400
+    artifact = specification()
+    body.update(prompt=artifact["input"]["task_prompt"], criteria=parent_criteria(artifact),
+                checkpoint=artifact["input"]["checkpoint"])
+    observed = []
+    async def decompose(request, destination, **kwargs):
+        assert request["rubrics"] == artifact["input"]["rubrics"]
+        assert kwargs["harness_id"] == "codex+gpt-6-astra"
+        return artifact
+    async def judge(task_id):
+        async with folder_eval_router.async_session() as db:
+            task = await db.get(folder_eval_router.EvalTask, task_id)
+            observed.append(task.rubric_specification_json)
+            assert task.judge_harness == task.progress_harness == "codex+gpt-6-astra"
+    monkeypatch.setattr(folder_eval_router, "decompose_rubrics", decompose)
+    monkeypatch.setattr(folder_eval_router, "_rejudge_in_background", judge)
+    assert api.post("/api/folder-eval", json=body).status_code == 200
+    assert observed == [artifact]
+    async def fail(*args, **kwargs):
+        raise ValueError("semantic review rejected")
+    monkeypatch.setattr(folder_eval_router, "decompose_rubrics", fail)
+    response = api.post("/api/folder-eval", json=body)
+    task = api.get(f"/api/eval/{response.json()['id']}").json()
+    assert task["status"] == "failed"
+    assert len(observed) == 1
 
 
 def test_scan_prefers_index_and_reports_invalid_root(client, built):
@@ -194,6 +226,69 @@ def test_scene_invalid_rejudge_preserves_rows_score_status_and_evidence(client, 
 def test_scene_mode_rejects_unsupported_judge(client, built):
     api, _, _ = client
     assert api.post("/api/folder-eval", json={**payload(built), "scene_harness": True}).status_code == 400
+
+
+def frozen_payload(built):
+    from test_rubric_specification import specification, parent_criteria
+    spec = specification()
+    return {**payload(built), "criteria": parent_criteria(spec), "prompt": spec["input"]["task_prompt"],
+            "scene_harness": True, "judge_harness": "codex+gpt-6-astra",
+            "progress_harness": "codex+gpt-6-astra", "rubric_specification": spec}
+
+
+def test_frozen_spec_reaches_scene_runner_and_rejudge_with_unknown_coverage(client, built, monkeypatch):
+    from app.services.rubric_specification import specification_hash
+    api, _, _ = client
+    body = frozen_payload(built)
+    calls = []
+    async def evaluate(**kwargs):
+        calls.append(kwargs["rubric_specification"])
+        assert kwargs["harness_id"] == kwargs["progress_harness"] == "codex+gpt-6-astra"
+        return ([{"criterion_id": "r1", "passed": False, "evidence_type": "undiscover",
+                  "scene_status": "UNKNOWN", "diagnostics": [{"id": "r1.a1", "status": "UNKNOWN"}],
+                  "judge_reasoning": "Observation window is unresolved"}],
+                {"directory": "accepted", "attempt": 1, "plan_sha256": "a" * 64,
+                 "rubric_specification_sha256": specification_hash(kwargs["rubric_specification"])})
+    monkeypatch.setattr("app.services.scene_evaluation.evaluate_scenes", evaluate)
+    created = api.post("/api/folder-eval", json=body)
+    assert created.status_code == 200, created.text
+    task_id = created.json()["id"]
+    task = api.get(f"/api/eval/{task_id}").json()
+    assert task["status"] == "completed"
+    assert task["rubric_specification_sha256"] == specification_hash(body["rubric_specification"])
+    run = task["runs"][0]
+    assert run["score"] is None and run["judge_results"][0]["status"] == "unknown"
+    assert run["metrics"]["scoring"]["coverage"] == 0
+    assert api.post(f"/api/eval/{task_id}/rejudge").status_code == 200
+    assert calls == [body["rubric_specification"], body["rubric_specification"]]
+
+
+def test_first_frozen_scene_failure_terminates_without_game_verdict(client, built, monkeypatch):
+    from app.services.scene_harness import InvalidAttempt
+    api, _, _ = client
+    async def fail(**kwargs):
+        raise InvalidAttempt("Adapter exhausted retries")
+    monkeypatch.setattr("app.services.scene_evaluation.evaluate_scenes", fail)
+    created = api.post("/api/folder-eval", json=frozen_payload(built))
+    assert created.status_code == 200
+    task = api.get(f"/api/eval/{created.json()['id']}").json()
+    assert task["status"] == task["runs"][0]["status"] == "unmeasurable"
+    assert task["runs"][0]["judge_results"] == [] and task["runs"][0]["score"] is None
+    assert task["runs"][0]["metrics"]["evaluation_attempt"]["status"] == "failed"
+
+
+@pytest.mark.parametrize("mutation", ["no_scene", "prompt", "weight", "description"])
+def test_frozen_input_mismatch_rejected_before_task_creation(client, built, mutation):
+    api, _, _ = client
+    body = frozen_payload(built)
+    if mutation == "no_scene":
+        body["scene_harness"] = False
+    elif mutation == "prompt":
+        body["prompt"] = "different CP"
+    else:
+        body["criteria"][0][mutation] = 1 if mutation == "weight" else "changed"
+    assert api.post("/api/folder-eval", json=body).status_code == 400
+    assert api.get("/api/eval").json() == []
 
 
 @pytest.mark.parametrize("scene_mode,progress_harness", [
@@ -333,6 +428,17 @@ def test_folder_frontend_scan_select_submit_and_invalidation():
             page.wait_for_function("!document.querySelector('#folder-start').disabled")
             assert calls[-1]["progress_harness"] is None
             assert page.evaluate("window.subscribedTask") == "imported-task"
+            page.locator("#folder-decompose-rubrics").check()
+            playwright.expect(page.locator("#folder-scene-harness")).to_be_disabled()
+            page.locator("#folder-cp-prompt").fill("当前轮原始题目")
+            page.locator("#folder-checkpoint").fill("3")
+            page.locator("#folder-start").click()
+            page.wait_for_function("!document.querySelector('#folder-start').disabled")
+            assert calls[-1]["decompose_rubrics"] is True
+            assert calls[-1]["prompt"] == "当前轮原始题目"
+            assert calls[-1]["checkpoint"] == 3
+            page.locator("#folder-decompose-rubrics").uncheck()
+            playwright.expect(page.locator("#folder-rubric-inputs")).to_be_hidden()
             page.locator("#folder-root").fill("C:/Changed")
             playwright.expect(page.locator("#folder-entries input")).to_have_count(0)
             playwright.expect(page.locator("#folder-start")).to_be_disabled()

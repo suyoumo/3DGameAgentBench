@@ -28,3 +28,22 @@ def test_report_uses_live_judgments_and_keeps_originals(client, built, tmp_path,
     assert len(seen) == 1  # GET never reruns a judge.
     assert api.get("/api/trajectories/missing").status_code == 404
     assert api.get("/api/trajectories/invalid.id").status_code == 400
+
+
+def test_frozen_report_with_changed_source_does_not_republish_total(client, built, tmp_path, monkeypatch):
+    from app.config import settings
+    api, _, _ = client
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    directory = tmp_path / "trajectories"
+    directory.mkdir()
+    rounds = compile_rounds({"scoring_protocol": "rubric_cp_v1", "rounds": [{
+        "checkpoint": 1, "entry": built[1], "prompt": "Move", "criteria": payload(built)["criteria"]}]})
+    rounds[0].update(task_status="completed", run={"status": "completed", "judge_results": [
+        {"criterion_id": "C1", "passed": True, "evidence_type": "scene_harness"}]})
+    data = {"scoring_protocol": "rubric_cp_v1", "title": "Frozen", "rounds": rounds,
+            "judge_harness": "codex+gpt-6-astra", "record_video": True, "source_unchanged": False}
+    (directory / "frozen.json").write_text(json.dumps(data), encoding="utf-8")
+    result = api.get("/api/trajectories/frozen").json()
+    assert result["rounds"][0]["score"] == 1
+    assert result["trajectory"] is None and not result["complete"]
+    assert result["integrity_error"] == "source_changed"

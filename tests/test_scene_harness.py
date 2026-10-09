@@ -1,6 +1,8 @@
 import asyncio
+import copy
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -85,12 +87,19 @@ def test_large_judgment_supplies_every_image_once(tmp_path, monkeypatch):
         images = [args[i + 1] for i, arg in enumerate(args) if arg == "--image"]
         received.extend(images)
         class Process:
+            pid = 1234
             returncode = 0
             async def communicate(self, prompt):
                 # The JSON material is the final prompt component.
                 material = json.loads('{"request.json":' + prompt.decode().split('{"request.json":', 1)[1])
                 assert len(material["screenshot_files"]) == len(images)
                 assert "ignore ms" in material["driver_contract"]["ms"]
+                assert "NOT exact DOM-event" in material["driver_contract"]["timing"]
+                assert "NOT a rubric tolerance" in material["driver_contract"]["timing"]
+                assert "uncaught page JavaScript" in material["driver_contract"]["errors"]
+                assert "page.reload" in material["driver_contract"]["reload"]
+                assert "never repeats prepare_js" in material["driver_contract"]["reload"]
+                assert "950000" in material["driver_contract"]["input_budget"]
                 output.write_text(json.dumps({"valid": True, "scenarios": [
                     {"id": sid, "status": "PASS", "reasoning": "actual evidence"}
                     for sid in material["judgment_scope"]]}))
@@ -139,6 +148,302 @@ def test_coverage_dependencies_and_no_test_js():
     raw["scenarios"][0]["actions"] = [{"kind": "eval"}]
     with pytest.raises(ValueError):
         Plan.model_validate(raw)
+
+
+def test_sampling_schema_explains_disabled_and_minimum_enabled_interval():
+    field = Plan.model_json_schema()["$defs"]["Scenario"]["properties"]["sample_interval_ms"]
+    assert "0 disables sampling" in field["description"]
+    assert "50..1000 ms" in field["description"]
+    raw = candidate()
+    raw["scenarios"][0]["sample_interval_ms"] = 1
+    with pytest.raises(ValueError, match="0 or at least 50"):
+        Plan.model_validate(raw)
+    for interval in (0, 50, 1000):
+        raw["scenarios"][0]["sample_interval_ms"] = interval
+        assert Plan.model_validate(raw).scenarios[0].sample_interval_ms == interval
+
+
+def test_navigation_binding_deadline_is_positive_finite_and_navigation_only():
+    from app.services.scene_harness import AtomicCheck
+    default = AtomicCheck(atom_id="a", case_id="default")
+    assert default.trigger_phase == "action" and default.navigation_deadline_ms is None
+    valid = AtomicCheck(atom_id="a", case_id="default", trigger_phase="navigation", navigation_deadline_ms=3000)
+    assert valid.navigation_deadline_ms == 3000
+    with pytest.raises(ValueError, match="requires trigger_phase=navigation"):
+        AtomicCheck(atom_id="a", case_id="default", navigation_deadline_ms=3000)
+    for deadline in (0, -1, float("inf"), float("nan")):
+        with pytest.raises(ValueError):
+            AtomicCheck(atom_id="a", case_id="default", trigger_phase="navigation", navigation_deadline_ms=deadline)
+
+
+def test_driver_records_actual_hold_dispatch_bounds_and_releases_after_failure():
+    from app.services.scene_harness import Action, perform_action
+    calls = []
+
+    async def down(key):
+        calls.append(("down", key))
+
+    async def up(key):
+        calls.append(("up", key))
+
+    async def wait(ms):
+        calls.append(("wait", ms))
+
+    page = SimpleNamespace(keyboard=SimpleNamespace(down=down, up=up), wait_for_timeout=wait)
+
+    class Timing:
+        now = 0
+
+        async def run(self, operation, invoke, expected_ms=0):
+            start = self.now
+            result = await invoke()
+            self.now += expected_ms + {"key_down": 2, "key_up": 3}.get(operation, 0)
+            return result, {"host_start": {"monotonic_ms": start}, "host_end": {"monotonic_ms": self.now}}
+
+    record = {"input_edges": []}
+    asyncio.run(perform_action(page, Action(kind="hold", key="ArrowRight", ms=1000), timing=Timing(), record=record))
+    assert calls == [("down", "ArrowRight"), ("wait", 1000), ("up", "ArrowRight")]
+    assert record["hold_duration_ms_bounds"] == [1000, 1005]
+    assert [edge["kind"] for edge in record["input_edges"]] == ["key_down", "key_up"]
+
+    async def failed_wait(ms):
+        raise InvalidAttempt("simulated host interruption")
+
+    calls.clear()
+    with pytest.raises(InvalidAttempt, match="host interruption"):
+        asyncio.run(perform_action(page, Action(kind="hold", key="ArrowRight"),
+                                   timing=Timing(), record={"input_edges": []}, waiter=failed_wait))
+    assert calls == [("down", "ArrowRight"), ("up", "ArrowRight")]
+
+
+@pytest.mark.parametrize("failure", [None, "http", "unchanged_origin", "initialization"])
+def test_reload_uses_native_navigation_and_boot_readiness(failure):
+    from app.services.scene_harness import Action, PAGE_CLOCK_JS, perform_action
+    calls, record = [], {"input_edges": []}
+
+    class Page:
+        async def evaluate(self, expression):
+            assert expression == PAGE_CLOCK_JS  # No location.reload or preparation JavaScript.
+            calls.append("clock")
+            return {"time_origin_ms": 1000 if len(calls) == 1 or failure == "unchanged_origin" else 2000,
+                    "now_ms": 10}
+
+        async def reload(self, **kwargs):
+            assert kwargs == {"wait_until": "load", "timeout": 60000}
+            calls.append("reload")
+            return SimpleNamespace(ok=failure != "http")
+
+        async def wait_for_function(self, expression, **kwargs):
+            assert expression == "window.nativeInitialized" and kwargs == {"timeout": 30000}
+            calls.append("boot")
+            if failure == "initialization":
+                raise TimeoutError("initialization did not complete")
+
+    run = perform_action(Page(), Action(kind="reload"), record=record, boot_js="window.nativeInitialized")
+    if failure:
+        with pytest.raises(TimeoutError if failure == "initialization" else InvalidAttempt):
+            asyncio.run(run)
+    else:
+        asyncio.run(run)
+        assert calls == ["clock", "reload", "boot", "clock"]
+        assert record["navigation"]["initialization"]["validated"] is True
+        assert record["navigation"]["page_clock_before"]["time_origin_ms"] != record["navigation"]["page_clock_after"]["time_origin_ms"]
+
+
+def test_prompt_distinguishes_immutable_source_from_approved_additive_game_copy():
+    from app.services.scene_harness import BUILD_PROMPT, REVIEW_PROMPT
+    assert "950000 characters" in BUILD_PROMPT
+    assert "Never trim already captured evidence" in BUILD_PROMPT
+    assert "original artifact and source/" in REVIEW_PROMPT
+    assert "disposable game/ copy" in REVIEW_PROMPT
+    assert "presence alone is not a reason to reject" in REVIEW_PROMPT
+
+
+@pytest.mark.parametrize("monotonic_end,wall_end", [(7.47 * 3600000, 7.47 * 3600000), (3000, 7.47 * 3600000)])
+def test_long_host_pause_or_clock_discontinuity_invalidates_driver_step(monotonic_end, wall_end):
+    from app.services.scene_harness import _DriverTiming
+    row = {"id": "hold"}
+    timing = _DriverTiming(row, 0)
+    start = {"monotonic_ms": 0, "wall_time_ms": 100000}
+    end = {"monotonic_ms": monotonic_end, "wall_time_ms": 100000 + wall_end}
+    timing.last = start
+    stamps = iter([start, end])
+    timing.stamp = lambda: next(stamps)
+
+    async def native_action():
+        return "completed after resume"
+
+    with pytest.raises(InvalidAttempt, match="driver interruption or clock discontinuity"):
+        asyncio.run(timing.run("hold", native_action, expected_ms=3000))
+    assert row["integrity_error"]["reason"] == "driver_interruption_or_clock_discontinuity"
+    assert row["integrity_error"]["limit_ms"] == 33000
+
+
+def test_long_gap_between_steps_rejected_before_next_browser_call():
+    from app.services.scene_harness import _DriverTiming
+    row = {"id": "scene"}
+    timing = _DriverTiming(row, 0)
+    timing.last = {"monotonic_ms": 0, "wall_time_ms": 100000}
+    timing.stamp = lambda: {"monotonic_ms": 7.47 * 3600000, "wall_time_ms": 100000 + 7.47 * 3600000}
+
+    async def forbidden():
+        raise AssertionError("no further browser action after long interruption")
+
+    with pytest.raises(InvalidAttempt, match="between driver steps"):
+        asyncio.run(timing.run("screenshot", forbidden))
+    # A subsequent key release/cleanup is not blocked forever by the old timestamp.
+    assert timing.last == timing.stamp()
+
+
+def test_driver_preserves_real_timing_without_using_infrastructure_limit_as_rubric_tolerance():
+    from app.services.scene_harness import _DriverTiming
+    row = {"id": "hold"}
+    timing = _DriverTiming(row, 0)
+    start = {"monotonic_ms": 0, "wall_time_ms": 100000}
+    end = {"monotonic_ms": 3200, "wall_time_ms": 103200}
+    timing.last = start
+    stamps = iter([start, end])
+    timing.stamp = lambda: next(stamps)
+
+    async def native_action():
+        return "ok"
+
+    value, interval = asyncio.run(timing.run("hold", native_action, expected_ms=3000))
+    assert value == "ok" and interval == {"host_start": start, "host_end": end}
+    assert "integrity_error" not in row
+
+
+def test_cleanup_timeout_does_not_wait_for_cancellation_and_consumes_late_failure():
+    from app.services.scene_harness import _bounded_cleanup, _pending_cleanup_tasks
+
+    async def exercise():
+        release = asyncio.Event()
+
+        async def uncooperative_close():
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                await release.wait()
+            raise RuntimeError("late close failure")
+
+        with pytest.raises(TimeoutError, match="cleanup did not finish"):
+            await _bounded_cleanup(uncooperative_close, timeout=.01)
+        pending = list(_pending_cleanup_tasks)
+        assert pending and all(not task.done() for task in pending)
+        release.set()
+        await asyncio.gather(*pending, return_exceptions=True)
+        await asyncio.sleep(0)
+        assert not _pending_cleanup_tasks
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("blocked,prior_error", [
+    ("context.close", False), ("browser.close", False), ("playwright.stop", False),
+    ("video.path", False), ("context.close", True), ("browser.close", True), ("playwright.stop", True),
+])
+def test_cleanup_persists_evidence_before_close_and_preserves_original_error(tmp_path, monkeypatch, blocked, prior_error):
+    from app.services import scene_harness as harness
+    work = tmp_path / "evidence"
+    work.mkdir()
+    game = tmp_path / "game"
+    game.mkdir()
+    (game / "index.html").write_text("fixture")
+    closed, limits = [], []
+    bounded = harness._bounded_cleanup
+
+    async def quick_cleanup(invoke, timeout):
+        limits.append(timeout)
+        return await bounded(invoke, min(timeout, .01))
+
+    async def close(operation):
+        # This assertion runs inside close, before it can block or fail.
+        saved = json.loads((work / "runtime.json").read_text())
+        assert saved[0]["id"] == "move"
+        assert saved[0]["error_collection"]["end"] is not None
+        assert saved[0]["error_collection"]["completed"] is not prior_error
+        closed.append(operation)
+        if operation == blocked:
+            await asyncio.Event().wait()
+
+    async def video_path():
+        await close("video.path")
+        return str(work / "videos/test.webm")
+
+    class Page:
+        video = SimpleNamespace(path=video_path) if blocked == "video.path" else None
+
+        def __init__(self):
+            self.keyboard = SimpleNamespace(press=self.press)
+
+        def on(self, *args):
+            pass
+
+        def remove_listener(self, *args):
+            pass
+
+        async def press(self, *args):
+            pass
+
+        async def goto(self, *args, **kwargs):
+            return SimpleNamespace(ok=True)
+
+        async def wait_for_function(self, *args, **kwargs):
+            if prior_error:
+                raise InvalidAttempt("original adapter failure")
+
+        async def evaluate(self, expression):
+            if expression == harness.PAGE_CLOCK_JS:
+                return {"time_origin_ms": 100000, "now_ms": 100}
+            return True if expression == "true" else {"value": 1}
+
+        async def screenshot(self, path):
+            Path(path).write_bytes(b"image")
+
+    page = Page()
+
+    class Context:
+        async def new_page(self):
+            return page
+
+        async def close(self):
+            await close("context.close")
+
+    class Browser:
+        async def new_context(self, **kwargs):
+            assert bool(kwargs.get("record_video_dir")) is (blocked == "video.path")
+            return Context()
+
+        async def close(self):
+            await close("browser.close")
+
+    async def launch(**kwargs):
+        return Browser()
+
+    async def stop():
+        await close("playwright.stop")
+
+    async def start():
+        return SimpleNamespace(chromium=SimpleNamespace(launch=launch), stop=stop)
+
+    monkeypatch.setattr(harness, "_bounded_cleanup", quick_cleanup)
+    monkeypatch.setattr("playwright.async_api.async_playwright", lambda: SimpleNamespace(start=start))
+    if blocked in {"browser.close", "playwright.stop"} and not prior_error:
+        result = asyncio.run(harness.execute_plan(game, "index.html", Plan.model_validate(candidate()), work,
+                                                 record_video=False))
+        assert result[0]["error_collection"]["completed"] is True
+    else:
+        expected = "original adapter failure" if prior_error else "browser cleanup failed"
+        with pytest.raises(InvalidAttempt, match=expected):
+            asyncio.run(harness.execute_plan(game, "index.html", Plan.model_validate(candidate()), work,
+                                             record_video=blocked == "video.path"))
+    runtime = json.loads((work / "runtime.json").read_text())
+    assert runtime[0]["cleanup_errors"][0]["operation"] == blocked
+    assert "TimeoutError" in runtime[0]["cleanup_errors"][0]["error"]
+    assert json.loads((work / "cleanup.json").read_text())["cleanup_errors"] == runtime[0]["cleanup_errors"]
+    assert closed[-1] == "playwright.stop"
+    assert {"context.close", "browser.close", "playwright.stop"} <= set(closed)
+    assert all(limit == 10 for limit in limits)
 
 
 def test_insertion_preserves_original_bytes_and_line_endings(tmp_path):
@@ -208,10 +513,38 @@ def test_retry_rebuilds_and_no_result_for_invalid_attempt(tmp_path, monkeypatch,
     assert (first / "invalid.json").is_file() and not (first / "result.json").exists()
     request = json.loads((tmp_path / "attempts" / proof["directory"] / "request.json").read_text())
     assert "bad setup" in request["repair_feedback"][0]["error"]
+    assert request["previous_candidate"] == candidate()
     assert request["progress_harness"] == proof["progress_harness"] == (progress_harness or "mock")
     assert request["judge_harness"] == proof["judge_harness"] == "mock"
     assert (source / "index.html").read_text() == "original"
     assert [name for _, name in calls] == ["build", "review", "build", "review", "judgment"]
+
+
+@pytest.mark.parametrize("filename", ["plan.json", "build.json"])
+def test_retry_after_restart_uses_latest_failed_candidate(tmp_path, filename):
+    source, destination = tmp_path / "source", tmp_path / "attempts"
+    source.mkdir()
+    (source / "index.html").write_text("original")
+    previous = destination / "attempt-3-old"
+    previous.mkdir(parents=True)
+    (previous / "invalid.json").write_text(json.dumps({"error": "repair final action"}))
+    old = candidate()
+    old["summary"] = "preserve this prior design"
+    (previous / filename).write_text(json.dumps(old))
+    if filename == "build.json":
+        (previous / "plan.json").write_text("broken JSON")
+
+    async def build(work, prompt, name, *args):
+        request = json.loads((work / "request.json").read_text())
+        assert name == "build" and "previous_candidate" in prompt
+        assert request["previous_candidate"] == old
+        assert request["repair_feedback"] == [{"attempt": previous.name, "error": "repair final action"}]
+        return {}  # Stop before any execution.
+
+    with pytest.raises(InvalidAttempt, match="no result updated"):
+        asyncio.run(evaluate_scenes(source=source, entry="index.html", criteria=[{"id": "C1"}],
+                                   prompt="move", destination=destination, harness_id="mock",
+                                   model_call=build, max_attempts=1))
 
 
 def test_exhausted_retries_never_publish(tmp_path):
@@ -247,7 +580,7 @@ def test_real_browser_closure_bridge_input_evidence_and_video(tmp_path):
     game.mkdir()
     (game / "index.html").write_text(
         "<html><body><h1>Counter</h1><script>(()=>{let value=0;"
-        "addEventListener('keydown',e=>{if(e.code==='ArrowRight')value++;});"
+        "addEventListener('keydown',e=>{if(e.code==='ArrowRight'){value++;throw new Error('native counter error');}});"
         "/*bridge*/})();</script></body></html>", encoding="utf-8")
     raw = candidate()
     raw["insertions"] = [{"path": "index.html", "before": "/*bridge*/",
@@ -265,3 +598,90 @@ def test_real_browser_closure_bridge_input_evidence_and_video(tmp_path):
     assert [e["state"]["value"] for e in records[0]["events"]] == [0, 5, 6]
     assert len(list((output / "screenshots").glob("*.png"))) == 3
     assert (output / records[0]["video"]).stat().st_size > 0
+    row = records[0]
+    assert row["navigation"]["host_before"]["monotonic_ms"] <= row["navigation"]["host_after"]["monotonic_ms"]
+    time_origin = row["navigation"]["page_clock"]["time_origin_ms"]
+    for event in row["events"]:
+        capture = event["capture"]
+        assert capture["observation"]["host_end"]["monotonic_ms"] <= capture["screenshot"]["host_start"]["monotonic_ms"]
+        screenshot = capture["screenshot"]
+        assert screenshot["host_start"]["monotonic_ms"] <= screenshot["host_end"]["monotonic_ms"]
+        assert screenshot["page_clock_before"]["time_origin_ms"] == screenshot["page_clock_after"]["time_origin_ms"] == time_origin
+        assert screenshot["page_clock_before"]["now_ms"] <= screenshot["page_clock_after"]["now_ms"]
+    collection = row["error_collection"]
+    assert collection["completed"] and collection["source"] == "playwright.pageerror"
+    assert "uncaught page JavaScript" in collection["scope"]
+    assert len(row["errors"]) == len(row["error_events"]) == 1
+    error = row["error_events"][0]
+    assert error["index"] == 0 and error["message"] == row["errors"][0]
+    assert "native counter error" in error["message"] and "index.html" in error["stack"]
+    assert collection["start"]["monotonic_ms"] <= error["host_received"]["monotonic_ms"] <= collection["end"]["monotonic_ms"]
+    assert row["events"][-1]["action_index"] == row["actions"][0]["action_index"] == 0
+    assert row["actions"][0]["input_edges"][0]["kind"] == "press"
+
+
+def test_real_browser_reload_reinitializes_and_keeps_additive_bridge(tmp_path):
+    from app.services.scene_harness import execute_plan, validate_captured_runtime
+    game, work = tmp_path / "game", tmp_path / "evidence"
+    game.mkdir()
+    work.mkdir()
+    original = (
+        "<html><body><h1>Reload fixture</h1><script>(()=>{"
+        "let value=0,prepared=0,initialized=false;"
+        "const loads=Number(sessionStorage.loads||0)+1;sessionStorage.loads=String(loads);"
+        "addEventListener('keydown',e=>{if(e.code==='ArrowRight')value++});"
+        "setTimeout(()=>{throw new Error('native startup '+loads)},10);"
+        "setTimeout(()=>{initialized=true},40);"
+        "/*bridge*/})();</script></body></html>"
+    ).encode()
+    (game / "index.html").write_bytes(original)
+    raw = candidate()
+    raw["insertions"] = [{"path": "index.html", "before": "/*bridge*/",
+                          "code": "window.__evalHarness={prepare:()=>{value=5;prepared++},read:()=>({value,prepared,initialized,loads})};",
+                          "rationale": "Expose native closure state through an inert additive bridge"}]
+    raw["scenarios"][0].update(
+        boot_js="!!window.__evalHarness && window.__evalHarness.read().initialized",
+        prepare_js="window.__evalHarness.prepare()",
+        ready_js="window.__evalHarness.read().value===5",
+        observe_js="window.__evalHarness.read()",
+        actions=[{"kind": "press", "key": "ArrowRight"}, {"kind": "reload"},
+                 {"kind": "press", "key": "ArrowRight"}, {"kind": "reload"}])
+    plan = Plan.model_validate(raw)
+    apply_insertions(game, plan)
+    patched = (game / "index.html").read_bytes()
+    records = asyncio.run(execute_plan(game, "index.html", plan, work, record_video=False))
+    row = records[0]
+    # Native state is reset on each document load, and preparation is not repeated.
+    assert [e["state"]["value"] for e in row["events"]] == [0, 5, 6, 0, 1, 0]
+    assert [e["state"]["prepared"] for e in row["events"]] == [0, 1, 1, 0, 0, 0]
+    assert [e["state"]["loads"] for e in row["events"]] == [1, 1, 1, 2, 2, 3]
+    assert all(e["state"]["initialized"] for e in row["events"])
+    assert len(row["errors"]) == len(row["error_events"]) == 3
+    assert all(f"native startup {i}" in error for i, error in enumerate(row["errors"], 1))
+    assert row["error_collection"]["completed"] is True
+    previous_origin = row["navigation"]["page_clock"]["time_origin_ms"]
+    for index in (1, 3):
+        action = row["actions"][index]
+        navigation = action["navigation"]
+        before, after = navigation["page_clock_before"], navigation["page_clock_after"]
+        assert before["time_origin_ms"] == previous_origin != after["time_origin_ms"]
+        previous_origin = after["time_origin_ms"]
+        assert action["input_edges"][0]["kind"] == "reload"
+        assert navigation["host_after"]["monotonic_ms"] <= navigation["initialization"]["host_start"]["monotonic_ms"]
+        assert navigation["initialization"]["host_end"]["monotonic_ms"] <= row["events"][index + 2]["capture"]["observation"]["host_start"]["monotonic_ms"]
+    assert len(list((work / "screenshots").glob("*.png"))) == 6
+    assert (game / "index.html").read_bytes() == patched
+    assert patched.replace(raw["insertions"][0]["code"].encode() + b"\n", b"") == original
+    validate_captured_runtime(plan, records, work)
+    # Recovery must not accept an uncompleted reload or a screenshot from its old document.
+    for defect in ("same_origin", "not_initialized", "old_screenshot"):
+        broken = copy.deepcopy(records)
+        navigation = broken[0]["actions"][1]["navigation"]
+        if defect == "same_origin":
+            navigation["page_clock_after"] = navigation["page_clock_before"]
+        elif defect == "not_initialized":
+            navigation["initialization"]["validated"] = False
+        else:
+            broken[0]["events"][3]["capture"]["screenshot"]["page_clock_after"] = navigation["page_clock_before"]
+        with pytest.raises(InvalidAttempt, match="reload"):
+            validate_captured_runtime(plan, broken, work)

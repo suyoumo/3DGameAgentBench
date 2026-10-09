@@ -68,3 +68,80 @@ def test_unmeasurable_is_terminal_and_never_zero():
     result = summarize(rounds)
     assert result["complete"] and result["final"] is None
     assert result["rounds"][0]["counts"]["new"]["evaluated"] == 0
+
+
+def rubric_rounds():
+    return compile_rounds({"scoring_protocol": "rubric_cp_v1", "rounds": [
+        {"checkpoint": 1, "entry": "cp1/index.html", "prompt": "First round", "criteria": [
+            {"id": "a", "description": "A", "weight": 3},
+            {"id": "b", "description": "B", "weight": None},
+            {"id": "c", "description": "C"}]},
+        {"checkpoint": 2, "entry": "cp2/index.html", "prompt": "Second round", "criteria": [
+            {"id": "d", "description": "D"}]}]})
+
+
+def test_checkpoint_rubrics_are_not_cumulative_and_history_is_context_only():
+    rounds = rubric_rounds()
+    assert [c["id"] for c in rounds[1]["criteria"]] == ["d"]
+    assert [c["id"] for c in rounds[1]["decomposition_request"]["rubrics"]] == ["d"]
+    assert rounds[1]["decomposition_request"]["history"][0]["rubrics"][0]["id"] == "a"
+    assert rounds[0]["criteria"][1]["weight"] == rounds[0]["criteria"][2]["weight"] == 1
+
+
+def test_checkpoint_score_is_weighted_unknown_excluded_and_trajectory_equal_weighted():
+    rounds = rubric_rounds()
+    judged(rounds, [{"a": True, "b": False, "c": False}, {"d": False}])
+    rounds[0]["run"]["judge_results"][2].update(evidence_type="undiscover", judge_reasoning="Target unreachable")
+    result = summarize(rounds)
+    assert result["rounds"][0]["score"] == .75
+    assert result["rounds"][0]["coverage"] == pytest.approx(2 / 3)
+    assert result["rounds"][0]["weighted_coverage"] == .8
+    assert result["rounds"][0]["counts"] == {"passed": 1, "failed": 1, "unknown": 1, "evaluated": 2, "total": 3}
+    assert result["rounds"][0]["rubrics"][2]["status"] == "unknown"
+    assert result["rounds"][0]["rubrics"][2]["reason"] == "Target unreachable"
+    assert result["complete"] and result["finished"]
+    assert result["trajectory"] == .375 and result["final"] == 0
+
+
+@pytest.mark.parametrize("missing", ["queued", "failed", "unmeasurable", "all_unknown"])
+def test_missing_or_all_unknown_checkpoint_blocks_complete_score(missing):
+    rounds = rubric_rounds()
+    judged(rounds, [{"a": True, "b": True, "c": True}, {"d": True}])
+    if missing == "all_unknown":
+        rounds[1]["run"]["judge_results"][0]["evidence_type"] = "undiscover"
+        rounds[1]["run"]["score"] = None
+    else:
+        rounds[1]["task_status"] = missing
+    result = summarize(rounds)
+    assert result["trajectory"] is result["final"] is None
+    assert not result["complete"]
+    assert result["per_checkpoint"] == [1, None]
+    assert result["missing_checkpoints"] == [2]
+
+
+def test_final_checkpoint_is_reported_when_earlier_checkpoint_is_missing():
+    rounds = rubric_rounds()
+    judged(rounds, [{}, {"d": True}])
+    result = summarize(rounds)
+    assert result["trajectory"] is None and result["final"] == 1
+    assert result["rounds"][0]["score"] is None
+
+
+@pytest.mark.parametrize("weight", [0, -1, float("nan"), float("inf")])
+def test_rubric_checkpoint_invalid_weights_rejected(weight):
+    with pytest.raises(ValueError, match="weights"):
+        compile_rounds({"scoring_protocol": "rubric_cp_v1", "rounds": [
+            {"checkpoint": 1, "entry": "cp1/index.html", "prompt": "P", "criteria": [
+                {"id": "a", "description": "A", "weight": weight}]}]})
+
+
+def test_checkpoint_gap_and_human_scores():
+    manifest = {"scoring_protocol": "rubric_cp_v1", "rounds": [
+        {"checkpoint": 2, "entry": "cp2/index.html", "prompt": "P", "criteria": [
+            {"id": "a", "description": "A", "human_score": 1, "passed": True}]}]}
+    with pytest.raises(ValueError, match="consecutive"):
+        compile_rounds(manifest)
+    manifest["rounds"][0]["checkpoint"] = 1
+    compiled = compile_rounds(manifest)[0]
+    assert "human_score" not in compiled["criteria"][0]
+    assert "passed" not in compiled["decomposition_request"]["rubrics"][0]
