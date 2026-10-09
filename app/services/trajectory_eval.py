@@ -1,8 +1,58 @@
 """Metrics for frozen, imported checkpoint trajectories (no generation)."""
+import math
+
 from probe_longhorizon.change_scoring import checkpoint_score, trajectory_score
+
+RUBRIC_CP_PROTOCOL = "rubric_cp_v1"
+
+
+def _criterion(criterion):
+    """Copy only rubric fields; historical scores are never evaluation input."""
+    text = criterion.get("description", criterion.get("text", ""))
+    cid = criterion.get("id", "")
+    if not isinstance(cid, str) or not cid.strip() or not isinstance(text, str) or not text.strip():
+        raise ValueError("Each rubric needs a nonempty id and description/text")
+    weight = criterion.get("weight")
+    weight = 1 if weight is None else float(weight)
+    if not math.isfinite(weight) or weight <= 0:
+        raise ValueError("Rubric weights must be finite and positive")
+    return {"id": cid, "description": text, "weight": weight,
+            "check_type": criterion.get("check_type", criterion.get("evidence_channel", "interaction")),
+            "verification_hint": criterion.get("verification_hint", "")}
+
+
+def compile_rubric_rounds(manifest):
+    """History explains a checkpoint but never adds criteria to its scoring table."""
+    rounds, prior = [], []
+    for number, item in enumerate(manifest["rounds"], 1):
+        if item.get("checkpoint") != number:
+            raise ValueError("rubric_cp_v1 checkpoints must be consecutive, starting at 1")
+        criteria = [_criterion(c) for c in item["criteria"]]
+        if not criteria or len({c["id"] for c in criteria}) != len(criteria):
+            raise ValueError(f"cp{number}: criteria must be nonempty with unique IDs")
+        prompt = item["prompt"]
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError(f"cp{number}: prompt must be nonempty")
+        request = {"checkpoint": number, "task_prompt": prompt,
+                   "rubrics": [{"id": c["id"], "text": c["description"], "weight": raw.get("weight")}
+                               for c, raw in zip(criteria, item["criteria"])],
+                   "history": item.get("history", list(prior))}
+        rounds.append({"scoring_protocol": RUBRIC_CP_PROTOCOL, "round": number, "checkpoint": number,
+                       "entry": item["entry"], "prompt": prompt, "criteria": criteria,
+                       "decomposition_request": request,
+                       **({"rubric_specification": item["rubric_specification"]}
+                          if "rubric_specification" in item else {})})
+        prior.append({key: request[key] for key in ("checkpoint", "task_prompt", "rubrics")})
+    if not rounds:
+        raise ValueError("rubric_cp_v1 requires at least one checkpoint")
+    return rounds
 
 
 def compile_rounds(manifest):
+    if manifest.get("scoring_protocol") == RUBRIC_CP_PROTOCOL:
+        return compile_rubric_rounds(manifest)
+    if manifest.get("scoring_protocol") not in (None, "change_v1"):
+        raise ValueError("Unknown scoring_protocol")
     active, seen, absence = {}, set(), {}
     rounds = []
     for number, change in enumerate(manifest["rounds"], 1):
@@ -46,6 +96,10 @@ def _count(rows, ids):
 
 def summarize(rounds):
     """Explicit LLM FAIL remains FAIL. Missing/infra judgments remain unmeasured."""
+    if any(r.get("scoring_protocol") == RUBRIC_CP_PROTOCOL for r in rounds):
+        if not all(r.get("scoring_protocol") == RUBRIC_CP_PROTOCOL for r in rounds):
+            raise ValueError("Cannot mix checkpoint scoring protocols")
+        return summarize_rubric_rounds(rounds)
     report, history, events = [], [], []
     for item in rounds:
         run = item.get("run") or {}
@@ -89,3 +143,49 @@ def summarize(rounds):
     complete = bool(rounds) and all(r["status"] in ("completed", "failed", "cancelled", "unmeasurable") for r in report)
     return {"rounds": report, "survival": survival, "regression_events": events,
             "complete": complete, **trajectory_score(report), "tax": None, "pass_n": None}
+
+
+def summarize_rubric_rounds(rounds):
+    report = []
+    for item in rounds:
+        run = item.get("run") or {}
+        valid = item.get("task_status") == "completed" and run.get("status") == "completed"
+        rows = {}
+        if valid:
+            for row in run.get("judge_results", []):
+                rows.setdefault(row["criterion_id"], row)
+        outcomes = []
+        for criterion in item["criteria"]:
+            row = rows.get(criterion["id"], {})
+            unknown = row.get("evidence_type") in {"not_evaluated", "undiscover", "unknown"}
+            verdict = "unknown" if unknown or type(row.get("passed")) is not bool else (
+                "pass" if row["passed"] else "fail")
+            outcomes.append({"criterion_id": criterion["id"], "status": verdict,
+                             "weight": _criterion(criterion)["weight"],
+                             "reason": row.get("judge_reasoning") or row.get("evidence_text") or
+                             ((run.get("error") or "Evaluation incomplete") if not valid else
+                              ("No verdict returned" if not row else None))})
+        measured = [r for r in outcomes if r["status"] != "unknown"]
+        earned = sum(r["weight"] for r in measured if r["status"] == "pass")
+        denominator = sum(r["weight"] for r in measured)
+        total_weight = sum(r["weight"] for r in outcomes)
+        passed = sum(r["status"] == "pass" for r in measured)
+        coverage = len(measured) / len(outcomes) if outcomes else 0
+        report.append({"round": item["round"], "checkpoint": item["checkpoint"], "entry": item["entry"],
+                       "task_id": item.get("task_id"), "run_id": run.get("id"),
+                       "status": item.get("task_status", "queued"), "run_status": run.get("status"),
+                       "score": earned / denominator if denominator else None, "coverage": coverage,
+                       "weighted_coverage": denominator / total_weight if total_weight else 0,
+                       "counts": {"passed": passed, "failed": len(measured) - passed,
+                                  "unknown": len(outcomes) - len(measured), "evaluated": len(measured),
+                                  "total": len(outcomes)}, "rubrics": outcomes})
+    scores = [r["score"] for r in report]
+    consecutive = [r["checkpoint"] for r in report] == list(range(1, len(report) + 1))
+    complete = bool(report) and consecutive and all(score is not None for score in scores)
+    finished = bool(report) and all(r["status"] in {"completed", "failed", "cancelled", "unmeasurable"}
+                                    for r in report)
+    return {"scoring_protocol": RUBRIC_CP_PROTOCOL, "rounds": report, "complete": complete,
+            "finished": finished, "trajectory": sum(scores) / len(scores) if complete else None,
+            "final": scores[-1] if scores else None, "per_checkpoint": scores,
+            "coverage": sum(r["coverage"] for r in report) / len(report) if report else 0,
+            "missing_checkpoints": [r["checkpoint"] for r in report if r["score"] is None]}

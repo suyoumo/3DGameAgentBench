@@ -56,6 +56,17 @@ async function loadTrajectory(cachedData) {
         }
         if (version !== trajectoryVersion) return;
         document.getElementById('trajectory-title').textContent = data.title;
+        if (data.scoring_protocol === 'rubric_cp_v1') {
+            trajectoryStatus.textContent = `${data.integrity_error ? '输入或评分规格已变更，报告不可用于完整题目计分' : data.complete ? '全部 CP 已有分数' : data.finished ? '评测已结束，部分 CP 无有效分数' : '评测进行中，点击刷新查看更新'}。Judge：${data.judge_harness}。`;
+            const rows = data.rounds.map(row => `<tr><th scope="row">cp${row.round}</th><td>${esc(trajectoryState(row.status))}</td>
+                <td>${trajectoryPercent(row.score)}</td><td>${row.counts.passed}</td><td>${row.counts.failed}</td><td>${row.counts.unknown}</td>
+                <td>${trajectoryPercent(row.coverage)}</td><td>${row.task_id ? `<button type="button" data-round-task="${esc(row.task_id)}">查看 cp${row.round} 详情</button>` : '等待创建'}</td></tr>`).join('');
+            trajectoryReport.innerHTML = `<p>题目总分：${trajectoryPercent(data.trajectory)}；最终 CP：${trajectoryPercent(data.final)}。</p>
+                <div class="trajectory-table"><table><caption>每轮原始评分点与证据</caption><thead><tr><th>轮次</th><th>状态</th><th>分数</th><th>PASS</th><th>FAIL</th><th>UNKNOWN</th><th>覆盖率</th><th>详情</th></tr></thead><tbody>${rows}</tbody></table></div>
+                <p class="trajectory-explanation">只评当轮原始评分表。CP 内按原评分点权重计分；UNKNOWN 不进入已判定分母，并计入覆盖率。题目总分为各 CP 等权平均；任一 CP 缺失或无分时不发布完整总分。</p>`;
+            trajectoryReport.querySelectorAll('[data-round-task]').forEach(button => button.addEventListener('click', () => showResults(button.dataset.roundTask)));
+            return;
+        }
         trajectoryStatus.textContent = `${data.complete ? '评测已结束' : '评测进行中，点击刷新查看更新'}。Judge：${data.judge_harness}。录像：${data.record_video ? '开启' : '关闭'}。`;
         const rows = data.rounds.map(row => `<tr><th scope="row">cp${row.round}</th><td>${esc(trajectoryState(row.status))}${row.run_status === 'unmeasurable' && row.status !== 'unmeasurable' ? ' / 不可测' : ''}${row.recovery ? '<br><small>原判词恢复</small>' : ''}</td>
             <td>${trajectoryCount(row.counts.new)}</td><td>${trajectoryCount(row.counts.reg)}</td><td>${trajectoryCount(row.counts.rem_behavior)}</td><td>${trajectoryCount(row.counts.rem_field)}</td>

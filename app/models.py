@@ -34,6 +34,7 @@ class EvalTask(Base):
     display_title: Mapped[str | None] = mapped_column(String(300), nullable=True)
     status: Mapped[str] = mapped_column(String(30), default="pending")
     criteria_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    rubric_specification_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(default=_now)
     updated_at: Mapped[datetime] = mapped_column(default=_now, onupdate=_now)
 

@@ -6,6 +6,7 @@
     const status = document.getElementById('folder-status');
     const list = document.getElementById('folder-entries');
     const sceneMode = document.getElementById('folder-scene-harness');
+    const decomposition = document.getElementById('folder-decompose-rubrics');
     const progressHarness = document.getElementById('folder-progress-harness');
     // Share the existing harness registry and availability check; no separate model list.
     window.renderProgressHarnesses = presets => {
@@ -20,6 +21,11 @@
     };
     if (typeof harnesses !== 'undefined') window.renderProgressHarnesses(harnesses);
     sceneMode.addEventListener('change', () => { progressHarness.disabled = !sceneMode.checked; });
+    decomposition.addEventListener('change', () => {
+        document.getElementById('folder-rubric-inputs').hidden = !decomposition.checked;
+        sceneMode.disabled = decomposition.checked;
+        progressHarness.disabled = decomposition.checked || !sceneMode.checked;
+    });
     let scannedRoot = null;
     let requestVersion = 0;
     const updateSelection = () => {
@@ -87,6 +93,11 @@
                 root: scannedRoot,
                 entries: Array.from(list.querySelectorAll('input:checked'), input => input.value),
                 criteria,
+                decompose_rubrics: decomposition.checked,
+                ...(decomposition.checked ? {
+                    prompt: document.getElementById('folder-cp-prompt').value.trim(),
+                    checkpoint: Number(document.getElementById('folder-checkpoint').value),
+                } : {}),
                 judge_harness: document.getElementById('judge-harness').value,
                 judge_model: document.getElementById('judge-model').value,
                 judge_timeout: parseInt(document.getElementById('judge-timeout').value) || 3600,

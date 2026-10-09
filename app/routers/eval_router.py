@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
 from app.database import get_db, async_session
+from app.services.rubric_specification import specification_hash
 from app.models import EvalTask, EvalTaskPluginSource, ModelRun, JudgeResult
 from app.schemas import (
     CreateEvalRequest,
@@ -423,6 +424,8 @@ async def _task_to_response(task: EvalTask, db: AsyncSession) -> EvalTaskRespons
                 disputed=fm.get("disputed"),
                 deterministic_verdict=fm.get("deterministic_verdict"),
                 fusion=jr.fusion_metadata_json,
+                status=("unknown" if fm.get("scene_status") in {"UNKNOWN", "UNDISCOVER"}
+                        else fm["scene_status"].lower() if fm.get("scene_status") in {"PASS", "FAIL"} else None),
             ))
 
         metrics = RunMetrics(**run.metrics_json) if run.metrics_json else None
@@ -449,5 +452,7 @@ async def _task_to_response(task: EvalTask, db: AsyncSession) -> EvalTaskRespons
         progress_harness=task.progress_harness,
         record_video=task.record_video,
         status=task.status, criteria=criteria, created_at=task.created_at,
+        rubric_specification_sha256=(specification_hash(task.rubric_specification_json)
+                                     if task.rubric_specification_json is not None else None),
         runs=run_results,
     )

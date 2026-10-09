@@ -31,7 +31,7 @@ def reviewed(work):
         raise ValueError("方案已变更，与审查记录不一致。")
     plan = Plan.model_validate(raw)
     request = read_json(work / "request.json")
-    plan.check_coverage(request["criteria"])
+    plan.check_coverage(request["criteria"], request.get("rubric_specification"))
     return plan, request
 
 

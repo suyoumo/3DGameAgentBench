@@ -10,6 +10,7 @@ from urllib.parse import quote
 from app.config import settings
 from app.services.replay import ReplaySession, sessions
 from app.services.scene_harness import Plan, digest_files, execute_plan
+from app.services.rubric_specification import specification_hash
 
 
 def accepted_work(task_id, run):
@@ -22,6 +23,10 @@ def accepted_work(task_id, run):
         raise ValueError("Accepted scene evidence is missing")
     if hashlib.sha256((work / "plan.json").read_bytes()).hexdigest() != metadata["plan_sha256"]:
         raise ValueError("Accepted adapter changed; replay disabled")
+    if metadata.get("rubric_specification_sha256"):
+        request = json.loads((work / "request.json").read_text(encoding="utf-8"))
+        if specification_hash(request.get("rubric_specification")) != metadata["rubric_specification_sha256"]:
+            raise ValueError("Accepted rubric specification changed; replay disabled")
     return work
 
 
@@ -31,6 +36,7 @@ def scene_evidence(task_id, run, criteria, verdicts):
         raise ValueError("尚无有效场景评测结果；无效尝试不会更新结果。")
     prefix = f"/judge-evidence/{task_id}/{run.id}/scene-attempts/{quote(work.name)}/"
     runtime = json.loads((work / "runtime.json").read_text(encoding="utf-8"))
+    result = json.loads((work / "result.json").read_text(encoding="utf-8"))
     commands, shots, scenarios = [], [], []
     for item in runtime:
         for event in item["events"]:
@@ -43,6 +49,8 @@ def scene_evidence(task_id, run, criteria, verdicts):
                           "command_index": index, "t_ms": event.get("t_ms", 0)})
         scenarios.append({**item, "video_url": prefix + item["video"] if item.get("video") else None})
     return {"criteria": criteria, "verdicts": verdicts, "screenshots": shots,
+            "atomic_results": result.get("results", []),
+            "rubric_specification_sha256": run.metrics_json["scene_evidence"].get("rubric_specification_sha256"),
             "attempt": run.metrics_json["scene_evidence"]["attempt"], "scenarios": scenarios,
             "interventions": json.loads((work / "interventions.json").read_text(encoding="utf-8")),
             "plan_url": prefix + "plan.json", "review_url": prefix + "review.json",
