@@ -4,6 +4,8 @@
 
 造题器的安装、网页图文操作、单题与批量 CLI 命令见 **[Arena Authoring README](authoring_module/README.md)**。当前造题流程只填写每轮需求、执行 Harness 构建和试玩 Checkpoint，已移除 Draft 评分点填写；下文的评测与标注说明属于独立的评测流程。
 
+**评测（rubric → 拆分 → 实机评分 → 挖掘加难）的完整流程、入口命令与文档导航见 [Rubric 评测管线总览](docs/rubric-pipeline-overview-zh.md)。**
+
 ## 这个项目在评什么
 
 现在各种"AI 写代码"的工具（模型 + CLI 的组合，比如 Qwen CLI、Codex、Kimi CLI）号称能写游戏。但绝大多数评测只给 AI **一份一次性的需求文档**，看它一把能写成什么样。
