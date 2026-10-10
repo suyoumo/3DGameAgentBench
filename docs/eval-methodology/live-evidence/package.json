@@ -1,0 +1,9 @@
+{
+  "name": "live-evidence",
+  "private": true,
+  "type": "module",
+  "description": "实机取证增强工具链：可信输入 / 注入式进度控制 / DOM HUD 对账 / 无头 SwiftShader",
+  "dependencies": {
+    "playwright-core": "^1.40.0"
+  }
+}
