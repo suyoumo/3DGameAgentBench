@@ -1,5 +1,26 @@
 """Versioned instructions for LLM-authored decomposition, not gameplay execution."""
 
+# [probe-2026-10-10] Boundary rules appended VERBATIM to generation, revision and
+# review prompts so both sides apply identical standards (mirrors the
+# EVIDENCE_CAPABILITIES pattern in atomic_scene). Role-specific instructions
+# stay in each prompt; only the shared judgments live here.
+SHARED_BOUNDARY_RULES = """
+[共享边界规则]（生成、修订与复核按同一标准执行，两侧不得各自解释）
+1. 可表达性判定：一条原文要求同时满足 a) 上下文可定位其定义或判定方式，b) 存在可观察的
+   被测属性（状态/事件/几何/画面），c) 不是纯整体主观评价 → 必须拆出为原子；三者任一
+   不满足才可放入 unresolved，且必须写明缺的是哪一条。数值模糊（“约”“明显”）不构成
+   不可表达，保留原文措辞并留待绑定即可。“待命/冻结/完整重置/返回初态”类状态词按其
+   定义的组成分量逐个套用本判定，通常可表达。
+2. 展开不越界：把状态词展开为组成分量时，只引入当前父评分点原文语境所检查的分量；
+   位于题目其他部分、属于其他父项或其他轮次的要求（如界面文案的显示内容）不得借
+   展开并入当前父项。
+3. 实现无关性：契约只要求玩法可观测结果（行为、状态、画面、时序、数值关系），不得追加
+   原文没有的实现方式、内部机制（内部时钟、内存删除等）、精度、逐字文案、固定像素或
+   完成期限；原文本身使用这些表述时除外。
+4. 弱化对照（共享例）：“清除投射物”不得改写为“清除或失去伤害能力”；丢失量词、丢失
+   否定、把待测能力设为前提，均属弱化。
+"""
+
 PROMPT = """你是“人工评分点拆分模块”。你唯一的工作是将不规范的人工评分点，
 统一为指定三维 taxonomy 下的详细原子评分点与声明式测试契约。
 全部语义拆分、分类、前提解析、cases、需求角色判断和契约撰写由你完成。
@@ -123,7 +144,7 @@ template.property 是人可读的性质名；template.observable 指实际被测
 输出前自行检查：是否覆盖全部要求、有无增项、是否把前提当评分点、不同性质是否未拆开、
 对象身份与条件是否继承正确、分类是否按预期事实、原权重是否保留。
 这只是你的自检，不要声称独立审查或拆分稳定性已经通过。
-"""
+""" + SHARED_BOUNDARY_RULES
 
 
 REVIEW_PROMPT = """你是人工评分点拆分的独立语义复核模块。本次调用没有参与生成候选。
@@ -156,7 +177,7 @@ REVIEW_PROMPT = """你是人工评分点拆分的独立语义复核模块。本�
 每个 issue 写当前父项的逐字 source_quote、相关 atom_ids（真正漏项可为空）、
 explanation，以及具体 counterexample 说明原文与候选的差异。只发现不生成改稿。
 LLM复核不是形式证明；不宣称稳定性或游戏功能已验证。
-"""
+""" + SHARED_BOUNDARY_RULES
 
 
 # [EXPERIMENTAL probe-2026-10-09] Targeted revision pass: the previous candidate was
@@ -189,4 +210,4 @@ review_issues（复核拒绝意见，含逐字 source_quote 与 counterexample�
 - 修订完成后自查仍满足全部基础规则：每个输入 id 恰好一条输出、逐字 source_refs、
   不新增计分公式、无法表达的原文仍保留在 unresolved，不凭空造可测阈值。
 - 复核意见未点名的问题不要主动翻案；这是修订，不是重写。
-"""
+""" + SHARED_BOUNDARY_RULES

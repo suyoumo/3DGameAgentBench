@@ -115,11 +115,22 @@ class Scenario(StrictModel):
         return self
 
 
+class UnplannableCase(StrictModel):
+    """Builder-declared infeasible native route for one frozen case; judged UNKNOWN."""
+    atom_id: str = Field(min_length=1)
+    case_id: str = Field(min_length=1)
+    reason: str = Field(min_length=1)
+
+
 class Plan(StrictModel):
     version: int = 1
     summary: str
     insertions: list[Insertion] = Field(default_factory=list, max_length=30)
     scenarios: list[Scenario] = Field(max_length=200)
+    # [EXPERIMENTAL probe-2026-10-10] Escape hatch for contracts whose native-input
+    # route the builder cannot establish without writing tested state (e.g. full-lap
+    # driving competence). Declared cases become UNKNOWN diagnostics, never FAIL.
+    unplannable: list[UnplannableCase] = Field(default_factory=list)
 
     def check_coverage(self, criteria, rubric_specification=None):
         ids = [s.id for s in self.scenarios]
