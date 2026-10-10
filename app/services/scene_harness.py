@@ -11,6 +11,7 @@ import asyncio
 import hashlib
 import json
 import math
+import os
 import re
 import shutil
 import sys
@@ -431,11 +432,22 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
         raise InvalidAttempt("source/evidence bundle exceeds the model input character budget")
     write_json(work / f"{name}-request.json", {"model": model, "prompt": prompt})
     log_path = work / f"{name}.log"
+    # Route codex through an explicit gateway when requested; --ignore-user-config
+    # otherwise drops the user's model_provider and the gateway key hits api.openai.com.
+    provider_args = []
+    codex_base_url = os.environ.get("ARENA_CODEX_BASE_URL")
+    if codex_base_url:
+        provider_args = ["-c", 'model_provider="arena_env"',
+                         "-c", 'model_providers.arena_env.name="arena_env"',
+                         "-c", f'model_providers.arena_env.base_url="{codex_base_url}"',
+                         "-c", 'model_providers.arena_env.wire_api="responses"',
+                         "-c", 'model_providers.arena_env.requires_openai_auth=true']
     # Redirect output to disk so a timeout or worker exit cannot discard diagnostics.
     with log_path.open("wb") as log:
         proc = await asyncio.create_subprocess_exec(
             binary, "exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check",
             "--sandbox", "read-only", "-m", model, "-c", 'model_reasoning_effort="medium"',
+            *provider_args,
             "--output-last-message", str(output.resolve()), *image_args, "-",
             cwd=str(work.resolve()), stdin=asyncio.subprocess.PIPE,
             stdout=log, stderr=asyncio.subprocess.STDOUT)
