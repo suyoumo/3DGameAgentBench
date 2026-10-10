@@ -457,6 +457,31 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
     if len(prompt) > 950_000:
         raise InvalidAttempt("source/evidence bundle exceeds the model input character budget")
     write_json(work / f"{name}-request.json", {"model": model, "prompt": prompt})
+    # [probe-2026-10-10 GLM-judge bridge] Judgment calls can be served by an external
+    # zcode agent (GLM-5.3) instead of the codex model: drop the full prompt on disk
+    # and wait for a verdict file, keeping build/review/decomposition on codex.
+    if os.environ.get("ARENA_JUDGE_TRANSPORT") == "zcode-agent" and (
+            name == "judgment" or name.startswith("judgment-")):
+        agent_req = work / f"{name}-agent-request.txt"
+        agent_req.write_text(prompt, encoding="utf-8")
+        verdict_path = work / f"{name}-agent-verdict.json"
+        write_json(work / f"{name}-process.json",
+                   {"transport": "zcode-agent-glm-5.3", "started_unix": time.time(),
+                    "timeout_seconds": timeout, "status": "waiting_for_agent"})
+        deadline = time.monotonic() + timeout
+        while not verdict_path.exists():
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"{name}: agent verdict not produced within {timeout}s")
+            await asyncio.sleep(5)
+        import time as _t
+        write_json(work / f"{name}-process.json",
+                   {"transport": "zcode-agent-glm-5.3", "started_unix": _t.time(),
+                    "finished_unix": _t.time(), "status": "completed"})
+        raw_verdict = verdict_path.read_text(encoding="utf-8-sig").strip()
+        if raw_verdict.startswith("```"):
+            raw_verdict = raw_verdict.split("\n", 1)[1].rsplit("```", 1)[0]
+        write_json(output, json.loads(raw_verdict))
+        return json.loads(raw_verdict)
     log_path = work / f"{name}.log"
     # Route codex through an explicit gateway when requested; --ignore-user-config
     # otherwise drops the user's model_provider and the gateway key hits api.openai.com.
