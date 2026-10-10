@@ -38,8 +38,37 @@ def validate_rubric_specification(spec: dict, criteria=None, *, prompt: str | No
             raise ValueError(f"Specification must record {key}")
     try:
         request = DecompositionRequest.model_validate(spec["input"])
-        detailed = DetailedRubrics.model_validate(spec["detailed_rubrics"]).validate_against(request)
-        review = SemanticReview.model_validate(spec["semantic_review"]).validate_against(request, detailed)
+        detailed = DetailedRubrics.model_validate(spec["detailed_rubrics"])
+        published = {row.criterion_id: row for row in detailed.rubrics}
+        if len(published) == len(request.rubrics):
+            detailed.validate_against(request)
+        else:
+            # [probe-2026-10-10 P0] Partially published spec: validate only the frozen
+            # rows against the full request context (history quotes stay checkable).
+            expected = {r.id: r for r in request.rubrics}
+            contexts = {h.checkpoint: h for h in [*request.history, request]}
+            atom_ids = set()
+            for row in detailed.rubrics:
+                if row.criterion_id not in expected:
+                    raise ValueError(f"{row.criterion_id}: breakdown for an unsupplied rubric")
+                row.validate_against_parent(expected[row.criterion_id], contexts,
+                                            request.checkpoint, atom_ids)
+        review = SemanticReview.model_validate(spec["semantic_review"])
+        if len(published) == len(request.rubrics):
+            review.validate_against(request, detailed)
+        else:
+            parents = {r.id: r for r in request.rubrics}
+            atoms = {row.criterion_id: {a.id for a in row.atoms} for row in detailed.rubrics}
+            for row in review.rubrics:
+                if row.criterion_id not in published:
+                    raise ValueError(f"{row.criterion_id}: review row for an unpublished rubric")
+                for issue in row.issues:
+                    if issue.source_quote not in parents[row.criterion_id].text:
+                        raise ValueError("review quote not in original parent rubric")
+                    if not set(issue.atom_ids) <= atoms.get(row.criterion_id, set()):
+                        raise ValueError("review refers to unknown atom IDs")
+            if {row.criterion_id for row in review.rubrics} != set(published):
+                raise ValueError("partial review must cover exactly the published rubrics")
     except KeyError as error:
         raise ValueError(f"Specification missing {error.args[0]}") from error
     if any(row.issues for row in review.rubrics):
@@ -47,17 +76,21 @@ def validate_rubric_specification(spec: dict, criteria=None, *, prompt: str | No
     if prompt is not None and request.task_prompt != prompt:
         raise ValueError("Task prompt differs from the frozen specification input")
     if criteria is not None:
-        parents = {row.id: row for row in request.rubrics}
         ids = [row["id"] for row in criteria]
-        if len(ids) != len(set(ids)) or set(ids) != set(parents):
-            raise ValueError("Criteria must match every frozen parent rubric exactly once")
+        if len(ids) != len(set(ids)):
+            raise ValueError("Criteria IDs must be unique")
+        missing = set(published) - set(ids)
+        if missing:
+            raise ValueError(f"Criteria must cover every published parent rubric exactly once: {sorted(missing)}")
         for row in criteria:
-            parent = parents[row["id"]]
+            parent = published.get(row["id"])
+            if parent is None:
+                continue  # spec-unavailable criterion; reported separately at evaluation
             # The existing import API trims descriptions; preserve the original
             # text inside the artifact while tolerating only that outer whitespace.
-            if row.get("description", "").strip() != parent.text.strip():
-                raise ValueError(f"{parent.id}: criterion text differs from frozen specification")
+            if row.get("description", "").strip() != parent.original_text.strip():
+                raise ValueError(f"{parent.criterion_id}: criterion text differs from frozen specification")
             if effective_weight(row.get("weight")) != effective_weight(parent.weight):
-                raise ValueError(f"{parent.id}: criterion weight differs from frozen specification")
+                raise ValueError(f"{parent.criterion_id}: criterion weight differs from frozen specification")
     specification_hash(spec)  # Reject non-JSON/non-finite artifact metadata as well.
     return copy.deepcopy(spec)

@@ -428,9 +428,20 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                                          "(arbitration pending): " + unplanned.reason,
                             "evidence_refs": []})
     results = []
+    spec_parents = {parent["criterion_id"] for parent in specification["detailed_rubrics"]["rubrics"]}
     for criterion in criteria:
         parts = [row for row in diagnostics if row["criterion_id"] == criterion["id"]]
         if not parts:
+            if criterion["id"] not in spec_parents:
+                # [probe-2026-10-10 P0] Partially published spec: this criterion has
+                # no frozen specification; report SPEC_UNAVAILABLE instead of failing.
+                results.append({"criterion_id": criterion["id"], "passed": False,
+                                "evidence_type": "spec_unavailable",
+                                "failure_category": "spec_unavailable",
+                                "judge_reasoning": "No published specification for this criterion "
+                                                   "(parent not published by decomposition); not evaluated.",
+                                "scene_status": "SPEC_UNAVAILABLE", "diagnostics": [], "atoms": []})
+                continue
             raise InvalidAttempt("parent rubric has no atomic or unresolved diagnostics")
         status = _status(parts)
         atoms = []

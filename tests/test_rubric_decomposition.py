@@ -198,6 +198,7 @@ def test_shared_transport_data_only_excludes_game_and_runtime(tmp_path, monkeypa
 
         class Process:
             returncode = 0
+            pid = 4242
 
             async def communicate(self, data):
                 material = json.loads('{"request.json":' + data.decode().split('{"request.json":', 1)[1])
@@ -236,15 +237,17 @@ def test_semantic_rejection_returns_original_candidate_to_llm(tmp_path, kind):
         if attempt == "attempt-01":
             return copy.deepcopy(first)
         assert not (tmp_path / "out/detailed_rubrics.json").exists()
-        feedback = payload["validation_feedback"][-1]
-        assert feedback["candidate"] == first
-        assert feedback["review"]["rubrics"][0]["issues"][0]["kind"] == kind
+        # 修订环：被拒候选 + 复核意见进入定向修订（原 validation_feedback 通道已由
+        # REVISE_PROMPT 显式使用，见 probe 分支论证）。
+        assert payload["original_request"] == request_data()
+        assert payload["candidate"] == first
+        assert payload["review_issues"][0]["issues"][0]["kind"] == kind
         return response_data()
 
     artifact = asyncio.run(decompose_rubrics(request_data(), tmp_path / "out", model_call=model))
-    assert artifact["attempt"] == 2
+    assert artifact["attempt"] == 2 and artifact["publication"] == "full"
     assert artifact["detailed_rubrics"] == response_data()
-    assert calls == ["decomposition", "review", "decomposition", "review"]
+    assert calls == ["decomposition", "review", "revision", "review"]
     saved = json.loads((tmp_path / "out/attempt-01/response.json").read_text(encoding="utf-8"))
     assert saved == first
 
