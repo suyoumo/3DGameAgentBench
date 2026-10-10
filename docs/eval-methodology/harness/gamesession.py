@@ -4,7 +4,7 @@
     gamesession.py start <session_dir> <serve_root> <entry_rel_path>
     gamesession.py stop  <session_dir>
 
-`start` copies app/services/browser_tool.py into <session_dir> (its port file,
+`start` copies browser_tool.py + replay_recording.py into <session_dir> (its port file,
 screenshots and replay log live next to the script, so each session is
 independent), serves <serve_root> over HTTP on a free port and opens the entry
 page headlessly at 1280x720.  Afterwards drive it with
@@ -25,8 +25,10 @@ import time
 import urllib.request
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[2]
-SERVICES = REPO / "app" / "services"
+# browser_tool.py / replay_recording.py ship next to this script in the harness
+# bundle; fall back to the authoring repo layout (scripts/sota_eval/ → app/services).
+HARNESS = Path(__file__).resolve().parent
+SERVICES = HARNESS if (HARNESS / "browser_tool.py").exists() else Path(__file__).resolve().parents[2] / "app" / "services"
 
 
 def free_port():
