@@ -297,18 +297,25 @@ otherwise any UNDISCOVER makes parent UNDISCOVER. Parent weights remain unchange
 """
 
 
-def judgment_batches(runtime, limit=80):
-    """Keep each scenario's complete evidence together, without dropping images."""
-    batches, current, count = [], [], 0
+def judgment_batches(runtime, limit=80, char_budget=400_000):
+    """Keep each scenario's complete evidence together, without dropping images.
+
+    [probe-2026-10-10] Batches are also bounded by runtime JSON size: long native
+    routes with dense sampling can exceed the model input character budget even
+    with few images, and each judge call embeds the full runtime of its scope.
+    """
+    batches, current, count, chars = [], [], 0, 0
     for row in runtime:
         size = sum(bool(event.get("screenshot")) for event in row.get("events", []))
+        row_chars = len(json.dumps(row, ensure_ascii=False))
         if size > limit:
             raise InvalidAttempt(f"{row['id']}: one scenario exceeds the judgment image budget")
-        if current and count + size > limit:
+        if current and (count + size > limit or chars + row_chars > char_budget):
             batches.append(current)
-            current, count = [], 0
+            current, count, chars = [], 0, 0
         current.append(row["id"])
         count += size
+        chars += row_chars
     if current:
         batches.append(current)
     return batches
@@ -406,7 +413,11 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
     prompt += ("\nAll relevant files are supplied below as DATA. Do not call shell or other tools; "
                "read this supplied material directly. Attached images correspond to screenshot_files in order.\n")
     image_args = []
-    if name == "judgment" and len(list((work / "screenshots").glob("*.png"))) > 100:
+    runtime_chars = len(json.dumps(material.get("runtime.json") or [], ensure_ascii=False))
+    judgment_image_count = len(list((work / "screenshots").glob("*.png"))) if name == "judgment" else 0
+    # [probe-2026-10-10] Split not only by image count but also by runtime size:
+    # dense sampling on long native routes can blow the input budget with few images.
+    if name == "judgment" and (judgment_image_count > 100 or runtime_chars > 400_000):
         batches = judgment_batches(material["runtime.json"])
         judgments, prompts = [], []
         for index, ids in enumerate(batches, 1):
@@ -428,6 +439,10 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             if len(images) != len(wanted):
                 raise InvalidAttempt("judgment batch evidence is missing")
             material["judgment_scope"] = scenario_ids
+            # [probe-2026-10-10] Each judge call only returns its scoped scenarios;
+            # ship only their runtime rows so one batch cannot exceed the input budget.
+            material["runtime.json"] = [row for row in material["runtime.json"]
+                                        if row["id"] in set(scenario_ids)]
             prompt += ("\nThis is one batch of a larger evaluation. Judge and return ONLY the scenario IDs "
                        "in judgment_scope, with every subclaim and all attached evidence. Other scenarios "
                        "and criteria are context only; their images will be judged in separate batches. "
