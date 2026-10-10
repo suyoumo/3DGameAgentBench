@@ -1,8 +1,8 @@
 // live-evidence 可复用库：评审规程"实机取证增强"的脚手架。
 // 依赖：npm i playwright-core；浏览器用本机 Chrome（env CHROME_PATH 可覆盖，默认 macOS 路径）。
 import { chromium } from 'playwright-core';
-import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
-import { existsSync } from 'node:fs';
+import { copyFileSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { join, sep } from 'node:path';
 
 export const CHROME = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 
@@ -76,6 +76,44 @@ export function makeInjectedCopy(srcPath, dstPath, injExpr) {
   html = html.slice(0, i) + `\n;window.__INJ = Object.assign(window.__INJ || {}, { ${injExpr} });\n` + html.slice(i);
   writeFileSync(dstPath, html);
   return dstPath;
+}
+
+// 一条命令完成"临时副本 + 伺服就绪"：在轮次目录里生成 .inj-<pid>.html（同目录 → 相对资源路径不断），
+// 返回 { file, urlPath, cleanup() }。urlPath 形如 /games/<题>/<模型>/<轮>/.inj-xxx.html（调用方拼主机端口）。
+// 轮次目录按 <gamesRoot>/<题>/<模型>/<轮> 布局时 urlPath 自动推导（用 inject-run.mjs 时无需关心）。
+// 三件套布局（index/source.txt + main.js + styles.css）：闭包在 main.js 里，注入副本改为 main.inj-<pid>.js，
+// HTML 副本把引用改过去。原件一个字节不动，cleanup() 删除全部临时文件。
+export function stageInject(roundDir, injExpr) {
+  const src = join(roundDir, 'source.txt');
+  if (!existsSync(src)) throw new Error(`找不到 ${src}（轮次目录应含 source.txt）`);
+  const tag = `${process.pid}-${Date.now() % 100000}`;
+  const mainJs = join(roundDir, 'main.js');
+  const roundRel = roundDir.split(sep).slice(-3).map(encodeURIComponent).join('/');
+
+  const created = [];
+  const cleanup = () => { for (const f of created) { try { rmSync(f); } catch {} } };
+
+  if (existsSync(mainJs)) {
+    const htmlFile = `.inj-${tag}.html`, jsFile = `main.inj-${tag}.js`;
+    let html = readFileSync(src, 'utf8');
+    if (!html.includes('main.js')) throw new Error('source.txt 未引用 main.js，请人工确认三件套布局');
+    html = html.replaceAll('main.js', jsFile);
+    const i = html.lastIndexOf('</script>');
+    writeFileSync(join(roundDir, htmlFile), i >= 0
+      ? html.slice(0, i) + `\n` + html.slice(i)
+      : html);
+    created.push(join(roundDir, htmlFile));
+    let js = readFileSync(mainJs, 'utf8');
+    js += `\n;window.__INJ = Object.assign(window.__INJ || {}, { ${injExpr} });\n`;
+    writeFileSync(join(roundDir, jsFile), js);
+    created.push(join(roundDir, jsFile));
+    return { file: htmlFile, urlPath: `/games/${roundRel}/${htmlFile}`, cleanup };
+  }
+
+  const file = `.inj-${tag}.html`;
+  makeInjectedCopy(src, join(roundDir, file), injExpr);
+  created.push(join(roundDir, file));
+  return { file, urlPath: `/games/${roundRel}/${file}`, cleanup };
 }
 
 // —— 里程碑连拍：自动驾驶主循环里调用。defs = [{ hit(state)->string|null }]，

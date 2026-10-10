@@ -63,18 +63,31 @@ window.__INJ = { G, route, segTray, startBossFight, spawnBoss, STATE };
 
 | 文件 | 用途 |
 |---|---|
+| [inject-guide.md](inject-guide.md) | **★ 注入式进度控制操作指南**：方法式五步（找注入点 → 写配方 → 跑 → 判定 → 记录），任何题照此执行 |
 | [serve.mjs](serve.mjs) | 本地轮次服务器：`/games/<题>/<模型>/<轮>/index.html` → 同目录 `source.txt` 按 HTML 服务（处理 arena 存档的 source.txt 约定） |
-| [lib.mjs](lib.mjs) | 可复用库：无头启动 / 可信键盘 / `__arena_state` 轮询 / HUD 文本读取 / 里程碑连拍 / 注入副本脚手架 |
+| [lib.mjs](lib.mjs) | 可复用库：无头启动 / 可信键盘 / `__arena_state` 轮询 / HUD 文本读取 / 里程碑连拍 / `stageInject` 注入副本脚手架（单文件与 main.js 三件套两种布局通吃） |
+| [examples/inject-run.mjs](examples/inject-run.mjs) | **通用注入验证执行器**：机械活（临时副本/伺服/开始/清理）全在这，题目相关只写配方 |
+| [examples/recipes/](examples/recipes/) | 已验证配方：`breakfast-tray.js`（跑酷·传送进托盘+倾斜对账）、`outpost-boss.js`（FPS·构造 Boss+截图留证） |
 | [examples/breakfast-check.mjs](examples/breakfast-check.mjs) | 跑酷类点检：换道 / 跳跃 / 收集 / 重置（含换道守卫 bug 的检出模式） |
 | [examples/kart-milestones.mjs](examples/kart-milestones.mjs) | 竞速类：自动驾驶 + 里程碑触发连拍（摩天轮 / 回环 / 滑翔证据采集） |
-| [examples/outpost-hud-check.mjs](examples/outpost-hud-check.mjs) | FPS 类：HUD 弹药对账 + 站桩承伤 + 注入式 Boss 启动 |
+| [examples/outpost-hud-check.mjs](examples/outpost-hud-check.mjs) | FPS 类：HUD 弹药对账 + 站桩承伤 |
 
-**快速开始**：
+**快速开始（常规点检）**：
 
 ```bash
 npm i playwright-core                     # 唯一依赖；浏览器用本机 Chrome（env CHROME_PATH 可覆盖）
-node serve.mjs 8765 /path/to/games        # 起服务
+node serve.mjs 8765 /path/to/games        # 终端 1：起服务
 node examples/breakfast-check.mjs "http://127.0.0.1:8765/games/1-早餐桌冲刺/GLM-5.3/9/index.html"
 ```
 
-示例脚本是**工作样例**而非通用产品：状态字段名（`target_lane` vs `lane`、`transfer_state` vs `ride_state`）因候选而异，接入新候选时按 `lib.mjs` 的模式适配。
+**快速开始（注入验证，方法见 [inject-guide.md](inject-guide.md)）**：
+
+```bash
+# 终端 1 已起服务的前提下——一条命令：生成临时副本 → 传送进托盘 → 倾斜角对账 → 自动清理
+node examples/inject-run.mjs /path/to/games/1-早餐桌冲刺/GLM-5.3/9 examples/recipes/breakfast-tray.js
+
+# FPS 末轮 Boss（GLM 用 startBossFight；MiMo 换 spawnBoss，配方头部一行改动）
+node examples/inject-run.mjs /path/to/games/2-霓虹前哨站/GLM-5.3/6 examples/recipes/outpost-boss.js
+```
+
+新题接入：照 [inject-guide.md](inject-guide.md) 第 1 步 grep 找闭包名 → 抄最近的配方改字段 → 两条命令。**每道题注入的东西不一样**（这正是它 5–10 分钟省不掉的原因——找注入点的过程本身就在读实现，经常顺手拿到代码级证据）；示例脚本是工作样例，状态字段名（`target_lane` vs `lane`）因候选而异。
