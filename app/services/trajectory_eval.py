@@ -157,18 +157,24 @@ def summarize_rubric_rounds(rounds):
         outcomes = []
         for criterion in item["criteria"]:
             row = rows.get(criterion["id"], {})
-            unknown = row.get("evidence_type") in {"not_evaluated", "undiscover", "unknown"}
+            # [probe-2026-10-10 P0/P2] SPEC_UNAVAILABLE (no frozen spec) is a distinct
+            # cause from evidence-side UNKNOWN; both stay out of the score denominator.
+            spec_unavailable = row.get("evidence_type") == "spec_unavailable"
+            unknown = row.get("evidence_type") in {"not_evaluated", "undiscover", "unknown"} or spec_unavailable
             verdict = "unknown" if unknown or type(row.get("passed")) is not bool else (
                 "pass" if row["passed"] else "fail")
             outcomes.append({"criterion_id": criterion["id"], "status": verdict,
+                             "cause": "spec_unavailable" if spec_unavailable else None,
                              "weight": _criterion(criterion)["weight"],
                              "reason": row.get("judge_reasoning") or row.get("evidence_text") or
                              ((run.get("error") or "Evaluation incomplete") if not valid else
                               ("No verdict returned" if not row else None))})
         measured = [r for r in outcomes if r["status"] != "unknown"]
+        spec_missing = [r for r in outcomes if r.get("cause") == "spec_unavailable"]
         earned = sum(r["weight"] for r in measured if r["status"] == "pass")
         denominator = sum(r["weight"] for r in measured)
         total_weight = sum(r["weight"] for r in outcomes)
+        spec_weight = total_weight - sum(r["weight"] for r in spec_missing)
         passed = sum(r["status"] == "pass" for r in measured)
         coverage = len(measured) / len(outcomes) if outcomes else 0
         report.append({"round": item["round"], "checkpoint": item["checkpoint"], "entry": item["entry"],
@@ -176,16 +182,29 @@ def summarize_rubric_rounds(rounds):
                        "status": item.get("task_status", "queued"), "run_status": run.get("status"),
                        "score": earned / denominator if denominator else None, "coverage": coverage,
                        "weighted_coverage": denominator / total_weight if total_weight else 0,
+                       # Layered coverage (weights, per golden20-pipeline-repair-plan P2).
+                       "spec_coverage": spec_weight / total_weight if total_weight else 0,
+                       "judged_coverage": denominator / spec_weight if spec_weight else None,
+                       "end_to_end_coverage": denominator / total_weight if total_weight else 0,
+                       "unknown_weight": spec_weight - denominator,
+                       "spec_unavailable_weight": total_weight - spec_weight,
                        "counts": {"passed": passed, "failed": len(measured) - passed,
-                                  "unknown": len(outcomes) - len(measured), "evaluated": len(measured),
-                                  "total": len(outcomes)}, "rubrics": outcomes})
+                                  "unknown": len(outcomes) - len(measured),
+                                  "spec_unavailable": len(spec_missing),
+                                  "evaluated": len(measured), "total": len(outcomes)}, "rubrics": outcomes})
     scores = [r["score"] for r in report]
     consecutive = [r["checkpoint"] for r in report] == list(range(1, len(report) + 1))
     complete = bool(report) and consecutive and all(score is not None for score in scores)
     finished = bool(report) and all(r["status"] in {"completed", "failed", "cancelled", "unmeasurable"}
                                     for r in report)
+    def _avg(field):
+        vals = [r[field] for r in report if r.get(field) is not None]
+        return sum(vals) / len(vals) if vals else None
     return {"scoring_protocol": RUBRIC_CP_PROTOCOL, "rounds": report, "complete": complete,
             "finished": finished, "trajectory": sum(scores) / len(scores) if complete else None,
             "final": scores[-1] if scores else None, "per_checkpoint": scores,
             "coverage": sum(r["coverage"] for r in report) / len(report) if report else 0,
+            "spec_coverage": _avg("spec_coverage"), "judged_coverage": _avg("judged_coverage"),
+            "end_to_end_coverage": _avg("end_to_end_coverage"),
+            "spec_unavailable_weight": sum(r["spec_unavailable_weight"] for r in report),
             "missing_checkpoints": [r["checkpoint"] for r in report if r["score"] is None]}

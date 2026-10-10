@@ -141,6 +141,53 @@ class RubricBreakdown(Strict):
             raise ValueError("a rubric must have atoms or explicit unresolved requirements")
         return self
 
+    def validate_against_parent(self, parent, contexts, checkpoint, atom_ids):
+        """Row-scoped checks shared by whole-candidate and parent-level publication.
+
+        atom_ids is mutated across rows so duplicate atom IDs stay globally unique.
+        """
+        if self.original_text != parent.text or self.weight != parent.weight:
+            raise ValueError("original text or weight changed")
+        requirements = {r.id: r for r in self.requirements}
+        if len(requirements) != len(self.requirements):
+            raise ValueError("duplicate requirement ID within rubric")
+        if any(r.source_quote not in parent.text for r in self.requirements):
+            raise ValueError("requirement quote not in parent rubric")
+        links = [a.requirement_id for a in self.atoms]
+        if len(set(links)) != len(links) or set(links) != set(requirements):
+            raise ValueError("requirements and atoms must have a one-to-one mapping")
+        for issue in self.unresolved:
+            if issue.source_quote not in parent.text:
+                raise ValueError("unresolved requirement quote not in parent rubric")
+        for atom in self.atoms:
+            if atom.id in atom_ids:
+                raise ValueError("duplicate atom ID")
+            atom_ids.add(atom.id)
+            if atom.template.observable != requirements[atom.requirement_id].observable:
+                raise ValueError("atom observable differs from requirement ledger")
+            if not any(ref.kind == "rubric" and ref.checkpoint == checkpoint
+                        and ref.criterion_id == self.criterion_id and ref.purpose == "requirement"
+                        for ref in atom.source_refs):
+                raise ValueError("each atom must cite its current parent rubric as requirement")
+            for ref in atom.source_refs:
+                if ref.purpose == "requirement" and not (
+                    ref.kind == "rubric" and ref.checkpoint == checkpoint
+                    and ref.criterion_id == self.criterion_id
+                ):
+                    raise ValueError("only the current parent rubric can authorize a requirement")
+                context = contexts.get(ref.checkpoint)
+                if context is None:
+                    raise ValueError("source refers to an unsupplied checkpoint")
+                if ref.kind == "task_prompt":
+                    if ref.criterion_id is not None:
+                        raise ValueError("task prompt references cannot name a rubric")
+                    source = context.task_prompt
+                else:
+                    source = next((r.text for r in context.rubrics if r.id == ref.criterion_id), "")
+                if ref.quote not in source:
+                    raise ValueError("source quote not found in the referenced input")
+        return self
+
 
 class DetailedRubrics(Strict):
     checkpoint: int = Field(ge=1)
@@ -157,47 +204,8 @@ class DetailedRubrics(Strict):
         contexts = {h.checkpoint: h for h in [*request.history, request]}
         atom_ids = set()
         for row in self.rubrics:
-            parent = expected[row.criterion_id]
-            if row.original_text != parent.text or row.weight != parent.weight:
-                raise ValueError(f"{row.criterion_id}: original text or weight changed")
-            requirements = {r.id: r for r in row.requirements}
-            if len(requirements) != len(row.requirements):
-                raise ValueError("duplicate requirement ID within rubric")
-            if any(r.source_quote not in parent.text for r in row.requirements):
-                raise ValueError("requirement quote not in parent rubric")
-            links = [a.requirement_id for a in row.atoms]
-            if len(set(links)) != len(links) or set(links) != set(requirements):
-                raise ValueError("requirements and atoms must have a one-to-one mapping")
-            for issue in row.unresolved:
-                if issue.source_quote not in parent.text:
-                    raise ValueError("unresolved requirement quote not in parent rubric")
-            for atom in row.atoms:
-                if atom.id in atom_ids:
-                    raise ValueError("duplicate atom ID")
-                atom_ids.add(atom.id)
-                if atom.template.observable != requirements[atom.requirement_id].observable:
-                    raise ValueError("atom observable differs from requirement ledger")
-                if not any(ref.kind == "rubric" and ref.checkpoint == request.checkpoint
-                           and ref.criterion_id == row.criterion_id and ref.purpose == "requirement"
-                           for ref in atom.source_refs):
-                    raise ValueError("each atom must cite its current parent rubric as requirement")
-                for ref in atom.source_refs:
-                    if ref.purpose == "requirement" and not (
-                        ref.kind == "rubric" and ref.checkpoint == request.checkpoint
-                        and ref.criterion_id == row.criterion_id
-                    ):
-                        raise ValueError("only the current parent rubric can authorize a requirement")
-                    context = contexts.get(ref.checkpoint)
-                    if context is None:
-                        raise ValueError("source refers to an unsupplied checkpoint")
-                    if ref.kind == "task_prompt":
-                        if ref.criterion_id is not None:
-                            raise ValueError("task prompt references cannot name a rubric")
-                        source = context.task_prompt
-                    else:
-                        source = next((r.text for r in context.rubrics if r.id == ref.criterion_id), "")
-                    if ref.quote not in source:
-                        raise ValueError("source quote not found in the referenced input")
+            row.validate_against_parent(expected[row.criterion_id], contexts,
+                                        request.checkpoint, atom_ids)
         return self
 
 
