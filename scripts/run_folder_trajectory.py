@@ -156,8 +156,11 @@ async def freeze_specification(item, data, path):
         while (cp_directory / f"attempt-{attempt:03d}").exists():
             attempt += 1
         destination = cp_directory / f"attempt-{attempt:03d}"
+        # [EXPERIMENTAL probe-2026-10-09] 3 attempts = fresh generation + up to two
+        # targeted revision passes against the reviewer's findings.
         artifact = await decompose_rubrics(item["decomposition_request"], destination,
-                                          harness_id=ASTRA_HARNESS, timeout=data["judge_timeout"])
+                                          harness_id=ASTRA_HARNESS, timeout=data["judge_timeout"],
+                                          max_attempts=3)
         artifact_path = destination / "detailed_rubrics.json"
     artifact = validate_checkpoint_specification(item, artifact)
     item.update(rubric_specification=artifact, rubric_specification_sha256=specification_hash(artifact),

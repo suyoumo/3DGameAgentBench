@@ -11,6 +11,7 @@ import asyncio
 import hashlib
 import json
 import math
+import os
 import re
 import shutil
 import sys
@@ -114,11 +115,22 @@ class Scenario(StrictModel):
         return self
 
 
+class UnplannableCase(StrictModel):
+    """Builder-declared infeasible native route for one frozen case; judged UNKNOWN."""
+    atom_id: str = Field(min_length=1)
+    case_id: str = Field(min_length=1)
+    reason: str = Field(min_length=1)
+
+
 class Plan(StrictModel):
     version: int = 1
     summary: str
     insertions: list[Insertion] = Field(default_factory=list, max_length=30)
     scenarios: list[Scenario] = Field(max_length=200)
+    # [EXPERIMENTAL probe-2026-10-10] Escape hatch for contracts whose native-input
+    # route the builder cannot establish without writing tested state (e.g. full-lap
+    # driving competence). Declared cases become UNKNOWN diagnostics, never FAIL.
+    unplannable: list[UnplannableCase] = Field(default_factory=list)
 
     def check_coverage(self, criteria, rubric_specification=None):
         ids = [s.id for s in self.scenarios]
@@ -285,18 +297,25 @@ otherwise any UNDISCOVER makes parent UNDISCOVER. Parent weights remain unchange
 """
 
 
-def judgment_batches(runtime, limit=80):
-    """Keep each scenario's complete evidence together, without dropping images."""
-    batches, current, count = [], [], 0
+def judgment_batches(runtime, limit=80, char_budget=400_000):
+    """Keep each scenario's complete evidence together, without dropping images.
+
+    [probe-2026-10-10] Batches are also bounded by runtime JSON size: long native
+    routes with dense sampling can exceed the model input character budget even
+    with few images, and each judge call embeds the full runtime of its scope.
+    """
+    batches, current, count, chars = [], [], 0, 0
     for row in runtime:
         size = sum(bool(event.get("screenshot")) for event in row.get("events", []))
+        row_chars = len(json.dumps(row, ensure_ascii=False))
         if size > limit:
             raise InvalidAttempt(f"{row['id']}: one scenario exceeds the judgment image budget")
-        if current and count + size > limit:
+        if current and (count + size > limit or chars + row_chars > char_budget):
             batches.append(current)
-            current, count = [], 0
+            current, count, chars = [], 0, 0
         current.append(row["id"])
         count += size
+        chars += row_chars
     if current:
         batches.append(current)
     return batches
@@ -394,7 +413,11 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
     prompt += ("\nAll relevant files are supplied below as DATA. Do not call shell or other tools; "
                "read this supplied material directly. Attached images correspond to screenshot_files in order.\n")
     image_args = []
-    if name == "judgment" and len(list((work / "screenshots").glob("*.png"))) > 100:
+    runtime_chars = len(json.dumps(material.get("runtime.json") or [], ensure_ascii=False))
+    judgment_image_count = len(list((work / "screenshots").glob("*.png"))) if name == "judgment" else 0
+    # [probe-2026-10-10] Split not only by image count but also by runtime size:
+    # dense sampling on long native routes can blow the input budget with few images.
+    if name == "judgment" and (judgment_image_count > 100 or runtime_chars > 400_000):
         batches = judgment_batches(material["runtime.json"])
         judgments, prompts = [], []
         for index, ids in enumerate(batches, 1):
@@ -416,6 +439,10 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             if len(images) != len(wanted):
                 raise InvalidAttempt("judgment batch evidence is missing")
             material["judgment_scope"] = scenario_ids
+            # [probe-2026-10-10] Each judge call only returns its scoped scenarios;
+            # ship only their runtime rows so one batch cannot exceed the input budget.
+            material["runtime.json"] = [row for row in material["runtime.json"]
+                                        if row["id"] in set(scenario_ids)]
             prompt += ("\nThis is one batch of a larger evaluation. Judge and return ONLY the scenario IDs "
                        "in judgment_scope, with every subclaim and all attached evidence. Other scenarios "
                        "and criteria are context only; their images will be judged in separate batches. "
@@ -431,11 +458,22 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
         raise InvalidAttempt("source/evidence bundle exceeds the model input character budget")
     write_json(work / f"{name}-request.json", {"model": model, "prompt": prompt})
     log_path = work / f"{name}.log"
+    # Route codex through an explicit gateway when requested; --ignore-user-config
+    # otherwise drops the user's model_provider and the gateway key hits api.openai.com.
+    provider_args = []
+    codex_base_url = os.environ.get("ARENA_CODEX_BASE_URL")
+    if codex_base_url:
+        provider_args = ["-c", 'model_provider="arena_env"',
+                         "-c", 'model_providers.arena_env.name="arena_env"',
+                         "-c", f'model_providers.arena_env.base_url="{codex_base_url}"',
+                         "-c", 'model_providers.arena_env.wire_api="responses"',
+                         "-c", 'model_providers.arena_env.requires_openai_auth=true']
     # Redirect output to disk so a timeout or worker exit cannot discard diagnostics.
     with log_path.open("wb") as log:
         proc = await asyncio.create_subprocess_exec(
             binary, "exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check",
             "--sandbox", "read-only", "-m", model, "-c", 'model_reasoning_effort="medium"',
+            *provider_args,
             "--output-last-message", str(output.resolve()), *image_args, "-",
             cwd=str(work.resolve()), stdin=asyncio.subprocess.PIPE,
             stdout=log, stderr=asyncio.subprocess.STDOUT)

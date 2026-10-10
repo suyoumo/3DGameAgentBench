@@ -46,6 +46,14 @@ split, merge, reclassify, add, omit or rewrite its atoms, contracts or cases. Pa
 text and weight remain authoritative. Bind HOW to test each request.json.atomic_cases
 entry to actual source. Every (atom_id, case_id) must appear exactly once in the plan's
 scenarios[].atomic_checks. Use case IDs supplied by the host; never derive new cases.
+[probe-2026-10-10 unplannable escape hatch] Only when a case's native-input route is
+genuinely infeasible without writing the tested state (e.g. it demands sustained gameplay
+competence such as driving complete race laps that open-loop key sequences cannot
+guarantee), you may declare it in the top-level "unplannable" array as
+{"atom_id","case_id","reason"} with a concrete source-grounded reason. Declared cases are
+judged UNKNOWN, never FAIL. Covering everything else remains mandatory; an empty plan is
+always invalid. Do not use unplannable for inconvenience, long-but-feasible routes, or
+cases you merely did not finish analyzing — the reviewer audits every declaration.
 One scene may serve multiple checks of the same parent criterion, judged independently.
 Use separate scenes for cases requiring separate preparation. unresolved requirements
 are reported UNKNOWN by the host; do not invent tests for them. role=null is diagnostic
@@ -91,7 +99,13 @@ for actual inventory), missing cases, fabricated evidence, or preparation that a
 the result. Check evidence modality, observation window, clock and sampling, including
 temporal/throughout coverage. State samples cannot prove a visual property throughout.
 Unknown role metadata is not a reason to reject. Unresolved source requirements remain
-UNKNOWN; do not invent thresholds or expand the rubric to resolve them. Distinguish a
+UNKNOWN; do not invent thresholds or expand the rubric to resolve them.
+[probe-2026-10-10] Audit every "unplannable" declaration: reject it when a permitted
+native route is feasible (long sequences, waits, closed-loop key adjustments within the
+action budget count as feasible); approve only genuine infeasibility such as contracts
+requiring gameplay competence that open-loop inputs cannot guarantee without writing the
+tested state. Declared cases stay UNKNOWN; they are not evidence of game failure.
+Distinguish a
 repairable adapter mistake (reject) from genuinely unavailable evidence (UNKNOWN at judge).
 Before rejecting a coverage gap, identify a feasible repair using driver_contract and
 actual source. If no permitted evidence can establish the contract (e.g. every update
@@ -173,6 +187,10 @@ def atomic_cases(specification):
 
 def check_coverage(plan, specification):
     expected = {(r["atom_id"], r["case_id"]): r for r in atomic_cases(specification)}
+    unplannable = {(u.atom_id, u.case_id) for u in getattr(plan, "unplannable", [])}
+    unknown_declared = unplannable - set(expected)
+    if unknown_declared:
+        raise InvalidAttempt(f"unplannable declaration references unknown atom/case: {sorted(unknown_declared)}")
     seen = set()
     for scenario in plan.scenarios:
         if not scenario.atomic_checks:
@@ -186,8 +204,13 @@ def check_coverage(plan, specification):
             if expected[key]["criterion_id"] != scenario.criterion_id:
                 raise InvalidAttempt(f"{scenario.id}: atom belongs to another parent criterion")
             seen.add(key)
-    if seen != set(expected):
-        raise InvalidAttempt(f"plan omitted atom/cases: {sorted(set(expected) - seen)}")
+    if seen & unplannable:
+        raise InvalidAttempt(f"atom/case both planned and declared unplannable: {sorted(seen & unplannable)}")
+    if not plan.scenarios:
+        raise InvalidAttempt("plan has no scenarios; declare per-case unplannable only for cases "
+                             "whose native route is genuinely infeasible, never the whole plan")
+    if seen | unplannable != set(expected):
+        raise InvalidAttempt(f"plan omitted atom/cases: {sorted(set(expected) - seen - unplannable)}")
 
 
 def _status(parts):
@@ -392,6 +415,18 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                                 "unknown_reason": "unresolved_specification",
                                 "source_quote": issue["source_quote"], "reasoning": issue["reason"],
                                 "evidence_refs": []})
+    for unplanned in getattr(plan, "unplannable", []):
+        key = (unplanned.atom_id, unplanned.case_id)
+        ref = manifest[key]
+        diagnostics.append({"id": f"{key[0]}/{key[1]}", "scenario_id": None,
+                            "criterion_id": ref["criterion_id"], "atom_id": key[0],
+                            "case_id": key[1], "case_text": ref["case_text"],
+                            "dimension": ref["atom"]["dimension"], "category": ref["atom"]["category"],
+                            "role": ref["atom"]["role"], "status": "UNKNOWN",
+                            "unknown_reason": "unplannable_adapter_route",
+                            "reasoning": "Builder-declared infeasible native route "
+                                         "(arbitration pending): " + unplanned.reason,
+                            "evidence_refs": []})
     results = []
     for criterion in criteria:
         parts = [row for row in diagnostics if row["criterion_id"] == criterion["id"]]

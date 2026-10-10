@@ -6,7 +6,7 @@ from pathlib import Path
 
 from app.services.scene_harness import invoke_json, write_json
 
-from .prompt import PROMPT, REVIEW_PROMPT
+from .prompt import PROMPT, REVIEW_PROMPT, REVISE_PROMPT
 from .schema import VERSION, DecompositionRequest, DetailedRubrics, SemanticReview
 
 DEFAULT_HARNESS = "codex+gpt-5.6-sol"
@@ -31,17 +31,30 @@ async def decompose_rubrics(
     write_json(destination / "input.json", payload)
     (destination / "prompt.txt").write_text(PROMPT, encoding="utf-8")
     (destination / "review_prompt.txt").write_text(REVIEW_PROMPT, encoding="utf-8")
+    (destination / "revise_prompt.txt").write_text(REVISE_PROMPT, encoding="utf-8")
     schema = DetailedRubrics.model_json_schema()
     review_schema = SemanticReview.model_json_schema()
     write_json(destination / "schema.json", schema)
     feedback = []
+    # [EXPERIMENTAL probe-2026-10-09] After a semantic rejection, revise the rejected
+    # candidate against its review issues instead of re-rolling from scratch.
+    last_rejection = None  # (rejected candidate dict, review response dict)
+    revision_attempt = False
     for number in range(1, max_attempts + 1):
         work = destination / f"attempt-{number:02d}"
         work.mkdir()
-        write_json(work / "request.json", {**payload, "validation_feedback": feedback})
+        if last_rejection is not None:
+            prev_raw, prev_review = last_rejection
+            write_json(work / "request.json", {"original_request": payload,
+                                               "candidate": prev_raw,
+                                               "review_issues": prev_review})
+            call_prompt, call_name, revision_attempt = REVISE_PROMPT, "revision", True
+        else:
+            write_json(work / "request.json", {**payload, "validation_feedback": feedback})
+            call_prompt, call_name, revision_attempt = PROMPT, "decomposition", False
         write_json(work / "schema.json", schema)
         try:
-            raw = await model_call(work, PROMPT, "decomposition", harness_id, timeout, data_only=True)
+            raw = await model_call(work, call_prompt, call_name, harness_id, timeout, data_only=True)
             write_json(work / "response.json", raw)
             result = DetailedRubrics.model_validate(raw).validate_against(request)
             review_work = work / "review"
@@ -55,6 +68,7 @@ async def decompose_rubrics(
                 detail = {"error": "semantic_review_rejected", "review": review_raw}
                 write_json(work / "invalid.json", detail)
                 feedback.append({**detail, "candidate": raw})
+                last_rejection = (raw, review_raw)
                 continue
         except Exception as error:
             detail = f"{type(error).__name__}: {error}"
@@ -69,6 +83,10 @@ async def decompose_rubrics(
             "semantic_review": review.model_dump(mode="json"),
             "input": payload, "detailed_rubrics": result.model_dump(mode="json"),
         }
+        if revision_attempt:
+            # The published candidate came from the targeted revision pass.
+            artifact["revision_prompt_sha256"] = hashlib.sha256(
+                REVISE_PROMPT.encode("utf-8")).hexdigest()
         # No atom synthesis, reclassification, majority vote, or score publication.
         write_json(destination / "detailed_rubrics.json", artifact)
         return artifact
