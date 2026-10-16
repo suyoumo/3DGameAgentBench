@@ -245,6 +245,28 @@ class MimoSessionClaimTests(unittest.TestCase):
         asyncio.run(client.close())
         self.assertEqual(caught.exception.code, "mimo_no_free_session")
 
+    def test_a_session_bound_to_another_workspace_is_never_claimed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def handler(request: httpx.Request) -> httpx.Response:
+                return httpx.Response(200, json=[{
+                    "id": "ses_wrong",
+                    "directory": str((root / "other-workspace").resolve()),
+                }])
+
+            endpoint = mimo.MimoEndpoint(port=7681, token="fixture-token", pid=os.getpid())
+            client = mimo.MimoClient(
+                endpoint,
+                httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            )
+            with self.assertRaises(mimo.MimoError) as caught:
+                asyncio.run(client.ensure_session(
+                    "lane-a", root / "workspace", root / "state", "mimo-x-pro-preview",
+                ))
+            asyncio.run(client.close())
+        self.assertEqual(caught.exception.code, "mimo_no_free_session")
+
     def test_a_rebuild_claims_a_different_session(self):
         client = self._client(["ses_one", "ses_two"])
         with tempfile.TemporaryDirectory() as directory:
@@ -580,9 +602,24 @@ class MimoTurnDriverTests(unittest.TestCase):
         self.assertEqual(body["origin"], "arena-attempt-1")
         self.assertIn("ws", body["dir"])
 
+    def test_leading_idle_is_ignored_until_the_posted_turn_becomes_active(self):
+        client = self._client(
+            "event: idle\ndata: {}\n\n"
+            "event: busy\ndata: {}\n\n"
+            "event: ui\ndata: {\"ui\": {\"kind\": \"text\", \"text\": \"done\"}}\n\n"
+            "event: idle\ndata: {}\n\n",
+        )
+        turn = self._run(client)
+        asyncio.run(client.close())
+        self.assertTrue(turn.succeeded)
+        self.assertEqual(turn.text, "done")
+        self.assertEqual([row["event"] for row in turn.trace], ["idle", "busy", "ui", "idle"])
+
     def test_the_workspace_is_passed_as_dir_on_both_the_stream_and_the_turn(self):
         record: list = []
-        client = self._client("event: idle\ndata: {}\n\n", record=record)
+        client = self._client(
+            "event: busy\ndata: {}\n\nevent: idle\ndata: {}\n\n", record=record,
+        )
         self._run(client)
         asyncio.run(client.close())
         events_url = next(item[1] for item in record if item[0] == "events")
@@ -598,12 +635,27 @@ class MimoTurnDriverTests(unittest.TestCase):
         self.assertFalse(turn.succeeded)
         self.assertTrue(turn.retryable)
 
-    def test_a_permission_frame_fails_because_the_api_cannot_answer_it(self):
-        client = self._client("event: permission\ndata: {\"req\": {}}\n\n")
-        with self.assertRaises(mimo.MimoError) as caught:
-            self._run(client)
+    def test_a_full_access_permission_frame_can_auto_resolve(self):
+        client = self._client(
+            "event: busy\ndata: {}\n\n"
+            "event: permission\ndata: {\"req\": {}}\n\n"
+            "event: ui\ndata: {\"ui\": {\"kind\": \"text\", \"text\": \"done\"}}\n\n"
+            "event: idle\ndata: {}\n\n",
+        )
+        turn = self._run(client)
         asyncio.run(client.close())
-        self.assertEqual(caught.exception.code, "mimo_interaction_required")
+        self.assertTrue(turn.succeeded)
+        self.assertEqual(turn.text, "done")
+
+    def test_a_leading_permission_from_the_previous_turn_is_ignored(self):
+        client = self._client(
+            "event: permission\ndata: {\"req\": {}}\n\n"
+            "event: busy\ndata: {}\n\n"
+            "event: idle\ndata: {}\n\n",
+        )
+        turn = self._run(client)
+        asyncio.run(client.close())
+        self.assertTrue(turn.succeeded)
 
     def test_a_busy_session_is_reported_rather_than_silently_interleaved(self):
         posts: list = []
@@ -691,9 +743,16 @@ class MimoTurnDriverTests(unittest.TestCase):
         # Forcing stream_closed here would be retried, posting a continuation
         # into a session that already holds the answer, and the recovered text
         # would be dropped when the turn is reset.
+        history_reads = 0
+
         def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal history_reads
             if request.url.path.endswith("/messages"):
-                return httpx.Response(200, json=[{"text": "the finished answer"}])
+                history_reads += 1
+                messages = [{"text": "the previous answer"}]
+                if history_reads > 1:
+                    messages.append({"text": "the finished answer"})
+                return httpx.Response(200, json=messages)
             return self._route(request, "event: busy\ndata: {}\n\n")
 
         client = self._client_for(handler)
@@ -703,6 +762,19 @@ class MimoTurnDriverTests(unittest.TestCase):
         self.assertTrue(turn.succeeded)
         self.assertFalse(turn.retryable)
         self.assertEqual(turn.text, "the finished answer")
+
+    def test_a_previous_rounds_history_cannot_complete_the_current_turn(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/messages"):
+                return httpx.Response(200, json=[{"text": "the previous answer"}])
+            return self._route(request, "event: busy\ndata: {}\n\n")
+
+        client = self._client_for(handler)
+        turn = self._run(client)
+        asyncio.run(client.close())
+        self.assertEqual(turn.reason, "stream_closed")
+        self.assertTrue(turn.retryable)
+        self.assertEqual(turn.text, "")
 
     def test_an_empty_history_still_reports_a_retryable_stream_closed(self):
         def handler(request: httpx.Request) -> httpx.Response:
@@ -730,7 +802,7 @@ class MimoTurnDriverTests(unittest.TestCase):
         self.assertEqual(usage_rows[0]["usage"], {"input_tokens": 120, "output_tokens": 30})
 
     def test_a_turn_without_reported_usage_keeps_a_zero_token_count(self):
-        client = self._client("event: idle\ndata: {}\n\n")
+        client = self._client("event: busy\ndata: {}\n\nevent: idle\ndata: {}\n\n")
         turn = self._run(client)
         asyncio.run(client.close())
         self.assertEqual(turn.token_count, 0)
@@ -813,7 +885,7 @@ class MimoTurnDriverTests(unittest.TestCase):
         self.assertNotIn("fixture-token", serialized)
 
     def test_the_same_lane_is_serial_while_different_lanes_overlap(self):
-        client = self._client("event: idle\ndata: {}\n\n")
+        client = self._client("event: busy\ndata: {}\n\nevent: idle\ndata: {}\n\n")
 
         async def scenario():
             with tempfile.TemporaryDirectory() as directory:

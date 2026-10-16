@@ -1146,7 +1146,7 @@ async def _run_attempt(
             _restore_checkpoint(workspace, checkpoints, predecessor, seed=True)
         elif round_position == 1:
             _reset_workspace(workspace)
-        if execution_mode in SESSION_EXECUTION_MODES:
+        if execution_mode in SESSION_EXECUTION_MODES and execution_mode != "mimo_session":
             authoring_sessions.rebase(state_directory, lane_id)
 
     async def restore_for_session_reconstruction(_reason: str) -> None:
@@ -2098,7 +2098,10 @@ async def start_round_attempt(
         if force_session_reconstruction and previous_attempt is not None
         else None
     )
-    ordinal = (await db.scalar(select(func.count(AuthoringRoundAttempt.id)).where(AuthoringRoundAttempt.lane_id == lane.id, AuthoringRoundAttempt.round_position == round_position))) + 1
+    # max+1 rather than count+1: deleted attempts leave ordinal gaps, and
+    # count+1 then lands on a surviving ordinal and violates the unique index.
+    latest_ordinal = await db.scalar(select(func.max(AuthoringRoundAttempt.attempt_ordinal)).where(AuthoringRoundAttempt.lane_id == lane.id, AuthoringRoundAttempt.round_position == round_position))
+    ordinal = (latest_ordinal or 0) + 1
     predecessor = (await db.scalar(select(AuthoringCheckpoint).where(AuthoringCheckpoint.lane_id == lane.id, AuthoringCheckpoint.round_position == round_position - 1))) if round_position > 1 else None
     workspace, checkpoints = _lane_paths(lane_set.id, lane.ordinal)
     if not workspace_prepared:

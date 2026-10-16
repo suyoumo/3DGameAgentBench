@@ -104,6 +104,11 @@ WORKSPACE_NOTE = (
     "otherwise open an interactive Chromium Safe Storage prompt and block the run.\n"
     "Playwright's normal managed launch and `chrome-headless-shell` are also safe to use directly.\n"
     "Close every browser process you start after the check completes.\n"
+    "\n"
+    "When killing a browser, target the test binary by its full name only, e.g.\n"
+    "`pkill -9 -f 'Google Chrome for Testing'` or `pkill -9 -f chromium_headless_shell`.\n"
+    "NEVER pass a pattern like `Google Chrome`, bare `chrome`, or `killall Chrome`: those also\n"
+    "match the user's real Google Chrome and kill the user's browser, which is forbidden.\n"
 )
 
 

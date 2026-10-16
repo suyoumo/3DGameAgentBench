@@ -51,6 +51,16 @@ def _write_game(root: Path, name: str, *, family: str = "round") -> Path:
 
 
 class AuthoringBatchScannerTests(unittest.TestCase):
+    def test_resume_cursor_stops_at_the_first_checkpoint_gap(self):
+        self.assertEqual(
+            authoring_batch._next_round_after_contiguous_checkpoints({1, 2, 4, 5}, 5),
+            3,
+        )
+        self.assertEqual(
+            authoring_batch._next_round_after_contiguous_checkpoints({1, 2, 3, 4, 5}, 5),
+            6,
+        )
+
     def test_effective_round_prompt_keeps_one_shared_root_product(self):
         source = SimpleNamespace(game_key="G1", manifest_json={"workspace_roots": []})
 

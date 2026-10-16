@@ -25,6 +25,7 @@ from arena_authoring.models import (
     AuthoringBatch,
     AuthoringBatchSource,
     AuthoringBatchTarget,
+    AuthoringLaneExecution,
     AuthoringLaneSet,
     AuthoringRoundAttempt,
     DraftEditEvent,
@@ -82,6 +83,47 @@ EXISTING_DRAFT_PARSER_ID = "__existing_draft__"
 # Direct-import parser: every cN_model_input.md becomes that round's prompt
 # verbatim, with no LLM scoring-point extraction.
 PASSTHROUGH_PARSER_ID = "__md_rounds__"
+
+
+def _resumes_existing_progress(adapter_id: str) -> bool:
+    return adapter_id.startswith("mimo+")
+
+
+def _next_round_after_contiguous_checkpoints(ready_positions: set[int], total_rounds: int) -> int:
+    current = 0
+    for position in range(1, total_rounds + 1):
+        if position not in ready_positions:
+            break
+        current = position
+    return current + 1
+
+
+async def _sync_lane_cursor_to_existing_checkpoints(
+    db: AsyncSession,
+    lane_id: str,
+    ready_positions: set[int],
+    total_rounds: int,
+) -> bool:
+    next_round = _next_round_after_contiguous_checkpoints(ready_positions, total_rounds)
+    if next_round <= 1:
+        return False
+    execution = await db.scalar(select(AuthoringLaneExecution).where(
+        AuthoringLaneExecution.lane_id == lane_id,
+    ))
+    if execution is not None and execution.status in ACTIVE_ATTEMPT_STATES:
+        return False
+    if execution is not None and next_round <= execution.next_round_position:
+        return False
+    if execution is None:
+        execution = AuthoringLaneExecution(lane_id=lane_id)
+        db.add(execution)
+        await db.flush()
+    execution.status = "succeeded" if next_round > total_rounds else "ready"
+    execution.next_round_position = next_round
+    execution.active_attempt_id = None
+    execution.blocking_reason_code = None
+    execution.state_generation += 1
+    return True
 
 
 class _LaunchGate:
@@ -1052,11 +1094,12 @@ async def _run_target(
             launched = existing_target.started_at is not None
             started_at = existing_target.started_at or _now()
         await _set_target(target_id, status="running", started_at=started_at, error_code=None)
-        # A target bound to an existing lane must not inherit checkpoints the
-        # lane published before this batch existed: a fresh model run reuses
-        # lanes, and stale checkpoints would mark every round complete
-        # without a single new attempt. Only rounds published from the
-        # target's own start onward count toward completion.
+        # A target bound to an existing lane normally must not inherit
+        # checkpoints published before this batch existed: a fresh model run
+        # reuses lanes, and stale checkpoints would mark every round complete
+        # without a single new attempt. MiMo desktop runs are resumable by
+        # operator contract, so they deliberately continue from existing lane
+        # checkpoints across fresh import invocations.
         target_started = None
         repair_retries = 0
         resumed_existing_product_failure = False
@@ -1067,9 +1110,11 @@ async def _run_target(
                     return
                 batch_id = target.batch_id
                 draft_id, lane_set_id, lane_id = target.draft_id, target.lane_set_id, target.lane_id
+                adapter_id = target.adapter_id
                 total_rounds = target.total_rounds
                 if target_started is None:
                     target_started = target.started_at or _now()
+            resume_existing_progress = _resumes_existing_progress(adapter_id)
             if await _cancel_requested(batch_id):
                 await _set_target(target_id, status="cancelled", finished_at=_now(), error_code="batch_cancelled")
                 return
@@ -1089,7 +1134,7 @@ async def _run_target(
                 item["round_position"] for item in lane["checkpoints"]
                 if item.get("publish_state") == "ready" and item.get("preview_url")
             }
-            ready_positions = {
+            batch_ready_positions = {
                 item["round_position"] for item in lane["checkpoints"]
                 if item.get("publish_state") == "ready" and item.get("preview_url")
                 # ``published_at`` was added after the first durable schema.
@@ -1101,9 +1146,28 @@ async def _run_target(
                     or item["published_at"] >= target_started
                 )
             }
+            ready_positions = all_ready_positions if resume_existing_progress else batch_ready_positions
             status = lane["status"]
             next_round = int(lane["next_round_position"])
             required_positions = set(range(1, total_rounds + 1))
+            if resume_existing_progress:
+                synced_next_round = _next_round_after_contiguous_checkpoints(
+                    all_ready_positions,
+                    total_rounds,
+                )
+                if synced_next_round > next_round and status not in ACTIVE_ATTEMPT_STATES:
+                    async with async_session() as db:
+                        changed = await _sync_lane_cursor_to_existing_checkpoints(
+                            db,
+                            lane_id,
+                            all_ready_positions,
+                            total_rounds,
+                        )
+                        if changed:
+                            await db.commit()
+                    if changed:
+                        await asyncio.sleep(1)
+                        continue
             complete = required_positions.issubset(ready_positions) or (
                 status == "succeeded"
                 and next_round > total_rounds
@@ -1149,7 +1213,8 @@ async def _run_target(
                     repair_allowed = repair_retries < min(repair_budget, PRODUCT_REPAIR_RETRY_LIMIT)
                 if terminal_reason in REPAIRABLE_PRODUCT_ERRORS and repair_allowed:
                     force_reconstruction = (
-                        resumed_existing_product_failure or repair_retries > 0
+                        not resume_existing_progress
+                        and (resumed_existing_product_failure or repair_retries > 0)
                     )
                     try:
                         async with async_session() as db:
@@ -1209,7 +1274,8 @@ async def _run_target(
                         latest = lane["attempts"][0] if lane["attempts"] else None
                         latest_reason = (latest or {}).get("terminal_reason")
                         force_existing_reconstruction = (
-                            not launched
+                            not resume_existing_progress
+                            and not launched
                             and latest_reason in REPAIRABLE_PRODUCT_ERRORS
                             and int((latest or {}).get("attempt_ordinal") or 1) > 1
                         )

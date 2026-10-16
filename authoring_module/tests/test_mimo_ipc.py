@@ -3,6 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from urllib.parse import quote
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -83,16 +84,65 @@ class CdpTransportTests(unittest.TestCase):
                 self.assertEqual(evaluate.await_count, 2)
         asyncio.run(run())
 
-    def test_unavailable_ipc_falls_back_to_pool(self):
+    def test_unavailable_cdp_uses_engine_session_creation(self):
         async def run():
+            available = [{"id": "ses_pool", "directory": "/somewhere/else"}]
             http = httpx.AsyncClient(transport=httpx.MockTransport(
-                lambda r: httpx.Response(200, json=[{"id": "ses_pool"}])))
+                lambda r: httpx.Response(200, json=available)))
             client = mimo.MimoClient(mimo.MimoEndpoint(1234, "secret", 1), http, cdp_port=9229)
             with tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
-                with patch("arena_authoring.services.mimo_ipc.create_session", new=AsyncMock(return_value=None)):
-                    self.assertEqual(await client.ensure_session("lane", root, root / "state", "model"), "ses_pool")
+
+                async def create_engine(**kwargs):
+                    available.append({"id": "ses_engine", "directory": str(root.resolve())})
+                    return "ses_engine"
+
+                with (
+                    patch("arena_authoring.services.mimo_ipc.create_session", new=AsyncMock(return_value=None)),
+                    patch("arena_authoring.services.mimo_ipc.create_engine_session", side_effect=create_engine),
+                ):
+                    self.assertEqual(await client.ensure_session("lane", root, root / "state", "model"), "ses_engine")
             await client.close()
+        asyncio.run(run())
+
+    def test_engine_creation_uses_the_workspace_directory(self):
+        async def run():
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                workspace = root / "workspace"
+                workspace.mkdir()
+                userdata = root / "userdata"
+                logs = userdata / "logs"
+                logs.mkdir(parents=True)
+                (logs / "current.log").write_text(
+                    "engine in-process server ready http://127.0.0.1:61234\n",
+                    encoding="utf-8",
+                )
+                auth_file = root / "auth.json"
+                auth_file.write_text(json.dumps({
+                    "username": "user",
+                    "password": "secret",
+                    "state": str(userdata),
+                }), encoding="utf-8")
+
+                def handler(request):
+                    self.assertEqual(request.url.path, "/session")
+                    self.assertEqual(request.headers["x-mimocode-directory"], quote(str(workspace.resolve()), safe=""))
+                    self.assertEqual(json.loads(request.content), {"title": "Arena lane"})
+                    return httpx.Response(200, json={
+                        "id": "ses_engine",
+                        "directory": str(workspace.resolve()),
+                    })
+
+                http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+                with patch.object(mimo_ipc.httpx, "AsyncClient", return_value=http) as factory:
+                    result = await mimo_ipc.create_engine_session(
+                        workspace=workspace,
+                        title="Arena lane",
+                        auth_file=auth_file,
+                    )
+                self.assertEqual(result, "ses_engine")
+                self.assertIsInstance(factory.call_args.kwargs["auth"], httpx.BasicAuth)
         asyncio.run(run())
 
     def test_unverified_created_id_is_not_bound_or_replaced_with_pool(self):
