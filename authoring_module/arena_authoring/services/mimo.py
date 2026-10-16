@@ -35,9 +35,9 @@ ENDPOINT_FILE = "desktop-api.json"
 SUPPORTED_API_VERSION = 1
 SESSION_STATE_FILE = "mimo-session.json"
 SESSION_STATE_VERSION = 1
-# ``mf.FullAccess`` in MiMo maps to {mode:"auto", reply:"always"}.  An
-# unattended round requires it: the desktop-api exposes no route for
-# answering a permission request, so any prompt would block forever.
+# ``mf.FullAccess`` in MiMo maps to {mode:"auto", reply:"always"}.  MiMo can
+# briefly report a pending permission before that automatic reply lands, so a
+# permission frame is progress rather than proof that operator input is needed.
 FULL_ACCESS_PERM = "完全访问权限"
 APPLICATION_DIRECTORY_NAME = "Xiaomi MiMo"
 
@@ -265,11 +265,14 @@ class MimoClient:
             raise MimoError("authentication_required", "MiMo Desktop is not signed in")
         return payload
 
-    async def list_sessions(self, limit: int = DEFAULT_SESSION_LIMIT) -> list[str]:
+    async def _session_records(self, limit: int = DEFAULT_SESSION_LIMIT) -> list[dict]:
         payload = await self._get(f"/sessions?limit={int(limit)}", timeout=REQUEST_TIMEOUT_SECONDS)
         if not isinstance(payload, list):
             raise MimoError("mimo_protocol", "MiMo session listing returned no array")
-        return [value for entry in payload if (value := _session_id(entry)) is not None]
+        return [entry for entry in payload if isinstance(entry, dict) and _session_id(entry) is not None]
+
+    async def list_sessions(self, limit: int = DEFAULT_SESSION_LIMIT) -> list[str]:
+        return [value for entry in await self._session_records(limit) if (value := _session_id(entry)) is not None]
 
     async def close(self) -> None:
         await self._http.aclose()
@@ -370,9 +373,18 @@ class MimoClient:
         MiMo conversation cannot be cleared through this API, so a rebuild
         must move to a different session rather than reuse dirty history.
         """
-        available = await self.list_sessions()
+        workspace = workspace.resolve()
+        records = await self._session_records()
+        available = [value for entry in records if (value := _session_id(entry)) is not None]
+        matching = {
+            value
+            for entry in records
+            if (value := _session_id(entry)) is not None
+            and (entry.get("directory") is None or entry.get("directory") == str(workspace))
+        }
+        claimable = matching
         saved = self.saved_session(lane_id, workspace, state_directory, model_id)
-        if saved is not None and saved not in exclude and saved in available:
+        if saved is not None and saved not in exclude and saved in claimable:
             self._claimed.add(saved)
             return saved
         if self.cdp_port:
@@ -382,16 +394,35 @@ class MimoClient:
                 )
             except mimo_ipc.MimoIpcError as error:
                 raise MimoError("mimo_session_creation_failed", str(error)) from error
+            if created is None:
+                try:
+                    created = await mimo_ipc.create_engine_session(
+                        workspace=workspace,
+                        title=f"Arena {lane_id}",
+                    )
+                except mimo_ipc.MimoIpcError as error:
+                    raise MimoError("mimo_session_creation_failed", str(error)) from error
             if created is not None:
-                if (created in available or created in self._claimed or created in exclude
-                        or created not in await self.list_sessions()):
+                refreshed = await self._session_records()
+                created_record = next(
+                    (entry for entry in refreshed if _session_id(entry) == created),
+                    None,
+                )
+                if (
+                    created in available
+                    or created in self._claimed
+                    or created in exclude
+                    or created_record is None
+                    or created_record.get("directory") not in {None, str(workspace)}
+                ):
                     raise MimoError("mimo_session_creation_failed", "Cannot verify the newly created MiMo session")
                 self.save_session(lane_id, created, workspace, state_directory, model_id)
                 self._claimed.add(created)
                 return created
+        candidates = matching
         candidate = next(
             (
-                session_id for session_id in available
+                session_id for session_id in available if session_id in candidates
                 if session_id not in self._claimed and session_id not in exclude
             ),
             None,
@@ -399,7 +430,7 @@ class MimoClient:
         if candidate is None:
             raise MimoError(
                 "mimo_no_free_session",
-                "No unclaimed MiMo session is available; enable MiMo CDP or open more empty sessions in MiMo Desktop",
+                "No workspace-bound MiMo session is available and automatic creation failed",
             )
         self.save_session(lane_id, candidate, workspace, state_directory, model_id)
         self._claimed.add(candidate)
@@ -408,13 +439,7 @@ class MimoClient:
     def _directory_query(self, workspace: Path) -> str:
         return f"?dir={quote(str(workspace.resolve()), safe='')}"
 
-    async def _final_message_text(self, session_id: str, workspace: Path) -> str | None:
-        """Ask the history whether a turn finished after the stream died.
-
-        The event stream carries no cursor (unlike ZCode's ``afterSeq``), so a
-        reconnect cannot be exact.  The message history is the only remaining
-        way to distinguish "already completed" from "still running".
-        """
+    async def _message_history(self, session_id: str, workspace: Path) -> list[dict] | None:
         try:
             payload = await self._get(
                 f"/sessions/{quote(session_id, safe='')}/messages{self._directory_query(workspace)}",
@@ -422,15 +447,31 @@ class MimoClient:
             )
         except MimoError:
             return None
-        if not isinstance(payload, list) or not payload:
+        if not isinstance(payload, list):
             return None
-        last = payload[-1]
-        if not isinstance(last, dict):
+        return [entry for entry in payload if isinstance(entry, dict)]
+
+    async def _final_message_text(
+        self,
+        session_id: str,
+        workspace: Path,
+        *,
+        after_count: int,
+    ) -> str | None:
+        """Ask the history whether a turn finished after the stream died.
+
+        The event stream carries no cursor (unlike ZCode's ``afterSeq``), so a
+        reconnect cannot be exact.  The message history is the only remaining
+        way to distinguish "already completed" from "still running".
+        """
+        payload = await self._message_history(session_id, workspace)
+        if payload is None or len(payload) <= after_count:
             return None
-        for key in ("text", "content", "message"):
-            value = last.get(key)
-            if isinstance(value, str) and value.strip():
-                return value
+        for entry in reversed(payload[after_count:]):
+            for key in ("text", "content", "message"):
+                value = entry.get(key)
+                if isinstance(value, str) and value.strip():
+                    return value
         return None
 
     async def _post_turn(
@@ -505,11 +546,14 @@ class MimoClient:
                 lane_id, workspace, state_directory, model_id, exclude=exclude_sessions,
             )
             await self.health()
+            history = await self._message_history(session_id, workspace)
+            history_count = len(history) if history is not None else None
             trace_rows: list[dict] = []
             texts: list[str] = []
             outcome: str | None = None
             error_message: str | None = None
             terminal_usage: dict[str, int] | None = None
+            turn_activity_seen = False
             started = last_activity = time.monotonic()
             events_url = self._url(
                 f"/sessions/{quote(session_id, safe='')}/events{self._directory_query(workspace)}"
@@ -571,25 +615,32 @@ class MimoClient:
                         buffer += chunk
                         frames, buffer = parse_sse_lines(buffer)
                         for frame in frames:
+                            event = str(frame.get("event") or "")
+                            if (
+                                event in TURN_ACTIVITY_EVENTS
+                                and _frame_status_type(frame) != "retry"
+                            ):
+                                turn_activity_seen = True
                             row = normalize_trace_frame(frame)
                             if row is not None:
                                 trace_rows.append(row)
-                            if frame_makes_progress(frame):
+                            if frame_makes_progress(frame) and (
+                                event != "idle" or turn_activity_seen
+                            ):
                                 last_activity = now
                             data = frame.get("data")
-                            if frame.get("event") == "ui" and isinstance(data, dict):
+                            if event == "ui" and isinstance(data, dict):
                                 payload = data.get("ui") if isinstance(data.get("ui"), dict) else data
                                 text = payload.get("text") if isinstance(payload, dict) else None
                                 if isinstance(text, str) and text:
                                     texts.append(text)
-                            if frame.get("event") == "permission":
-                                raise MimoError(
-                                    "mimo_interaction_required",
-                                    "MiMo requested interactive permission during a batch round",
-                                )
-                            if frame.get("event") == "error":
+                            if event == "permission":
+                                continue
+                            if event == "error":
                                 error_message = _clip(data, 800)
                             terminal = frame_is_terminal(frame)
+                            if terminal is not None and not turn_activity_seen:
+                                continue
                             if terminal is not None:
                                 outcome = terminal
                                 # Whether MiMo reports usage at all is unknown;
@@ -632,7 +683,15 @@ class MimoClient:
                 # The stream ended without a terminal frame.  Consult the
                 # history before declaring failure: the turn may have
                 # completed in the window the dead stream could not report.
-                final_text = await self._final_message_text(session_id, workspace)
+                final_text = (
+                    await self._final_message_text(
+                        session_id,
+                        workspace,
+                        after_count=history_count,
+                    )
+                    if history_count is not None
+                    else None
+                )
                 if final_text is not None and not texts:
                     texts.append(final_text)
                 # A recovered answer is a finished turn.  Reporting
@@ -667,6 +726,7 @@ TRACE_TEXT_CAP = 800
 DISCRIMINATOR_TEXT_CAP = 100
 TERMINAL_EVENTS = frozenset({"idle", "error", "closed"})
 PROGRESS_EVENTS = frozenset({"busy", "ui", "text-partial", "permission"})
+TURN_ACTIVITY_EVENTS = frozenset({"busy", "ui", "text-partial"})
 # ``meta`` is the subscribe handshake and ``ping`` is a keepalive comment;
 # neither is assistant or tool activity.
 NON_PROGRESS_EVENTS = frozenset({"meta", "ping"})

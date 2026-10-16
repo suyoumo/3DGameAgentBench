@@ -1,17 +1,21 @@
-"""Create MiMo sessions through its renderer bridge, using loopback CDP only.
+"""Create MiMo sessions through loopback-only desktop interfaces.
 
-This is an internal MiMo interface. No engine credentials leave the renderer,
-and this module never starts, restarts, or closes the desktop application.
+This module never starts, restarts, or closes the desktop application. Engine
+credentials stay in memory and are never returned to callers.
 """
 
 import asyncio
 import json
+import os
+import re
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 from websockets.asyncio.client import connect
 from websockets.exceptions import WebSocketException
+
+ENGINE_READY_PATTERN = re.compile(r"engine in-process server ready http://127\.0\.0\.1:(\d+)")
 
 
 class MimoIpcError(RuntimeError):
@@ -79,4 +83,78 @@ async def create_session(*, port: int, workspace: Path, title: str) -> str | Non
     session_id = result.get("id")
     if not isinstance(session_id, str) or not session_id.startswith("ses_"):
         raise MimoIpcError("MiMo session creation returned no valid session ID")
+    return session_id
+
+
+def _engine_credentials(auth_file: Path | None = None) -> tuple[int, str, str] | None:
+    configured = os.environ.get("ARENA_MIMO_ENGINE_AUTH")
+    path = auth_file or (Path(configured) if configured else None)
+    path = path or Path("/tmp/mimo-engine-auth.json")
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        username = payload.get("username")
+        password = payload.get("password")
+        userdata = payload.get("state")
+        if not all(isinstance(value, str) and value for value in (username, password, userdata)):
+            return None
+        logs = Path(userdata) / "logs"
+        candidates = sorted(
+            (entry for entry in logs.glob("*.log") if entry.is_file()),
+            key=lambda entry: entry.stat().st_mtime,
+            reverse=True,
+        )
+        for log in candidates:
+            port = None
+            with log.open("r", encoding="utf-8", errors="replace") as stream:
+                for line in stream:
+                    match = ENGINE_READY_PATTERN.search(line)
+                    if match is not None:
+                        port = int(match.group(1))
+            if port is not None:
+                return port, username, password
+    except (OSError, ValueError, TypeError):
+        return None
+    return None
+
+
+async def create_engine_session(
+    *, workspace: Path, title: str, auth_file: Path | None = None,
+) -> str | None:
+    """Create a workspace-bound session when the renderer hook is unavailable."""
+    credentials = _engine_credentials(auth_file)
+    if credentials is None:
+        return None
+    port, username, password = credentials
+    directory = str(workspace.resolve())
+    headers = {"x-mimocode-directory": quote(directory, safe="")}
+    try:
+        async with httpx.AsyncClient(
+            timeout=10,
+            trust_env=False,
+            auth=httpx.BasicAuth(username, password),
+        ) as http:
+            response = await http.post(
+                f"http://127.0.0.1:{port}/session",
+                headers=headers,
+                json={"title": title},
+            )
+    except (httpx.HTTPError, OSError, RuntimeError) as error:
+        raise MimoIpcError(
+            "MiMo engine session creation result is unknown; inspect the desktop before retrying"
+        ) from error
+    if response.status_code != 200:
+        raise MimoIpcError("MiMo engine rejected session creation")
+    try:
+        payload = response.json()
+    except ValueError as error:
+        raise MimoIpcError("MiMo engine returned no session creation result") from error
+    session_id = payload.get("id") if isinstance(payload, dict) else None
+    if (
+        not isinstance(session_id, str)
+        or not session_id.startswith("ses_")
+        or payload.get("directory") != directory
+    ):
+        raise MimoIpcError("MiMo engine returned an invalid workspace session")
     return session_id
