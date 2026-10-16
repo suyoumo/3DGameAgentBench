@@ -19,18 +19,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
 import re
 import sys
 from pathlib import Path
 
-HOME = Path("/Users/yuanhang.xiao")
-DS = HOME / "Desktop/threejs_dataset"
-SET187 = DS / "新题/累计要跑的带评估点"
-USER_A = DS / "新高质量题目"
-USER_B = DS / "新高质量题目_921"
-ARENA = HOME / "Desktop/deepseek_augument/threejs-arena"
-OUT = ARENA / "OUTPUT_DATA/sota_eval/rubrics"
+from runtime import OUTPUT_ROOT, require_directory, resolve_path
+
+SET187 = USER_A = USER_B = None
+OUT = OUTPUT_ROOT / "rubrics"
 MANUAL = OUT / "_manual"
 
 USER_B_MAP = {
@@ -1130,6 +1128,17 @@ def counts(rec):
     }
 
 
+def configure_paths(args):
+    global SET187, USER_A, USER_B, OUT, MANUAL
+    if args.set in (None, "T"):
+        SET187 = require_directory(args.spec_187_root, "187-task spec root")
+    if args.set in (None, "U"):
+        USER_A = require_directory(args.user_a_root, "user task root A")
+        USER_B = require_directory(args.user_b_root, "user task root B")
+    OUT = resolve_path(args.output_root) / "rubrics"
+    MANUAL = OUT / "_manual"
+
+
 def validate_187(recs):
     fails = []
     for r in recs:
@@ -1153,7 +1162,12 @@ def main():
     ap.add_argument("--only", default="")
     ap.add_argument("--set", default=None, choices=["T", "U"])
     ap.add_argument("--spot", type=int, default=5)
+    ap.add_argument("--spec-187-root", default=os.environ.get("SOTA_EVAL_SPEC_187_ROOT"))
+    ap.add_argument("--user-a-root", default=os.environ.get("SOTA_EVAL_USER_A_ROOT"))
+    ap.add_argument("--user-b-root", default=os.environ.get("SOTA_EVAL_USER_B_ROOT"))
+    ap.add_argument("--output-root", default=os.fspath(OUTPUT_ROOT))
     args = ap.parse_args()
+    configure_paths(args)
     OUT.mkdir(parents=True, exist_ok=True)
     only = {k.strip() for k in args.only.split(",") if k.strip()}
     recs = []

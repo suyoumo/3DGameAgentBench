@@ -18,7 +18,9 @@ import os
 import shutil
 from pathlib import Path
 
-OUT = Path(__file__).resolve().parents[2] / "OUTPUT_DATA" / "sota_eval"
+from runtime import OUTPUT_ROOT
+
+OUT = OUTPUT_ROOT
 PRIMARY = ["gpt6", "opus5", "kimik3", "gpt5.6"]
 FALLBACK = ["deepseek-v4-pro", "qwen3.8max非0902", "deepseek-v4-flash-vision"]
 SKIP_DIRS = {"node_modules", "logs", "conversations", "tests", "qa", "screenshots", "__pycache__"}

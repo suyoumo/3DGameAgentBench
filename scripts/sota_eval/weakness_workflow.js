@@ -3,7 +3,7 @@ export const meta = {
   description: 'Per task: mine vetted weaknesses of the strongest candidates from existing review evidence (no browser), propose scoring points',
   phases: [{ title: 'Mine', detail: 'one analysis agent per task reads the review evidence and writes weakness/<KEY>.json' }],
 }
-const ROOT = '/Users/yuanhang.xiao/Desktop/deepseek_augument/threejs-arena'
+const ROOT = args.repoRoot || '.'
 const OUT = { type: 'object', properties: { key: { type: 'string' }, ok: { type: 'boolean' }, n_high: { type: 'number' }, n_medium: { type: 'number' }, headroom: { type: 'string' } }, required: ['key', 'ok'] }
 const queue = args.items.slice()
 let done = 0

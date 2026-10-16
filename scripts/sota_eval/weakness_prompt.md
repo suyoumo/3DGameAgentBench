@@ -2,7 +2,7 @@
 
 你是一名分析员。某道长程 Three.js 游戏题已经由匿名评审评完，你的任务是**从已有证据里挖出"最强候选"真正做得不好的地方**，判断这道题是否对顶级模型仍有难度空间。背景：原评分点偏粗，很多题的高分只是因为评分点没覆盖模型的缺陷。
 
-**Shell 注意**：每条命令前加 `export PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin;`，用 `/usr/bin/grep`。仓库根目录：`/Users/yuanhang.xiao/Desktop/deepseek_augument/threejs-arena`（下文相对路径均相对它）。
+**Shell 准备**：从仓库根目录运行。设置 `REPO="${SOTA_EVAL_REPO_ROOT:-$(git rev-parse --show-toplevel)}"`，Python 使用 `PY="${SOTA_EVAL_PYTHON:-$REPO/.venv/bin/python}"`；下文相对路径均相对 `$REPO`。
 
 ## 输入（调用方会给 KEY 与"最强候选字母"，例如 `strong = ["B","A"]`，第一个最强）
 - 评审结果：`OUTPUT_DATA/sota_eval/reviews/<KEY>.json`。每个候选有 R 层 `should_have` / `last_round` / `should_not_have`、A 层 `atomic`（对应 `atomic_items`）、G 层 `general`、`uncovered_defects`、`summary`。顶层有 `rubric_quality.suggested_new_points`（带 `would_fail`）和 `task_assessment`。
@@ -14,7 +14,7 @@
 ## 勤存盘（硬性——额度或会话可能随时中断）
 - 开始前先看 `OUTPUT_DATA/sota_eval/weakness/<KEY>.draft.json`：若存在，说明上次做到一半，读它接着做，不要从头来。
 - 第 1 步收集完证据、第 3 步定完严重度、第 5 步写完新评分点后，各把当前结果（结构同下方输出，另加 `"stage": "evidence|severity|points"`）写进 `<KEY>.draft.json`。
-- 全部完成后写正式文件 `<KEY>.json`，然后运行 `export PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin; /Users/yuanhang.xiao/Desktop/deepseek_augument/threejs-arena/.venv/bin/python /Users/yuanhang.xiao/Desktop/deepseek_augument/threejs-arena/scripts/sota_eval/aggregate.py`（刷新分档、待办与桌面备份）。
+- 全部完成后写正式文件 `<KEY>.json`，然后运行 `$PY scripts/sota_eval/aggregate.py`（刷新分档、待办与可选备份）。
 
 ## 要做的事
 1. 收集最强候选（`strong` 里的每个字母，重点是第一个）的全部负面证据：

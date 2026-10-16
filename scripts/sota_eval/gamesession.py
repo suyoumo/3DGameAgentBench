@@ -25,10 +25,8 @@ import time
 import urllib.request
 from pathlib import Path
 
-# browser_tool.py / replay_recording.py ship next to this script in the harness
-# bundle; fall back to the authoring repo layout (scripts/sota_eval/ → app/services).
 HARNESS = Path(__file__).resolve().parent
-SERVICES = HARNESS if (HARNESS / "browser_tool.py").exists() else Path(__file__).resolve().parents[2] / "app" / "services"
+SERVICES = HARNESS
 
 
 def free_port():
