@@ -29,7 +29,9 @@ from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
-OUT = Path(__file__).resolve().parents[2] / "OUTPUT_DATA" / "sota_eval"
+from runtime import OUTPUT_ROOT
+
+OUT = OUTPUT_ROOT
 SKIP_PARTS = {"vendor", "assets", "node_modules", "_shared", "dist", "rounds"}
 REF_RE = re.compile(r"""(?:<script[^>]+src|<link[^>]+href)\s*=\s*["']([^"'#?]+)|(?:import\s[^'"]*?from\s*|import\s*\(\s*|import\s+)["']([^"'#?]+)""", re.I)
 
@@ -133,7 +135,8 @@ def lost_round_export(build: Path, final: str, root: Path):
 def main():
     index = json.loads((OUT / "artifact_index.json").read_text())["tasks"]
     smoke = defaultdict(dict)
-    for line in (OUT / "smoke.jsonl").read_text().splitlines():
+    smoke_path = OUT / "smoke.jsonl"
+    for line in smoke_path.read_text().splitlines() if smoke_path.exists() else []:
         r = json.loads(line)
         smoke[(r["key"], r["model"])][str(r["round"])] = r
     rows = {}

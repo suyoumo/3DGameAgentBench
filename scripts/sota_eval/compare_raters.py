@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Inter-rater comparison: main pipeline judge vs independent re-reviewers.
 
-    compare_raters.py      → ~/Desktop/长程游戏评测_独立复评一致性.md + OUTPUT_DATA/sota_eval/rater_agreement.json
+    compare_raters.py      → reports/rater-agreement.md + rater_agreement.json
 
 Raters: "main" = OUTPUT_DATA/sota_eval/reviews/<KEY>.json as judged (verifier overrides NOT
 applied, so every rater is a single judge), plus every folder under independent/<ID>/reviews.
@@ -16,8 +16,9 @@ import statistics
 from pathlib import Path
 
 import aggregate as ag
+from runtime import report_path
 
-DESKTOP_MD = Path.home() / "Desktop" / "长程游戏评测_独立复评一致性.md"
+DESKTOP_MD = report_path("rater-agreement.md", "SOTA_EVAL_RATER_REPORT")
 
 
 def load_rater(folder):
@@ -114,6 +115,7 @@ def main():
     for key, t in sorted(tasks.items(), key=lambda kv: -(kv[1]["max_gap"] or 0)):
         cells = [f"{ag.fmt(t['sota'].get(n))} {t['rec'].get(n, '·')}" if n in t["raters"] else "·" for n in names]
         lines.append(f"| {key} | " + " | ".join(cells) + f" | {'细粒度' if t['metric'] == 'fine' else 'R'} | {ag.fmt(t['consensus_sota'])} | {ag.fmt(t['max_gap'])} |")
+    DESKTOP_MD.parent.mkdir(parents=True, exist_ok=True)
     tmp = DESKTOP_MD.with_suffix(".tmp")
     tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
     os.replace(tmp, DESKTOP_MD)

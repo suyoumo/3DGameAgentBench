@@ -20,7 +20,9 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-OUT = Path(__file__).resolve().parents[2] / "OUTPUT_DATA" / "sota_eval"
+from runtime import OUTPUT_ROOT
+
+OUT = OUTPUT_ROOT
 NOISE = ("three.min.js", "three.js\" and", "deprecated with r150", "favicon.ico", "GPU stall", "GL Driver Message")
 
 # Decode a screenshot data URL on a 2D canvas and return mean luminance, its stddev and a

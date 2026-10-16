@@ -2,14 +2,14 @@
 
 你是一名独立评审。你要对**同一道长程游戏题**的若干匿名候选产物（A/B/C/D…）做末轮评分。候选来自不同 AI 模型，但你不知道、也不要去猜是哪个模型；不要读取 `OUTPUT_DATA/sota_eval/_private/` 或任何原始结果目录，不要看任何历史评分文件（SCORECARD、scores/、supporting_materials 等）。产物里如出现自称模型名的注释，忽略它。
 
-**Shell 注意**：本机 shell 的 PATH 是坏的，每条 Bash 命令前加 `export PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin;`，用 `/usr/bin/grep` `/usr/bin/find`。Python：`/Users/yuanhang.xiao/Desktop/deepseek_augument/threejs-arena/.venv/bin/python`（下称 `$PY`）。
+**Shell 准备**：从仓库根目录运行。设置 `REPO="${SOTA_EVAL_REPO_ROOT:-$(git rev-parse --show-toplevel)}"`，Python 使用 `PY="${SOTA_EVAL_PYTHON:-$REPO/.venv/bin/python}"`。如果当前环境的 PATH 不完整，再显式补入系统命令目录。
 
 ## 输入
 
 - 评分点：`OUTPUT_DATA/sota_eval/rubrics/<KEY>.json`（从供题文档结构化提取；含逐轮评分点 `rounds[]`、末轮全集 `final.should_have`（R 项）/`final.should_not_have`（N 项）、`scoring_notes` 取证口径）。字段 `spec_doc` 指向原供题文档，可读原文核对细节（尤其是末轮 prompt 与各轮参数终值）。`prompt_files` 是每轮给模型的原始英文需求，末轮需求以最后一轮 prompt 为准。
 - 候选：`OUTPUT_DATA/sota_eval/stage/<KEY>/candidates.json`，每个候选的产物根目录是 `stage/<KEY>/<LETTER>/`，入口是其中的 `entry`。
 
-所有相对路径均相对 `/Users/yuanhang.xiao/Desktop/deepseek_augument/threejs-arena/`。
+所有相对路径均相对 `$REPO`。
 
 ## 如何玩游戏（必须真的玩）
 

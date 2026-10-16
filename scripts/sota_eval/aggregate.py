@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Unblind reviews, apply verifier overrides and run-validity flags, classify
-tasks by difficulty and discrimination, and write the Desktop progress report.
+tasks by difficulty and discrimination, and write the configured progress report.
 
-    aggregate.py            # writes OUTPUT_DATA/sota_eval/summary.json + Desktop md
+    aggregate.py            # writes summary.json plus reports/review-progress.md
 
 Scores per candidate (verifier verdicts override judge verdicts):
   cum    = (PASS + 0.5·PARTIAL) / (R items − UNVERIFIABLE)     — final should-have set
@@ -18,8 +18,10 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-OUT = Path(__file__).resolve().parents[2] / "OUTPUT_DATA" / "sota_eval"
-DESKTOP_MD = Path.home() / "Desktop" / "长程游戏评测_review进度.md"
+from runtime import BACKUP_ROOT, OUTPUT_ROOT, report_path
+
+OUT = OUTPUT_ROOT
+DESKTOP_MD = report_path("review-progress.md", "SOTA_EVAL_PROGRESS_REPORT")
 STRONG = ["gpt6", "opus5"]
 ORDER = ["gpt6", "opus5", "kimik3", "gpt5.6", "deepseek-v4-pro", "qwen3.8max非0902", "deepseek-v4-flash-vision"]
 VAL = {"PASS": 1.0, "PARTIAL": 0.5, "FAIL": 0.0}
@@ -275,7 +277,7 @@ def main():
              "- **◐ 低推理/降档运行只作参考**：不参与 SOTA、区分度和模型均值（gpt6 1-30/35-50/91-100、T101–T130、T143–T144；gpt5.6 1-74 与 T126–T130）。",
              "- 复核列：✓ = 已对抗复核；免 = 结论远离所有阈值、按门槛免复核（前 68 题复核从未改变过收录结论，SOTA 最大变动 0.029）。",
              "- **区分度** = 该题所有正常配置候选的最高分 − 最低分；≥0.30（≥3 个有效候选）或 ≥0.40（仅 2 个）视为区分度大，即便 SOTA 偏高也建议保留。标 † 表示最低分来自打不开/崩溃的产物。",
-             "- 生成脚本：`threejs-arena/scripts/sota_eval/`（分支 `eval/sota-difficulty-review`）；明细 `OUTPUT_DATA/sota_eval/summary.json`、`reviews/*.json`、`run_audit.md`。", "",
+             "- 生成脚本：`scripts/sota_eval/`；明细 `OUTPUT_DATA/sota_eval/summary.json`、`reviews/*.json`、`run_audit.md`。", "",
              "## 收录建议汇总", "", "| 建议 | 题数 |", "|---|---:|"]
     for rec in RECS:
         lines.append(f"| {rec} | {count(lambda r, rec=rec: r['recommend'] == rec)} |")
@@ -356,6 +358,7 @@ def main():
     lines += ["## 评审中（部分结果，未计入统计）", "", ", ".join(in_progress) or "（无）", "",
               "## 尚未开始", "", ", ".join(pending) if pending else "（无）", ""]
     lines[2:2] = record_progress(rows, index)
+    DESKTOP_MD.parent.mkdir(parents=True, exist_ok=True)
     tmp = DESKTOP_MD.with_suffix(".tmp")
     tmp.write_text("\n".join(lines), encoding="utf-8")
     os.replace(tmp, DESKTOP_MD)
@@ -363,10 +366,12 @@ def main():
 
 
 def mirror_backup():
-    """Keep ~/Desktop/长程游戏评测_备份_最新 in step with the run: copy review files that changed
-    plus the small state files, so an interruption loses at most the task in flight."""
+    """Mirror resumable state when SOTA_EVAL_BACKUP_DIR is configured."""
+    if BACKUP_ROOT is None:
+        return
     import shutil
-    dst = Path.home() / "Desktop" / "长程游戏评测_备份_最新"
+    dst = BACKUP_ROOT
+    dst.mkdir(parents=True, exist_ok=True)
     for src in (list((OUT / "reviews").glob("*.json")) + list((OUT / "weakness").glob("*.json"))
                 + [OUT / "_private" / "blind_map.json"]):
         target = dst / src.relative_to(OUT)
@@ -438,7 +443,7 @@ def record_progress(rows, index):
     return ["", "## 运行状态（每审完一题自动更新）", "",
             f"- 更新时间：{datetime.now().strftime('%Y-%m-%d %H:%M')}；已完成复核 {len(log)} 题，剩余 {len(remaining)} 题（其中有部分结果 {len(partial)} 题：{', '.join(partial) or '无'}）。",
             "- 最近完成：" + ("；".join(f"{e['verified_at']} {e['key']}（SOTA {fmt(e['sota'])}，{e['recommend'].split('（')[0]}）" for e in recent) or "无"),
-            f"- 主流水线待办：细粒度补评 {len(backlog['fine_supplement'])} 题、抽检复核 {len(backlog['audit_verify'])} 题、SOTA 缺陷挖掘 {len(backlog['weakness_mining'])} 题（`OUTPUT_DATA/sota_eval/pipeline_backlog.json`；接力方法见桌面 `长程游戏评测_主流水线接力.md`）。",
+            f"- 主流水线待办：细粒度补评 {len(backlog['fine_supplement'])} 题、抽检复核 {len(backlog['audit_verify'])} 题、SOTA 缺陷挖掘 {len(backlog['weakness_mining'])} 题（`OUTPUT_DATA/sota_eval/pipeline_backlog.json`；接力方法见 `scripts/sota_eval/README.md`）。",
             "- 完整完成记录：`OUTPUT_DATA/sota_eval/progress_log.jsonl`；续跑队列：`OUTPUT_DATA/sota_eval/remaining_keys.json`（中断后按恢复说明用它重启即可）。", ""]
 
 

@@ -3,13 +3,13 @@
 
 Writes OUTPUT_DATA/sota_eval/artifact_index.json and coverage.md. Read-only on the results dir.
 """
+import argparse
 import datetime, hashlib, json, os, posixpath, re, sys
 
-RESULTS = "/Users/yuanhang.xiao/Documents/长程游戏数据集结果"
-SPEC187 = "/Users/yuanhang.xiao/Desktop/threejs_dataset/新题/累计要跑的带评估点"
-USER_A = "/Users/yuanhang.xiao/Desktop/threejs_dataset/新高质量题目"
-USER_B = "/Users/yuanhang.xiao/Desktop/threejs_dataset/新高质量题目_921"
-OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../OUTPUT_DATA/sota_eval")
+from runtime import OUTPUT_ROOT, require_directory, resolve_path
+
+RESULTS = SPEC187 = USER_A = USER_B = None
+OUT = os.fspath(OUTPUT_ROOT)
 MODELS = ["gpt6", "gpt5.6", "opus5", "kimik3", "deepseek-v4-pro", "deepseek-v4-flash-vision", "qwen3.8max非0902"]
 SOTA = ["gpt6", "opus5", "kimik3", "gpt5.6"]
 PRUNE = {"assets", "vendor", "node_modules", "src", "conversations", "logs", "evidence", "sessions", "tests", "qa",
@@ -17,6 +17,25 @@ PRUNE = {"assets", "vendor", "node_modules", "src", "conversations", "logs", "ev
          "scripts", "attempt", "build", "public", "artifacts", "trace"}
 SPEC_NOTES = []
 RE187 = re.compile(r"^(?:\d+__)?(8\d\d)_(\d+)_(.+)$")
+
+
+def argument_parser():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--results-root", default=os.environ.get("SOTA_EVAL_RESULTS_ROOT"))
+    parser.add_argument("--spec-187-root", default=os.environ.get("SOTA_EVAL_SPEC_187_ROOT"))
+    parser.add_argument("--user-a-root", default=os.environ.get("SOTA_EVAL_USER_A_ROOT"))
+    parser.add_argument("--user-b-root", default=os.environ.get("SOTA_EVAL_USER_B_ROOT"))
+    parser.add_argument("--output-root", default=os.fspath(OUTPUT_ROOT))
+    return parser
+
+
+def configure_paths(args):
+    global RESULTS, SPEC187, USER_A, USER_B, OUT
+    RESULTS = os.fspath(require_directory(args.results_root, "results root"))
+    SPEC187 = os.fspath(require_directory(args.spec_187_root, "187-task spec root"))
+    USER_A = os.fspath(require_directory(args.user_a_root, "user task root A"))
+    USER_B = os.fspath(require_directory(args.user_b_root, "user task root B"))
+    OUT = os.fspath(resolve_path(args.output_root))
 
 
 def pruned(name):
@@ -67,7 +86,7 @@ def build_universe():
                               "spec_alternates": alts, "rounds_expected": rounds_expected(spec), "models": {}}
     # user set 39-53 via gpt6 folder names
     g = os.path.join(RESULTS, "gpt6", "用户提交39-53题")
-    for d in sorted(os.listdir(g)):
+    for d in sorted(os.listdir(g) if os.path.isdir(g) else []):
         m = re.match(r"^(\d+)-\d+_(.+)$", d)
         if not m:
             continue
@@ -102,6 +121,8 @@ def folder_key(model, batch, folder, path):
 def model_folders(model):
     base = os.path.join(RESULTS, model)
     out = []
+    if not os.path.isdir(base):
+        return out
     for b in sorted(os.listdir(base)):
         bp = os.path.join(base, b)
         if not os.path.isdir(bp):
@@ -322,7 +343,8 @@ def discover(folder):
 
 
 # ---------------------------------------------------------------- main
-def main():
+def main(args):
+    configure_paths(args)
     tasks, notes = build_universe()
     unmapped = []
     for model in MODELS:
@@ -449,4 +471,4 @@ def write_coverage(tasks, unmapped, notes):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(argument_parser().parse_args()))
