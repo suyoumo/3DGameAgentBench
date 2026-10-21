@@ -25,9 +25,15 @@ async def calibrate(design_file, checkpoint, ids, source, entry, output, *,
     if not entry_path.is_relative_to(source) or not entry_path.is_file():
         raise ValueError("entry must be a file inside the declared original source")
     original_sha = hashlib.sha256(entry_path.read_bytes()).hexdigest()
+    repository = Path(__file__).resolve().parents[1]
+    code_files = [*sorted((repository / "app/services").rglob("*.py")), Path(__file__).resolve()]
+    def code_hashes():
+        return {str(f.relative_to(repository)): hashlib.sha256(f.read_bytes()).hexdigest() for f in code_files}
+    frozen_code = code_hashes()
     output.mkdir(parents=True, exist_ok=False)
     write_json(output / "calibration.json", {**manifest, "request": request,
-        "source": str(source), "entry": entry, "entry_sha256": original_sha, "harness": harness})
+        "source": str(source), "entry": entry, "entry_sha256": original_sha, "harness": harness,
+        "evaluation_code_sha256": frozen_code})
 
     async def progress(event):
         record = {"at": datetime.now(timezone.utc).isoformat(), **event}
@@ -48,9 +54,12 @@ async def calibrate(design_file, checkpoint, ids, source, entry, output, *,
             rubric_specification=specification, on_step=progress)
         if hashlib.sha256(entry_path.read_bytes()).hexdigest() != original_sha:
             raise ValueError("original entry changed during calibration")
+        if code_hashes() != frozen_code:
+            raise ValueError("evaluation code changed during calibration; evidence retained, no mixed-version score")
         selected_score, _ = score_run(criteria, results)
         artifact = {"status": "CALIBRATION_RESULT", "formal_ranking_ready": False,
             "design_sha256": design["design_sha256"], "checkpoint": checkpoint,
+            "evaluation_code_sha256": frozen_code, "entry_sha256": original_sha,
             "selected_ids": manifest["selected_ids"], "excluded_ids": manifest["excluded_ids"],
             "selected_scoring": selected_score.as_metrics(),
             "full_design_tracks": score_tracks(design, results, checkpoint),

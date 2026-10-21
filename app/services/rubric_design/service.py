@@ -10,14 +10,45 @@ from app.services.rubric_decomposition.schema import DecompositionRequest
 from app.services.scene_harness import invoke_json, write_json
 from app.services.scoring import ScoreOutcome, score_run
 
-from .prompt import HIDDEN_PROMPT, PUBLIC_PROMPT, REVIEW_PROMPT
-from .schema import (DesignRequest, DesignReview, HiddenDraft, PublicDraft,
+from .prompt import HIDDEN_PROMPT, PUBLIC_PROMPT, PUBLIC_REVISION_PROMPT, REVIEW_PROMPT
+from .schema import (DesignRequest, DesignReview, HiddenDraft, PublicDraft, PublicRevision,
                      validate_hidden, validate_public)
 
 
 def fingerprint(value):
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
                                      separators=(",", ":")).encode()).hexdigest()
+
+
+def apply_public_revision(base, revision):
+    """Mechanically apply model-authored edits; never invent or silently repair a rubric."""
+    revision = PublicRevision.model_validate(revision)
+    if fingerprint(base) != revision.base_sha256:
+        raise ValueError("public revision does not match its exact base draft")
+
+    def merge(rows, upserts, removals, key):
+        old, updates = {key(r): r for r in rows}, {key(r): r for r in upserts}
+        removed = set(removals)
+        if len(old) != len(rows) or len(updates) != len(upserts) or len(removed) != len(removals):
+            raise ValueError("public revision contains duplicate edit keys or ambiguous base rows")
+        if not removed <= set(old) or removed & set(updates):
+            raise ValueError("public revision removes an unknown key or also upserts that key")
+        return [updates.get(key(r), r) for r in rows if key(r) not in removed] + [
+            r for r in upserts if key(r) not in old]
+
+    edits = revision.model_dump(mode="json")
+    audit_key = lambda r: (r["checkpoint"], r["criterion_id"])
+    coverage_key = lambda r: (r["checkpoint"], r["source_quote"], r["property"])
+    if not {audit_key(r) for r in edits["original_audit"]} <= {audit_key(r) for r in base["original_audit"]}:
+        raise ValueError("public revision cannot invent original audit parents")
+    result = {
+        "original_audit": merge(base["original_audit"], edits["original_audit"], [], audit_key),
+        "public_rubrics": merge(base["public_rubrics"], edits["public_upserts"], edits["remove_public_ids"], lambda r: r["id"]),
+        "coverage": merge(base["coverage"], edits["coverage_upserts"],
+                          [coverage_key(r) for r in edits["remove_coverage"]], coverage_key)}
+    if fingerprint(result) == fingerprint(base):
+        raise ValueError("public revision made no changes; do not reroll approval on an unchanged draft")
+    return PublicDraft.model_validate(result)
 
 
 def export_requests(public, hidden, request):
@@ -163,20 +194,50 @@ async def design_rubrics(request, destination, *, harness_id="codex+gpt-6-astra"
     # Reuse an expensive authoring response after a protocol fix, never its approval.
     # Exact source binding prevents reusing a draft from a different prompt or cohort.
     seed = None
+    reuse_record = None
     if reuse_public is not None:
         source = Path(reuse_public).resolve()
         prior_input = json.loads((source.parents[1] / "input.json").read_text())
         prior_request = json.loads((source / "request.json").read_text())
         if fingerprint(prior_input) != fingerprint(original):
             raise ValueError("reused public input differs from the current design input")
-        if (set(prior_request) - set(public_input) - {"previous_candidate", "review_feedback"} or
+        if (set(prior_request) - set(public_input) - {"previous_candidate", "review_feedback", "base_sha256"} or
                 any(prior_request.get(key) != value for key, value in public_input.items())):
             raise ValueError("reused public request is not the exact artifact-free public input")
-        seed = PublicDraft.model_validate(json.loads((source / "response.json").read_text()))
-        write_json(destination / "reused-public.json", {"source": str(source),
+        response = json.loads((source / "response.json").read_text())
+        if "base_sha256" in prior_request and prior_request["base_sha256"] != fingerprint(prior_request["previous_candidate"]):
+            raise ValueError("reused public revision request changed its base binding")
+        seed = (apply_public_revision(prior_request["previous_candidate"], response)
+                if "base_sha256" in prior_request else PublicDraft.model_validate(response))
+        reuse_record = {"source": str(source),
             "input_sha256": fingerprint(original), "request_sha256": fingerprint(prior_request),
+            "transport_request_sha256": (hashlib.sha256((source / "public-request.json").read_bytes()).hexdigest()
+                                         if (source / "public-request.json").exists() else None),
             "draft_sha256": fingerprint(seed.model_dump(mode="json")),
-            "previous_approval_reused": False})
+            "previous_approval_reused": False, "known_rejection_reused": False}
+        review_source = source.parent / "public-review"
+        if all((review_source / name).exists() for name in ["response.json", "request.json", "review-request.json"]):
+            old_review = DesignReview.model_validate(json.loads((review_source / "response.json").read_text()))
+            review_input = json.loads((review_source / "request.json").read_text())
+            invocation = json.loads((review_source / "review-request.json").read_text())
+            expected_checks = {"original_audit", "public_coverage", "no_added_requirements", "testability", "no_duplicates"}
+            if (not old_review.approved and old_review.issues and set(old_review.checks) == expected_checks
+                    and len(old_review.checks) == len(expected_checks)
+                    and invocation.get("prompt", "").startswith(REVIEW_PROMPT)):
+                if (set(review_input) != set(public_input) | {"public_draft"} or
+                        any(review_input.get(k) != v for k, v in public_input.items()) or
+                        review_input["public_draft"] != seed.model_dump(mode="json")):
+                    raise ValueError("reused public review does not match the exact artifact-free draft input")
+                # Carry a known rejection straight to a model-authored repair, rather
+                # than pay to review the identical rejected draft again. The edited
+                # full draft still gets a fresh independent review below.
+                previous_public = seed.model_dump(mode="json")
+                feedback_public = [{"source": str(review_source), "review": old_review.model_dump(mode="json")}]
+                seed = None
+                reuse_record.update(known_rejection_reused=True,
+                    rejection_sha256=fingerprint(old_review.model_dump(mode="json")),
+                    rejection_transport_sha256=hashlib.sha256((review_source / "review-request.json").read_bytes()).hexdigest())
+        write_json(destination / "reused-public.json", reuse_record)
     evidence = [{k: v for k, v in e.model_dump(mode="json").items() if k != "image_file"}
                 for e in request.evidence]
     for index, sample in enumerate([e for e in evidence if e["kind"] == "image"]):
@@ -196,10 +257,17 @@ async def design_rubrics(request, destination, *, harness_id="codex+gpt-6-astra"
                     (work / "public").mkdir()
                     write_json(work / "public" / "response.json", public.model_dump(mode="json"))
                 else:
-                    public = await call(work / "public", {**public_input,
-                        "previous_candidate": previous_public, "review_feedback": feedback_public},
-                        PublicDraft, PUBLIC_PROMPT, "public")
+                    payload = {**public_input, "previous_candidate": previous_public,
+                               "review_feedback": feedback_public}
+                    if previous_public is not None:
+                        payload["base_sha256"] = fingerprint(previous_public)
+                        revision = await call(work / "public", payload, PublicRevision,
+                                              PUBLIC_REVISION_PROMPT, "public")
+                        public = apply_public_revision(previous_public, revision)
+                    else:
+                        public = await call(work / "public", payload, PublicDraft, PUBLIC_PROMPT, "public")
                 previous_public = public.model_dump(mode="json")
+                write_json(work / "public" / "draft.json", previous_public)
                 validate_public(public, request)
                 public_checks = {"original_audit", "public_coverage", "no_added_requirements", "testability", "no_duplicates"}
                 checked = await call(work / "public-review", {**public_input, "public_draft": previous_public},
@@ -228,10 +296,13 @@ async def design_rubrics(request, destination, *, harness_id="codex+gpt-6-astra"
                     set(review.checks) != hidden_checks or len(review.checks) != len(hidden_checks)):
                 raise ValueError("independent design review rejected or incomplete: " +
                                  json.dumps(review.model_dump(), ensure_ascii=False))
-            artifact = {"module": "rubric_design", "version": "1.2.0", "harness": harness_id,
+            artifact = {"module": "rubric_design", "version": "1.3.0", "harness": harness_id,
                 "status": "REVIEWED_CALIBRATION_DESIGN", "attempt": number,
                 "attempts_used": {"public": public_attempts, "hidden": hidden_attempts},
                 "input_sha256": fingerprint(original), "task_id": request.task_id,
+                "public_authoring": {"reused_initial_draft": reuse_public is not None,
+                    "reuse_provenance": "reused-public.json" if reuse_public is not None else None,
+                    "prompt_hashes_describe": "Current templates; original reused invocation is archived at its provenance source."},
                 "final_checkpoint": len(request.rounds), **previous_public, **previous_hidden,
                 "independent_review": {"public": public_review.model_dump(mode="json"),
                                        "hidden": review.model_dump(mode="json")},
@@ -242,7 +313,8 @@ async def design_rubrics(request, destination, *, harness_id="codex+gpt-6-astra"
                     "not_a_held_out_test": bool(request.evidence),
                     "original_scores_modified": False},
                 "prompt_sha256": {k: hashlib.sha256(v.encode()).hexdigest() for k, v in
-                    [("public", PUBLIC_PROMPT), ("hidden", HIDDEN_PROMPT), ("review", REVIEW_PROMPT)]}}
+                    [("public", PUBLIC_PROMPT), ("public_revision", PUBLIC_REVISION_PROMPT),
+                     ("hidden", HIDDEN_PROMPT), ("review", REVIEW_PROMPT)]}}
             exports = export_requests(public, hidden, request)
             artifact["decomposition_request_sha256"] = {name: fingerprint(value) for name, value in exports.items()}
             artifact["readiness"] = {

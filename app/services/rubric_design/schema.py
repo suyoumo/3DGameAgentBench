@@ -79,7 +79,7 @@ class PromptRef(Strict):
 class AuditFinding(Strict):
     kind: Literal["PROMPT_CONFLICT", "AMBIGUOUS_THRESHOLD", "UNSUPPORTED_EVIDENCE",
                   "CONFLATED_PROPERTIES", "MISSING_TRIGGER", "ADDED_CONSTRAINT",
-                  "DUPLICATE", "SUBJECTIVE_CRITERION"]
+                  "DUPLICATE", "SUBJECTIVE_CRITERION", "OMITTED_REQUIREMENT"]
     rubric_quote: Text
     prompt_refs: list[PromptRef]
     explanation: Text
@@ -125,6 +125,21 @@ class PublicDraft(Strict):
     original_audit: list[OriginalAudit]
     public_rubrics: list[PublicRubric]
     coverage: list[CoverageRow] = Field(min_length=1)
+
+
+class CoverageKey(Strict):
+    checkpoint: int = Field(ge=1)
+    source_quote: Text
+    property: Text
+
+
+class PublicRevision(Strict):
+    base_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    original_audit: list[OriginalAudit]
+    public_upserts: list[PublicRubric]
+    remove_public_ids: list[Text]
+    coverage_upserts: list[CoverageRow]
+    remove_coverage: list[CoverageKey]
 
 
 class HiddenRubric(Strict):

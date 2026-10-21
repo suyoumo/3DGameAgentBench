@@ -15,6 +15,8 @@ PUBLIC_PROMPT = """你是评分点设计与原始评分点体检模块。本阶�
 过度主观、重复和无法取得的证据。每条原评分点均须audit；引用双方原文，给出处理建议。
 先按完整当前题面和历史上下文解读原父项。父项正常包含多个相关子属性、上下文可绑定
 触发条件、或后续需要拆原子，均不自动构成原始设计缺陷；没有实质问题应keep。
+原表确实遗漏相关行为要求用OMITTED_REQUIREMENT，不要冒称属性复合错误；也不要要求
+每个父项都覆盖整个题面的全部要求，应先检查原表其他父项是否已覆盖。
 合理的测量容差属于测试协议，不因题面未逐字写出就判题外要求；如会接受实质违例才
 指出冲突，并解释误判实例。题面精确值不能强求浮点零误差，容差待校准而非偷偷设零。
 区分明确数值定义和宽泛标签；例如标题best-of与正文first-to不一致时，记录措辞问题，
@@ -32,6 +34,15 @@ unresolved可关联相关public ID用于追踪，但不表示该要求已覆盖�
 没有依据的容差为null。原有模糊表述可以保留，但应指出影响可复现判断的歧义。
 如有previous_candidate和review_feedback，针对反馈修订，其他合法内容尽量保持。
 """ + BOUNDARY
+
+PUBLIC_REVISION_PROMPT = """你在修订已有public设计。本次只输出PublicRevision结构化修改，
+不重写整份稿。base_sha256照抄输入。original_audit仅包含要替换的原父项审计；
+public_upserts按ID替换或追加，remove_public_ids明确删除；coverage_upserts按
+(checkpoint, source_quote, property)替换或追加，remove_coverage明确删除旧键。
+如覆盖行的quote/property需改，先列remove_coverage旧键，再upsert新行。未列出的内容
+原样保留。只修改复核涉及的问题和必要依赖，不省略被要求修复的内容。宿主只机械合并，
+不会替你修语义；合并后的完整稿仍须通过结构校验和新的独立复核。至少实际修正一处。
+""" + PUBLIC_PROMPT
 
 HIDDEN_PROMPT = """你是补充人评评分点设计模块。输入有完整题面、已生成public以及匿名
 五候选产物证据；也可能没有产物，仅从题面推导隐含常识。生成hidden rubrics，全部只在

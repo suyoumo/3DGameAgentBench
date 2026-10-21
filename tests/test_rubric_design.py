@@ -7,7 +7,7 @@ import pytest
 
 from app.services.rubric_design.schema import (DesignRequest, HiddenDraft, PublicDraft,
     validate_hidden, validate_public)
-from app.services.rubric_design.service import calibration_request, design_rubrics, fingerprint, score_tracks, validate_design_input
+from app.services.rubric_design.service import apply_public_revision, calibration_request, design_rubrics, fingerprint, score_tracks, validate_design_input
 from scripts.prepare_rubric_design import prepare
 
 
@@ -41,6 +41,39 @@ def public_draft():
         "criterion_id": "C1", "disposition": "block", "findings": [{"kind": "PROMPT_CONFLICT",
         "rubric_quote": "must run backwards", "prompt_refs": [{"checkpoint": 1, "quote": "runs forward"}],
         "explanation": "Forward and backward requirements conflict.", "suggested_action": "Use the actual task prompt."}]}]}
+
+
+def public_revision(base=None):
+    base = base or public_draft()
+    changed = copy.deepcopy(base["public_rubrics"][0])
+    changed["observable"] = "Mouse position after native forward input"
+    return {"base_sha256": fingerprint(base), "original_audit": [], "public_upserts": [changed],
+        "remove_public_ids": [], "coverage_upserts": [], "remove_coverage": []}
+
+
+@pytest.mark.parametrize("defect", [None, "wrong_base", "unknown_remove", "duplicate_edit", "no_change"])
+def test_targeted_public_revision_preserves_untouched_requirements_and_exact_base(defect):
+    base = public_draft()
+    edit = public_revision(base)
+    if defect == "wrong_base":
+        edit["base_sha256"] = "0" * 64
+    elif defect == "unknown_remove":
+        edit["remove_public_ids"] = ["invented"]
+    elif defect == "duplicate_edit":
+        edit["public_upserts"] *= 2
+    elif defect == "no_change":
+        edit["public_upserts"] = []
+    if defect:
+        with pytest.raises(ValueError, match="public revision"):
+            apply_public_revision(base, edit)
+    else:
+        result = apply_public_revision(base, edit)
+        validate_public(result, request())
+        assert result.public_rubrics[0].observable == edit["public_upserts"][0]["observable"]
+        assert result.model_dump()["public_rubrics"][1:] == base["public_rubrics"][1:]
+        assert result.model_dump()["original_audit"] == base["original_audit"]
+        assert result.model_dump()["coverage"] == base["coverage"]
+        assert base == public_draft()
 
 
 def hidden_draft():
@@ -140,6 +173,69 @@ def test_reuse_authoring_response_requires_same_inputs_and_fresh_independent_rev
         assert json.loads((tmp_path / "new/reused-public.json").read_text())["previous_approval_reused"] is False
 
 
+def test_reuse_patch_response_reconstructs_reviewed_draft_and_reviews_it_again(tmp_path):
+    reviews = 0
+    async def model(work, *args, **kwargs):
+        nonlocal reviews
+        payload = json.loads((work / "request.json").read_text())
+        if work.name == "public":
+            return public_revision(payload["previous_candidate"]) if "base_sha256" in payload else public_draft()
+        if work.name == "public-review":
+            reviews += 1
+            return {**approved(), "approved": False, "issues": ["Clarify the observable"]} if reviews == 1 else approved()
+        return hidden_draft() if work.name == "hidden" else approved(True)
+    original = asyncio.run(design_rubrics(request(), tmp_path / "old", model_call=model))
+    async def fresh(work, *args, **kwargs):
+        assert work.name != "public"
+        if work.name == "public-review":
+            payload = json.loads((work / "request.json").read_text())
+            assert payload["public_draft"] == {k: original[k] for k in ["original_audit", "public_rubrics", "coverage"]}
+        return hidden_draft() if work.name == "hidden" else approved(work.name == "hidden-review")
+    result = asyncio.run(design_rubrics(request(), tmp_path / "new", model_call=fresh,
+                                      reuse_public=tmp_path / "old/attempt-02/public"))
+    assert result["public_authoring"]["reused_initial_draft"] is True
+
+
+@pytest.mark.parametrize("tainted", [False, True])
+def test_known_rejection_is_bound_to_exact_draft_before_targeted_repair(tmp_path, tainted):
+    from app.services.rubric_design.prompt import REVIEW_PROMPT
+    source = tmp_path / "old/attempt-02/public"
+    review = source.parent / "public-review"
+    source.mkdir(parents=True)
+    review.mkdir()
+    req = request().model_dump(mode="json")
+    public_input = {k: req[k] for k in ["task_id", "rounds", "capabilities"]}
+    (tmp_path / "old/input.json").write_text(json.dumps(req))
+    (source / "request.json").write_text(json.dumps(public_input))
+    (source / "response.json").write_text(json.dumps(public_draft()))
+    payload = {**public_input, "public_draft": public_draft()}
+    if tainted:
+        payload["evidence"] = req["evidence"]
+    (review / "request.json").write_text(json.dumps(payload))
+    (review / "response.json").write_text(json.dumps({**approved(), "approved": False, "issues": ["Clarify observable"]}))
+    (review / "review-request.json").write_text(json.dumps({"prompt": REVIEW_PROMPT + "\nScoped public review"}))
+    calls = []
+    async def model(work, *args, **kwargs):
+        calls.append(work.name)
+        if work.name == "public":
+            current = json.loads((work / "request.json").read_text())
+            assert "Clarify observable" in json.dumps(current["review_feedback"])
+            return public_revision(current["previous_candidate"])
+        if work.name == "public-review":
+            current = json.loads((work / "request.json").read_text())
+            assert current["public_draft"]["public_rubrics"][0]["observable"] == "Mouse position after native forward input"
+        return hidden_draft() if work.name == "hidden" else approved(work.name == "hidden-review")
+    if tainted:
+        with pytest.raises(ValueError, match="reused public review"):
+            asyncio.run(design_rubrics(req, tmp_path / "new", model_call=model, reuse_public=source))
+        assert calls == []
+    else:
+        asyncio.run(design_rubrics(req, tmp_path / "new", model_call=model, reuse_public=source))
+        assert calls == ["public", "public-review", "hidden", "hidden-review"]
+        record = json.loads((tmp_path / "new/reused-public.json").read_text())
+        assert record["known_rejection_reused"] is True and record["previous_approval_reused"] is False
+
+
 @pytest.mark.parametrize("defect", ["early", "duplicate", "missing_evidence", "origin", "partial_pool", "unequal_scope"])
 def test_hidden_requires_final_scope_provenance_and_complete_candidate_pool(defect):
     req, hidden = request().model_dump(mode="json"), hidden_draft()
@@ -210,7 +306,8 @@ def test_public_repairs_do_not_consume_hiddens_independent_retry_budget(tmp_path
     async def model(work, *args, **kwargs):
         calls.append(work.name)
         if work.name == "public":
-            return public_draft()
+            payload = json.loads((work / "request.json").read_text())
+            return public_revision(payload["previous_candidate"]) if "base_sha256" in payload else public_draft()
         if work.name == "hidden":
             return hidden_draft()
         hidden = work.name == "hidden-review"
