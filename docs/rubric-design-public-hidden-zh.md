@@ -65,6 +65,9 @@ python scripts/design_rubrics.py \
   --input /path/to/new-input/request.json --output /path/to/new-design \
   --harness codex+gpt-6-astra --timeout 1500 --max-attempts 2
 
+python scripts/report_rubric_design.py \
+  --design-dir /path/to/new-design --output /path/to/new-audit-report
+
 python scripts/decompose_rubrics.py \
   --input /path/to/new-design/decomposition-requests/CP01.json \
   --design /path/to/new-design/design.json --output /path/to/new-atoms \
@@ -107,5 +110,11 @@ v1.3.0进一步把public修订改为结构化修改。T068实跑第二次复核�
 - `decomposition-requests/CPNN.json`：兼容现有拆分器；hidden只出现在最终CP。导出请求哈希与设计绑定，擅自改标准会在拆分前被拒绝。
 
 原子拆分新增子集容错：一个父项缺行，不再让其他合法父项整批作废。合法行照常独立复核和冻结，缺行明确列为OMITTED_REQUIREMENT并仅定向补齐。未知/重复父项仍拒绝；空输出归为schema缺项，不能伪装成基础设施故障。
+
+v1.4.0修复一处跨阶段语义丢失：旧导出只带hidden正文、例外和最终适用性，却漏掉已经独立复核的`observable`及`distinction_from_public`。新导出将判定对象与public计分边界一并传给拆分器；生成、修订、复核共享规则，要求将适用条件保留到相关原子的conditions/cases/expected，不能把条件单独变成扣分项。去重须按具体行为和缺陷判断，不能依据另一个public父项FAIL就跳过整个hidden。这仍需语义复核和实机验证，不是自动跨父项缺陷归并算法。
+
+`report_rubric_design.py`是通用离线体检报告入口，无模型调用。它验证完整设计哈希、输入绑定、两阶段独立复核及原文引文，保留每条原表原文、题面引文、发现和处理建议；分类为正常保留、来源冲突、纯测量能力缺口、其他修订或说明。来源冲突可能来自原表或题面自身的组合约束；`revise`不能直接当成“坏题”，报告也不给坏题率。分类只是整理已复核结论，不能替代人工核查误报。
+
+旧设计需要修复导出时，用`--reexport`并指定**新**输出目录。程序先核验原设计、输入和每轮原导出哈希，然后机械生成完整请求，归档`source-design.json`、来源哈希及`reviewed_fields_changed=false`，更新导出和新设计哈希。原标准、独立复核、能力门及旧文件均保留，不重新生成标准，也不假装重新实机校准。新导出与旧原子规格、旧分数不可混用；需要从新请求重新拆分、复核和校准。
 
 生成与复核仍有模型误判可能。设计复核通过、单元测试通过，都不能代替实机校准；不能宣称所有反复拒绝已经解决。

@@ -8,6 +8,7 @@ import pytest
 from app.services.rubric_design.schema import (DesignRequest, HiddenDraft, PublicDraft,
     validate_hidden, validate_public)
 from app.services.rubric_design.service import apply_public_revision, calibration_request, design_rubrics, fingerprint, score_tracks, validate_design_input
+from app.services.rubric_design.report import audit_summary, report_design
 from scripts.prepare_rubric_design import prepare
 
 
@@ -92,6 +93,82 @@ def approved(hidden=False):
     return {"approved": True, "issues": [], "checks":
         ["hidden_fairness", "testability", "no_duplicates", "final_applicability"] if hidden else
         ["original_audit", "public_coverage", "no_added_requirements", "testability", "no_duplicates"]}
+
+
+def test_audit_report_separates_measurement_gaps_from_source_defects(tmp_path):
+    req, public = request().model_dump(mode="json"), public_draft()
+    for cid, kind, disposition in [("C2", "UNSUPPORTED_EVIDENCE", "revise"),
+                                    ("C3", "ADDED_CONSTRAINT", "revise"), ("C4", None, "keep")]:
+        req["rounds"][0]["original_rubrics"].append({"id": cid, "text": "Space jumps.", "weight": 1})
+        public["original_audit"].append({"checkpoint": 1, "criterion_id": cid, "disposition": disposition,
+            "findings": [] if kind is None else [{"kind": kind, "rubric_quote": "Space jumps.",
+                "prompt_refs": [{"checkpoint": 1, "quote": "Space jumps."}],
+                "explanation": "Reviewed finding", "suggested_action": "Retain the actual prompt requirement"}]})
+    async def model(work, *args, **kwargs):
+        return public if work.name == "public" else (hidden_draft() if work.name == "hidden" else approved(work.name == "hidden-review"))
+    design = asyncio.run(design_rubrics(req, tmp_path / "source", model_call=model))
+    summary = audit_summary(design, req)
+    assert summary["buckets"] == {"kept": 1, "source_conflict": 1, "measurement_only": 1, "other_revision_or_note": 1}
+    assert summary["original_count"] == 4
+    assert summary["formal_ranking_ready"] is False
+    assert summary["parents"][0]["original_text"] == req["rounds"][0]["original_rubrics"][0]["text"]
+    assert summary["parents"][0]["findings"][0]["prompt_refs"] == public["original_audit"][0]["findings"][0]["prompt_refs"]
+
+
+@pytest.mark.parametrize("defect", [None, "input", "design", "review", "export"])
+def test_reexport_preserves_conditional_deduplication_without_reauthoring_or_mutating_source(tmp_path, defect):
+    hidden = hidden_draft()
+    hidden["hidden_rubrics"][0]["distinction_from_public"] = (
+        "Only fail this hidden item if movement is correct but the added tutorial is wrong. "
+        "The same gameplay defect belongs to public and must not be counted twice.")
+    async def model(work, *args, **kwargs):
+        return public_draft() if work.name == "public" else (hidden if work.name == "hidden" else approved(work.name == "hidden-review"))
+    source, output = tmp_path / "source", tmp_path / "migrated"
+    design = asyncio.run(design_rubrics(request(), source, model_call=model))
+    # Reproduce the legitimate old export: design review included the condition,
+    # but its downstream request did not. Bind the old request as v1.3 did.
+    cp2file = source / "decomposition-requests/CP02.json"
+    old = json.loads(cp2file.read_text())
+    old["rubrics"][-1]["text"] = hidden["hidden_rubrics"][0]["text"]
+    cp2file.write_text(json.dumps(old))
+    design["version"] = "1.3.0"
+    design["decomposition_request_sha256"]["CP02.json"] = fingerprint(old)
+    if defect == "review":
+        design["independent_review"]["hidden"]["approved"] = False
+    design["design_sha256"] = fingerprint({k: v for k, v in design.items() if k != "design_sha256"})
+    if defect == "design":
+        design["hidden_rubrics"][0]["valid_alternative"] = "Unreviewed new exception"
+    (source / "design.json").write_text(json.dumps(design))
+    if defect == "input":
+        data = json.loads((source / "input.json").read_text())
+        data["rounds"][0]["task_prompt"] += " New requirement."
+        (source / "input.json").write_text(json.dumps(data))
+    if defect == "export":
+        cp2file.write_text(json.dumps({**old, "task_prompt": "Different task"}))
+    before = {p.relative_to(source): p.read_bytes() for p in source.rglob("*.json")}
+    if defect:
+        with pytest.raises(ValueError):
+            report_design(source, output, reexport=True)
+        assert not output.exists()
+        return
+    report_design(source, tmp_path / "report-only")
+    assert not (tmp_path / "report-only/design.json").exists()
+    report_design(source, output, reexport=True)
+    migrated = json.loads((output / "design.json").read_text())
+    cp2 = json.loads((output / "decomposition-requests/CP02.json").read_text())
+    selected, manifest = calibration_request(migrated, cp2, ["H1"])
+    for field in ["observable", "distinction_from_public", "valid_alternative", "final_applicability"]:
+        assert hidden["hidden_rubrics"][0][field] in selected["rubrics"][0]["text"]
+    for key in ["original_audit", "public_rubrics", "hidden_rubrics", "coverage", "independent_review", "readiness"]:
+        assert migrated[key] == design[key]
+    assert migrated["export_migration"]["source_design_sha256"] == design["design_sha256"]
+    assert migrated["export_migration"]["reviewed_fields_changed"] is False
+    assert manifest["excluded_ids"] == ["P3", "P4"]
+    with pytest.raises(ValueError, match="reviewed design export"):
+        validate_design_input(migrated, old)
+    with pytest.raises(FileExistsError):
+        report_design(source, output, reexport=True)
+    assert before == {p.relative_to(source): p.read_bytes() for p in source.rglob("*.json")}
 
 
 @pytest.mark.parametrize("defect", ["omitted_audit", "false_quote", "future", "unbound_coverage",
@@ -286,6 +363,8 @@ def test_design_freezes_public_before_artifacts_and_revises_only_hidden(tmp_path
     assert [r["id"] for r in cp2["rubrics"]] == ["P3", "P4", "H1"]
     assert "Intentional backward motion and strafing are allowed." in cp2["rubrics"][-1]["text"]
     assert "The final task retains" in cp2["rubrics"][-1]["text"]
+    assert hidden_draft()["hidden_rubrics"][0]["observable"] in cp2["rubrics"][-1]["text"]
+    assert hidden_draft()["hidden_rubrics"][0]["distinction_from_public"] in cp2["rubrics"][-1]["text"]
     assert cp2["history"][0]["rubrics"] == cp1["rubrics"]
     assert artifact["original_audit"][0]["disposition"] == "block"
     assert validate_design_input(artifact, cp1)["capability_gap_ids"] == []

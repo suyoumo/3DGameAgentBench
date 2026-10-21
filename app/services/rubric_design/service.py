@@ -61,7 +61,9 @@ def export_requests(public, hidden, request):
             rubrics += hidden.hidden_rubrics
         def parent_text(rubric):
             if hasattr(rubric, "valid_alternative"):
-                return (rubric.text + "\n最终轮适用范围：" + rubric.final_applicability
+                return (rubric.text + "\n判定对象：" + rubric.observable
+                        + "\n与public的计分边界（拆分与复核必须保留）：" + rubric.distinction_from_public
+                        + "\n最终轮适用范围：" + rubric.final_applicability
                         + "\n合法替代或例外（不得据此误扣分）：" + rubric.valid_alternative)
             return rubric.text
         payload = {"checkpoint": row.checkpoint, "task_prompt": row.task_prompt,
@@ -296,7 +298,7 @@ async def design_rubrics(request, destination, *, harness_id="codex+gpt-6-astra"
                     set(review.checks) != hidden_checks or len(review.checks) != len(hidden_checks)):
                 raise ValueError("independent design review rejected or incomplete: " +
                                  json.dumps(review.model_dump(), ensure_ascii=False))
-            artifact = {"module": "rubric_design", "version": "1.3.0", "harness": harness_id,
+            artifact = {"module": "rubric_design", "version": "1.4.0", "harness": harness_id,
                 "status": "REVIEWED_CALIBRATION_DESIGN", "attempt": number,
                 "attempts_used": {"public": public_attempts, "hidden": hidden_attempts},
                 "input_sha256": fingerprint(original), "task_id": request.task_id,
