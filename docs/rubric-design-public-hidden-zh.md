@@ -2,6 +2,8 @@
 
 这是原子拆分之前的新入口。既有的“生成→独立复核→定向修订→首过父项冻结”仍负责原子拆分；本入口先检查原始评分点是否值得拆，再从题面生成 public、从题面和匿名产物发现 hidden。旧评分表、冻结规格和成绩保持原版本。
 
+本轮改造摘要、两条使用路径及实跑限制见[评分点流程 v1.5](rubric-workflow-v1.5-zh.md)。
+
 只想挖掘原表问题并最小修订、暂不重新设计public/hidden时，使用[独立父项审计与拆分归因](rubric-parent-audit-zh.md)。该入口将原表盲审、修订稿独立复核和旧拆分盲审分开，区分“原表有问题”与“正常父项被拆坏”，并可导出保持ID/权重的修订请求。
 
 ## 流程和边界
@@ -76,7 +78,7 @@ python scripts/decompose_rubrics.py \
   --harness codex+gpt-6-astra --timeout 1500 --max-attempts 3
 ```
 
-不提供 `--candidates` 可先走纯题面 public/hidden 设计。产物发现输入为五条候选记录，每条有 private `label` 和 `files`：
+不提供 `--candidates` 可先走纯题面 public/hidden 设计。产物发现输入文件是包含五条候选记录的 JSON 列表，每条有 private `label` 和 `files`；以下仅展示其中一条记录：
 
 ```json
 {

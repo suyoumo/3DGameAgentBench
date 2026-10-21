@@ -6,6 +6,8 @@
 
 **评测（rubric → 拆分 → 实机评分 → 挖掘加难）的完整流程、入口命令与文档导航见 [Rubric 评测管线总览](docs/rubric-pipeline-overview-zh.md)。**
 
+本轮父项审计、拆分质量门、public/hidden 设计的改造说明、使用命令与实跑限制见[评分点流程 v1.5](docs/rubric-workflow-v1.5-zh.md)。
+
 ## 这个项目在评什么
 
 现在各种"AI 写代码"的工具（模型 + CLI 的组合，比如 Qwen CLI、Codex、Kimi CLI）号称能写游戏。但绝大多数评测只给 AI **一份一次性的需求文档**，看它一把能写成什么样。

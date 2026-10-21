@@ -2,6 +2,8 @@
 
 父项正确不保证拆分正确。父项有缺陷、拆分新增约束、工具缺证据、场景方案错误是不同问题，可以同时发生。失败次数不能直接当作根因占比。
 
+本轮改造全貌、两条使用路径、模型设置及 T068 实际试跑限制见[评分点流程 v1.5](rubric-workflow-v1.5-zh.md)。
+
 ## 拆分前：独立体检原表
 
 `audit_parent_rubrics.py` 是独立轻量入口，不重新生成 public/hidden，也不看原子规格、游戏产物或旧分数。它只处理当前 CP 原表，完整题面与 history 用于解释含义和检查前后冲突。
@@ -31,7 +33,8 @@ python scripts/audit_parent_rubrics.py \
 python scripts/decompose_rubrics.py \
   --input /path/to/new-parent-audit/corrected-request.json \
   --parent-audit /path/to/new-parent-audit/parent-audit.json \
-  --output /path/to/new-atoms
+  --output /path/to/new-atoms \
+  --harness codex+gpt-6-astra --timeout 1500 --max-attempts 3
 ```
 
 `--parent-audit` 重新核验审计哈希、独立复核覆盖和修订导出，拒绝旧父项、手改文本或不同题面混入。它与 `--design` 是两个入口，不同时使用。已有 public/hidden 设计工作流保留；需要重新设计时，可把修订后的各轮请求作为该工作流的原表输入，保留上游审计目录以追溯改动。新入口不会自动迁移旧队列、原子规格或分数。
@@ -44,7 +47,8 @@ python scripts/decompose_rubrics.py \
 python scripts/audit_rubric_split.py \
   --parent-audit /path/to/new-parent-audit/parent-audit.json \
   --specification /path/to/old/detailed_rubrics.json \
-  --output /path/to/new-split-audit
+  --output /path/to/new-split-audit \
+  --harness codex+gpt-6-astra --timeout 900
 ```
 
 旧规格必须完整匹配所审原请求；不能拿修订后的父项与旧原子比较后宣称拆分改错了，也不能静默忽略未发布父项。目前这个诊断入口要求完整规格；部分规格须先明确审计范围，不能直接混入全轮结论。
