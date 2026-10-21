@@ -96,7 +96,8 @@ def test_checkpoint_score_is_weighted_unknown_excluded_and_trajectory_equal_weig
     assert result["rounds"][0]["score"] == .75
     assert result["rounds"][0]["coverage"] == pytest.approx(2 / 3)
     assert result["rounds"][0]["weighted_coverage"] == .8
-    assert result["rounds"][0]["counts"] == {"passed": 1, "failed": 1, "unknown": 1, "evaluated": 2, "total": 3}
+    assert result["rounds"][0]["counts"] == {"passed": 1, "failed": 1, "unknown": 1,
+                                             "spec_unavailable": 0, "evaluated": 2, "total": 3}
     assert result["rounds"][0]["rubrics"][2]["status"] == "unknown"
     assert result["rounds"][0]["rubrics"][2]["reason"] == "Target unreachable"
     assert result["complete"] and result["finished"]

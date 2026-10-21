@@ -211,6 +211,75 @@ def test_native_navigation_image_proves_response_upper_bound_without_two_frames(
     assert result["diagnostics"][0]["temporal_evidence"]["basis"] == "rendered_sequence"
 
 
+@pytest.mark.parametrize("defect", [None, "missing", "reversed", "mixed_pointer", "action_binding"])
+def test_navigation_trigger_has_a_referenceable_host_event(defect):
+    spec, plan, raw, runtime = navigation_case()
+    spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]["contract"]["evidence"].append(
+        {"kind": "event", "requirement": "the actual page-opening trigger"})
+    nav = runtime[0]["navigation"]
+    nav.update(host_before={"monotonic_ms": 0, "wall_time_ms": 10000},
+               host_after={"monotonic_ms": 100, "wall_time_ms": 10100})
+    ref = {"kind": "event", "record": "navigation"}
+    raw["scenarios"][0]["checks"][0]["evidence_refs"].append(ref)
+    if defect == "missing":
+        nav.pop("host_before")
+    elif defect == "reversed":
+        nav["host_after"]["monotonic_ms"] = -1
+    elif defect == "mixed_pointer":
+        ref["event_index"] = 0
+    elif defect == "action_binding":
+        plan["scenarios"][0]["atomic_checks"][0].update(trigger_phase="action", navigation_deadline_ms=None)
+    if defect:
+        with pytest.raises(InvalidAttempt):
+            aggregate_atomic(Plan.model_validate(plan), raw, criteria(spec), spec, runtime)
+    else:
+        result = aggregate_atomic(Plan.model_validate(plan), raw, criteria(spec), spec, runtime)[0]
+        assert result["scene_status"] == "PASS"
+        assert result["diagnostics"][0]["evidence_refs"][-1] == {"scenario_id": "shot", **ref}
+
+
+@pytest.mark.parametrize("name,key,source,event_key", [
+    ("pageerror_collection", "error_collection", "playwright.pageerror", "error_events"),
+    ("console_error_collection", "console_error_collection", "playwright.console.error", "console_errors"),
+])
+def test_completed_host_error_collection_is_scoped_native_log_evidence(name, key, source, event_key):
+    spec = specification()
+    atom = spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]
+    atom["template"].update(observable="runtime errors", throughout=True)
+    atom["contract"].update(expected="no recorded errors", evidence=[{"kind": "event", "requirement": "complete errors"}])
+    runtime = records()
+    runtime[0][key] = {"completed": True, "source": source,
+                       "start": {"monotonic_ms": 0, "wall_time_ms": 10000},
+                       "end": {"monotonic_ms": 200, "wall_time_ms": 10200}}
+    runtime[0][event_key] = []
+    raw = verdict(spec)
+    check = raw["scenarios"][0]["checks"][0]
+    check.update(evidence_refs=[{"kind": "event", "record": name}],
+                 temporal_evidence={"basis": "native_log", "reasoning": "Completed empty host collector covers this input interval, within its stated scope."})
+    assert aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, runtime)[0]["scene_status"] == "PASS"
+    runtime[0][key]["completed"] = False
+    with pytest.raises(InvalidAttempt, match="missing or incomplete"):
+        aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, runtime)
+
+
+@pytest.mark.parametrize("origin", ["game", "adapter", None])
+def test_console_errors_need_source_attribution_without_failing_unrelated_checks(origin):
+    spec, runtime = specification(), records()
+    runtime[0]["console_errors"] = [{"index": 0, "text": "native diagnostic"}]
+    raw = verdict(spec)
+    if origin:
+        raw["scenarios"][0]["console_error_attributions"] = [{"index": 0, "origin": origin,
+            "reasoning": "The diagnostic comes from the identified call site.",
+            "source_evidence": ["index.html: original or inserted console.error call"]}]
+    if origin == "game":
+        result = aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, runtime)[0]
+        assert result["scene_status"] == "PASS"
+        assert result["diagnostics"][0]["console_error_attributions"][0]["origin"] == "game"
+    else:
+        with pytest.raises(InvalidAttempt, match="generated adapter console error" if origin else "complete source attribution"):
+            aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, runtime)
+
+
 @pytest.mark.parametrize("defect", ["late", "different_origin", "missing_clock", "nonfinite",
                                    "clock_reversed", "before_navigation", "prepared", "action_trigger",
                                    "missing_deadline", "throughout", "trajectory", "no_temporal_reason"])
@@ -325,6 +394,64 @@ def test_atomic_dependencies_propagate_without_losing_cases(prerequisite_status)
     assert result["scene_status"] == prerequisite_status
     assert [part["status"] for part in result["diagnostics"]] == [prerequisite_status] * 2
     assert len(result["atoms"][0]["cases"]) == 2
+
+
+@pytest.mark.parametrize("prerequisite_status", ["PASS", "FAIL", "UNKNOWN"])
+def test_case_prerequisite_ignores_unrelated_unknown_in_shared_scene(prerequisite_status):
+    spec = specification(cases=["necessary mechanism", "unrelated sound", "later sequence"])
+    raw = candidate(spec)
+    first = raw["scenarios"][0]
+    second = copy.deepcopy(first)
+    first["atomic_checks"] = first["atomic_checks"][:2]
+    second.update(id="dependent", atomic_checks=second["atomic_checks"][2:])
+    reference = {"atom_id": "C1.a1", "case_id": "case-1"}
+    second["atomic_checks"][0]["prerequisites"] = [reference]
+    raw["scenarios"].append(second)
+    plan = Plan.model_validate(raw)
+    plan.check_coverage(criteria(spec), spec)
+    judgment = verdict(spec)
+    checks = judgment["scenarios"][0]["checks"]
+    checks[0].update(status=prerequisite_status,
+                     unknown_reason="insufficient_evidence" if prerequisite_status == "UNKNOWN" else None)
+    checks[1].update(status="UNKNOWN", unknown_reason="audio_unavailable")
+    judgment["scenarios"] = [{"id": "shot", "checks": checks[:2]},
+                             {"id": "dependent", "checks": checks[2:]}]
+    runtime = records()
+    runtime.append({**copy.deepcopy(runtime[0]), "id": "dependent"})
+    result = aggregate_atomic(plan, judgment, criteria(spec), spec, runtime)[0]
+    downstream = result["diagnostics"][2]
+    assert downstream["status"] == prerequisite_status
+    assert downstream["observed_status"] == "PASS"
+    assert downstream["prerequisite_cases"] == [{**reference, "status": prerequisite_status}]
+    assert downstream["prerequisite_scenarios"] == []
+    assert result["diagnostics"][1]["status"] == "UNKNOWN"
+
+
+@pytest.mark.parametrize("defect", ["unknown", "self", "same_scene", "forward", "duplicate"])
+def test_case_prerequisites_require_distinct_cases_in_earlier_scenes(defect):
+    spec = specification(cases=["mechanism", "sound", "sequence"])
+    raw = candidate(spec)
+    first = raw["scenarios"][0]
+    second = copy.deepcopy(first)
+    first["atomic_checks"] = first["atomic_checks"][:2]
+    second.update(id="dependent", atomic_checks=second["atomic_checks"][2:])
+    raw["scenarios"].append(second)
+    target = second["atomic_checks"][0]
+    refs = [{"atom_id": "C1.a1", "case_id": "case-1"}]
+    if defect == "unknown":
+        refs[0]["atom_id"] = "invented"
+    elif defect == "self":
+        refs[0]["case_id"] = "case-3"
+    elif defect == "same_scene":
+        target = first["atomic_checks"][1]
+    elif defect == "forward":
+        target = first["atomic_checks"][0]
+        refs[0]["case_id"] = "case-3"
+    else:
+        refs *= 2
+    target["prerequisites"] = refs
+    with pytest.raises(InvalidAttempt, match="prerequisites must reference distinct"):
+        Plan.model_validate(raw).check_coverage(criteria(spec), spec)
 
 
 def test_atomic_prompt_and_checks_survive_image_batching(tmp_path, monkeypatch):

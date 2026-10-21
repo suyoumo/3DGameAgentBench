@@ -59,3 +59,43 @@ def test_unresolved_original_is_retained_but_review_rejection_is_not_admitted():
         "explanation": "Requirement omitted", "counterexample": "The requested shot is not checked"}]
     with pytest.raises(ValueError, match="rejections"):
         validate_rubric_specification(rejected)
+
+
+@pytest.mark.parametrize("change", ["omit_unpublished", "extra", "unpublished_text", "unpublished_weight"])
+def test_partial_specification_keeps_exact_original_denominator(change):
+    spec = specification()
+    spec["input"]["rubrics"].append({"id": "r2", "text": "尚未发布的父项。", "weight": 5})
+    criteria = parent_criteria(spec)
+    if change == "omit_unpublished":
+        criteria.pop()
+    elif change == "extra":
+        criteria.append({"id": "r3", "description": "额外父项。", "weight": 1})
+    elif change == "unpublished_text":
+        criteria[-1]["description"] = "改写父项。"
+    else:
+        criteria[-1]["weight"] = 1
+    with pytest.raises(ValueError):
+        validate_rubric_specification(spec, criteria)
+
+
+def test_partial_specification_accepts_all_original_parents_without_requiring_all_published():
+    spec = specification()
+    spec["input"]["rubrics"].append({"id": "r2", "text": "尚未发布的父项。", "weight": 5})
+    assert validate_rubric_specification(spec, parent_criteria(spec)) == spec
+
+
+@pytest.mark.parametrize("change", ["checkpoint", "duplicate_review", "duplicate_breakdown"])
+def test_partial_specification_rejects_changed_checkpoint_and_duplicate_parents(change):
+    spec = specification()
+    spec["input"]["rubrics"].append({"id": "r2", "text": "尚未发布的父项。", "weight": 5})
+    if change == "checkpoint":
+        spec["detailed_rubrics"]["checkpoint"] += 1
+    elif change == "duplicate_review":
+        spec["semantic_review"]["rubrics"].append(copy.deepcopy(spec["semantic_review"]["rubrics"][0]))
+    else:
+        row = spec["detailed_rubrics"]["rubrics"][0]
+        row["requirements"], row["atoms"] = [], []
+        row["unresolved"] = [{"source_quote": row["original_text"], "reason": "Source conflict"}]
+        spec["detailed_rubrics"]["rubrics"].append(copy.deepcopy(row))
+    with pytest.raises(ValueError):
+        validate_rubric_specification(spec, parent_criteria(spec))

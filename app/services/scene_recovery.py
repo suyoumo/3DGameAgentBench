@@ -1,4 +1,4 @@
-"""Verify and copy fully captured attempts whose only failure was final teardown."""
+"""Verify fully captured attempts interrupted by teardown or judgment capacity."""
 from __future__ import annotations
 
 import hashlib
@@ -31,7 +31,8 @@ def _file_hashes(root):
 
 def validate_recovery(source_attempt: Path, *, source: Path, entry: str, criteria: list,
                       prompt: str, rubric_specification: dict, harness_id: str,
-                      progress_harness: str | None = None, record_video=False):
+                      progress_harness: str | None = None, record_video=False,
+                      interruption_record: Path | None = None):
     """Read-only admission; require independently reviewed source and complete capture."""
     work, source = Path(source_attempt).resolve(), Path(source).resolve()
     if not work.is_dir() or not source.is_dir():
@@ -48,12 +49,30 @@ def validate_recovery(source_attempt: Path, *, source: Path, entry: str, criteri
                                  for row in atomic_cases(spec)]}
     if any(request.get(key) != value for key, value in expected.items()):
         raise InvalidAttempt("recovery request differs from current task/specification/harness")
-    invalid, cleanup = _read(work, "invalid.json"), _read(work, "cleanup.json")
-    errors = cleanup.get("cleanup_errors")
-    if (not isinstance(invalid.get("error"), str)
-            or not invalid["error"].startswith("invalid_scene_attempt: browser cleanup failed:")
-            or invalid.get("result_updated") is not False or not post_capture_timeouts_only(errors)):
-        raise InvalidAttempt("recovery requires only post-capture browser/driver timeouts")
+    invalid = _read(work, "invalid.json") if (work / "invalid.json").is_file() else {}
+    errors = (_read(work, "cleanup.json").get("cleanup_errors") if (work / "cleanup.json").is_file() else [])
+    detail = invalid.get("error", "")
+    teardown = (isinstance(detail, str) and detail.startswith("invalid_scene_attempt: browser cleanup failed:")
+                and post_capture_timeouts_only(errors))
+    capacity = (isinstance(detail, str) and detail.startswith(
+        "invalid_scene_attempt: source/evidence bundle exceeds the model input character budget") and errors == [])
+    interrupted = False
+    receipt = None
+    if interruption_record is not None:
+        receipt_path = Path(interruption_record).resolve()
+        receipt_bytes = receipt_path.read_bytes()
+        receipt = json.loads(receipt_bytes)
+        interrupted = (not (work / "invalid.json").exists() and errors == []
+                       and receipt.get("status") == "interrupted_during_judgment"
+                       and receipt.get("worker_stopped") is True
+                       and receipt.get("source_attempt") == str(work)
+                       and receipt.get("source_file_sha256") == input_hashes
+                       and isinstance(receipt.get("reason"), str) and bool(receipt["reason"].strip())
+                       and any(work.glob("judgment*-request.json")))
+        if not interrupted:
+            raise InvalidAttempt("interrupted recovery requires a stopped worker receipt binding exact saved files")
+    if not interrupted and (invalid.get("result_updated") is not False or not (teardown or capacity)):
+        raise InvalidAttempt("recovery requires only post-capture browser/driver timeouts or judgment capacity failure")
     raw_plan, review = _read(work, "plan.json"), _read(work, "review.json")
     plan = Plan.model_validate(raw_plan)
     plan.check_coverage(criteria, spec)
@@ -105,7 +124,11 @@ def validate_recovery(source_attempt: Path, *, source: Path, entry: str, criteri
     return plan, {"source_attempt": str(work), "source_file_sha256": input_hashes,
                   "source_sha256": source_hashes, "game_sha256": expected_game,
                   "rubric_specification_sha256": specification_hash(spec),
-                  "reason": "complete capture; only post-capture browser/driver cleanup timed out",
+                  "reason": ("complete capture; judging worker stopped before a final verdict" if interrupted else
+                             "complete capture; judgment input exceeded the character budget" if capacity else
+                             "complete capture; only post-capture browser/driver cleanup timed out"),
+                  **({"interruption_record": receipt, "interruption_record_path": str(receipt_path),
+                      "interruption_record_sha256": hashlib.sha256(receipt_bytes).hexdigest()} if interrupted else {}),
                   "cleanup_errors": errors}
 
 
@@ -122,6 +145,15 @@ def prepare_recovery(source_attempt: Path, *, destination: Path, **validation):
     if _file_hashes(work) != proof["source_file_sha256"] or _file_hashes(original) != proof["source_file_sha256"]:
         raise InvalidAttempt("recovery inputs changed while copying")
     # The old rejection remains both in its original directory and in provenance.
-    (work / "invalid.json").rename(work / "recovery-source-invalid.json")
+    if (work / "invalid.json").exists():
+        (work / "invalid.json").rename(work / "recovery-source-invalid.json")
+    if (work / "judgment-attempts").exists():
+        (work / "judgment-attempts").rename(work / "recovery-source-judgment-attempts")
+    prior_judgment = [path for path in work.glob("judgment*") if path.is_file()]
+    if prior_judgment:
+        archive = work / "recovery-source-judgment-files"
+        archive.mkdir()
+        for path in prior_judgment:
+            path.rename(archive / path.name)
     write_json(work / "recovery.json", proof)
     return work, plan

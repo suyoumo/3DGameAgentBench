@@ -39,7 +39,11 @@ def validate_rubric_specification(spec: dict, criteria=None, *, prompt: str | No
     try:
         request = DecompositionRequest.model_validate(spec["input"])
         detailed = DetailedRubrics.model_validate(spec["detailed_rubrics"])
+        if detailed.checkpoint != request.checkpoint:
+            raise ValueError("checkpoint changed")
         published = {row.criterion_id: row for row in detailed.rubrics}
+        if len(published) != len(detailed.rubrics):
+            raise ValueError("published parent rubric IDs must be unique")
         if len(published) == len(request.rubrics):
             detailed.validate_against(request)
         else:
@@ -54,6 +58,8 @@ def validate_rubric_specification(spec: dict, criteria=None, *, prompt: str | No
                 row.validate_against_parent(expected[row.criterion_id], contexts,
                                             request.checkpoint, atom_ids)
         review = SemanticReview.model_validate(spec["semantic_review"])
+        if len({row.criterion_id for row in review.rubrics}) != len(review.rubrics):
+            raise ValueError("semantic review parent rubric IDs must be unique")
         if len(published) == len(request.rubrics):
             review.validate_against(request, detailed)
         else:
@@ -79,18 +85,18 @@ def validate_rubric_specification(spec: dict, criteria=None, *, prompt: str | No
         ids = [row["id"] for row in criteria]
         if len(ids) != len(set(ids)):
             raise ValueError("Criteria IDs must be unique")
-        missing = set(published) - set(ids)
-        if missing:
-            raise ValueError(f"Criteria must cover every published parent rubric exactly once: {sorted(missing)}")
+        expected = {row.id: row for row in request.rubrics}
+        missing = set(expected) - set(ids)
+        extra = set(ids) - set(expected)
+        if missing or extra:
+            raise ValueError(f"Criteria must cover exactly the original parent rubrics: missing={sorted(missing)}, extra={sorted(extra)}")
         for row in criteria:
-            parent = published.get(row["id"])
-            if parent is None:
-                continue  # spec-unavailable criterion; reported separately at evaluation
+            parent = expected[row["id"]]
             # The existing import API trims descriptions; preserve the original
             # text inside the artifact while tolerating only that outer whitespace.
-            if row.get("description", "").strip() != parent.original_text.strip():
-                raise ValueError(f"{parent.criterion_id}: criterion text differs from frozen specification")
+            if row.get("description", "").strip() != parent.text.strip():
+                raise ValueError(f"{parent.id}: criterion text differs from frozen specification")
             if effective_weight(row.get("weight")) != effective_weight(parent.weight):
-                raise ValueError(f"{parent.criterion_id}: criterion weight differs from frozen specification")
+                raise ValueError(f"{parent.id}: criterion weight differs from frozen specification")
     specification_hash(spec)  # Reject non-JSON/non-finite artifact metadata as well.
     return copy.deepcopy(spec)

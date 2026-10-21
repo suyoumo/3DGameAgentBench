@@ -1,0 +1,342 @@
+import asyncio
+import copy
+import hashlib
+import json
+
+import pytest
+
+from app.services.rubric_design.schema import (DesignRequest, HiddenDraft, PublicDraft,
+    validate_hidden, validate_public)
+from app.services.rubric_design.service import calibration_request, design_rubrics, fingerprint, score_tracks, validate_design_input
+from scripts.prepare_rubric_design import prepare
+
+
+def request():
+    return DesignRequest.model_validate({"task_id": "mouse", "rounds": [
+        {"checkpoint": 1, "task_prompt": "A mouse runs forward. Space jumps.",
+         "original_rubrics": [{"id": "C1", "text": "The mouse must run backwards.", "weight": 2}]},
+        {"checkpoint": 2, "task_prompt": "Collect coins. Keep jumping."}],
+        "expected_candidates": [f"A{i:02d}" for i in range(1, 6)],
+        "evidence": [{"id": f"E{i}", "candidate": f"A{i:02d}", "checkpoint": 2,
+            "kind": "observation", "sha256": "a" * 64,
+            "content": "Rendered mouse orientation needs checking.", "scope": "final ready image description"}
+            for i in range(1, 6)]})
+
+
+def make_testability():
+    return {"trigger": "Native game input", "expected": "Requested behavior occurs",
+            "channels": ["image"], "coverage": "event", "status": "testable",
+            "reason": "Native input and rendered images are available", "tolerance": None}
+
+
+def public_draft():
+    rows, coverage = [], []
+    for cid, cp, quote in [("P1", 1, "A mouse runs forward."), ("P2", 1, "Space jumps."),
+                           ("P3", 2, "Collect coins."), ("P4", 2, "Keep jumping.")]:
+        rows.append({"id": cid, "checkpoint": cp, "text": quote, "observable": quote,
+            "prompt_refs": [{"checkpoint": cp, "quote": quote}], "testability": make_testability()})
+        coverage.append({"checkpoint": cp, "source_quote": quote, "property": quote,
+            "rubric_ids": [cid], "disposition": "covered", "reason": "Explicit prompt behavior"})
+    return {"public_rubrics": rows, "coverage": coverage, "original_audit": [{"checkpoint": 1,
+        "criterion_id": "C1", "disposition": "block", "findings": [{"kind": "PROMPT_CONFLICT",
+        "rubric_quote": "must run backwards", "prompt_refs": [{"checkpoint": 1, "quote": "runs forward"}],
+        "explanation": "Forward and backward requirements conflict.", "suggested_action": "Use the actual task prompt."}]}]}
+
+
+def hidden_draft():
+    return {"hidden_rubrics": [{"id": "H1", "checkpoint": 2, "origin_checkpoint": 1,
+        "text": "During normal forward running, mouse body orientation is coherent with travel.",
+        "observable": "body orientation relative to travel", "basis": "commonsense",
+        "normative_reason": "Forward running should look anatomically coherent.",
+        "prompt_refs": [{"checkpoint": 1, "quote": "A mouse runs forward."}], "evidence_ids": ["E1"],
+        "valid_alternative": "Intentional backward motion and strafing are allowed.",
+        "distinction_from_public": "Movement direction and body facing are separate properties.",
+        "final_applicability": "The final task retains the mouse and running mechanic.",
+        "testability": make_testability()}], "rejected_ideas": ["Do not demand a particular mouse mesh."]}
+
+
+def approved(hidden=False):
+    return {"approved": True, "issues": [], "checks":
+        ["hidden_fairness", "testability", "no_duplicates", "final_applicability"] if hidden else
+        ["original_audit", "public_coverage", "no_added_requirements", "testability", "no_duplicates"]}
+
+
+@pytest.mark.parametrize("defect", ["omitted_audit", "false_quote", "future", "unbound_coverage",
+    "missing_round", "fake_capability", "conflict_kept", "unsupported_audio"])
+def test_original_audit_and_public_cannot_hide_unsupported_requirements(defect):
+    raw, req = public_draft(), request()
+    if defect == "omitted_audit":
+        raw["original_audit"] = []
+    elif defect == "false_quote":
+        raw["original_audit"][0]["findings"][0]["rubric_quote"] = "Invented rubric"
+    elif defect == "future":
+        raw["public_rubrics"][0]["prompt_refs"] = [{"checkpoint": 2, "quote": "Collect coins."}]
+    elif defect == "unbound_coverage":
+        raw["coverage"][0]["rubric_ids"] = ["invented"]
+    elif defect == "missing_round":
+        raw["coverage"] = raw["coverage"][:2]
+    elif defect == "conflict_kept":
+        raw["original_audit"][0]["disposition"] = "keep"
+    elif defect == "unsupported_audio":
+        raw["public_rubrics"][0]["testability"]["channels"] = ["audio"]
+    else:
+        raw["public_rubrics"][0]["testability"]["coverage"] = "continuous_visual"
+    with pytest.raises(ValueError):
+        validate_public(PublicDraft.model_validate(raw), req)
+
+
+def test_capability_gaps_and_unresolved_source_requirements_remain_visible():
+    raw, req = public_draft(), request()
+    raw["public_rubrics"][0]["testability"].update(coverage="continuous_visual", status="capability_gap",
+        reason="Only sparse screenshots reach the judge")
+    raw["coverage"].append({"checkpoint": 1, "source_quote": "A mouse", "property": "ambiguous appearance",
+        "rubric_ids": [], "disposition": "unresolved", "reason": "No detailed appearance requirement"})
+    validate_public(PublicDraft.model_validate(raw), req)
+
+
+def test_unresolved_can_trace_related_criteria_without_claiming_coverage(tmp_path):
+    # T068's real first draft linked vague "polished" to several visual criteria.
+    # That is useful provenance, not a claim that aesthetics are fully specified.
+    raw, req = public_draft(), request()
+    raw["coverage"].append({"checkpoint": 1, "source_quote": "A mouse", "property": "appearance quality",
+        "rubric_ids": ["P1", "P2"], "disposition": "unresolved", "reason": "No quality scale"})
+    validate_public(PublicDraft.model_validate(raw), req)
+    async def model(work, *args, **kwargs):
+        return raw if work.name == "public" else (hidden_draft() if work.name == "hidden" else approved(work.name == "hidden-review"))
+    artifact = asyncio.run(design_rubrics(req, tmp_path / "linked", model_call=model))
+    cp1 = json.loads((tmp_path / "linked/decomposition-requests/CP01.json").read_text())
+    with pytest.raises(ValueError, match="unresolved prompt requirements=1"):
+        validate_design_input(artifact, cp1)
+    assert validate_design_input(artifact, cp1, allow_capability_gaps=True)["unresolved_prompt_requirements"] == 1
+
+
+@pytest.mark.parametrize("defect", [None, "different_input", "artifact_in_public"])
+def test_reuse_authoring_response_requires_same_inputs_and_fresh_independent_review(tmp_path, defect):
+    prior = tmp_path / "old"
+    source = prior / "attempt-01/public"
+    source.mkdir(parents=True)
+    req = request().model_dump(mode="json")
+    (prior / "input.json").write_text(json.dumps(req))
+    payload = {k: req[k] for k in ["task_id", "rounds", "capabilities"]}
+    if defect == "artifact_in_public":
+        payload["evidence"] = req["evidence"]
+    (source / "request.json").write_text(json.dumps(payload))
+    (source / "response.json").write_text(json.dumps(public_draft()))
+    calls = []
+    async def model(work, *args, **kwargs):
+        calls.append(work.name)
+        assert work.name != "public", "cached authoring should avoid another generation call"
+        return hidden_draft() if work.name == "hidden" else approved(work.name == "hidden-review")
+    if defect == "different_input":
+        req["rounds"][0]["task_prompt"] += " Different task."
+    if defect:
+        with pytest.raises(ValueError, match="reused public"):
+            asyncio.run(design_rubrics(req, tmp_path / "new", model_call=model, reuse_public=source))
+        assert calls == []
+    else:
+        artifact = asyncio.run(design_rubrics(req, tmp_path / "new", model_call=model, reuse_public=source))
+        assert calls == ["public-review", "hidden", "hidden-review"]
+        assert artifact["independent_review"]["public"]["approved"] is True
+        assert json.loads((tmp_path / "new/reused-public.json").read_text())["previous_approval_reused"] is False
+
+
+@pytest.mark.parametrize("defect", ["early", "duplicate", "missing_evidence", "origin", "partial_pool", "unequal_scope"])
+def test_hidden_requires_final_scope_provenance_and_complete_candidate_pool(defect):
+    req, hidden = request().model_dump(mode="json"), hidden_draft()
+    if defect == "partial_pool":
+        req["evidence"].pop()
+    elif defect == "unequal_scope":
+        req["evidence"][0]["checkpoint"] = 1
+    elif defect == "early":
+        hidden["hidden_rubrics"][0]["checkpoint"] = 1
+    elif defect == "duplicate":
+        hidden["hidden_rubrics"][0]["id"] = "P1"
+    elif defect == "origin":
+        hidden["hidden_rubrics"][0]["origin_checkpoint"] = 2
+    else:
+        hidden["hidden_rubrics"][0]["evidence_ids"] = ["unknown"]
+    with pytest.raises(ValueError):
+        req = DesignRequest.model_validate(req)
+        validate_hidden(HiddenDraft.model_validate(hidden), PublicDraft.model_validate(public_draft()), req)
+
+
+def test_design_freezes_public_before_artifacts_and_revises_only_hidden(tmp_path):
+    calls, private_marker = [], "PRIVATE-ARTIFACT-ISSUE"
+    async def model(work, prompt, name, harness, timeout, **kwargs):
+        data = json.loads((work / "request.json").read_text())
+        calls.append((work.name, data))
+        if work.name in {"public", "public-review"}:
+            assert "evidence" not in data and "candidate_pool" not in data
+            assert private_marker not in json.dumps(data)
+        assert kwargs["data_only"] is True
+        if work.name == "public":
+            return public_draft()
+        if work.name == "public-review":
+            return approved()
+        if work.name == "hidden":
+            return hidden_draft()
+        if sum(name == "hidden-review" for name, _ in calls) == 1:
+            return {**approved(True), "approved": False, "issues": [private_marker]}
+        assert private_marker in json.dumps(data.get("hidden_draft", {})) or len(calls) == 6
+        return approved(True)
+    artifact = asyncio.run(design_rubrics(request(), tmp_path / "design", model_call=model))
+    assert [name for name, _ in calls] == ["public", "public-review", "hidden", "hidden-review", "hidden", "hidden-review"]
+    assert private_marker in json.dumps(calls[4][1]["review_feedback"])
+    assert artifact["attempt"] == 2 and artifact["policy"]["not_a_held_out_test"] is True
+    assert fingerprint({k: v for k, v in artifact.items() if k != "design_sha256"}) == artifact["design_sha256"]
+    cp1 = json.loads((tmp_path / "design/decomposition-requests/CP01.json").read_text())
+    cp2 = json.loads((tmp_path / "design/decomposition-requests/CP02.json").read_text())
+    assert [r["id"] for r in cp1["rubrics"]] == ["P1", "P2"]
+    assert [r["id"] for r in cp2["rubrics"]] == ["P3", "P4", "H1"]
+    assert "Intentional backward motion and strafing are allowed." in cp2["rubrics"][-1]["text"]
+    assert "The final task retains" in cp2["rubrics"][-1]["text"]
+    assert cp2["history"][0]["rubrics"] == cp1["rubrics"]
+    assert artifact["original_audit"][0]["disposition"] == "block"
+    assert validate_design_input(artifact, cp1)["capability_gap_ids"] == []
+    wrong = copy.deepcopy(cp1)
+    wrong["rubrics"][0]["text"] = "unreviewed new criterion"
+    with pytest.raises(ValueError, match="reviewed design"):
+        validate_design_input(artifact, wrong)
+    gap = copy.deepcopy(artifact)
+    gap["public_rubrics"][0]["testability"]["status"] = "capability_gap"
+    gap["design_sha256"] = fingerprint({k: v for k, v in gap.items() if k != "design_sha256"})
+    with pytest.raises(ValueError, match="Known measurement gaps"):
+        validate_design_input(gap, cp1)
+    assert validate_design_input(gap, cp1, allow_capability_gaps=True)["capability_gap_ids"] == ["P1"]
+
+
+def test_public_repairs_do_not_consume_hiddens_independent_retry_budget(tmp_path):
+    calls = []
+    async def model(work, *args, **kwargs):
+        calls.append(work.name)
+        if work.name == "public":
+            return public_draft()
+        if work.name == "hidden":
+            return hidden_draft()
+        hidden = work.name == "hidden-review"
+        if calls.count(work.name) == 1:
+            return {**approved(hidden), "approved": False, "issues": ["A targeted repair is needed"]}
+        return approved(hidden)
+    result = asyncio.run(design_rubrics(request(), tmp_path / "design", model_call=model, max_attempts=2))
+    assert result["attempts_used"] == {"public": 2, "hidden": 2}
+    assert result["attempt"] == 3
+    assert calls == ["public", "public-review", "public", "public-review",
+                     "hidden", "hidden-review", "hidden", "hidden-review"]
+
+
+@pytest.mark.parametrize("defect", ["incomplete_review", "image_changed", "request_changed"])
+def test_design_rejects_unreviewed_or_modified_inputs(tmp_path, defect):
+    req = request().model_dump(mode="json")
+    image = tmp_path / "image.png"
+    image.write_bytes(b"original PNG bytes")
+    req["evidence"][0].update(kind="image", content="", image_file=str(image),
+        sha256=hashlib.sha256(image.read_bytes()).hexdigest())
+    async def model(work, *args, **kwargs):
+        if defect == "request_changed":
+            (work / "request.json").write_text("{}")
+        if work.name == "public":
+            return public_draft()
+        if work.name == "public-review":
+            return {**approved(), "checks": []} if defect == "incomplete_review" else approved()
+        if defect == "image_changed":
+            image.write_bytes(b"altered")
+        return hidden_draft() if work.name == "hidden" else approved(True)
+    with pytest.raises(ValueError, match="No reviewed"):
+        asyncio.run(design_rubrics(req, tmp_path / "bad", model_call=model, max_attempts=1))
+    assert not (tmp_path / "bad/design.json").exists()
+
+
+def test_separate_scores_keep_missing_items_and_cannot_mix_in_hidden_failures(tmp_path):
+    design = {"public_rubrics": public_draft()["public_rubrics"], "hidden_rubrics": hidden_draft()["hidden_rubrics"]}
+    design["design_sha256"] = fingerprint(design)
+    result = score_tracks(design, [
+        {"criterion_id": "P3", "evidence_type": "scene_harness", "passed": True},
+        {"criterion_id": "H1", "evidence_type": "scene_harness", "passed": False}], 2)
+    assert result["public"]["score"] == 1 and result["public"]["coverage"] == .5
+    assert result["public"]["not_evaluated"] == ["P4"]
+    assert result["public"]["score_bounds"] == {"lower": .5, "upper": 1}
+    assert result["hidden"]["score"] == 0 and result["hidden"]["coverage"] == 1
+    assert result["hidden"]["score_bounds"] == {"lower": 0, "upper": 0}
+    assert score_tracks(design, [], 1)["public"]["score_bounds"] == {"lower": 0, "upper": 1}
+    assert score_tracks(design, [], 1)["hidden"]["declared"] == 0
+    changed = copy.deepcopy(design)
+    changed["hidden_rubrics"][0]["text"] = "altered criterion"
+    with pytest.raises(ValueError, match="frozen"):
+        score_tracks(changed, [], 2)
+    with pytest.raises(ValueError, match="undeclared"):
+        score_tracks(design, [{"criterion_id": "fake", "evidence_type": "scene_harness"}], 2)
+
+
+def test_calibration_can_test_supported_siblings_without_hiding_other_requirements(tmp_path):
+    raw = public_draft()
+    raw["public_rubrics"][0]["testability"].update(channels=["audio"], status="capability_gap")
+    async def model(work, *args, **kwargs):
+        return raw if work.name == "public" else (hidden_draft() if work.name == "hidden" else approved(work.name == "hidden-review"))
+    design = asyncio.run(design_rubrics(request(), tmp_path / "design", model_call=model))
+    cp1 = json.loads((tmp_path / "design/decomposition-requests/CP01.json").read_text())
+    with pytest.raises(ValueError, match="Known measurement gaps"):
+        validate_design_input(design, cp1)
+    selected, manifest = calibration_request(design, cp1, ["P2"])
+    assert [r["id"] for r in selected["rubrics"]] == ["P2"]
+    assert manifest["excluded_ids"] == ["P1"] and manifest["formal_ranking_ready"] is False
+    assert cp1["rubrics"][0]["id"] == "P1"  # full frozen export is never mutated
+    scored = score_tracks(design, [{"criterion_id": "P2", "evidence_type": "scene_harness", "passed": True}], 1)
+    assert scored["public"]["declared"] == 2 and scored["public"]["coverage"] == .5
+    assert scored["public"]["score_bounds"] == {"lower": .5, "upper": 1}
+    for ids in [[], ["P2", "P2"], ["invented"], ["P1"]]:
+        with pytest.raises(ValueError):
+            calibration_request(design, cp1, ids)
+    cp1["rubrics"][1]["text"] = "unreviewed substitute"
+    with pytest.raises(ValueError, match="reviewed design"):
+        calibration_request(design, cp1, ["P2"])
+
+
+@pytest.mark.parametrize("outcome", ["pass", "partial_spec", "driver_error"])
+def test_pilot_orchestrator_preserves_denominator_and_never_calls_evaluation_error_game_fail(tmp_path, outcome):
+    from scripts.calibrate_rubric_design import calibrate
+    async def author(work, *args, **kwargs):
+        return public_draft() if work.name == "public" else (hidden_draft() if work.name == "hidden" else approved(work.name == "hidden-review"))
+    asyncio.run(design_rubrics(request(), tmp_path / "design", model_call=author))
+    source = tmp_path / "game"
+    source.mkdir()
+    (source / "index.html").write_text("original source")
+    async def decompose(payload, destination, **kwargs):
+        assert [r["id"] for r in payload["rubrics"]] == ["P2"]
+        return {"publication": "partial" if outcome == "partial_spec" else "full"}
+    async def evaluate(**kwargs):
+        assert outcome != "partial_spec"
+        assert kwargs["record_video"] is True
+        if outcome == "driver_error":
+            raise RuntimeError("browser unavailable")
+        return [{"criterion_id": "P2", "evidence_type": "scene_harness", "passed": True}], {"directory": "evidence"}
+    args = (tmp_path / "design/design.json", 1, ["P2"], source, "index.html", tmp_path / "pilot")
+    if outcome == "pass":
+        result = asyncio.run(calibrate(*args, decompose=decompose, evaluate=evaluate))
+        assert result["selected_scoring"]["coverage"] == 1
+        assert result["full_design_tracks"]["public"]["coverage"] == .5
+        assert result["full_design_tracks"]["public"]["not_evaluated"] == ["P1"]
+        assert result["formal_ranking_ready"] is False
+    else:
+        with pytest.raises((ValueError, RuntimeError)):
+            asyncio.run(calibrate(*args, decompose=decompose, evaluate=evaluate))
+        assert not (tmp_path / "pilot/result.json").exists()
+        assert json.loads((tmp_path / "pilot/failure.json").read_text())["game_failure"] is False
+
+
+def test_preparation_anonymizes_paths_and_preserves_exact_selected_content(tmp_path):
+    inputs = tmp_path / "requests"
+    inputs.mkdir()
+    for row in request().rounds:
+        (inputs / f"CP{row.checkpoint:02d}.json").write_text(json.dumps({"checkpoint": row.checkpoint,
+            "task_prompt": row.task_prompt, "rubrics": [r.model_dump() for r in row.original_rubrics]}))
+    source = tmp_path / "private-model-game.js"
+    source.write_text("first\nsecond\nthird\n")
+    candidates = [{"label": f"private-model-{n}", "files": [{"path": str(source), "checkpoint": 2,
+        "kind": "source", "start_line": 2, "end_line": 2, "scope": "selected native movement"}]} for n in range(5)]
+    result = prepare(inputs, candidates, tmp_path / "packed", "mouse")
+    assert result.evidence[0].content == "second\n"
+    assert result.evidence[0].sha256 == hashlib.sha256(source.read_bytes()).hexdigest()
+    assert "private-model" not in json.dumps(result.model_dump())
+    assert "private-model" in (tmp_path / "packed/private-provenance.json").read_text()
+    with pytest.raises(FileExistsError):
+        prepare(inputs, candidates, tmp_path / "packed", "mouse")
