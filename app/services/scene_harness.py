@@ -22,7 +22,7 @@ from functools import partial
 from contextlib import asynccontextmanager
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlsplit
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -60,6 +60,9 @@ class Action(StrictModel):
     button: Literal["left", "right", "middle"] = "left"
     dx: float = Field(default=0, ge=-10000, le=10000, allow_inf_nan=False)
     dy: float = Field(default=0, ge=-10000, le=10000, allow_inf_nan=False)
+    until_js: str | None = Field(
+        default=None, min_length=1, max_length=4000,
+        description="Read-only acquisition predicate for hold/wait only. ms is its maximum timeout; native key-up follows satisfaction without a screenshot in between.")
 
     @model_validator(mode="after")
     def allowed(self):
@@ -69,12 +72,20 @@ class Action(StrictModel):
             raise ValueError("invalid mouse position")
         if self.kind in {"press", "hold", "key_down", "key_up"} and not self.key:
             raise ValueError("keyboard action needs key")
+        if self.until_js is not None and (self.kind not in {"hold", "wait"} or self.ms <= 0):
+            raise ValueError("until_js needs a hold/wait action with a positive timeout")
         return self
+
+
+class AtomicPrerequisite(StrictModel):
+    atom_id: str = Field(min_length=1)
+    case_id: str = Field(min_length=1)
 
 
 class AtomicCheck(StrictModel):
     atom_id: str = Field(min_length=1)
     case_id: str = Field(min_length=1)
+    prerequisites: list[AtomicPrerequisite] = Field(default_factory=list)
     trigger_phase: Literal["action", "navigation"] = "action"
     navigation_deadline_ms: float | None = Field(
         default=None, gt=0, allow_inf_nan=False,
@@ -101,6 +112,9 @@ class Scenario(StrictModel):
     prepare_js: str = "null"
     ready_js: str = "true"
     observe_js: str = "window.__arena_state || {}"
+    sample_observe_js: str | None = Field(
+        default=None, min_length=1,
+        description="Optional read-only expression for intermediate state samples. Defaults to observe_js. Preserve every field needed by sampled temporal checks; full event observations still use observe_js.")
     actions: list[Action] = Field(default_factory=list, max_length=60)
     missing_reason: str = ""
     atomic_checks: list[AtomicCheck] = Field(default_factory=list)
@@ -112,6 +126,8 @@ class Scenario(StrictModel):
     def sampling_interval(self):
         if 0 < self.sample_interval_ms < 50:
             raise ValueError("sample_interval_ms must be 0 or at least 50")
+        if self.sample_observe_js is not None and not self.sample_interval_ms:
+            raise ValueError("sample_observe_js requires enabled state sampling")
         return self
 
 
@@ -374,7 +390,7 @@ def source_bundle(source_dir: Path, entry: str):
 
 
 async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeout: int,
-                      scenario_ids=None, *, data_only=False):
+                      scenario_ids=None, *, data_only=False, data_images=None):
     """Pure model worker: supply source/evidence as data; no shell access needed."""
     spec = get_harness_spec(harness_id)
     if not spec or spec.binary != "codex":
@@ -386,7 +402,16 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
     model = args[args.index("-m") + 1]
     output = work / f"{name}.json"
     request = json.loads((work / "request.json").read_text(encoding="utf-8"))
+    judgment_call = name == "judgment" or scenario_ids is not None
+    if judgment_call:
+        # These are obsolete build proposals, not the reviewed adapter or captured
+        # evidence. Keep the complete request archived, but never ask the judge to
+        # reason about a rejected predecessor alongside the actual frozen plan.
+        request = {key: value for key, value in request.items()
+                   if key not in {"previous_candidate", "repair_feedback"}}
     material = {"request.json": request}
+    if data_images is not None and not data_only:
+        raise ValueError("data_images are only for data-only authoring calls")
     if data_only and (scenario_ids is not None or name == "judgment"):
         raise ValueError("data-only calls cannot request game judgment")
     if not data_only:
@@ -394,14 +419,16 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
         sources, omitted = source_bundle(source_dir, request["entry"])
         material.update({
                 "driver_contract": {
+                    "assets": "Serve the declared source root. Missing /assets/* URLs fall back only to the assets directory beside this checkpoint entry; existing root files take precedence. No assets are downloaded or substituted and no source files are changed. The runtime archives this policy in asset-serving.json.",
                     "ms": "Only hold and wait consume ms. click/press/move/key_down/key_up/mouse_down/mouse_up/wheel/reload ignore ms, even when the schema default is 200.",
+                    "acquisition": "hold/wait may use until_js, a read-only boolean predicate on original live state. ms is then the maximum acquisition timeout, not a fixed duration. The host polls at most every 50 ms plus observation overhead, records condition_wait checks, and releases a held key immediately after satisfaction without a screenshot in between. Predicates must not write state or invoke tested behavior. A timeout invalidates the attempt; predicate satisfaction alone never proves a rubric result or rendered visibility. Inspect native state and captured images separately.",
                     "reload": "The explicit reload action calls Playwright page.reload(wait_until='load'), then waits for the scenario's read-only boot_js. It never repeats prepare_js or ready_js. The inert additive bridge is served again from the disposable game copy. Native navigation and initialization are bracketed in actions[].navigation, including old/new page clocks; the document timeOrigin must change. The same Page's pageerror collection continues across reload. F5/Ctrl+R key presses are not substitutes for reload in headless Chromium.",
                     "input_budget": "The complete prompt including source, request, plan and runtime must fit 950000 characters. Return compact direct observations of contract-relevant live fields, avoiding repeated full mesh/model dumps. Plan sampling without weakening the contract. Already captured evidence and screenshots must not be trimmed to fit; unresolved continuous coverage remains UNKNOWN.",
                     "order": "For every action: perform input (hold/wait includes its delay), evaluate observe_js immediately, then await screenshot. Screenshot I/O adds unspecified real elapsed time before the next action; it is NOT a fixed 200 ms action delay.",
                     "video": "When recording is enabled, whole-scenario video is archived for replay. Raw video is NOT attached, decoded or viewable by build, review or judge models. Only attached screenshots provide rendered evidence; do not prescribe watching raw video as a repair. Use runtime timestamps and real game-state timers, not schema defaults, for timing.",
-                    "sampling": "Screenshots and observations are captured before/after preparation and after each action, with unspecified screenshot I/O gaps. sample_interval_ms=50..1000 adds read-only state samples during hold/wait; 0 disables sampling. Samples contain no images, are not synchronized to animation frames/runtime updates, and cannot cover every update. Only pre-existing native event/trajectory history can provide complete intervening records; adding hooks or per-frame logging is forbidden.",
+                    "sampling": "Screenshots and observe_js observations are captured before/after preparation and after each action, with unspecified screenshot I/O gaps. sample_interval_ms=50..1000 adds read-only state samples during hold/wait; 0 disables sampling. Samples use sample_observe_js when specified, otherwise observe_js. The separate sample expression must retain all properties requiring intermediate coverage; rich event observations remain unchanged. Samples contain no images, are not synchronized to animation frames/runtime updates, and cannot cover every update. Only pre-existing native event/trajectory history can provide complete intervening records; adding hooks or per-frame logging is forbidden.",
                     "timing": "Host timestamps are monotonic_ms since this execute_plan began plus wall_time_ms (Unix epoch). navigation brackets page.goto. Each event capture brackets observation and screenshot separately; screenshot.page_clock_before/after are host-read performance.timeOrigin/now values bounding image acquisition. actions[].input_edges bracket acknowledged Playwright dispatch calls, NOT exact DOM-event execution timestamps. hold_duration_ms_bounds derives conservative key-down/up dispatch bounds. A driver step exceeding its requested wait plus 30 seconds, or a host clock discontinuity over 30 seconds, invalidates the attempt; this is an infrastructure limit, NOT a rubric tolerance.",
-                    "errors": "errors[] retains Playwright pageerror strings. error_events[] records index, name, message, stack and host_received timestamps. error_collection covers uncaught page JavaScript exceptions from before navigation until the end of tested actions, with start/end host stamps and completed flag. It does NOT cover handled exceptions, console.error, network failures, every browser error, or native game logs; judge only the scope actually required by the contract.",
+                    "errors": "errors[] retains Playwright pageerror strings; error_events[] records index, name, message, stack and host_received timestamps. error_collection covers uncaught page JavaScript exceptions. console_error_collection separately covers Playwright console messages whose type is error, with console_errors[] text, location and host_received timestamps. Both collectors start before navigation and end after tested actions, with completed flags. They do NOT cover all handled exceptions, network failures not surfaced on the console, every browser error or native game logs. Older captures may lack the console collector; judge only the exact scope actually recorded. Atomic event references may cite record=pageerror_collection or console_error_collection; record=navigation cites the original navigation only for a navigation-bound check.",
                 },
                 "omitted_engine_libraries": [p for p, reason in omitted.items() if reason == "engine_library"],
                 "omitted_source_files": omitted,
@@ -410,21 +437,65 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
     for filename in filenames:
         if (work / filename).is_file():
             material[filename] = json.loads((work / filename).read_text(encoding="utf-8"))
-    prompt += ("\nAll relevant files are supplied below as DATA. Do not call shell or other tools; "
-               "read this supplied material directly. Attached images correspond to screenshot_files in order.\n")
+    data_note = ("\nAll relevant files are supplied below as DATA. Do not call shell or other tools; "
+                 "read this supplied material directly. Attached images correspond to screenshot_files in order.\n")
+    batch_note = ("\nThis is one batch of a larger evaluation. Judge and return ONLY the scenario IDs "
+                  "in judgment_scope, with every subclaim and all attached evidence. Other scenarios "
+                  "and criteria are context only; their images will be judged in separate batches. "
+                  "Do not reject because images of out-of-scope scenarios are absent. The host "
+                  "merges all batches and propagates dependencies before publishing any result.\n")
+    prompt += data_note
     image_args = []
+    if data_images:
+        if len(data_images) > 20:
+            raise InvalidAttempt("data-only authoring supports at most 20 selected images per call")
+        material["image_files"] = []
+        for path in map(Path, data_images):
+            path = path.resolve()
+            if not path.is_file() or not path.is_relative_to(work.resolve()) or path.suffix.lower() != ".png":
+                raise InvalidAttempt("authoring images must be PNG files inside the call directory")
+            material["image_files"].append({"path": path.relative_to(work.resolve()).as_posix(),
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+            image_args.extend(["--image", str(path)])
     runtime_chars = len(json.dumps(material.get("runtime.json") or [], ensure_ascii=False))
     judgment_image_count = len(list((work / "screenshots").glob("*.png"))) if name == "judgment" else 0
     # [probe-2026-10-10] Split not only by image count but also by runtime size:
     # dense sampling on long native routes can blow the input budget with few images.
     if name == "judgment" and (judgment_image_count > 100 or runtime_chars > 400_000):
         batches = judgment_batches(material["runtime.json"])
-        judgments, prompts = [], []
-        for index, ids in enumerate(batches, 1):
-            batch_name = f"judgment-{index:03d}"
-            judgments.append(await invoke_json(work, prompt, batch_name,
-                                               harness_id, timeout, scenario_ids=ids))
-            prompts.append(json.loads((work / f"{batch_name}-request.json").read_text(encoding="utf-8"))["prompt"])
+        capacity = []
+        for ids in batches:
+            rows = [row for row in material["runtime.json"] if row["id"] in ids]
+            wanted = sorted({event["screenshot"] for row in rows for event in row.get("events", [])
+                             if event.get("screenshot")})
+            scoped = {**material, "runtime.json": rows, "judgment_scope": ids, "screenshot_files": wanted}
+            chars = len(prompt + data_note + batch_note) + len(json.dumps(scoped, ensure_ascii=False, separators=(",", ":")))
+            capacity.append({"scenarios": ids, "prompt_chars": chars, "images": len(wanted)})
+        write_json(work / "judgment-capacity.json", {"limit": 950_000, "batches": capacity})
+        for batch in capacity:
+            if batch["prompt_chars"] > 950_000:
+                raise InvalidAttempt(f"source/evidence bundle exceeds the model input character budget before judgment: {batch}")
+        # Batches have disjoint evidence scopes and output files. Bound remote
+        # calls while preserving input order, and reap siblings before retrying.
+        semaphore = asyncio.Semaphore(2)
+
+        async def judge_batch(index, ids):
+            async with semaphore:
+                batch_name = f"judgment-{index:03d}"
+                result = await invoke_json(work, prompt, batch_name, harness_id, timeout, scenario_ids=ids)
+                merge_judgments([ids], [result])  # Reject invalid scopes immediately.
+                saved_prompt = json.loads((work / f"{batch_name}-request.json").read_text(encoding="utf-8"))["prompt"]
+                return result, saved_prompt
+
+        tasks = [asyncio.create_task(judge_batch(index, ids)) for index, ids in enumerate(batches, 1)]
+        try:
+            completed = await asyncio.gather(*tasks)
+        except BaseException:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+        judgments, prompts = zip(*completed)
         merged = merge_judgments(batches, judgments)
         write_json(work / "judgment-request.json", {"model": model, "batches": batches,
                                                     "prompt": json.dumps(prompts, ensure_ascii=False)})
@@ -443,17 +514,13 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             # ship only their runtime rows so one batch cannot exceed the input budget.
             material["runtime.json"] = [row for row in material["runtime.json"]
                                         if row["id"] in set(scenario_ids)]
-            prompt += ("\nThis is one batch of a larger evaluation. Judge and return ONLY the scenario IDs "
-                       "in judgment_scope, with every subclaim and all attached evidence. Other scenarios "
-                       "and criteria are context only; their images will be judged in separate batches. "
-                       "Do not reject because images of out-of-scope scenarios are absent. The host "
-                       "merges all batches and propagates dependencies before publishing any result.\n")
+            prompt += batch_note
         if len(images) > 100:
             raise InvalidAttempt("split evaluation: more than 100 judgment images")
         material["screenshot_files"] = [p.relative_to(work).as_posix() for p in images]
         for image in images:
             image_args.extend(["--image", str(image.resolve())])
-    prompt += json.dumps(material, ensure_ascii=False)
+    prompt += json.dumps(material, ensure_ascii=False, separators=(",", ":"))
     if len(prompt) > 950_000:
         raise InvalidAttempt("source/evidence bundle exceeds the model input character budget")
     write_json(work / f"{name}-request.json", {"model": model, "prompt": prompt})
@@ -545,6 +612,20 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
 
 
 class QuietHandler(SimpleHTTPRequestHandler):
+    def __init__(self, *args, entry_directory=None, **kwargs):
+        self.entry_directory = Path(entry_directory).resolve() if entry_directory else None
+        super().__init__(*args, **kwargs)
+
+    def translate_path(self, path):
+        original = super().translate_path(path)
+        requested = unquote(urlsplit(path).path)
+        if self.entry_directory and requested.startswith("/assets/") and not Path(original).exists():
+            assets = (self.entry_directory / "assets").resolve()
+            bundled = (self.entry_directory / requested.lstrip("/")).resolve()
+            if bundled.is_relative_to(assets) and bundled.is_file():
+                return str(bundled)
+        return original
+
     def log_message(self, *args):
         pass
 
@@ -631,13 +712,37 @@ async def perform_action(page, action: Action, *, timing=None, record=None, wait
                                           "button": action.button, **interval})
         return value
 
-    async def wait():
+    async def pause(ms):
         if waiter is not None:
-            await waiter(action.ms)
+            await waiter(ms)
         elif timing is not None:
-            await timing.run("wait", lambda: page.wait_for_timeout(action.ms), expected_ms=action.ms)
+            await timing.run("wait", lambda: page.wait_for_timeout(ms), expected_ms=ms)
         else:
-            await page.wait_for_timeout(action.ms)
+            await page.wait_for_timeout(ms)
+
+    async def wait():
+        if action.until_js is None:
+            return await pause(action.ms)
+        acquisition = {"expression": action.until_js, "max_ms": action.ms,
+                       "poll_ms": 50, "status": "running", "checks": []}
+        if record is not None:
+            record["condition_wait"] = acquisition
+        deadline = time.monotonic() + action.ms / 1000
+        while time.monotonic() < deadline:
+            observed, interval = (await timing.run("acquisition condition", lambda: page.evaluate(action.until_js))
+                                  if timing else (await page.evaluate(action.until_js), {}))
+            if type(observed) is not bool:
+                acquisition["status"] = "invalid_predicate"
+                raise InvalidAttempt("acquisition condition must return a boolean")
+            acquisition["checks"].append({"satisfied": observed, "capture": interval})
+            if observed and time.monotonic() <= deadline:
+                acquisition["status"] = "satisfied"
+                return
+            remaining = (deadline - time.monotonic()) * 1000
+            if remaining > 0:
+                await pause(min(50, remaining))
+        acquisition["status"] = "timeout"
+        raise InvalidAttempt("acquisition condition timed out; no game result may be inferred")
 
     if action.kind == "press":
         await dispatch("press", lambda: page.keyboard.press(action.key))
@@ -724,8 +829,15 @@ def validate_captured_runtime(plan, runtime, work, record_video=False):
     for scenario, row in zip(plan.scenarios, runtime, strict=True):
         if row.get("criterion_id") != scenario.criterion_id or row.get("integrity_error") is not None:
             raise InvalidAttempt(f"{scenario.id}: runtime identity or capture integrity failed")
-        if row.get("atomic_checks", []) != [c.model_dump() for c in scenario.atomic_checks]:
+        captured_checks = row.get("atomic_checks", [])
+        # Older captures predate optional case prerequisites. Only the absent,
+        # empty default is equivalent; never discard a recorded dependency.
+        if isinstance(captured_checks, list) and all(isinstance(c, dict) for c in captured_checks):
+            captured_checks = [{"prerequisites": [], **c} for c in captured_checks]
+        if captured_checks != [c.model_dump() for c in scenario.atomic_checks]:
             raise InvalidAttempt(f"{scenario.id}: captured atom/case bindings changed")
+        if row.get("sample_observe_js") != scenario.sample_observe_js:
+            raise InvalidAttempt(f"{scenario.id}: captured sample observation expression changed")
         if scenario.missing_reason:
             if row.get("missing_reason") != scenario.missing_reason or row.get("events"):
                 raise InvalidAttempt(f"{scenario.id}: missing-feature runtime changed")
@@ -747,6 +859,20 @@ def validate_captured_runtime(plan, runtime, work, record_video=False):
             if not all(isinstance(error.get(k), str) for k in ("name", "stack")):
                 raise InvalidAttempt(f"{scenario.id}: incomplete pageerror source")
             interval({"host_start": error.get("host_received"), "host_end": error.get("host_received")})
+        if "console_error_collection" in row or "console_errors" in row:
+            collector, console_errors = row.get("console_error_collection", {}), row.get("console_errors")
+            if (collector.get("completed") is not True or collector.get("source") != "playwright.console.error"
+                    or not isinstance(console_errors, list)):
+                raise InvalidAttempt(f"{scenario.id}: incomplete console-error collection")
+            interval({"host_start": collector.get("start"), "host_end": collector.get("end")})
+            for index, error in enumerate(console_errors):
+                if (error.get("index") != index or not isinstance(error.get("text"), str)
+                        or not isinstance(error.get("location"), dict)):
+                    raise InvalidAttempt(f"{scenario.id}: incomplete console-error source")
+                stamp = error.get("host_received")
+                interval({"host_start": stamp, "host_end": stamp})
+                if not collector["start"]["monotonic_ms"] <= stamp["monotonic_ms"] <= collector["end"]["monotonic_ms"]:
+                    raise InvalidAttempt(f"{scenario.id}: console error outside collection bounds")
         actions, events = row.get("actions", []), row.get("events", [])
         if len(actions) != len(scenario.actions) or [e.get("stage") for e in events] != ["original", "prepared"] + ["action"] * len(actions):
             raise InvalidAttempt(f"{scenario.id}: captured actions/events are incomplete")
@@ -765,6 +891,16 @@ def validate_captured_runtime(plan, runtime, work, record_video=False):
                 interval(edge)
                 if edge.get("key") != action.key or edge.get("button") != action.button:
                     raise InvalidAttempt(f"{scenario.id}: native input differs from frozen action")
+            if action.until_js is not None:
+                acquired = captured.get("condition_wait", {})
+                checks = acquired.get("checks", [])
+                if (acquired.get("expression") != action.until_js or acquired.get("max_ms") != action.ms
+                        or acquired.get("status") != "satisfied" or not checks
+                        or any(c.get("satisfied") is not False for c in checks[:-1])
+                        or checks[-1].get("satisfied") is not True):
+                    raise InvalidAttempt(f"{scenario.id}: incomplete acquisition condition evidence")
+                for check in checks:
+                    interval(check.get("capture"))
             if action.kind == "reload":
                 navigation = captured.get("navigation", {})
                 initialization = navigation.get("initialization", {})
@@ -825,7 +961,14 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
     """Replayable frozen scenarios; generated JS may prepare, never drive tested actions."""
     from playwright.async_api import async_playwright
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(QuietHandler, directory=str(root)))
+    entry_directory = (root / entry).resolve().parent
+    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(
+        QuietHandler, directory=str(root), entry_directory=str(entry_directory)))
+    write_json(work / "asset-serving.json", {
+        "root": str(root.resolve()), "entry": entry,
+        "assets_fallback": str(entry_directory / "assets"),
+        "rule": "Existing root routes take precedence; missing /assets/* resolve only inside the checkpoint's bundled assets. No source files changed.",
+    })
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     url = f"http://127.0.0.1:{server.server_port}/{quote(entry, safe='/')}"
@@ -879,6 +1022,8 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                         row["atomic_checks"] = [check.model_dump() for check in scenario.atomic_checks]
                     if scenario.sample_interval_ms:
                         row["samples"] = []
+                    if scenario.sample_observe_js is not None:
+                        row["sample_observe_js"] = scenario.sample_observe_js
                     runtime.append(row)
                     if scenario.missing_reason:
                         row["missing_reason"] = scenario.missing_reason
@@ -898,11 +1043,22 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                             "stack": getattr(error, "stack", ""), "host_received": timing.stamp()})
                         row["errors"].append(str(error))
 
+                    def collect_console(message):
+                        if message.type == "error":
+                            row["console_errors"].append({"index": len(row["console_errors"]),
+                                "text": message.text, "location": message.location,
+                                "host_received": timing.stamp()})
+
                     row["error_collection"] = {
                         "source": "playwright.pageerror", "scope": "uncaught page JavaScript exceptions only",
                         "clock": "host reception: monotonic_ms since execute_plan start; wall_time_ms Unix epoch",
                         "start": timing.stamp(), "end": None, "completed": False}
                     page.on("pageerror", collect_error)
+                    row["console_errors"] = []
+                    row["console_error_collection"] = {
+                        "source": "playwright.console.error", "scope": "console messages of type error only",
+                        "start": timing.stamp(), "end": None, "completed": False}
+                    page.on("console", collect_console)
                     video = page.video
                     pump = None
                     try:
@@ -953,37 +1109,63 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                         for action_index, action in enumerate(scenario.actions):
                             if pump and pump.done():
                                 pump.result()
+                            next_sample = time.monotonic() + scenario.sample_interval_ms / 1000
+
                             async def sampled_wait(ms):
+                                nonlocal next_sample
                                 deadline = time.monotonic() + ms / 1000
                                 while time.monotonic() < deadline:
-                                    delay = max(0, min(scenario.sample_interval_ms, (deadline - time.monotonic()) * 1000))
+                                    delay = max(0, min((next_sample - time.monotonic()) * 1000,
+                                                       (deadline - time.monotonic()) * 1000))
                                     await timing.run("sample wait", lambda: page.wait_for_timeout(delay), expected_ms=delay)
-                                    if time.monotonic() < deadline:
+                                    if time.monotonic() >= next_sample:
                                         observation, sample_interval = await timing.run(
-                                            "sample observation", lambda: page.evaluate(scenario.observe_js))
+                                            "sample observation", lambda: page.evaluate(
+                                                scenario.sample_observe_js or scenario.observe_js))
                                         row["samples"].append({
                                             "stage": "sample", "action_index": action_index,
                                             "t_ms": round(sample_interval["host_end"]["monotonic_ms"]),
                                             "state": json.loads(json.dumps(observation), parse_constant=str),
                                             "capture": {"observation": sample_interval}})
+                                        next_sample = time.monotonic() + scenario.sample_interval_ms / 1000
 
                             action_record = {"action_index": action_index, "action": action.model_dump(), "input_edges": []}
                             row["actions"].append(action_record)
-                            _, action_interval = await timing.run(
-                                "action", lambda: perform_action(
-                                    page, action, timing=timing, record=action_record,
-                                    waiter=sampled_wait if scenario.sample_interval_ms else None,
-                                    boot_js=scenario.boot_js),
-                                expected_ms=action.ms if action.kind in {"hold", "wait"} else 0,
-                                limit_ms=90000 if action.kind == "reload" else None)
+                            try:
+                                _, action_interval = await timing.run(
+                                    "action", lambda: perform_action(
+                                        page, action, timing=timing, record=action_record,
+                                        waiter=sampled_wait if scenario.sample_interval_ms else None,
+                                        boot_js=scenario.boot_js),
+                                    expected_ms=action.ms if action.kind in {"hold", "wait"} else 0,
+                                    limit_ms=90000 if action.kind == "reload" else None)
+                            except InvalidAttempt as error:
+                                if action_record.get("condition_wait", {}).get("status") != "timeout":
+                                    raise
+                                failure = {"action_index": action_index, "predicate": action.until_js}
+                                try:
+                                    state, interval = await timing.run(
+                                        "failed acquisition observation", lambda: page.evaluate(scenario.observe_js))
+                                    failure.update(state=json.loads(json.dumps(state), parse_constant=str), capture=interval)
+                                except Exception as observation_error:
+                                    failure["observation_error"] = str(observation_error)
+                                row["acquisition_failure"] = failure
+                                diagnostic = json.dumps(failure, ensure_ascii=False, separators=(",", ":"))
+                                raise InvalidAttempt(
+                                    f"{scenario.id}: action {action_index} ({action.kind}) acquisition timed out; "
+                                    f"{diagnostic[:2500]}; no game result may be inferred. "
+                                    "Full diagnostic is archived in runtime.json.") from error
                             action_record.update(action_interval)
                             await capture("action", action.model_dump(), action_index)
                         row["error_collection"]["completed"] = True
+                        row["console_error_collection"]["completed"] = True
                     finally:
                         had_error, previous_count = sys.exc_info()[0] is not None, len(cleanup_errors)
                         row["error_collection"]["end"] = timing.stamp()
+                        row["console_error_collection"]["end"] = timing.stamp()
                         write_json(work / "runtime.json", runtime)
                         page.remove_listener("pageerror", collect_error)
+                        page.remove_listener("console", collect_console)
                         if pump:
                             pump.cancel()
                             async def finish_pump():
@@ -1055,7 +1237,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
     if (work / "recovery.json").is_file():
         recovery = json.loads((work / "recovery.json").read_text(encoding="utf-8"))
         judge_prompt += ("\nThis is verified evidence recovery, with no new game execution. All planned "
-                         "captures completed before browser.close/playwright.stop timed out. Their "
+                         "captures completed. Recovery reason: " + recovery["reason"] + ". Their "
                          "cleanup_errors are host teardown diagnostics, not game errors or scoring "
                          "evidence. Preserve all frozen contracts and judge the original runtime "
                          "observations and attached images normally, including UNKNOWN where warranted.\n")
@@ -1116,7 +1298,9 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                 "Return a complete new judgment. Do not preserve earlier statuses by default or invent "
                 "evidence. You may return UNKNOWN with an explicit reason, FAIL supported by evidence, "
                 "or valid:false if the attempt is invalid. Validation feedback is not a request for PASS.\n"
-                + json.dumps({"validation_error": str(error), "previous_judgment": verdict}, ensure_ascii=False))
+                + json.dumps({"validation_error": str(error), "previous_judgment_sha256":
+                    hashlib.sha256(json.dumps(verdict, sort_keys=True, ensure_ascii=False,
+                                              separators=(",", ":")).encode()).hexdigest()}, ensure_ascii=False))
             continue
         check_integrity()
         break
@@ -1137,9 +1321,12 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
                           on_step=None, max_attempts=3, model_call=invoke_json,
                           progress_harness: str | None = None,
                           rubric_specification: dict | None = None,
-                          recovery_from: Path | None = None):
+                          recovery_from: Path | None = None,
+                          recovery_interruption_record: Path | None = None):
     """No result publication here. Caller commits DB rows and evidence pointer together."""
     source = source.resolve()
+    if recovery_interruption_record is not None and recovery_from is None:
+        raise InvalidAttempt("an interruption record requires recovery_from")
     atomic_mode = rubric_specification is not None
     manifest, specification_metadata = [], {}
     build_prompt, review_prompt = BUILD_PROMPT, REVIEW_PROMPT
@@ -1165,7 +1352,8 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
         work, plan = await asyncio.to_thread(
             prepare_recovery, recovery_from, source=source, entry=entry, criteria=criteria, prompt=prompt,
             rubric_specification=rubric_specification, harness_id=harness_id,
-            progress_harness=progress_harness, destination=destination, record_video=record_video)
+            progress_harness=progress_harness, destination=destination, record_video=record_video,
+            interruption_record=recovery_interruption_record)
 
         async def emit_recovery(action, detail):
             if on_step:

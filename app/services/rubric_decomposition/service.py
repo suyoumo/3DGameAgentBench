@@ -4,11 +4,11 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-from app.services.scene_harness import invoke_json, write_json
+from app.services.scene_harness import InvalidAttempt, invoke_json, write_json
 
 from .prompt import PROMPT, REVIEW_PROMPT, REVISE_PROMPT
 from .schema import (
-    VERSION, DecompositionRequest, DetailedRubrics, RubricBreakdown, SemanticReview,
+    VERSION, DecompositionRequest, DetailedRubrics, RubricBreakdown, RubricReview, SemanticReview,
 )
 
 DEFAULT_HARNESS = "codex+gpt-5.6-sol"
@@ -26,7 +26,7 @@ class InvalidDecomposition(ValueError):
     """No specification was published; rerun the model rather than repair it in code."""
 
 
-def _validate_candidate_rows(raw, request):
+def _validate_candidate_rows(raw, request, *, required_ids=None, reserved_atom_ids=()):
     """Validate a raw generation per parent; returns (rows, statuses, statuses_last).
 
     rows: validated RubricBreakdown by criterion_id for structurally valid parents.
@@ -37,13 +37,16 @@ def _validate_candidate_rows(raw, request):
     if raw.get("checkpoint") != request.checkpoint:
         raise ValueError("candidate checkpoint differs from the request")
     contexts = {h.checkpoint: h for h in [*request.history, request]}
-    expected = {r.id: r for r in request.rubrics}
-    rows, statuses, seen_atom_ids = {}, {}, set()
+    supplied = {r.id: r for r in request.rubrics}
+    expected = supplied if required_ids is None else {cid: supplied[cid] for cid in required_ids}
+    rows, statuses, seen_atom_ids = {}, {}, set(reserved_atom_ids)
     raw_rows = raw["rubrics"]
     ids = [r.get("criterion_id") for r in raw_rows if isinstance(r, dict)]
-    if len(ids) != len(set(ids)) or set(ids) != set(expected):
-        raise ValueError("candidate does not cover every requested rubric exactly once")
+    if len(ids) != len(raw_rows) or len(ids) != len(set(ids)) or not set(ids) <= set(supplied):
+        raise ValueError("candidate must contain unique known parent IDs; omissions are tracked per parent")
     for raw_row in raw_rows:
+        if isinstance(raw_row, dict) and raw_row.get("criterion_id") not in expected:
+            continue  # A legacy full response cannot replace already frozen rows.
         try:
             row = RubricBreakdown.model_validate(raw_row)
         except Exception as error:
@@ -51,14 +54,17 @@ def _validate_candidate_rows(raw, request):
             statuses[row_id_of(raw_row)] = {"status": status, "reason": f"{type(error).__name__}: {error}"}
             continue
         try:
+            row_atom_ids = set(seen_atom_ids)
             row.validate_against_parent(expected[row.criterion_id], contexts,
-                                        request.checkpoint, seen_atom_ids)
+                                        request.checkpoint, row_atom_ids)
         except Exception as error:
             statuses[row.criterion_id] = {"status": SCHEMA_INVALID, "reason": f"{type(error).__name__}: {error}"}
             continue
         rows[row.criterion_id] = row
+        seen_atom_ids = row_atom_ids
     for parent_id in expected:
-        statuses.setdefault(parent_id, {"status": SCHEMA_INVALID, "reason": "candidate omitted this rubric"})
+        statuses.setdefault(parent_id, {"status": SCHEMA_INVALID,
+            "reason": "OMITTED_REQUIREMENT: candidate omitted this pending parent"})
     return rows, statuses
 
 
@@ -72,6 +78,8 @@ def _validate_review_rows(raw_review, request, rows):
     parents = {r.id: r for r in request.rubrics}
     atoms = {r.criterion_id: {a.id for a in r.atoms} for r in rows.values()}
     review_rows = {row.criterion_id: row for row in review.rubrics}
+    if len(review_rows) != len(review.rubrics):
+        raise ValueError("semantic review parent IDs must be unique")
     issues_by_parent = {}
     for row in review.rubrics:
         if row.criterion_id not in parents:
@@ -91,16 +99,34 @@ def _validate_review_rows(raw_review, request, rows):
 async def decompose_rubrics(
     request: DecompositionRequest | dict, destination: Path, *,
     harness_id: str = DEFAULT_HARNESS, timeout: int = 300, max_attempts: int = 2,
-    model_call=None,
+    model_call=None, resume_specification: dict | None = None,
 ) -> dict:
     request = DecompositionRequest.model_validate(request)
     if max_attempts < 1 or timeout < 1:
         raise ValueError("max_attempts and timeout must be positive")
+    payload = request.model_dump(mode="json")
+    frozen, resume_hash = {}, None
+    if resume_specification is not None:
+        from app.services.rubric_specification import validate_rubric_specification, specification_hash
+        previous = validate_rubric_specification(resume_specification)
+        if previous["input"] != payload or previous["harness"] != harness_id:
+            raise ValueError("Resume specification must have the same complete input and harness")
+        reviews = {row["criterion_id"]: row for row in previous["semantic_review"]["rubrics"]}
+        previous_status = {row["criterion_id"]: row for row in previous.get("parent_status", [])}
+        resume_hash = specification_hash(previous)
+        for row in previous["detailed_rubrics"]["rubrics"]:
+            cid = row["criterion_id"]
+            frozen[cid] = {"row": RubricBreakdown.model_validate(row),
+                           "review_row": RubricReview.model_validate(reviews[cid]),
+                           "attempt": previous_status.get(cid, {}).get("attempt", previous.get("attempt", 1))}
+        if len(frozen) == len(request.rubrics):
+            raise ValueError("Resume specification is already fully published")
     destination = Path(destination).resolve()
     destination.mkdir(parents=True, exist_ok=False)
     model_call = model_call or invoke_json
-    payload = request.model_dump(mode="json")
     write_json(destination / "input.json", payload)
+    if resume_hash is not None:
+        write_json(destination / "resume-specification.json", previous)
     (destination / "prompt.txt").write_text(PROMPT, encoding="utf-8")
     (destination / "review_prompt.txt").write_text(REVIEW_PROMPT, encoding="utf-8")
     (destination / "revise_prompt.txt").write_text(REVISE_PROMPT, encoding="utf-8")
@@ -111,7 +137,7 @@ async def decompose_rubrics(
     # review is frozen at its first success and never re-rolled; failing parents keep
     # revising. The final artifact publishes every frozen parent, so one bad parent no
     # longer masks its siblings (golden20-pipeline-repair-plan #1).
-    frozen = {}       # criterion_id -> {"row", "review_row", "attempt"}
+    inherited_ids = set(frozen)
     last_state = {}   # criterion_id -> {"status", "reason"} from the latest attempt
     feedback = []
     last_rejection = None  # (rejected candidate dict, review response dict) for revision
@@ -131,25 +157,52 @@ async def decompose_rubrics(
             issues_subset = [row for row in prev_review.get("rubrics", [])
                              if isinstance(row, dict)
                              and row.get("criterion_id") in {p.id for p in pending}]
+            supplied_ids = {row.get("criterion_id") for row in prev_subset["rubrics"]}
+            for parent in pending:
+                if parent.id not in supplied_ids:
+                    issues_subset.append({"criterion_id": parent.id, "issues": [{
+                        "kind": "OMITTED_REQUIREMENT", "atom_ids": [], "source_quote": parent.text,
+                        "explanation": "The candidate omitted this entire pending parent; add its complete breakdown.",
+                        "counterexample": "The original parent is declared but has no candidate row."}]})
             write_json(work / "request.json", {"original_request": payload,
                                                "candidate": prev_subset,
-                                               "review_issues": issues_subset})
+                                               "review_issues": issues_subset,
+                                               "pending_parent_ids": [p.id for p in pending]})
             call_prompt, call_name, revision_attempt = REVISE_PROMPT, "revision", True
         else:
-            write_json(work / "request.json", {**payload, "validation_feedback": feedback})
+            material = {**payload, "validation_feedback": feedback}
+            if resume_hash is not None:
+                material.update(rubrics=[p.model_dump(mode="json") for p in pending],
+                                original_request=payload, frozen_parent_ids=sorted(frozen))
+            write_json(work / "request.json", material)
             call_prompt, call_name, revision_attempt = PROMPT, "decomposition", False
         write_json(work / "schema.json", schema)
         attempt_failed_parents = False
+        phase = "generation_call"
         try:
             raw = await model_call(work, call_prompt, call_name, harness_id, timeout, data_only=True)
             write_json(work / "response.json", raw)
-            rows, statuses = _validate_candidate_rows(raw, request)
+            phase = "candidate_validation"
+            rows, statuses = _validate_candidate_rows(
+                raw, request, required_ids={p.id for p in pending},
+                reserved_atom_ids={a.id for saved in frozen.values() for a in saved["row"].atoms})
+            if not rows:
+                last_state = statuses
+                detail = {"error": "no_valid_pending_rows", "parent_status": statuses}
+                write_json(work / "invalid.json", detail)
+                feedback.append(detail)
+                last_rejection = None
+                continue
             review_work = work / "review"
             review_work.mkdir()
-            write_json(review_work / "request.json", {"original_request": payload, "candidate": raw})
+            write_json(review_work / "request.json", {"original_request": payload,
+                "candidate": {"checkpoint": request.checkpoint,
+                              "rubrics": [row.model_dump(mode="json") for row in rows.values()]}})
             write_json(review_work / "schema.json", review_schema)
+            phase = "review_call"
             review_raw = await model_call(review_work, REVIEW_PROMPT, "review", harness_id, timeout, data_only=True)
             write_json(review_work / "response.json", review_raw)
+            phase = "review_validation"
             clean, issues_by_parent, covered = _validate_review_rows(review_raw, request, rows)
             review_rows = {row.criterion_id: row for row in SemanticReview.model_validate(review_raw).rubrics}
             last_state = {}
@@ -186,15 +239,19 @@ async def decompose_rubrics(
             detail = f"{type(error).__name__}: {error}"
             write_json(work / "invalid.json", {"error": detail})
             feedback.append(detail)
-            last_state = {p.id: {"status": OUTPUT_FORMAT_INVALID if "validation" in type(error).__name__.lower()
-                                 else INFRA_FAILED, "reason": detail}
+            status = (SCHEMA_INVALID if phase == "candidate_validation" else
+                      REVIEW_INCOMPLETE if phase == "review_validation" else
+                      OUTPUT_FORMAT_INVALID if isinstance(error, InvalidAttempt) or
+                      "validation" in type(error).__name__.lower() else INFRA_FAILED)
+            last_state = {p.id: {"status": status, "reason": detail}
                           for p in request.rubrics if p.id not in frozen}
             continue
     parent_status = []
     for parent in request.rubrics:
         if parent.id in frozen:
             parent_status.append({"criterion_id": parent.id, "status": PUBLISHED,
-                                  "attempt": frozen[parent.id]["attempt"]})
+                                  "attempt": frozen[parent.id]["attempt"],
+                                  **({"inherited_from_sha256": resume_hash} if parent.id in inherited_ids else {})})
         else:
             state = last_state.get(parent.id, {"status": INFRA_FAILED, "reason": "no attempt recorded"})
             parent_status.append({"criterion_id": parent.id, "attempts": max_attempts,
@@ -224,6 +281,8 @@ async def decompose_rubrics(
     if revision_attempt or number > 1:
         artifact["revision_prompt_sha256"] = hashlib.sha256(
             REVISE_PROMPT.encode("utf-8")).hexdigest()
+    if resume_hash is not None:
+        artifact["resumed_from_sha256"] = resume_hash
     write_json(destination / "detailed_rubrics.json", artifact)
     write_json(destination / "parent_status.json", {"parents": parent_status})
     return artifact

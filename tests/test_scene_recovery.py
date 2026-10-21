@@ -1,6 +1,7 @@
 """Saved evidence recovery uses the ordinary atomic judge without another execution."""
 import asyncio
 import copy
+import hashlib
 import json
 import shutil
 
@@ -96,6 +97,111 @@ def test_recovery_copies_exact_reviewed_evidence_and_keeps_original_unchanged(ca
     assert not (work / "invalid.json").exists()
     assert plan.scenarios[0].id == "shot"
     assert (work / "screenshots/2.png").read_bytes() == (old / "screenshots/2.png").read_bytes()
+
+
+def test_recovery_accepts_absent_legacy_empty_case_dependencies_but_rejects_changes(captured):
+    old, options = captured
+    plan = json.loads((old / "plan.json").read_text())
+    for check in plan["scenarios"][0]["atomic_checks"]:
+        check.pop("prerequisites")
+    write_json(old / "plan.json", plan)
+    reviewed = json.loads((old / "review-request.json").read_text())
+    materials = json.loads(reviewed["prompt"].split("\n", 1)[1])
+    materials["plan.json"] = plan
+    reviewed["prompt"] = "Review frozen materials.\n" + json.dumps(materials)
+    write_json(old / "review-request.json", reviewed)
+    runtime = json.loads((old / "runtime.json").read_text())
+    check = runtime[0]["atomic_checks"][0]
+    check.pop("prerequisites")
+    write_json(old / "runtime.json", runtime)
+    validate_recovery(old, **options)
+    check["prerequisites"] = [{"atom_id": "invented", "case_id": "default"}]
+    write_json(old / "runtime.json", runtime)
+    with pytest.raises(InvalidAttempt, match="bindings changed"):
+        validate_recovery(old, **options)
+
+
+def test_judgment_capacity_recovery_requires_complete_capture_and_never_reexecutes(captured, tmp_path, monkeypatch):
+    old, options = captured
+    (old / "cleanup.json").unlink()
+    runtime = json.loads((old / "runtime.json").read_text())
+    runtime[0].pop("cleanup_errors")
+    write_json(old / "runtime.json", runtime)
+    write_json(old / "invalid.json", {"error": "invalid_scene_attempt: source/evidence bundle exceeds the model input character budget",
+                                       "result_updated": False})
+    (old / "judgment-attempts/001").mkdir(parents=True)
+    write_json(old / "judgment-attempts/001/host-request.json", {"prompt": "preserved partial batch history"})
+    hashes = _file_hashes(old)
+    async def never_execute(*args, **kwargs):
+        pytest.fail("Complete capture must not be executed again after a capacity failure")
+    async def model(work, prompt, name, *args):
+        assert name == "judgment" and "judgment input exceeded the character budget" in prompt
+        value = verdict(options["rubric_specification"])
+        value["scenarios"][0]["checks"][0]["evidence_refs"][0]["event_index"] = 2
+        return value
+    monkeypatch.setattr("app.services.scene_harness.execute_plan", never_execute)
+    results, meta = asyncio.run(evaluate_scenes(**options, destination=tmp_path / "recovered",
+                                              recovery_from=old, model_call=model))
+    assert results[0]["scene_status"] == "PASS"
+    assert meta["recovered_from"] == str(old)
+    recovered = tmp_path / "recovered" / meta["directory"]
+    assert (recovered / "recovery-source-judgment-attempts/001/host-request.json").is_file()
+    assert (recovered / "judgment-attempts/001/parsed-verdict.json").is_file()
+    assert _file_hashes(old) == hashes
+    runtime[0]["events"].pop()
+    write_json(old / "runtime.json", runtime)
+    with pytest.raises(InvalidAttempt, match="incomplete"):
+        validate_recovery(old, **options)
+
+
+@pytest.mark.parametrize("defect", [None, "receipt", "running", "missing_image", "incomplete", "review", "rejected"])
+def test_interrupted_judgment_requires_receipt_and_complete_reviewed_capture(captured, tmp_path, monkeypatch, defect):
+    old, options = captured
+    (old / "invalid.json").unlink()
+    (old / "cleanup.json").unlink()
+    runtime = json.loads((old / "runtime.json").read_text())
+    runtime[0]["cleanup_errors"] = []
+    if defect == "incomplete":
+        runtime[0]["events"].pop()
+    write_json(old / "runtime.json", runtime)
+    write_json(old / "judgment-001-request.json", {"prompt": "interrupted batch"})
+    write_json(old / "judgment-001.json", {"unvalidated_partial": True})
+    if defect == "missing_image":
+        (old / "screenshots/2.png").unlink()
+    elif defect == "review":
+        write_json(old / "review.json", {"approved": False, "issues": ["bad plan"]})
+    elif defect == "rejected":
+        write_json(old / "invalid.json", {"error": "adapter rejected", "result_updated": False})
+    receipt = tmp_path / "interruption.json"
+    hashes = _file_hashes(old)
+    write_json(receipt, {"status": "interrupted_during_judgment", "worker_stopped": defect != "running",
+                         "source_attempt": str(old), "source_file_sha256": {} if defect == "receipt" else hashes,
+                         "reason": "Host disk exhausted; worker no longer exists."})
+    with pytest.raises(InvalidAttempt):
+        validate_recovery(old, **options)
+    if defect is not None:
+        with pytest.raises(InvalidAttempt):
+            validate_recovery(old, **options, interruption_record=receipt)
+        return
+
+    async def never_execute(*args, **kwargs):
+        pytest.fail("A complete interrupted capture must not execute the game again")
+
+    async def model(work, prompt, name, *args):
+        assert name == "judgment" and "judging worker stopped" in prompt
+        assert not list(work.glob("judgment*.json"))
+        assert (work / "recovery-source-judgment-files/judgment-001.json").is_file()
+        value = verdict(options["rubric_specification"])
+        value["scenarios"][0]["checks"][0]["evidence_refs"][0]["event_index"] = 2
+        return value
+
+    monkeypatch.setattr("app.services.scene_harness.execute_plan", never_execute)
+    results, meta = asyncio.run(evaluate_scenes(**options, destination=tmp_path / "recovered-interruption",
+        recovery_from=old, recovery_interruption_record=receipt, model_call=model))
+    assert results[0]["scene_status"] == "PASS"
+    assert _file_hashes(old) == hashes
+    proof = json.loads((tmp_path / "recovered-interruption" / meta["directory"] / "recovery.json").read_text())
+    assert proof["interruption_record_sha256"] == hashlib.sha256(receipt.read_bytes()).hexdigest()
 
 
 @pytest.mark.parametrize("defect", [
@@ -219,7 +325,7 @@ def require_event_contract(captured):
 def test_atomic_judgment_repairs_only_verdict_and_archives_each_call(captured, tmp_path, monkeypatch, correction):
     require_event_contract(captured)
     old, options = captured
-    hashes, calls = _file_hashes(old), []
+    hashes, calls, prior_verdicts = _file_hashes(old), [], []
     async def never_execute(*args, **kwargs):
         raise AssertionError("verdict repair must not re-execute or rebuild")
 
@@ -230,10 +336,16 @@ def test_atomic_judgment_repairs_only_verdict_and_archives_each_call(captured, t
         assert not [path for path in work.glob("judgment*") if path.is_file()]
         if call > 1:
             assert "Missing contract evidence kinds: event" in prompt
-            assert '"previous_judgment"' in prompt and "not a request for PASS" in prompt
+            assert '"previous_judgment"' not in prompt and "not a request for PASS" in prompt
+            feedback = json.loads(prompt.splitlines()[-1])
+            assert feedback['previous_judgment_sha256'] == hashlib.sha256(json.dumps(
+                prior_verdicts[-1], sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+            assert len(prompt) < 20000 and 'retained-verdict-marker-' not in prompt
         value = verdict(options["rubric_specification"])
         check = value["scenarios"][0]["checks"][0]
         check["evidence_refs"] = [{"kind": "state", "event_index": 2}]
+        if call == 1:
+            check["reasoning"] = 'retained-verdict-marker-' * 5000
         if call > 1 and correction == "PASS":
             check["evidence_refs"].append({"kind": "event", "event_index": 2})
         elif call > 1 and correction == "UNKNOWN":
@@ -241,6 +353,7 @@ def test_atomic_judgment_repairs_only_verdict_and_archives_each_call(captured, t
                          reasoning="The saved observation does not establish the required native event.")
         elif correction == "invalid":
             value = {"valid": False, "issues": ["adapter invalid"], "scenarios": []}
+        prior_verdicts.append(copy.deepcopy(value))
         write_json(work / "judgment-request.json", {"prompt": prompt})
         # Include an unnormalized reply and a batch output to verify byte preservation.
         (work / "judgment.json").write_text("```json\n" + json.dumps(value) + "\n```", encoding="utf-8")

@@ -42,6 +42,147 @@ def review_data():
     return {"rubrics": [{"criterion_id": "r1", "issues": []}]}
 
 
+def test_omitted_parent_does_not_discard_reviewable_sibling_and_is_targeted_next(tmp_path):
+    request = request_data()
+    request["rubrics"].append({**request["rubrics"][0], "id": "r2"})
+    first = response_data()
+    second = json.loads(json.dumps(first["rubrics"][0]).replace("r1", "r2"))
+    calls = []
+    async def model(work, prompt, name, *args, **kwargs):
+        calls.append(name)
+        data = json.loads((work / "request.json").read_text())
+        if name == "decomposition":
+            return first
+        if name == "revision":
+            assert data["pending_parent_ids"] == ["r2"]
+            assert data["candidate"]["rubrics"] == []
+            issue = data["review_issues"][0]
+            assert issue["criterion_id"] == "r2" and issue["issues"][0]["kind"] == "OMITTED_REQUIREMENT"
+            return {"checkpoint": 2, "rubrics": [second]}
+        ids = [row["criterion_id"] for row in data["candidate"]["rubrics"]]
+        assert len(ids) == 1
+        return {"rubrics": [{"criterion_id": ids[0], "issues": []}]}
+    result = asyncio.run(decompose_rubrics(request, tmp_path / "out", max_attempts=2, model_call=model))
+    assert result["publication"] == "full"
+    assert result["detailed_rubrics"]["rubrics"] == [first["rubrics"][0], second]
+    assert calls == ["decomposition", "review", "revision", "review"]
+
+
+def test_empty_candidate_is_schema_omission_not_infrastructure_failure(tmp_path):
+    async def model(*args, **kwargs):
+        return {"checkpoint": 2, "rubrics": []}
+    with pytest.raises(InvalidDecomposition):
+        asyncio.run(decompose_rubrics(request_data(), tmp_path / "out", max_attempts=1, model_call=model))
+    status = json.loads((tmp_path / "out/parent_status.json").read_text())["parents"][0]
+    assert status["status"] == "SCHEMA_INVALID" and "OMITTED_REQUIREMENT" in status["reason"]
+
+
+@pytest.mark.parametrize("revision_scope", ["pending", "full", "missing", "extra", "duplicate", "collision"])
+def test_targeted_revision_only_requires_pending_parents_and_preserves_frozen_rows(tmp_path, revision_scope):
+    request = request_data()
+    request["rubrics"].append({**request["rubrics"][0], "id": "r2"})
+    first = response_data()
+    second_row = json.loads(json.dumps(first["rubrics"][0]).replace("r1", "r2"))
+    first["rubrics"].append(second_row)
+
+    async def model(work, prompt, name, harness, timeout, **kwargs):
+        if name == "decomposition":
+            return copy.deepcopy(first)
+        if name == "revision":
+            material = json.loads((work / "request.json").read_text())
+            assert [r["criterion_id"] for r in material["candidate"]["rubrics"]] == ["r2"]
+            rows = [copy.deepcopy(second_row)]
+            if revision_scope == "full":
+                altered_frozen = copy.deepcopy(first["rubrics"][0])
+                altered_frozen["atoms"][0]["contract"]["expected"] = "Must not replace first-published row"
+                rows.insert(0, altered_frozen)
+            elif revision_scope == "missing":
+                rows = []
+            elif revision_scope == "extra":
+                rows.append(json.loads(json.dumps(second_row).replace("r2", "r3")))
+            elif revision_scope == "duplicate":
+                rows.append(copy.deepcopy(second_row))
+            elif revision_scope == "collision":
+                rows[0]["atoms"][0]["id"] = "r1.a1"
+            return {"checkpoint": request["checkpoint"], "rubrics": rows}
+        if work.parent.name == "attempt-01":
+            return {"rubrics": [{"criterion_id": "r1", "issues": []}, {
+                "criterion_id": "r2", "issues": [{"kind": "WEAKENED_REQUIREMENT", "atom_ids": ["r2.a1"],
+                "source_quote": "发射1颗子弹", "explanation": "Test rejection", "counterexample": "Test counterexample"}]}]}
+        return {"rubrics": [{"criterion_id": "r2", "issues": []}]}
+
+    artifact = asyncio.run(decompose_rubrics(request, tmp_path / "out", max_attempts=2, model_call=model))
+    assert artifact["detailed_rubrics"]["rubrics"][0] == first["rubrics"][0]
+    assert artifact["publication"] == ("full" if revision_scope in {"pending", "full"} else "partial")
+    assert len(artifact["detailed_rubrics"]["rubrics"]) == (2 if artifact["publication"] == "full" else 1)
+
+
+def test_conflicting_duplicate_semantic_reviews_cannot_hide_a_rejection(tmp_path):
+    async def model(work, prompt, name, harness, timeout, **kwargs):
+        if name != "review":
+            return response_data()
+        return {"rubrics": [{"criterion_id": "r1", "issues": [{
+            "kind": "WEAKENED_REQUIREMENT", "atom_ids": ["r1.a1"], "source_quote": "发射1颗子弹",
+            "explanation": "Rejected", "counterexample": "Wrong count"}]},
+            {"criterion_id": "r1", "issues": []}]}
+
+    with pytest.raises(InvalidDecomposition):
+        asyncio.run(decompose_rubrics(request_data(), tmp_path / "out", max_attempts=1, model_call=model))
+
+
+@pytest.mark.parametrize("change", [None, "input", "harness", "invalid_review", "already_full"])
+def test_resume_partial_specification_preserves_published_parents_and_context(tmp_path, change):
+    from app.services.rubric_specification import specification_hash, validate_rubric_specification
+    from test_rubric_specification import specification
+
+    previous = specification()
+    previous["input"]["rubrics"].append({**previous["input"]["rubrics"][0], "id": "r2"})
+    previous["parent_status"] = [{"criterion_id": "r1", "status": "PUBLISHED", "attempt": 1}]
+    previous["attempt"] = 3
+    request = copy.deepcopy(previous["input"])
+    harness = previous["harness"]
+    if change == "input":
+        request["task_prompt"] += " Changed"
+    elif change == "harness":
+        harness = "different-harness"
+    elif change == "invalid_review":
+        previous["semantic_review"]["rubrics"] = []
+    elif change == "already_full":
+        previous["input"]["rubrics"].pop()
+        request = copy.deepcopy(previous["input"])
+    before = copy.deepcopy(previous)
+    calls = []
+
+    async def model(work, prompt, name, *args, **kwargs):
+        calls.append(name)
+        if name == "review":
+            return {"rubrics": [{"criterion_id": "r2", "issues": []}]}
+        material = json.loads((work / "request.json").read_text())
+        assert [r["id"] for r in material["rubrics"]] == ["r2"]
+        assert material["original_request"] == request
+        assert material["frozen_parent_ids"] == ["r1"]
+        row = json.loads(json.dumps(response_data()["rubrics"][0]).replace("r1", "r2"))
+        return {"checkpoint": request["checkpoint"], "rubrics": [row]}
+
+    if change is not None:
+        with pytest.raises(ValueError):
+            asyncio.run(decompose_rubrics(request, tmp_path / "out", harness_id=harness,
+                        resume_specification=previous, model_call=model))
+        assert not calls and not (tmp_path / "out").exists()
+    else:
+        result = asyncio.run(decompose_rubrics(request, tmp_path / "out", harness_id=harness,
+                            resume_specification=previous, model_call=model))
+        assert calls == ["decomposition", "review"]
+        assert result["publication"] == "full"
+        assert result["detailed_rubrics"]["rubrics"][0] == previous["detailed_rubrics"]["rubrics"][0]
+        assert result["semantic_review"]["rubrics"][0] == previous["semantic_review"]["rubrics"][0]
+        assert result["resumed_from_sha256"] == specification_hash(previous)
+        assert result["parent_status"][0]["attempt"] == 1
+        assert result["parent_status"][0]["inherited_from_sha256"] == specification_hash(previous)
+        validate_rubric_specification(result)
+    assert previous == before
+
+
 def test_llm_output_preserved_and_only_request_data_supplied(tmp_path):
     raw = response_data()
     calls = []
@@ -272,6 +413,32 @@ def test_invalid_or_rejected_review_never_publishes(tmp_path, failure):
         asyncio.run(decompose_rubrics(request_data(), tmp_path / "out", model_call=model))
     assert not (tmp_path / "out/detailed_rubrics.json").exists()
     assert len(list((tmp_path / "out").glob("attempt-*/invalid.json"))) == 2
+
+
+@pytest.mark.parametrize("failure,status", [("unknown_parent", "SCHEMA_INVALID"),
+    ("duplicate_parent", "SCHEMA_INVALID"), ("review_quote", "REVIEW_INCOMPLETE"),
+    ("non_json", "OUTPUT_FORMAT_INVALID"), ("timeout", "INFRA_FAILED")])
+def test_output_and_review_defects_are_distinguished_from_provider_failures(tmp_path, failure, status):
+    from app.services.scene_harness import InvalidAttempt
+    async def model(work, prompt, name, *args, **kwargs):
+        if name == "review":
+            return {"rubrics": [{"criterion_id": "r1", "issues": [{"kind": "ADDED_REQUIREMENT",
+                "atom_ids": ["r1.a1"], "source_quote": "not the source",
+                "explanation": "bad review", "counterexample": "bad review"}]}]}
+        if failure == "non_json":
+            raise InvalidAttempt("decomposition: non-JSON response")
+        if failure == "timeout":
+            raise TimeoutError("provider timeout")
+        raw = response_data()
+        if failure == "unknown_parent":
+            raw["rubrics"][0]["criterion_id"] = "invented"
+        if failure == "duplicate_parent":
+            raw["rubrics"] *= 2
+        return raw
+    with pytest.raises(InvalidDecomposition):
+        asyncio.run(decompose_rubrics(request_data(), tmp_path / "out", model_call=model, max_attempts=1))
+    parents = json.loads((tmp_path / "out/parent_status.json").read_text())["parents"]
+    assert parents[0]["status"] == status
 
 
 @pytest.mark.parametrize("change", ["ledger_quote", "missing_mapping", "duplicate_requirement",

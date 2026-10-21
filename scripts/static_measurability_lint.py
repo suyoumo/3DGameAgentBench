@@ -8,9 +8,9 @@ browser/model money is spent. Pure structural checks on detailed_rubrics JSON
 imports nothing from the app so it runs from any checkout/branch.
 
 Rules (grounded in app/services/atomic_scene.py EVIDENCE_CAPABILITIES):
-  VIDEO_ONLY       evidence requires video; judge never receives raw video (archived
-                   only) — a VISUAL atom whose only rendered evidence is video is
-                   unmeasurable as specified.                    [HIGH]
+  VIDEO_REQUIRES_FRAMES evidence requires video; raw video is archived only, but
+                   the judge accepts timestamped rendered frame sequences. Verify
+                   acquisition coverage rather than declaring it unmeasurable. [MED]
   TEMPORAL_NO_CLOCK temporal_mode duration/interval/response_delay with
                    observation.clock unspecified — timing relation has no bound
                    clock to be measured against.                 [HIGH]
@@ -66,10 +66,7 @@ def lint_atom(atom: dict) -> list[tuple[str, str]]:
     clock, sampling = obs.get("clock"), obs.get("sampling")
 
     if "video" in kinds:
-        if atom.get("dimension") == "VISUAL" and "image" not in kinds:
-            findings.append(("VIDEO_ONLY", "VISUAL 原子仅以 video 为渲染证据；judge 只收截图，按现状不可判"))
-        else:
-            findings.append(("VIDEO_ONLY_SOFT", "evidence 含 video；如无连续截图/状态流补充则降级为 UNKNOWN"))
+        findings.append(("VIDEO_REQUIRES_FRAMES", "原始 video 不传给 judge；需采集足够的带时间戳截图序列，覆盖不足时 UNKNOWN"))
 
     tmode = tpl.get("temporal_mode")
     if tmode in ("duration", "interval") and not clock:
@@ -89,9 +86,9 @@ def lint_atom(atom: dict) -> list[tuple[str, str]]:
     return findings
 
 
-SEVERITY = {"VIDEO_ONLY": "HIGH", "TEMPORAL_NO_CLOCK": "HIGH", "THROUGHOUT_NO_STREAM": "HIGH",
+SEVERITY = {"VIDEO_REQUIRES_FRAMES": "MED", "TEMPORAL_NO_CLOCK": "HIGH", "THROUGHOUT_NO_STREAM": "HIGH",
             "SEQUENCE_NO_ALIGNMENT": "MED", "RESPONSE_DELAY_UNPROVABLE": "MED",
-            "VIDEO_ONLY_SOFT": "MED", "NO_EVIDENCE_PLAN": "LOW"}
+            "NO_EVIDENCE_PLAN": "LOW"}
 
 
 def main():

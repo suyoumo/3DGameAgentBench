@@ -217,7 +217,7 @@ uv run python scripts/decompose_rubrics.py \
 - `--output`：**新目录**；已存在会拒绝，产物永不覆盖。这是冻结纪律的一部分。
 - `--harness`：与评测管线一致时用 `codex+gpt-6-astra`。`decompose_rubrics.py` 自己的默认值不一定是 Astra，正式跑分请显式传。
 - `--timeout`：每次模型调用的超时秒数。
-- `--max-attempts`：生成 + 复核算一次 attempt，失败/被拒会重试；耗尽仍不发布规格。
+- `--max-attempts`：生成 + 复核算一次 attempt，失败/被拒会重试；耗尽时发布已通过的父项，全部失败才不发布规格。
 
 成功时脚本打印：
 
@@ -352,6 +352,18 @@ uv run python scripts/decompose_rubrics.py \
 - `open_questions[]` 是原子级待明确项（例如容差没定、角色未知）。能由原文确定的就补，原文真没有就保留，不要猜。
 - `parent_status` 在 artifact 顶层，不在 `detailed_rubrics` 里。它支持父项级发布：一个父项失败不会遮蔽同批其他父项。`publication: "partial"` 的规格可以挂载，但要在报告中保留覆盖率说明。
 
+修订轮只需输出 `pending_parent_ids` 中尚未发布的父项；完整原始请求保留为上下文。已经发布的父项不会被后续候选覆盖，重复的父项或复核记录会被拒绝。
+
+需要跨进程继续补齐 partial 规格时，向一个新的输出目录运行：
+
+```bash
+python scripts/decompose_rubrics.py --input request.json --output specs/cp4-continued \
+  --harness codex+gpt-6-astra --timeout 1500 --max-attempts 3 \
+  --resume-specification specs/cp4/detailed_rubrics.json
+```
+
+继续拆分要求完整 input 与 harness 相同，只生成、复核尚未发布的父项，并原封保留此前通过的父项及复核记录。新产物用 `resumed_from_sha256`、父项的 `inherited_from_sha256` 和归档的 `resume-specification.json` 记录继承关系。它是一个新规格版本；不要替换正在评分任务挂载的旧规格，五模型比较须统一切换版本。
+
 ### 4.4 冻结前校验与静态体检
 
 **校验规格**：挂到评测任务时，`validate_rubric_specification` 会检查：
@@ -360,7 +372,7 @@ uv run python scripts/decompose_rubrics.py \
 - 有 `prompt_sha256`、`review_prompt_sha256`，且格式正确；
 - `semantic_review` 没有未解决的拒绝项；
 - `input` 与本次 checkpoint/history 完全一致；
-- criteria 必须覆盖冻结 `input` 里的全部父项（partial 规格也要保留未发布的父项，评测时记为 `SPEC_UNAVAILABLE`）；每个已发布父项的 id、文本、权重一致；
+- criteria 必须精确覆盖冻结 `input` 里的全部父项（partial 规格也要保留未发布的父项，评测时记为 `SPEC_UNAVAILABLE`）；每个父项的 id、文本、权重一致；
 - `task_prompt` 与冻结输入一致。
 
 **静态可判性体检**（零成本，不调模型、不开浏览器）：
@@ -375,12 +387,11 @@ python3 scripts/static_measurability_lint.py \
 
 | 规则 | 严重度 | 含义 |
 |---|---|---|
-| `VIDEO_ONLY` | HIGH | VISUAL 原子只以 video 为渲染证据，而 judge 只收截图，按现状不可判 |
+| `VIDEO_REQUIRES_FRAMES` | MED | 原始 video 不传给 judge；需要足够的带时间戳截图序列，采集覆盖不足时 UNKNOWN |
 | `TEMPORAL_NO_CLOCK` | HIGH | duration/interval/response_delay 没有可绑定的时钟 |
 | `THROUGHOUT_NO_STREAM` | HIGH | `throughout=true` 却没有采样或事件流，首尾快照证明不了区间内部 |
 | `SEQUENCE_NO_ALIGNMENT` | MED | sequence 没有采样/事件，顺序建立不了 |
 | `RESPONSE_DELAY_UNPROVABLE` | MED | response_delay 只对页面加载可证，动作触发型不可推断 |
-| `VIDEO_ONLY_SOFT` | MED | evidence 含 video 但有其他证据补充，可能降级 UNKNOWN |
 | `NO_EVIDENCE_PLAN` | LOW | evidence 没有具体获取计划 |
 
 处理原则：HIGH 发现不阻断冻结，但必须写进规格元数据/报告；能改原文契约的改原文后重新拆分，不能改的接受已知 UNKNOWN 并保留原因。不要用“补一张截图”之类的假证据掩盖不可判。

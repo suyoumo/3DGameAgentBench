@@ -11,6 +11,8 @@
 
 ## 1. 全流程
 
+新增前置入口：原始评分点逐条体检 → 仅据题面生成 public 并独立复核 → 五候选匿名产物启发 hidden 并独立复核 → 能力缺口检查 → 下面的原子拆分。hidden默认仅最终轮执行，public/hidden分账；旧分数不覆盖。命令和边界见 [Public / hidden 设计流程](rubric-design-public-hidden-zh.md)。
+
 ```
 ┌─ 数据底盘（3DGameAgentBench_DataSet 分工包，131 题）
 │    每题：prompts/round-NN.md（归一化原始输入）+ 评分表_增强版.json（1040 轮 / 9235 点）
@@ -44,6 +46,7 @@
 | 步骤 | 命令 | 前置 |
 |---|---|---|
 | 挖掘新点 | `python3 scripts/mine_new_points.py <KEY> --dataset-root <分工包>` | 评审轨迹在题目录 |
+| 原始点体检 + public/hidden设计 | `scripts/design_rubrics.py --input <design-request> --output <new-dir>` | 完整逐轮题面；可选原表及五候选匿名证据 |
 | 单 CP 拆分 | `scripts/decompose_rubrics.py --input <request.json> --output <dir> --harness codex+gpt-6-astra --timeout 1500 --max-attempts 5` | request = {checkpoint, task_prompt, rubrics, history} |
 | 批量拆分 | `rubric-probe/bulk_optimize.py`（读增强表自动生成 request，3 并发，断点续跑） | 增强表完整（131 题已达标） |
 | 实机评分（网页单 CP） | Arena → New Eval → 评测已有游戏 → 勾"拆分评分点后评测"（图解 PDF） | 服务已起 |
@@ -51,6 +54,8 @@
 | 静态体检 | `scripts/static_measurability_lint.py <规格或accepted_rubrics>` | 无（零成本） |
 
 环境：codex 走 compass 网关时服务与 CLI 均需 `ARENA_CODEX_BASE_URL=http://compass.llm.shopee.io/compass-api/v1`。
+
+本工作树未找到旧文档引用的 `scripts/mine_new_points.py`，不要把该旧命令当作已验证入口；新设计入口独立可用，见上文。新设计导出的拆分请求应带 `--design <design.json>`，在调用模型前校验冻结哈希和已知取证缺口。
 
 ## 3. 关键机制一句话版（为什么可信）
 

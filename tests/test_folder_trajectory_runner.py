@@ -118,8 +118,9 @@ def test_checkpoint_runner_freezes_passes_contract_and_resume_does_not_redecompo
     manifest_path = checkpoint_manifest(tmp_path)
     data = runner.prepare(manifest_path)
     decomp_calls, posts, gets = [], [], []
-    async def decompose(request, destination, *, harness_id, timeout):
+    async def decompose(request, destination, *, harness_id, timeout, max_attempts):
         assert harness_id == runner.ASTRA_HARNESS
+        assert max_attempts == 3
         decomp_calls.append(request["checkpoint"])
         destination.mkdir(parents=True)
         artifact = artifact_for(request)

@@ -72,7 +72,7 @@ _INFRA_PATTERNS: list[tuple[str, str]] = [
               r"|too many requests|429 (too many|error)|http 429|额度(不足|用尽)|配额(不足|超限)"
               r"|credit usage limit|upgrade your subscription|reached your .{0,20}limit"),
     ("stream_idle", r"model stream idle timeout|ModelStreamIdleTimeoutError|ETIMEDOUT"
-                    r"|first payload timeout"),
+                    r"|first payload timeout|idle timeout waiting for SSE"),
     ("service", r"custom model service error|service error|internal server error|500 internal"
                 r"|upstream (error|timeout)|model service unavailable|service unavailable"
                 r"|bad gateway|http 50[023]\b|50[023] (internal|bad gateway|service unavailable)"),
@@ -86,7 +86,14 @@ def detect_infra_failure(text: str | None) -> tuple[str, str] | None:
     """
     if not text:
         return None
-    haystack = text[-20000:]
+    # Codex's optional plugin catalogue can return 401 while inference uses a
+    # healthy, separate provider. That startup warning must not stop all retries
+    # as a non-retryable model-auth failure (observed in T068 owner-check logs).
+    haystack = "\n".join(
+        line for line in text[-20000:].splitlines()
+        if not ("WARN" in line and "codex_core_plugins::manager" in line
+                and "failed to warm featured plugin ids cache" in line)
+    )
     for kind, pattern in _INFRA_PATTERNS:
         m = re.search(pattern, haystack, re.IGNORECASE)
         if m:
@@ -164,10 +171,10 @@ def score_run(criteria: list[dict], results: list[dict]) -> tuple[ScoreOutcome, 
 
     rows, duplicates, unknown = dedupe_results(criteria, results)
 
-    if results and all(r.get("evidence_type") in {"scene_harness", "undiscover"} for r in results):
+    if results and all(r.get("evidence_type") in {"scene_harness", "undiscover", "spec_unavailable"} for r in results):
         if duplicates or unknown or len(rows) != declared:
             raise JudgeUnmeasurable("partial_verdict", "Scene evaluation must cover every original rubric exactly once")
-        measured = [r for r in rows if r["evidence_type"] != "undiscover"]
+        measured = [r for r in rows if r["evidence_type"] == "scene_harness"]
         weights = {c["id"]: float(c.get("weight", 1)) for c in criteria}
         import math
         if any(not math.isfinite(w) or w <= 0 for w in weights.values()):
@@ -176,7 +183,7 @@ def score_run(criteria: list[dict], results: list[dict]) -> tuple[ScoreOutcome, 
         earned = sum(weights[r["criterion_id"]] for r in measured if r["passed"])
         return ScoreOutcome(score=earned / total if total else None,
                             passed=sum(r["passed"] for r in measured), judged=len(measured), declared=declared,
-                            not_evaluated=[r["criterion_id"] for r in rows if r["evidence_type"] == "undiscover"]), rows
+                            not_evaluated=[r["criterion_id"] for r in rows if r["evidence_type"] != "scene_harness"]), rows
 
     judged_rows = [r for r in rows if r.get("evidence_type") != EVIDENCE_NOT_EVALUATED]
     not_evaluated = [r["criterion_id"] for r in rows if r.get("evidence_type") == EVIDENCE_NOT_EVALUATED]

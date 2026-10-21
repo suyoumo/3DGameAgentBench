@@ -12,7 +12,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-sys.path.insert(0, "/Users/yuanhang.xiao/Desktop/deepseek_augument/threejs-arena-probe")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.services.rubric_decomposition import decompose_rubrics
 from app.services.rubric_specification import validate_rubric_specification, specification_hash
 
@@ -109,11 +109,16 @@ async def main():
         validate_rubric_specification(artifact, criteria[:1] + [criteria[2]], prompt=PROMPT)
         raise AssertionError("missing published parent must be rejected")
     except ValueError as e:
-        assert "cover every published" in str(e), e
+        assert "original parent rubrics" in str(e), e
     print("✅ 父项级发布单测通过：partial 规格发布 p1+p2，p3=SEMANTIC_REJECTED；超集 criteria 挂载通过")
     print("   parent_status:", json.dumps(artifact["parent_status"], ensure_ascii=False))
     print("   spec hash:", specification_hash(artifact)[:16], "| attempts:", CALLS["n"], "次模型调用")
     shutil.rmtree(tmp.parent, ignore_errors=True)
+
+
+def test_parent_level_publication():
+    CALLS["n"] = 0
+    asyncio.run(main())
 
 
 if __name__ == "__main__":
