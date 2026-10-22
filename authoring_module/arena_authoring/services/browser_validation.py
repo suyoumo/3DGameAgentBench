@@ -7,6 +7,7 @@ root and an entry path, and returns bounded evidence.
 """
 
 import asyncio
+from contextlib import asynccontextmanager
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -19,6 +20,11 @@ from pathlib import Path
 from arena_authoring.config import settings
 from arena_authoring.services.browser import browser_launch_args
 
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
 EVIDENCE_TEXT_CAP = 800
 # A launch can time out under transient machine load while the product under
 # validation is fine (three concurrent batches once starved Chrome for the
@@ -30,6 +36,8 @@ EVIDENCE_TEXT_CAP = 800
 LAUNCH_RETRY_ATTEMPTS = 3
 LAUNCH_TIMEOUT_SECONDS = 60
 LAUNCH_RETRY_BASE_DELAY_SECONDS = 10
+BROWSER_CLOSED_RETRY_ATTEMPTS = 3
+BROWSER_CLOSED_RETRY_BASE_DELAY_SECONDS = 2
 DEFAULT_BROWSER_EXECUTABLES = (
     Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
     Path("/Applications/Chromium.app/Contents/MacOS/Chromium"),
@@ -124,6 +132,31 @@ def _is_launch_timeout(error: Exception) -> bool:
     return "BrowserType.launch" in message and "Timeout" in message
 
 
+def _is_browser_closed(error: Exception) -> bool:
+    message = str(error).lower()
+    return (
+        "target page, context or browser has been closed" in message
+        or "browser has been closed" in message
+    )
+
+
+@asynccontextmanager
+async def _browser_validation_slot():
+    """Serialize GPU-backed Chrome validation across import processes."""
+    if fcntl is None:
+        yield
+        return
+    lock_path = settings.data_dir.expanduser().resolve() / "browser-validation.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = lock_path.open("a+b")
+    try:
+        await asyncio.to_thread(fcntl.flock, handle.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        await asyncio.to_thread(fcntl.flock, handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
+
+
 async def _launch_browser_with_retry(playwright: object, browser_executable: str):
     """Launch Chrome, retrying only launch-time timeout failures."""
     for attempt in range(LAUNCH_RETRY_ATTEMPTS):
@@ -141,7 +174,7 @@ async def _launch_browser_with_retry(playwright: object, browser_executable: str
     raise AssertionError("launch retry loop must return or raise")
 
 
-async def validate_rendered_checkpoint(
+async def _validate_rendered_checkpoint_once(
     checkpoint_root: Path,
     entry_path: str,
     evidence_directory: Path,
@@ -336,8 +369,47 @@ async def validate_rendered_checkpoint(
             encoding="utf-8",
         )
     if not evidence["ok"]:
+        reason = str(evidence.get("fatal") or "").strip()
+        if not reason:
+            canvas = evidence.get("canvas")
+            reason = (
+                f"canvas={canvas!r} frames={evidence.get('frames_750ms')!r} "
+                f"console_errors={evidence.get('console_errors')!r} "
+                f"page_errors={evidence.get('page_errors')!r} "
+                f"failed_requests={evidence.get('failed_requests')!r}"
+            )
         raise CheckpointValidationError(
             "browser_validation_failed",
-            f"Chrome could not verify {entry_path}; see {evidence_path.name}",
+            f"Chrome could not verify {entry_path}: {reason} (evidence: {evidence_path.name})",
         )
     return evidence
+
+
+async def validate_rendered_checkpoint(
+    checkpoint_root: Path,
+    entry_path: str,
+    evidence_directory: Path,
+    attempt_id: str,
+    *,
+    enabled: bool | None = None,
+    browser_timeout_seconds: int | None = None,
+) -> dict:
+    """Render one checkpoint without turning transient Chrome exits into model retries."""
+    if not (settings.zcode_browser_validation if enabled is None else enabled):
+        return {"ok": True, "skipped": True}
+    async with _browser_validation_slot():
+        for attempt in range(BROWSER_CLOSED_RETRY_ATTEMPTS):
+            try:
+                return await _validate_rendered_checkpoint_once(
+                    checkpoint_root,
+                    entry_path,
+                    evidence_directory,
+                    attempt_id,
+                    enabled=True,
+                    browser_timeout_seconds=browser_timeout_seconds,
+                )
+            except CheckpointValidationError as error:
+                if attempt == BROWSER_CLOSED_RETRY_ATTEMPTS - 1 or not _is_browser_closed(error):
+                    raise
+                await asyncio.sleep(BROWSER_CLOSED_RETRY_BASE_DELAY_SECONDS * (attempt + 1))
+    raise AssertionError("browser validation retry loop must return or raise")
