@@ -36,6 +36,8 @@ source/observation/image是匿名发现材料，不能当成评分结论或要�
 hidden每个父项须保留合法替代、常识依据、与public区别及最终轮仍适用的理由。
 原子requirement引用自己的hidden父项；题面只作definition/role_context。
 unresolved.source_quote可逐字来自hidden父项或已提供的题面；保留有意义但缺证据的要求。
+合法实现自由度不放unresolved；定性要求或约数保留清晰案例的原子，只有真正边界才UNKNOWN，
+不因缺数值量表取消整项，也不凭产物反推一条数值通过线。
 """ + AUTHOR_PROMPT[AUTHOR_PROMPT.index('一个atom判断'):AUTHOR_PROMPT.index('若有 previous_candidate')]
 
 AUDIT = """你是未参与生成的hidden父子评分点独立审查者。只读提供的题面、public、匿名
@@ -48,6 +50,7 @@ MERGED_PROPERTIES/ADDED_REQUIREMENT/OMITTED_REQUIREMENT/WEAKENED_REQUIREMENT/
 STRENGTHENED_REQUIREMENT。检查条件、时点、OR、证据和最小充分实验。
 合理有限验收不需证明所有可能执行；真实持续要求也不能偷换为端点。缺工具应记能力
 缺口，不能删标准或放宽规则。源码不能证明实际运动/视觉。零条hidden是合法结果。
+实现自由度不能变成未决评分项；定性/约数的边界未定不取消明确可判的要求。
 只列具体问题，不返回approved，不设置批准门；后续有界修订和实测保留开放发现。
 """
 

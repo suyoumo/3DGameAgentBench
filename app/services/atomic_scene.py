@@ -254,6 +254,12 @@ For UNKNOWN give a nonempty unknown_reason (e.g. unreachable_target, insufficien
 ambiguous_specification), and explain precisely what cannot be established. Source-proven
 absent features and actual observed violations are FAIL. Unknown role is not unknown
 behavior. Open questions must not be silently resolved with invented scoring thresholds.
+For explicitly qualitative or approximate contracts, assess clear cases using concrete
+evidence and the stated meaning; reserve UNKNOWN for material ambiguity or borderline
+measurements. Missing numeric tolerances do not automatically erase the whole requirement:
+eventual recovery after 30 seconds does not satisfy recovery about 1.5 seconds. Do not
+invent a universal cutoff, ignore the timing, or replace a quantitative contract with a
+qualitative one. Implementation freedoms not required by the contract are not failures.
 
 PASS requires the full frozen contract and case: true target identity, real trigger,
 expected result, clock/window, tolerance and required evidence. LOGIC may use genuine
