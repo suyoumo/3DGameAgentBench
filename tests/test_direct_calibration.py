@@ -124,6 +124,7 @@ def test_grouped_collection_preserves_denominator_and_isolates_failures(authored
         selected = [r['criterion_id'] for r in kwargs['rubric_specification']['detailed_rubrics']['rubrics']]
         calls.append(selected)
         assert validate_rubric_specification(kwargs['rubric_specification'])
+        assert kwargs['max_attempts'] == 2  # Shared collection keeps the one bounded adapter repair.
         assert len(kwargs['criteria']) == 2
         if group_fails and len(selected) > 1:
             raise RuntimeError('combined adapter is invalid')

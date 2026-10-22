@@ -151,7 +151,7 @@ async def calibrate_authored(specification, *, source, entry, destination, paren
                 await progress({'action': 'calibrating_group', 'parent_ids': group,
                                 'index': index, 'total': len(selected)})
                 try:
-                    group_rows, evidence = await evaluate_group(group, folder, 1)
+                    group_rows, evidence = await evaluate_group(group, folder, max_attempts)
                     shared = {key: (value, evidence) for key, value in group_rows.items()}
                 except Exception as error:
                     shared = {}
