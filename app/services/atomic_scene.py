@@ -158,6 +158,11 @@ an earlier scenario. Scenario depends_on is a legacy ALL-check scoring dependenc
 not execution order (scenarios execute in plan order in independent page contexts).
 Prefer case prerequisites; leave scenario depends_on empty unless every earlier check
 is genuinely necessary. Neither dependency form shares evidence between owners.
+In advisory_audit mode these references record acquisition dependencies, not inherited
+scores. Establish each case's actual preconditions in its own scenario. A prior test of
+the exact Game Over transition time is not necessary to assess visible terminal text
+or the actual lives after reset when this scenario reaches and observes those states.
+Do not make successful grading of another property a substitute for native preconditions.
 
 Respect API return shapes. For WebGL uniform arrays query the uniformName[i] location
 for each required element; a base-array getUniform call does not return every element.
@@ -219,6 +224,9 @@ Audit every atomic_check.prerequisites reference and scenario depends_on for act
 necessity. A shared earlier scene does not make all its checks prerequisites: e.g.
 audible parry sound is not necessary to observe a later deterministic attack sequence.
 Reject such overbroad dependencies and replace them with the specific necessary cases.
+Distinguish reaching an observed state from proving another case's entire contract.
+If the current scenario independently observes the required state, do not add a scoring
+dependency on an earlier transition's exact timing, sound or unrelated correctness.
 Audit sample_observe_js with observe_js: both must be inert reads. A smaller sample
 expression must retain every property requiring intermediate coverage; it cannot justify
 missing required evidence or stand in for rendered frames. Full observations still run
@@ -276,7 +284,12 @@ generated-code exceptions, invalid preparation, fabricated observations or repai
 test design errors invalidate the attempt (valid=false), never a game failure/UNKNOWN.
 A missing_reason must be source-grounded; never confuse inability to bind with missing
 implementation. Judge each check's own evidence independently; the host alone propagates
-declared prerequisite FAIL/UNKNOWN after judgment. Do not preemptively copy another
+declared prerequisite FAIL/UNKNOWN after judgment in legacy strict mode. In advisory_audit
+mode the host preserves independent judgments and records prerequisite results as context.
+Judge whether this case's native preconditions were actually established in its own
+evidence; if they were not and no concrete violation is established, report UNKNOWN with
+that acquisition gap. An observed reset value or rendered terminal text is not UNKNOWN
+merely because another check lacks an exact transition timestamp. Do not copy another
 check or scenario status into this check. Parent rubric weights remain unchanged. Report all scoped scenarios
 exactly once, with all their checks exactly once.
 If a runtime scenario has errors, also return runtime_errors:[{"index":0,
@@ -643,10 +656,11 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                                   for p in bindings[key].prerequisites]
             dependencies = ([scene_status[dep] for dep in scenario.depends_on]
                             + [p["status"] for p in prerequisite_cases])
-            if "FAIL" in dependencies:
+            independent = specification.get('assurance_mode') == 'advisory_audit'
+            if not independent and "FAIL" in dependencies:
                 status, unknown_reason = "FAIL", None
                 reasoning = "Necessary tested prerequisite failed. " + reasoning
-            elif status != "FAIL" and "UNKNOWN" in dependencies:
+            elif not independent and status != "FAIL" and "UNKNOWN" in dependencies:
                 status, unknown_reason = "UNKNOWN", "unknown_prerequisite"
                 reasoning = "Necessary tested prerequisite is unknown. " + reasoning
             diagnostic = {"id": f"{key[0]}/{key[1]}", "scenario_id": scenario.id,
@@ -659,6 +673,7 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                           "evidence_refs": [{"scenario_id": scenario.id, **ref} for ref in refs]}
             if dependencies:
                 diagnostic.update(observed_status=observed_status,
+                                  dependency_policy=('own_evidence' if independent else 'legacy_propagation'),
                                   prerequisite_cases=prerequisite_cases,
                                   prerequisite_scenarios=[{"id": dep, "status": scene_status[dep]}
                                                          for dep in scenario.depends_on])

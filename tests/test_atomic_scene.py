@@ -454,6 +454,38 @@ def test_case_prerequisites_require_distinct_cases_in_earlier_scenes(defect):
         Plan.model_validate(raw).check_coverage(criteria(spec), spec)
 
 
+@pytest.mark.parametrize('earlier_status', ['FAIL', 'UNKNOWN'])
+@pytest.mark.parametrize('own_status', ['PASS', 'FAIL', 'UNKNOWN'])
+@pytest.mark.parametrize('dependency', ['case', 'scenario'])
+def test_advisory_cases_keep_their_own_evidence_judgment(earlier_status, own_status, dependency):
+    # Reaching Game Over and observing a reset value need not prove the earlier
+    # exact transition-time contract. Conversely, missing own evidence stays unknown.
+    spec = specification(cases=['exact transition timing', 'reset value'])
+    spec['assurance_mode'] = 'advisory_audit'
+    raw = candidate(spec)
+    first = raw['scenarios'][0]
+    second = copy.deepcopy(first)
+    first['atomic_checks'] = first['atomic_checks'][:1]
+    second.update(id='reset', atomic_checks=second['atomic_checks'][1:])
+    if dependency == 'scenario':
+        second['depends_on'] = ['shot']
+    else:
+        second['atomic_checks'][0]['prerequisites'] = [{'atom_id': 'C1.a1', 'case_id': 'case-1'}]
+    raw['scenarios'].append(second)
+    judgment = verdict(spec)
+    checks = judgment['scenarios'][0]['checks']
+    for check, status in zip(checks, [earlier_status, own_status]):
+        check.update(status=status, unknown_reason='insufficient_evidence' if status == 'UNKNOWN' else None)
+    judgment['scenarios'] = [{'id': 'shot', 'checks': checks[:1]}, {'id': 'reset', 'checks': checks[1:]}]
+    runtime = records()
+    runtime.append({**copy.deepcopy(runtime[0]), 'id': 'reset'})
+    rows = aggregate_atomic(Plan.model_validate(raw), judgment, criteria(spec), spec, runtime)
+    observed = rows[0]['diagnostics'][1]
+    assert observed['status'] == own_status
+    assert observed['dependency_policy'] == 'own_evidence'
+    assert observed['prerequisite_cases'] or observed['prerequisite_scenarios']
+
+
 def test_atomic_prompt_and_checks_survive_image_batching(tmp_path, monkeypatch):
     from app.services.atomic_scene import JUDGE_PROMPT
     from app.services.scene_harness import invoke_json
