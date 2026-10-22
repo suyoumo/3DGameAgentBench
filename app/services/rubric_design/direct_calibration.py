@@ -84,7 +84,7 @@ def measurement_feedback(results, trials):
 
 async def calibrate_authored(specification, *, source, entry, destination, parent_ids=None,
                             harness_id='codex+gpt-6-astra', timeout=1500, max_attempts=2,
-                            evaluator=None, group_size=1):
+                            evaluator=None, group_size=1, record_video=True):
     spec = validate_rubric_specification(specification)
     if spec.get('assurance_mode') != 'advisory_audit':
         raise ValueError('expected the direct authoring advisory protocol')
@@ -111,7 +111,7 @@ async def calibrate_authored(specification, *, source, entry, destination, paren
         'evaluator_code_sha256': code_hashes,
         'excluded_parent_ids': [cid for cid in ids if cid not in selected],
         'harness': harness_id, 'formal_ranking_ready': False,
-        'group_size': group_size,
+        'group_size': group_size, 'record_video': record_video,
     })
     evaluate = evaluator or evaluate_scenes
     results, trials, group_failures = [], [], []
@@ -130,7 +130,7 @@ async def calibrate_authored(specification, *, source, entry, destination, paren
         rows, evidence = await evaluate(
             source=source, entry=entry, criteria=criteria, prompt=spec['input']['task_prompt'],
             destination=folder / 'evidence', harness_id=harness_id, timeout=timeout,
-            max_attempts=attempts, record_video=True, rubric_specification=view,
+            max_attempts=attempts, record_video=record_video, rubric_specification=view,
             on_step=progress)
         if digest_files(source) != source_hashes or evaluator_hashes() != code_hashes:
             raise ValueError('original game or evaluator code changed during calibration')
@@ -211,7 +211,7 @@ async def calibrate_authored(specification, *, source, entry, destination, paren
         'score_bounds': {'lower': score.passed / score.declared,
                          'upper': (score.passed + score.declared - score.judged) / score.declared},
         'results': full_results, 'trials': trials,
-        'group_size': group_size, 'group_failures': group_failures,
+        'group_size': group_size, 'group_failures': group_failures, 'record_video': record_video,
         'source_unchanged': digest_files(source) == source_hashes,
         'evaluator_unchanged': evaluator_hashes() == code_hashes,
         'note': 'Native calibration; failures and unselected parents retain the full denominator. Bounds use parent counts; direct authoring assigns equal parent weights.'}
