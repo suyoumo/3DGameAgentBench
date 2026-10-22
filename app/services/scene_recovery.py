@@ -76,7 +76,19 @@ def validate_recovery(source_attempt: Path, *, source: Path, entry: str, criteri
     raw_plan, review = _read(work, "plan.json"), _read(work, "review.json")
     plan = Plan.model_validate(raw_plan)
     plan.check_coverage(criteria, spec)
-    if review.get("approved") is not True or review.get("issues"):
+    if spec.get('assurance_mode') == 'advisory_audit':
+        from app.services.scene_advisory import adapter_findings, validate_scene_audit
+        try:
+            audit = validate_scene_audit(review, plan)
+        except ValueError as error:
+            raise InvalidAttempt(f'recovery advisory audit is invalid: {error}') from error
+        # Retain specification/measurement findings without inventing an approval
+        # vote. Recovery here requires a wholly safe, fully captured original plan.
+        if adapter_findings(audit):
+            raise InvalidAttempt('recovery advisory audit retains adapter or bridge defects')
+        if (work / 'blocked-adapter.json').is_file() and _read(work, 'blocked-adapter.json').get('cases'):
+            raise InvalidAttempt('recovery does not admit withheld adapter cases')
+    elif review.get("approved") is not True or review.get("issues"):
         raise InvalidAttempt("recovery plan has no approved independent review")
     review_prompt = _read(work, "review-request.json").get("prompt", "")
     try:

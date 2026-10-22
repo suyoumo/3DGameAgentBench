@@ -31,6 +31,7 @@ from app.config import browser_launch_args, get_harness_spec
 from app.services.folder_eval import snapshot, web_files
 from app.services.scoring import JudgeUnmeasurable
 from app.services.scene_syntax import check_inserted_javascript
+from app.services.scene_payload import compact_judgment_material, scope_judgment_material
 from app.services.frame_state_observer import (
     FRAME_STATE_JS, SOURCE_SHA256 as FRAME_STATE_SOURCE_SHA256,
     captured_frames, validate_capture as validate_frame_capture, validate_paths as validate_frame_paths,
@@ -485,7 +486,8 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             rows = [row for row in material["runtime.json"] if row["id"] in ids]
             wanted = sorted({event["screenshot"] for row in rows for event in row.get("events", [])
                              if event.get("screenshot")})
-            scoped = {**material, "runtime.json": rows, "judgment_scope": ids, "screenshot_files": wanted}
+            scoped = {**scope_judgment_material(material, ids), "judgment_scope": ids, "screenshot_files": wanted}
+            scoped = compact_judgment_material(scoped)
             chars = len(prompt + data_note + batch_note) + len(json.dumps(scoped, ensure_ascii=False, separators=(",", ":")))
             capacity.append({"scenarios": ids, "prompt_chars": chars, "images": len(wanted)})
         write_json(work / "judgment-capacity.json", {"limit": 950_000, "batches": capacity})
@@ -529,14 +531,15 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             material["judgment_scope"] = scenario_ids
             # [probe-2026-10-10] Each judge call only returns its scoped scenarios;
             # ship only their runtime rows so one batch cannot exceed the input budget.
-            material["runtime.json"] = [row for row in material["runtime.json"]
-                                        if row["id"] in set(scenario_ids)]
+            material = scope_judgment_material(material, scenario_ids)
             prompt += batch_note
         if len(images) > 100:
             raise InvalidAttempt("split evaluation: more than 100 judgment images")
         material["screenshot_files"] = [p.relative_to(work).as_posix() for p in images]
         for image in images:
             image_args.extend(["--image", str(image.resolve())])
+    if judgment_call:
+        material = compact_judgment_material(material)
     prompt += json.dumps(material, ensure_ascii=False, separators=(",", ":"))
     if len(prompt) > 950_000:
         raise InvalidAttempt("source/evidence bundle exceeds the model input character budget")
