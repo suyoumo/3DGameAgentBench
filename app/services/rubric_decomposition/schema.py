@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 VERSION = "2.0.0"
 Text = Annotated[str, Field(min_length=1)]
@@ -89,9 +89,21 @@ class Contract(Strict):
     input_or_trigger: Text
     expected: Text
     evidence: list[Evidence] = Field(min_length=1)
+    evidence_any_of: list[Annotated[list[Evidence], Field(min_length=1)]] = Field(
+        default_factory=list,
+        description="Optional alternative sufficient routes. Common evidence is always required; "
+                    "PASS additionally requires every item in one explicitly selected route.")
     observation: Observation
     tolerance: Tolerance
     cases: list[Text]
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler):
+        data = handler(self)
+        # Preserve the serialized shape and fingerprints of all old contracts.
+        if not self.evidence_any_of:
+            data.pop('evidence_any_of', None)
+        return data
 
 
 class AtomicRubric(Strict):

@@ -59,3 +59,21 @@
 现在403识别为`access_denied`；与auth/quota等无法立即重试的故障一样，停止本次校准的后续提交，不触发分组回退。已取得的原生结果和完整分母保留，其余父项仍是未测，不判游戏FAIL。`status=CALIBRATION_REPORT`只表示报告格式；调用方必须读`execution_status`：`blocked_infrastructure`、`no_native_result`、`measured_with_gaps`、`measured`或`changed_input`。CLI在基础设施阻断时退出3，零原生结果或输入变化退出2；先读已落盘的`result.json`，再决定恢复，不能只看退出码。报告提供`infrastructure_blocker`与`parents_without_native_result`。
 
 零原生结果的报告不能用于`--calibration-reports`修改标准；恢复执行后再校准。已有真实部分结果的报告仍可用于诊断，但基础设施错误不能成为弱化评分点的理由。恢复应使用同一冻结规格和评估器、另开目录并选择未测父项，保留旧证据；不同规格或评估器的结果不能直接拼成正式分数。
+
+## 7. 明确表达替代证据路线
+
+T003反馈稿允许“完整原生记录或源码与运行联合取证”，但旧协议把`evidence`列表逐项AND，仍会强制要求两条路线的全部证据。这属于协议表达能力的问题。新增可选`contract.evidence_any_of`：`evidence`仍为共同必需证据，外层任选一组，组内逐项满足。例如：
+
+```json
+{
+  "evidence": [{"kind": "state", "requirement": "目标在原生区间内的真实状态"}],
+  "evidence_any_of": [
+    [{"kind": "event", "requirement": "覆盖该区间的完整原生事件历史"}],
+    [{"kind": "source", "requirement": "完整相关写入路径，且与实际目标和运行区间绑定"}]
+  ]
+}
+```
+
+PASS须返回零起始的`evidence_route`索引，宿主核验共同证据及所选路线的全部通道，模型判断具体文本要求是否成立。源码联合路线仍须满足`source_runtime`的执行路径、绑定及实际时间观测要求；缺少这些证据不能通过。VISUAL仍以image作为共同要求，不能绕过图像验收。明确反例可以支持FAIL，无需先证明一条完整的PASS路线。
+
+无此字段的旧规格保持原有AND语义和序列化结果，不能替旧分数自动选择新路线。生成与审查都要检查每条路线是否足以证明同一expected，不能用OR引入较弱的通过条件。206项相关回归通过；这是协议验证，正在运行的v184批次没有应用此扩展。

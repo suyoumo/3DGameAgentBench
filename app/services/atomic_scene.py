@@ -84,6 +84,13 @@ Source alone does not substitute for visual appearance, audio, actual speed or r
 For mixed contracts collect every required runtime modality as well; source references
 provide no time samples, input edges or native event history. A static check can share a
 safe wait scenario; it does not need a fabricated window state field.
+When contract.evidence_any_of is present, evidence lists common mandatory requirements;
+each nested list is one alternative sufficient route, with all of its items required.
+For PASS, choose one complete route and report evidence_route as its zero-based index.
+Judge every textual requirement of that route as well as the common requirements.
+Other routes are alternatives, not extra obligations. Never invent a route for a frozen
+contract that lacks this field. Source is authorized only when explicitly declared in
+common evidence or a route; source_runtime PASS must select a route requiring source.
 
 JOINT SOURCE AND RUNTIME EVIDENCE:
 When a LOGIC contract explicitly requires source plus runtime evidence, original control
@@ -489,12 +496,21 @@ def _navigation_upper_bound(atom, resolved, binding, navigation):
     return eligible
 
 
-def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=None, navigation=None):
+def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=None, navigation=None,
+                  evidence_route=None):
     source_refs = [(ref, event) for ref, event in resolved if ref['kind'] == 'source']
     required = {entry['kind'] for entry in atom['contract']['evidence']}
-    if source_refs and 'source' not in required:
+    routes = atom['contract'].get('evidence_any_of', [])
+    authorized = required | {entry['kind'] for route in routes for entry in route}
+    if source_refs and 'source' not in authorized:
         return 'Source evidence was not authorized by the frozen contract.'
-    if required == {'source'}:
+    if status == 'PASS' and routes:
+        if type(evidence_route) is not int or not 0 <= evidence_route < len(routes):
+            return 'PASS requires an explicit valid evidence_route for the frozen alternatives.'
+        required |= {entry['kind'] for entry in routes[evidence_route]}
+    elif status == 'PASS' and evidence_route is not None:
+        return 'The frozen contract has no alternative evidence routes.'
+    if required == {'source'} and not routes:
         if (atom['dimension'] != 'LOGIC' or atom['template']['throughout']
                 or atom['template']['temporal_mode'] is not None):
             return 'Source-only evidence cannot establish visual or runtime temporal behavior.'
@@ -538,7 +554,7 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
         if basis == "native_log" and not logical:
             return "native_log needs a genuine runtime state/event/geometry reference containing the log."
         if basis == "source_runtime":
-            if not source_refs or not logical:
+            if 'source' not in required or not source_refs or not logical:
                 return "source_runtime needs verified original source and actual runtime observations."
             for field in ("execution_path", "invariant", "interval_scope", "runtime_binding"):
                 if not isinstance(temporal_evidence.get(field), str) or not temporal_evidence[field].strip():
@@ -647,7 +663,8 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                 reasoning = "Source-grounded missing feature: " + scenario.missing_reason + ". " + reasoning
             elif status != "UNKNOWN":
                 gap = _evidence_gap(atom, resolved, status, raw_check.get("temporal_evidence"),
-                                    binding=bindings[key], navigation=records[scenario.id].get("navigation"))
+                                    binding=bindings[key], navigation=records[scenario.id].get("navigation"),
+                                    evidence_route=raw_check.get('evidence_route'))
                 if gap:
                     raise InvalidAttempt(f"{scenario.id}/{key[0]}/{key[1]}: unsupported {status}: {gap}")
             observed_status = status
@@ -683,6 +700,8 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                 diagnostic["console_error_attributions"] = deepcopy(console_attributions)
             if raw_check.get("temporal_evidence") is not None:
                 diagnostic["temporal_evidence"] = deepcopy(raw_check["temporal_evidence"])
+            if raw_check.get('evidence_route') is not None:
+                diagnostic['evidence_route'] = raw_check['evidence_route']
             parts.append(diagnostic)
             case_status[key] = status
         diagnostics.extend(parts)

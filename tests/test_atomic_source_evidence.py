@@ -123,3 +123,63 @@ def test_joint_basis_cannot_pass_without_bound_original_source_and_timed_runtime
     if defect == 'visual': spec['detailed_rubrics']['rubrics'][0]['atoms'][0]['dimension'] = 'VISUAL'
     with pytest.raises(InvalidAttempt, match='unsupported PASS'):
         judge_joint(spec, raw, runtime, tmp_path)
+
+
+def alternative_case(tmp_path):
+    spec, raw, runtime = joint_case(tmp_path)
+    contract = spec['detailed_rubrics']['rubrics'][0]['atoms'][0]['contract']
+    source, state = contract['evidence']
+    contract['evidence'] = [state]
+    contract['evidence_any_of'] = [
+        [{'kind': 'event', 'requirement': 'Complete original timestamped position history'}], [source]]
+    return spec, raw, runtime
+
+
+@pytest.mark.parametrize('route', [0, 1])
+def test_frozen_alternative_accepts_either_complete_route_without_requiring_the_other(tmp_path, route):
+    spec, raw, runtime = alternative_case(tmp_path)
+    check = raw['scenarios'][0]['checks'][0]
+    check['evidence_route'] = route
+    if route == 0:
+        check['evidence_refs'].pop(0)  # Native history needs no source-only prerequisite.
+        check['evidence_refs'].append({'kind': 'event', 'event_index': 1})
+        runtime[0]['events'][1]['state']['native_history'] = [
+            {'t': 100, 'x': 0}, {'t': 200, 'x': 0}, {'t': 500, 'x': 0}]
+        check['temporal_evidence'] = {'basis': 'native_log', 'reasoning': 'Complete original history and actual state agree.'}
+    result = judge_joint(spec, raw, runtime, tmp_path)[0]
+    assert result['passed']
+    assert result['diagnostics'][0]['evidence_route'] == route
+
+
+@pytest.mark.parametrize('defect', ['missing_choice', 'invalid_choice', 'bool_choice',
+                                  'missing_selected_kind', 'missing_common_kind', 'wrong_basis'])
+def test_alternatives_do_not_allow_incomplete_routes_or_change_common_requirements(tmp_path, defect):
+    spec, raw, runtime = alternative_case(tmp_path)
+    check = raw['scenarios'][0]['checks'][0]
+    check['evidence_route'] = 1
+    if defect == 'missing_choice': check.pop('evidence_route')
+    if defect == 'invalid_choice': check['evidence_route'] = 2
+    if defect == 'bool_choice': check['evidence_route'] = True
+    if defect == 'missing_selected_kind': check['evidence_refs'].pop(0)
+    if defect == 'missing_common_kind':
+        check['evidence_refs'] = check['evidence_refs'][:1] + [{'kind': 'event', 'event_index': 1}]
+    if defect == 'wrong_basis':
+        check['evidence_route'] = 0
+        check['evidence_refs'].append({'kind': 'event', 'event_index': 1})
+    with pytest.raises(InvalidAttempt, match='unsupported PASS'):
+        judge_joint(spec, raw, runtime, tmp_path)
+
+
+def test_old_contract_cannot_be_silently_given_a_new_route(tmp_path):
+    spec, raw, runtime = joint_case(tmp_path)
+    raw['scenarios'][0]['checks'][0]['evidence_route'] = 0
+    with pytest.raises(InvalidAttempt, match='no alternative evidence routes'):
+        judge_joint(spec, raw, runtime, tmp_path)
+
+
+def test_old_contract_serialization_is_unchanged_and_empty_routes_are_invalid():
+    from app.services.rubric_decomposition.schema import Contract
+    old = fixtures['specification']()['detailed_rubrics']['rubrics'][0]['atoms'][0]['contract']
+    assert Contract.model_validate(old).model_dump(mode='json') == old
+    with pytest.raises(ValueError):
+        Contract.model_validate({**old, 'evidence_any_of': [[]]})
