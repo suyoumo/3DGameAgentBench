@@ -123,7 +123,7 @@ class Scenario(StrictModel):
         default=None, min_length=1,
         description="Optional read-only expression for intermediate state samples. Defaults to observe_js. Preserve every field needed by sampled temporal checks; full event observations still use observe_js.")
     actions: list[Action] = Field(default_factory=list, max_length=60)
-    missing_reason: str = ""
+    missing_reason: str = Field(default="", description="Unverified source-grounded missing-feature hint, not a verdict. Actions still execute; no-action hints collect no runtime evidence.")
     atomic_checks: list[AtomicCheck] = Field(default_factory=list)
     sample_interval_ms: int = Field(
         default=0, ge=0, le=1000,
@@ -274,6 +274,9 @@ Do not require CUA to replay an entire past history just to allow a local fixtur
 Missing necessary prerequisites mean downstream
 FAIL, not local PASS. If a feature truly has no implementation, use missing_reason with
 precise source evidence (not merely inability to find a variable), no fabricated fixture.
+This is an unverified hint, not a verdict. Keep feasible native actions to capture the
+original game and unaffected checks; declared actions still execute. No-action hints
+produce no runtime capture and do not prove any check failed.
 If you cannot construct a valid adapter, say so; an invalid attempt must be retried, never
 scored as game failure. Existing attempt errors in request.json are repair feedback.
 Keep scenarios short, reproducible and evidential. Never assert a result from a snapshot
@@ -901,9 +904,17 @@ def validate_captured_runtime(plan, runtime, work, record_video=False):
             raise InvalidAttempt(f"{scenario.id}: captured atom/case bindings changed")
         if row.get("sample_observe_js") != scenario.sample_observe_js:
             raise InvalidAttempt(f"{scenario.id}: captured sample observation expression changed")
-        if scenario.missing_reason:
-            if row.get("missing_reason") != scenario.missing_reason or row.get("events"):
+        if scenario.missing_reason and row.get("missing_reason") != scenario.missing_reason:
+            raise InvalidAttempt(f"{scenario.id}: missing-feature hint changed")
+        if scenario.missing_reason and not row.get("events"):
+            # Old attempts skipped even declared actions. Admit their empty records
+            # as unexecuted evidence, never as proof of either PASS or FAIL.
+            if row.get("actions", []) != [] or any(row.get(key) for key in (
+                    "navigation", "preparation", "samples", "frame_collections", "video",
+                    "error_collection", "console_error_collection")):
                 raise InvalidAttempt(f"{scenario.id}: missing-feature runtime changed")
+            if row.get("capture_status") == "not_executed_missing_feature_hint" and scenario.actions:
+                raise InvalidAttempt(f"{scenario.id}: missing-feature hint skipped declared actions")
             continue
         collection = row.get("error_collection", {})
         if collection.get("completed") is not True or collection.get("source") != "playwright.pageerror":
@@ -1130,7 +1141,9 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                     runtime.append(row)
                     if scenario.missing_reason:
                         row["missing_reason"] = scenario.missing_reason
-                        continue
+                        if not scenario.actions:
+                            row["capture_status"] = "not_executed_missing_feature_hint"
+                            continue
                     options = {"viewport": {"width": 1280, "height": 720}}
                     if record_video:
                         options.update(record_video_dir=str(work / "videos"),
@@ -1333,7 +1346,7 @@ def aggregate(plan: Plan, verdict: dict, criteria: list[dict]):
         if row.get("status") not in {"PASS", "FAIL", "UNDISCOVER"} or not row.get("reasoning"):
             raise InvalidAttempt(f"invalid verdict: {s.id}")
         deps = [judgments[d]["status"] for d in s.depends_on]
-        if s.missing_reason or "FAIL" in deps:
+        if "FAIL" in deps:
             row.update(status="FAIL", reasoning="Necessary feature/prerequisite missing or failed. " + row["reasoning"])
         elif "UNDISCOVER" in deps:
             row.update(status="UNDISCOVER", reasoning="Prerequisite not discovered by CUA. " + row["reasoning"])

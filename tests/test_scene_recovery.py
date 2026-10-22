@@ -99,6 +99,30 @@ def test_recovery_copies_exact_reviewed_evidence_and_keeps_original_unchanged(ca
     assert (work / "screenshots/2.png").read_bytes() == (old / "screenshots/2.png").read_bytes()
 
 
+def test_legacy_missing_short_circuit_is_admitted_only_as_unexecuted_evidence(captured):
+    from app.services.scene_harness import validate_captured_runtime
+    old, _ = captured
+    raw = json.loads((old / "plan.json").read_text())
+    raw["scenarios"][0]["missing_reason"] = "Legacy builder suspected an absent projectile."
+    plan = Plan.model_validate(raw)
+    runtime = [{"id": "shot", "criterion_id": "C1", "events": [], "actions": [],
+        "errors": [], "error_events": [], "samples": [],
+        "missing_reason": plan.scenarios[0].missing_reason,
+        "atomic_checks": [c.model_dump() for c in plan.scenarios[0].atomic_checks]}]
+    for screenshot in (old / "screenshots").glob("*.png"):
+        screenshot.unlink()
+    # Older plans declared actions which the old executor silently skipped.
+    validate_captured_runtime(plan, runtime, old)
+    assert runtime[0]["events"] == [] and "navigation" not in runtime[0]
+    runtime[0]["samples"] = [{"stage": "sample", "state": {"count": 1}}]
+    with pytest.raises(InvalidAttempt, match="missing-feature runtime changed"):
+        validate_captured_runtime(plan, runtime, old)
+    runtime[0]["samples"] = []
+    runtime[0]["capture_status"] = "not_executed_missing_feature_hint"
+    with pytest.raises(InvalidAttempt, match="skipped declared actions"):
+        validate_captured_runtime(plan, runtime, old)
+
+
 @pytest.mark.parametrize('defect', [None, 'adapter', 'unsafe', 'scope'])
 def test_advisory_recovery_preserves_open_findings_without_approval_vote(captured, tmp_path, defect, monkeypatch):
     old, options = captured

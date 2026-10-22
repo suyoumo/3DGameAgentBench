@@ -121,6 +121,8 @@ def test_advisory_findings_are_published_honestly_without_approval_veto(tmp_path
     # The same issues are still a hard rejection in the unchanged legacy protocol.
     legacy = {**spec, "semantic_review": spec["semantic_audit"]}
     legacy.pop("assurance_mode")
+    legacy.pop('authoring_source')
+    legacy['authoring_protocol'] = 'direct_prompt_parent_atoms_v1'
     with pytest.raises(ValueError, match="unresolved semantic review"):
         validate_rubric_specification(legacy)
     forged = {**spec, "semantic_review": {"rubrics": []}}
@@ -482,3 +484,133 @@ def test_revision_rejects_changed_prior_observation_context_before_model_call(tm
     with pytest.raises(ValueError, match='prior calibration context fingerprint mismatch'):
         asyncio.run(author_atomic_rubrics(request(), tmp_path / 'second', task_id='T001',
             revise_from=tmp_path / 'first/authoring.json', model_call=forbidden))
+
+
+def test_export_preserves_verifiable_authoring_source_and_partial_calibration(tmp_path):
+    from app.services.rubric_design.direct_calibration import select_parent
+
+    artifact = asyncio.run(author_atomic_rubrics(request(), tmp_path / 'run', task_id='T001',
+        model_call=worker(), max_attempts=1))
+    spec = json.loads((tmp_path / 'run/detailed_rubrics.json').read_text())
+    source = spec['authoring_source']
+    assert source['original_request'] == request()
+    assert source['capabilities'] == artifact['capabilities']
+    for key in ('checkpoint', 'parents', 'original_audit', 'coverage'):
+        assert source[key] == artifact['draft'][key]
+    assert validate_rubric_specification(spec) == spec
+    subset = select_parent(spec, 'T001-CP02-P02')
+    assert subset['authoring_source'] == source
+    assert validate_rubric_specification(subset) == subset
+
+
+@pytest.mark.parametrize('defect', ['old_scope', 'original_request', 'parent_mapping',
+    'parent_quote', 'coverage', 'missing_source'])
+def test_exported_authoring_source_is_checked(tmp_path, defect):
+    asyncio.run(author_atomic_rubrics(request(), tmp_path / 'run', task_id='T001',
+        model_call=worker(), max_attempts=1))
+    spec = json.loads((tmp_path / 'run/detailed_rubrics.json').read_text())
+    if defect == 'old_scope':
+        spec['joint_audit']['checked_original_ids'] = []
+    elif defect == 'original_request':
+        spec['authoring_source']['original_request']['task_prompt'] += ' Extra requirement.'
+    elif defect == 'parent_mapping':
+        spec['authoring_source']['parents'][0]['original_parent_ids'] = ['invented']
+    elif defect == 'parent_quote':
+        spec['authoring_source']['parents'][0]['prompt_refs'][0]['quote'] = 'invented'
+    elif defect == 'coverage':
+        spec['authoring_source']['coverage'].pop()
+    else:
+        spec.pop('authoring_source')
+    with pytest.raises(ValueError):
+        validate_rubric_specification(spec)
+
+
+def test_legacy_advisory_spec_is_not_rewritten_to_invent_authoring_source(tmp_path):
+    asyncio.run(author_atomic_rubrics(request(), tmp_path / 'run', task_id='T001',
+        model_call=worker(), max_attempts=1))
+    spec = json.loads((tmp_path / 'run/detailed_rubrics.json').read_text())
+    spec.pop('authoring_source', None)
+    spec['authoring_protocol'] = 'direct_prompt_parent_atoms_v1'
+    before = copy.deepcopy(spec)
+    digest = specification_hash(spec)
+    assert validate_rubric_specification(spec) == before
+    assert specification_hash(validate_rubric_specification(spec)) == digest
+
+
+@pytest.mark.parametrize('common,routes,supported,has_gap', [
+    (['source'], [], ['state'], True),
+    (['state'], [['source'], ['event']], ['state', 'event'], False),
+    (['state'], [['source'], ['geometry']], ['state'], True),
+    (['source'], [['state']], ['state'], True),
+])
+def test_atomic_evidence_capability_gap_cannot_hide_behind_parent_claim(common, routes, supported, has_gap):
+    candidate = draft()
+    contract = candidate['detailed_rubrics']['rubrics'][0]['atoms'][0]['contract']
+    evidence = lambda kinds: [{'kind': kind, 'requirement': 'Required actual evidence'} for kind in kinds]
+    contract['evidence'] = evidence(common)
+    contract['evidence_any_of'] = [evidence(route) for route in routes]
+    capabilities = Capabilities(channels=supported)
+    if has_gap:
+        with pytest.raises(ValueError, match='capability_gap'):
+            validate_direct_draft(candidate, request(), capabilities)
+        candidate['parents'][0]['testability'].update(status='capability_gap',
+            reason='The atomic contract requires evidence outside the supplied capabilities.')
+    validated, _ = validate_direct_draft(candidate, request(), capabilities)
+    assert validated.detailed_rubrics.rubrics[0].atoms[0].contract.evidence[0].kind == common[0]
+
+
+def test_export_rechecks_actual_atomic_capabilities(tmp_path):
+    candidate = draft()
+    candidate['detailed_rubrics']['rubrics'][0]['atoms'][0]['contract']['evidence'] = [
+        {'kind': 'source', 'requirement': 'Original implementation'}]
+    asyncio.run(author_atomic_rubrics(request(), tmp_path / 'run', task_id='T001',
+        capabilities={'channels': ['state', 'source']}, model_call=worker(candidate), max_attempts=1))
+    spec = json.loads((tmp_path / 'run/detailed_rubrics.json').read_text())
+    spec['authoring_source']['capabilities']['channels'] = ['state']
+    with pytest.raises(ValueError, match='capability_gap'):
+        validate_rubric_specification(spec)
+
+
+def test_actual_atomic_capability_gap_is_exported_without_deleting_the_atom(tmp_path):
+    candidate = draft()
+    candidate['detailed_rubrics']['rubrics'][0]['atoms'][0]['contract']['evidence'] = [
+        {'kind': 'source', 'requirement': 'Original implementation'}]
+    candidate['parents'][0]['testability'].update(status='capability_gap',
+        reason='Original source is required by the atom but unavailable in capabilities.')
+    artifact = asyncio.run(author_atomic_rubrics(request(), tmp_path / 'run', task_id='T001',
+        capabilities={'channels': ['state']}, model_call=worker(candidate), max_attempts=1))
+    assert artifact['readiness']['capability_gap_parent_ids'] == ['T001-CP02-P01']
+    spec = json.loads((tmp_path / 'run/detailed_rubrics.json').read_text())
+    assert spec['detailed_rubrics'] == candidate['detailed_rubrics']
+    assert validate_rubric_specification(spec)
+
+
+@pytest.mark.parametrize('partial', [False, True])
+@pytest.mark.parametrize('image_in_route', [False, True])
+def test_v2_export_rechecks_visual_common_image_without_changing_v1_loading(tmp_path, partial, image_in_route):
+    from app.services.rubric_design.direct_calibration import select_parent
+
+    candidate = draft()
+    atom = candidate['detailed_rubrics']['rubrics'][0]['atoms'][0]
+    atom['dimension'] = 'VISUAL'
+    atom['contract']['evidence'] = [{'kind': 'image', 'requirement': 'Actual rendered result'}]
+    asyncio.run(author_atomic_rubrics(request(), tmp_path / 'run', task_id='T001',
+        model_call=worker(candidate), max_attempts=1))
+    spec = json.loads((tmp_path / 'run/detailed_rubrics.json').read_text())
+    if partial:
+        spec = select_parent(spec, 'T001-CP02-P01')
+    contract = spec['detailed_rubrics']['rubrics'][0]['atoms'][0]['contract']
+    contract['evidence'] = [{'kind': 'video', 'requirement': 'Archived video'}]
+    if image_in_route:
+        contract['evidence_any_of'] = [[{'kind': 'image', 'requirement': 'Alternative rendered result'}]]
+    atom['contract'] = copy.deepcopy(contract)
+    with pytest.raises(ValueError, match='image is required'):
+        validate_direct_draft(candidate, request(), Capabilities())
+    with pytest.raises(ValueError, match='image is required'):
+        validate_rubric_specification(spec)
+
+    legacy = copy.deepcopy(spec)
+    legacy.pop('authoring_source')
+    legacy['authoring_protocol'] = 'direct_prompt_parent_atoms_v1'
+    assert validate_rubric_specification(legacy) == legacy
+    assert specification_hash(validate_rubric_specification(legacy)) == specification_hash(legacy)

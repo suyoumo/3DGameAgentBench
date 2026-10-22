@@ -373,6 +373,104 @@ def test_unresolved_requirement_is_preserved_and_fail_still_dominates():
     assert result["scene_status"] == "FAIL"
 
 
+def test_missing_hint_cannot_turn_unexecuted_checks_into_failures():
+    spec = specification(visual=True)
+    raw = candidate(spec)
+    raw["scenarios"][0].update(missing_reason="Rendering mesh is absent; count state exists.")
+    judgment = verdict(spec)
+    for check in judgment["scenarios"][0]["checks"]:
+        check.update(status="UNKNOWN", unknown_reason="no_runtime_capture",
+                     reasoning="No runtime capture exists for this check.", evidence_refs=[])
+    runtime = [{"id": "shot", "criterion_id": "C1", "errors": [], "events": []}]
+    result = aggregate_atomic(Plan.model_validate(raw), judgment, criteria(spec), spec, runtime)[0]
+    assert [d["status"] for d in result["diagnostics"]] == ["UNKNOWN", "UNKNOWN"]
+    assert all(d["unknown_reason"] == "no_runtime_capture" for d in result["diagnostics"])
+
+
+def missing_feature_case(tmp_path):
+    import hashlib
+    source = tmp_path / "source"
+    source.mkdir()
+    text = "<html><body>Empty scene, with no scripts or projectile implementation.</body></html>"
+    (source / "index.html").write_text(text)
+    (tmp_path / "request.json").write_text(json.dumps({"entry": "index.html"}))
+    spec = specification(visual=True)
+    raw = candidate(spec)
+    raw["scenarios"][0].update(missing_reason="No projectile implementation.", actions=[])
+    judgment = verdict(spec)
+    checks = judgment["scenarios"][0]["checks"]
+    for check in checks:
+        check.update(status="UNKNOWN", unknown_reason="no_runtime_capture",
+                     reasoning="No runtime capture exists for this check.", evidence_refs=[])
+    checks[0].update(status="FAIL", unknown_reason=None, failure_basis="source_proven_missing",
+        reasoning="The complete original document has no projectile construction or input paths.",
+        missing_feature_evidence={"scope": "necessary_behavior_absent",
+            "target_identity": "The projectile created by the native click in this document.",
+            "missing_behavior": "No scripts, handlers or projectile construction exist.",
+            "checked_source_paths": ["index.html"],
+            "complete_path_analysis": "This is the entire document: only a body, no scripts, imports, callbacks or alternate projectile paths."},
+        evidence_refs=[{"kind": "source", "path": "index.html",
+            "sha256": hashlib.sha256(text.encode()).hexdigest(), "quote": text}])
+    runtime = [{"id": "shot", "criterion_id": "C1", "errors": [], "events": []}]
+    return spec, Plan.model_validate(raw), judgment, runtime
+
+
+def test_original_source_can_prove_one_missing_behavior_without_failing_other_checks(tmp_path):
+    spec, plan, judgment, runtime = missing_feature_case(tmp_path)
+    result = aggregate_atomic(plan, judgment, criteria(spec), spec, runtime, tmp_path)[0]
+    assert [d["status"] for d in result["diagnostics"]] == ["FAIL", "UNKNOWN"]
+    assert result["diagnostics"][0]["failure_basis"] == "source_proven_missing"
+    assert result["diagnostics"][0]["missing_feature_evidence"]["checked_source_paths"] == ["index.html"]
+    assert result["diagnostics"][1]["evidence_refs"] == []
+
+
+def test_absent_visual_target_can_fail_from_verified_source_without_inventing_images(tmp_path):
+    spec, plan, judgment, runtime = missing_feature_case(tmp_path)
+    first, second = judgment["scenarios"][0]["checks"]
+    first["atom_id"], second["atom_id"] = second["atom_id"], first["atom_id"]
+    first["missing_feature_evidence"]["scope"] = "target_absent"
+    result = aggregate_atomic(plan, judgment, criteria(spec), spec, runtime, tmp_path)[0]
+    visual = next(row for row in result["diagnostics"] if row["dimension"] == "VISUAL")
+    assert visual["status"] == "FAIL"
+    assert all(ref["kind"] == "source" for ref in visual["evidence_refs"])
+
+
+@pytest.mark.parametrize("defect", ["no_source", "hash", "quote", "unchecked_path", "analysis",
+                                    "appearance", "pass", "unknown", "missing_basis"])
+def test_source_proven_missing_has_a_narrow_verified_evidence_boundary(tmp_path, defect):
+    spec, plan, judgment, runtime = missing_feature_case(tmp_path)
+    check = judgment["scenarios"][0]["checks"][0]
+    proof = check["missing_feature_evidence"]
+    if defect == "no_source":
+        check["evidence_refs"] = []
+    elif defect == "hash":
+        check["evidence_refs"][0]["sha256"] = "0" * 64
+    elif defect == "quote":
+        check["evidence_refs"][0]["quote"] = "fabricated absent-feature proof"
+    elif defect == "unchecked_path":
+        proof["checked_source_paths"].append("game.js")
+    elif defect == "analysis":
+        proof["complete_path_analysis"] = ""
+    elif defect == "appearance":
+        proof["scope"] = "appearance_quality"
+    elif defect in {"pass", "unknown"}:
+        check["status"] = defect.upper()
+        check["unknown_reason"] = "no_runtime_capture" if defect == "unknown" else None
+    else:
+        del check["failure_basis"]
+    with pytest.raises(InvalidAttempt):
+        aggregate_atomic(plan, judgment, criteria(spec), spec, runtime, tmp_path)
+
+
+def test_missing_hint_does_not_authorize_unproved_fail(tmp_path):
+    spec, plan, judgment, runtime = missing_feature_case(tmp_path)
+    check = judgment["scenarios"][0]["checks"][0]
+    del check["failure_basis"], check["missing_feature_evidence"]
+    check["evidence_refs"] = []
+    with pytest.raises(InvalidAttempt, match="No evidence"):
+        aggregate_atomic(plan, judgment, criteria(spec), spec, runtime, tmp_path)
+
+
 @pytest.mark.parametrize("prerequisite_status", ["FAIL", "UNKNOWN"])
 def test_atomic_dependencies_propagate_without_losing_cases(prerequisite_status):
     spec = specification(cases=["normal", "dependent"])

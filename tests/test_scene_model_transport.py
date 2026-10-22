@@ -104,7 +104,7 @@ def test_only_judge_excludes_obsolete_build_history_preserving_active_plan_and_c
     request = {"entry": "index.html", "rubric_specification": {"frozen": "contract"},
                "previous_candidate": {"rejected": "x" * 900_000},
                "repair_feedback": [{"error": "old proposed route"}]}
-    plan = {"reviewed": "actual active route"}
+    plan = {"reviewed": "actual active route", "scenarios": [{"id": "s", "depends_on": []}]}
     runtime = [{"id": "s", "events": [], "samples": [{"actual": 1}]}]
     for filename, value in [("request", request), ("plan", plan), ("runtime", runtime)]:
         (tmp_path / f"{filename}.json").write_text(json.dumps(value))

@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field
 
@@ -71,12 +72,21 @@ class AuthoredParent(Strict):
     testability: Testability
 
 
-class DirectDraft(Strict):
+class DirectBasis(Strict):
     checkpoint: int = Field(ge=1)
     parents: list[AuthoredParent] = Field(min_length=1)
     original_audit: list[OriginalAudit]
     coverage: list[CoverageRow] = Field(min_length=1)
+
+
+class DirectDraft(DirectBasis):
     detailed_rubrics: DetailedRubrics
+
+
+class DirectAuthoringSource(DirectBasis):
+    version: Literal['1.0.0']
+    original_request: DecompositionRequest
+    capabilities: Capabilities
 
 
 class DirectAudit(Strict):
@@ -257,10 +267,7 @@ observation、cases都须等价。分别构造“父项满足而原子拒绝”�
 """
 
 
-def validate_direct_draft(draft, request, capabilities):
-    draft = DirectDraft.model_validate(draft)
-    request = DecompositionRequest.model_validate(request)
-    capabilities = Capabilities.model_validate(capabilities)
+def _validate_direct_basis(draft, request, capabilities):
     if draft.checkpoint != request.checkpoint:
         raise ValueError("authoring checkpoint changed")
     contexts = {r.checkpoint: r for r in [*request.history, request]}
@@ -302,12 +309,51 @@ def validate_direct_draft(draft, request, capabilities):
         raise ValueError("every new parent needs a current-prompt coverage entry")
     generated = request.model_dump(mode="json")
     generated["rubrics"] = [{"id": p.id, "text": p.text, "weight": 1.0} for p in draft.parents]
-    generated = DecompositionRequest.model_validate(generated)
+    return DecompositionRequest.model_validate(generated)
+
+
+def validate_atomic_testability(parents, detailed, capabilities):
+    """Check actual mandatory evidence, including OR routes, against available channels."""
+    expected = {parent.id: parent for parent in parents}
+    supported = set(capabilities.channels)
+
+    def channels(evidence):
+        # Archived video is judged through its rendered image sequence.
+        return {'image' if item.kind == 'video' else item.kind for item in evidence}
+
+    for row in detailed.rubrics:
+        for atom in row.atoms:
+            contract = atom.contract
+            if atom.dimension == 'VISUAL' and not any(item.kind == 'image' for item in contract.evidence):
+                raise ValueError('judge cannot view video-only visual evidence; image is required')
+            available = channels(contract.evidence) <= supported
+            if contract.evidence_any_of:
+                available = available and any(channels(route) <= supported for route in contract.evidence_any_of)
+            if not available and expected[row.criterion_id].testability.status != 'capability_gap':
+                raise ValueError(f'{atom.id}: required atomic evidence is outside capabilities; '
+                                 'preserve the atom and mark parent testability capability_gap')
+
+
+def validate_direct_source(source, request, detailed, audit):
+    """Validate new exports without inventing provenance for legacy specifications."""
+    source = DirectAuthoringSource.model_validate(source)
+    generated = _validate_direct_basis(source, source.original_request, source.capabilities)
+    if generated.model_dump(mode='json') != request.model_dump(mode='json'):
+        raise ValueError('authoring source differs from the frozen specification input')
+    old_ids = [row.id for row in source.original_request.rubrics]
+    if len(audit.checked_original_ids) != len(set(audit.checked_original_ids)) or set(audit.checked_original_ids) != set(old_ids):
+        raise ValueError('joint audit must check every source old parent exactly once')
+    validate_atomic_testability(source.parents, detailed, source.capabilities)
+    return source
+
+
+def validate_direct_draft(draft, request, capabilities):
+    draft = DirectDraft.model_validate(draft)
+    request = DecompositionRequest.model_validate(request)
+    capabilities = Capabilities.model_validate(capabilities)
+    generated = _validate_direct_basis(draft, request, capabilities)
     draft.detailed_rubrics.validate_against(generated, allow_prompt_unresolved=True)
-    for parent in draft.detailed_rubrics.rubrics:
-        for atom in parent.atoms:
-            if atom.dimension == "VISUAL" and not any(e.kind == "image" for e in atom.contract.evidence):
-                raise ValueError("judge cannot view video-only visual evidence; image is required")
+    validate_atomic_testability(draft.parents, draft.detailed_rubrics, capabilities)
     return draft, generated
 
 
@@ -531,7 +577,11 @@ async def author_atomic_rubrics(request, destination, *, task_id, capabilities=N
         "assurance_mode": "advisory_audit", "semantic_audit": audit.semantic_audit.model_dump(mode="json"),
         "joint_audit": audit.model_dump(mode="json"),
         "assurance_notice": "Advisory audit is not approval. Open source/semantic/measurement findings must be inspected during native calibration; do not silently resolve ambiguity, infer PASS/FAIL, or claim ranking readiness.",
-        "authoring_protocol": "direct_prompt_parent_atoms_v1", "readiness": readiness}
+        "authoring_protocol": "direct_prompt_parent_atoms_v2", "readiness": readiness,
+        "authoring_source": DirectAuthoringSource.model_validate({
+            **draft.model_dump(mode='json', exclude={'detailed_rubrics'}),
+            'version': '1.0.0', 'original_request': original,
+            'capabilities': capabilities.model_dump(mode='json')}).model_dump(mode='json')}
     if 'workspace_context' in context:
         spec['workspace_context'] = context['workspace_context']
     validate_rubric_specification(spec)
@@ -544,6 +594,7 @@ async def author_atomic_rubrics(request, destination, *, task_id, capabilities=N
         "evidence_archive_sha256": evidence_hash,
         "public_artifact_blind": not bool(context.get('calibration_feedback') or context.get('prior_artifact_exposed')),
         "requirement_basis": "Actual task prompt; calibration must not authorize new requirements or relaxed thresholds.",
+        # Authoring v2 changes provenance validation, not the v1 scoring semantics.
         "hidden_status": "NOT_GENERATED", "score_version": "direct_prompt_parent_atoms_v1",
         "comparison_policy": "New parent table; each parent weight=1.0, never compare or mix old scores.",
         "revision_diagnostics": feedback,

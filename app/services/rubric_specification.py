@@ -61,6 +61,10 @@ def validate_rubric_specification(spec: dict, criteria=None, *, prompt: str | No
         assurance = spec.get("assurance_mode", "independent_review")
         if assurance not in {"independent_review", "advisory_audit"}:
             raise ValueError("Unsupported rubric assurance mode")
+        if spec.get('authoring_protocol') == 'direct_prompt_parent_atoms_v2' and 'authoring_source' not in spec:
+            raise ValueError('Direct authoring v2 requires its original authoring source')
+        if 'authoring_source' in spec and assurance != 'advisory_audit':
+            raise ValueError('Direct authoring source requires advisory audit mode')
         if assurance == "advisory_audit":
             # An advisory audit preserves real open findings; it is never a forged
             # clean legacy approval. Structural scope/provenance checks still apply.
@@ -72,6 +76,9 @@ def validate_rubric_specification(spec: dict, criteria=None, *, prompt: str | No
                     or len(audit.checked_parent_ids) != len(set(audit.checked_parent_ids))
                     or set(audit.checked_parent_ids) != set(published)):
                 raise ValueError("Advisory audit scope differs from the published specification")
+            if 'authoring_source' in spec:
+                from app.services.rubric_design.direct_authoring import validate_direct_source
+                validate_direct_source(spec['authoring_source'], request, detailed, audit)
             review = audit.semantic_audit
         else:
             review = SemanticReview.model_validate(spec["semantic_review"])

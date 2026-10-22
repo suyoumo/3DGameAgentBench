@@ -72,7 +72,10 @@ sound or physics-update guarantee is introduced. Old captures without the opt-in
 retain their original evidence meaning. Generated hooks/API wrappers remain forbidden.
 
 EXPLICIT ORIGINAL SOURCE EVIDENCE:
-Only contracts declaring evidence.kind=source authorize static source checks. Cite
+Ordinary static source checks and source-supported PASS require the frozen contract to
+declare evidence.kind=source. The narrow source_proven_missing FAIL route below can instead
+establish that a required target or necessary behavior has no implementation; it never
+authorizes source-based appearance judgments or relaxes any PASS evidence requirement. Cite
 {"kind":"source","path":"index.html","sha256":"provided source_file_sha256 value",
 "quote":"exact nonempty original source excerpt"}. The host verifies the ORIGINAL source
 snapshot, exact excerpt, supplied-source scope and hash. Generated game/bridge code is not
@@ -88,8 +91,8 @@ When contract.evidence_any_of is present, evidence lists common mandatory requir
 each nested list is one alternative sufficient route, with all of its items required.
 For PASS, choose one complete route and report evidence_route as its zero-based index.
 Judge every textual requirement of that route as well as the common requirements.
-Other routes are alternatives, not extra obligations. Never invent a route for a frozen
-contract that lacks this field. Source is authorized only when explicitly declared in
+Other routes are alternatives, not extra obligations. Never invent a PASS route for a frozen
+contract that lacks this field. Source for ordinary judgments must be explicitly declared in
 common evidence or a route; source_runtime PASS must select a route requiring source.
 
 JOINT SOURCE AND RUNTIME EVIDENCE:
@@ -188,7 +191,12 @@ read-only state during hold/wait. Samples do NOT contain images. For changing vi
 claims, use several short wait actions to collect timestamped rendered frames. A video
 path is not viewed by the judge: supply adequate frame sequences. The default interval
 is 0 (no intermediate samples). Sampling does not authorize hooks or game modifications.
-Do not use missing_reason for uncertainty: it means a source-proven absent feature.
+Use missing_reason only for a source-grounded suspected absent feature, never uncertainty.
+It is a hint, not a scoring result, and never skips declared actions. Keep feasible native
+actions to collect the original scene and unaffected checks. A no-action scene collects no
+runtime evidence and needs a separate, fully justified per-case source_proven_missing FAIL
+at judgment; the hint alone establishes nothing. Do not group unrelated checks into such
+an unexecuted scene.
 If runtime evidence cannot resolve a valid contract, the judge must report UNKNOWN.
 Keep observe_js focused on the checks bound to that scene. Return relevant values and
 stable object identities instead of repeatedly dumping entire world/mesh arrays. Preserve
@@ -289,8 +297,25 @@ have viewed the raw video path. Endpoints alone cannot establish a trajectory/th
 claim. Sparse or incomplete but valid observations are UNKNOWN. Model/adapter mistakes,
 generated-code exceptions, invalid preparation, fabricated observations or repairable
 test design errors invalidate the attempt (valid=false), never a game failure/UNKNOWN.
-A missing_reason must be source-grounded; never confuse inability to bind with missing
-implementation. Judge each check's own evidence independently; the host alone propagates
+A scenario missing_reason is an unverified builder hint, never a verdict. Scenarios with
+actions still execute. Older captures, or source-only scenes without actions, may contain
+that hint and no events; those scenes were NOT executed. Judge each check independently.
+Only a wholly absent target or necessary implemented behavior may use the narrow FAIL
+route failure_basis="source_proven_missing" with missing_feature_evidence:
+{"scope":"target_absent|necessary_behavior_absent", "target_identity":"bind the frozen
+target to original code", "missing_behavior":"the necessary implementation that is absent",
+"checked_source_paths":["index.html"], "complete_path_analysis":"explain every relevant
+construction/write/callback/alternate path and why it cannot implement this behavior"}.
+Cite verified original source references with exact quote/hash for EVERY checked path.
+All relevant implementation paths must be supplied and inspected; omitted or unknown
+paths, failed bindings and missing observations cannot prove absence. This FAIL-only route
+does not authorize judging appearance quality, color, shape, recognizability, audibility
+or timing from source. Do not label an implemented behavior absent merely because its
+parameter, formula, appearance or timing may be incorrect; collect ordinary contract
+evidence. Existing objects whose appearance is unclear still need rendered
+evidence or UNKNOWN. A missing target/necessary behavior can be FAIL without inventing a
+runtime capture; unrelated checks remain independently judged from their own evidence.
+Never confuse inability to bind with missing implementation. The host alone propagates
 declared prerequisite FAIL/UNKNOWN after judgment in legacy strict mode. In advisory_audit
 mode the host preserves independent judgments and records prerequisite results as context.
 Judge whether this case's native preconditions were actually established in its own
@@ -610,6 +635,27 @@ def _validate_error_attributions(scenario_id, errors, attributions, channel):
             raise InvalidAttempt(f"{scenario_id}: generated adapter {channel} error: {errors[attribution['index']]}")
 
 
+def _validate_source_proven_missing(check, resolved, work):
+    """Validate the evidence boundary, leaving the actual absence proof to the judge."""
+    proof = check.get("missing_feature_evidence")
+    if check.get("status") != "FAIL" or not isinstance(proof, dict):
+        raise InvalidAttempt("source_proven_missing requires FAIL and missing_feature_evidence")
+    if proof.get("scope") not in {"target_absent", "necessary_behavior_absent"}:
+        raise InvalidAttempt("source_proven_missing only proves absent targets or necessary behavior, not appearance quality")
+    for field in ("target_identity", "missing_behavior", "complete_path_analysis"):
+        if not isinstance(proof.get(field), str) or not proof[field].strip():
+            raise InvalidAttempt(f"source_proven_missing requires an explicit {field}")
+    paths = proof.get("checked_source_paths")
+    if (not isinstance(paths, list) or not paths
+            or not all(isinstance(path, str) and path for path in paths)
+            or len(paths) != len(set(paths))):
+        raise InvalidAttempt("source_proven_missing requires distinct checked_source_paths")
+    source_paths = {ref["path"] for ref, _ in resolved if ref["kind"] == "source"}
+    # _runtime_refs has already verified each original path, hash and exact quote.
+    if work is None or set(paths) != source_paths:
+        raise InvalidAttempt("source_proven_missing requires verified original source quotes for every checked path")
+
+
 def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path | None = None,
                      *, blocked_cases=None):
     """Aggregate cases -> atoms -> original parents, retaining all fixed diagnostics."""
@@ -658,9 +704,13 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
             refs = deepcopy(raw_check.get("evidence_refs", []))
             resolved = _runtime_refs(refs, records[scenario.id], work,
                                      allow_navigation=bindings[key].trigger_phase == "navigation")
-            if scenario.missing_reason:
-                status, unknown_reason = "FAIL", None
-                reasoning = "Source-grounded missing feature: " + scenario.missing_reason + ". " + reasoning
+            failure_basis = raw_check.get("failure_basis")
+            if failure_basis is not None and failure_basis != "source_proven_missing":
+                raise InvalidAttempt("unsupported atomic failure_basis")
+            if failure_basis == "source_proven_missing":
+                _validate_source_proven_missing(raw_check, resolved, work)
+            elif raw_check.get("missing_feature_evidence") is not None:
+                raise InvalidAttempt("missing_feature_evidence requires failure_basis=source_proven_missing")
             elif status != "UNKNOWN":
                 gap = _evidence_gap(atom, resolved, status, raw_check.get("temporal_evidence"),
                                     binding=bindings[key], navigation=records[scenario.id].get("navigation"),
@@ -702,6 +752,9 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                 diagnostic["temporal_evidence"] = deepcopy(raw_check["temporal_evidence"])
             if raw_check.get('evidence_route') is not None:
                 diagnostic['evidence_route'] = raw_check['evidence_route']
+            if failure_basis is not None:
+                diagnostic.update(failure_basis=failure_basis,
+                                  missing_feature_evidence=deepcopy(raw_check["missing_feature_evidence"]))
             parts.append(diagnostic)
             case_status[key] = status
         diagnostics.extend(parts)

@@ -544,6 +544,51 @@ def test_missing_prerequisite_propagates_fail_without_changing_weights():
         aggregate(plan, {"valid": False}, [{"id": "C1"}])
 
 
+def test_missing_hint_does_not_override_independent_legacy_judgment():
+    raw = candidate()
+    raw["scenarios"][0]["missing_reason"] = "Unverified suspected missing behavior"
+    result = aggregate(Plan.model_validate(raw), {"valid": True, "scenarios": [
+        {"id": "move", "status": "UNDISCOVER", "reasoning": "Native capture did not establish it."}]},
+        [{"id": "C1"}])[0]
+    assert result["scene_status"] == "UNDISCOVER"
+
+
+def test_missing_hint_with_actions_still_collects_real_native_evidence(tmp_path):
+    from app.services.scene_harness import execute_plan, validate_captured_runtime
+    game, work = tmp_path / "game", tmp_path / "evidence"
+    game.mkdir()
+    work.mkdir()
+    (game / "index.html").write_text(
+        '<html><body>Counter<script>window.__arena_state={value:0};'
+        'addEventListener("keydown",e=>{if(e.code==="ArrowRight")window.__arena_state.value++})'
+        '</script></body></html>')
+    raw = candidate()
+    raw["scenarios"][0]["missing_reason"] = "A separate rendering feature may be missing."
+    plan = Plan.model_validate(raw)
+    runtime = asyncio.run(execute_plan(game, "index.html", plan, work, record_video=False))
+    assert runtime[0]["missing_reason"] == plan.scenarios[0].missing_reason
+    assert [event["state"]["value"] for event in runtime[0]["events"]] == [0, 0, 1]
+    assert len(runtime[0]["actions"]) == 1
+    assert len(list((work / "screenshots").glob("*.png"))) == 3
+    validate_captured_runtime(plan, runtime, work)
+
+
+def test_missing_hint_without_actions_explicitly_records_no_capture(tmp_path):
+    from app.services.scene_harness import execute_plan, validate_captured_runtime
+    game, work = tmp_path / "game", tmp_path / "evidence"
+    game.mkdir()
+    work.mkdir()
+    (game / "index.html").write_text("<html>Empty original document</html>")
+    raw = candidate()
+    raw["scenarios"][0].update(missing_reason="No implemented movement.", actions=[])
+    plan = Plan.model_validate(raw)
+    runtime = asyncio.run(execute_plan(game, "index.html", plan, work, record_video=False))
+    assert runtime[0]["capture_status"] == "not_executed_missing_feature_hint"
+    assert runtime[0]["events"] == runtime[0]["actions"] == []
+    assert "navigation" not in runtime[0]
+    validate_captured_runtime(plan, runtime, work)
+
+
 @pytest.mark.parametrize("progress_harness", [None, "independent-progress"])
 def test_retry_rebuilds_and_no_result_for_invalid_attempt(tmp_path, monkeypatch, progress_harness):
     monkeypatch.chdir(tmp_path)
