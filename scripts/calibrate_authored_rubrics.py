@@ -19,10 +19,13 @@ def main():
     parser.add_argument('--harness', default='codex+gpt-6-astra')
     parser.add_argument('--timeout', type=int, default=1500)
     parser.add_argument('--max-attempts', type=int, default=2)
+    parser.add_argument('--group-size', type=int, choices=range(1, 5), default=1,
+                        help='Share collection across up to four parents; failed groups fall back to isolated trials')
     args = parser.parse_args()
     report = asyncio.run(calibrate_authored(json.loads(args.specification.read_text(encoding='utf-8-sig')),
         source=args.source, entry=args.entry, destination=args.output, parent_ids=args.parent_ids,
-        harness_id=args.harness, timeout=args.timeout, max_attempts=args.max_attempts))
+        harness_id=args.harness, timeout=args.timeout, max_attempts=args.max_attempts,
+        group_size=args.group_size))
     print(json.dumps({k: report[k] for k in ['status', 'execution_finished', 'native_result_parents',
         'all_selected_measured', 'formal_ranking_ready', 'scoring']}, ensure_ascii=False))
 

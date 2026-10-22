@@ -111,3 +111,45 @@ def test_decisive_parent_fail_does_not_hide_unmeasured_children(authored, tmp_pa
     assert feedback['case_status_counts'] == {'PASS': 0, 'FAIL': 1, 'UNKNOWN': 1, 'BLOCKED_ADAPTER': 1}
     assert [r['route'] for r in feedback['findings']] == ['evaluator_adapter', 'rubric_interpretation']
     assert not any(r['criterion_invalid_inferred'] for r in feedback['findings'])
+
+
+@pytest.mark.parametrize('group_fails', [False, True])
+def test_grouped_collection_preserves_denominator_and_isolates_failures(authored, tmp_path, group_fails):
+    source = tmp_path / 'game'
+    source.mkdir()
+    (source / 'index.html').write_text('<html>original</html>')
+    ids = [r['id'] for r in authored['input']['rubrics']]
+    calls = []
+    async def evaluate(**kwargs):
+        selected = [r['criterion_id'] for r in kwargs['rubric_specification']['detailed_rubrics']['rubrics']]
+        calls.append(selected)
+        assert validate_rubric_specification(kwargs['rubric_specification'])
+        assert len(kwargs['criteria']) == 2
+        if group_fails and len(selected) > 1:
+            raise RuntimeError('combined adapter is invalid')
+        return [{'criterion_id': cid, 'passed': cid == ids[0], 'evidence_type': 'scene_harness'}
+                for cid in selected], {'directory': str(kwargs['destination'])}
+    report = asyncio.run(calibrate_authored(authored, source=source, entry='index.html',
+        destination=tmp_path / 'pilot', evaluator=evaluate, group_size=2))
+    assert calls == ([ids, [ids[0]], [ids[1]]] if group_fails else [ids])
+    assert report['execution_finished'] and report['all_selected_measured']
+    assert report['scoring']['coverage'] == 1 and report['scoring']['score'] == .5
+    assert len(report['trials']) == 2 and len(report['group_failures']) == int(group_fails)
+    assert all(t['shared_collection'] is not group_fails for t in report['trials'])
+
+
+def test_duplicate_group_results_cannot_replace_a_missing_parent(authored, tmp_path):
+    source = tmp_path / 'game'
+    source.mkdir()
+    (source / 'index.html').write_text('original')
+    calls = []
+    async def evaluate(**kwargs):
+        ids = [r['criterion_id'] for r in kwargs['rubric_specification']['detailed_rubrics']['rubrics']]
+        calls.append(ids)
+        if len(ids) > 1:
+            ids = [ids[0], ids[0]]
+        return [{'criterion_id': cid, 'passed': True, 'evidence_type': 'scene_harness'} for cid in ids], {}
+    report = asyncio.run(calibrate_authored(authored, source=source, entry='index.html',
+        destination=tmp_path / 'pilot', evaluator=evaluate, group_size=2))
+    assert len(calls) == 3 and len(report['group_failures']) == 1
+    assert report['all_selected_measured'] and report['scoring']['judged'] == 2

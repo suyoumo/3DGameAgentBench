@@ -18,29 +18,34 @@ def evaluator_hashes():
             for path in sorted((root / 'app/services').rglob('*.py'))}
 
 
-def select_parent(specification, parent_id):
+def select_parents(specification, parent_ids):
     """A calibration view, never a new claim that omitted parents have passed."""
     original = validate_rubric_specification(specification)
     if original.get('assurance_mode') != 'advisory_audit':
         raise ValueError('direct calibration requires an explicitly advisory-authored specification')
     rows = original['detailed_rubrics']['rubrics']
-    if parent_id not in {r['criterion_id'] for r in rows}:
-        raise ValueError(f'parent not authored: {parent_id}')
+    selected = list(parent_ids)
+    if not selected or len(set(selected)) != len(selected) or not set(selected) <= {r['criterion_id'] for r in rows}:
+        raise ValueError(f'parent not authored or selection not unique: {selected}')
     subset = deepcopy(original)
-    subset['detailed_rubrics']['rubrics'] = [r for r in rows if r['criterion_id'] == parent_id]
-    subset['semantic_audit']['rubrics'] = [r for r in subset['semantic_audit']['rubrics'] if r['criterion_id'] == parent_id]
+    subset['detailed_rubrics']['rubrics'] = [r for r in rows if r['criterion_id'] in selected]
+    subset['semantic_audit']['rubrics'] = [r for r in subset['semantic_audit']['rubrics'] if r['criterion_id'] in selected]
     subset['joint_audit']['semantic_audit'] = deepcopy(subset['semantic_audit'])
-    subset['joint_audit']['checked_parent_ids'] = [parent_id]
-    subset['publication'] = 'full' if len(original['input']['rubrics']) == 1 else 'partial'
-    subset['parent_status'] = [r for r in subset.get('parent_status', []) if r['criterion_id'] == parent_id]
+    subset['joint_audit']['checked_parent_ids'] = selected
+    subset['publication'] = 'full' if len(original['input']['rubrics']) == len(selected) else 'partial'
+    subset['parent_status'] = [r for r in subset.get('parent_status', []) if r['criterion_id'] in selected]
     subset['calibration_selection'] = {
         'source_specification_sha256': specification_hash(original),
-        'selected_parent_ids': [parent_id],
-        'excluded_parent_ids': [r['id'] for r in original['input']['rubrics'] if r['id'] != parent_id],
+        'selected_parent_ids': selected,
+        'excluded_parent_ids': [r['id'] for r in original['input']['rubrics'] if r['id'] not in selected],
         'full_input_preserved': True,
         'joint_audit_issues_scope': 'Original full audit retained; findings are not erased by selection.',
     }
     return validate_rubric_specification(subset)
+
+
+def select_parent(specification, parent_id):
+    return select_parents(specification, [parent_id])
 
 
 def measurement_feedback(results, trials):
@@ -79,7 +84,7 @@ def measurement_feedback(results, trials):
 
 async def calibrate_authored(specification, *, source, entry, destination, parent_ids=None,
                             harness_id='codex+gpt-6-astra', timeout=1500, max_attempts=2,
-                            evaluator=None):
+                            evaluator=None, group_size=1):
     spec = validate_rubric_specification(specification)
     if spec.get('assurance_mode') != 'advisory_audit':
         raise ValueError('expected the direct authoring advisory protocol')
@@ -93,6 +98,8 @@ async def calibrate_authored(specification, *, source, entry, destination, paren
         raise ValueError('select unique existing authored parents')
     if timeout < 1 or max_attempts < 1:
         raise ValueError('timeout and max_attempts must be positive')
+    if type(group_size) is not int or not 1 <= group_size <= 4:
+        raise ValueError('group_size must be an integer from 1 to 4')
     destination.mkdir(parents=True, exist_ok=False)
     source_hashes = digest_files(source)
     code_hashes = evaluator_hashes()
@@ -104,9 +111,10 @@ async def calibrate_authored(specification, *, source, entry, destination, paren
         'evaluator_code_sha256': code_hashes,
         'excluded_parent_ids': [cid for cid in ids if cid not in selected],
         'harness': harness_id, 'formal_ranking_ready': False,
+        'group_size': group_size,
     })
     evaluate = evaluator or evaluate_scenes
-    results, trials = [], []
+    results, trials, group_failures = [], [], []
 
     async def progress(event):
         event = {'at': datetime.now(timezone.utc).isoformat(), **event}
@@ -114,7 +122,43 @@ async def calibrate_authored(specification, *, source, entry, destination, paren
         with (destination / 'progress.jsonl').open('a') as stream:
             stream.write(json.dumps(event, ensure_ascii=False) + '\n')
 
+    async def evaluate_group(group, folder, attempts):
+        if digest_files(source) != source_hashes or evaluator_hashes() != code_hashes:
+            raise ValueError('original game or evaluator code changed before calibration')
+        view = select_parents(spec, group)
+        write_json(folder / 'specification.json', view)
+        rows, evidence = await evaluate(
+            source=source, entry=entry, criteria=criteria, prompt=spec['input']['task_prompt'],
+            destination=folder / 'evidence', harness_id=harness_id, timeout=timeout,
+            max_attempts=attempts, record_video=True, rubric_specification=view,
+            on_step=progress)
+        if digest_files(source) != source_hashes or evaluator_hashes() != code_hashes:
+            raise ValueError('original game or evaluator code changed during calibration')
+        matches = [r for r in rows if r['criterion_id'] in group]
+        if len(matches) != len(group) or {r['criterion_id'] for r in matches} != set(group):
+            raise ValueError('native evaluator must return exactly one result per selected parent')
+        return {r['criterion_id']: r for r in matches}, evidence
+
+    shared = {}
     for index, cid in enumerate(selected, 1):
+        # Share planning/collection across a small consecutive group. A failed
+        # group falls back to the original isolated-parent path, never dropping it.
+        if group_size > 1 and (index - 1) % group_size == 0:
+            group = selected[index - 1:index - 1 + group_size]
+            if len(group) > 1:
+                folder = destination / f'group-{index:03d}'
+                folder.mkdir()
+                await progress({'action': 'calibrating_group', 'parent_ids': group,
+                                'index': index, 'total': len(selected)})
+                try:
+                    group_rows, evidence = await evaluate_group(group, folder, 1)
+                    shared = {key: (value, evidence) for key, value in group_rows.items()}
+                except Exception as error:
+                    shared = {}
+                    failure = {'parent_ids': group, 'error': f'{type(error).__name__}: {error}',
+                               'game_failure': False, 'fallback': 'isolated_parents'}
+                    group_failures.append(failure)
+                    write_json(folder / 'failure.json', failure)
         folder = destination / f'parent-{index:03d}'
         folder.mkdir()
         view = select_parent(spec, cid)
@@ -123,19 +167,15 @@ async def calibrate_authored(specification, *, source, entry, destination, paren
             if digest_files(source) != source_hashes or evaluator_hashes() != code_hashes:
                 raise ValueError('original game or evaluator code changed before calibration')
             await progress({'action': 'calibrating_parent', 'parent_id': cid, 'index': index, 'total': len(selected)})
-            rows, evidence = await evaluate(
-                source=source, entry=entry, criteria=criteria, prompt=spec['input']['task_prompt'],
-                destination=folder / 'evidence', harness_id=harness_id, timeout=timeout,
-                max_attempts=max_attempts, record_video=True, rubric_specification=view,
-                on_step=progress)
-            if digest_files(source) != source_hashes or evaluator_hashes() != code_hashes:
-                raise ValueError('original game or evaluator code changed during calibration')
-            matches = [r for r in rows if r['criterion_id'] == cid]
-            if len(matches) != 1:
-                raise ValueError('native evaluator must return exactly one selected parent result')
-            results.extend(matches)
+            if cid in shared:
+                result, evidence = shared[cid]
+            else:
+                rows, evidence = await evaluate_group([cid], folder, max_attempts)
+                result = rows[cid]
+            results.append(result)
             trial = {'parent_id': cid, 'status': 'NATIVE_RESULT', 'evidence': evidence,
-                     'result': matches[0], 'game_failure_inferred_from_evaluator_error': False}
+                     'result': result, 'shared_collection': cid in shared,
+                     'game_failure_inferred_from_evaluator_error': False}
         except Exception as error:
             trial = {'parent_id': cid, 'status': 'CALIBRATION_NOT_SCORED',
                      'error': f'{type(error).__name__}: {error}', 'game_failure': False}
@@ -171,6 +211,7 @@ async def calibrate_authored(specification, *, source, entry, destination, paren
         'score_bounds': {'lower': score.passed / score.declared,
                          'upper': (score.passed + score.declared - score.judged) / score.declared},
         'results': full_results, 'trials': trials,
+        'group_size': group_size, 'group_failures': group_failures,
         'source_unchanged': digest_files(source) == source_hashes,
         'evaluator_unchanged': evaluator_hashes() == code_hashes,
         'note': 'Native calibration; failures and unselected parents retain the full denominator. Bounds use parent counts; direct authoring assigns equal parent weights.'}
