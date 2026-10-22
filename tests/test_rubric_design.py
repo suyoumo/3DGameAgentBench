@@ -220,13 +220,16 @@ def test_unresolved_can_trace_related_criteria_without_claiming_coverage(tmp_pat
     assert validate_design_input(artifact, cp1, allow_capability_gaps=True)["unresolved_prompt_requirements"] == 1
 
 
-@pytest.mark.parametrize("defect", [None, "different_input", "artifact_in_public"])
+@pytest.mark.parametrize("defect", [None, "different_input", "artifact_in_public", "legacy_input"])
 def test_reuse_authoring_response_requires_same_inputs_and_fresh_independent_review(tmp_path, defect):
     prior = tmp_path / "old"
     source = prior / "attempt-01/public"
     source.mkdir(parents=True)
     req = request().model_dump(mode="json")
-    (prior / "input.json").write_text(json.dumps(req))
+    prior_input = copy.deepcopy(req)
+    if defect == "legacy_input":
+        prior_input.pop("discovery_mode")
+    (prior / "input.json").write_text(json.dumps(prior_input))
     payload = {k: req[k] for k in ["task_id", "rounds", "capabilities"]}
     if defect == "artifact_in_public":
         payload["evidence"] = req["evidence"]
@@ -239,7 +242,7 @@ def test_reuse_authoring_response_requires_same_inputs_and_fresh_independent_rev
         return hidden_draft() if work.name == "hidden" else approved(work.name == "hidden-review")
     if defect == "different_input":
         req["rounds"][0]["task_prompt"] += " Different task."
-    if defect:
+    if defect in {"different_input", "artifact_in_public"}:
         with pytest.raises(ValueError, match="reused public"):
             asyncio.run(design_rubrics(req, tmp_path / "new", model_call=model, reuse_public=source))
         assert calls == []
@@ -516,3 +519,180 @@ def test_preparation_anonymizes_paths_and_preserves_exact_selected_content(tmp_p
     assert "private-model" in (tmp_path / "packed/private-provenance.json").read_text()
     with pytest.raises(FileExistsError):
         prepare(inputs, candidates, tmp_path / "packed", "mouse")
+
+
+def discovery_request(count=3, mode="three_candidate_exploratory"):
+    raw = request().model_dump(mode="json")
+    raw["expected_candidates"] = raw["expected_candidates"][:count]
+    raw["evidence"] = raw["evidence"][:count]
+    raw["discovery_mode"] = mode
+    return raw
+
+
+@pytest.mark.parametrize("defect", [None, "default_three", "wrong_exploratory_count",
+    "missing_evidence", "no_evidence", "duplicate_candidate", "blank_candidate",
+    "candidate_whitespace", "undeclared_evidence", "unequal_scope", "unknown_mode"])
+def test_three_candidate_discovery_requires_explicit_complete_same_scope(defect):
+    raw = discovery_request()
+    if defect == "default_three":
+        raw.pop("discovery_mode")
+    elif defect == "wrong_exploratory_count":
+        raw = discovery_request(count=5)
+    elif defect == "missing_evidence":
+        raw["evidence"].pop()
+    elif defect == "no_evidence":
+        raw["evidence"] = []
+    elif defect == "duplicate_candidate":
+        raw["expected_candidates"][1] = raw["expected_candidates"][0]
+    elif defect == "blank_candidate":
+        raw["expected_candidates"][0] = "   "
+    elif defect == "candidate_whitespace":
+        raw["expected_candidates"][0] += " "
+    elif defect == "undeclared_evidence":
+        raw["evidence"][0]["candidate"] = "A99"
+    elif defect == "unequal_scope":
+        raw["evidence"][0]["checkpoint"] = 1
+    elif defect == "unknown_mode":
+        raw["discovery_mode"] = "formal_three"
+    if defect:
+        with pytest.raises(ValueError):
+            DesignRequest.model_validate(raw)
+    else:
+        result = DesignRequest.model_validate(raw)
+        assert result.discovery_mode == "three_candidate_exploratory"
+        assert len(result.expected_candidates) == 3
+
+
+def test_default_five_and_prompt_only_inputs_keep_their_contract():
+    raw = request().model_dump(mode="json")
+    raw.pop("discovery_mode")
+    assert DesignRequest.model_validate(raw).discovery_mode == "five_candidate"
+    raw.update(expected_candidates=[], evidence=[])
+    assert not DesignRequest.model_validate(raw).expected_candidates
+    raw["discovery_mode"] = "three_candidate_exploratory"
+    with pytest.raises(ValueError, match="3 distinct declared"):
+        DesignRequest.model_validate(raw)
+
+
+def test_three_candidate_mode_is_frozen_and_only_hidden_receives_cohort(tmp_path):
+    raw = discovery_request()
+    async def model(work, *args, **kwargs):
+        data = json.loads((work / "request.json").read_text())
+        if work.name in {"public", "public-review"}:
+            assert set(data) <= {"task_id", "rounds", "capabilities", "previous_candidate",
+                                 "review_feedback", "public_draft"}
+            assert not any(k in data for k in ["discovery_scope", "discovery_mode", "candidate_pool", "evidence"])
+        else:
+            assert data["candidate_pool"] == ["A01", "A02", "A03"]
+            assert data["discovery_scope"] == {"discovery_mode": "three_candidate_exploratory",
+                "candidate_ids": ["A01", "A02", "A03"], "candidate_count": 3, "checkpoints": [2],
+                "discovery_condition": "same_cohort_exploratory", "formal_ranking_ready": False}
+        return public_draft() if work.name == "public" else (hidden_draft() if work.name == "hidden" else approved(work.name == "hidden-review"))
+    artifact = asyncio.run(design_rubrics(raw, tmp_path / "design", model_call=model))
+    scope = artifact["discovery_scope"]
+    assert scope["candidate_count"] == 3 and scope["checkpoints"] == [2]
+    assert artifact["readiness"]["discovery_scope"] == scope
+    assert artifact["readiness"]["formal_ranking_ready"] is False
+    summary = report_design(tmp_path / "design", tmp_path / "report")
+    assert summary["discovery_scope"] == scope
+    assert "声明候选数：3" in (tmp_path / "report/audit-summary.md").read_text()
+    report_design(tmp_path / "design", tmp_path / "reexport", reexport=True)
+    migrated = json.loads((tmp_path / "reexport/design.json").read_text())
+    assert migrated["discovery_scope"] == scope
+    assert migrated["input_sha256"] == artifact["input_sha256"]
+    corrupted = copy.deepcopy(artifact)
+    corrupted["discovery_scope"]["candidate_count"] = 5
+    corrupted["design_sha256"] = fingerprint({k: v for k, v in corrupted.items() if k != "design_sha256"})
+    with pytest.raises(ValueError, match="scope differs"):
+        audit_summary(corrupted, raw)
+
+
+@pytest.mark.parametrize("defect", [None, "source_changed", "mode_changed", "scope_added"])
+def test_legacy_input_hash_and_reexport_only_omit_absent_discovery_default(tmp_path, defect):
+    async def model(work, *args, **kwargs):
+        return public_draft() if work.name == "public" else (hidden_draft() if work.name == "hidden" else approved(work.name == "hidden-review"))
+    source = tmp_path / "legacy"
+    design = asyncio.run(design_rubrics(request(), source, model_call=model))
+    raw = json.loads((source / "input.json").read_text())
+    raw.pop("discovery_mode")
+    design.pop("discovery_scope")
+    design["readiness"].pop("discovery_scope")
+    design["version"] = "1.4.0"
+    design["input_sha256"] = fingerprint(raw)
+    design["design_sha256"] = fingerprint({k: v for k, v in design.items() if k != "design_sha256"})
+    (source / "design.json").write_text(json.dumps(design))
+    if defect == "source_changed":
+        raw["evidence"][0]["content"] += " changed"
+    elif defect == "mode_changed":
+        raw["discovery_mode"] = "five_candidate"
+    elif defect == "scope_added":
+        raw["candidate_count"] = 5
+    (source / "input.json").write_text(json.dumps(raw))
+    before = {p.relative_to(source): p.read_bytes() for p in source.rglob("*.json")}
+    if defect:
+        with pytest.raises(ValueError):
+            report_design(source, tmp_path / "report", reexport=True)
+        assert not (tmp_path / "report").exists()
+    else:
+        summary = report_design(source, tmp_path / "report", reexport=True)
+        assert summary["discovery_scope"]["candidate_count"] == 5
+        assert json.loads((tmp_path / "report/input.json").read_text()) == raw
+        migrated = json.loads((tmp_path / "report/design.json").read_text())
+        assert migrated["input_sha256"] == design["input_sha256"]
+        assert migrated["export_migration"]["reviewed_fields_changed"] is False
+    assert before == {p.relative_to(source): p.read_bytes() for p in source.rglob("*.json")}
+
+
+@pytest.mark.parametrize("defect", [None, "default_three", "duplicate_label", "blank_label",
+                                      "missing_candidate_files", "unequal_scope"])
+def test_preparation_checks_private_labels_and_explicit_three_candidate_scope(tmp_path, defect):
+    inputs = tmp_path / "requests"
+    inputs.mkdir()
+    for row in request().rounds:
+        (inputs / f"CP{row.checkpoint:02d}.json").write_text(json.dumps({"checkpoint": row.checkpoint,
+            "task_prompt": row.task_prompt, "rubrics": [r.model_dump() for r in row.original_rubrics]}))
+    source = tmp_path / "candidate.js"
+    source.write_text("selected source\n")
+    candidates = [{"label": f"private-model-{n}", "files": [{"path": str(source), "checkpoint": 2,
+        "kind": "source", "scope": "selected source; discovery only"}]} for n in range(3)]
+    mode = "five_candidate" if defect == "default_three" else "three_candidate_exploratory"
+    if defect == "duplicate_label":
+        candidates[1]["label"] = candidates[0]["label"]
+    elif defect == "blank_label":
+        candidates[0]["label"] = " "
+    elif defect == "missing_candidate_files":
+        candidates[0]["files"] = []
+    elif defect == "unequal_scope":
+        candidates[0]["files"][0]["checkpoint"] = 1
+    output = tmp_path / "packed"
+    if defect:
+        with pytest.raises(ValueError):
+            prepare(inputs, candidates, output, "mouse", discovery_mode=mode)
+        assert not output.exists()
+    else:
+        packed = prepare(inputs, candidates, output, "mouse", discovery_mode=mode)
+        provenance = json.loads((output / "private-provenance.json").read_text())
+        assert packed.expected_candidates == ["A01", "A02", "A03"]
+        assert provenance["discovery_scope"]["candidate_count"] == 3
+        assert provenance["discovery_scope"]["formal_ranking_ready"] is False
+        assert "private-model" not in (output / "request.json").read_text()
+
+
+def test_prepare_cli_passes_explicit_exploratory_mode_and_reports_scope(tmp_path, monkeypatch, capsys):
+    from scripts import prepare_rubric_design as preparation
+    entries = [{"label": f"model-{index}", "files": []} for index in range(3)]
+    path = tmp_path / "candidates.json"
+    path.write_text(json.dumps(entries))
+    def pack(requests, candidates, output, task_id, *, discovery_mode):
+        assert candidates == entries and task_id == "mouse"
+        assert discovery_mode == "three_candidate_exploratory"
+        return DesignRequest.model_validate(discovery_request())
+    monkeypatch.setattr(preparation, "prepare", pack)
+    monkeypatch.setattr("sys.argv", ["prepare_rubric_design.py", "--requests", str(tmp_path / "requests"),
+        "--candidates", str(path), "--task-id", "mouse", "--output", str(tmp_path / "output"),
+        "--discovery-mode", "three_candidate_exploratory"])
+    preparation.main()
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["candidates"] == 3
+    assert summary["discovery_scope"]["discovery_mode"] == "three_candidate_exploratory"
+    assert summary["discovery_scope"]["formal_ranking_ready"] is False

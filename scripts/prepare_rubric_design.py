@@ -6,10 +6,14 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from app.services.rubric_design.schema import DesignRequest
+from app.services.rubric_design.schema import DesignRequest, validate_candidate_pool
+from app.services.rubric_design.service import discovery_scope
 
 
-def prepare(requests, candidates, output, task_id):
+def prepare(requests, candidates, output, task_id, *, discovery_mode="five_candidate"):
+    candidates = candidates or []
+    validate_candidate_pool([candidate["label"] for candidate in candidates], discovery_mode,
+                            allow_empty=True)
     rounds = []
     provenance = {"requests": [], "candidates": {}}
     for path in sorted(Path(requests).glob("CP[0-9][0-9].json")):
@@ -18,7 +22,7 @@ def prepare(requests, candidates, output, task_id):
                        "original_rubrics": raw["rubrics"]})
         provenance["requests"].append({"path": str(path.resolve()), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
     evidence, pool = [], []
-    for index, candidate in enumerate(candidates or [], 1):
+    for index, candidate in enumerate(candidates, 1):
         label = f"A{index:02d}"
         pool.append(label)
         provenance["candidates"][label] = candidate
@@ -41,7 +45,9 @@ def prepare(requests, candidates, output, task_id):
                 sample["content"] = "".join(lines[start - 1:end])
                 sample["scope"] += f"; supplied lines {start}-{end} of {len(lines)}; full-file SHA256 recorded"
             evidence.append(sample)
-    request = DesignRequest(task_id=task_id, rounds=rounds, evidence=evidence, expected_candidates=pool)
+    request = DesignRequest(task_id=task_id, rounds=rounds, evidence=evidence,
+                            expected_candidates=pool, discovery_mode=discovery_mode)
+    provenance["discovery_scope"] = discovery_scope(request)
     # Do not start remote calls with input already known to exceed the transport budget.
     if len(json.dumps(request.model_dump(mode="json"), ensure_ascii=False)) > 800_000:
         raise ValueError("authoring input exceeds 800k characters; explicitly select narrower discovery ranges")
@@ -55,14 +61,18 @@ def prepare(requests, candidates, output, task_id):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--requests", required=True, type=Path)
-    parser.add_argument("--candidates", type=Path, help="Optional private list of five labels with selected files")
+    parser.add_argument("--candidates", type=Path, help="Private candidate labels and selected files; default requires five")
+    parser.add_argument("--discovery-mode", choices=["five_candidate", "three_candidate_exploratory"],
+                        default="five_candidate", help="Three candidates require explicit exploratory mode")
     parser.add_argument("--task-id", required=True)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     candidates = json.loads(args.candidates.read_text()) if args.candidates else []
-    request = prepare(args.requests, candidates, args.output, args.task_id)
+    request = prepare(args.requests, candidates, args.output, args.task_id,
+                      discovery_mode=args.discovery_mode)
     print(json.dumps({"rounds": len(request.rounds), "evidence": len(request.evidence),
-                      "candidates": len(request.expected_candidates)}))
+                      "candidates": len(request.expected_candidates),
+                      "discovery_scope": discovery_scope(request)}))
 
 
 if __name__ == "__main__":

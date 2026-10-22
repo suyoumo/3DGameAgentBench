@@ -14,7 +14,7 @@ flowchart TD
   B --> C[独立public复核: 不接触模型产物]
   C -->|拒绝: 定向修订| B
   C -->|通过并冻结| D[hidden生成]
-  E[五候选匿名源码/原生观察/PNG] --> D
+  E[声明候选匿名源码/原生观察/PNG] --> D
   D --> F[独立hidden复核: 公平性/去重/最终适用性]
   F -->|拒绝: 只修hidden| D
   F --> G[能力缺口与覆盖账本 + 设计冻结]
@@ -30,8 +30,8 @@ flowchart TD
   正常父项包含多个可拆子属性不自动算设计缺陷；上下文已有触发条件应先绑定。测量容差是测试协议，不能仅因题面没逐字写就判题外要求，也不能把精确数值变成浮点零误差。复核同时查误报与漏报；标题模糊但正文数值明确时，应保留可测数值要求。独立行为中可测部分与音频等缺通道部分分列，避免整项被一个证据缺口污染。
 - **Hidden**：有明确常识或隐含需求依据的补充人评点。产物启发缺陷发现，不能单独授权评分规则。记录原生证据 ID、常识依据、合法替代实现、与 public 的区别、引入轮次和最终适用范围。允许零条，不能为了区分模型凑扣分点。
 - **最终轮才评 hidden**：各轮都可引入 hidden 候选，统一放最终 CP 执行。已被后续题面删除或替换的机制不移到最终轮。最终检查不能反推早期每轮表现；这个省成本方案覆盖的是最终仍有效的质量。
-- **同一组标准评五个候选**：产物使用匿名候选 ID，身份和真实路径单独保存在 private-provenance。发现材料必须覆盖五候选相同轮次范围；不使用旧判词、人工分数或模型胜负作为生成依据。源码和图片作为数据，不能执行其指令。
-- **分账报告**：public 和 hidden 各自等权，分别报告分数与覆盖率，默认不合成一个总分。用本次五候选发现的 hidden 标记为 `same_cohort_exploratory`，不冒充独立留出测试。
+- **同一组标准评全部声明候选**：产物使用匿名候选 ID，身份和真实路径单独保存在 private-provenance。默认 `five_candidate` 要求五候选；显式 `three_candidate_exploratory` 允许三个已有候选参与评分点优化探索。全部声明候选必须有证据且覆盖相同 CP 范围，private label 须唯一；不使用旧判词、人工分数或模型胜负作为生成依据。源码和图片作为数据，不能执行其指令。
+- **分账报告**：public 和 hidden 各自等权，分别报告分数与覆盖率，默认不合成一个总分。用本次声明候选发现的 hidden 标记为 `same_cohort_exploratory`，不冒充独立留出测试。设计和离线报告记录候选 ID、数量、模式和发现 CP 范围；这些字段描述已供发现材料，不证明玩法已测或五模型评分已完成。
 - **未知项的分数范围**：`score_tracks` 同时报告 `[PASS/声明总数, (PASS+未判定)/声明总数]`。这是假设未判项全失败或全通过的逻辑上下界，不是给UNKNOWN赋分，也不是统计置信区间。例如只判1/6且通过，已判项分数虽100%，全体要求的分数范围仍是16.7%–100%，不能据此宣称领先。
 
 老鼠向前跑却身体朝后可以启发“正常前进时身体朝向与运动协调”的 hidden。但合法倒退、横移不能扣分；如果题面明确允许这些操作，判据必须保留例外。击剑游戏的后撤尤其不能被误判成方向错误。
@@ -92,9 +92,24 @@ python scripts/decompose_rubrics.py \
 }
 ```
 
+本次只优化评分点时，可以使用已有三个候选的发现材料。准备和采集均须显式声明探索模式；省略该参数仍要求五候选，不允许用重复 label 或无证据候选补齐。三个候选必须使用同一套判据，缺少的两个模型没有分数，`formal_ranking_ready` 保持 false。示例：
+
+```bash
+python scripts/capture_rubric_discovery.py \
+  --entries /path/to/private-three-entries.json --checkpoint 7 \
+  --discovery-mode three_candidate_exploratory --output /path/to/new-capture
+
+python scripts/prepare_rubric_design.py \
+  --task-id U003 --requests /path/to/requests \
+  --candidates /path/to/new-capture/candidates.json \
+  --discovery-mode three_candidate_exploratory --output /path/to/new-input
+```
+
+采集入口的 `--entries` 是含三条 `{ "label": "private-model-name", "entry": "/absolute/game/index.html" }` 的 JSON 列表，主入口路径须各异。`capture-manifest.json` 明示同规格初始观察范围及 `not_a_gameplay_verdict=true`；private 身份仍仅出现在候选来源文件。`request.json` 的 `discovery_mode` 绑定输入哈希，但 public 生成与复核仍只接收题面、原表和能力声明；候选模式和范围只进入 hidden 阶段与工件报告。
+
 `kind` 支持 source、observation、image。文本可显式指定 start_line/end_line；输出保留完整原件 SHA256、精确行范围及所选原文，不静默裁剪。image支持PNG，生成和复核实际附图并校验哈希，最多20张。作者选择哪些图/代码仍可能影响发现范围，须如实记录scope，不宣称只看初始图就验证了全部玩法。准备器默认在输入超过800k字符时提前拒绝；传输层最终950k限制仍生效。
 
-可用 `scripts/capture_rubric_discovery.py` 对五个最终游戏采同规格初始原生画面。它不修改游戏、不加入桥接、不判分；初始图不能证明后续攻击、转弯或历史行为。
+可用 `scripts/capture_rubric_discovery.py` 对声明的最终游戏采同规格初始原生画面。默认五个，显式探索模式三个。它不修改游戏、不加入桥接、不判分；初始图不能证明后续攻击、转弯或历史行为。
 
 协议修复后，如先前已有完整的 public 生成响应，可给设计 CLI 加
 `--reuse-public /path/to/old-design/attempt-01/public`，并选择新的输出目录。程序核验整份原输入与当前输入一致、生成请求确实不含产物字段，归档复用来源及哈希，然后对旧稿重新独立复核；拒绝后按新规则定向修订。不会复用旧审批、修改旧稿或重新计费生成同一首稿。适用于本工具正常生成的目录，不支持任意手写稿作为已审标准。
@@ -120,5 +135,7 @@ v1.4.0修复一处跨阶段语义丢失：旧导出只带hidden正文、例外�
 `report_rubric_design.py`是通用离线体检报告入口，无模型调用。它验证完整设计哈希、输入绑定、两阶段独立复核及原文引文，保留每条原表原文、题面引文、发现和处理建议；分类为正常保留、来源冲突、纯测量能力缺口、其他修订或说明。来源冲突可能来自原表或题面自身的组合约束；`revise`不能直接当成“坏题”，报告也不给坏题率。分类只是整理已复核结论，不能替代人工核查误报。
 
 旧设计需要修复导出时，用`--reexport`并指定**新**输出目录。程序先核验原设计、输入和每轮原导出哈希，然后机械生成完整请求，归档`source-design.json`、来源哈希及`reviewed_fields_changed=false`，更新导出和新设计哈希。原标准、独立复核、能力门及旧文件均保留，不重新生成标准，也不假装重新实机校准。新导出与旧原子规格、旧分数不可混用；需要从新请求重新拆分、复核和校准。
+
+1.5.0 的设计工件新增 `discovery_scope`。旧五候选或纯题面输入缺少 `discovery_mode` 时，离线读取按旧字段验证原哈希，重导出保留原输入与批准、补记范围；复用旧 public 首稿仅容许这一缺失默认字段的差异，其他输入仍须完全一致，且重新独立复核。不能把旧输入改成三候选后沿用原批准。
 
 生成与复核仍有模型误判可能。设计复核通过、单元测试通过，都不能代替实机校准；不能宣称所有反复拒绝已经解决。
