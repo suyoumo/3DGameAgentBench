@@ -45,7 +45,7 @@ class JudgeUnmeasurable(Exception):
                another judge invocation and produces the same failure.
     """
 
-    NON_RETRYABLE = {"auth", "quota", "binary_missing", "cancelled"}
+    NON_RETRYABLE = {"auth", "quota", "access_denied", "binary_missing", "cancelled"}
 
     def __init__(self, kind: str, detail: str = ""):
         self.kind = kind
@@ -65,6 +65,10 @@ class JudgeUnmeasurable(Exception):
 # of "line 401" and "y=429", and an earlier version of this list mislabelled four perfectly
 # good runs as infrastructure failures. Every pattern needs a word neighbour.
 _INFRA_PATTERNS: list[tuple[str, str]] = [
+    # An inference gateway's HTML 403 does not establish exhausted quota or a
+    # bad key. Keep the denial separate, and require an HTTP error context.
+    ("access_denied", r"(?:unexpected status|http(?:/\d(?:\.\d)?)?|status code)\s*[:=]?\s*403\b"
+                      r"|(?:error|request failed)[^\n]{0,100}\b403 forbidden\b"),
     ("auth", r"not logged in|please run\s*/login|unauthorized|invalid api ?key|authentication failed"
              r"|api key (not found|missing|invalid)|please (log ?in|login)|401 (unauthorized|error)"
              r"|http 401|未登录|请先登录"),

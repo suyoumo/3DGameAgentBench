@@ -378,6 +378,12 @@ def test_revision_consumes_bound_real_feedback_and_records_artifact_exposure(tmp
     again = asyncio.run(author_atomic_rubrics(request(), tmp_path / 'third', task_id='T001',
         revise_from=tmp_path / 'second/authoring.json', model_call=worker(), max_attempts=1))
     assert again['public_artifact_blind'] is False
+    empty_report = {**report, 'results': [
+        {'criterion_id': 'T001-CP02-P02', 'evidence_type': 'spec_unavailable'}]}
+    with pytest.raises(ValueError, match='contains no native results'):
+        asyncio.run(author_atomic_rubrics(request(), tmp_path / 'infra-only', task_id='T001',
+            revise_from=tmp_path / 'first/authoring.json', calibration_reports=[empty_report], model_call=model))
+    assert calls == ['direct-authoring', 'direct-review']
     with pytest.raises(ValueError, match='provenance'):
         asyncio.run(author_atomic_rubrics(request(), tmp_path / 'reuse', task_id='T001',
             reuse_draft=tmp_path / 'second/attempt-01/author/response.json', model_call=worker()))

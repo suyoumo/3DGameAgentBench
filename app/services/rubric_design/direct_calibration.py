@@ -9,7 +9,7 @@ from pathlib import Path
 
 from app.services.rubric_specification import specification_hash, validate_rubric_specification
 from app.services.scene_harness import digest_files, evaluate_scenes, write_json
-from app.services.scoring import score_run
+from app.services.scoring import JudgeUnmeasurable, score_run
 
 
 def evaluator_hashes():
@@ -76,7 +76,8 @@ def measurement_feedback(results, trials):
     for trial in trials:
         if trial['status'] == 'CALIBRATION_NOT_SCORED':
             feedback.append({'parent_id': trial['parent_id'], 'atom_id': None,
-                'case_id': None, 'status': 'NOT_SCORED', 'route': 'execution_diagnosis',
+                'case_id': None, 'status': 'NOT_SCORED',
+                'route': 'infrastructure' if trial.get('infrastructure_blocker') else 'execution_diagnosis',
                 'reason': trial['error'], 'criterion_invalid_inferred': False})
     return {'case_status_counts': counts, 'findings': feedback,
         'policy': 'Check prompt/parent/atom equivalence first. Preserve meaningful requirements; repair evaluator routes or evidence capabilities when those cause the gap. UNKNOWN alone never proves a bad rubric.'}
@@ -115,6 +116,13 @@ async def calibrate_authored(specification, *, source, entry, destination, paren
     })
     evaluate = evaluator or evaluate_scenes
     results, trials, group_failures = [], [], []
+    blocker = None
+
+    def infrastructure_blocker(error, parent_ids):
+        if isinstance(error, JudgeUnmeasurable) and not error.retryable:
+            return {'kind': error.kind, 'detail': str(error), 'parent_ids': parent_ids,
+                    'game_failure': False, 'immediate_retry': False}
+        return None
 
     async def progress(event):
         event = {'at': datetime.now(timezone.utc).isoformat(), **event}
@@ -155,10 +163,14 @@ async def calibrate_authored(specification, *, source, entry, destination, paren
                     shared = {key: (value, evidence) for key, value in group_rows.items()}
                 except Exception as error:
                     shared = {}
+                    blocker = infrastructure_blocker(error, group)
                     failure = {'parent_ids': group, 'error': f'{type(error).__name__}: {error}',
-                               'game_failure': False, 'fallback': 'isolated_parents'}
+                               'game_failure': False,
+                               'fallback': 'stop_infrastructure' if blocker else 'isolated_parents'}
                     group_failures.append(failure)
                     write_json(folder / 'failure.json', failure)
+                    if blocker:
+                        break
         folder = destination / f'parent-{index:03d}'
         folder.mkdir()
         view = select_parent(spec, cid)
@@ -177,13 +189,16 @@ async def calibrate_authored(specification, *, source, entry, destination, paren
                      'result': result, 'shared_collection': cid in shared,
                      'game_failure_inferred_from_evaluator_error': False}
         except Exception as error:
+            blocker = infrastructure_blocker(error, [cid])
             trial = {'parent_id': cid, 'status': 'CALIBRATION_NOT_SCORED',
                      'error': f'{type(error).__name__}: {error}', 'game_failure': False}
+            if blocker:
+                trial['infrastructure_blocker'] = blocker
         trials.append(trial)
         write_json(folder / 'trial.json', trial)
         write_json(destination / 'trials.json', trials)
         # A changed original invalidates the common source condition; do not keep evaluating it.
-        if digest_files(source) != source_hashes or evaluator_hashes() != code_hashes:
+        if blocker or digest_files(source) != source_hashes or evaluator_hashes() != code_hashes:
             break
     unchanged = digest_files(source) == source_hashes and evaluator_hashes() == code_hashes
     if not unchanged:
@@ -196,14 +211,22 @@ async def calibrate_authored(specification, *, source, entry, destination, paren
         for c in criteria]
     score, _ = score_run(criteria, full_results)
     feedback = measurement_feedback(results, trials)
+    if blocker and not any(t.get('infrastructure_blocker') for t in trials):
+        feedback['findings'].append({'parent_ids': blocker['parent_ids'], 'status': 'NOT_SCORED',
+            'route': 'infrastructure', 'reason': blocker['detail'], 'criterion_invalid_inferred': False})
     parent_decided = (all(r.get('evidence_type') == 'scene_harness' for r in results)
                       and len(results) == len(selected))
     atomic_complete = (parent_decided and not feedback['findings'])
+    execution_status = ('changed_input' if not unchanged else 'blocked_infrastructure' if blocker else
+                        'no_native_result' if not results else
+                        'measured' if atomic_complete else 'measured_with_gaps')
     artifact = {'status': 'CALIBRATION_REPORT' if unchanged else 'CHANGED_INPUT_NOT_SCORED',
+        'execution_status': execution_status, 'infrastructure_blocker': blocker,
         'source_specification_sha256': specification_hash(spec), 'evaluator_code_sha256': code_hashes,
         'selected_parent_ids': selected, 'full_declared_parent_ids': [c['id'] for c in criteria],
         'native_result_parents': len(results),
-        'execution_finished': len(trials) == len(selected),
+        'execution_finished': not blocker and len(trials) == len(selected),
+        'parents_without_native_result': [cid for cid in selected if cid not in declared],
         'all_selected_parents_decided': parent_decided,
         'all_selected_measured': atomic_complete,
         'measurement_feedback': feedback,
@@ -216,5 +239,5 @@ async def calibrate_authored(specification, *, source, entry, destination, paren
         'evaluator_unchanged': evaluator_hashes() == code_hashes,
         'note': 'Native calibration; failures and unselected parents retain the full denominator. Bounds use parent counts; direct authoring assigns equal parent weights.'}
     write_json(destination / 'result.json', artifact)
-    await progress({'action': 'completed', 'detail': 'Calibration trials archived; inspect coverage and failures, not status alone.'})
+    await progress({'action': execution_status, 'detail': 'Calibration trials archived; inspect coverage and failures, not status alone.'})
     return artifact

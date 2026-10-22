@@ -8,6 +8,7 @@ import pytest
 from app.services.rubric_design.direct_authoring import author_atomic_rubrics
 from app.services.rubric_design.direct_calibration import calibrate_authored, select_parent
 from app.services.rubric_specification import validate_rubric_specification
+from app.services.scoring import JudgeUnmeasurable
 
 
 @pytest.fixture
@@ -154,3 +155,60 @@ def test_duplicate_group_results_cannot_replace_a_missing_parent(authored, tmp_p
         destination=tmp_path / 'pilot', evaluator=evaluate, group_size=2))
     assert len(calls) == 3 and len(report['group_failures']) == 1
     assert report['all_selected_measured'] and report['scoring']['judged'] == 2
+
+
+@pytest.mark.parametrize('group_size', [1, 2])
+def test_infrastructure_denial_stops_without_group_fallback_or_remaining_calls(authored, tmp_path, group_size):
+    source = tmp_path / 'game'
+    source.mkdir()
+    (source / 'index.html').write_text('original')
+    calls = []
+    async def evaluate(**kwargs):
+        calls.append(kwargs)
+        raise JudgeUnmeasurable('access_denied', 'HTTP 403 Forbidden')
+    report = asyncio.run(calibrate_authored(authored, source=source, entry='index.html',
+        destination=tmp_path / 'pilot', evaluator=evaluate, group_size=group_size))
+    assert len(calls) == 1
+    assert report['execution_status'] == 'blocked_infrastructure'
+    assert report['infrastructure_blocker']['kind'] == 'access_denied'
+    assert not report['execution_finished'] and not report['all_selected_measured']
+    assert report['scoring']['score'] is None and report['scoring']['declared'] == 2
+    assert report['native_result_parents'] == 0
+    assert len(report['parents_without_native_result']) == 2
+    assert report['measurement_feedback']['findings'][0]['route'] == 'infrastructure'
+    assert all(r['evidence_type'] == 'spec_unavailable' for r in report['results'])
+    if group_size > 1:
+        assert report['group_failures'][0]['fallback'] == 'stop_infrastructure'
+
+
+def test_infrastructure_stop_preserves_prior_native_evidence(authored, tmp_path):
+    source = tmp_path / 'game'
+    source.mkdir()
+    (source / 'index.html').write_text('original')
+    ids = [r['id'] for r in authored['input']['rubrics']]
+    async def evaluate(**kwargs):
+        cid = kwargs['rubric_specification']['detailed_rubrics']['rubrics'][0]['criterion_id']
+        if cid == ids[1]:
+            raise JudgeUnmeasurable('quota', 'quota exceeded')
+        return [{'criterion_id': cid, 'passed': False, 'evidence_type': 'scene_harness',
+                 'diagnostics': [{'atom_id': 'a1', 'case_id': 'default', 'status': 'FAIL'}]}], {}
+    report = asyncio.run(calibrate_authored(authored, source=source, entry='index.html',
+        destination=tmp_path / 'pilot', evaluator=evaluate))
+    assert report['execution_status'] == 'blocked_infrastructure'
+    assert report['native_result_parents'] == 1
+    assert report['results'][0]['diagnostics'][0]['status'] == 'FAIL'
+    assert report['scoring']['judged'] == 1 and report['scoring']['declared'] == 2
+    assert report['parents_without_native_result'] == [ids[1]]
+
+
+def test_zero_native_results_are_not_reported_as_calibrated_with_gaps(authored, tmp_path):
+    source = tmp_path / 'game'
+    source.mkdir()
+    (source / 'index.html').write_text('original')
+    async def evaluate(**kwargs):
+        raise RuntimeError('adapter could not acquire trigger')
+    report = asyncio.run(calibrate_authored(authored, source=source, entry='index.html',
+        destination=tmp_path / 'pilot', evaluator=evaluate))
+    assert report['execution_status'] == 'no_native_result'
+    assert report['execution_finished'] and not report['infrastructure_blocker']
+    assert len(report['trials']) == 2 and report['scoring']['score'] is None

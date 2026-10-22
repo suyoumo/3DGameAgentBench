@@ -28,8 +28,12 @@ def main():
         source=args.source, entry=args.entry, destination=args.output, parent_ids=args.parent_ids,
         harness_id=args.harness, timeout=args.timeout, max_attempts=args.max_attempts,
         group_size=args.group_size, record_video=not args.no_video))
-    print(json.dumps({k: report[k] for k in ['status', 'execution_finished', 'native_result_parents',
+    print(json.dumps({k: report[k] for k in ['status', 'execution_status', 'infrastructure_blocker', 'execution_finished', 'native_result_parents',
         'all_selected_measured', 'formal_ranking_ready', 'scoring']}, ensure_ascii=False))
+    if report['execution_status'] == 'blocked_infrastructure':
+        raise SystemExit(3)
+    if report['execution_status'] in {'no_native_result', 'changed_input'}:
+        raise SystemExit(2)
 
 
 if __name__ == '__main__':

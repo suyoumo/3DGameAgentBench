@@ -329,6 +329,10 @@ async def author_atomic_rubrics(request, destination, *, task_id, capabilities=N
                     or report.get('source_specification_sha256') != prior['specification_sha256']
                     or not report.get('source_unchanged') or not report.get('evaluator_unchanged')):
                 raise ValueError('calibration feedback must use the unchanged prior specification and source')
+            if not any(r.get('evidence_type') not in {None, 'spec_unavailable'}
+                       for r in report.get('results', [])
+                       if r.get('criterion_id') in report['selected_parent_ids']):
+                raise ValueError('calibration feedback contains no native results; repair execution before revising from it')
             calibration.append({'report_sha256': fingerprint(report),
                 'selected_parent_ids': report['selected_parent_ids'],
                 'measurement_feedback': report['measurement_feedback'],
