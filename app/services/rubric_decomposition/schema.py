@@ -141,7 +141,7 @@ class RubricBreakdown(Strict):
             raise ValueError("a rubric must have atoms or explicit unresolved requirements")
         return self
 
-    def validate_against_parent(self, parent, contexts, checkpoint, atom_ids):
+    def validate_against_parent(self, parent, contexts, checkpoint, atom_ids, *, allow_prompt_unresolved=False):
         """Row-scoped checks shared by whole-candidate and parent-level publication.
 
         atom_ids is mutated across rows so duplicate atom IDs stay globally unique.
@@ -157,7 +157,9 @@ class RubricBreakdown(Strict):
         if len(set(links)) != len(links) or set(links) != set(requirements):
             raise ValueError("requirements and atoms must have a one-to-one mapping")
         for issue in self.unresolved:
-            if issue.source_quote not in parent.text:
+            if issue.source_quote not in parent.text and not (allow_prompt_unresolved and any(
+                    cp <= checkpoint and issue.source_quote in context.task_prompt
+                    for cp, context in contexts.items())):
                 raise ValueError("unresolved requirement quote not in parent rubric")
         for atom in self.atoms:
             if atom.id in atom_ids:
@@ -193,7 +195,7 @@ class DetailedRubrics(Strict):
     checkpoint: int = Field(ge=1)
     rubrics: list[RubricBreakdown] = Field(min_length=1)
 
-    def validate_against(self, request: DecompositionRequest):
+    def validate_against(self, request: DecompositionRequest, *, allow_prompt_unresolved=False):
         """Reject altered metadata or invented references; never rewrite model output."""
         if self.checkpoint != request.checkpoint:
             raise ValueError("checkpoint changed")
@@ -205,7 +207,8 @@ class DetailedRubrics(Strict):
         atom_ids = set()
         for row in self.rubrics:
             row.validate_against_parent(expected[row.criterion_id], contexts,
-                                        request.checkpoint, atom_ids)
+                                        request.checkpoint, atom_ids,
+                                        allow_prompt_unresolved=allow_prompt_unresolved)
         return self
 
 

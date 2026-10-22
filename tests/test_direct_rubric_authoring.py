@@ -311,3 +311,42 @@ def test_prompts_state_or_and_evidence_boundaries_without_approval_veto():
     assert "OR" in AUTHOR_PROMPT and "最小充分证据" in AUTHOR_PROMPT
     assert "不能伪装" in AUTHOR_PROMPT and "期限" in AUTHOR_PROMPT
     assert "不作批准/拒绝" in REVIEW_PROMPT
+
+
+def test_unresolved_can_quote_actual_prompt_without_becoming_new_atom_authority(tmp_path):
+    candidate = draft()
+    quote = request()['history'][0]['task_prompt']
+    candidate['detailed_rubrics']['rubrics'][0]['unresolved'] = [
+        {'source_quote': quote, 'reason': 'Historical applicability needs diagnosis'}]
+    artifact = asyncio.run(author_atomic_rubrics(request(), tmp_path / 'run', task_id='T001',
+        model_call=worker(candidate=candidate), max_attempts=1))
+    spec = json.loads((tmp_path / 'run/detailed_rubrics.json').read_text())
+    assert validate_rubric_specification(spec)
+    from app.services.rubric_decomposition.schema import DecompositionRequest, DetailedRubrics
+    with pytest.raises(ValueError, match='unresolved requirement quote'):
+        DetailedRubrics.model_validate(spec['detailed_rubrics']).validate_against(
+            DecompositionRequest.model_validate(spec['input']))
+    candidate['detailed_rubrics']['rubrics'][0]['unresolved'][0]['source_quote'] = 'invented missing source'
+    with pytest.raises(ValueError, match='unresolved requirement quote'):
+        validate_direct_draft(candidate, request(), Capabilities())
+    assert artifact['readiness']['unresolved_parent_ids']
+
+
+def test_reuse_generation_is_context_bound_and_gets_fresh_audit(tmp_path):
+    asyncio.run(author_atomic_rubrics(request(), tmp_path / 'first', task_id='T001', model_call=worker()))
+    prior = tmp_path / 'first/attempt-01/author/response.json'
+    calls = []
+    async def audit_only(work, prompt, name, *args, **kwargs):
+        calls.append(name)
+        assert name == 'direct-review'
+        return audit()
+    result = asyncio.run(author_atomic_rubrics(request(), tmp_path / 'second', task_id='T001',
+        model_call=audit_only, max_attempts=1, reuse_draft=prior))
+    assert calls == ['direct-review']
+    assert result['reused_generation']['sha256'] == hashlib.sha256(prior.read_bytes()).hexdigest()
+    changed = request()
+    changed['task_prompt'] += ' New requirement.'
+    with pytest.raises(ValueError, match='reused draft task'):
+        asyncio.run(author_atomic_rubrics(changed, tmp_path / 'third', task_id='T001',
+            model_call=audit_only, max_attempts=1, reuse_draft=prior))
+    assert calls == ['direct-review']

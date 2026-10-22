@@ -15,6 +15,8 @@ def main():
     parser.add_argument("--input", type=Path, required=True, help="Original CP DecompositionRequest JSON")
     parser.add_argument("--output", type=Path, required=True, help="New directory; never overwrite old standards")
     parser.add_argument("--capabilities", type=Path, help="Explicit downstream Capabilities JSON")
+    parser.add_argument('--reuse-draft', type=Path,
+                        help='Prior author/response.json with adjacent request.json; exact context match, fresh advisory audit')
     parser.add_argument("--evidence", type=Path,
                         help="Anonymous EvidenceSample JSON list, verified/archived ONLY; never sent to public author/reviewer")
     parser.add_argument("--harness", default="codex+gpt-6-astra")
@@ -26,7 +28,7 @@ def main():
         return json.loads(path.read_text(encoding="utf-8-sig")) if path else None
     result = asyncio.run(author_atomic_rubrics(read(args.input), args.output, task_id=args.task_id,
         capabilities=read(args.capabilities), evidence=read(args.evidence), harness_id=args.harness,
-        timeout=args.timeout, max_attempts=args.max_attempts))
+        timeout=args.timeout, max_attempts=args.max_attempts, reuse_draft=args.reuse_draft))
     print(json.dumps({"authoring": str(args.output / "authoring.json"),
         "request": str(args.output / "request.json"),
         "specification": str(args.output / "detailed_rubrics.json"),

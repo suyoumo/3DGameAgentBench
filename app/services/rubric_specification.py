@@ -45,7 +45,7 @@ def validate_rubric_specification(spec: dict, criteria=None, *, prompt: str | No
         if len(published) != len(detailed.rubrics):
             raise ValueError("published parent rubric IDs must be unique")
         if len(published) == len(request.rubrics):
-            detailed.validate_against(request)
+            detailed.validate_against(request, allow_prompt_unresolved=spec.get('assurance_mode') == 'advisory_audit')
         else:
             # [probe-2026-10-10 P0] Partially published spec: validate only the frozen
             # rows against the full request context (history quotes stay checkable).
@@ -56,7 +56,8 @@ def validate_rubric_specification(spec: dict, criteria=None, *, prompt: str | No
                 if row.criterion_id not in expected:
                     raise ValueError(f"{row.criterion_id}: breakdown for an unsupplied rubric")
                 row.validate_against_parent(expected[row.criterion_id], contexts,
-                                            request.checkpoint, atom_ids)
+                                            request.checkpoint, atom_ids,
+                                            allow_prompt_unresolved=spec.get('assurance_mode') == 'advisory_audit')
         assurance = spec.get("assurance_mode", "independent_review")
         if assurance not in {"independent_review", "advisory_audit"}:
             raise ValueError("Unsupported rubric assurance mode")

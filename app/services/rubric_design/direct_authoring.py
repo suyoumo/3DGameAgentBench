@@ -74,6 +74,8 @@ coverage是覆盖台账，不是凭空发明需求的权威；复合语句可按
 detailed_rubrics 完全沿用既有 DetailedRubrics 协议：每个新父项恰好一行，criterion_id、
 original_text 对应新父项，weight=1.0；requirements每行对应恰好一个atom，observable原样
 一致；父项无法表达部分保留unresolved。原子至少引用自己的本轮新父项作为requirement；
+unresolved.source_quote可逐字引用新父项或已提供的当轮/历史真实题面，便于跨语言修订，
+必须是连续原文。只有未决台账允许这一来源；可评分requirements仍须引用当前新父项。
 题面与历史引用只能作definition/role_context。不得引用被纠正的旧父项作新要求权威。
 一个atom判断明确条件下一个目标的一种属性。dimension LOGIC/VISUAL，category使用
 WORLD/ENTITY/UI/CAMERA/SPATIAL_RELATION/MECHANICS，role NEW/FIX/KEEP 或null并留问题。
@@ -183,7 +185,7 @@ def validate_direct_draft(draft, request, capabilities):
     generated = request.model_dump(mode="json")
     generated["rubrics"] = [{"id": p.id, "text": p.text, "weight": 1.0} for p in draft.parents]
     generated = DecompositionRequest.model_validate(generated)
-    draft.detailed_rubrics.validate_against(generated)
+    draft.detailed_rubrics.validate_against(generated, allow_prompt_unresolved=True)
     for parent in draft.detailed_rubrics.rubrics:
         for atom in parent.atoms:
             if atom.dimension == "VISUAL" and not any(e.kind == "image" for e in atom.contract.evidence):
@@ -230,7 +232,7 @@ def _archive_evidence(evidence, destination, request):
 
 async def author_atomic_rubrics(request, destination, *, task_id, capabilities=None, evidence=None,
                                harness_id="codex+gpt-6-astra", timeout=900, max_attempts=2,
-                               model_call=None):
+                               model_call=None, reuse_draft=None):
     request = DecompositionRequest.model_validate(request)
     if not task_id or not str(task_id).strip() or not request.task_prompt.strip():
         raise ValueError("task_id and actual task_prompt must be nonempty")
@@ -247,6 +249,18 @@ async def author_atomic_rubrics(request, destination, *, task_id, capabilities=N
     context = {"task_id": task_id, "original_request": original,
                "actual_prompt": request.task_prompt, "capabilities": capabilities.model_dump(mode="json")}
     context_hash = fingerprint(context)
+    seed, reuse = None, None
+    if reuse_draft is not None:
+        path = Path(reuse_draft).resolve()
+        seed_context = json.loads((path.parent / 'request.json').read_text())
+        if any(seed_context.get(key) != value for key, value in context.items()):
+            raise ValueError('reused draft task, prompt, history, old parents or capabilities differ')
+        seed = DirectDraft.model_validate(json.loads(path.read_text()))
+        seed_prompt = (path.parent / 'prompt.txt').read_text()
+        reuse = {'path': str(path), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
+                 'prompt_sha256': hashlib.sha256(seed_prompt.encode()).hexdigest(),
+                 'policy': 'Reuse actual generation only; independent audit is always a fresh call.'}
+        write_json(destination / 'reused-draft.json', reuse)
     previous, feedback, audited = None, [], {}
     selected = None
 
@@ -265,8 +279,15 @@ async def author_atomic_rubrics(request, destination, *, task_id, capabilities=N
     for number in range(1, max_attempts + 1):
         work = destination / f"attempt-{number:02d}"
         try:
-            draft = await invoke(work / "author", {**context, "previous_candidate": previous,
-                "review_feedback": feedback}, DirectDraft, AUTHOR_PROMPT, "direct-authoring")
+            if number == 1 and seed is not None:
+                draft = seed
+                (work / 'author').mkdir(parents=True)
+                write_json(work / 'author/response.json', draft.model_dump(mode='json'))
+                write_json(work / 'author/request.json', {**context, 'reused_generation': reuse})
+                (work / 'author/prompt.txt').write_text(seed_prompt)
+            else:
+                draft = await invoke(work / "author", {**context, "previous_candidate": previous,
+                    "review_feedback": feedback}, DirectDraft, AUTHOR_PROMPT, "direct-authoring")
             previous = draft.model_dump(mode="json")
             draft, generated = validate_direct_draft(draft, request, capabilities)
             draft_hash = fingerprint(previous)
@@ -317,7 +338,8 @@ async def author_atomic_rubrics(request, destination, *, task_id, capabilities=N
     spec = {"module": "rubric_decomposition", "version": VERSION, "status": "SPECIFICATION_ONLY",
         "harness": harness_id, "attempt": selected_attempt, "publication": "full",
         "parent_status": [{"criterion_id": p.id, "status": "PUBLISHED", "attempt": selected_attempt} for p in draft.parents],
-        "prompt_sha256": hashlib.sha256(AUTHOR_PROMPT.encode()).hexdigest(),
+        "prompt_sha256": (reuse['prompt_sha256'] if reuse and selected_attempt == 1
+                          else hashlib.sha256(AUTHOR_PROMPT.encode()).hexdigest()),
         "review_prompt_sha256": hashlib.sha256(REVIEW_PROMPT.encode()).hexdigest(),
         "input": generated.model_dump(mode="json"),
         "detailed_rubrics": draft.detailed_rubrics.model_dump(mode="json"),
@@ -336,6 +358,7 @@ async def author_atomic_rubrics(request, destination, *, task_id, capabilities=N
         "hidden_status": "NOT_GENERATED", "score_version": "direct_prompt_parent_atoms_v1",
         "comparison_policy": "New parent table; each parent weight=1.0, never compare or mix old scores.",
         "revision_diagnostics": feedback,
+        "reused_generation": reuse,
         "request_sha256": fingerprint(spec["input"]), "specification_sha256": specification_hash(spec)}
     artifact["authoring_sha256"] = fingerprint(artifact)
     write_json(destination / "request.json", spec["input"])

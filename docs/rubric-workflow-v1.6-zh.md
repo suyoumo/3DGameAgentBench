@@ -41,6 +41,10 @@ python scripts/author_atomic_rubrics.py \
 
 新父项每项权重为 1，不按原子数量分权。它是新评分标准版本，不能覆盖旧分数或直接与旧表分数混算。实际生成/审查使用显式传入的 harness；示例为 `gpt-6-astra`、medium reasoning，独立性来自分开的调用。
 
+未决台账的 `source_quote` 可以引用新父项或输入中已经提供的当轮/历史题面连续原文，避免将英文原题改写为中文父项后丢失来源。可评分的 `requirements` 和原子 requirement 引用仍必须来自当前新父项；此例外不授权新增评分要求，旧批准协议也不接受它。
+
+若仅因协议修复需要接续已有生成稿，可加 `--reuse-draft /path/to/prior/attempt-01/author/response.json`。相邻 `request.json` 和 `prompt.txt` 必须存在；任务、当轮题面、历史、旧表和能力配置必须完全相同。新目录保留原稿与原生成提示的哈希，始终重新调用独立审查，不复用批准或审查结果。输入改变就重新生成。
+
 当前新入口生成 **public**。产物经 `--evidence` 传入时仅核验归档，不会被偷偷送进 public 生成或审查。`hidden_status=NOT_GENERATED` 如实表示未生成 hidden；旧 public/hidden 设计工具仍有审批门，本版尚未将其改成联合父子生成。不能把两条路径混称为已经完整打通。
 
 ## 3. 逐父项实机校准
