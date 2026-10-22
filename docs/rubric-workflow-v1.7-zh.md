@@ -8,6 +8,20 @@
 
 十题正式输入为86轮、723个原父项。先让十题首轮都经过实测，再扩展后续轮次；同轮五模型使用同一冻结规格。长任务用冻结工作树，分别记录输入、生成器及评估器哈希；改代码后另开版本，不混算旧分。
 
+已有审查稿可以直接接续修订，避免重新开始生成：
+
+```bash
+python scripts/author_atomic_rubrics.py \
+  --task-id T001 --input /path/to/CP01.json \
+  --revise-from /path/to/prior/authoring.json \
+  --calibration-reports /path/to/native/result.json \
+  --output /path/to/revision --max-attempts 2
+```
+
+`--calibration-reports` 可省略，仅凭已有真实审查发现修订。宿主核验旧工件哈希、真实题面、能力、父子规格和实际审查对应关系；实测报告必须绑定同一旧规格，且运行时源码、评估器未改变。模型先修原稿，随后实际独立审查，不再先重复审查旧稿。实测反馈用于区分标准错误和评估器缺口，不能据UNKNOWN删要求或放宽阈值。
+
+接触实测反馈的版本如实标记 `public_artifact_blind=false`，这个标记会沿后续修订传递；其要求依据仍是题面，五模型须统一重评同一修订版本。不能把它宣称为未接触结果的公共标准。`--reuse-draft` 仅复用未接触实测的生成稿；含实测来源的草稿应通过 `--revise-from` 保留完整出处。
+
 ## 2. 最终轮 hidden
 
 ```bash

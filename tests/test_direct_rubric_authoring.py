@@ -300,7 +300,7 @@ def test_cli_passes_actual_input_and_explicit_model_and_budget(tmp_path, monkeyp
     async def fake(payload, destination, **kwargs):
         assert payload == request() and kwargs["task_id"] == "T001"
         assert kwargs["harness_id"] == "codex+gpt-6-astra" and kwargs["max_attempts"] == 1
-        return {"status": "AUDITED_SPECIFICATION_ONLY", "readiness": {"formal_ranking_ready": False}, "hidden_status": "NOT_GENERATED"}
+        return {"status": "AUDITED_SPECIFICATION_ONLY", "readiness": {"formal_ranking_ready": False}, "hidden_status": "NOT_GENERATED", "public_artifact_blind": True}
     namespace["main"].__globals__["author_atomic_rubrics"] = fake
     monkeypatch.setattr(sys, "argv", ["author_atomic_rubrics.py", "--task-id", "T001", "--input", str(path), "--output", str(tmp_path / "new"), "--max-attempts", "1"])
     namespace["main"]()
@@ -350,3 +350,39 @@ def test_reuse_generation_is_context_bound_and_gets_fresh_audit(tmp_path):
         asyncio.run(author_atomic_rubrics(changed, tmp_path / 'third', task_id='T001',
             model_call=audit_only, max_attempts=1, reuse_draft=prior))
     assert calls == ['direct-review']
+
+
+def test_revision_consumes_bound_real_feedback_and_records_artifact_exposure(tmp_path):
+    prior = asyncio.run(author_atomic_rubrics(request(), tmp_path / 'first', task_id='T001',
+        model_call=worker(findings=audit(True)), max_attempts=1))
+    report = {'status': 'CALIBRATION_REPORT', 'source_specification_sha256': prior['specification_sha256'],
+        'source_unchanged': True, 'evaluator_unchanged': True,
+        'selected_parent_ids': ['T001-CP02-P02'], 'measurement_feedback': {'findings': [
+            {'status': 'UNKNOWN', 'route': 'evaluator_adapter', 'reason': 'Missing input edge timestamps'}]},
+        'results': [{'criterion_id': 'T001-CP02-P02', 'evidence_type': 'undiscover'}]}
+    calls = []
+    async def model(work, prompt, name, *args, **kwargs):
+        calls.append(name)
+        payload = json.loads((work / 'request.json').read_text())
+        assert payload['calibration_feedback'][0]['report_sha256'] == fingerprint(report)
+        if name == 'direct-authoring':
+            assert payload['previous_candidate'] == prior['draft']
+            assert payload['review_feedback'][0]['prior_audit'] == prior['independent_audit']
+        return draft() if name == 'direct-authoring' else audit()
+    revised = asyncio.run(author_atomic_rubrics(request(), tmp_path / 'second', task_id='T001',
+        revise_from=tmp_path / 'first/authoring.json', calibration_reports=[report],
+        model_call=model, max_attempts=1))
+    assert calls == ['direct-authoring', 'direct-review']
+    assert revised['public_artifact_blind'] is False
+    # Exposure remains explicit across a later revision without a new report.
+    again = asyncio.run(author_atomic_rubrics(request(), tmp_path / 'third', task_id='T001',
+        revise_from=tmp_path / 'second/authoring.json', model_call=worker(), max_attempts=1))
+    assert again['public_artifact_blind'] is False
+    with pytest.raises(ValueError, match='provenance'):
+        asyncio.run(author_atomic_rubrics(request(), tmp_path / 'reuse', task_id='T001',
+            reuse_draft=tmp_path / 'second/attempt-01/author/response.json', model_call=worker()))
+    report['source_specification_sha256'] = '0' * 64
+    with pytest.raises(ValueError, match='unchanged prior specification'):
+        asyncio.run(author_atomic_rubrics(request(), tmp_path / 'wrong', task_id='T001',
+            revise_from=tmp_path / 'first/authoring.json', calibration_reports=[report], model_call=model))
+    assert calls == ['direct-authoring', 'direct-review']

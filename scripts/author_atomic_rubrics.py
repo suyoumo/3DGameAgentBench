@@ -17,6 +17,9 @@ def main():
     parser.add_argument("--capabilities", type=Path, help="Explicit downstream Capabilities JSON")
     parser.add_argument('--reuse-draft', type=Path,
                         help='Prior author/response.json with adjacent request.json; exact context match, fresh advisory audit')
+    parser.add_argument('--revise-from', type=Path, help='Prior authoring.json; revise its actual draft and findings, then audit afresh')
+    parser.add_argument('--calibration-reports', type=Path, nargs='+',
+                        help='Actual native reports for exactly the prior specification; requires --revise-from')
     parser.add_argument("--evidence", type=Path,
                         help="Anonymous EvidenceSample JSON list, verified/archived ONLY; never sent to public author/reviewer")
     parser.add_argument("--harness", default="codex+gpt-6-astra")
@@ -28,12 +31,14 @@ def main():
         return json.loads(path.read_text(encoding="utf-8-sig")) if path else None
     result = asyncio.run(author_atomic_rubrics(read(args.input), args.output, task_id=args.task_id,
         capabilities=read(args.capabilities), evidence=read(args.evidence), harness_id=args.harness,
-        timeout=args.timeout, max_attempts=args.max_attempts, reuse_draft=args.reuse_draft))
+        timeout=args.timeout, max_attempts=args.max_attempts, reuse_draft=args.reuse_draft,
+        revise_from=args.revise_from,
+        calibration_reports=[read(path) for path in args.calibration_reports or []]))
     print(json.dumps({"authoring": str(args.output / "authoring.json"),
         "request": str(args.output / "request.json"),
         "specification": str(args.output / "detailed_rubrics.json"),
         "status": result["status"], "readiness": result["readiness"],
-        "hidden_status": result["hidden_status"], "public_artifact_blind": True}, ensure_ascii=False))
+        "hidden_status": result["hidden_status"], "public_artifact_blind": result['public_artifact_blind']}, ensure_ascii=False))
 
 
 if __name__ == "__main__":
