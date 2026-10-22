@@ -96,7 +96,7 @@ def validate_hidden_atomic(draft, request, public_ids):
 
 
 async def author_hidden_atomic(request, public_specifications, destination, *,
-                               harness_id='codex+gpt-6-astra', timeout=1500,
+                               harness_id='codex+gpt-6.1-sol', timeout=1500,
                                max_attempts=2, model_call=None):
     request = DesignRequest.model_validate(request)
     if timeout < 1 or max_attempts < 1:

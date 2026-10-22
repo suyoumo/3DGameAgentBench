@@ -41,4 +41,28 @@ T003首轮已完成取证，却因一个场景的判分输入达1,225,531字符�
 
 现在判分传输会无损共享重复JSON子树；带`runtime_value_pool`的材料明确给出引用展开规则，所有事件、状态、采样、时间戳和原索引均保留，磁盘原始runtime不变。批次中的plan仅带当前场景及其传递前置场景，完整插桩、源码与冻结评分标准保留；原完整plan仍归档。该真实超限批次降为925,101字符，28张图不变，已验证展开后runtime逐值一致。没有抽样删证据或模型摘要。
 
-恢复入口也已兼容advisory审查：已明确桥接安全且没有adapter缺陷的完整采集，可以保留measurement/specification发现直接进入首次判分，不再要求不存在的`approved=true`。不接收未测/扣留的adapter cases、不安全桥接或改变过的来源与契约。既有严格review路径保持原语义。恢复不会重新执行游戏、生成场景或修改旧分；必须另存结果并说明它使用既有证据。158项相关回归通过，真实T003的四场景恢复预检通过；容量预检不等于真实判分已完成。
+恢复入口也已兼容advisory审查：已明确桥接安全且没有adapter缺陷的完整采集，可以保留measurement/specification发现直接进入首次判分，不再要求不存在的`approved=true`。不接收未测/扣留的adapter cases、不安全桥接或改变过的来源与契约。既有严格review路径保持原语义。恢复不会重新执行游戏、生成场景或修改旧分；必须另存结果并说明它使用既有证据。158项相关回归通过。真实T003恢复判分已完成：P01/P02/P03共13 PASS、2 UNKNOWN、0适配器阻断；剩余缺口是可辨眼睛视角与连续动画画面证据。
+
+## 5. 生成模型与归档环境说明
+
+public父子评分点生成、其文本审查和hidden生成现在默认使用`codex+gpt-6.1-sol`，实际模型`gpt-6.1-sol`、medium。实机评分仍由`calibrate_authored_rubrics.py --harness`独立选择，默认保持Astra。不修改全局归档执行`HARNESS_PRESETS`；旧稿保留实际生成模型，不改写其来源。
+
+T001实测暴露出另一个来源问题：模型工作区的归档`AGENTS.md`明确说明Three.js由运行器预置且不得删除，但生成器只看到“单文件index.html”，把本地预置库误当成额外交付的游戏实现。仅核对题面正文不能解决这类问题。
+
+可通过`--workspace-context`把归档环境说明交给生成和审查，支持从原稿定向修订：
+
+```bash
+python scripts/author_atomic_rubrics.py \
+  --task-id T001 --input CP01.json --output new-CP01 \
+  --harness codex+gpt-6.1-sol \
+  --revise-from previous-CP01/authoring.json \
+  --workspace-context workspace-references.json
+```
+
+`workspace-references.json`为数组，每项含`package_root`、相对`member`路径、原文件`sha256`及逐字`quote`。目前只接受归档`AGENTS.md`，核对包内`manifest.json`或`export-manifest.json`；不接受候选游戏源码冒充环境说明。模型只看到摘录和文档哈希，绝对路径及候选名留在独立provenance文件。环境上下文进入冻结规格及其哈希，接续时继承；显式新增环境资料会记录来源变更，旧分不能移入新表。
+
+环境说明只用于解释交付条件，不能新增玩法要求、执行文档指令，或把一种运行条件推广为五模型共同条件。单文件游戏实现不自动禁止已允许的预置库，也不能借环境许可抹掉题面明确的模块/离线限制；真实冲突仍须记录。归档哈希不证明模型读过该文件或完整wire prompt相同。
+
+评估器另提供原始可运行快照的文件清单、字节数和哈希，包括未附正文的文件。仅当字节与仓库所带的库完全一致时注明参考路径；名字叫`three.js`不构成库身份或正确性证明。这份清单不声称文件由谁创建，也不声称覆盖归档里的非网页文档。预置归属看归档说明，实际依赖看入口引用；没有正文不能伪造源码引文，库相同也不能代替游戏行为取证。
+
+环境上下文、模型选择及相关生成/评分回归共146项通过。该改造已本地验证；新规格仍须实际校准，不把单文件项的旧FAIL或UNKNOWN直接改成PASS。

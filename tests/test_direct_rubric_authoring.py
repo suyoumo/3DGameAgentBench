@@ -128,6 +128,56 @@ def test_advisory_findings_are_published_honestly_without_approval_veto(tmp_path
         validate_rubric_specification(forged)
 
 
+def test_workspace_context_reaches_author_auditor_and_frozen_spec_and_survives_revision(tmp_path):
+    package = tmp_path / 'candidate-name-private'
+    package.mkdir()
+    text = 'The vendor runtime is preinstalled; single HTML refers to game implementation.'
+    (package / 'AGENTS.md').write_text(text)
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    (package / 'rounds-and-scoring.json').write_text('{}')
+    (package / 'manifest.json').write_text(json.dumps({'files': [{'path': 'AGENTS.md', 'sha256': digest}]}))
+    references = [{'package_root': str(package), 'member': 'AGENTS.md', 'sha256': digest, 'quote': text}]
+    observed = []
+
+    async def model(work, prompt, name, *args, **kwargs):
+        payload = json.loads((work / 'request.json').read_text())
+        observed.append(payload['workspace_context'])
+        assert str(package) not in json.dumps(payload)
+        return draft() if name == 'direct-authoring' else audit()
+
+    first = asyncio.run(author_atomic_rubrics(request(), tmp_path / 'first', task_id='T001',
+        workspace_context=references, model_call=model))
+    spec = json.loads((tmp_path / 'first/detailed_rubrics.json').read_text())
+    assert observed == [first['workspace_context']] * 2
+    assert spec['workspace_context'] == first['workspace_context']
+    assert first['public_artifact_blind'] is True
+    assert validate_rubric_specification(spec)
+    second = asyncio.run(author_atomic_rubrics(request(), tmp_path / 'second', task_id='T001',
+        revise_from=tmp_path / 'first/authoring.json', model_call=model))
+    assert second['workspace_context'] == first['workspace_context']
+    assert 'workspace_context_change' not in second['revised_from']
+    with pytest.raises(ValueError, match='reused draft'):
+        asyncio.run(author_atomic_rubrics(request(), tmp_path / 'lost-context', task_id='T001',
+            reuse_draft=tmp_path / 'first/attempt-01/author/response.json', model_call=model))
+
+
+def test_adding_verified_workspace_context_to_old_draft_records_changed_basis(tmp_path):
+    first = asyncio.run(author_atomic_rubrics(request(), tmp_path / 'first', task_id='T001', model_call=worker()))
+    assert 'workspace_context' not in first
+    package = tmp_path / 'archive'
+    package.mkdir()
+    text = 'Preinstalled runtime may be used.'
+    (package / 'AGENTS.md').write_text(text)
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    (package / 'export-manifest.json').write_text(json.dumps({'files': [{'path': 'AGENTS.md', 'sha256': digest}]}))
+    references = [{'package_root': str(package), 'member': 'AGENTS.md', 'sha256': digest, 'quote': text}]
+    second = asyncio.run(author_atomic_rubrics(request(), tmp_path / 'second', task_id='T001',
+        workspace_context=references, revise_from=tmp_path / 'first/authoring.json', model_call=worker()))
+    assert second['revised_from']['workspace_context_change']['previous_sha256'] == fingerprint(None)
+    assert second['revised_from']['workspace_context_change']['current_sha256'] == fingerprint(second['workspace_context'])
+    assert second['specification_sha256'] != first['specification_sha256']
+
+
 def test_bounded_revision_gets_actual_fresh_audit_after_a_changed_draft(tmp_path):
     calls = []
     bad = draft()
@@ -299,7 +349,7 @@ def test_cli_passes_actual_input_and_explicit_model_and_budget(tmp_path, monkeyp
     path = tmp_path / "CP02.json"; path.write_text(json.dumps(request()))
     async def fake(payload, destination, **kwargs):
         assert payload == request() and kwargs["task_id"] == "T001"
-        assert kwargs["harness_id"] == "codex+gpt-6-astra" and kwargs["max_attempts"] == 1
+        assert kwargs["harness_id"] == "codex+gpt-6.1-sol" and kwargs["max_attempts"] == 1
         return {"status": "AUDITED_SPECIFICATION_ONLY", "readiness": {"formal_ranking_ready": False}, "hidden_status": "NOT_GENERATED", "public_artifact_blind": True}
     namespace["main"].__globals__["author_atomic_rubrics"] = fake
     monkeypatch.setattr(sys, "argv", ["author_atomic_rubrics.py", "--task-id", "T001", "--input", str(path), "--output", str(tmp_path / "new"), "--max-attempts", "1"])

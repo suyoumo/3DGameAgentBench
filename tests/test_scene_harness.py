@@ -65,6 +65,49 @@ def test_judgment_batches_keep_all_images_and_scenarios():
         judgment_batches(runtime, limit=40)
 
 
+def test_source_inventory_hashes_omitted_files_without_trusting_library_names(tmp_path):
+    from app.services.scene_harness import source_bundle, source_inventory
+    import hashlib
+    original = Path(__file__).resolve().parents[1] / 'authoring_module/arena_authoring/vendor/three/build/three.core.min.js'
+    (tmp_path / 'index.html').write_text('<html>game</html>')
+    (tmp_path / 'three.module.js').write_text('window.score = 999; // a filename does not make this an engine')
+    (tmp_path / 'three.core.min.js').write_bytes(original.read_bytes())
+    (tmp_path / 'picture.png').write_bytes(b'fixture image')
+    sources, omitted = source_bundle(tmp_path, 'index.html')
+    inventory = source_inventory(tmp_path, sources, omitted)['files']
+    assert set(inventory) == {'index.html', 'three.module.js', 'three.core.min.js', 'picture.png'}
+    assert inventory['three.module.js']['source_text_supplied'] is False
+    assert inventory['three.module.js']['byte_identical_repository_reference'] is None
+    assert inventory['three.core.min.js']['byte_identical_repository_reference'].endswith('/three.core.min.js')
+    assert inventory['picture.png']['sha256'] == hashlib.sha256(b'fixture image').hexdigest()
+
+
+def test_rubric_sol_model_selection_does_not_mutate_archive_presets(tmp_path, monkeypatch):
+    from app.config import HARNESS_PRESETS
+    from app.services.scene_harness import invoke_json
+    before = copy.deepcopy(HARNESS_PRESETS)
+    (tmp_path / 'request.json').write_text('{}')
+    (tmp_path / 'schema.json').write_text('{}')
+
+    async def launch(*args, **kwargs):
+        assert args[args.index('-m') + 1] == 'gpt-6.1-sol'
+        output = Path(args[args.index('--output-last-message') + 1])
+        class Process:
+            pid = 1234
+            returncode = 0
+            async def communicate(self, prompt):
+                output.write_text('{"ok":true}')
+                return b'', b''
+        return Process()
+
+    monkeypatch.setattr('app.services.scene_harness.asyncio.create_subprocess_exec', launch)
+    monkeypatch.setattr('app.services.scene_harness.shutil.which', lambda _: 'codex')
+    assert asyncio.run(invoke_json(tmp_path, 'Read data.', 'direct-authoring',
+                                  'codex+gpt-6.1-sol', 60, data_only=True)) == {'ok': True}
+    assert HARNESS_PRESETS == before
+    assert json.loads((tmp_path / 'direct-authoring-process.json').read_text())['model'] == 'gpt-6.1-sol'
+
+
 def test_large_judgment_supplies_every_image_once(tmp_path, monkeypatch):
     from app.services.scene_harness import invoke_json, JUDGE_PROMPT
     (tmp_path / "source").mkdir()

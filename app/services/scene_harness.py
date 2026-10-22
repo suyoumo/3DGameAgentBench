@@ -402,17 +402,51 @@ def source_bundle(source_dir: Path, entry: str):
     return {p.relative_to(source_dir).as_posix(): sources[p] for p in sorted(included)}, omitted
 
 
+def source_inventory(source_dir: Path, sources, omitted):
+    """Describe the complete runnable snapshot; filenames confer no library trust."""
+    repo = Path(__file__).resolve().parents[2]
+    references = {}
+    for name in ('three.module.min.js', 'three.core.min.js'):
+        relative = 'authoring_module/arena_authoring/vendor/three/build/' + name
+        reference = repo / relative
+        if reference.is_file():
+            references[hashlib.sha256(reference.read_bytes()).hexdigest()] = relative
+    rows = {}
+    for path in web_files(source_dir):
+        name = path.relative_to(source_dir).as_posix()
+        with path.open('rb') as handle:
+            digest = hashlib.file_digest(handle, 'sha256').hexdigest()
+        rows[name] = {'sha256': digest, 'bytes': path.stat().st_size,
+                      'source_text_supplied': name in sources,
+                      'omission': omitted.get(name) if name in omitted else
+                                  None if name in sources else 'outside_text_bundle',
+                      'byte_identical_repository_reference': references.get(digest)}
+    return {'scope': 'All web_files in the original runnable snapshot; not a creation/ownership ledger '
+                     'or the complete archive (non-web instructions and packaging files are outside this scope).',
+            'policy': 'An engine_library omission is a filename-based size policy, NOT verified library identity. '
+                      'Only byte_identical_repository_reference identifies equality with the named repository file. '
+                      'Hashes do not prove that code was inspected, used, unmodified at runtime, runner-owned, '
+                      'or that gameplay passes. Use archived workspace_context for delivery interpretation; '
+                      'check actual references and game bindings. Do not fabricate source quotes for omitted bodies. '
+                      'Unused preinstalled files alone do not prove an extra game implementation dependency.',
+            'files': rows}
+
+
 async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeout: int,
                       scenario_ids=None, *, data_only=False, data_images=None):
     """Pure model worker: supply source/evidence as data; no shell access needed."""
     spec = get_harness_spec(harness_id)
-    if not spec or spec.binary != "codex":
+    # Rubric-only selection: do not change global archive execution presets.
+    if harness_id == 'codex+gpt-6.1-sol':
+        model = 'gpt-6.1-sol'
+    elif spec and spec.binary == 'codex':
+        args = list(spec.args_template)
+        model = args[args.index('-m') + 1]
+    else:
         raise JudgeUnmeasurable("binary_missing", "Scene harness currently requires a Codex judge preset")
     binary = shutil.which("codex")
     if not binary:
         raise JudgeUnmeasurable("binary_missing", "codex is not on PATH")
-    args = list(spec.args_template)
-    model = args[args.index("-m") + 1]
     output = work / f"{name}.json"
     request = json.loads((work / "request.json").read_text(encoding="utf-8"))
     judgment_call = name == "judgment" or scenario_ids is not None
@@ -448,6 +482,7 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
                 },
                 "omitted_engine_libraries": [p for p, reason in omitted.items() if reason == "engine_library"],
                 "omitted_source_files": omitted,
+                "source_inventory": source_inventory(source_dir, sources, omitted),
                 "source_files": sources,
                 "source_file_sha256": {name: hashlib.sha256((work / 'source' / name).read_bytes()).hexdigest()
                                        for name in sources}})
