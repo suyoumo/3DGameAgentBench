@@ -283,6 +283,19 @@ def test_visual_evidence_and_unknown_role_cannot_be_silently_omitted():
         DetailedRubrics.model_validate(response)
 
 
+def test_visual_video_contract_remains_valid_without_screenshot():
+    from app.services.rubric_decomposition.prompt import PROMPT, REVIEW_PROMPT, REVISE_PROMPT
+    response = response_data()
+    atom = response["rubrics"][0]["atoms"][0]
+    atom["dimension"] = "VISUAL"
+    atom["contract"]["evidence"] = [{"kind": "video", "requirement": "关联同一对象的充分实际渲染过程"}]
+    validated = DetailedRubrics.model_validate(response)
+    assert validated.rubrics[0].atoms[0].contract.evidence[0].kind == "video"
+    for prompt in [PROMPT, REVIEW_PROMPT, REVISE_PROMPT]:
+        assert "可以使用充分的 image 或 video" in prompt
+        assert "VISUAL 证据禁止单独依赖 video" not in prompt
+
+
 def test_exact_coverage_duplicate_ids_and_historical_references():
     request = request_data()
     request["history"] = [{"checkpoint": 1, "task_prompt": "左键发射1颗子弹。", "rubrics": []}]
