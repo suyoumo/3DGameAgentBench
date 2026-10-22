@@ -1,6 +1,6 @@
 # Rubric 评测管线总览
 
-当前证据修正见 [v1.8 逻辑联合取证与实测纠偏](rubric-workflow-v1.8-zh.md)，使用入口见 [v1.7 hidden 联合生成与批量实测](rubric-workflow-v1.7-zh.md) 和 [v1.6 父子评分点与实机校准](rubric-workflow-v1.6-zh.md)。当轮真实 prompt、必要历史和原表共同生成父项与原子，独立审查列具体发现，有界修订后进入实机。审查无需批准票，生成成功也不代表实际可评。
+先用 [v1.9 输入核对及时间表拆分](rubric-workflow-v1.9-zh.md) 检查评分题面与归档运行是否一致；证据修正见 [v1.8 逻辑联合取证与实测纠偏](rubric-workflow-v1.8-zh.md)，使用入口见 [v1.7 hidden 联合生成与批量实测](rubric-workflow-v1.7-zh.md) 和 [v1.6 父子评分点与实机校准](rubric-workflow-v1.6-zh.md)。当轮真实 prompt、必要历史和原表共同生成父项与原子，独立审查列具体发现，有界修订后进入实机。审查无需批准票，生成成功也不代表实际可评。
 
 ## 1. 推荐流程
 
@@ -49,6 +49,7 @@ public 首次生成不会读取游戏产物；显式接收实测反馈的修订�
 
 | 文档 | 内容 |
 | --- | --- |
+| [v1.9 工作流](rubric-workflow-v1.9-zh.md) | 归档运行题面核对、不同交付条件分账、时间表原子粒度 |
 | [v1.8 工作流](rubric-workflow-v1.8-zh.md) | 原始代码与真实运行联合取证、过强时序要求及视角误判修正 |
 | [v1.7 工作流](rubric-workflow-v1.7-zh.md) | hidden联合生成、共享取证、十题批跑与限制 |
 | [v1.6 工作流](rubric-workflow-v1.6-zh.md) | 当前联合生成、审查循环、实机反馈、使用命令和能力边界 |
