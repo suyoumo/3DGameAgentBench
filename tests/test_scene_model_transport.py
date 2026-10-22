@@ -209,6 +209,10 @@ def test_model_timeout_preserves_live_log_and_process_diagnostics(tmp_path, monk
 
     monkeypatch.setattr("app.services.scene_harness.asyncio.create_subprocess_exec", launch)
     monkeypatch.setattr("app.services.scene_harness.shutil.which", lambda _: "codex")
+    def kill_group(pid, sig):
+        assert pid == process.pid
+        process.kill()
+    monkeypatch.setattr("app.services.scene_harness.os.killpg", kill_group)
     with pytest.raises(TimeoutError, match="decomposition model call timed out"):
         asyncio.run(invoke_json(tmp_path, "Return JSON", "decomposition", "codex+gpt-6-astra", .01, data_only=True))
     assert process.returncode == -9
@@ -217,3 +221,55 @@ def test_model_timeout_preserves_live_log_and_process_diagnostics(tmp_path, monk
     assert record["status"] == "timeout"
     assert record["pid"] == 1234
     assert record["finished_unix"] >= record["started_unix"]
+
+
+@pytest.mark.skipif(__import__("os").name != "posix", reason="process groups are POSIX")
+@pytest.mark.parametrize("cancel", [False, True])
+def test_model_timeout_or_cancellation_stops_native_child(tmp_path, monkeypatch, cancel):
+    """Use a real launcher+child to catch the orphan missed by mocked kill()."""
+    import os
+    import sys
+    from pathlib import Path
+    from app.services import scene_harness
+
+    (tmp_path / "request.json").write_text("{}")
+    child_pid = tmp_path / "child.pid"
+    child_done = tmp_path / "child-finished"
+    child_code = (
+        "import time; from pathlib import Path; time.sleep(1); "
+        f"Path({str(child_done)!r}).write_text('orphan survived')"
+    )
+    launcher_code = (
+        "import subprocess, sys, time; from pathlib import Path; "
+        f"child=subprocess.Popen([sys.executable, '-c', {child_code!r}]); "
+        f"Path({str(child_pid)!r}).write_text(str(child.pid)); time.sleep(30)"
+    )
+    real_launch = asyncio.create_subprocess_exec
+
+    async def launch(*args, **kwargs):
+        assert kwargs["start_new_session"] is True
+        return await real_launch(sys.executable, "-c", launcher_code, **kwargs)
+
+    monkeypatch.setattr(scene_harness.asyncio, "create_subprocess_exec", launch)
+    monkeypatch.setattr(scene_harness.shutil, "which", lambda _: "codex")
+
+    async def run():
+        call = asyncio.create_task(invoke_json(tmp_path, "Return JSON", "decomposition",
+                                               "codex+gpt-6-astra", .2 if not cancel else 30,
+                                               data_only=True))
+        if cancel:
+            for _ in range(100):
+                if child_pid.exists():
+                    break
+                await asyncio.sleep(.01)
+            assert child_pid.exists()
+            call.cancel()
+        with pytest.raises(asyncio.CancelledError if cancel else TimeoutError):
+            await call
+        assert child_pid.exists()
+        await asyncio.sleep(1.05)
+        assert not child_done.exists()
+        record = json.loads((tmp_path / "decomposition-process.json").read_text())
+        assert record["status"] == ("cancelled" if cancel else "timeout")
+
+    asyncio.run(run())

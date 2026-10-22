@@ -13,6 +13,7 @@ import json
 import math
 import os
 import re
+import signal
 import shutil
 import sys
 import threading
@@ -568,7 +569,8 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             *provider_args,
             "--output-last-message", str(output.resolve()), *image_args, "-",
             cwd=str(work.resolve()), stdin=asyncio.subprocess.PIPE,
-            stdout=log, stderr=asyncio.subprocess.STDOUT)
+            stdout=log, stderr=asyncio.subprocess.STDOUT,
+            start_new_session=os.name == "posix")
         process_record = {"pid": proc.pid, "started_unix": time.time(), "timeout_seconds": timeout,
                           "model": model, "reasoning_effort": "medium", "status": "running"}
         write_json(work / f"{name}-process.json", process_record)
@@ -576,7 +578,17 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             await asyncio.wait_for(proc.communicate(prompt.encode()), timeout)
         except (asyncio.TimeoutError, asyncio.CancelledError) as error:
             process_record["status"] = "timeout" if isinstance(error, asyncio.TimeoutError) else "cancelled"
-            if proc.returncode is None:
+            if os.name == "posix":
+                # Codex's launcher spawns the native CLI. Killing only the
+                # launcher leaves it retrying and writing after this attempt.
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                except OSError:
+                    if proc.returncode is None:
+                        proc.kill()
+            elif proc.returncode is None:
                 proc.kill()
             try:
                 await asyncio.wait_for(proc.wait(), 10)
