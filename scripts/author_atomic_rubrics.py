@@ -1,0 +1,38 @@
+"""Author public parents+atoms with bounded advisory audit; audit findings never veto publication."""
+import argparse
+import asyncio
+import json
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app.services.rubric_design.direct_authoring import author_atomic_rubrics
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--task-id", required=True)
+    parser.add_argument("--input", type=Path, required=True, help="Original CP DecompositionRequest JSON")
+    parser.add_argument("--output", type=Path, required=True, help="New directory; never overwrite old standards")
+    parser.add_argument("--capabilities", type=Path, help="Explicit downstream Capabilities JSON")
+    parser.add_argument("--evidence", type=Path,
+                        help="Anonymous EvidenceSample JSON list, verified/archived ONLY; never sent to public author/reviewer")
+    parser.add_argument("--harness", default="codex+gpt-6-astra")
+    parser.add_argument("--timeout", type=int, default=900)
+    parser.add_argument("--max-attempts", type=int, default=2,
+                        help="At most this many draft+audit rounds; publish the last actually audited structural draft with open findings")
+    args = parser.parse_args()
+    def read(path):
+        return json.loads(path.read_text(encoding="utf-8-sig")) if path else None
+    result = asyncio.run(author_atomic_rubrics(read(args.input), args.output, task_id=args.task_id,
+        capabilities=read(args.capabilities), evidence=read(args.evidence), harness_id=args.harness,
+        timeout=args.timeout, max_attempts=args.max_attempts))
+    print(json.dumps({"authoring": str(args.output / "authoring.json"),
+        "request": str(args.output / "request.json"),
+        "specification": str(args.output / "detailed_rubrics.json"),
+        "status": result["status"], "readiness": result["readiness"],
+        "hidden_status": result["hidden_status"], "public_artifact_blind": True}, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

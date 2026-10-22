@@ -109,6 +109,8 @@ async def decompose_rubrics(
     if resume_specification is not None:
         from app.services.rubric_specification import validate_rubric_specification, specification_hash
         previous = validate_rubric_specification(resume_specification)
+        if previous.get("assurance_mode") == "advisory_audit":
+            raise ValueError("Legacy decomposition resume does not accept advisory-authoring specifications")
         if previous["input"] != payload or previous["harness"] != harness_id:
             raise ValueError("Resume specification must have the same complete input and harness")
         reviews = {row["criterion_id"]: row for row in previous["semantic_review"]["rubrics"]}

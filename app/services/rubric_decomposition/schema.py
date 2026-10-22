@@ -67,7 +67,7 @@ class Target(Strict):
 
 
 class Evidence(Strict):
-    kind: Literal["state", "event", "geometry", "image", "video"]
+    kind: Literal["state", "event", "geometry", "image", "video", "source"]
     requirement: Text
 
 

@@ -386,6 +386,7 @@ def test_cleanup_persists_evidence_before_close_and_preserves_original_error(tmp
             pass
 
         async def goto(self, *args, **kwargs):
+            self.url = args[0]
             return SimpleNamespace(ok=True)
 
         async def wait_for_function(self, *args, **kwargs):

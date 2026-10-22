@@ -57,7 +57,23 @@ def validate_rubric_specification(spec: dict, criteria=None, *, prompt: str | No
                     raise ValueError(f"{row.criterion_id}: breakdown for an unsupplied rubric")
                 row.validate_against_parent(expected[row.criterion_id], contexts,
                                             request.checkpoint, atom_ids)
-        review = SemanticReview.model_validate(spec["semantic_review"])
+        assurance = spec.get("assurance_mode", "independent_review")
+        if assurance not in {"independent_review", "advisory_audit"}:
+            raise ValueError("Unsupported rubric assurance mode")
+        if assurance == "advisory_audit":
+            # An advisory audit preserves real open findings; it is never a forged
+            # clean legacy approval. Structural scope/provenance checks still apply.
+            from app.services.rubric_design.direct_authoring import DirectAudit
+            if "semantic_review" in spec:
+                raise ValueError("Advisory specifications must not claim legacy semantic review approval")
+            audit = DirectAudit.model_validate(spec["joint_audit"])
+            if (audit.semantic_audit.model_dump(mode="json") != spec["semantic_audit"]
+                    or len(audit.checked_parent_ids) != len(set(audit.checked_parent_ids))
+                    or set(audit.checked_parent_ids) != set(published)):
+                raise ValueError("Advisory audit scope differs from the published specification")
+            review = audit.semantic_audit
+        else:
+            review = SemanticReview.model_validate(spec["semantic_review"])
         if len({row.criterion_id for row in review.rubrics}) != len(review.rubrics):
             raise ValueError("semantic review parent rubric IDs must be unique")
         if len(published) == len(request.rubrics):
@@ -77,7 +93,7 @@ def validate_rubric_specification(spec: dict, criteria=None, *, prompt: str | No
                 raise ValueError("partial review must cover exactly the published rubrics")
     except KeyError as error:
         raise ValueError(f"Specification missing {error.args[0]}") from error
-    if any(row.issues for row in review.rubrics):
+    if assurance != "advisory_audit" and any(row.issues for row in review.rubrics):
         raise ValueError("Specification has unresolved semantic review rejections")
     if prompt is not None and request.task_prompt != prompt:
         raise ValueError("Task prompt differs from the frozen specification input")

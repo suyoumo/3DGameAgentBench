@@ -30,6 +30,10 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.config import browser_launch_args, get_harness_spec
 from app.services.folder_eval import snapshot, web_files
 from app.services.scoring import JudgeUnmeasurable
+from app.services.frame_state_observer import (
+    FRAME_STATE_JS, SOURCE_SHA256 as FRAME_STATE_SOURCE_SHA256,
+    captured_frames, validate_capture as validate_frame_capture, validate_paths as validate_frame_paths,
+)
 
 
 class InvalidAttempt(JudgeUnmeasurable):
@@ -107,6 +111,7 @@ class Scenario(StrictModel):
     source_evidence: list[str] = Field(min_length=1)
     # Atomic subclaims are diagnostics; parent rubric IDs/weights never change.
     dimension: str = "behavior"
+    transport: Literal['http', 'file'] = 'http'
     depends_on: list[str] = Field(default_factory=list)
     boot_js: str = "true"
     prepare_js: str = "null"
@@ -121,6 +126,8 @@ class Scenario(StrictModel):
     sample_interval_ms: int = Field(
         default=0, ge=0, le=1000,
         description="0 disables sampling; enabled sampling must be 50..1000 ms (1..49 is invalid). Read-only state samples during hold/wait, not per-frame capture.")
+    frame_state_paths: list[str] = Field(default_factory=list, max_length=64,
+        description="Opt-in fixed read-only window.__arena_state data paths, observed at page rAF callback boundaries during hold/wait. No arbitrary expression, image, physics-substep, or render-completion coverage. Mutually exclusive with sample_interval_ms.")
 
     @model_validator(mode="after")
     def sampling_interval(self):
@@ -128,6 +135,10 @@ class Scenario(StrictModel):
             raise ValueError("sample_interval_ms must be 0 or at least 50")
         if self.sample_observe_js is not None and not self.sample_interval_ms:
             raise ValueError("sample_observe_js requires enabled state sampling")
+        if self.frame_state_paths:
+            validate_frame_paths(self.frame_state_paths)
+            if self.sample_interval_ms:
+                raise ValueError("frame_state_paths and sample_interval_ms are alternative observation modes")
         return self
 
 
@@ -148,14 +159,14 @@ class Plan(StrictModel):
     # driving competence). Declared cases become UNKNOWN diagnostics, never FAIL.
     unplannable: list[UnplannableCase] = Field(default_factory=list)
 
-    def check_coverage(self, criteria, rubric_specification=None):
+    def check_coverage(self, criteria, rubric_specification=None, *, blocked_cases=None):
         ids = [s.id for s in self.scenarios]
         declared = {c["id"] for c in criteria}
         if self.version != 1 or len(set(ids)) != len(ids):
             raise InvalidAttempt("unsupported plan or duplicate scenario IDs")
         if rubric_specification is not None:
             from app.services.atomic_scene import check_coverage
-            check_coverage(self, rubric_specification)
+            check_coverage(self, rubric_specification, blocked_cases=blocked_cases)
         elif {s.criterion_id for s in self.scenarios} != declared:
             raise InvalidAttempt("plan must cover exactly the declared rubric IDs")
         seen = set()
@@ -419,6 +430,7 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
         sources, omitted = source_bundle(source_dir, request["entry"])
         material.update({
                 "driver_contract": {
+                    "transport": "Each scenario defaults to transport=http. Use transport=file only when the frozen criterion actually tests direct file:// opening; the host opens the disposable game entry by file URI without changing browser security flags or falling back to HTTP/assets. A successful HTTP run alone cannot prove file:// compatibility. Runtime records the transport and navigation URL. reload retains this transport. Original source evidence remains distinct from runtime navigation.",
                     "assets": "Serve the declared source root. Missing /assets/* URLs fall back only to the assets directory beside this checkpoint entry; existing root files take precedence. No assets are downloaded or substituted and no source files are changed. The runtime archives this policy in asset-serving.json.",
                     "ms": "Only hold and wait consume ms. click/press/move/key_down/key_up/mouse_down/mouse_up/wheel/reload ignore ms, even when the schema default is 200.",
                     "acquisition": "hold/wait may use until_js, a read-only boolean predicate on original live state. ms is then the maximum acquisition timeout, not a fixed duration. The host polls at most every 50 ms plus observation overhead, records condition_wait checks, and releases a held key immediately after satisfaction without a screenshot in between. Predicates must not write state or invoke tested behavior. A timeout invalidates the attempt; predicate satisfaction alone never proves a rubric result or rendered visibility. Inspect native state and captured images separately.",
@@ -426,13 +438,17 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
                     "input_budget": "The complete prompt including source, request, plan and runtime must fit 950000 characters. Return compact direct observations of contract-relevant live fields, avoiding repeated full mesh/model dumps. Plan sampling without weakening the contract. Already captured evidence and screenshots must not be trimmed to fit; unresolved continuous coverage remains UNKNOWN.",
                     "order": "For every action: perform input (hold/wait includes its delay), evaluate observe_js immediately, then await screenshot. Screenshot I/O adds unspecified real elapsed time before the next action; it is NOT a fixed 200 ms action delay.",
                     "video": "When recording is enabled, whole-scenario video is archived for replay. Raw video is NOT attached, decoded or viewable by build, review or judge models. Only attached screenshots provide rendered evidence; do not prescribe watching raw video as a repair. Use runtime timestamps and real game-state timers, not schema defaults, for timing.",
-                    "sampling": "Screenshots and observe_js observations are captured before/after preparation and after each action, with unspecified screenshot I/O gaps. sample_interval_ms=50..1000 adds read-only state samples during hold/wait; 0 disables sampling. Samples use sample_observe_js when specified, otherwise observe_js. The separate sample expression must retain all properties requiring intermediate coverage; rich event observations remain unchanged. Samples contain no images, are not synchronized to animation frames/runtime updates, and cannot cover every update. Only pre-existing native event/trajectory history can provide complete intervening records; adding hooks or per-frame logging is forbidden.",
+                    "sampling": "Screenshots and observe_js observations are captured before/after preparation and after each action, with unspecified screenshot I/O gaps. sample_interval_ms=50..1000 adds read-only state samples during hold/wait; 0 disables this mode. Samples use sample_observe_js when specified, otherwise observe_js. The separate sample expression must retain all properties requiring intermediate coverage; rich event observations remain unchanged. Samples contain no images, are not synchronized to animation frames/runtime updates, and cannot cover every update. No generated hooks or custom per-frame logging are permitted. The separate opt-in fixed frame_state_paths observer is documented below.",
+                    "frame_state_sampling": {"source_sha256": FRAME_STATE_SOURCE_SHA256,
+                        "contract": "frame_state_paths selects 1..64 own data paths BELOW window.__arena_state (e.g. phase, playerPosition.x); no arbitrary expression or getters. This mode is mutually exclusive with sample_interval_ms. A fixed host-owned private rAF closure observes selected JSON data during hold/wait only; no game state/API is patched. frame_collections records exact paths, fixed script hash, whole-sample hash, page clocks, visibility, truncation and gaps. Samples use page_clock.now_ms/raf_timestamp_ms for individual timing; their host observation bounds/t_ms enclose retrieval of the WHOLE collection, not individual frame dispatch. This is one observation per scheduled observer rAF callback, not a render-completion barrier, every game callback, every physics substep, screenshot or navigation coverage. Inspect actual interval, errors, gaps and callback ordering before a throughout/render_frame claim; do not infer between-callback behavior. Missing paths/getters/size overflow are evidence limitations, not healthy values. Legacy captures without this opt-in have no such coverage."},
                     "timing": "Host timestamps are monotonic_ms since this execute_plan began plus wall_time_ms (Unix epoch). navigation brackets page.goto. Each event capture brackets observation and screenshot separately; screenshot.page_clock_before/after are host-read performance.timeOrigin/now values bounding image acquisition. actions[].input_edges bracket acknowledged Playwright dispatch calls, NOT exact DOM-event execution timestamps. hold_duration_ms_bounds derives conservative key-down/up dispatch bounds. A driver step exceeding its requested wait plus 30 seconds, or a host clock discontinuity over 30 seconds, invalidates the attempt; this is an infrastructure limit, NOT a rubric tolerance.",
                     "errors": "errors[] retains Playwright pageerror strings; error_events[] records index, name, message, stack and host_received timestamps. error_collection covers uncaught page JavaScript exceptions. console_error_collection separately covers Playwright console messages whose type is error, with console_errors[] text, location and host_received timestamps. Both collectors start before navigation and end after tested actions, with completed flags. They do NOT cover all handled exceptions, network failures not surfaced on the console, every browser error or native game logs. Older captures may lack the console collector; judge only the exact scope actually recorded. Atomic event references may cite record=pageerror_collection or console_error_collection; record=navigation cites the original navigation only for a navigation-bound check.",
                 },
                 "omitted_engine_libraries": [p for p, reason in omitted.items() if reason == "engine_library"],
                 "omitted_source_files": omitted,
-                "source_files": sources})
+                "source_files": sources,
+                "source_file_sha256": {name: hashlib.sha256((work / 'source' / name).read_bytes()).hexdigest()
+                                       for name in sources}})
     filenames = ("schema.json",) if data_only else ("schema.json", "plan.json", "runtime.json", "interventions.json", "discovery.json")
     for filename in filenames:
         if (work / filename).is_file():
@@ -784,7 +800,8 @@ async def perform_action(page, action: Action, *, timing=None, record=None, wait
         if record is not None and timing:
             edge = record["input_edges"][-1]
             navigation.update(host_before=edge["host_start"], host_after=edge["host_end"])
-        if not response or not response.ok:
+        if ((response is None and not getattr(page, 'url', '').startswith('file://'))
+                or (response is not None and not response.ok)):
             raise InvalidAttempt("reload did not load the game entry successfully")
         _, initialized = await reload_step(
             "reload initialization", lambda: page.wait_for_function(boot_js, timeout=30000))
@@ -829,6 +846,8 @@ def validate_captured_runtime(plan, runtime, work, record_video=False):
     for scenario, row in zip(plan.scenarios, runtime, strict=True):
         if row.get("criterion_id") != scenario.criterion_id or row.get("integrity_error") is not None:
             raise InvalidAttempt(f"{scenario.id}: runtime identity or capture integrity failed")
+        if row.get('transport', 'http') != scenario.transport:
+            raise InvalidAttempt(f"{scenario.id}: captured navigation transport changed")
         captured_checks = row.get("atomic_checks", [])
         # Older captures predate optional case prerequisites. Only the absent,
         # empty default is equivalent; never discard a recorded dependency.
@@ -935,7 +954,7 @@ def validate_captured_runtime(plan, runtime, work, record_video=False):
             if path in screenshots:
                 raise InvalidAttempt("duplicate captured screenshot reference")
             screenshots.add(path)
-        samples = row.get("samples", [] if not scenario.sample_interval_ms else None)
+        samples = row.get("samples", [] if not (scenario.sample_interval_ms or scenario.frame_state_paths) else None)
         if not isinstance(samples, list):
             raise InvalidAttempt(f"{scenario.id}: missing sample records")
         for sample in samples:
@@ -944,6 +963,40 @@ def validate_captured_runtime(plan, runtime, work, record_video=False):
                     or not 0 <= index < len(actions) or scenario.actions[index].kind not in {"hold", "wait"}):
                 raise InvalidAttempt(f"{scenario.id}: invalid sampled observation")
             interval(sample.get("capture", {}).get("observation"))
+        if row.get("frame_state_paths", []) != scenario.frame_state_paths:
+            raise InvalidAttempt(f"{scenario.id}: frame observation paths changed")
+        if scenario.frame_state_paths:
+            observer_source = work / "frame-state-observer.js"
+            if not observer_source.is_file() or observer_source.read_text(encoding="utf-8") != FRAME_STATE_JS:
+                raise InvalidAttempt(f"{scenario.id}: fixed frame observer source is missing or changed")
+            collections = row.get("frame_collections")
+            expected_actions = [index for index, action in enumerate(scenario.actions)
+                                if action.kind in {"hold", "wait"}]
+            if (not isinstance(collections, list)
+                    or [c.get("action_index") for c in collections] != expected_actions):
+                raise InvalidAttempt(f"{scenario.id}: incomplete frame observation collections")
+            cursor = 0
+            for collection in collections:
+                start, end = collection.get("sample_start"), collection.get("sample_end")
+                if type(start) is not int or type(end) is not int or start != cursor or not start <= end <= len(samples):
+                    raise InvalidAttempt(f"{scenario.id}: frame observation sample ranges changed")
+                interval(collection.get("host_capture"))
+                frames = samples[start:end]
+                try:
+                    validate_frame_capture(collection, frames, scenario.frame_state_paths)
+                except (KeyError, TypeError, ValueError) as error:
+                    raise InvalidAttempt(f"{scenario.id}: invalid frame observation: {error}") from error
+                action_index = collection["action_index"]
+                origin = events[action_index + 2]["capture"]["screenshot"]["page_clock_before"]["time_origin_ms"]
+                if collection["time_origin_ms"] != origin or any(
+                        s["action_index"] != action_index or s["capture"]["observation"] != collection["host_capture"]
+                        for s in frames):
+                    raise InvalidAttempt(f"{scenario.id}: frame observation document/action/timing changed")
+                cursor = end
+            if cursor != len(samples):
+                raise InvalidAttempt(f"{scenario.id}: unbound frame observation samples")
+        elif "frame_collections" in row or any(s.get("source") == "page_raf_readonly_data_v1" for s in samples):
+            raise InvalidAttempt(f"{scenario.id}: frame observations were not explicitly enabled")
         if record_video:
             evidence_path(row.get("video", ""), "videos")
     if screenshots != {p.resolve() for p in (work / "screenshots").glob("*.png")}:
@@ -961,6 +1014,8 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
     """Replayable frozen scenarios; generated JS may prepare, never drive tested actions."""
     from playwright.async_api import async_playwright
 
+    if any(scenario.frame_state_paths for scenario in plan.scenarios):
+        (work / "frame-state-observer.js").write_text(FRAME_STATE_JS, encoding="utf-8")
     entry_directory = (root / entry).resolve().parent
     server = ThreadingHTTPServer(("127.0.0.1", 0), partial(
         QuietHandler, directory=str(root), entry_directory=str(entry_directory)))
@@ -1014,14 +1069,18 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
             try:
                 for scenario in plan.scenarios:
                     row = {"id": scenario.id, "criterion_id": scenario.criterion_id,
+                           "transport": scenario.transport,
                            "goal": scenario.goal, "tests": scenario.tests,
                            "forbidden": scenario.forbidden, "dimension": scenario.dimension,
                            "depends_on": scenario.depends_on, "events": [], "errors": [],
                            "actions": [], "error_events": []}
                     if scenario.atomic_checks:
                         row["atomic_checks"] = [check.model_dump() for check in scenario.atomic_checks]
-                    if scenario.sample_interval_ms:
+                    if scenario.sample_interval_ms or scenario.frame_state_paths:
                         row["samples"] = []
+                    if scenario.frame_state_paths:
+                        row["frame_state_paths"] = scenario.frame_state_paths
+                        row["frame_collections"] = []
                     if scenario.sample_observe_js is not None:
                         row["sample_observe_js"] = scenario.sample_observe_js
                     runtime.append(row)
@@ -1062,12 +1121,19 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                     video = page.video
                     pump = None
                     try:
+                        scenario_url = url
+                        if scenario.transport == 'file':
+                            entry_path = (root / entry).resolve()
+                            if not entry_path.is_relative_to(root.resolve()) or not entry_path.is_file():
+                                raise InvalidAttempt('file transport entry must be inside game root')
+                            scenario_url = entry_path.as_uri()
                         response, navigation = await timing.run(
-                            "navigation", lambda: page.goto(url, wait_until="load", timeout=60000), limit_ms=60000)
+                            "navigation", lambda: page.goto(scenario_url, wait_until="load", timeout=60000), limit_ms=60000)
                         row["navigation"] = {"host_before": navigation["host_start"],
-                                             "host_after": navigation["host_end"]}
-                        if not response or not response.ok:
-                            raise InvalidAttempt(f"game entry did not load: {url}")
+                                             "host_after": navigation["host_end"], 'url': page.url}
+                        if ((response is None and scenario.transport != 'file')
+                                or (response is not None and not response.ok)):
+                            raise InvalidAttempt(f"game entry did not load: {scenario_url}")
                         page_clock, _ = await timing.run("navigation clock", lambda: page.evaluate(PAGE_CLOCK_JS))
                         row["navigation"]["page_clock"] = page_clock
                         await timing.run("boot readiness", lambda: page.wait_for_function(scenario.boot_js, timeout=30000))
@@ -1131,6 +1197,10 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
 
                             action_record = {"action_index": action_index, "action": action.model_dump(), "input_edges": []}
                             row["actions"].append(action_record)
+                            frame_observer = None
+                            if scenario.frame_state_paths and action.kind in {"hold", "wait"}:
+                                frame_observer, frame_start = await timing.run("frame observer start",
+                                    lambda: page.evaluate_handle(FRAME_STATE_JS, scenario.frame_state_paths))
                             try:
                                 _, action_interval = await timing.run(
                                     "action", lambda: perform_action(
@@ -1155,6 +1225,19 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                                     f"{scenario.id}: action {action_index} ({action.kind}) acquisition timed out; "
                                     f"{diagnostic[:2500]}; no game result may be inferred. "
                                     "Full diagnostic is archived in runtime.json.") from error
+                            finally:
+                                if frame_observer is not None:
+                                    try:
+                                        observed, frame_stop = await timing.run("frame observer stop",
+                                            lambda: frame_observer.evaluate("observer => observer.stop()"))
+                                        frame_samples, frame_collection = captured_frames(observed, action_index,
+                                            {"host_start": frame_start["host_start"], "host_end": frame_stop["host_end"]})
+                                        frame_collection.update(paths=scenario.frame_state_paths,
+                                            sample_start=len(row["samples"]), sample_end=len(row["samples"]) + len(frame_samples))
+                                        row["samples"].extend(frame_samples)
+                                        row["frame_collections"].append(frame_collection)
+                                    finally:
+                                        await frame_observer.dispose()
                             action_record.update(action_interval)
                             await capture("action", action.model_dump(), action_index)
                         row["error_collection"]["completed"] = True
@@ -1232,6 +1315,20 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
 
     atomic_mode = rubric_specification is not None
     judge_prompt = ATOMIC_JUDGE_PROMPT if atomic_mode else JUDGE_PROMPT
+    blocked_cases = []
+    if atomic_mode and rubric_specification.get("assurance_mode") == "advisory_audit":
+        if (work / "blocked-adapter.json").is_file():
+            blocked_cases = json.loads((work / "blocked-adapter.json").read_text())["cases"]
+        audit = json.loads((work / "review.json").read_text())
+        judge_prompt += (
+            "\nADVISORY AUTHORING MODE: audit findings are diagnostics, not approval or game verdicts. "
+            "Judge only checks in the safe plan. Withheld adapter cases were NOT executed and are "
+            "host-recorded evaluator errors; do not create verdicts for them or invalidate safe scenes "
+            "merely because withheld cases have no evidence. Inspect source/specification/measurement "
+            "findings; genuine unresolved interpretation or insufficient evidence remains UNKNOWN, "
+            "never an invented threshold or automatic PASS/FAIL. Valid evidence of an actual violation "
+            "may still establish FAIL. New adapter/runtime mistakes still invalidate the attempt.\n"
+            + json.dumps({"scene_advisory_audit": audit}, ensure_ascii=False))
     metadata = ({"rubric_specification_sha256": specification_hash(rubric_specification)} if atomic_mode else {})
     recovery = None
     if (work / "recovery.json").is_file():
@@ -1247,6 +1344,8 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
     protected.extend(work / name for name in ("review-request.json", "cleanup.json") if (work / name).is_file())
     if recovery is not None:
         protected.append(work / "recovery.json")
+    if (work / "blocked-adapter.json").is_file():
+        protected.append(work / "blocked-adapter.json")
     protected.extend((work / "screenshots").glob("*.png"))
     hashes = {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in protected}
     image_paths = set((work / "screenshots").glob("*.png"))
@@ -1285,7 +1384,8 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         write_json(archive / "parsed-verdict.json", verdict)
         write_json(work / "judgment.json", verdict)
         try:
-            results = (aggregate_atomic(plan, verdict, criteria, rubric_specification, runtime, work)
+            results = (aggregate_atomic(plan, verdict, criteria, rubric_specification, runtime, work,
+                                        blocked_cases=blocked_cases)
                        if atomic_mode else aggregate(plan, verdict, criteria))
         except InvalidAttempt as error:
             check_integrity()
@@ -1328,6 +1428,7 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
     if recovery_interruption_record is not None and recovery_from is None:
         raise InvalidAttempt("an interruption record requires recovery_from")
     atomic_mode = rubric_specification is not None
+    advisory_mode = atomic_mode and rubric_specification.get("assurance_mode") == "advisory_audit"
     manifest, specification_metadata = [], {}
     build_prompt, review_prompt = BUILD_PROMPT, REVIEW_PROMPT
     if atomic_mode:
@@ -1341,6 +1442,12 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
         specification_metadata = {"rubric_specification_sha256": specification_hash(rubric_specification)}
         build_prompt += BUILD_RULES
         review_prompt += REVIEW_RULES
+        if advisory_mode:
+            build_prompt += ('\nADVISORY MODE OVERRIDE: if EVERY supplied case genuinely has no safe native '
+                'route, an empty scenarios array is allowed ONLY with a concrete per-case unplannable '
+                'declaration covering every case. Never invent a dummy scene or write tested outcomes. '
+                'Declarations remain pending route diagnosis, not evidence of bad game or bad rubric. '
+                'Inconvenience and an unanalyzed route are not infeasibility.\n')
     progress_harness = progress_harness or harness_id
     destination = destination.resolve()
     destination.mkdir(parents=True, exist_ok=True)
@@ -1385,7 +1492,8 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
                     continue
         except (OSError, ValueError, KeyError):
             continue
-    for number in range(1, max_attempts + 1):
+    attempt_budget = min(max_attempts, 2) if advisory_mode else max_attempts
+    for number in range(1, attempt_budget + 1):
         work = destination / f"attempt-{number}-{uuid.uuid4().hex[:8]}"
         work.mkdir()
         async def emit(action, detail):
@@ -1419,12 +1527,37 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
             plan.check_coverage(criteria, rubric_specification)
             write_json(work / "plan.json", plan.model_dump())
             await emit("scene_review", "Independent source/adapter intervention review")
-            review = ({"approved": True, "issues": [], "reasoning": "No executable atoms or interventions"}
-                      if atomic_mode and not manifest else
-                      await model_call(work, review_prompt, "review", progress_harness, timeout))
+            if advisory_mode:
+                from app.services.scene_advisory import (
+                    AUDIT_PROMPT, SceneAdvisoryAudit, adapter_findings, safe_subplan, validate_scene_audit,
+                )
+                from app.services.atomic_scene import EVIDENCE_CAPABILITIES, NATIVE_ROUTE_RULES
+                write_json(work / "schema.json", SceneAdvisoryAudit.model_json_schema())
+                review = ({"checked_scenario_ids": [], "bridge_safety": "inert",
+                           "bridge_reason": "No executable atoms or insertions", "issues": []}
+                          if not manifest else
+                          await model_call(work, AUDIT_PROMPT + EVIDENCE_CAPABILITIES + NATIVE_ROUTE_RULES,
+                                           "review", progress_harness, timeout))
+                audit = validate_scene_audit(review, plan)
+                write_json(work / "review.json", audit.model_dump(mode="json"))
+                check_request()
+                if adapter_findings(audit) and number < attempt_budget:
+                    raise InvalidAttempt("Advisory adapter repair required: " + json.dumps(review, ensure_ascii=False))
+                safe_plan, blocked = safe_subplan(plan, audit)
+                write_json(work / "candidate-plan.json", plan.model_dump())
+                write_json(work / "blocked-adapter.json", {"cause": "evaluator_error", "cases": blocked,
+                    "note": "Withheld by host before execution; not valid-test UNKNOWN, not a game failure"})
+                safe_plan.check_coverage(criteria, rubric_specification, blocked_cases=blocked)
+                plan = safe_plan
+                write_json(work / "plan.json", plan.model_dump())
+                write_json(work / "schema.json", Plan.model_json_schema())
+            else:
+                review = ({"approved": True, "issues": [], "reasoning": "No executable atoms or interventions"}
+                          if atomic_mode and not manifest else
+                          await model_call(work, review_prompt, "review", progress_harness, timeout))
             check_request()
             write_json(work / "review.json", review)
-            if review.get("approved") is not True:
+            if not advisory_mode and review.get("approved") is not True:
                 raise InvalidAttempt(review.get("issues", ["adapter review rejected"]))
             if digest_files(work / "source") != original_hashes:
                 raise InvalidAttempt("model modified the source copy")
@@ -1451,4 +1584,4 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
             await emit("scene_invalid", f"Attempt discarded; existing results unchanged: {str(error)[:500]}")
             if isinstance(error, JudgeUnmeasurable) and not error.retryable:
                 raise
-    raise InvalidAttempt(f"{max_attempts} invalid attempts; no result updated. Last error: {feedback[-1]['error']}")
+    raise InvalidAttempt(f"{attempt_budget} invalid attempts; no result updated. Last error: {feedback[-1]['error']}")
