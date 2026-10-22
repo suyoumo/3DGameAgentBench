@@ -68,3 +68,58 @@ def test_source_does_not_replace_behavior_or_visual_measurement(tmp_path, defect
     if defect == 'temporal': atom['template']['throughout'] = True
     with pytest.raises(InvalidAttempt, match='unsupported PASS'):
         evaluate(spec, raw, tmp_path)
+
+
+def joint_case(tmp_path):
+    spec, raw = source_case(tmp_path)
+    atom = spec['detailed_rubrics']['rubrics'][0]['atoms'][0]
+    atom['template']['throughout'] = True
+    atom['contract']['evidence'] = [
+        {'kind': 'source', 'requirement': 'All position writes and their phase guards'},
+        {'kind': 'state', 'requirement': 'Actual player position during Ready'}]
+    source = 'function update(dt) { if (phase === "running") player.x += speed * dt; }'
+    (tmp_path / 'source/index.html').write_text(source)
+    check = raw['scenarios'][0]['checks'][0]
+    check['evidence_refs'][0].update(quote=source, sha256=hashlib.sha256(source.encode()).hexdigest())
+    check['evidence_refs'] += [{'kind': 'state', 'event_index': i} for i in range(2)]
+    check['temporal_evidence'] = {
+        'basis': 'source_runtime', 'reasoning': 'Ready guard and observed live player agree.',
+        'execution_path': 'The supplied update is the only position writer and is phase-guarded.',
+        'invariant': 'Ready executes no player position write.',
+        'interval_scope': 'Two native waits while Ready; no start input.',
+        'runtime_binding': 'Both observations read the actual player.x and phase used by update.'}
+    runtime = fixtures['records']()
+    runtime[0]['events'] = [
+        {'stage': 'action', 't_ms': t, 'state': {'phase': 'ready', 'playerX': 0}}
+        for t in (100, 500)]
+    return spec, raw, runtime
+
+
+def judge_joint(spec, raw, runtime, tmp_path):
+    return aggregate_atomic(Plan.model_validate(fixtures['candidate'](spec)), raw,
+        fixtures['criteria'](spec), spec, runtime, tmp_path)
+
+
+def test_source_supported_runtime_invariant_does_not_require_fabricated_native_history(tmp_path):
+    spec, raw, runtime = joint_case(tmp_path)
+    assert judge_joint(spec, raw, runtime, tmp_path)[0]['passed']
+
+
+@pytest.mark.parametrize('defect', ['no_source', 'no_runtime', 'one_time', 'different_clocks',
+                                  'missing_path', 'missing_binding', 'prepared_only', 'visual'])
+def test_joint_basis_cannot_pass_without_bound_original_source_and_timed_runtime(tmp_path, defect):
+    spec, raw, runtime = joint_case(tmp_path)
+    check = raw['scenarios'][0]['checks'][0]
+    if defect == 'no_source': check['evidence_refs'].pop(0)
+    if defect == 'no_runtime': check['evidence_refs'] = check['evidence_refs'][:1]
+    if defect == 'one_time': runtime[0]['events'][1]['t_ms'] = 100
+    if defect == 'different_clocks':
+        for i, event in enumerate(runtime[0]['events']):
+            event['page_clock'] = {'time_origin_ms': i * 1000, 'now_ms': 100}
+    if defect == 'missing_path': check['temporal_evidence'].pop('execution_path')
+    if defect == 'missing_binding': check['temporal_evidence']['runtime_binding'] = ' '
+    if defect == 'prepared_only':
+        for event in runtime[0]['events']: event['stage'] = 'prepared'
+    if defect == 'visual': spec['detailed_rubrics']['rubrics'][0]['atoms'][0]['dimension'] = 'VISUAL'
+    with pytest.raises(InvalidAttempt, match='unsupported PASS'):
+        judge_joint(spec, raw, runtime, tmp_path)

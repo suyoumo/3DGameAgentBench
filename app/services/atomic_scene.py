@@ -80,10 +80,33 @@ source evidence. Source-only checks must be LOGIC, non-temporal and explicitly s
 e.g. script tags, forbidden external dependencies or a specified implementation rule.
 Read the whole relevant source before claiming absence; one safe excerpt is not proof of
 no forbidden code elsewhere. Omitted engine files are not inspected evidence.
-Source does not substitute for visual appearance, audio, actual speed or runtime timing.
+Source alone does not substitute for visual appearance, audio, actual speed or runtime timing.
 For mixed contracts collect every required runtime modality as well; source references
 provide no time samples, input edges or native event history. A static check can share a
 safe wait scenario; it does not need a fabricated window state field.
+
+JOINT SOURCE AND RUNTIME EVIDENCE:
+When a LOGIC contract explicitly requires source plus runtime evidence, original control
+flow may support a bounded invariant together with actual native trials. Examples include
+Ready-state update guards, clamped lane targets, one-time score guards and interpolation
+of the actual player position. Trace all relevant writes, callbacks and alternate paths
+in the supplied original code; bind them to the observed target, phase, input and clock.
+An unused constant, planned timer, debug label or unexecuted function proves no behavior.
+Collect real observations before and after the tested interval, with intermediate samples
+where useful, and check for contradictory motion/events. Do not demand a complete native
+log solely to exclude hypothetical between-sample changes when the verified active update
+paths exclude those changes. This is bounded code-supported runtime assessment, not a
+claim that sparse samples capture every update or that all possible executions were tested.
+For a temporal LOGIC PASS using this method, temporal_evidence.basis=source_runtime and
+include nonempty execution_path, invariant, interval_scope and runtime_binding explanations,
+in addition to reasoning. Cite verified original source and at least two distinct timed
+actual state/geometry observations. Explain all relevant writes, the tested interval,
+target identity and why the executed paths establish the contract between observations.
+Missing source paths or an unbound runtime target remain UNKNOWN. This method never
+substitutes for visual/audio evidence, or for missing exact wall-clock onset/completion
+times. A nominal simulation-duration formula is not exact screen presentation timing;
+state the clock, update quantization and what the frozen contract actually authorizes.
+Old contracts without source evidence keep their original evidence requirements.
 """
 
 
@@ -182,7 +205,8 @@ Distinguish a
 repairable adapter mistake (reject) from genuinely unavailable evidence (UNKNOWN at judge).
 Before rejecting a coverage gap, identify a feasible repair using driver_contract and
 actual source. If no permitted evidence can establish the contract (e.g. every update
-without native history, or continuous visual coverage without model-readable video),
+without native history or an authorized source-supported invariant, or continuous visual
+coverage without model-readable video),
 approve an otherwise valid plan with the limitation recorded in reasoning for UNKNOWN
 judgment. Do not demand unavailable raw video, forbidden hooks or an unsupported sampler.
 Still reject fixable observation mistakes such as reading the wrong uniform array element.
@@ -233,8 +257,12 @@ behavior. Open questions must not be silently resolved with invented scoring thr
 
 PASS requires the full frozen contract and case: true target identity, real trigger,
 expected result, clock/window, tolerance and required evidence. LOGIC may use genuine
-state, event, geometry or contract-required rendered measurements; source alone, HUD
-substitution, or a prepared result is insufficient. VISUAL needs rendered frames.
+state, event, geometry or contract-required rendered measurements, together with authorized
+original source where applicable; source alone, HUD substitution, or a prepared result is
+insufficient for runtime behavior. VISUAL needs rendered frames. Natural self-occlusion
+does not prove that a required body part is absent. Unless the contract explicitly requires
+visibility from that view, an obstructed view is insufficient evidence: seek a permitted
+native view or report UNKNOWN, not FAIL based solely on inability to see it.
 For video requirements assess an adequate timestamped frame sequence; do not claim to
 have viewed the raw video path. Endpoints alone cannot establish a trajectory/throughout
 claim. Sparse or incomplete but valid observations are UNKNOWN. Model/adapter mistakes,
@@ -255,11 +283,12 @@ index/origin/reasoning/source_evidence shape. Keep console messages separate fro
 exceptions; attribute adapter-caused errors to adapter and reject the attempt. An original
 game console error does not automatically fail unrelated checks; assess each contract.
 For a temporal/throughout PASS, each check must include temporal_evidence:
-{"basis":"native_log|sampled_state|rendered_sequence","reasoning":"how the actual
+{"basis":"native_log|sampled_state|rendered_sequence|source_runtime","reasoning":"how the actual
 references cover the contract window, clock and sampling"}. A single observation may
 contain a complete native timestamped event/trajectory log; this is valid native_log
 evidence, not a requirement to repeat snapshots. VISUAL always uses rendered_sequence.
-Throughout claims based on snapshots need intermediate evidence, not just endpoints.
+Throughout claims based only on snapshots need intermediate evidence, not just endpoints.
+source_runtime instead requires the additional explanations and evidence described below.
 """ + EVIDENCE_CAPABILITIES
 
 
@@ -480,7 +509,7 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
     temporal = template["throughout"] or template["temporal_mode"] is not None
     if temporal:
         if (not isinstance(temporal_evidence, dict)
-                or temporal_evidence.get("basis") not in {"native_log", "sampled_state", "rendered_sequence"}
+                or temporal_evidence.get("basis") not in {"native_log", "sampled_state", "rendered_sequence", "source_runtime"}
                 or not isinstance(temporal_evidence.get("reasoning"), str)
                 or not temporal_evidence["reasoning"].strip()):
             return "Temporal PASS needs temporal_evidence explaining actual window, clock and sampling coverage."
@@ -489,7 +518,25 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
             return "VISUAL temporal coverage requires rendered_sequence evidence."
         if basis == "native_log" and not logical:
             return "native_log needs a genuine runtime state/event/geometry reference containing the log."
-        if template["throughout"] and basis != "native_log":
+        if basis == "source_runtime":
+            if not source_refs or not logical:
+                return "source_runtime needs verified original source and actual runtime observations."
+            for field in ("execution_path", "invariant", "interval_scope", "runtime_binding"):
+                if not isinstance(temporal_evidence.get(field), str) or not temporal_evidence[field].strip():
+                    return f"source_runtime needs an explicit {field} explanation."
+            times = {}
+            for ref, event in logical:
+                if ref['kind'] not in {'state', 'geometry'} or event.get('stage') == 'host_record':
+                    continue
+                clock = event.get('page_clock', {})
+                if all(type(clock.get(k)) in (int, float) and isfinite(clock[k])
+                       for k in ('time_origin_ms', 'now_ms')):
+                    times.setdefault(('page', clock['time_origin_ms']), set()).add(clock['now_ms'])
+                elif type(event.get('t_ms')) in (int, float) and isfinite(event['t_ms']):
+                    times.setdefault(('host',), set()).add(event['t_ms'])
+            if not any(len(stamps) >= 2 for stamps in times.values()):
+                return "source_runtime needs at least two distinct timed actual state/geometry observations."
+        if template["throughout"] and basis not in {"native_log", "source_runtime"}:
             observed = images if basis == "rendered_sequence" else [(ref, event) for ref, event in resolved if ref['kind'] != 'source']
             # Frame collections share a host retrieval bound. Their actual sample
             # times live on the page clock; do not collapse every frame to t_ms.

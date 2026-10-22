@@ -1,6 +1,6 @@
 # Rubric 评测管线总览
 
-当前推荐入口见 [v1.7 hidden 联合生成与批量实测](rubric-workflow-v1.7-zh.md) 和 [v1.6 父子评分点与实机校准](rubric-workflow-v1.6-zh.md)。当轮真实 prompt、必要历史和原表共同生成父项与原子，独立审查列具体发现，有界修订后进入实机。审查无需批准票，生成成功也不代表实际可评。
+当前证据修正见 [v1.8 逻辑联合取证与实测纠偏](rubric-workflow-v1.8-zh.md)，使用入口见 [v1.7 hidden 联合生成与批量实测](rubric-workflow-v1.7-zh.md) 和 [v1.6 父子评分点与实机校准](rubric-workflow-v1.6-zh.md)。当轮真实 prompt、必要历史和原表共同生成父项与原子，独立审查列具体发现，有界修订后进入实机。审查无需批准票，生成成功也不代表实际可评。
 
 ## 1. 推荐流程
 
@@ -37,7 +37,7 @@ flowchart TD
 
 使用既有 compass 网关时，CLI 与服务均设置 `ARENA_CODEX_BASE_URL=http://compass.llm.shopee.io/compass-api/v1`。命令中的路径均需替换；选择新目录，不覆盖旧标准或分数。
 
-public 生成不会读取游戏产物。五候选匿名产物用于校准和 hidden 发现，所有候选采用同一冻结标准。public 工件中的 `hidden_status=NOT_GENERATED` 仅描述该 public 调用；v1.7 的 hidden 独立入口另产出父子规格，按最终轮单独校准和分账。
+public 首次生成不会读取游戏产物；显式接收实测反馈的修订会标记产物接触来源，要求依据仍须来自题面。五候选匿名产物用于校准和 hidden 发现，所有候选采用同一冻结标准。public 工件中的 `hidden_status=NOT_GENERATED` 仅描述该 public 调用；v1.7 的 hidden 独立入口另产出父子规格，按最终轮单独校准和分账。
 
 ## 3. 结果怎么读
 
@@ -49,6 +49,7 @@ public 生成不会读取游戏产物。五候选匿名产物用于校准和 hid
 
 | 文档 | 内容 |
 | --- | --- |
+| [v1.8 工作流](rubric-workflow-v1.8-zh.md) | 原始代码与真实运行联合取证、过强时序要求及视角误判修正 |
 | [v1.7 工作流](rubric-workflow-v1.7-zh.md) | hidden联合生成、共享取证、十题批跑与限制 |
 | [v1.6 工作流](rubric-workflow-v1.6-zh.md) | 当前联合生成、审查循环、实机反馈、使用命令和能力边界 |
 | [v1.5 工作流](rubric-workflow-v1.5-zh.md) | 旧版质量门、批准协议及当时的 T068 实测记录 |
