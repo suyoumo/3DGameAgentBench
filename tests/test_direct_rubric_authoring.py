@@ -375,9 +375,35 @@ def test_revision_consumes_bound_real_feedback_and_records_artifact_exposure(tmp
     assert calls == ['direct-authoring', 'direct-review']
     assert revised['public_artifact_blind'] is False
     # Exposure remains explicit across a later revision without a new report.
+    async def inherited_model(work, prompt, name, *args, **kwargs):
+        context = json.loads((work / 'request.json').read_text())
+        history = context['calibration_history']
+        assert len(history) == 1
+        assert history[0]['report_sha256'] == fingerprint(report)
+        assert history[0]['source_specification_sha256'] == prior['specification_sha256']
+        assert history[0]['native_results'] == report['results']
+        assert history[0]['observed_in_authoring_sha256'] == revised['authoring_sha256']
+        return draft() if name == 'direct-authoring' else audit()
     again = asyncio.run(author_atomic_rubrics(request(), tmp_path / 'third', task_id='T001',
-        revise_from=tmp_path / 'second/authoring.json', model_call=worker(), max_attempts=1))
+        revise_from=tmp_path / 'second/authoring.json', model_call=inherited_model, max_attempts=1))
     assert again['public_artifact_blind'] is False
+    # A further revision preserves one copy with the original source binding.
+    asyncio.run(author_atomic_rubrics(request(), tmp_path / 'fourth', task_id='T001',
+        revise_from=tmp_path / 'third/authoring.json', model_call=inherited_model, max_attempts=1))
+    # Simulate an old, valid revision that omitted inherited context. Recover
+    # observations through its pinned ancestor, never candidate prose.
+    legacy_context_path = tmp_path / 'third/attempt-01/audit/request.json'
+    legacy_context = json.loads(legacy_context_path.read_text())
+    legacy_context.pop('calibration_history')
+    legacy_context_path.write_text(json.dumps(legacy_context))
+    restored_context = {k: v for k, v in legacy_context.items() if k not in {'candidate', 'generated_request'}}
+    legacy = json.loads((tmp_path / 'third/authoring.json').read_text())
+    legacy['context_sha256'] = fingerprint(restored_context)
+    legacy.pop('authoring_sha256')
+    legacy['authoring_sha256'] = fingerprint(legacy)
+    (tmp_path / 'third/authoring.json').write_text(json.dumps(legacy))
+    asyncio.run(author_atomic_rubrics(request(), tmp_path / 'legacy-recovery', task_id='T001',
+        revise_from=tmp_path / 'third/authoring.json', model_call=inherited_model, max_attempts=1))
     empty_report = {**report, 'results': [
         {'criterion_id': 'T001-CP02-P02', 'evidence_type': 'spec_unavailable'}]}
     with pytest.raises(ValueError, match='contains no native results'):
@@ -392,3 +418,17 @@ def test_revision_consumes_bound_real_feedback_and_records_artifact_exposure(tmp
         asyncio.run(author_atomic_rubrics(request(), tmp_path / 'wrong', task_id='T001',
             revise_from=tmp_path / 'first/authoring.json', calibration_reports=[report], model_call=model))
     assert calls == ['direct-authoring', 'direct-review']
+
+
+def test_revision_rejects_changed_prior_observation_context_before_model_call(tmp_path):
+    prior = asyncio.run(author_atomic_rubrics(request(), tmp_path / 'first', task_id='T001',
+        model_call=worker(), max_attempts=1))
+    path = tmp_path / f"first/attempt-{prior['selected_attempt']:02d}/audit/request.json"
+    context = json.loads(path.read_text())
+    context['calibration_history'] = [{'report_sha256': 'invented'}]
+    path.write_text(json.dumps(context))
+    async def forbidden(*args, **kwargs):
+        pytest.fail('changed prior evidence must be rejected locally')
+    with pytest.raises(ValueError, match='prior calibration context fingerprint mismatch'):
+        asyncio.run(author_atomic_rubrics(request(), tmp_path / 'second', task_id='T001',
+            revise_from=tmp_path / 'first/authoring.json', model_call=forbidden))

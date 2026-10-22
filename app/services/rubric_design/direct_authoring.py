@@ -21,6 +21,46 @@ from .schema import (
 from .service import fingerprint
 
 
+def calibration_history(path, prior):
+    """Recover observed facts from hash-bound contexts, including older revisions."""
+    history, seen_reports, seen_artifacts = [], set(), set()
+    while True:
+        digest = prior['authoring_sha256']
+        if digest in seen_artifacts:
+            raise ValueError('cyclic prior calibration history')
+        seen_artifacts.add(digest)
+        context = json.loads((path.parent / f"attempt-{prior['selected_attempt']:02d}"
+                              / 'audit/request.json').read_text())
+        for key in ('candidate', 'generated_request'):
+            context.pop(key, None)
+        if fingerprint(context) != prior['context_sha256']:
+            raise ValueError('prior calibration context fingerprint mismatch')
+        inherited = context.get('calibration_history', [])
+        rows = list(inherited)
+        for row in context.get('calibration_feedback', []):
+            rows.append({**row,
+                'source_specification_sha256': prior['revised_from']['specification_sha256'],
+                'observed_in_authoring_sha256': digest})
+        for row in rows:
+            if row['report_sha256'] not in seen_reports:
+                history.append(row)
+                seen_reports.add(row['report_sha256'])
+        link = prior.get('revised_from')
+        if inherited or not link:
+            return history
+        # Old artifacts did not carry history. Follow only their recorded,
+        # hash-verified provenance rather than guessing at sibling reports.
+        path = Path(link['path'])
+        content = path.read_bytes()
+        if hashlib.sha256(content).hexdigest() != link['sha256']:
+            raise ValueError('prior calibration ancestor file fingerprint mismatch')
+        prior = json.loads(content)
+        unsigned = dict(prior)
+        if (unsigned.pop('authoring_sha256', None) != fingerprint(unsigned)
+                or prior['specification_sha256'] != link['specification_sha256']):
+            raise ValueError('prior calibration ancestor provenance mismatch')
+
+
 class AuthoredParent(Strict):
     id: Text
     text: Text
@@ -51,6 +91,8 @@ AUTHOR_PROMPT = """你是按真实题面直接编写本轮 public 父评分点�
 original_request.rubrics 是待审计的旧表，可借用、最小纠错、重新组织，不能把其错误变成权威。
 首次生成是 prompt-only public，没有产物或运行结论；不生成 hidden。
 显式接续修订时可能附 calibration_feedback，仅用于诊断，不授权增加或放宽题面要求。
+calibration_history为经哈希核验的先前校准事实，保留其来源规格；它可支持沿革诊断，
+不能冒充当前候选已实测或直接沿用旧分数。后一次接口失败不推翻此前真实取得的证据。
 
 输出一份联合草稿：parents、original_audit、coverage、detailed_rubrics。
 parents 按用户可辨认的能力/行为族组织，保留正常复合父项及其多个独立原子；不同能力缺口
@@ -157,6 +199,8 @@ role/role_reason描述游戏需求沿革，稿件的前一次遗漏属于change_
 REVIEW_PROMPT = """你是未参与生成的 public父项+原子联合独立审查者。只读request.json提供的
 完整original_request、capabilities、candidate和generated_request，不调用工具、不修稿、
 不评分。先从原题及旧表独立检查，再检查候选，不能以新父项自己授权自己。
+calibration_feedback是本次所附实测，calibration_history是经哈希核验并保留来源规格的
+历史实测。两者可支持具体沿革事实，但不能授权新要求或把旧结论当成当前稿已经实测。
 checked_original_ids覆盖所有本轮旧父项，checked_parent_ids覆盖所有新父项。
 顶层issues报告：旧表审计漏报/误报、没有题面依据的新父项、未覆盖prompt要求、错误沿革、
 不恰当父项组织、未记录缺口，以及所有语义问题；有具体来源和反例，不凑问题数量。
@@ -330,6 +374,9 @@ async def author_atomic_rubrics(request, destination, *, task_id, capabilities=N
             raise ValueError('prior authoring and specification disagree')
         previous = draft.model_dump(mode='json')
         feedback = [{'prior_audit': audit.model_dump(mode='json')}]
+        history = calibration_history(path, prior)
+        if history:
+            context['calibration_history'] = history
         calibration = []
         for report in calibration_reports or []:
             if (report.get('status') != 'CALIBRATION_REPORT'
