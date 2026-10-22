@@ -30,6 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.config import browser_launch_args, get_harness_spec
 from app.services.folder_eval import snapshot, web_files
 from app.services.scoring import JudgeUnmeasurable
+from app.services.scene_syntax import check_inserted_javascript
 from app.services.frame_state_observer import (
     FRAME_STATE_JS, SOURCE_SHA256 as FRAME_STATE_SOURCE_SHA256,
     captured_frames, validate_capture as validate_frame_capture, validate_paths as validate_frame_paths,
@@ -703,8 +704,10 @@ class _DriverTiming:
         self.last = start
         self.check(previous, start, "between driver steps")
         interval = {"host_start": start}
+        completed = False
         try:
             value = await asyncio.wait_for(invoke(), timeout=limit_ms / 1000)
+            completed = True
         except asyncio.TimeoutError as error:
             self.row["integrity_error"] = {
                 "operation": operation, "host_start": start, "host_end": self.stamp(),
@@ -714,7 +717,10 @@ class _DriverTiming:
             end = self.stamp()
             interval["host_end"] = end
             self.last = end
-            self.check(start, end, operation, limit_ms)
+            # A failed operation already invalidates the attempt. Do not replace
+            # its actual timeout/JavaScript error with a secondary elapsed-time error.
+            if completed:
+                self.check(start, end, operation, limit_ms)
         return value, interval
 
 
@@ -1564,6 +1570,9 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
             await asyncio.to_thread(snapshot, work / "source", web_files(work / "source"), work / "game")
             audit = apply_insertions(work / "game", plan)
             write_json(work / "interventions.json", audit)
+            syntax = await asyncio.to_thread(check_inserted_javascript,
+                work / 'source', work / 'game', [edit.path for edit in plan.insertions])
+            write_json(work / 'adapter-syntax.json', syntax)
             frozen = digest_files(work / "game")
             await emit("scene_execute", f"Executing {len(plan.scenarios)} frozen scenarios with evidence")
             runtime = await execute_plan(work / "game", entry, plan, work, record_video) if plan.scenarios else []

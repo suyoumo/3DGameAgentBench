@@ -279,6 +279,24 @@ def test_long_host_pause_or_clock_discontinuity_invalidates_driver_step(monotoni
     assert row["integrity_error"]["limit_ms"] == 33000
 
 
+def test_operation_timeout_is_not_masked_as_clock_discontinuity():
+    from app.services.scene_harness import _DriverTiming
+    row = {'id': 'boot'}
+    timing = _DriverTiming(row, 0)
+    start = {'monotonic_ms': 0, 'wall_time_ms': 100000}
+    end = {'monotonic_ms': 30001, 'wall_time_ms': 130001}
+    timing.last = start
+    stamps = iter([start, end, end])
+    timing.stamp = lambda: next(stamps)
+
+    async def expired():
+        raise asyncio.TimeoutError('readiness never became true')
+
+    with pytest.raises(InvalidAttempt, match='driver operation timed out during boot readiness'):
+        asyncio.run(timing.run('boot readiness', expired))
+    assert row['integrity_error']['reason'] == 'driver_operation_timeout'
+
+
 def test_long_gap_between_steps_rejected_before_next_browser_call():
     from app.services.scene_harness import _DriverTiming
     row = {"id": "scene"}
