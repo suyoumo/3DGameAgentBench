@@ -16,14 +16,14 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import httpx
 
-from app.config import settings
+from app.config import get_harness_spec, settings
 from app.routers.folder_eval_router import FolderEvalRequest
 from app.services.folder_eval import scan_folder, web_files, folder_root
 from app.services.rubric_decomposition import DecompositionRequest, InvalidDecomposition, decompose_rubrics
 from app.services.rubric_specification import specification_hash, validate_rubric_specification
 from app.services.trajectory_eval import RUBRIC_CP_PROTOCOL, compile_rounds, summarize
 
-ASTRA_HARNESS = "codex+gpt-6-astra"
+DEFAULT_RUBRIC_HARNESS = "codex+gpt-6.1-sol"
 REPOSITORY = Path(__file__).resolve().parents[1]
 TERMINAL_STATUSES = {"completed", "failed", "cancelled", "unmeasurable"}
 EVALUATION_CODE_KEYS = ("runner_sha256", "evaluation_code_hashes", "judge_sha256", "browser_sha256")
@@ -40,13 +40,13 @@ def load_input_file(spec_path, item, field, inputs, *, json_file=False):
         inputs[str(source)] = digest(source)
 
 
-def validate_checkpoint_specification(item, artifact):
+def validate_checkpoint_specification(item, artifact, harness=DEFAULT_RUBRIC_HARNESS):
     artifact = validate_rubric_specification(artifact, item["criteria"], prompt=item["prompt"])
     request = DecompositionRequest.model_validate(item["decomposition_request"]).model_dump(mode="json")
     if artifact["input"] != request:
         raise ValueError("Frozen specification input differs from this checkpoint/history")
-    if artifact["harness"] != ASTRA_HARNESS:
-        raise ValueError("rubric_cp_v1 requires Astra for decomposition and semantic review")
+    if artifact["harness"] != harness:
+        raise ValueError("Frozen specification differs from decomposition_harness")
     return artifact
 
 
@@ -65,8 +65,10 @@ def prepare(spec_path):
     if rubric_mode:
         spec.setdefault("title", spec.get("game_title", spec_path.stem))
         for key in ("judge_harness", "progress_harness", "decomposition_harness"):
-            if spec.setdefault(key, ASTRA_HARNESS) != ASTRA_HARNESS:
-                raise ValueError(f"rubric_cp_v1 requires {key}={ASTRA_HARNESS}")
+            harness = spec.setdefault(key, DEFAULT_RUBRIC_HARNESS)
+            preset = get_harness_spec(harness)
+            if harness != DEFAULT_RUBRIC_HARNESS and (not preset or preset.binary != "codex"):
+                raise ValueError(f"rubric_cp_v1 requires a Codex {key}")
         spec.setdefault("judge_timeout", 3600)
         spec.setdefault("record_video", True)
         spec.setdefault("task_timeout", 21600)
@@ -102,7 +104,7 @@ def prepare(spec_path):
             item["decomposition_request"] = DecompositionRequest.model_validate(
                 item["decomposition_request"]).model_dump(mode="json")
             if "rubric_specification" in item:
-                item["rubric_specification"] = validate_checkpoint_specification(item, item["rubric_specification"])
+                item["rubric_specification"] = validate_checkpoint_specification(item, item["rubric_specification"], spec["decomposition_harness"])
                 item["rubric_specification_sha256"] = specification_hash(item["rubric_specification"])
     root = folder_root(spec["root"])
     source_hashes = {p.relative_to(root).as_posix(): digest(p) for p in web_files(root)}
@@ -133,7 +135,7 @@ async def freeze_specification(item, data, path):
     artifact = item.get("rubric_specification")
     artifact_path = item.get("rubric_specification_path")
     if artifact is not None:
-        artifact = validate_checkpoint_specification(item, artifact)
+        artifact = validate_checkpoint_specification(item, artifact, data["decomposition_harness"])
         if specification_hash(artifact) != item["rubric_specification_sha256"]:
             raise ValueError("Frozen specification fingerprint changed")
         if artifact_path:
@@ -159,10 +161,10 @@ async def freeze_specification(item, data, path):
         # [EXPERIMENTAL probe-2026-10-09] 3 attempts = fresh generation + up to two
         # targeted revision passes against the reviewer's findings.
         artifact = await decompose_rubrics(item["decomposition_request"], destination,
-                                          harness_id=ASTRA_HARNESS, timeout=data["judge_timeout"],
+                                          harness_id=data["decomposition_harness"], timeout=data["judge_timeout"],
                                           max_attempts=3)
         artifact_path = destination / "detailed_rubrics.json"
-    artifact = validate_checkpoint_specification(item, artifact)
+    artifact = validate_checkpoint_specification(item, artifact, data["decomposition_harness"])
     item.update(rubric_specification=artifact, rubric_specification_sha256=specification_hash(artifact),
                 rubric_specification_path=str(artifact_path.resolve()))
     save(path, data)
@@ -177,7 +179,7 @@ def submission_payload(args, data, item):
                "judge_harness": data["judge_harness"], "judge_timeout": data["judge_timeout"],
                "record_video": data["record_video"]}
     if data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL:
-        payload.update(scene_harness=True, judge_harness=ASTRA_HARNESS, progress_harness=ASTRA_HARNESS,
+        payload.update(scene_harness=True, progress_harness=data["progress_harness"],
                        rubric_specification=item["rubric_specification"])
     return payload
 

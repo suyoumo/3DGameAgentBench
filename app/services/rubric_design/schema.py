@@ -3,9 +3,12 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, model_serializer, model_validator
 
 from app.services.rubric_decomposition.schema import HumanRubric, Strict, Text
+from app.services.rubric_scope import (
+    EvaluationScope, validate_scope, validate_scope_audits, validate_scope_coverage, validate_scored_scope,
+)
 
 
 DiscoveryMode = Literal["five_candidate", "three_candidate_exploratory"]
@@ -67,9 +70,18 @@ class DesignRequest(Strict):
     expected_candidates: list[Text] = Field(default_factory=list)
     discovery_mode: DiscoveryMode = "five_candidate"
     capabilities: Capabilities = Field(default_factory=Capabilities)
+    evaluation_scope: EvaluationScope | None = None
+
+    @model_serializer(mode='wrap')
+    def omit_legacy_scope(self, handler):
+        result = handler(self)
+        if self.evaluation_scope is None:
+            result.pop('evaluation_scope', None)
+        return result
 
     @model_validator(mode="after")
     def integrity(self):
+        validate_scope(self.evaluation_scope, {r.checkpoint: r for r in self.rounds})
         if [r.checkpoint for r in self.rounds] != list(range(1, len(self.rounds) + 1)):
             raise ValueError("supply every round in chronological order, starting at CP1")
         validate_candidate_pool(self.expected_candidates, self.discovery_mode,
@@ -99,7 +111,7 @@ class PromptRef(Strict):
 class AuditFinding(Strict):
     kind: Literal["PROMPT_CONFLICT", "AMBIGUOUS_THRESHOLD", "UNSUPPORTED_EVIDENCE",
                   "CONFLATED_PROPERTIES", "MISSING_TRIGGER", "ADDED_CONSTRAINT",
-                  "DUPLICATE", "SUBJECTIVE_CRITERION", "OMITTED_REQUIREMENT"]
+                  "DUPLICATE", "SUBJECTIVE_CRITERION", "OMITTED_REQUIREMENT", "SCOPE_EXCLUSION"]
     rubric_quote: Text
     prompt_refs: list[PromptRef]
     explanation: Text
@@ -109,7 +121,7 @@ class AuditFinding(Strict):
 class OriginalAudit(Strict):
     checkpoint: int = Field(ge=1)
     criterion_id: Text
-    disposition: Literal["keep", "revise", "block"]
+    disposition: Literal["keep", "revise", "block", "out_of_scope"]
     findings: list[AuditFinding]
 
 
@@ -137,7 +149,7 @@ class CoverageRow(Strict):
     source_quote: Text
     property: Text
     rubric_ids: list[Text] = Field(description="Related public IDs; for unresolved rows these are trace links, not proof of coverage")
-    disposition: Literal["covered", "unresolved"]
+    disposition: Literal["covered", "unresolved", "out_of_scope"]
     reason: Text
 
 
@@ -196,6 +208,7 @@ def validate_public(draft: PublicDraft, request: DesignRequest):
     actual = [(r.checkpoint, r.criterion_id) for r in draft.original_audit]
     if len(actual) != len(set(actual)) or set(actual) != set(expected):
         raise ValueError("original audit must account for every original parent exactly once")
+    validate_scope_audits(request.evaluation_scope, draft.original_audit, expected)
     for audit in draft.original_audit:
         if audit.disposition != "keep" and not audit.findings:
             raise ValueError("blocked/revised originals need an explicit finding")
@@ -214,6 +227,10 @@ def validate_public(draft: PublicDraft, request: DesignRequest):
     for rubric in draft.public_rubrics:
         validate_refs(rubric.prompt_refs, rounds, rubric.checkpoint, context=rubric.id)
         validate_testability(rubric.testability, request.capabilities)
+    validate_scored_scope(request.evaluation_scope, draft.public_rubrics)
+    for checkpoint in rounds:
+        validate_scope_coverage(request.evaluation_scope,
+                               [r for r in draft.coverage if r.checkpoint == checkpoint], checkpoint)
     seen = set()
     used_ids = set()
     for row in draft.coverage:
@@ -250,6 +267,7 @@ def validate_hidden(draft: HiddenDraft, public: PublicDraft, request: DesignRequ
     rounds = {r.checkpoint: r for r in request.rounds}
     evidence = {e.id: e for e in request.evidence}
     used = {r.id for r in public.public_rubrics}
+    validate_scored_scope(request.evaluation_scope, draft.hidden_rubrics)
     for rubric in draft.hidden_rubrics:
         if rubric.id in used:
             raise ValueError("hidden IDs duplicate a public or hidden rubric")

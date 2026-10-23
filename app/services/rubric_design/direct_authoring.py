@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_serializer
 
 from app.services.rubric_decomposition.schema import (
     VERSION, DecompositionRequest, DetailedRubrics, SemanticReview, Strict, Text,
@@ -14,6 +14,10 @@ from app.services.rubric_decomposition.schema import (
 from app.services.rubric_specification import specification_hash, validate_rubric_specification
 from app.services.scene_harness import InvalidAttempt, invoke_json, write_json
 from app.services.scoring import JudgeUnmeasurable
+from app.services.rubric_scope import (
+    EvaluationScope, SCOPE_GUIDANCE, scope_fields, validate_scope,
+    validate_scope_audits, validate_scope_coverage, validate_scored_scope,
+)
 
 from .schema import (
     Capabilities, CoverageRow, EvidenceSample, OriginalAudit, PromptRef, Testability,
@@ -87,6 +91,14 @@ class DirectAuthoringSource(DirectBasis):
     version: Literal['1.0.0']
     original_request: DecompositionRequest
     capabilities: Capabilities
+    evaluation_scope: EvaluationScope | None = None
+
+    @model_serializer(mode='wrap')
+    def omit_legacy_scope(self, handler):
+        result = handler(self)
+        if self.evaluation_scope is None:
+            result.pop('evaluation_scope', None)
+        return result
 
 
 class DirectAudit(Strict):
@@ -289,16 +301,21 @@ _SEMANTIC_SCOPE_GUIDANCE = """
 """
 AUTHOR_PROMPT += _SEMANTIC_SCOPE_GUIDANCE
 REVIEW_PROMPT += _SEMANTIC_SCOPE_GUIDANCE
+AUTHOR_PROMPT += SCOPE_GUIDANCE
+REVIEW_PROMPT += SCOPE_GUIDANCE
 
 
-def _validate_direct_basis(draft, request, capabilities):
+def _validate_direct_basis(draft, request, capabilities, evaluation_scope=None):
     if draft.checkpoint != request.checkpoint:
         raise ValueError("authoring checkpoint changed")
     contexts = {r.checkpoint: r for r in [*request.history, request]}
     originals = {r.id: r for r in request.rubrics}
+    validate_scope(evaluation_scope, contexts)
     audits = [(a.checkpoint, a.criterion_id) for a in draft.original_audit]
     if len(audits) != len(set(audits)) or set(audits) != {(request.checkpoint, cid) for cid in originals}:
         raise ValueError("original audit must cover every current old parent exactly once")
+    validate_scope_audits(evaluation_scope, draft.original_audit,
+                          {(request.checkpoint, k): v for k, v in originals.items()})
     for audit in draft.original_audit:
         if audit.disposition != "keep" and not audit.findings:
             raise ValueError("revised/blocked old parents require explicit findings")
@@ -318,6 +335,11 @@ def _validate_direct_basis(draft, request, capabilities):
         validate_testability(parent.testability, capabilities)
         if "audio" in parent.testability.channels and parent.testability.status != "capability_gap":
             raise ValueError("current atomic scorer has no audio evidence channel")
+        if set(parent.original_parent_ids) & {a.criterion_id for a in draft.original_audit
+                                             if a.disposition == 'out_of_scope'}:
+            raise ValueError('out_of_scope old parent cannot map to a scored parent')
+    validate_scored_scope(evaluation_scope, draft.parents)
+    validate_scope_coverage(evaluation_scope, draft.coverage, request.checkpoint)
     seen, used = set(), set()
     for row in draft.coverage:
         key = (row.source_quote, row.property)
@@ -361,23 +383,26 @@ def validate_atomic_testability(parents, detailed, capabilities):
 def validate_direct_source(source, request, detailed, audit):
     """Validate new exports without inventing provenance for legacy specifications."""
     source = DirectAuthoringSource.model_validate(source)
-    generated = _validate_direct_basis(source, source.original_request, source.capabilities)
+    generated = _validate_direct_basis(source, source.original_request, source.capabilities, source.evaluation_scope)
     if generated.model_dump(mode='json') != request.model_dump(mode='json'):
         raise ValueError('authoring source differs from the frozen specification input')
     old_ids = [row.id for row in source.original_request.rubrics]
     if len(audit.checked_original_ids) != len(set(audit.checked_original_ids)) or set(audit.checked_original_ids) != set(old_ids):
         raise ValueError('joint audit must check every source old parent exactly once')
     validate_atomic_testability(source.parents, detailed, source.capabilities)
+    validate_scored_scope(source.evaluation_scope, source.parents, detailed)
     return source
 
 
-def validate_direct_draft(draft, request, capabilities):
+def validate_direct_draft(draft, request, capabilities, evaluation_scope=None):
     draft = DirectDraft.model_validate(draft)
     request = DecompositionRequest.model_validate(request)
     capabilities = Capabilities.model_validate(capabilities)
-    generated = _validate_direct_basis(draft, request, capabilities)
+    evaluation_scope = EvaluationScope.model_validate(evaluation_scope) if evaluation_scope is not None else None
+    generated = _validate_direct_basis(draft, request, capabilities, evaluation_scope)
     draft.detailed_rubrics.validate_against(generated, allow_prompt_unresolved=True)
     validate_atomic_testability(draft.parents, draft.detailed_rubrics, capabilities)
+    validate_scored_scope(evaluation_scope, draft.parents, draft.detailed_rubrics)
     return draft, generated
 
 
@@ -421,7 +446,8 @@ def _archive_evidence(evidence, destination, request):
 async def author_atomic_rubrics(request, destination, *, task_id, capabilities=None, evidence=None,
                                harness_id="codex+gpt-6.1-sol", timeout=900, max_attempts=2,
                                model_call=None, reuse_draft=None, revise_from=None,
-                               calibration_reports=None, workspace_context=None):
+                               calibration_reports=None, workspace_context=None,
+                               evaluation_scope=None, revision_reason=None):
     request = DecompositionRequest.model_validate(request)
     if not task_id or not str(task_id).strip() or not request.task_prompt.strip():
         raise ValueError("task_id and actual task_prompt must be nonempty")
@@ -431,6 +457,10 @@ async def author_atomic_rubrics(request, destination, *, task_id, capabilities=N
         raise ValueError('choose reuse_draft or revise_from, not both')
     if calibration_reports and not revise_from:
         raise ValueError('calibration feedback requires a bound prior authoring artifact')
+    if revision_reason is not None and (not revise_from or not str(revision_reason).strip()):
+        raise ValueError('nonempty revision_reason requires revise_from')
+    evaluation_scope = EvaluationScope.model_validate(evaluation_scope) if evaluation_scope is not None else None
+    validate_scope(evaluation_scope, {r.checkpoint: r for r in [*request.history, request]})
     capabilities = Capabilities.model_validate(capabilities if capabilities is not None else {
         'channels': ['state', 'event', 'geometry', 'image', 'source']})
     destination = Path(destination).resolve()
@@ -440,7 +470,10 @@ async def author_atomic_rubrics(request, destination, *, task_id, capabilities=N
     evidence_hash = _archive_evidence(evidence, destination, request)
     call = model_call or invoke_json
     context = {"task_id": task_id, "original_request": original,
-               "actual_prompt": request.task_prompt, "capabilities": capabilities.model_dump(mode="json")}
+               "actual_prompt": request.task_prompt, "capabilities": capabilities.model_dump(mode="json"),
+               **scope_fields(evaluation_scope)}
+    if revision_reason is not None:
+        context['revision_reason'] = revision_reason
     if workspace_context is not None:
         frozen_context, provenance = freeze_workspace_context(workspace_context)
         context['workspace_context'] = frozen_context
@@ -460,11 +493,13 @@ async def author_atomic_rubrics(request, destination, *, task_id, capabilities=N
             raise ValueError('prior authoring task, source or capabilities differ')
         if workspace_context is None and prior.get('workspace_context') is not None:
             context['workspace_context'] = prior['workspace_context']
-        draft, generated = validate_direct_draft(prior['draft'], request, capabilities)
+        prior_scope = prior.get('evaluation_scope')
+        draft, generated = validate_direct_draft(prior['draft'], request, capabilities, prior_scope)
         audit = validate_direct_audit(prior['independent_audit'], request, draft, generated)
         prior_spec = validate_rubric_specification(json.loads((path.parent / 'detailed_rubrics.json').read_text()))
         if (specification_hash(prior_spec) != prior['specification_sha256']
                 or prior_spec['input'] != generated.model_dump(mode='json')
+                or prior_spec.get('evaluation_scope') != prior_scope
                 or prior_spec.get('workspace_context') != prior.get('workspace_context')
                 or prior_spec['detailed_rubrics'] != draft.detailed_rubrics.model_dump(mode='json')
                 or prior_spec['joint_audit'] != audit.model_dump(mode='json')):
@@ -496,6 +531,13 @@ async def author_atomic_rubrics(request, destination, *, task_id, capabilities=N
             'specification_sha256': prior['specification_sha256'],
             'calibration_report_sha256': [c['report_sha256'] for c in calibration],
             'policy': 'Revise the actual prior draft using its real findings; every resulting candidate gets an independent audit.'}
+        if prior_scope != context.get('evaluation_scope'):
+            if prior_scope is not None:
+                raise ValueError('cannot silently remove or change an already frozen evaluation scope')
+            revision['evaluation_scope_change'] = {'previous_sha256': fingerprint(prior_scope),
+                                                  'current_sha256': fingerprint(context['evaluation_scope'])}
+        if revision_reason is not None:
+            revision['revision_reason'] = revision_reason
         if prior.get('workspace_context') != context.get('workspace_context'):
             revision['workspace_context_change'] = {
                 'previous_sha256': fingerprint(prior.get('workspace_context')),
@@ -508,6 +550,7 @@ async def author_atomic_rubrics(request, destination, *, task_id, capabilities=N
         if seed_context.get('calibration_feedback') or seed_context.get('prior_artifact_exposed'):
             raise ValueError('use revise_from to retain calibration-informed draft provenance')
         if (any(seed_context.get(key) != value for key, value in context.items())
+                or seed_context.get('evaluation_scope') != context.get('evaluation_scope')
                 or seed_context.get('workspace_context') != context.get('workspace_context')):
             raise ValueError('reused draft task, prompt, history, old parents or capabilities differ')
         seed = DirectDraft.model_validate(json.loads(path.read_text()))
@@ -543,7 +586,7 @@ async def author_atomic_rubrics(request, destination, *, task_id, capabilities=N
                 draft = await invoke(work / "author", {**context, "previous_candidate": previous,
                     "review_feedback": feedback}, DirectDraft, AUTHOR_PROMPT, "direct-authoring")
             previous = draft.model_dump(mode="json")
-            draft, generated = validate_direct_draft(draft, request, capabilities)
+            draft, generated = validate_direct_draft(draft, request, capabilities, evaluation_scope)
             draft_hash = fingerprint(previous)
             if draft_hash in audited:
                 selected = audited[draft_hash]
@@ -602,10 +645,11 @@ async def author_atomic_rubrics(request, destination, *, task_id, capabilities=N
         "joint_audit": audit.model_dump(mode="json"),
         "assurance_notice": "Advisory audit is not approval. Open source/semantic/measurement findings must be inspected during native calibration; do not silently resolve ambiguity, infer PASS/FAIL, or claim ranking readiness.",
         "authoring_protocol": "direct_prompt_parent_atoms_v2", "readiness": readiness,
+        **scope_fields(evaluation_scope),
         "authoring_source": DirectAuthoringSource.model_validate({
             **draft.model_dump(mode='json', exclude={'detailed_rubrics'}),
             'version': '1.0.0', 'original_request': original,
-            'capabilities': capabilities.model_dump(mode='json')}).model_dump(mode='json')}
+            'capabilities': capabilities.model_dump(mode='json'), **scope_fields(evaluation_scope)}).model_dump(mode='json')}
     if 'workspace_context' in context:
         spec['workspace_context'] = context['workspace_context']
     validate_rubric_specification(spec)
@@ -625,6 +669,9 @@ async def author_atomic_rubrics(request, destination, *, task_id, capabilities=N
         "reused_generation": reuse,
         "revised_from": revision,
         "request_sha256": fingerprint(spec["input"]), "specification_sha256": specification_hash(spec)}
+    artifact.update(scope_fields(evaluation_scope))
+    if revision_reason is not None:
+        artifact['revision_reason'] = revision_reason
     if 'workspace_context' in context:
         artifact['workspace_context'] = context['workspace_context']
     artifact["authoring_sha256"] = fingerprint(artifact)

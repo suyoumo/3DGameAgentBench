@@ -13,7 +13,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--harness", default="codex+gpt-6-astra")
+    parser.add_argument("--harness", default="codex+gpt-6.1-sol")
     parser.add_argument("--timeout", default=900, type=int)
     parser.add_argument("--max-attempts", default=2, type=int,
                         help="Bounded attempts per stage; public repairs do not consume hidden's budget")

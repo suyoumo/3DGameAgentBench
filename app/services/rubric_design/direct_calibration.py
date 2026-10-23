@@ -84,7 +84,7 @@ def measurement_feedback(results, trials):
 
 
 async def calibrate_authored(specification, *, source, entry, destination, parent_ids=None,
-                            harness_id='codex+gpt-6-astra', timeout=1500, max_attempts=2,
+                            harness_id='codex+gpt-6.1-sol', timeout=1500, max_attempts=2,
                             evaluator=None, group_size=1, record_video=True):
     spec = validate_rubric_specification(specification)
     if spec.get('assurance_mode') != 'advisory_audit':
@@ -220,7 +220,8 @@ async def calibrate_authored(specification, *, source, entry, destination, paren
     execution_status = ('changed_input' if not unchanged else 'blocked_infrastructure' if blocker else
                         'no_native_result' if not results else
                         'measured' if atomic_complete else 'measured_with_gaps')
-    artifact = {'status': 'CALIBRATION_REPORT' if unchanged else 'CHANGED_INPUT_NOT_SCORED',
+    artifact = {'judge_harness': harness_id, 'progress_harness': harness_id,
+        'status': 'CALIBRATION_REPORT' if unchanged else 'CHANGED_INPUT_NOT_SCORED',
         'execution_status': execution_status, 'infrastructure_blocker': blocker,
         'source_specification_sha256': specification_hash(spec), 'evaluator_code_sha256': code_hashes,
         'selected_parent_ids': selected, 'full_declared_parent_ids': [c['id'] for c in criteria],
@@ -238,6 +239,8 @@ async def calibrate_authored(specification, *, source, entry, destination, paren
         'source_unchanged': digest_files(source) == source_hashes,
         'evaluator_unchanged': evaluator_hashes() == code_hashes,
         'note': 'Native calibration; failures and unselected parents retain the full denominator. Bounds use parent counts; direct authoring assigns equal parent weights.'}
+    if 'evaluation_scope' in spec:
+        artifact['evaluation_scope'] = deepcopy(spec['evaluation_scope'])
     write_json(destination / 'result.json', artifact)
     await progress({'action': execution_status, 'detail': 'Calibration trials archived; inspect coverage and failures, not status alone.'})
     return artifact

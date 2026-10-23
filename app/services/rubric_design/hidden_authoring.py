@@ -11,8 +11,12 @@ from app.services.rubric_decomposition.schema import VERSION, DecompositionReque
 from app.services.rubric_specification import specification_hash, validate_rubric_specification
 from app.services.scene_harness import InvalidAttempt, invoke_json, write_json
 from app.services.scoring import JudgeUnmeasurable
+from app.services.rubric_scope import (
+    SCOPE_GUIDANCE, scope_fields, scope_at_checkpoint, validate_scored_scope,
+    validate_legacy_public_scope_certificates,
+)
 
-from .direct_authoring import AUTHOR_PROMPT, DirectAudit
+from .direct_authoring import AUTHOR_PROMPT, DirectAudit, DirectAuthoringSource
 from .prompt import HIDDEN_PROMPT
 from .schema import DesignRequest, HiddenRubric, validate_candidate_pool, validate_refs, validate_testability
 from .service import discovery_scope, fingerprint
@@ -56,6 +60,8 @@ STRENGTHENED_REQUIREMENT。检查条件、时点、OR、证据和最小充分实
 已表达原子的取证问题不能重复变成全局未决项；不得以一候选缺证据阻止其他候选通过。
 只列具体问题，不返回approved，不设置批准门；后续有界修订和实测保留开放发现。
 """
+AUTHOR += SCOPE_GUIDANCE
+AUDIT += SCOPE_GUIDANCE
 
 
 def validate_hidden_atomic(draft, request, public_ids):
@@ -65,6 +71,7 @@ def validate_hidden_atomic(draft, request, public_ids):
     ids = [p.id for p in draft.parents]
     if len(set(ids)) != len(ids) or set(ids) & public_ids:
         raise ValueError('hidden IDs duplicate public or hidden parents')
+    validate_scored_scope(request.evaluation_scope, draft.parents, draft.detailed_rubrics)
     for parent in draft.parents:
         if parent.checkpoint != final or parent.origin_checkpoint > final:
             raise ValueError('hidden applies only at the final checkpoint')
@@ -97,7 +104,7 @@ def validate_hidden_atomic(draft, request, public_ids):
 
 async def author_hidden_atomic(request, public_specifications, destination, *,
                                harness_id='codex+gpt-6.1-sol', timeout=1500,
-                               max_attempts=2, model_call=None):
+                               max_attempts=2, model_call=None, legacy_public_scope_certificates=None):
     request = DesignRequest.model_validate(request)
     if timeout < 1 or max_attempts < 1:
         raise ValueError('timeout and max_attempts must be positive')
@@ -105,17 +112,31 @@ async def author_hidden_atomic(request, public_specifications, destination, *,
     count = len(request.expected_candidates)
     if request.evidence and set(request.expected_candidates) != {f'A{i:02d}' for i in range(1, count + 1)}:
         raise ValueError(f'discovery requires anonymous A01..A{count:02d} candidates')
-    scope_fields = ({'discovery_scope': discovery_scope(request)}
-                    if request.discovery_mode == 'three_candidate_exploratory' else {})
+    frozen_scope = {**scope_fields(request.evaluation_scope),
+                    **({'discovery_scope': discovery_scope(request)}
+                       if request.discovery_mode == 'three_candidate_exploratory' else {})}
     specs = [validate_rubric_specification(s) for s in public_specifications]
     if sorted(s['input']['checkpoint'] for s in specs) != list(range(1, len(request.rounds) + 1)):
         raise ValueError('supply exactly one public specification for every round')
-    public, public_hashes = [], {}
+    public_hashes = {str(s['input']['checkpoint']): specification_hash(s) for s in specs}
+    certificates = validate_legacy_public_scope_certificates([] if legacy_public_scope_certificates is None
+                                                            else legacy_public_scope_certificates,
+                                                            request.evaluation_scope, public_hashes)
+    certificate_checkpoints = {c['checkpoint'] for c in certificates}
+    if certificates:
+        frozen_scope['legacy_public_scope_certificates'] = certificates
+    public = []
     for spec in specs:
         cp = spec['input']['checkpoint']
         if spec['input']['task_prompt'] != request.rounds[cp - 1].task_prompt or spec.get('rubric_track', 'public') != 'public':
             raise ValueError('public source prompt or track mismatch')
-        public_hashes[str(cp)] = specification_hash(spec)
+        if spec.get('evaluation_scope') != scope_at_checkpoint(request.evaluation_scope, cp):
+            if 'evaluation_scope' in spec or cp not in certificate_checkpoints:
+                raise ValueError('hidden and public evaluation scopes differ; legacy empty scope requires its caller certificate')
+        if cp in certificate_checkpoints and 'authoring_source' in spec:
+            source = DirectAuthoringSource.model_validate(spec['authoring_source'])
+            validate_scored_scope(request.evaluation_scope, source.parents,
+                                  DetailedRubrics.model_validate(spec['detailed_rubrics']))
         public.extend({'checkpoint': cp, 'id': p['id'], 'text': p['text']} for p in spec['input']['rubrics'])
     public_ids = {p['id'] for p in public}
     destination = Path(destination).resolve()
@@ -145,7 +166,7 @@ async def author_hidden_atomic(request, public_specifications, destination, *,
     context = {'task_id': request.task_id, 'rounds': [r.model_dump(mode='json') for r in request.rounds],
         'final_checkpoint': len(request.rounds), 'capabilities': request.capabilities.model_dump(mode='json'),
         'public_rubrics': public, 'public_specification_hashes': public_hashes,
-        'evidence': evidence, 'expected_candidates': request.expected_candidates, **scope_fields}
+        'evidence': evidence, 'expected_candidates': request.expected_candidates, **frozen_scope}
     call = model_call or invoke_json
 
     async def invoke(work, payload, schema, prompt, name):
@@ -218,16 +239,23 @@ async def author_hidden_atomic(request, public_specifications, destination, *,
             'input': generated.model_dump(mode='json'), 'detailed_rubrics': draft.detailed_rubrics.model_dump(mode='json'),
             'assurance_mode': 'advisory_audit', 'semantic_audit': audit.semantic_audit.model_dump(mode='json'),
             'joint_audit': audit.model_dump(mode='json'), 'rubric_track': 'hidden',
-            'authoring_protocol': 'hidden_parent_atoms_v1', 'readiness': readiness, **scope_fields,
+            'authoring_protocol': ('hidden_parent_atoms_legacy_empty_audio_scope_v1' if certificates
+                                   else 'hidden_parent_atoms_v1'), 'readiness': readiness, **frozen_scope,
             'public_specification_hashes': public_hashes,
             'assurance_notice': 'Advisory audit; actual calibration and open findings remain required.'}
+        if request.evaluation_scope is not None:
+            spec['hidden_scope_source'] = {'parents': [p.model_dump(mode='json') for p in draft.parents],
+                'rounds': [r.model_dump(mode='json') for r in request.rounds],
+                'evaluation_scope': request.evaluation_scope.model_dump(mode='json')}
+            if certificates:
+                spec['hidden_scope_source']['legacy_public_scope_certificates'] = certificates
         validate_rubric_specification(spec)
         write_json(destination / 'request.json', spec['input'])
         write_json(destination / 'detailed_rubrics.json', spec)
     artifact = {'module': 'hidden_atomic_authoring', 'status': 'AUDITED_SPECIFICATION_ONLY' if spec else 'AUDITED_EMPTY_HIDDEN',
         'task_id': request.task_id, 'rubric_track': 'hidden', 'harness': harness_id, 'selected_attempt': attempt,
         'context_sha256': fingerprint(context), 'draft': draft.model_dump(mode='json'),
-        'independent_audit': audit.model_dump(mode='json'), 'readiness': readiness, **scope_fields,
+        'independent_audit': audit.model_dump(mode='json'), 'readiness': readiness, **frozen_scope,
         'revision_diagnostics': feedback, 'public_specification_hashes': public_hashes,
         'specification_sha256': specification_hash(spec) if spec else None,
         'comparison_policy': 'Final checkpoint only; same hidden table for every candidate; report separately from public.',
