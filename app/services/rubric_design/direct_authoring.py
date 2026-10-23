@@ -15,7 +15,7 @@ from app.services.rubric_specification import specification_hash, validate_rubri
 from app.services.scene_harness import InvalidAttempt, invoke_json, write_json
 from app.services.scoring import JudgeUnmeasurable
 from app.services.rubric_scope import (
-    EvaluationScope, SCOPE_GUIDANCE, scope_fields, validate_scope,
+    EvaluationScope, SCOPE_GUIDANCE, scope_fields, validate_scope, current_scope_coverage_template,
     validate_scope_audits, validate_scope_coverage, validate_scored_scope,
 )
 
@@ -340,11 +340,18 @@ def _validate_direct_basis(draft, request, capabilities, evaluation_scope=None):
             raise ValueError('out_of_scope old parent cannot map to a scored parent')
     validate_scored_scope(evaluation_scope, draft.parents)
     validate_scope_coverage(evaluation_scope, draft.coverage, request.checkpoint)
+    invalid_coverage = [(row.checkpoint, row.source_quote) for row in draft.coverage
+                        if row.checkpoint != request.checkpoint or row.source_quote not in request.task_prompt]
+    if invalid_coverage:
+        raise ValueError('coverage must quote the actual current prompt; '
+            f'current checkpoint={request.checkpoint}; unexpected={invalid_coverage!r}. '
+            'Keep historical non-audio requirements in parent prompt_refs / atom source_refs and bind '
+            'them through actual current-prompt preservation coverage. Historical exclusions stay in '
+            'evaluation_scope, not current coverage. For current rows copy exact task_prompt quotes; '
+            'do not relabel historical quotes as current or drop their requirements.')
     seen, used = set(), set()
     for row in draft.coverage:
         key = (row.source_quote, row.property)
-        if row.checkpoint != request.checkpoint or row.source_quote not in request.task_prompt:
-            raise ValueError("coverage must quote the actual current prompt")
         if key in seen or len(row.rubric_ids) != len(set(row.rubric_ids)):
             raise ValueError("duplicate coverage property or rubric bindings")
         seen.add(key)
@@ -472,6 +479,8 @@ async def author_atomic_rubrics(request, destination, *, task_id, capabilities=N
     context = {"task_id": task_id, "original_request": original,
                "actual_prompt": request.task_prompt, "capabilities": capabilities.model_dump(mode="json"),
                **scope_fields(evaluation_scope)}
+    if evaluation_scope is not None:
+        context['current_scope_coverage_template'] = current_scope_coverage_template(evaluation_scope, request.checkpoint)
     if revision_reason is not None:
         context['revision_reason'] = revision_reason
     if workspace_context is not None:
@@ -549,6 +558,9 @@ async def author_atomic_rubrics(request, destination, *, task_id, capabilities=N
         seed_context = json.loads((path.parent / 'request.json').read_text())
         if seed_context.get('calibration_feedback') or seed_context.get('prior_artifact_exposed'):
             raise ValueError('use revise_from to retain calibration-informed draft provenance')
+        # Older contexts omit this derived hint; their full frozen scope must still match.
+        if 'current_scope_coverage_template' in context:
+            seed_context.setdefault('current_scope_coverage_template', context['current_scope_coverage_template'])
         if (any(seed_context.get(key) != value for key, value in context.items())
                 or seed_context.get('evaluation_scope') != context.get('evaluation_scope')
                 or seed_context.get('workspace_context') != context.get('workspace_context')):
