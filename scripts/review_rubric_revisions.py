@@ -138,7 +138,7 @@ def verify_reviewed_revision(artifact, reviewed_request):
             'formal_ranking_ready': False}
 
 
-async def review_revisions(original, proposed, output, *, notes=None, harness='codex+gpt-6.1-sol',
+async def review_revisions(original, proposed, output, *, notes=None, harness='codex+gpt-6-astra',
                            timeout=900, model_call=None, decompose_output=None,
                            decompose_timeout=1500, decompose_max_attempts=2, decompose=decompose_rubrics):
     payload = prepare_revision(original, proposed, notes)
@@ -219,7 +219,7 @@ def main():
     parser.add_argument('--proposed', required=True, type=Path)
     parser.add_argument('--notes', type=Path, help='JSON list of changed criterion_id/reason/prompt_refs only')
     parser.add_argument('--output', required=True, type=Path)
-    parser.add_argument('--harness', default='codex+gpt-6.1-sol')
+    parser.add_argument('--harness', default='codex+gpt-6-astra')
     parser.add_argument('--timeout', type=int, default=900)
     parser.add_argument('--decompose-output', type=Path)
     parser.add_argument('--decompose-timeout', type=int, default=1500)

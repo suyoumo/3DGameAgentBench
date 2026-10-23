@@ -15,7 +15,7 @@ from app.services.scoring import score_run
 
 
 async def calibrate(design_file, checkpoint, ids, source, entry, output, *,
-                    harness="codex+gpt-6.1-sol", timeout=1500, max_attempts=3,
+                    harness="codex+gpt-6-astra", timeout=1500, max_attempts=3,
                     decompose=decompose_rubrics, evaluate=evaluate_scenes):
     design_file, source, output = map(lambda p: Path(p).resolve(), [design_file, source, output])
     design = json.loads(design_file.read_text())
@@ -83,7 +83,7 @@ def main():
     parser.add_argument("--source", required=True, type=Path)
     parser.add_argument("--entry", default="index.html")
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--harness", default="codex+gpt-6.1-sol")
+    parser.add_argument("--harness", default="codex+gpt-6-astra")
     parser.add_argument("--timeout", default=1500, type=int)
     parser.add_argument("--max-attempts", default=3, type=int)
     args = parser.parse_args()

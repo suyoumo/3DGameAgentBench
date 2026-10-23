@@ -11,7 +11,7 @@ from test_rubric_revision_review import inputs, provider
 from test_rubric_specification import specification
 
 
-def fixture_spec(request, publication='full', harness='codex+gpt-6.1-sol'):
+def fixture_spec(request, publication='full', harness='codex+gpt-6-astra'):
     spec = specification()
     spec.update(input=request, publication=publication, harness=harness)
     spec['detailed_rubrics'] = {'checkpoint': request['checkpoint'], 'rubrics': [
@@ -64,12 +64,12 @@ def test_delta_preserves_history_weights_and_full_denominator(tmp_path):
 
 
 @pytest.mark.parametrize('publication', ['full', 'partial', 'failed'])
-@pytest.mark.parametrize('selected_harness', [None, 'codex+gpt-6-astra'])
+@pytest.mark.parametrize('selected_harness', [None, 'codex+gpt-6.1-sol'])
 def test_local_group_publication_never_becomes_full_checkpoint(tmp_path, publication, selected_harness):
     artifact, full = reviewed(tmp_path)
     calls = []
     options = {} if selected_harness is None else {'harness': selected_harness}
-    expected_harness = selected_harness or 'codex+gpt-6.1-sol'
+    expected_harness = selected_harness or 'codex+gpt-6-astra'
     async def decompose(request, output, **options):
         calls.append(request)
         assert options['harness_id'] == expected_harness
@@ -159,8 +159,8 @@ def test_returned_specification_requires_exact_input_and_independent_review(tmp_
     assert result['complete_checkpoint_publication'] is False
 
 
-@pytest.mark.parametrize('selected_harness', [None, 'codex+gpt-6-astra'])
-def test_cli_forwards_default_sol_and_explicit_harness(tmp_path, monkeypatch, selected_harness):
+@pytest.mark.parametrize('selected_harness', [None, 'codex+gpt-6.1-sol'])
+def test_cli_forwards_default_astra_and_explicit_harness(tmp_path, monkeypatch, selected_harness):
     from scripts import decompose_rubric_delta as script
     artifact, full = reviewed(tmp_path)
     (tmp_path/'review.json').write_text(json.dumps(artifact))
@@ -168,7 +168,7 @@ def test_cli_forwards_default_sol_and_explicit_harness(tmp_path, monkeypatch, se
     async def decompose(review, request, ids, output, **options):
         assert review == artifact and request == full and ids == ['attack']
         assert output == tmp_path/'delta'
-        assert options['harness'] == (selected_harness or 'codex+gpt-6.1-sol')
+        assert options['harness'] == (selected_harness or 'codex+gpt-6-astra')
         return {'status': 'DELTA_GROUPS_PROCESSED', 'groups': [{'status': 'DELTA_GROUP_RETURNED'}]}
     argv = ['decompose_rubric_delta.py', '--review', str(tmp_path/'review.json'),
             '--input', str(tmp_path/'request.json'), '--ids', 'attack', '--output', str(tmp_path/'delta')]

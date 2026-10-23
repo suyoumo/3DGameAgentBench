@@ -50,9 +50,9 @@ UNKNOWN、缺失和调用错误不计入有效 PASS/FAIL 一致。全配对一�
 
 这项实验隔离判分随机性。全链路可靠性还需独立重建场景、重新采集证据，并用人工核验案例检查判断是否正确。
 
-## 5. 当前交付边界
+## 5. v1.10 交付时的边界
 
-十题完整 public、五模型评分和 hidden 尚未全部收尾；重复判分工具完成本地回归，真实远端重复实验尚未执行。生成和文本审查继续使用 `gpt-6.1-sol`。
+本节记录 v1.10 交付时的状态，后续音频范围支持及当前默认模型见 [v1.11](rubric-workflow-v1.11-zh.md)。当时十题完整 public、五模型评分和 hidden 尚未全部收尾；重复判分工具完成本地回归，真实远端重复实验尚未执行。
 
 当前任务不评估音频。范围外台账、纯音频父项移出分母、混合父项保留非音频部分及旧规格定向迁移仍待实现，不能把此前音频 UNKNOWN 当作正式结果。新规格需明确记载这一评估范围后再冻结；不直接改写旧分或旧规格哈希。
 
@@ -71,13 +71,13 @@ python scripts/prepare_rubric_design.py \
 python scripts/author_hidden_atomic_rubrics.py \
   --input /path/to/new-input/request.json \
   --public-specifications /path/to/public/CP*/detailed_rubrics.json \
-  --output /path/to/new-hidden --harness codex+gpt-6.1-sol
+  --output /path/to/new-hidden --harness codex+gpt-6-astra
 ```
 
 `--public-specifications` 接收每轮实际 JSON 文件的列表，需恰好覆盖全部轮次；示例通配符应替换成实际目录布局。
 
-`audit_rubric_batch.py`、`review_rubric_revisions.py` 和 `decompose_rubric_delta.py` 是旧表的可选批审、固定修订稿检查和小组拆分工具，默认使用 Sol。它们保留自身的来源与批准验证，不给新版 public/hidden advisory 流程新增审批依赖。差分组不是完整 checkpoint，未选父项仍保留在完整分母；单个批审基础设施失败记录在对应单元，不让其他单元的审查结果丢失。
+`audit_rubric_batch.py`、`review_rubric_revisions.py` 和 `decompose_rubric_delta.py` 是旧表的可选批审、固定修订稿检查和小组拆分工具，默认使用 Astra，可显式指定其他模型。它们保留自身的来源与批准验证，不给新版 public/hidden advisory 流程新增审批依赖。差分组不是完整 checkpoint，未选父项仍保留在完整分母；单个批审基础设施失败记录在对应单元，不让其他单元的审查结果丢失。
 
 原生评分继续使用本版完整进程回收、来源校验和时序证据规则。旧表拆分可表达充分录像契约，但原始视频直接判读仍未接入：只有实际送入判分的充分渲染图像证据才能支持相应结论，归档录像不能替代。新版联合生成的 image 要求及音频待办范围均保持。
 
-三候选及旧表工具整合后的本地联合回归为 739 项通过、30 个子测试通过，涵盖原评分链路、三个新 CLI、默认 Sol 与显式 harness、三候选 hidden 范围、批审基础设施失败隔离、取消传播和录像契约的实际图像证据要求。此结果不表示新增真实游戏评分，也不代替前述 CI 与音频待办。
+三候选及旧表工具整合时的本地联合回归为 739 项通过、30 个子测试通过，涵盖原评分链路、三个新 CLI、当时的默认模型与显式 harness、三候选 hidden 范围、批审基础设施失败隔离、取消传播和录像契约的实际图像证据要求。此结果不表示新增真实游戏评分，也不代替前述 CI 与音频待办。

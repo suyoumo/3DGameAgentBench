@@ -162,7 +162,7 @@ def calibration_request(design, payload, rubric_ids, *, allow_capability_gaps=Fa
         "reason": "Pilot selection does not resolve ambiguous requirements or remove excluded parents from the full-score denominator."}
 
 
-async def design_rubrics(request, destination, *, harness_id="codex+gpt-6.1-sol", timeout=900,
+async def design_rubrics(request, destination, *, harness_id="codex+gpt-6-astra", timeout=900,
                          max_attempts=2, model_call=None, reuse_public=None):
     request = DesignRequest.model_validate(request)
     if request.evaluation_scope is not None:

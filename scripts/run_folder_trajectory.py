@@ -23,7 +23,7 @@ from app.services.rubric_decomposition import DecompositionRequest, InvalidDecom
 from app.services.rubric_specification import specification_hash, validate_rubric_specification
 from app.services.trajectory_eval import RUBRIC_CP_PROTOCOL, compile_rounds, summarize
 
-DEFAULT_RUBRIC_HARNESS = "codex+gpt-6.1-sol"
+DEFAULT_RUBRIC_HARNESS = "codex+gpt-6-astra"
 REPOSITORY = Path(__file__).resolve().parents[1]
 TERMINAL_STATUSES = {"completed", "failed", "cancelled", "unmeasurable"}
 EVALUATION_CODE_KEYS = ("runner_sha256", "evaluation_code_hashes", "judge_sha256", "browser_sha256")
@@ -67,7 +67,7 @@ def prepare(spec_path):
         for key in ("judge_harness", "progress_harness", "decomposition_harness"):
             harness = spec.setdefault(key, DEFAULT_RUBRIC_HARNESS)
             preset = get_harness_spec(harness)
-            if harness != DEFAULT_RUBRIC_HARNESS and (not preset or preset.binary != "codex"):
+            if harness != "codex+gpt-6.1-sol" and (not preset or preset.binary != "codex"):
                 raise ValueError(f"rubric_cp_v1 requires a Codex {key}")
         spec.setdefault("judge_timeout", 3600)
         spec.setdefault("record_video", True)

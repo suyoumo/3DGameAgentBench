@@ -444,7 +444,7 @@ def _archive_evidence(evidence, destination, request):
 
 
 async def author_atomic_rubrics(request, destination, *, task_id, capabilities=None, evidence=None,
-                               harness_id="codex+gpt-6.1-sol", timeout=900, max_attempts=2,
+                               harness_id="codex+gpt-6-astra", timeout=900, max_attempts=2,
                                model_call=None, reuse_draft=None, revise_from=None,
                                calibration_reports=None, workspace_context=None,
                                evaluation_scope=None, revision_reason=None):

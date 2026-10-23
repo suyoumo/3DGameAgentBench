@@ -183,3 +183,22 @@ def test_new_judge_condition_preserves_archived_evidence_and_separates_identity(
         assert document['source_judge_harness'] == source_request['judge_harness']
         assert document['condition_matches_capture'] is False
     assert report['accuracy_assessed'] is False
+
+
+@pytest.mark.parametrize('selected_harness', [None, 'codex+gpt-6.1-sol'])
+def test_repeat_cli_forwards_default_astra_and_explicit_harness(tmp_path, monkeypatch, selected_harness):
+    from scripts import repeat_atomic_judgment as script
+
+    async def repeat(source, output, **options):
+        assert source == tmp_path / 'capture' and output == tmp_path / 'repeat'
+        assert options['harness_id'] == (selected_harness or 'codex+gpt-6-astra')
+        return {'mode': 'fixed_evidence', 'planned_runs': 3, 'completed_runs': 3,
+                'run_status_counts': {'judged': 3}, 'notice': 'diagnostic'}
+
+    argv = ['repeat_atomic_judgment.py', '--attempt', str(tmp_path / 'capture'),
+            '--output', str(tmp_path / 'repeat')]
+    if selected_harness is not None:
+        argv.extend(['--harness', selected_harness])
+    monkeypatch.setattr(script, 'repeat_judgment', repeat)
+    monkeypatch.setattr('sys.argv', argv)
+    script.main()

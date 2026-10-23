@@ -10,7 +10,7 @@ python scripts/decompose_rubric_delta.py \
   --input /path/to/source-review/reviewed-request.json \
   --ids ACTUAL_CHANGED_PARENT_ID \
   --output /path/to/new-delta --group-size 1 \
-  --harness codex+gpt-6.1-sol --timeout 1500 --max-attempts 2
+  --harness codex+gpt-6-astra --timeout 1500 --max-attempts 2
 ```
 
 先加 `--preflight-only` 可核验完整审核工件与精确请求、已变更 ID、完整分母及排除项，不调用模型、不创建输出。默认 `--group-size 1`，可设 2；至少选一个真实已审变更父项，重复、未知或未改 ID 拒绝。当前入口接受 `review_rubric_revisions.py` 的已审固定稿；独立新增 public 需先经完整源文复核，不能借旧批准插入。

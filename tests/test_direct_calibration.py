@@ -33,7 +33,7 @@ def test_selection_preserves_full_request_and_real_audit_findings(authored):
         select_parent(authored, 'invented')
 
 
-@pytest.mark.parametrize('harness', [None, 'codex+gpt-6-astra'])
+@pytest.mark.parametrize('harness', [None, 'codex+gpt-6.1-sol'])
 def test_failed_parent_does_not_erase_independent_native_result(authored, tmp_path, harness):
     source = tmp_path / 'game'
     source.mkdir()
@@ -44,7 +44,7 @@ def test_failed_parent_does_not_erase_independent_native_result(authored, tmp_pa
         cid = kwargs['rubric_specification']['detailed_rubrics']['rubrics'][0]['criterion_id']
         calls.append(cid)
         assert len(kwargs['criteria']) == 2
-        assert kwargs['harness_id'] == (harness or 'codex+gpt-6.1-sol')
+        assert kwargs['harness_id'] == (harness or 'codex+gpt-6-astra')
         if cid == ids[0]:
             raise RuntimeError('adapter could not acquire the required trigger')
         return [{'criterion_id': cid, 'passed': True, 'evidence_type': 'scene_harness'}], {'directory': 'native'}
@@ -52,7 +52,7 @@ def test_failed_parent_does_not_erase_independent_native_result(authored, tmp_pa
         destination=tmp_path / 'pilot', evaluator=evaluate,
         **({'harness_id': harness} if harness else {})))
     assert calls == ids
-    assert report['judge_harness'] == (harness or 'codex+gpt-6.1-sol')
+    assert report['judge_harness'] == (harness or 'codex+gpt-6-astra')
     assert 'evaluation_scope' not in report
     assert report['execution_finished'] and not report['all_selected_measured']
     assert report['trials'][0]['status'] == 'CALIBRATION_NOT_SCORED'

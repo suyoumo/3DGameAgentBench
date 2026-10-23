@@ -42,7 +42,7 @@ def prepare(manifest_file):
     return rows, capabilities
 
 
-async def run(manifest_file, output, *, harness='codex+gpt-6.1-sol', timeout=900,
+async def run(manifest_file, output, *, harness='codex+gpt-6-astra', timeout=900,
               max_attempts=2, concurrency=2, resume=False, audit=audit_parent_rubrics):
     rows, capabilities = prepare(manifest_file)
     if not 1 <= concurrency <= 4:
@@ -133,7 +133,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--manifest', required=True, type=Path)
     p.add_argument('--output', required=True, type=Path)
-    p.add_argument('--harness', default='codex+gpt-6.1-sol')
+    p.add_argument('--harness', default='codex+gpt-6-astra')
     p.add_argument('--timeout', type=int, default=900)
     p.add_argument('--max-attempts', type=int, default=2)
     p.add_argument('--concurrency', type=int, default=2)
