@@ -20,6 +20,21 @@ def fingerprint(value):
                                      separators=(",", ":")).encode()).hexdigest()
 
 
+def discovery_scope(request):
+    """Describe supplied discovery material, never infer gameplay or scores from it."""
+    return {"discovery_mode": request.discovery_mode,
+            "candidate_ids": request.expected_candidates.copy(),
+            "candidate_count": len(request.expected_candidates),
+            "checkpoints": sorted({sample.checkpoint for sample in request.evidence}),
+            "discovery_condition": "same_cohort_exploratory" if request.evidence else "prompt_only",
+            "formal_ranking_ready": False}
+
+
+def input_with_discovery_default(raw_input):
+    """Only normalize the field absent from pre-1.5 inputs; preserve every other field."""
+    return {**raw_input, "discovery_mode": raw_input.get("discovery_mode", "five_candidate")}
+
+
 def apply_public_revision(base, revision):
     """Mechanically apply model-authored edits; never invent or silently repair a rubric."""
     revision = PublicRevision.model_validate(revision)
@@ -201,7 +216,7 @@ async def design_rubrics(request, destination, *, harness_id="codex+gpt-6-astra"
         source = Path(reuse_public).resolve()
         prior_input = json.loads((source.parents[1] / "input.json").read_text())
         prior_request = json.loads((source / "request.json").read_text())
-        if fingerprint(prior_input) != fingerprint(original):
+        if fingerprint(input_with_discovery_default(prior_input)) != fingerprint(original):
             raise ValueError("reused public input differs from the current design input")
         if (set(prior_request) - set(public_input) - {"previous_candidate", "review_feedback", "base_sha256"} or
                 any(prior_request.get(key) != value for key, value in public_input.items())):
@@ -213,6 +228,8 @@ async def design_rubrics(request, destination, *, harness_id="codex+gpt-6-astra"
                 if "base_sha256" in prior_request else PublicDraft.model_validate(response))
         reuse_record = {"source": str(source),
             "input_sha256": fingerprint(original), "request_sha256": fingerprint(prior_request),
+            "source_input_sha256": fingerprint(prior_input),
+            "absent_discovery_default_normalized": "discovery_mode" not in prior_input,
             "transport_request_sha256": (hashlib.sha256((source / "public-request.json").read_bytes()).hexdigest()
                                          if (source / "public-request.json").exists() else None),
             "draft_sha256": fingerprint(seed.model_dump(mode="json")),
@@ -245,6 +262,7 @@ async def design_rubrics(request, destination, *, harness_id="codex+gpt-6-astra"
     for index, sample in enumerate([e for e in evidence if e["kind"] == "image"]):
         sample["attachment"] = f"images/{index:03d}.png"
     public_attempts, hidden_attempts = 0, 0
+    scope = discovery_scope(request)
     # Each stage gets its own bounded repair budget. A difficult public draft must
     # not silently consume hidden's repair opportunities after public is frozen.
     for number in range(1, 2 * max_attempts):
@@ -284,6 +302,7 @@ async def design_rubrics(request, destination, *, harness_id="codex+gpt-6-astra"
             hidden_attempts += 1
             hidden = await call(work / "hidden", {**public_input, "public_rubrics": previous_public["public_rubrics"],
                 "evidence": evidence, "candidate_pool": request.expected_candidates,
+                "discovery_scope": scope,
                 "previous_candidate": previous_hidden, "review_feedback": feedback_hidden},
                 HiddenDraft, HIDDEN_PROMPT, "hidden", images=True)
             previous_hidden = hidden.model_dump(mode="json")
@@ -291,6 +310,7 @@ async def design_rubrics(request, destination, *, harness_id="codex+gpt-6-astra"
             hidden_checks = {"hidden_fairness", "testability", "no_duplicates", "final_applicability"}
             review = await call(work / "hidden-review", {**public_input, "evidence": evidence,
                 "candidate_pool": request.expected_candidates,
+                "discovery_scope": scope,
                 "public_draft": previous_public, "hidden_draft": previous_hidden},
                 DesignReview, REVIEW_PROMPT + "\npublic已在不看产物的独立复核中冻结。本次仅复核hidden；"
                 "不得因产物改变public。checks只返回：" + json.dumps(sorted(hidden_checks)), "review", images=True)
@@ -298,10 +318,11 @@ async def design_rubrics(request, destination, *, harness_id="codex+gpt-6-astra"
                     set(review.checks) != hidden_checks or len(review.checks) != len(hidden_checks)):
                 raise ValueError("independent design review rejected or incomplete: " +
                                  json.dumps(review.model_dump(), ensure_ascii=False))
-            artifact = {"module": "rubric_design", "version": "1.4.0", "harness": harness_id,
+            artifact = {"module": "rubric_design", "version": "1.5.0", "harness": harness_id,
                 "status": "REVIEWED_CALIBRATION_DESIGN", "attempt": number,
                 "attempts_used": {"public": public_attempts, "hidden": hidden_attempts},
                 "input_sha256": fingerprint(original), "task_id": request.task_id,
+                "discovery_scope": scope,
                 "public_authoring": {"reused_initial_draft": reuse_public is not None,
                     "reuse_provenance": "reused-public.json" if reuse_public is not None else None,
                     "prompt_hashes_describe": "Current templates; original reused invocation is archived at its provenance source."},
@@ -326,7 +347,8 @@ async def design_rubrics(request, destination, *, harness_id="codex+gpt-6-astra"
                                        if r.testability.status == "capability_gap"],
                 "unresolved_prompt_requirements": sum(r.disposition == "unresolved" for r in public.coverage),
                 "formal_ranking_ready": False,
-                "reason": "Design review is not empirical measurability calibration; coverage policy and equal five-candidate evaluation are still required."}
+                "discovery_scope": scope,
+                "reason": "Design review is not empirical measurability calibration. Declared candidates require the same calibrated criteria; three-candidate exploration cannot establish five-model validation or formal ranking."}
             artifact["design_sha256"] = fingerprint(artifact)
             (destination / "decomposition-requests").mkdir()
             for filename, payload in exports.items():

@@ -14,8 +14,8 @@ from app.services.scoring import JudgeUnmeasurable
 
 from .direct_authoring import AUTHOR_PROMPT, DirectAudit
 from .prompt import HIDDEN_PROMPT
-from .schema import DesignRequest, HiddenRubric, validate_refs, validate_testability
-from .service import fingerprint
+from .schema import DesignRequest, HiddenRubric, validate_candidate_pool, validate_refs, validate_testability
+from .service import discovery_scope, fingerprint
 
 
 class HiddenAtomicDraft(Strict):
@@ -101,8 +101,12 @@ async def author_hidden_atomic(request, public_specifications, destination, *,
     request = DesignRequest.model_validate(request)
     if timeout < 1 or max_attempts < 1:
         raise ValueError('timeout and max_attempts must be positive')
-    if request.evidence and set(request.expected_candidates) != {f'A{i:02d}' for i in range(1, 6)}:
-        raise ValueError('discovery requires anonymous A01..A05 candidates')
+    validate_candidate_pool(request.expected_candidates, request.discovery_mode, allow_empty=not request.evidence)
+    count = len(request.expected_candidates)
+    if request.evidence and set(request.expected_candidates) != {f'A{i:02d}' for i in range(1, count + 1)}:
+        raise ValueError(f'discovery requires anonymous A01..A{count:02d} candidates')
+    scope_fields = ({'discovery_scope': discovery_scope(request)}
+                    if request.discovery_mode == 'three_candidate_exploratory' else {})
     specs = [validate_rubric_specification(s) for s in public_specifications]
     if sorted(s['input']['checkpoint'] for s in specs) != list(range(1, len(request.rounds) + 1)):
         raise ValueError('supply exactly one public specification for every round')
@@ -116,7 +120,10 @@ async def author_hidden_atomic(request, public_specifications, destination, *,
     public_ids = {p['id'] for p in public}
     destination = Path(destination).resolve()
     destination.mkdir(parents=True, exist_ok=False)
-    write_json(destination / 'input.json', request.model_dump(mode='json'))
+    archived_input = request.model_dump(mode='json')
+    if 'discovery_mode' not in request.model_fields_set:
+        archived_input.pop('discovery_mode')
+    write_json(destination / 'input.json', archived_input)
     images, evidence = [], []
     for sample in request.evidence:
         content = Path(sample.image_file).read_bytes() if sample.kind == 'image' else sample.content.encode()
@@ -138,7 +145,7 @@ async def author_hidden_atomic(request, public_specifications, destination, *,
     context = {'task_id': request.task_id, 'rounds': [r.model_dump(mode='json') for r in request.rounds],
         'final_checkpoint': len(request.rounds), 'capabilities': request.capabilities.model_dump(mode='json'),
         'public_rubrics': public, 'public_specification_hashes': public_hashes,
-        'evidence': evidence, 'expected_candidates': request.expected_candidates}
+        'evidence': evidence, 'expected_candidates': request.expected_candidates, **scope_fields}
     call = model_call or invoke_json
 
     async def invoke(work, payload, schema, prompt, name):
@@ -211,7 +218,7 @@ async def author_hidden_atomic(request, public_specifications, destination, *,
             'input': generated.model_dump(mode='json'), 'detailed_rubrics': draft.detailed_rubrics.model_dump(mode='json'),
             'assurance_mode': 'advisory_audit', 'semantic_audit': audit.semantic_audit.model_dump(mode='json'),
             'joint_audit': audit.model_dump(mode='json'), 'rubric_track': 'hidden',
-            'authoring_protocol': 'hidden_parent_atoms_v1', 'readiness': readiness,
+            'authoring_protocol': 'hidden_parent_atoms_v1', 'readiness': readiness, **scope_fields,
             'public_specification_hashes': public_hashes,
             'assurance_notice': 'Advisory audit; actual calibration and open findings remain required.'}
         validate_rubric_specification(spec)
@@ -220,7 +227,7 @@ async def author_hidden_atomic(request, public_specifications, destination, *,
     artifact = {'module': 'hidden_atomic_authoring', 'status': 'AUDITED_SPECIFICATION_ONLY' if spec else 'AUDITED_EMPTY_HIDDEN',
         'task_id': request.task_id, 'rubric_track': 'hidden', 'harness': harness_id, 'selected_attempt': attempt,
         'context_sha256': fingerprint(context), 'draft': draft.model_dump(mode='json'),
-        'independent_audit': audit.model_dump(mode='json'), 'readiness': readiness,
+        'independent_audit': audit.model_dump(mode='json'), 'readiness': readiness, **scope_fields,
         'revision_diagnostics': feedback, 'public_specification_hashes': public_hashes,
         'specification_sha256': specification_hash(spec) if spec else None,
         'comparison_policy': 'Final checkpoint only; same hidden table for every candidate; report separately from public.',

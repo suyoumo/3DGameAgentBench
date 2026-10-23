@@ -8,6 +8,25 @@ from pydantic import Field, model_validator
 from app.services.rubric_decomposition.schema import HumanRubric, Strict, Text
 
 
+DiscoveryMode = Literal["five_candidate", "three_candidate_exploratory"]
+
+
+def validate_candidate_pool(candidates, discovery_mode: DiscoveryMode, *, allow_empty=False):
+    """Use one explicit cohort contract across preparation and native capture."""
+    if discovery_mode not in {"five_candidate", "three_candidate_exploratory"}:
+        raise ValueError("unknown discovery mode")
+    if any(not isinstance(label, str) or not label.strip() or label != label.strip()
+           for label in candidates):
+        raise ValueError("candidate labels must be nonblank and have no surrounding whitespace")
+    if len(set(candidates)) != len(candidates):
+        raise ValueError("candidate IDs must be unique")
+    if not candidates and allow_empty and discovery_mode == "five_candidate":
+        return
+    required = 3 if discovery_mode == "three_candidate_exploratory" else 5
+    if len(candidates) != required:
+        raise ValueError(f"{discovery_mode} requires {required} distinct declared candidates")
+
+
 class Round(Strict):
     checkpoint: int = Field(ge=1)
     task_prompt: Text
@@ -46,14 +65,15 @@ class DesignRequest(Strict):
     rounds: list[Round] = Field(min_length=1)
     evidence: list[EvidenceSample] = Field(default_factory=list)
     expected_candidates: list[Text] = Field(default_factory=list)
+    discovery_mode: DiscoveryMode = "five_candidate"
     capabilities: Capabilities = Field(default_factory=Capabilities)
 
     @model_validator(mode="after")
     def integrity(self):
         if [r.checkpoint for r in self.rounds] != list(range(1, len(self.rounds) + 1)):
             raise ValueError("supply every round in chronological order, starting at CP1")
-        if len(set(self.expected_candidates)) != len(self.expected_candidates):
-            raise ValueError("candidate IDs must be unique")
+        validate_candidate_pool(self.expected_candidates, self.discovery_mode,
+                                allow_empty=not self.evidence)
         if len({e.id for e in self.evidence}) != len(self.evidence):
             raise ValueError("evidence IDs must be unique")
         for row in self.rounds:
@@ -61,13 +81,13 @@ class DesignRequest(Strict):
                 raise ValueError("original rubric IDs must be unique per round")
         if any(e.checkpoint > len(self.rounds) for e in self.evidence):
             raise ValueError("evidence refers to an unsupplied round")
-        if self.evidence and (len(self.expected_candidates) != 5 or
-                             {e.candidate for e in self.evidence} != set(self.expected_candidates)):
-            raise ValueError("artifact-informed design requires evidence from all five candidates")
+        if ((self.evidence or self.expected_candidates) and
+                {e.candidate for e in self.evidence} != set(self.expected_candidates)):
+            raise ValueError("artifact-informed design requires evidence from all declared candidates")
         scopes = [{e.checkpoint for e in self.evidence if e.candidate == candidate}
                   for candidate in self.expected_candidates]
         if self.evidence and any(scope != scopes[0] for scope in scopes):
-            raise ValueError("all five candidates need the same checkpoint discovery scope")
+            raise ValueError("all declared candidates need the same checkpoint discovery scope")
         return self
 
 

@@ -11,7 +11,7 @@ from app.services.rubric_design.hidden_authoring import author_hidden_atomic
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--input', type=Path, required=True, help='DesignRequest with all rounds and optional five-candidate discovery evidence')
+    parser.add_argument('--input', type=Path, required=True, help='DesignRequest with all rounds; optional five-candidate or explicit three_candidate_exploratory evidence')
     parser.add_argument('--public-specifications', type=Path, nargs='+', required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--harness', default='codex+gpt-6.1-sol')

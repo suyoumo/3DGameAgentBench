@@ -10,6 +10,8 @@ import pytest
 
 from app.services.rubric_design.direct_authoring import author_atomic_rubrics
 from app.services.rubric_design.hidden_authoring import author_hidden_atomic
+from app.services.rubric_design.schema import DesignRequest
+from app.services.rubric_design.service import discovery_scope
 from app.services.rubric_specification import validate_rubric_specification
 
 
@@ -97,17 +99,72 @@ def test_discovery_requires_all_five_and_verified_bytes(inputs, tmp_path):
         assert len(kwargs['data_images']) == 5
         assert all(p.read_bytes().startswith(b'\x89PNG') for p in kwargs['data_images'])
         payload = json.loads((work / 'request.json').read_text())
+        assert 'discovery_scope' not in payload
         assert all(not Path(e['image_file']).is_absolute() for e in payload['evidence'])
         return candidate if name == 'hidden-authoring' else findings
-    asyncio.run(author_hidden_atomic(design, specs, tmp_path / 'ok', model_call=model, max_attempts=1))
+    result = asyncio.run(author_hidden_atomic(design, specs, tmp_path / 'ok', model_call=model, max_attempts=1))
+    assert 'discovery_scope' not in result
+    assert 'discovery_scope' not in json.loads((tmp_path / 'ok/detailed_rubrics.json').read_text())
+    assert 'discovery_mode' not in json.loads((tmp_path / 'ok/input.json').read_text())
     assert len(calls) == 2
     design['evidence'][0]['sha256'] = '0' * 64
     with pytest.raises(ValueError, match='SHA256'):
         asyncio.run(author_hidden_atomic(design, specs, tmp_path / 'bad', model_call=model))
     design['evidence'] = design['evidence'][:4]
-    with pytest.raises(ValueError, match='all five'):
+    with pytest.raises(ValueError, match='all declared candidates'):
         asyncio.run(author_hidden_atomic(design, specs, tmp_path / 'four', model_call=model))
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize('defect', [None, 'implicit_mode', 'wrong_count', 'nonanonymous',
+    'missing_evidence', 'unequal_scope'])
+def test_three_candidate_hidden_is_explicit_anonymous_and_frozen_as_exploratory(inputs, tmp_path, defect):
+    design, specs, candidate, findings = inputs
+    design['discovery_mode'] = 'three_candidate_exploratory'
+    design['expected_candidates'] = ['A01', 'A02', 'A03']
+    content = 'Initial observation only; no gameplay verified.'
+    design['evidence'] = [{'id': f'E{i}', 'candidate': label, 'checkpoint': 2,
+        'kind': 'observation', 'content': content, 'sha256': hashlib.sha256(content.encode()).hexdigest(),
+        'scope': 'Initial native view'} for i, label in enumerate(design['expected_candidates'])]
+    if defect == 'implicit_mode':
+        design.pop('discovery_mode')
+    elif defect == 'wrong_count':
+        design['expected_candidates'].pop()
+        design['evidence'].pop()
+    elif defect == 'nonanonymous':
+        design['expected_candidates'][0] = design['evidence'][0]['candidate'] = 'private-model'
+    elif defect == 'missing_evidence':
+        design['evidence'].pop()
+    elif defect == 'unequal_scope':
+        design['evidence'][0]['checkpoint'] = 1
+    calls = []
+    before = copy.deepcopy(specs)
+
+    async def model(work, prompt, name, *args, **kwargs):
+        assert not defect, 'Invalid discovery must be rejected before any model call'
+        calls.append(name)
+        payload = json.loads((work / 'request.json').read_text())
+        assert payload['discovery_scope'] == discovery_scope(DesignRequest.model_validate(design))
+        assert payload['discovery_scope']['candidate_count'] == 3
+        assert payload['discovery_scope']['formal_ranking_ready'] is False
+        assert payload['expected_candidates'] == ['A01', 'A02', 'A03']
+        return candidate if name == 'hidden-authoring' else findings
+
+    output = tmp_path / 'hidden'
+    if defect:
+        with pytest.raises(ValueError):
+            asyncio.run(author_hidden_atomic(design, specs, output, model_call=model, max_attempts=1))
+        assert not calls and not output.exists()
+        return
+    result = asyncio.run(author_hidden_atomic(design, specs, output, model_call=model, max_attempts=1))
+    spec = json.loads((output / 'detailed_rubrics.json').read_text())
+    scope = discovery_scope(DesignRequest.model_validate(design))
+    assert result['discovery_scope'] == spec['discovery_scope'] == scope
+    assert result['readiness']['formal_ranking_ready'] is False
+    assert result['readiness']['open_semantic_findings'] == 1
+    assert spec['assurance_mode'] == 'advisory_audit'
+    assert calls == ['hidden-authoring', 'hidden-audit']
+    assert specs == before
 
 
 @pytest.mark.parametrize('change', ['missing_public', 'wrong_prompt', 'future_origin', 'unknown_evidence'])

@@ -9,7 +9,7 @@ from app.services.scene_harness import write_json
 
 from .schema import (DesignRequest, DesignReview, HiddenDraft, PublicDraft,
                      validate_hidden, validate_public)
-from .service import export_requests, fingerprint, validate_design_input
+from .service import discovery_scope, export_requests, fingerprint, validate_design_input
 
 
 BUCKETS = {
@@ -25,9 +25,21 @@ def verified_design(design, raw_input):
     if fingerprint({k: v for k, v in design.items() if k != "design_sha256"}) != design["design_sha256"]:
         raise ValueError("frozen design changed")
     request = DesignRequest.model_validate(raw_input)
-    if (fingerprint(request.model_dump(mode="json")) != design["input_sha256"] or
+    serialized = request.model_dump(mode="json")
+    # Pre-1.5 frozen inputs did not contain this default field. No other field
+    # is omitted or normalized differently for the legacy hash check.
+    if "discovery_mode" not in raw_input:
+        serialized.pop("discovery_mode")
+    if (fingerprint(serialized) != design["input_sha256"] or
             request.task_id != design["task_id"] or len(request.rounds) != design["final_checkpoint"]):
         raise ValueError("design input differs from frozen source")
+    if "discovery_scope" in design and design["discovery_scope"] != discovery_scope(request):
+        raise ValueError("design discovery scope differs from frozen source")
+    if ("discovery_scope" in design.get("readiness", {}) and
+            design["readiness"]["discovery_scope"] != discovery_scope(request)):
+        raise ValueError("design readiness discovery scope differs from frozen source")
+    if request.discovery_mode == "three_candidate_exploratory" and "discovery_scope" not in design:
+        raise ValueError("three-candidate exploration requires explicit design scope")
     if design["status"] != "REVIEWED_CALIBRATION_DESIGN":
         raise ValueError("design has not passed independent review")
     for track, checks in [
@@ -63,6 +75,7 @@ def audit_summary(design, raw_input):
     counts = Counter(r["summary_bucket"] for r in parents)
     return {"task_id": request.task_id, "design_sha256": design["design_sha256"],
         "status": "REVIEWED_SOURCE_AUDIT", "formal_ranking_ready": False,
+        "discovery_scope": discovery_scope(request),
         "interpretation": "分类仅整理已复核发现，不是坏题率。来源冲突可能位于原表与题面之间，也可能在题面组合内部；测量缺口不自动归罪于题目。",
         "original_count": len(parents), "buckets": {key: counts[key] for key in BUCKETS},
         "dispositions": dict(Counter(r.disposition for r in public.original_audit)),
@@ -76,6 +89,7 @@ def render_audit(summary):
     lines = [f"# {summary['task_id']} 原始评分点体检", "",
              f"设计 SHA256：`{summary['design_sha256']}`", "", summary["interpretation"], "",
              "设计审查通过不等同实机可测或可正式排名。", "",
+             f"发现模式：`{summary['discovery_scope']['discovery_mode']}`；声明候选数：{summary['discovery_scope']['candidate_count']}；发现CP范围：{summary['discovery_scope']['checkpoints']}。", "",
              "| 分类 | 数量 |", "| --- | ---: |"]
     lines += [f"| {label} | {summary['buckets'][key]} |" for key, label in BUCKETS.items()]
     lines += ["", f"题面未决要求：{summary['unresolved_prompt_requirements']}。", ""]
@@ -105,7 +119,7 @@ def report_design(source, destination, *, reexport=False):
             raise ValueError("frozen export checkpoint differs from manifest filename")
     if reexport:
         previous = design
-        design = {**previous, "version": "1.4.0",
+        design = {**previous, "version": "1.5.0", "discovery_scope": discovery_scope(request),
             "decomposition_request_sha256": {name: fingerprint(payload) for name, payload in exports.items()},
             "export_migration": {"source_directory": str(source),
                 "source_design_sha256": previous["design_sha256"],

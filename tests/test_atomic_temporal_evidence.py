@@ -27,6 +27,20 @@ def evaluate(spec, raw, runtime):
                             fixtures['criteria'](spec), spec, runtime)
 
 
+def test_legacy_visual_video_contract_still_needs_judged_rendered_frames():
+    spec, raw, runtime = temporal_case('rendered_sequence')
+    atom = spec['detailed_rubrics']['rubrics'][0]['atoms'][0]
+    atom['dimension'] = 'VISUAL'
+    atom['contract']['evidence'] = [{'kind': 'video', 'requirement': 'Actual rendered process'}]
+    # A legacy contract may name video, but a filename is not judged evidence.
+    runtime[0]['video'] = 'archived-only.webm'
+    with pytest.raises(InvalidAttempt, match='VISUAL requires rendered evidence'):
+        evaluate(spec, raw, runtime)
+    raw['scenarios'][0]['checks'][0]['evidence_refs'] = [
+        {'kind': 'image', 'event_index': index} for index in (0, 1)]
+    assert evaluate(spec, raw, runtime)[0]['scene_status'] == 'PASS'
+
+
 @pytest.mark.parametrize('mode', ['duration', 'response_delay', 'interval', 'sequence'])
 def test_rendered_temporal_route_cannot_pass_with_zero_image_references(mode):
     spec, raw, runtime = temporal_case('rendered_sequence', mode=mode)

@@ -28,9 +28,12 @@ flowchart TD
 | --- | --- | --- |
 | 推荐：题目驱动父子联合生成 | `python scripts/author_atomic_rubrics.py --task-id T001 --input <CP.json> --output <new-dir> --harness codex+gpt-6.1-sol --max-attempts 2` | public；独立 advisory 审查，无批准票 |
 | 推荐：逐父项实机校准 | `python scripts/calibrate_authored_rubrics.py --specification <new-spec.json> --source <resource-root> --entry index.html --output <new-dir>` | 直接使用新原子，不再重复拆分；可指定 `--parent-ids` |
-| 推荐：最终轮 hidden 父子生成 | `python scripts/author_hidden_atomic_rubrics.py --input <design-request> --public-specifications <all-public-specs> --output <new-dir>` | 全部题面、冻结 public 及五候选匿名材料；advisory审查，最终轮单独评分 |
+| 推荐：最终轮 hidden 父子生成 | `python scripts/author_hidden_atomic_rubrics.py --input <design-request> --public-specifications <all-public-specs> --output <new-dir>` | 全部题面、冻结 public；默认五候选，可显式声明三候选探索；advisory审查，最终轮单独评分 |
 | 固定证据重复判分诊断 | `python scripts/repeat_atomic_judgment.py --attempt <completed-evidence-attempt> --output <new-dir> --repeats 3` | 核验已完成捕获后分别判分，保留错误及 UNKNOWN；不代表全链路可靠性达标 |
 | 旧表最小审计与修订 | `python scripts/audit_parent_rubrics.py --input <CP.json> --output <new-dir>` | 旧批准协议，保留供复现 |
+| 旧表可选：批量父项审计 | `python scripts/audit_rubric_batch.py --manifest <manifest.json> --output <new-dir>` | 来源绑定、单项失败隔离；不是推荐联合生成的前置门 |
+| 旧表可选：固定修订稿检查 | `python scripts/review_rubric_revisions.py --original <original.json> --proposed <proposed.json> --output <new-dir>` | 只改父项正文；该工具保留旧批准协议 |
+| 旧表可选：差分拆分 | `python scripts/decompose_rubric_delta.py --review <review.json> --input <full-request.json> --ids <changed-id> --output <new-dir>` | 按1–2父项分组，保留完整分母；不能当成整轮规格 |
 | 诊断旧拆分 | `python scripts/audit_rubric_split.py --parent-audit <audit.json> --specification <old-spec.json> --output <new-dir>` | 区分父项与拆分问题，不产生游戏分数 |
 | 旧 public/hidden 设计 | `python scripts/design_rubrics.py --input <design-request> --output <new-dir>` | 完整逐轮题面及五候选匿名证据；仍有旧审批门 |
 | 旧单轮拆分 | `python scripts/decompose_rubrics.py --input <request.json> --output <new-dir>` | 忠实拆分原父项；会读取当轮题面和历史作为上下文 |
@@ -38,7 +41,7 @@ flowchart TD
 
 使用既有 compass 网关时，CLI 与服务均设置 `ARENA_CODEX_BASE_URL=http://compass.llm.shopee.io/compass-api/v1`。命令中的路径均需替换；选择新目录，不覆盖旧标准或分数。
 
-public 首次生成不会读取游戏产物；显式接收实测反馈的修订会标记产物接触来源，要求依据仍须来自题面。五候选匿名产物用于校准和 hidden 发现，所有候选采用同一冻结标准。public 工件中的 `hidden_status=NOT_GENERATED` 仅描述该 public 调用；v1.7 的 hidden 独立入口另产出父子规格，按最终轮单独校准和分账。
+public 首次生成不会读取游戏产物；显式接收实测反馈的修订会标记产物接触来源，要求依据仍须来自题面。声明候选的匿名产物用于校准和 hidden 发现，所有候选采用同一冻结标准。三候选须显式使用 `three_candidate_exploratory`，只表示发现材料范围，不代表五模型评分已完成。public 工件中的 `hidden_status=NOT_GENERATED` 仅描述该 public 调用；v1.7 的 hidden 独立入口另产出父子规格，按最终轮单独校准和分账。
 
 ## 3. 结果怎么读
 
@@ -60,6 +63,8 @@ public 首次生成不会读取游戏产物；显式接收实测反馈的修订�
 | [v1.5 工作流](rubric-workflow-v1.5-zh.md) | 旧版质量门、批准协议及当时的 T068 实测记录 |
 | [父项审计与拆分归因](rubric-parent-audit-zh.md) | 原表最小修订和旧拆分诊断 |
 | [Public / hidden 设计](rubric-design-public-hidden-zh.md) | 旧版题面来源、匿名发现、分账及导出 |
+| [固定修订稿检查](rubric-revision-review-zh.md) | 旧表人工最小修订的来源绑定与独立检查 |
+| [差分拆分](rubric-delta-decomposition-zh.md) | 已审变更父项的分组拆分及完整分母 |
 | [Rubric CP 协议](rubric-cp-evaluation.md) | rubric_cp_v1 计分和恢复规则 |
 | `output/pdf/rubric-decomposition-runbook-zh.md` | 旧拆分输入和运行方式 |
 | `output/pdf/rubric-eval-run-guide-zh.md` | 服务、批跑、预检、结果与错误排查 |
