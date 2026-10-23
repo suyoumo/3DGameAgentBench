@@ -30,3 +30,14 @@ jobs:
           tests/test_runtime_optimizations.py
           tests/test_archive_tasks.py
           -q
+      - name: Run atomic scoring contracts
+        run: >-
+          python -m pytest
+          tests/test_shared_atomic_execution.py
+          tests/test_judgment_group_capacity.py
+          tests/test_scene_payload.py
+          tests/test_scene_recovery.py
+          tests/test_evidence_groups.py
+          tests/test_direct_calibration.py
+          tests/test_scene_model_transport.py
+          -q
