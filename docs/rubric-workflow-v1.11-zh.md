@@ -65,6 +65,20 @@ python scripts/calibrate_authored_rubrics.py \
 
 对实际没有音频义务、且对应历史范围前缀为空的旧 public，可以保留原规格字节与哈希，并在运行注册表中保存调用方的范围适用证明。该证明绑定原请求、规格、authoring 工件及空范围文件的哈希，并记录对原 prompt/history、父项、原子和未决项的审查依据。没有 `audio` 通道本身不能证明语义上没有音频要求。证明不意味着其余语义问题或未测项已经解决。
 
+若标准本身不变，只需修正取证路线，可在新目录补评指定父项并带入此前的失败诊断：
+
+```bash
+python scripts/calibrate_authored_rubrics.py \
+  --specification public/detailed_rubrics.json \
+  --source game --entry index.html --output calibration-followup \
+  --parent-ids T089-CP01-P13 --feedback-from calibration-original \
+  --harness codex+gpt-6-astra
+```
+
+`--feedback-from` 读取旧目录的 `calibration-input.json`、`result.json` 和 `trials.json`，要求同一源目录、入口、完整源文件哈希及同一规格，核对旧报告与试验记录的一致性。新工件保存这三个文件的 SHA256、旧评估器代码与模型来源；新版本评估器可以使用这些诊断修正路线。仅本次所选父项的缺口或失败原因进入构建反馈，旧判决不作为新证据。新场景仍须审查、实际执行并独立判分，未测项和完整父项分母继续保留。
+
+这不是规格修订或旧分数合并入口。规格变了须重新校准；旧记录不完整、来源或报告绑定不一致时，在调用模型前拒绝。未传此参数的调用保持原行为。
+
 ## 4. hidden 与重复判分
 
 hidden 联合生成也接收 `--exclude-audio --scope-exclusions <完整清单>`；`--public-specifications` 必须提供同一范围的各轮 public。音频排除不改变候选发现范围，五候选与显式三候选探索的原有规则继续适用。

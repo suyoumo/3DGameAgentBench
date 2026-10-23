@@ -16,6 +16,8 @@ def main():
     parser.add_argument('--entry', default='index.html', help='Path relative to --source, including rounds/cpN/index.html when applicable')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--parent-ids', nargs='+', help='Explicit pilot selection; full denominator is retained')
+    parser.add_argument('--feedback-from', type=Path,
+                        help='Prior calibration directory for hash-bound diagnostic feedback; never reuses scores')
     parser.add_argument('--harness', default='codex+gpt-6-astra')
     parser.add_argument('--timeout', type=int, default=1500)
     parser.add_argument('--max-attempts', type=int, default=2)
@@ -27,7 +29,7 @@ def main():
     report = asyncio.run(calibrate_authored(json.loads(args.specification.read_text(encoding='utf-8-sig')),
         source=args.source, entry=args.entry, destination=args.output, parent_ids=args.parent_ids,
         harness_id=args.harness, timeout=args.timeout, max_attempts=args.max_attempts,
-        group_size=args.group_size, record_video=not args.no_video))
+        group_size=args.group_size, record_video=not args.no_video, feedback_from=args.feedback_from))
     print(json.dumps({k: report[k] for k in ['status', 'execution_status', 'infrastructure_blocker', 'execution_finished', 'native_result_parents',
         'all_selected_measured', 'formal_ranking_ready', 'scoring']}, ensure_ascii=False))
     if report['execution_status'] == 'blocked_infrastructure':

@@ -83,9 +83,76 @@ def measurement_feedback(results, trials):
         'policy': 'Check prompt/parent/atom equivalence first. Preserve meaningful requirements; repair evaluator routes or evidence capabilities when those cause the gap. UNKNOWN alone never proves a bad rubric.'}
 
 
+def calibration_repair_feedback(directory, spec, source, entry, source_hashes):
+    """Bind prior diagnostic prose to this exact source/spec, never reuse scores."""
+    directory = Path(directory).resolve()
+    files = {}
+    for name in ('calibration-input.json', 'result.json', 'trials.json'):
+        raw = (directory / name).read_bytes()
+        files[name] = {'sha256': hashlib.sha256(raw).hexdigest(),
+                       'value': json.loads(raw)}
+    prior = files['calibration-input.json']['value']
+    report = files['result.json']['value']
+    trials = files['trials.json']['value']
+    digest = specification_hash(spec)
+    if (Path(prior['source']).resolve() != source or prior['entry'] != entry
+            or prior['source_hashes'] != source_hashes
+            or specification_hash(validate_rubric_specification(prior['specification'])) != digest
+            or report.get('source_specification_sha256') != digest):
+        raise ValueError('feedback source/entry/specification differs from current calibration')
+    if (report.get('status') != 'CALIBRATION_REPORT'
+            or report.get('source_unchanged') is not True
+            or report.get('evaluator_unchanged') is not True
+            or not prior.get('evaluator_code_sha256')
+            or report.get('evaluator_code_sha256') != prior['evaluator_code_sha256']
+            or report.get('judge_harness') != prior.get('harness')
+            or report.get('progress_harness') != prior.get('harness')
+            or report.get('trials') != trials
+            or report.get('selected_parent_ids') != prior['selected_parent_ids']):
+        raise ValueError('feedback report lacks consistent unchanged input/trial provenance')
+    ids = [r['id'] for r in spec['input']['rubrics']]
+    selected = prior['selected_parent_ids']
+    trial_ids = [t['parent_id'] for t in trials]
+    if (not selected or len(set(selected)) != len(selected) or not set(selected) <= set(ids)
+            or len(set(trial_ids)) != len(trial_ids) or not set(trial_ids) <= set(selected)
+            or report.get('full_declared_parent_ids') != ids
+            or [r['criterion_id'] for r in report['results']] != ids):
+        raise ValueError('feedback parent/trial scope is inconsistent')
+    results = {r['criterion_id']: r for r in report['results']}
+    native = []
+    for trial in trials:
+        cid = trial['parent_id']
+        if trial['status'] == 'NATIVE_RESULT':
+            if trial.get('result') != results[cid] or trial['result'].get('criterion_id') != cid:
+                raise ValueError('feedback native trial differs from reported result')
+            native.append(trial['result'])
+        elif trial['status'] != 'CALIBRATION_NOT_SCORED' or trial.get('game_failure') is not False:
+            raise ValueError('feedback trial has unsupported status or failure attribution')
+    if (report.get('native_result_parents') != len(native)
+            or any(r.get('evidence_type') != 'spec_unavailable' for cid, r in results.items()
+                   if cid not in {r['criterion_id'] for r in native})):
+        raise ValueError('feedback report contains results without native trial binding')
+    findings = measurement_feedback(native, trials)['findings']
+    # Actual failing observations can guide a fresh route, but are not new evidence.
+    for result in native:
+        for row in result.get('diagnostics', []):
+            if row.get('status') == 'FAIL':
+                findings.append({'parent_id': result['criterion_id'], 'atom_id': row.get('atom_id'),
+                    'case_id': row.get('case_id'), 'status': 'FAIL', 'route': 'prior_observed_violation',
+                    'reason': row.get('reasoning', ''), 'criterion_invalid_inferred': False})
+    provenance = {'directory': str(directory),
+        'files': {name: {'file': str(directory / name), 'sha256': data['sha256']}
+                  for name, data in files.items()},
+        'source_specification_sha256': digest,
+        'evaluator_code_sha256': prior['evaluator_code_sha256'],
+        'judge_harness': report['judge_harness'], 'progress_harness': report['progress_harness'],
+        'policy': 'Prior diagnostics only; fresh source inspection and evidence required. No prior verdict reused.'}
+    return findings, provenance
+
+
 async def calibrate_authored(specification, *, source, entry, destination, parent_ids=None,
                             harness_id='codex+gpt-6-astra', timeout=1500, max_attempts=2,
-                            evaluator=None, group_size=1, record_video=True):
+                            evaluator=None, group_size=1, record_video=True, feedback_from=None):
     spec = validate_rubric_specification(specification)
     if spec.get('assurance_mode') != 'advisory_audit':
         raise ValueError('expected the direct authoring advisory protocol')
@@ -101,9 +168,13 @@ async def calibrate_authored(specification, *, source, entry, destination, paren
         raise ValueError('timeout and max_attempts must be positive')
     if type(group_size) is not int or not 1 <= group_size <= 4:
         raise ValueError('group_size must be an integer from 1 to 4')
-    destination.mkdir(parents=True, exist_ok=False)
     source_hashes = digest_files(source)
     code_hashes = evaluator_hashes()
+    prior_findings, feedback_provenance = [], None
+    if feedback_from is not None:
+        prior_findings, feedback_provenance = calibration_repair_feedback(
+            feedback_from, spec, source, entry, source_hashes)
+    destination.mkdir(parents=True, exist_ok=False)
     criteria = [{'id': r['id'], 'description': r['text'], 'weight': r.get('weight')}
                 for r in spec['input']['rubrics']]
     write_json(destination / 'calibration-input.json', {
@@ -113,6 +184,7 @@ async def calibrate_authored(specification, *, source, entry, destination, paren
         'excluded_parent_ids': [cid for cid in ids if cid not in selected],
         'harness': harness_id, 'formal_ranking_ready': False,
         'group_size': group_size, 'record_video': record_video,
+        **({'repair_feedback_source': feedback_provenance} if feedback_provenance else {}),
     })
     evaluate = evaluator or evaluate_scenes
     results, trials, group_failures = [], [], []
@@ -139,7 +211,11 @@ async def calibrate_authored(specification, *, source, entry, destination, paren
             source=source, entry=entry, criteria=criteria, prompt=spec['input']['task_prompt'],
             destination=folder / 'evidence', harness_id=harness_id, timeout=timeout,
             max_attempts=attempts, record_video=record_video, rubric_specification=view,
-            on_step=progress)
+            on_step=progress,
+            **({'initial_repair_feedback': [{'source': 'prior_calibration_diagnostics',
+                'provenance': feedback_provenance,
+                'findings': [deepcopy(f) for f in prior_findings if f['parent_id'] in group]}]}
+               if feedback_provenance else {}))
         if digest_files(source) != source_hashes or evaluator_hashes() != code_hashes:
             raise ValueError('original game or evaluator code changed during calibration')
         matches = [r for r in rows if r['criterion_id'] in group]

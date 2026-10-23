@@ -33,7 +33,7 @@ flowchart TD
 | 工作 | 命令 | 说明 |
 | --- | --- | --- |
 | 推荐：题目驱动父子联合生成 | `python scripts/author_atomic_rubrics.py --task-id T001 --input <CP.json> --output <new-dir> --harness codex+gpt-6-astra --max-attempts 2` | public；独立 advisory 审查，无批准票 |
-| 推荐：逐父项实机校准 | `python scripts/calibrate_authored_rubrics.py --specification <new-spec.json> --source <resource-root> --entry index.html --output <new-dir>` | 直接使用新原子，不再重复拆分；可指定 `--parent-ids` |
+| 推荐：逐父项实机校准 | `python scripts/calibrate_authored_rubrics.py --specification <new-spec.json> --source <resource-root> --entry index.html --output <new-dir>` | 直接使用新原子，不再重复拆分；可指定 `--parent-ids`，同规格补评用 `--feedback-from <prior-calibration-dir>` 带入旧诊断 |
 | 推荐：最终轮 hidden 父子生成 | `python scripts/author_hidden_atomic_rubrics.py --input <design-request> --public-specifications <all-public-specs> --output <new-dir>` | 全部题面、冻结 public；默认五候选，可显式声明三候选探索；advisory审查，最终轮单独评分 |
 | 固定证据重复判分诊断 | `python scripts/repeat_atomic_judgment.py --attempt <completed-evidence-attempt> --output <new-dir> --repeats 3` | 核验已完成捕获后分别判分，保留错误及 UNKNOWN；不代表全链路可靠性达标 |
 | 旧表最小审计与修订 | `python scripts/audit_parent_rubrics.py --input <CP.json> --output <new-dir>` | 旧批准协议，保留供复现 |
@@ -54,6 +54,8 @@ public 首次生成不会读取游戏产物；显式接收实测反馈的修订�
 先看真实 evidence 和逐原子结果，再看分数、覆盖率与未决项。`execution_finished` 仅表示尝试结束；`all_selected_parents_decided` 和 `all_selected_measured` 分别表示父项已决定及所选子项无剩余未测。校准保留完整父项分母与分数上下界，`formal_ranking_ready` 不自动转为 true。
 
 已接入原始源码引用、原生 `file://` 打开和只读 rAF 状态采集；三者各有证据边界。源码不能代替实际运动或画面，rAF 状态不是所有物理子步或连续视觉录像。音频和原始视频直接判读仍未接入。详细契约、错误分账与限制见 v1.6。
+
+对已经查明取证缺口的父项，使用 `--feedback-from` 在新输出中接续校准。入口核对旧校准的源文件、入口、完整规格及报告/试验记录的一致性，并归档来源文件哈希；只把本次所选父项的诊断交给场景构建器。仍需重新采集证据、审查和判分，不导入旧分数。规格已修改时此入口会拒绝，须按新规格重新校准；原子标准的修订使用生成入口的 `--revise-from --calibration-reports`。
 
 当前十题任务已明确排除音频。新版 direct/hidden 联合生成支持 `--exclude-audio --scope-exclusions <逐字原文清单>`：排除项进入范围外台账，混合父项保留非音频部分，有效分母只包含新范围内的父项与原子。现有冻结规格不会自动改变；先在新目录修订和审查，再校准、评分，保留旧音频 UNKNOWN 的历史记录。结构校验、范围沿革和仍需语义审查的边界见 v1.11。
 
