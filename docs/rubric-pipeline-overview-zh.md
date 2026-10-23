@@ -1,98 +1,65 @@
-# Rubric 评测管线总览（一站式导航）
+# Rubric 评测管线总览
 
-> 本文回答"现在这套东西整体是个什么流程、每一步从哪进、细节在哪份文档"。
-> 各环节有自己的专门文档（见文末地图）；这里只讲全局。
+先用 [v1.9 输入核对及时间表拆分](rubric-workflow-v1.9-zh.md) 检查评分题面与归档运行是否一致；时序证据检查和固定证据重复判分见 [v1.10 工作流](rubric-workflow-v1.10-zh.md)，使用入口见 [v1.7 hidden 联合生成与批量实测](rubric-workflow-v1.7-zh.md) 和 [v1.6 父子评分点与实机校准](rubric-workflow-v1.6-zh.md)。当轮真实 prompt、必要历史和原表共同生成父项与原子，独立审查列具体发现，有界修订后进入实机。审查无需批准票，生成成功也不代表实际可评。
 
-**本轮改造摘要、可复制命令、使用边界及 T068 试跑状态见[评分点流程 v1.5](rubric-workflow-v1.5-zh.md)。** 实现了质量门和新入口，不代表 T068 已跑通或五模型已完成评分。
+## 1. 推荐流程
 
-## 0. 一句话现状
-
-输入是**逐轮真实题面与已有父评分点**（分工包 131 题数据底盘），先审计父项、检查拆分质量，再以统一冻结规格产生**逐题逐轮的实机评分**
-（PASS/FAIL/UNKNOWN + 分数 + 分层覆盖率）。可增加 public/hidden 设计环节；新点须复核和校准，不能发现缺陷后直接回注旧分数。
-
-## 1. 全流程
-
-前置入口有两条：只检查并最小修订原表，见[父项审计与拆分归因](rubric-parent-audit-zh.md)；需要重新设计评分点，见[Public / hidden 设计流程](rubric-design-public-hidden-zh.md)。后者先仅据题面生成并冻结 public，再由五候选匿名产物启发 hidden，分阶段独立复核。hidden 默认仅最终轮执行，public/hidden 分账；旧分数不覆盖。
-
-```
-┌─ 数据底盘（3DGameAgentBench_DataSet 分工包，131 题）
-│    每题：prompts/round-NN.md（归一化原始输入）+ 评分表_增强版.json（1040 轮 / 9235 点）
-│
-├─ ① 父项质量门 / 可选重设计
-│    原表独立审计 → keep/revise/block → 最小修订与独立复核
-│    或：逐轮public生成与复核 → 冻结 → hidden发现与复核
-│    产物：parent-audit.json + corrected-request.json，或 design.json + 逐轮请求
-│    阻断：题意未决、复核未通过、已知取证缺口；不靠删难项缩小分母
-│
-├─ ② 拆分（评分点 → 原子规格）
-│    生成→复核→[拒绝→定向修订]→父项级发布（首过即冻结；一条烂父项不再遮蔽同批）
-│    产物：detailed_rubrics.json 冻结规格（full|partial + parent_status 六态）
-│    详见 → output/pdf/rubric-decomposition-runbook-zh.md
-│
-├─ ③ 实机校准 → 统一规格评分（规格 → 游戏判定）
-│    清单(manifest) → Arena 服务 → 场景绑定（不可规划 case 走 unplannable→UNKNOWN）
-│    → 浏览器原生输入执行 → judge 分批判定（80图/400k字符批上限）
-│    产物：逐父评分点 PASS/FAIL/UNKNOWN + 证据（截图/时间戳/判定理由）
-│    详见 → output/pdf/rubric-eval-run-guide-zh.md、docs/rubric-cp-evaluation.md
-│
-├─ ④ 统计与判读
-│    score = 通过权重/已判定权重；分层覆盖率 spec/judged/end_to_end；
-│    SPEC_UNAVAILABLE（无规格）与 UNKNOWN（证据不足）分账
-│    详见 → output/pdf/rubric-eval-run-guide-zh.md 第 6 节
-│
-└─ ⑤ 回到 ①/②/③：按证据区分原表、拆分、计划、工具问题，再定向修复
-     新发现可进入hidden候选；修订标准后重新冻结与重评，不静默修改旧成绩
+```mermaid
+flowchart TD
+    A[当轮题面 + 必要历史 + 原评分表] --> B[联合生成新父项与原子、原表审计及覆盖台账]
+    B --> C[独立审查：列具体问题]
+    C --> D[有界定向修订，保留未决]
+    D --> E[逐父项实机校准]
+    E --> F[查看逐原子判定、证据与覆盖]
+    F --> G[题面或父项问题：改标准]
+    F --> H[拆分额外加严或遗漏：改原子]
+    F --> I[有意义但测不到：修适配器或证据能力]
+    G --> B
+    H --> B
+    I --> E
+    F --> J[冻结同一版本，在五模型全部评分]
 ```
 
-## 2. 每步的入口命令
+最终需要的是有父项、语义合理且实际可评的原子。UNKNOWN 只是诊断起点，不能直接归因于题目或删掉难项。有效观测到的游戏违例是 FAIL；无效适配器是评估器错误。父项已有确定 FAIL，也不能隐藏其他子项尚未测到的事实。
 
-| 步骤 | 命令 | 前置 |
-|---|---|---|
-| 原表独立审计 | `scripts/audit_parent_rubrics.py --input <CP.json> --output <new-dir> --harness codex+gpt-6-astra` | 实际题面、完整原表及历史，不读产物或旧分数 |
-| 旧拆分独立诊断 | `scripts/audit_rubric_split.py --parent-audit <audit.json> --specification <old-spec.json> --output <new-dir>` | 已审父项与匹配原始请求的完整旧规格 |
-| 原始点体检 + public/hidden设计 | `scripts/design_rubrics.py --input <design-request> --output <new-dir>` | 完整逐轮题面；可选原表及五候选匿名证据 |
-| 单 CP 拆分 | `scripts/decompose_rubrics.py --input <request.json> --output <dir> --harness codex+gpt-6-astra --timeout 1500 --max-attempts 5` | request = {checkpoint, task_prompt, rubrics, history} |
-| 批量拆分 | `rubric-probe/bulk_optimize.py`（读增强表自动生成 request，3 并发，断点续跑） | 增强表完整（131 题已达标） |
-| 原生小样本校准 | `scripts/calibrate_rubric_design.py --design <design.json> --checkpoint <N> --ids <ID...> --source <game> --output <new-dir>` | 已复核设计中无已知能力缺口的所选项；内部重新拆分 |
-| 实机评分（网页单 CP） | Arena → New Eval → 评测已有游戏 → 勾"拆分评分点后评测"（图解 PDF） | 服务已起 |
-| 实机评分（批量 CLI） | `scripts/run_folder_trajectory.py <清单> --id <报告ID> --api <服务>`（断点 `--resume`） | 冻结规格或现拆 |
-| 静态体检 | `scripts/static_measurability_lint.py <规格或accepted_rubrics>` | 无（零成本） |
+## 2. 入口
 
-环境：codex 走 compass 网关时服务与 CLI 均需 `ARENA_CODEX_BASE_URL=http://compass.llm.shopee.io/compass-api/v1`。
+| 工作 | 命令 | 说明 |
+| --- | --- | --- |
+| 推荐：题目驱动父子联合生成 | `python scripts/author_atomic_rubrics.py --task-id T001 --input <CP.json> --output <new-dir> --harness codex+gpt-6.1-sol --max-attempts 2` | public；独立 advisory 审查，无批准票 |
+| 推荐：逐父项实机校准 | `python scripts/calibrate_authored_rubrics.py --specification <new-spec.json> --source <resource-root> --entry index.html --output <new-dir>` | 直接使用新原子，不再重复拆分；可指定 `--parent-ids` |
+| 推荐：最终轮 hidden 父子生成 | `python scripts/author_hidden_atomic_rubrics.py --input <design-request> --public-specifications <all-public-specs> --output <new-dir>` | 全部题面、冻结 public 及五候选匿名材料；advisory审查，最终轮单独评分 |
+| 固定证据重复判分诊断 | `python scripts/repeat_atomic_judgment.py --attempt <completed-evidence-attempt> --output <new-dir> --repeats 3` | 核验已完成捕获后分别判分，保留错误及 UNKNOWN；不代表全链路可靠性达标 |
+| 旧表最小审计与修订 | `python scripts/audit_parent_rubrics.py --input <CP.json> --output <new-dir>` | 旧批准协议，保留供复现 |
+| 诊断旧拆分 | `python scripts/audit_rubric_split.py --parent-audit <audit.json> --specification <old-spec.json> --output <new-dir>` | 区分父项与拆分问题，不产生游戏分数 |
+| 旧 public/hidden 设计 | `python scripts/design_rubrics.py --input <design-request> --output <new-dir>` | 完整逐轮题面及五候选匿名证据；仍有旧审批门 |
+| 旧单轮拆分 | `python scripts/decompose_rubrics.py --input <request.json> --output <new-dir>` | 忠实拆分原父项；会读取当轮题面和历史作为上下文 |
+| 批量轨迹评分 | `python scripts/run_folder_trajectory.py <manifest> --id <id> --api <service>` | 冻结规格、预检及恢复规则见专门指南 |
 
-表中脚本均通过 `python scripts/...` 执行。旧文档的 `scripts/mine_new_points.py` 在本工作树不存在，仅保留相关历史方法文档，不作为可运行入口。新设计导出的拆分请求应带 `--design <design.json>`；独立审计的修订请求应带 `--parent-audit <parent-audit.json>`，二选一，在调用模型前校验冻结哈希和已知取证缺口。批量拆分旧入口不等于已自动接入这两种前置门。
+使用既有 compass 网关时，CLI 与服务均设置 `ARENA_CODEX_BASE_URL=http://compass.llm.shopee.io/compass-api/v1`。命令中的路径均需替换；选择新目录，不覆盖旧标准或分数。
 
-## 3. 关键机制一句话版（为什么可信）
+public 首次生成不会读取游戏产物；显式接收实测反馈的修订会标记产物接触来源，要求依据仍须来自题面。五候选匿名产物用于校准和 hidden 发现，所有候选采用同一冻结标准。public 工件中的 `hidden_status=NOT_GENERATED` 仅描述该 public 调用；v1.7 的 hidden 独立入口另产出父子规格，按最终轮单独校准和分账。
 
-- **独立质量门**：父项审计、拆分复核与实机校准分别判断来源、等价性和可取证性
-- **修订环**：复核拒绝后定向修订而非盲重掷；原样拒稿不反复抽审批
-- **父项级发布**：好父项首过即冻结，partial 规格可挂载，但缺失项保留覆盖率分母
-- **unplannable 出口**：真不可测的 case 记 UNKNOWN（待仲裁）而非整题作废；复核审计防滥用
-- **judge 分批**：大证据量按尺寸切批，批内只带本批 runtime
-- **全部判定带证据链**：截图、原生按键记录、时间戳、逐字引文，落盘可审计
+## 3. 结果怎么读
 
-这些约束和结构校验不能证明语义判断准确。T068 最新父项修订仍被独立复核拒绝，尚无该路径下的新游戏分数；细节见 v1.5 指南的实测状态。
+先看真实 evidence 和逐原子结果，再看分数、覆盖率与未决项。`execution_finished` 仅表示尝试结束；`all_selected_parents_decided` 和 `all_selected_measured` 分别表示父项已决定及所选子项无剩余未测。校准保留完整父项分母与分数上下界，`formal_ranking_ready` 不自动转为 true。
 
-## 4. 人工治理点（机器不替你做的决定）
+已接入原始源码引用、原生 `file://` 打开和只读 rAF 状态采集；三者各有证据边界。源码不能代替实际运动或画面，rAF 状态不是所有物理子步或连续视觉录像。音频和原始视频直接判读仍未接入。详细契约、错误分账与限制见 v1.6。
 
-1. 挖掘/重建类草案（`*-pending-review`）的**作者复核转正**
-2. 复核员误拒率的人工裁定（校准素材：各 attempt 链已在盘）
-3. 对外排名前的最低 coverage 门槛冻结（分层口径已就位）
+当前十题任务已明确排除音频。音频范围外台账、混合父项修订和分母迁移尚未完成，现有冻结规格不会自动排除音频；旧音频 UNKNOWN 不应作为本轮正式成绩，需先完成范围修订后再冻结、评分。此约束同样适用于 public 和 hidden。
 
-## 5. 文档地图
+## 4. 文档地图
 
 | 文档 | 内容 |
-|---|---|
-| 本文 | 全流程导航 |
-| [评分点流程 v1.5](rubric-workflow-v1.5-zh.md) | 改造点、模型、两条使用路径、校准与评分、真实试跑限制 |
-| [父项审计与拆分归因](rubric-parent-audit-zh.md) | 原表最小修订、独立复核、旧拆分盲审及归因边界 |
-| [Public / hidden 设计](rubric-design-public-hidden-zh.md) | 题面来源、匿名产物发现、结构化修订、分账及导出校验 |
-| `output/pdf/rubric-decomposition-runbook-zh.md` | 拆分：输入格式、三种方式、冻结校验、质量口径 |
-| `output/pdf/rubric-eval-run-guide-zh.md` | 跑分：环境、服务、清单、预检、断点、结果判读、错误速查 |
-| `output/pdf/rubric-decomposition-guide-zh.pdf` | 网页单 CP 图解操作（4 页） |
-| `output/pdf/rubric-mining-runbook-zh.md` | 挖掘流水线：SOP 机器化、格式对齐、验证记录 |
-| `output/pdf/rubric-probe-and-lint-zh.md` | 可判性探针与静态 lint（三层方案） |
-| `output/pdf/probe-branch-change-log.md` | 机制层改动的完整论证（为什么这么改） |
-| `docs/rubric-cp-evaluation.md` | 协议细则（rubric_cp_v1 计分/恢复/口径） |
-| `docs/eval-methodology/defect-mining/` | 团队挖掘方法学与实操手册（235 题实跑经验） |
-| DataSet 仓库 `评分点覆盖审计_20261010.md` | 数据底盘覆盖盘点 |
+| --- | --- |
+| [v1.10 工作流](rubric-workflow-v1.10-zh.md) | 代表输入与规则边界、时序证据校验、模型进程回收、固定证据重复判分 |
+| [v1.9 工作流](rubric-workflow-v1.9-zh.md) | 归档运行题面核对、不同交付条件分账、时间表原子粒度 |
+| [v1.8 工作流](rubric-workflow-v1.8-zh.md) | 原始代码与真实运行联合取证、过强时序要求及视角误判修正 |
+| [v1.7 工作流](rubric-workflow-v1.7-zh.md) | hidden联合生成、共享取证、十题批跑与限制 |
+| [v1.6 工作流](rubric-workflow-v1.6-zh.md) | 当前联合生成、审查循环、实机反馈、使用命令和能力边界 |
+| [v1.5 工作流](rubric-workflow-v1.5-zh.md) | 旧版质量门、批准协议及当时的 T068 实测记录 |
+| [父项审计与拆分归因](rubric-parent-audit-zh.md) | 原表最小修订和旧拆分诊断 |
+| [Public / hidden 设计](rubric-design-public-hidden-zh.md) | 旧版题面来源、匿名发现、分账及导出 |
+| [Rubric CP 协议](rubric-cp-evaluation.md) | rubric_cp_v1 计分和恢复规则 |
+| `output/pdf/rubric-decomposition-runbook-zh.md` | 旧拆分输入和运行方式 |
+| `output/pdf/rubric-eval-run-guide-zh.md` | 服务、批跑、预检、结果与错误排查 |

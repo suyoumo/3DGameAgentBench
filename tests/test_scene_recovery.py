@@ -99,6 +99,74 @@ def test_recovery_copies_exact_reviewed_evidence_and_keeps_original_unchanged(ca
     assert (work / "screenshots/2.png").read_bytes() == (old / "screenshots/2.png").read_bytes()
 
 
+def test_legacy_missing_short_circuit_is_admitted_only_as_unexecuted_evidence(captured):
+    from app.services.scene_harness import validate_captured_runtime
+    old, _ = captured
+    raw = json.loads((old / "plan.json").read_text())
+    raw["scenarios"][0]["missing_reason"] = "Legacy builder suspected an absent projectile."
+    plan = Plan.model_validate(raw)
+    runtime = [{"id": "shot", "criterion_id": "C1", "events": [], "actions": [],
+        "errors": [], "error_events": [], "samples": [],
+        "missing_reason": plan.scenarios[0].missing_reason,
+        "atomic_checks": [c.model_dump() for c in plan.scenarios[0].atomic_checks]}]
+    for screenshot in (old / "screenshots").glob("*.png"):
+        screenshot.unlink()
+    # Older plans declared actions which the old executor silently skipped.
+    validate_captured_runtime(plan, runtime, old)
+    assert runtime[0]["events"] == [] and "navigation" not in runtime[0]
+    runtime[0]["samples"] = [{"stage": "sample", "state": {"count": 1}}]
+    with pytest.raises(InvalidAttempt, match="missing-feature runtime changed"):
+        validate_captured_runtime(plan, runtime, old)
+    runtime[0]["samples"] = []
+    runtime[0]["capture_status"] = "not_executed_missing_feature_hint"
+    with pytest.raises(InvalidAttempt, match="skipped declared actions"):
+        validate_captured_runtime(plan, runtime, old)
+
+
+@pytest.mark.parametrize('defect', [None, 'adapter', 'unsafe', 'scope'])
+def test_advisory_recovery_preserves_open_findings_without_approval_vote(captured, tmp_path, defect, monkeypatch):
+    old, options = captured
+    spec = options['rubric_specification']
+    semantic = spec.pop('semantic_review')
+    spec.update(assurance_mode='advisory_audit', semantic_audit=semantic,
+                joint_audit={'checked_original_ids': ['C1'], 'checked_parent_ids': ['C1'],
+                             'issues': [], 'semantic_audit': semantic})
+    request = json.loads((old / 'request.json').read_text())
+    request.update(rubric_specification=spec, rubric_specification_sha256=specification_hash(spec))
+    write_json(old / 'request.json', request)
+    wrapped = json.loads((old / 'review-request.json').read_text())['prompt']
+    material = json.loads(wrapped[wrapped.index('{"request.json":'):])
+    material['request.json'] = request
+    write_json(old / 'review-request.json', {'prompt': json.dumps(material)})
+    audit = {'checked_scenario_ids': ['wrong' if defect == 'scope' else 'shot'],
+             'bridge_safety': 'unsafe' if defect == 'unsafe' else 'inert',
+             'bridge_reason': 'Full source and bridge inspected.',
+             'issues': [{'kind': 'adapter' if defect == 'adapter' else 'measurement',
+                         'scenario_ids': ['shot'], 'reason': 'Retained concrete finding.'}]}
+    write_json(old / 'review.json', audit)
+    if defect:
+        with pytest.raises(InvalidAttempt, match='advisory audit'):
+            validate_recovery(old, **options)
+        return
+    hashes = _file_hashes(old)
+    async def no_browser(*args, **kwargs):
+        raise AssertionError('Recovery must not rebuild or execute a browser')
+    monkeypatch.setattr('app.services.scene_harness.execute_plan', no_browser)
+    async def model(work, prompt, name, *args):
+        assert name == 'judgment'
+        assert 'Retained concrete finding.' in prompt
+        assert json.loads((work / 'review.json').read_text()) == audit
+        result = verdict(spec)
+        for check in result['scenarios'][0]['checks']:
+            for ref in check['evidence_refs']:
+                ref['event_index'] = 2
+        return result
+    results, metadata = asyncio.run(evaluate_scenes(**options, destination=tmp_path / 'advisory-recovery',
+                                                    recovery_from=old, model_call=model))
+    assert results and metadata['recovered_from'] == str(old)
+    assert _file_hashes(old) == hashes
+
+
 def test_recovery_accepts_absent_legacy_empty_case_dependencies_but_rejects_changes(captured):
     old, options = captured
     plan = json.loads((old / "plan.json").read_text())

@@ -29,16 +29,23 @@ def _file_hashes(root):
     return hashes
 
 
-def validate_recovery(source_attempt: Path, *, source: Path, entry: str, criteria: list,
+def _validate_capture(source_attempt: Path, *, source: Path, entry: str, criteria: list,
                       prompt: str, rubric_specification: dict, harness_id: str,
                       progress_harness: str | None = None, record_video=False,
-                      interruption_record: Path | None = None):
+                      interruption_record: Path | None = None, completed=False):
     """Read-only admission; require independently reviewed source and complete capture."""
     work, source = Path(source_attempt).resolve(), Path(source).resolve()
     if not work.is_dir() or not source.is_dir():
         raise InvalidAttempt("recovery source directory does not exist")
-    if (work / "judgment.json").exists() or (work / "result.json").exists():
+    if not completed and ((work / "judgment.json").exists() or (work / "result.json").exists()):
         raise InvalidAttempt("recovery accepts only captured evidence awaiting its first judgment")
+    prior_result = None
+    if completed:
+        if interruption_record is not None or not all((work / name).is_file() for name in ('result.json', 'judgment.json')):
+            raise InvalidAttempt('repeat judgment requires a completed captured attempt')
+        prior_result = _read(work, 'result.json')
+        if not isinstance(prior_result.get('results'), list) or not prior_result['results']:
+            raise InvalidAttempt('repeat judgment requires an archived result, not an empty run')
     input_hashes = _file_hashes(work)
     spec = validate_rubric_specification(rubric_specification, criteria, prompt=prompt)
     request = _read(work, "request.json")
@@ -71,12 +78,26 @@ def validate_recovery(source_attempt: Path, *, source: Path, entry: str, criteri
                        and any(work.glob("judgment*-request.json")))
         if not interrupted:
             raise InvalidAttempt("interrupted recovery requires a stopped worker receipt binding exact saved files")
-    if not interrupted and (invalid.get("result_updated") is not False or not (teardown or capacity)):
+    if completed and ((work / 'invalid.json').exists() or errors):
+        raise InvalidAttempt('repeat judgment requires a completed capture without execution/cleanup errors')
+    if not completed and not interrupted and (invalid.get("result_updated") is not False or not (teardown or capacity)):
         raise InvalidAttempt("recovery requires only post-capture browser/driver timeouts or judgment capacity failure")
     raw_plan, review = _read(work, "plan.json"), _read(work, "review.json")
     plan = Plan.model_validate(raw_plan)
     plan.check_coverage(criteria, spec)
-    if review.get("approved") is not True or review.get("issues"):
+    if spec.get('assurance_mode') == 'advisory_audit':
+        from app.services.scene_advisory import adapter_findings, validate_scene_audit
+        try:
+            audit = validate_scene_audit(review, plan)
+        except ValueError as error:
+            raise InvalidAttempt(f'recovery advisory audit is invalid: {error}') from error
+        # Retain specification/measurement findings without inventing an approval
+        # vote. Recovery here requires a wholly safe, fully captured original plan.
+        if adapter_findings(audit):
+            raise InvalidAttempt('recovery advisory audit retains adapter or bridge defects')
+        if (work / 'blocked-adapter.json').is_file() and _read(work, 'blocked-adapter.json').get('cases'):
+            raise InvalidAttempt('recovery does not admit withheld adapter cases')
+    elif review.get("approved") is not True or review.get("issues"):
         raise InvalidAttempt("recovery plan has no approved independent review")
     review_prompt = _read(work, "review-request.json").get("prompt", "")
     try:
@@ -113,6 +134,10 @@ def validate_recovery(source_attempt: Path, *, source: Path, entry: str, criteri
         modified[name] = new
     if digest_files(work / "game") != expected_game:
         raise InvalidAttempt("recovery game differs from the audited additive insertions")
+    if completed and any(prior_result.get(key) != value for key, value in {
+            'source_sha256': source_hashes, 'game_sha256': expected_game,
+            'rubric_specification_sha256': specification_hash(spec)}.items()):
+        raise InvalidAttempt('archived result does not bind the captured source/game/specification')
     runtime = _read(work, "runtime.json")
     validate_captured_runtime(plan, runtime, work, record_video)
     runtime_errors = [error for row in runtime for error in row.get("cleanup_errors", [])]
@@ -124,12 +149,23 @@ def validate_recovery(source_attempt: Path, *, source: Path, entry: str, criteri
     return plan, {"source_attempt": str(work), "source_file_sha256": input_hashes,
                   "source_sha256": source_hashes, "game_sha256": expected_game,
                   "rubric_specification_sha256": specification_hash(spec),
-                  "reason": ("complete capture; judging worker stopped before a final verdict" if interrupted else
+                  "reason": ("completed capture selected for independent repeated judgment; old verdict is not ground truth" if completed else
+                             "complete capture; judging worker stopped before a final verdict" if interrupted else
                              "complete capture; judgment input exceeded the character budget" if capacity else
                              "complete capture; only post-capture browser/driver cleanup timed out"),
                   **({"interruption_record": receipt, "interruption_record_path": str(receipt_path),
                       "interruption_record_sha256": hashlib.sha256(receipt_bytes).hexdigest()} if interrupted else {}),
                   "cleanup_errors": errors}
+
+
+def validate_recovery(source_attempt: Path, **validation):
+    """Admit only complete captures still awaiting their first judgment."""
+    return _validate_capture(source_attempt, completed=False, **validation)
+
+
+def validate_completed_capture(source_attempt: Path, **validation):
+    """Verify completed evidence for repetition without treating old scores as truth."""
+    return _validate_capture(source_attempt, completed=True, **validation)
 
 
 def prepare_recovery(source_attempt: Path, *, destination: Path, **validation):

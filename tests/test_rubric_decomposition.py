@@ -2,6 +2,7 @@ import asyncio
 import copy
 import json
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -351,6 +352,8 @@ def test_shared_transport_data_only_excludes_game_and_runtime(tmp_path, monkeypa
 
     monkeypatch.setattr("app.services.scene_harness.source_bundle", no_source)
     monkeypatch.setattr("app.services.scene_harness.asyncio.create_subprocess_exec", launch)
+    monkeypatch.setattr("app.services.scene_harness.reap_model_process",
+                        AsyncMock(return_value={"status": "termination_sent_and_leader_reaped"}))
     monkeypatch.setattr("app.services.scene_harness.shutil.which", lambda _: "codex")
     actual = asyncio.run(invoke_json(tmp_path, "Decompose.", "decomposition", "codex+gpt-5.6-sol", 10, data_only=True))
     assert actual == response_data()

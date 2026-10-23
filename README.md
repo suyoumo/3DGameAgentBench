@@ -6,7 +6,7 @@
 
 **评测（rubric → 拆分 → 实机评分 → 挖掘加难）的完整流程、入口命令与文档导航见 [Rubric 评测管线总览](docs/rubric-pipeline-overview-zh.md)。**
 
-本轮父项审计、拆分质量门、public/hidden 设计的改造说明、使用命令与实跑限制见[评分点流程 v1.5](docs/rubric-workflow-v1.5-zh.md)。
+当前实测发现与逻辑联合取证见[评分点流程 v1.8](docs/rubric-workflow-v1.8-zh.md)，父子生成、反馈修订及 hidden 命令见 [v1.7](docs/rubric-workflow-v1.7-zh.md)，基础证据契约见 [v1.6](docs/rubric-workflow-v1.6-zh.md)；旧批准协议保留在 [v1.5](docs/rubric-workflow-v1.5-zh.md)。
 
 ## 这个项目在评什么
 

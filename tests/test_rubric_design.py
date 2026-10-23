@@ -511,7 +511,8 @@ def test_preparation_anonymizes_paths_and_preserves_exact_selected_content(tmp_p
         "kind": "source", "start_line": 2, "end_line": 2, "scope": "selected native movement"}]} for n in range(5)]
     result = prepare(inputs, candidates, tmp_path / "packed", "mouse")
     assert result.evidence[0].content == "second\n"
-    assert result.evidence[0].sha256 == hashlib.sha256(source.read_bytes()).hexdigest()
+    assert result.evidence[0].sha256 == hashlib.sha256(b'second\n').hexdigest()
+    assert hashlib.sha256(source.read_bytes()).hexdigest() in result.evidence[0].scope
     assert "private-model" not in json.dumps(result.model_dump())
     assert "private-model" in (tmp_path / "packed/private-provenance.json").read_text()
     with pytest.raises(FileExistsError):

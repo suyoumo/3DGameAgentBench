@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 VERSION = "2.0.0"
 Text = Annotated[str, Field(min_length=1)]
@@ -67,7 +67,7 @@ class Target(Strict):
 
 
 class Evidence(Strict):
-    kind: Literal["state", "event", "geometry", "image", "video"]
+    kind: Literal["state", "event", "geometry", "image", "video", "source"]
     requirement: Text
 
 
@@ -89,9 +89,21 @@ class Contract(Strict):
     input_or_trigger: Text
     expected: Text
     evidence: list[Evidence] = Field(min_length=1)
+    evidence_any_of: list[Annotated[list[Evidence], Field(min_length=1)]] = Field(
+        default_factory=list,
+        description="Optional alternative sufficient routes. Common evidence is always required; "
+                    "PASS additionally requires every item in one explicitly selected route.")
     observation: Observation
     tolerance: Tolerance
     cases: list[Text]
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler):
+        data = handler(self)
+        # Preserve the serialized shape and fingerprints of all old contracts.
+        if not self.evidence_any_of:
+            data.pop('evidence_any_of', None)
+        return data
 
 
 class AtomicRubric(Strict):
@@ -141,7 +153,7 @@ class RubricBreakdown(Strict):
             raise ValueError("a rubric must have atoms or explicit unresolved requirements")
         return self
 
-    def validate_against_parent(self, parent, contexts, checkpoint, atom_ids):
+    def validate_against_parent(self, parent, contexts, checkpoint, atom_ids, *, allow_prompt_unresolved=False):
         """Row-scoped checks shared by whole-candidate and parent-level publication.
 
         atom_ids is mutated across rows so duplicate atom IDs stay globally unique.
@@ -157,7 +169,9 @@ class RubricBreakdown(Strict):
         if len(set(links)) != len(links) or set(links) != set(requirements):
             raise ValueError("requirements and atoms must have a one-to-one mapping")
         for issue in self.unresolved:
-            if issue.source_quote not in parent.text:
+            if issue.source_quote not in parent.text and not (allow_prompt_unresolved and any(
+                    cp <= checkpoint and issue.source_quote in context.task_prompt
+                    for cp, context in contexts.items())):
                 raise ValueError("unresolved requirement quote not in parent rubric")
         for atom in self.atoms:
             if atom.id in atom_ids:
@@ -193,7 +207,7 @@ class DetailedRubrics(Strict):
     checkpoint: int = Field(ge=1)
     rubrics: list[RubricBreakdown] = Field(min_length=1)
 
-    def validate_against(self, request: DecompositionRequest):
+    def validate_against(self, request: DecompositionRequest, *, allow_prompt_unresolved=False):
         """Reject altered metadata or invented references; never rewrite model output."""
         if self.checkpoint != request.checkpoint:
             raise ValueError("checkpoint changed")
@@ -205,7 +219,8 @@ class DetailedRubrics(Strict):
         atom_ids = set()
         for row in self.rubrics:
             row.validate_against_parent(expected[row.criterion_id], contexts,
-                                        request.checkpoint, atom_ids)
+                                        request.checkpoint, atom_ids,
+                                        allow_prompt_unresolved=allow_prompt_unresolved)
         return self
 
 
