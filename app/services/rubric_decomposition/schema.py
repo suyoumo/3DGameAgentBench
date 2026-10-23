@@ -123,7 +123,11 @@ class AtomicRubric(Strict):
     def required_evidence(self):
         if self.role is None and not self.open_questions:
             raise ValueError("an unknown role needs an explicit open question")
-        if self.dimension == "VISUAL" and not any(e.kind in {"image", "video"} for e in self.contract.evidence):
+        visual_common = any(e.kind in {"image", "video"} for e in self.contract.evidence)
+        visual_alternatives = bool(self.contract.evidence_any_of) and all(
+            any(e.kind in {"image", "video"} for e in route)
+            for route in self.contract.evidence_any_of)
+        if self.dimension == "VISUAL" and not (visual_common or visual_alternatives):
             raise ValueError("VISUAL requires rendered image/video evidence")
         return self
 
