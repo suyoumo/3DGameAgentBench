@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import hashlib
+import json
 from math import isfinite
 from pathlib import Path
 
@@ -10,7 +12,11 @@ from app.services.scene_harness import InvalidAttempt
 
 EVIDENCE_CAPABILITIES = """
 SHARED BUILD/REVIEW/JUDGE EVIDENCE CAPABILITIES:
-The judge receives runtime observations and attached screenshots only. Raw whole-scenario
+Scenario transport defaults to http. For an explicit file:// delivery requirement,
+transport=file opens the actual entry with browser defaults (no HTTP/asset fallback or
+relaxed file security). Judge the archived navigation URL/transport; HTTP success does
+not prove file:// compatibility. Reload keeps the document transport.
+The judge receives original source, runtime observations and attached screenshots. Raw whole-scenario
 video, when recorded, is archived for replay; it is NOT attached, decoded or viewable by
 any model stage. Do not prescribe viewing raw video as a repair. Rendered evidence comes
 from screenshots before/after preparation and after each action, with screenshot I/O gaps.
@@ -28,6 +34,17 @@ An otherwise valid test may yield UNKNOWN for those limits. Approval does not im
 the unchanged full contract is required for PASS, and snapshots do not prove unobserved
 intervals. Incorrect bindings, omitted accessible evidence, malformed reads and generated
 exceptions remain repairable adapter errors; reject/retry them, never relabel them UNKNOWN.
+Temporal PASS must use the actual modality named by temporal_evidence.basis: rendered_sequence
+needs distinct timed images; sampled_state needs distinct timed actual state/geometry reads;
+native_log needs an actual original log or completed host collector covering its stated scope.
+Source-runtime invariants remain LOGIC-only and require the authorized joint route below.
+Image/sample counts are structural minimums, never proof that the full contract is covered.
+For VISUAL, follow the frozen contract's explicit sampling and observation window: throughout
+metadata alone adds no every-frame obligation. Conversely, literal every-frame or uninterrupted
+appearance remains UNKNOWN when rendered coverage has unresolved gaps. Source may bind target
+identity, but cannot fill unobserved visual appearance between images; neither state samples,
+source guards nor an archived unread video close those gaps. Apply this rule consistently to
+all visual checks. Preserve actual subsecond deadlines and tolerances; do not add timing slack.
 For an original page-load response_delay upper bound, bind trigger_phase=navigation and
 navigation_deadline_ms to the deadline already in the frozen contract. Review must verify
 both against that contract. A visible original (before preparation) screenshot can prove
@@ -41,6 +58,76 @@ navigation identifies the original host navigation and is valid only for a check
 trigger_phase=navigation. Completed error collections identify their exact recorded scope
 and timestamped events, including an empty event list; they do not prove absence of errors
 outside that scope. Older captures may lack console_error_collection; never invent it.
+
+OPT-IN FRAME STATE OBSERVATIONS:
+frame_state_paths selects own JSON data paths under window.__arena_state only, e.g.
+["phase","playerPosition.x"]. Use it instead of sample_interval_ms, never a custom
+per-frame JS expression. The host's fixed private rAF observer stores samples with
+source=page_raf_readonly_data_v1 and frame_collections with paths, source/data hashes,
+page-clock bounds, actual gaps, visibility, truncation and read errors. Reference these
+through ordinary sample_index; they are state evidence, not images or native game events.
+Individual frame timing is page_clock.now_ms/raf_timestamp_ms relative to time_origin_ms.
+The samples' host observation bounds and t_ms cover the WHOLE collection/retrieval;
+they are not per-frame host dispatch timestamps. Collections cover hold/wait only,
+not original navigation, preparation or screenshot gaps between actions.
+This supports observations at scheduled render-frame observer callbacks. It does not
+cover every physics substep, every game callback or intermediate updates; rAF callback
+ordering is not a render-completion barrier. For a render_frame-scoped state contract,
+explain actual sample coverage, initial/final gaps, callback ordering and selected paths
+using temporal_evidence.basis=sampled_state. Do not reject solely because the old 50ms
+sampler is sparse when this distinct evidence is present. A frame-sampled violation
+can establish FAIL; PASS still requires the contract's actual scope and sufficient
+coverage. Accessor/read errors, truncation, hidden-document gaps and absent fields
+cannot be interpreted as healthy values. No between-callback, continuous visual,
+sound or physics-update guarantee is introduced. Old captures without the opt-in
+retain their original evidence meaning. Generated hooks/API wrappers remain forbidden.
+
+EXPLICIT ORIGINAL SOURCE EVIDENCE:
+Ordinary static source checks and source-supported PASS require the frozen contract to
+declare evidence.kind=source. The narrow source_proven_missing FAIL route below can instead
+establish that a required target or necessary behavior has no implementation; it never
+authorizes source-based appearance judgments or relaxes any PASS evidence requirement. Cite
+{"kind":"source","path":"index.html","sha256":"provided source_file_sha256 value",
+"quote":"exact nonempty original source excerpt"}. The host verifies the ORIGINAL source
+snapshot, exact excerpt, supplied-source scope and hash. Generated game/bridge code is not
+source evidence. Source-only checks must be LOGIC, non-temporal and explicitly static,
+e.g. script tags, forbidden external dependencies or a specified implementation rule.
+Read the whole relevant source before claiming absence; one safe excerpt is not proof of
+no forbidden code elsewhere. Omitted engine files are not inspected evidence.
+Source alone does not substitute for visual appearance, audio, actual speed or runtime timing.
+For mixed contracts collect every required runtime modality as well; source references
+provide no time samples, input edges or native event history. A static check can share a
+safe wait scenario; it does not need a fabricated window state field.
+When contract.evidence_any_of is present, evidence lists common mandatory requirements;
+each nested list is one alternative sufficient route, with all of its items required.
+For PASS, choose one complete route and report evidence_route as its zero-based index.
+Judge every textual requirement of that route as well as the common requirements.
+Other routes are alternatives, not extra obligations. Never invent a PASS route for a frozen
+contract that lacks this field. Source for ordinary judgments must be explicitly declared in
+common evidence or a route; source_runtime PASS must select a route requiring source.
+
+JOINT SOURCE AND RUNTIME EVIDENCE:
+When a LOGIC contract explicitly requires source plus runtime evidence, original control
+flow may support a bounded invariant together with actual native trials. Examples include
+Ready-state update guards, clamped lane targets, one-time score guards and interpolation
+of the actual player position. Trace all relevant writes, callbacks and alternate paths
+in the supplied original code; bind them to the observed target, phase, input and clock.
+An unused constant, planned timer, debug label or unexecuted function proves no behavior.
+Collect real observations before and after the tested interval, with intermediate samples
+where useful, and check for contradictory motion/events. Do not demand a complete native
+log solely to exclude hypothetical between-sample changes when the verified active update
+paths exclude those changes. This is bounded code-supported runtime assessment, not a
+claim that sparse samples capture every update or that all possible executions were tested.
+For a temporal LOGIC PASS using this method, temporal_evidence.basis=source_runtime and
+include nonempty execution_path, invariant, interval_scope and runtime_binding explanations,
+in addition to reasoning. Cite verified original source and at least two distinct timed
+actual state/geometry observations. Explain all relevant writes, the tested interval,
+target identity and why the executed paths establish the contract between observations.
+Missing source paths or an unbound runtime target remain UNKNOWN. This method never
+substitutes for visual/audio evidence, or for missing exact wall-clock onset/completion
+times. A nominal simulation-duration formula is not exact screen presentation timing;
+state the clock, update quantization and what the frozen contract actually authorizes.
+Old contracts without source evidence keep their original evidence requirements.
 """
 
 
@@ -92,6 +179,11 @@ an earlier scenario. Scenario depends_on is a legacy ALL-check scoring dependenc
 not execution order (scenarios execute in plan order in independent page contexts).
 Prefer case prerequisites; leave scenario depends_on empty unless every earlier check
 is genuinely necessary. Neither dependency form shares evidence between owners.
+In advisory_audit mode these references record acquisition dependencies, not inherited
+scores. Establish each case's actual preconditions in its own scenario. A prior test of
+the exact Game Over transition time is not necessary to assess visible terminal text
+or the actual lives after reset when this scenario reaches and observes those states.
+Do not make successful grading of another property a substitute for native preconditions.
 
 Respect API return shapes. For WebGL uniform arrays query the uniformName[i] location
 for each required element; a base-array getUniform call does not return every element.
@@ -110,7 +202,12 @@ read-only state during hold/wait. Samples do NOT contain images. For changing vi
 claims, use several short wait actions to collect timestamped rendered frames. A video
 path is not viewed by the judge: supply adequate frame sequences. The default interval
 is 0 (no intermediate samples). Sampling does not authorize hooks or game modifications.
-Do not use missing_reason for uncertainty: it means a source-proven absent feature.
+Use missing_reason only for a source-grounded suspected absent feature, never uncertainty.
+It is a hint, not a scoring result, and never skips declared actions. Keep feasible native
+actions to collect the original scene and unaffected checks. A no-action scene collects no
+runtime evidence and needs a separate, fully justified per-case source_proven_missing FAIL
+at judgment; the hint alone establishes nothing. Do not group unrelated checks into such
+an unexecuted scene.
 If runtime evidence cannot resolve a valid contract, the judge must report UNKNOWN.
 Keep observe_js focused on the checks bound to that scene. Return relevant values and
 stable object identities instead of repeatedly dumping entire world/mesh arrays. Preserve
@@ -139,7 +236,8 @@ Distinguish a
 repairable adapter mistake (reject) from genuinely unavailable evidence (UNKNOWN at judge).
 Before rejecting a coverage gap, identify a feasible repair using driver_contract and
 actual source. If no permitted evidence can establish the contract (e.g. every update
-without native history, or continuous visual coverage without model-readable video),
+without native history or an authorized source-supported invariant, or continuous visual
+coverage without model-readable video),
 approve an otherwise valid plan with the limitation recorded in reasoning for UNKNOWN
 judgment. Do not demand unavailable raw video, forbidden hooks or an unsupported sampler.
 Still reject fixable observation mistakes such as reading the wrong uniform array element.
@@ -152,6 +250,9 @@ Audit every atomic_check.prerequisites reference and scenario depends_on for act
 necessity. A shared earlier scene does not make all its checks prerequisites: e.g.
 audible parry sound is not necessary to observe a later deterministic attack sequence.
 Reject such overbroad dependencies and replace them with the specific necessary cases.
+Distinguish reaching an observed state from proving another case's entire contract.
+If the current scenario independently observes the required state, do not add a scoring
+dependency on an earlier transition's exact timing, sound or unrelated correctness.
 Audit sample_observe_js with observe_js: both must be inert reads. A smaller sample
 expression must retain every property requiring intermediate coverage; it cannot justify
 missing required evidence or stand in for rendered frames. Full observations still run
@@ -164,6 +265,13 @@ not edit files or execute tests. rubric_specification is frozen. Judge exactly t
 scenario.atomic_checks supplied for each in-scope scenario, independently even when
 checks share execution. Do not create, merge or omit atom/case results. Only the current
 parent rubric authorizes scoring requirements; task_prompt and history are context.
+Distinguish representative case inputs from explicit numeric obligations using the frozen
+contract. Do not impose exact native-input equality merely to hit a representative example.
+Keep explicit example calculations and true boundaries; a source/runtime proof is available
+only where the original contract authorizes it and actual native bindings cover its meaning.
+If an old contract ambiguously makes an example value a mandatory trial, retain the case and
+report specification ambiguity/UNKNOWN rather than silently dropping or relaxing it. This
+never substitutes source for required VISUAL evidence or weakens a time limit.
 
 Return JSON {"valid":true/false,"issues":[strings],"scenarios":[
  {"id":"scenario id","checks":[{"atom_id":"fixed atom id","case_id":"fixed case id",
@@ -187,19 +295,51 @@ For UNKNOWN give a nonempty unknown_reason (e.g. unreachable_target, insufficien
 ambiguous_specification), and explain precisely what cannot be established. Source-proven
 absent features and actual observed violations are FAIL. Unknown role is not unknown
 behavior. Open questions must not be silently resolved with invented scoring thresholds.
+For explicitly qualitative or approximate contracts, assess clear cases using concrete
+evidence and the stated meaning; reserve UNKNOWN for material ambiguity or borderline
+measurements. Missing numeric tolerances do not automatically erase the whole requirement:
+eventual recovery after 30 seconds does not satisfy recovery about 1.5 seconds. Do not
+invent a universal cutoff, ignore the timing, or replace a quantitative contract with a
+qualitative one. Implementation freedoms not required by the contract are not failures.
 
 PASS requires the full frozen contract and case: true target identity, real trigger,
 expected result, clock/window, tolerance and required evidence. LOGIC may use genuine
-state, event, geometry or contract-required rendered measurements; source alone, HUD
-substitution, or a prepared result is insufficient. VISUAL needs rendered frames.
+state, event, geometry or contract-required rendered measurements, together with authorized
+original source where applicable; source alone, HUD substitution, or a prepared result is
+insufficient for runtime behavior. VISUAL needs rendered frames. Natural self-occlusion
+does not prove that a required body part is absent. Unless the contract explicitly requires
+visibility from that view, an obstructed view is insufficient evidence: seek a permitted
+native view or report UNKNOWN, not FAIL based solely on inability to see it.
 For video requirements assess an adequate timestamped frame sequence; do not claim to
 have viewed the raw video path. Endpoints alone cannot establish a trajectory/throughout
 claim. Sparse or incomplete but valid observations are UNKNOWN. Model/adapter mistakes,
 generated-code exceptions, invalid preparation, fabricated observations or repairable
 test design errors invalidate the attempt (valid=false), never a game failure/UNKNOWN.
-A missing_reason must be source-grounded; never confuse inability to bind with missing
-implementation. Judge each check's own evidence independently; the host alone propagates
-declared prerequisite FAIL/UNKNOWN after judgment. Do not preemptively copy another
+A scenario missing_reason is an unverified builder hint, never a verdict. Scenarios with
+actions still execute. Older captures, or source-only scenes without actions, may contain
+that hint and no events; those scenes were NOT executed. Judge each check independently.
+Only a wholly absent target or necessary implemented behavior may use the narrow FAIL
+route failure_basis="source_proven_missing" with missing_feature_evidence:
+{"scope":"target_absent|necessary_behavior_absent", "target_identity":"bind the frozen
+target to original code", "missing_behavior":"the necessary implementation that is absent",
+"checked_source_paths":["index.html"], "complete_path_analysis":"explain every relevant
+construction/write/callback/alternate path and why it cannot implement this behavior"}.
+Cite verified original source references with exact quote/hash for EVERY checked path.
+All relevant implementation paths must be supplied and inspected; omitted or unknown
+paths, failed bindings and missing observations cannot prove absence. This FAIL-only route
+does not authorize judging appearance quality, color, shape, recognizability, audibility
+or timing from source. Do not label an implemented behavior absent merely because its
+parameter, formula, appearance or timing may be incorrect; collect ordinary contract
+evidence. Existing objects whose appearance is unclear still need rendered
+evidence or UNKNOWN. A missing target/necessary behavior can be FAIL without inventing a
+runtime capture; unrelated checks remain independently judged from their own evidence.
+Never confuse inability to bind with missing implementation. The host alone propagates
+declared prerequisite FAIL/UNKNOWN after judgment in legacy strict mode. In advisory_audit
+mode the host preserves independent judgments and records prerequisite results as context.
+Judge whether this case's native preconditions were actually established in its own
+evidence; if they were not and no concrete violation is established, report UNKNOWN with
+that acquisition gap. An observed reset value or rendered terminal text is not UNKNOWN
+merely because another check lacks an exact transition timestamp. Do not copy another
 check or scenario status into this check. Parent rubric weights remain unchanged. Report all scoped scenarios
 exactly once, with all their checks exactly once.
 If a runtime scenario has errors, also return runtime_errors:[{"index":0,
@@ -212,11 +352,12 @@ index/origin/reasoning/source_evidence shape. Keep console messages separate fro
 exceptions; attribute adapter-caused errors to adapter and reject the attempt. An original
 game console error does not automatically fail unrelated checks; assess each contract.
 For a temporal/throughout PASS, each check must include temporal_evidence:
-{"basis":"native_log|sampled_state|rendered_sequence","reasoning":"how the actual
+{"basis":"native_log|sampled_state|rendered_sequence|source_runtime","reasoning":"how the actual
 references cover the contract window, clock and sampling"}. A single observation may
 contain a complete native timestamped event/trajectory log; this is valid native_log
 evidence, not a requirement to repeat snapshots. VISUAL always uses rendered_sequence.
-Throughout claims based on snapshots need intermediate evidence, not just endpoints.
+Throughout claims based only on snapshots need intermediate evidence, not just endpoints.
+source_runtime instead requires the additional explanations and evidence described below.
 """ + EVIDENCE_CAPABILITIES
 
 
@@ -233,9 +374,23 @@ def atomic_cases(specification):
     return rows
 
 
-def check_coverage(plan, specification):
+def check_coverage(plan, specification, *, blocked_cases=None):
     expected = {(r["atom_id"], r["case_id"]): r for r in atomic_cases(specification)}
-    unplannable = {(u.atom_id, u.case_id) for u in getattr(plan, "unplannable", [])}
+    blocked = set()
+    for row in blocked_cases or []:
+        if (not isinstance(row, dict) or row.get("cause") != "evaluator_error"
+                or not isinstance(row.get("reason"), str) or not row["reason"].strip()):
+            raise InvalidAttempt("invalid host blocked-adapter ledger")
+        key = (row.get("atom_id"), row.get("case_id"))
+        if key not in expected or key in blocked or row.get("criterion_id") != expected[key]["criterion_id"]:
+            raise InvalidAttempt("host blocked-adapter ledger has duplicate, unknown or wrong-parent cases")
+        blocked.add(key)
+    if blocked and specification.get("assurance_mode") != "advisory_audit":
+        raise InvalidAttempt("host blocked-adapter ledger requires advisory mode")
+    unplannable_keys = [(u.atom_id, u.case_id) for u in getattr(plan, "unplannable", [])]
+    unplannable = set(unplannable_keys)
+    if len(unplannable_keys) != len(unplannable):
+        raise InvalidAttempt("duplicate atom/case in unplannable declarations")
     unknown_declared = unplannable - set(expected)
     if unknown_declared:
         raise InvalidAttempt(f"unplannable declaration references unknown atom/case: {sorted(unknown_declared)}")
@@ -258,18 +413,23 @@ def check_coverage(plan, specification):
                                      "atom/cases owned by earlier scenarios")
             seen.add(key)
         earlier.update((c.atom_id, c.case_id) for c in scenario.atomic_checks)
+    if (seen & blocked) or (unplannable & blocked):
+        raise InvalidAttempt("host-blocked case cannot also be executed or declared unplannable")
     if seen & unplannable:
         raise InvalidAttempt(f"atom/case both planned and declared unplannable: {sorted(seen & unplannable)}")
-    if not plan.scenarios and expected:
+    if (not plan.scenarios and expected and not blocked
+            and not (specification.get('assurance_mode') == 'advisory_audit'
+                     and unplannable == set(expected))):
         raise InvalidAttempt("plan has no scenarios; declare per-case unplannable only for cases "
                              "whose native route is genuinely infeasible, never the whole plan")
-    if seen | unplannable != set(expected):
-        raise InvalidAttempt(f"plan omitted atom/cases: {sorted(set(expected) - seen - unplannable)}")
+    if seen | unplannable | blocked != set(expected):
+        raise InvalidAttempt(f"plan omitted atom/cases: {sorted(set(expected) - seen - unplannable - blocked)}")
 
 
 def _status(parts):
     statuses = {p["status"] for p in parts}
-    return "FAIL" if "FAIL" in statuses else "UNKNOWN" if "UNKNOWN" in statuses else "PASS"
+    return ("FAIL" if "FAIL" in statuses else "BLOCKED_ADAPTER" if "BLOCKED_ADAPTER" in statuses
+            else "UNKNOWN" if "UNKNOWN" in statuses else "PASS")
 
 
 def _runtime_refs(refs, runtime, work, *, allow_navigation=False):
@@ -278,8 +438,24 @@ def _runtime_refs(refs, runtime, work, *, allow_navigation=False):
         raise InvalidAttempt("evidence_refs must be an array")
     resolved = []
     for ref in refs:
-        if not isinstance(ref, dict) or ref.get("kind") not in {"state", "event", "geometry", "image"}:
+        if not isinstance(ref, dict) or ref.get("kind") not in {"state", "event", "geometry", "image", "source"}:
             raise InvalidAttempt("unsupported atomic evidence reference")
+        if ref['kind'] == 'source':
+            if work is None or set(ref) != {'kind', 'path', 'sha256', 'quote'}:
+                raise InvalidAttempt('source reference requires original snapshot, path, hash and exact quote')
+            if not all(isinstance(ref[key], str) and ref[key] for key in ('path', 'sha256', 'quote')):
+                raise InvalidAttempt('source reference has empty or invalid fields')
+            from app.services.scene_harness import source_bundle
+            request = json.loads((work / 'request.json').read_text())
+            sources, _ = source_bundle(work / 'source', request['entry'])
+            text = sources.get(ref['path'])
+            path = (work / 'source' / ref['path']).resolve()
+            if (text is None or not path.is_relative_to((work / 'source').resolve())
+                    or hashlib.sha256(path.read_bytes()).hexdigest() != ref['sha256']
+                    or ref['quote'] not in text):
+                raise InvalidAttempt('source reference differs from supplied original source/hash/quote')
+            resolved.append((ref, {'stage': 'source', 'source_quote': ref['quote']}))
+            continue
         if "record" in ref:
             if set(ref) != {"kind", "record"} or ref["kind"] != "event":
                 raise InvalidAttempt("host record reference must be an event with exactly one record name")
@@ -366,7 +542,50 @@ def _navigation_upper_bound(atom, resolved, binding, navigation):
     return eligible
 
 
-def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=None, navigation=None):
+def _timed_observation_count(observations, *, images=False):
+    """Count distinct observations on one clock, keeping page origins separate."""
+    times = {}
+    for _, event in observations:
+        if images and type(event.get("t_ms")) in (int, float) and isfinite(event["t_ms"]):
+            # Rendered before/after reload evidence may span documents on the
+            # same scenario's host clock. Page-clock offsets cannot be combined.
+            times.setdefault(("host",), set()).add(event["t_ms"])
+        clock = (event.get("capture", {}).get("screenshot", {}).get("page_clock_after", {})
+                 if images else event.get("page_clock", {}))
+        if clock:
+            if not isinstance(clock, dict) or any(
+                    type(clock.get(key)) not in (int, float) or not isfinite(clock[key])
+                    for key in ("time_origin_ms", "now_ms")):
+                continue
+            axis, stamp = ("page", clock["time_origin_ms"]), clock["now_ms"]
+        else:
+            stamp = event.get("t_ms")
+            if type(stamp) not in (int, float) or not isfinite(stamp):
+                continue
+            axis = ("host",)
+        times.setdefault(axis, set()).add(stamp)
+    return max(map(len, times.values()), default=0)
+
+
+def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=None, navigation=None,
+                  evidence_route=None):
+    source_refs = [(ref, event) for ref, event in resolved if ref['kind'] == 'source']
+    required = {entry['kind'] for entry in atom['contract']['evidence']}
+    routes = atom['contract'].get('evidence_any_of', [])
+    authorized = required | {entry['kind'] for route in routes for entry in route}
+    if source_refs and 'source' not in authorized:
+        return 'Source evidence was not authorized by the frozen contract.'
+    if status == 'PASS' and routes:
+        if type(evidence_route) is not int or not 0 <= evidence_route < len(routes):
+            return 'PASS requires an explicit valid evidence_route for the frozen alternatives.'
+        required |= {entry['kind'] for entry in routes[evidence_route]}
+    elif status == 'PASS' and evidence_route is not None:
+        return 'The frozen contract has no alternative evidence routes.'
+    if required == {'source'} and not routes:
+        if (atom['dimension'] != 'LOGIC' or atom['template']['throughout']
+                or atom['template']['temporal_mode'] is not None):
+            return 'Source-only evidence cannot establish visual or runtime temporal behavior.'
+        return None if source_refs else 'Static source contract requires verified original source references.'
     navigation_images = (_navigation_upper_bound(atom, resolved, binding, navigation)
                          if isinstance(temporal_evidence, dict)
                          and temporal_evidence.get("basis") == "rendered_sequence" else [])
@@ -386,28 +605,46 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
         return None
     kinds = {ref["kind"] for ref, event in resolved
              if ref["kind"] == "image" or event.get("state") not in (None, {}, [], "")}
-    required = {entry["kind"] for entry in atom["contract"]["evidence"]}
+    if source_refs:
+        kinds.add('source')
     if required - {"video"} - kinds:
         return "Missing contract evidence kinds: " + ", ".join(sorted(required - {"video"} - kinds))
-    if "video" in required and not navigation_images and len({event.get("t_ms") for _, event in images}) < 2:
+    if "video" in required and not navigation_images and _timed_observation_count(images, images=True) < 2:
         return "Video contract requires a judged sequence of timestamped rendered frames."
     template = atom["template"]
     temporal = template["throughout"] or template["temporal_mode"] is not None
     if temporal:
         if (not isinstance(temporal_evidence, dict)
-                or temporal_evidence.get("basis") not in {"native_log", "sampled_state", "rendered_sequence"}
+                or temporal_evidence.get("basis") not in {"native_log", "sampled_state", "rendered_sequence", "source_runtime"}
                 or not isinstance(temporal_evidence.get("reasoning"), str)
                 or not temporal_evidence["reasoning"].strip()):
             return "Temporal PASS needs temporal_evidence explaining actual window, clock and sampling coverage."
         basis = temporal_evidence["basis"]
         if atom["dimension"] == "VISUAL" and basis != "rendered_sequence":
             return "VISUAL temporal coverage requires rendered_sequence evidence."
+        if (basis == "rendered_sequence" and not navigation_images
+                and _timed_observation_count(images, images=True) < 2):
+            return "rendered_sequence needs at least two distinct timed rendered images on a common clock."
+        states = [(ref, event) for ref, event in logical if ref["kind"] in {"state", "geometry"}
+                  and event.get("stage") in {"action", "sample"}]
+        if basis == "sampled_state" and _timed_observation_count(states) < 2:
+            return "sampled_state needs at least two distinct timed actual state/geometry observations on one clock."
         if basis == "native_log" and not logical:
             return "native_log needs a genuine runtime state/event/geometry reference containing the log."
-        if template["throughout"] and basis != "native_log":
-            observed = images if basis == "rendered_sequence" else resolved
-            timestamps = {event.get("t_ms") for _, event in observed if event.get("stage") != "original"}
-            if len(timestamps - {None}) < 3:
+        if basis == "source_runtime":
+            if 'source' not in required or not source_refs or not logical:
+                return "source_runtime needs verified original source and actual runtime observations."
+            for field in ("execution_path", "invariant", "interval_scope", "runtime_binding"):
+                if not isinstance(temporal_evidence.get(field), str) or not temporal_evidence[field].strip():
+                    return f"source_runtime needs an explicit {field} explanation."
+            if _timed_observation_count(states) < 2:
+                return "source_runtime needs at least two distinct timed actual state/geometry observations."
+        if template["throughout"] and basis not in {"native_log", "source_runtime"}:
+            observed = images if basis == "rendered_sequence" else states
+            observed = [(ref, event) for ref, event in observed if event.get("stage") != "original"]
+            # This is only a structural floor, not proof of the contract's full
+            # window. State/source references never count as rendered frames.
+            if _timed_observation_count(observed, images=basis == "rendered_sequence") < 3:
                 return "Throughout snapshots lack intermediate evidence between observation endpoints."
     return None
 
@@ -431,9 +668,31 @@ def _validate_error_attributions(scenario_id, errors, attributions, channel):
             raise InvalidAttempt(f"{scenario_id}: generated adapter {channel} error: {errors[attribution['index']]}")
 
 
-def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path | None = None):
+def _validate_source_proven_missing(check, resolved, work):
+    """Validate the evidence boundary, leaving the actual absence proof to the judge."""
+    proof = check.get("missing_feature_evidence")
+    if check.get("status") != "FAIL" or not isinstance(proof, dict):
+        raise InvalidAttempt("source_proven_missing requires FAIL and missing_feature_evidence")
+    if proof.get("scope") not in {"target_absent", "necessary_behavior_absent"}:
+        raise InvalidAttempt("source_proven_missing only proves absent targets or necessary behavior, not appearance quality")
+    for field in ("target_identity", "missing_behavior", "complete_path_analysis"):
+        if not isinstance(proof.get(field), str) or not proof[field].strip():
+            raise InvalidAttempt(f"source_proven_missing requires an explicit {field}")
+    paths = proof.get("checked_source_paths")
+    if (not isinstance(paths, list) or not paths
+            or not all(isinstance(path, str) and path for path in paths)
+            or len(paths) != len(set(paths))):
+        raise InvalidAttempt("source_proven_missing requires distinct checked_source_paths")
+    source_paths = {ref["path"] for ref, _ in resolved if ref["kind"] == "source"}
+    # _runtime_refs has already verified each original path, hash and exact quote.
+    if work is None or set(paths) != source_paths:
+        raise InvalidAttempt("source_proven_missing requires verified original source quotes for every checked path")
+
+
+def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path | None = None,
+                     *, blocked_cases=None):
     """Aggregate cases -> atoms -> original parents, retaining all fixed diagnostics."""
-    check_coverage(plan, specification)
+    check_coverage(plan, specification, blocked_cases=blocked_cases)
     if verdict.get("valid") is not True:
         raise InvalidAttempt(verdict.get("issues", ["judge rejected attempt"]))
     raw = verdict.get("scenarios")
@@ -478,12 +737,17 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
             refs = deepcopy(raw_check.get("evidence_refs", []))
             resolved = _runtime_refs(refs, records[scenario.id], work,
                                      allow_navigation=bindings[key].trigger_phase == "navigation")
-            if scenario.missing_reason:
-                status, unknown_reason = "FAIL", None
-                reasoning = "Source-grounded missing feature: " + scenario.missing_reason + ". " + reasoning
+            failure_basis = raw_check.get("failure_basis")
+            if failure_basis is not None and failure_basis != "source_proven_missing":
+                raise InvalidAttempt("unsupported atomic failure_basis")
+            if failure_basis == "source_proven_missing":
+                _validate_source_proven_missing(raw_check, resolved, work)
+            elif raw_check.get("missing_feature_evidence") is not None:
+                raise InvalidAttempt("missing_feature_evidence requires failure_basis=source_proven_missing")
             elif status != "UNKNOWN":
                 gap = _evidence_gap(atom, resolved, status, raw_check.get("temporal_evidence"),
-                                    binding=bindings[key], navigation=records[scenario.id].get("navigation"))
+                                    binding=bindings[key], navigation=records[scenario.id].get("navigation"),
+                                    evidence_route=raw_check.get('evidence_route'))
                 if gap:
                     raise InvalidAttempt(f"{scenario.id}/{key[0]}/{key[1]}: unsupported {status}: {gap}")
             observed_status = status
@@ -492,10 +756,11 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                                   for p in bindings[key].prerequisites]
             dependencies = ([scene_status[dep] for dep in scenario.depends_on]
                             + [p["status"] for p in prerequisite_cases])
-            if "FAIL" in dependencies:
+            independent = specification.get('assurance_mode') == 'advisory_audit'
+            if not independent and "FAIL" in dependencies:
                 status, unknown_reason = "FAIL", None
                 reasoning = "Necessary tested prerequisite failed. " + reasoning
-            elif status != "FAIL" and "UNKNOWN" in dependencies:
+            elif not independent and status != "FAIL" and "UNKNOWN" in dependencies:
                 status, unknown_reason = "UNKNOWN", "unknown_prerequisite"
                 reasoning = "Necessary tested prerequisite is unknown. " + reasoning
             diagnostic = {"id": f"{key[0]}/{key[1]}", "scenario_id": scenario.id,
@@ -508,6 +773,7 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                           "evidence_refs": [{"scenario_id": scenario.id, **ref} for ref in refs]}
             if dependencies:
                 diagnostic.update(observed_status=observed_status,
+                                  dependency_policy=('own_evidence' if independent else 'legacy_propagation'),
                                   prerequisite_cases=prerequisite_cases,
                                   prerequisite_scenarios=[{"id": dep, "status": scene_status[dep]}
                                                          for dep in scenario.depends_on])
@@ -517,6 +783,11 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                 diagnostic["console_error_attributions"] = deepcopy(console_attributions)
             if raw_check.get("temporal_evidence") is not None:
                 diagnostic["temporal_evidence"] = deepcopy(raw_check["temporal_evidence"])
+            if raw_check.get('evidence_route') is not None:
+                diagnostic['evidence_route'] = raw_check['evidence_route']
+            if failure_basis is not None:
+                diagnostic.update(failure_basis=failure_basis,
+                                  missing_feature_evidence=deepcopy(raw_check["missing_feature_evidence"]))
             parts.append(diagnostic)
             case_status[key] = status
         diagnostics.extend(parts)
@@ -542,6 +813,17 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                             "reasoning": "Builder-declared infeasible native route "
                                          "(arbitration pending): " + unplanned.reason,
                             "evidence_refs": []})
+    for blocked in blocked_cases or []:
+        ref = manifest[blocked["atom_id"], blocked["case_id"]]
+        diagnostics.append({"id": f"{blocked['atom_id']}/{blocked['case_id']}",
+                            "scenario_id": blocked.get("scenario_id"), "criterion_id": ref["criterion_id"],
+                            "atom_id": blocked["atom_id"], "case_id": blocked["case_id"],
+                            "case_text": ref["case_text"], "dimension": ref["atom"]["dimension"],
+                            "category": ref["atom"]["category"], "role": ref["atom"]["role"],
+                            "status": "BLOCKED_ADAPTER", "cause": "evaluator_error",
+                            "unknown_reason": None,
+                            "reasoning": "Not executed: unsafe/invalid evaluator adapter was withheld. " + blocked["reason"],
+                            "evidence_refs": []})
     results = []
     spec_parents = {parent["criterion_id"] for parent in specification["detailed_rubrics"]["rubrics"]}
     for criterion in criteria:
@@ -565,9 +847,12 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
             atoms.append({"atom_id": atom_id, "status": _status(cases),
                           "dimension": cases[0]["dimension"], "category": cases[0]["category"],
                           "role": cases[0]["role"], "cases": cases})
+        adapter_blocked = status == "BLOCKED_ADAPTER"
         results.append({"criterion_id": criterion["id"], "passed": status == "PASS",
-                        "evidence_type": "undiscover" if status == "UNKNOWN" else "scene_harness",
-                        "failure_category": "none" if status == "PASS" else "incomplete",
+                        "evidence_type": ("spec_unavailable" if adapter_blocked else
+                                          "undiscover" if status == "UNKNOWN" else "scene_harness"),
+                        "failure_category": "evaluator_error" if adapter_blocked else "none" if status == "PASS" else "incomplete",
                         "judge_reasoning": "\n".join(f"{p['id']} [{p['status']}]: {p['reasoning']}" for p in parts),
-                        "scene_status": status, "diagnostics": parts, "atoms": atoms})
+                        "scene_status": "EVALUATION_BLOCKED" if adapter_blocked else status,
+                        "diagnostics": parts, "atoms": atoms})
     return results

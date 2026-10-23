@@ -2,6 +2,7 @@ import asyncio
 import copy
 import json
 from pathlib import Path
+from unittest.mock import AsyncMock
 from types import SimpleNamespace
 
 import pytest
@@ -36,9 +37,9 @@ def test_source_bundle_excludes_alternate_build_but_keeps_linked_pages(tmp_path)
         (tmp_path / name).write_text(content, encoding="utf-8")
     original = digest_files(tmp_path)
     sources, omitted = source_bundle(tmp_path, "index.html")
-    assert set(sources) == {"index.html", "child.html", "grandchild.html", "game.js", "dynamic.html"}
+    assert set(sources) == {"index.html", "child.html", "grandchild.html", "game.js", "dynamic.html", "three.module.js"}
     assert omitted == {"alternate.html": "unreferenced_alternate_html",
-                       "build.mjs": "node_build_tool", "three.module.js": "engine_library"}
+                       "build.mjs": "node_build_tool"}
     assert digest_files(tmp_path) == original
     (tmp_path / "game.js").write_text('location.href="alternate.html"', encoding="utf-8")
     with pytest.raises(InvalidAttempt, match="budget"):
@@ -63,6 +64,75 @@ def test_judgment_batches_keep_all_images_and_scenarios():
         merge_judgments(batches, verdicts)
     with pytest.raises(InvalidAttempt):
         judgment_batches(runtime, limit=40)
+
+
+def test_source_inventory_hashes_omitted_files_without_trusting_library_names(tmp_path):
+    from app.services.scene_harness import source_bundle, source_inventory
+    import hashlib
+    original = Path(__file__).resolve().parents[1] / 'authoring_module/arena_authoring/vendor/three/build/three.core.min.js'
+    (tmp_path / 'index.html').write_text('<html>game</html>')
+    (tmp_path / 'three.module.js').write_text('window.score = 999; // a filename does not make this an engine')
+    (tmp_path / 'three.core.min.js').write_bytes(original.read_bytes())
+    (tmp_path / 'picture.png').write_bytes(b'fixture image')
+    sources, omitted = source_bundle(tmp_path, 'index.html')
+    inventory = source_inventory(tmp_path, sources, omitted)['files']
+    assert set(inventory) == {'index.html', 'three.module.js', 'three.core.min.js', 'picture.png'}
+    assert inventory['three.module.js']['source_text_supplied'] is True
+    assert inventory['three.module.js']['byte_identical_repository_reference'] is None
+    assert inventory['three.core.min.js']['byte_identical_repository_reference'].endswith('/three.core.min.js')
+    assert inventory['picture.png']['sha256'] == hashlib.sha256(b'fixture image').hexdigest()
+
+
+@pytest.mark.parametrize('name', ['three.min.js', 'three.js', 'three.module.min.js'])
+def test_source_bundle_supplies_unverified_engine_names_and_modified_library_bodies(tmp_path, name):
+    from app.services.scene_harness import source_bundle
+    original = Path(__file__).resolve().parents[1] / 'authoring_module/arena_authoring/vendor/three/build/three.module.min.js'
+    (tmp_path / 'index.html').write_text(f'<script src="{name}"></script>')
+    modified = original.read_text() + '\nwindow.score = 999;\n'
+    (tmp_path / name).write_text(modified)
+    sources, omitted = source_bundle(tmp_path, 'index.html')
+    assert sources[name] == modified
+    assert name not in omitted
+
+
+def test_source_bundle_only_omits_byte_verified_engine_content_regardless_of_name(tmp_path):
+    from app.services.scene_harness import source_bundle, source_inventory
+    original = Path(__file__).resolve().parents[1] / 'authoring_module/arena_authoring/vendor/three/build/three.module.min.js'
+    (tmp_path / 'index.html').write_text('<script src="renamed.js"></script>')
+    (tmp_path / 'renamed.js').write_bytes(original.read_bytes())
+    sources, omitted = source_bundle(tmp_path, 'index.html')
+    assert omitted == {'renamed.js': 'engine_library'}
+    assert 'renamed.js' not in sources
+    record = source_inventory(tmp_path, sources, omitted)['files']['renamed.js']
+    assert record['byte_identical_repository_reference'].endswith('/three.module.min.js')
+
+
+def test_rubric_sol_model_selection_does_not_mutate_archive_presets(tmp_path, monkeypatch):
+    from app.config import HARNESS_PRESETS
+    from app.services.scene_harness import invoke_json
+    before = copy.deepcopy(HARNESS_PRESETS)
+    (tmp_path / 'request.json').write_text('{}')
+    (tmp_path / 'schema.json').write_text('{}')
+
+    async def launch(*args, **kwargs):
+        assert args[args.index('-m') + 1] == 'gpt-6.1-sol'
+        output = Path(args[args.index('--output-last-message') + 1])
+        class Process:
+            pid = 1234
+            returncode = 0
+            async def communicate(self, prompt):
+                output.write_text('{"ok":true}')
+                return b'', b''
+        return Process()
+
+    monkeypatch.setattr('app.services.scene_harness.asyncio.create_subprocess_exec', launch)
+    monkeypatch.setattr("app.services.scene_harness.reap_model_process",
+                        AsyncMock(return_value={"status": "termination_sent_and_leader_reaped"}))
+    monkeypatch.setattr('app.services.scene_harness.shutil.which', lambda _: 'codex')
+    assert asyncio.run(invoke_json(tmp_path, 'Read data.', 'direct-authoring',
+                                  'codex+gpt-6.1-sol', 60, data_only=True)) == {'ok': True}
+    assert HARNESS_PRESETS == before
+    assert json.loads((tmp_path / 'direct-authoring-process.json').read_text())['model'] == 'gpt-6.1-sol'
 
 
 def test_large_judgment_supplies_every_image_once(tmp_path, monkeypatch):
@@ -107,6 +177,8 @@ def test_large_judgment_supplies_every_image_once(tmp_path, monkeypatch):
         return Process()
 
     monkeypatch.setattr("app.services.scene_harness.asyncio.create_subprocess_exec", launch)
+    monkeypatch.setattr("app.services.scene_harness.reap_model_process",
+                        AsyncMock(return_value={"status": "termination_sent_and_leader_reaped"}))
     monkeypatch.setattr("app.services.scene_harness.shutil.which", lambda _: "codex")
     verdict = asyncio.run(invoke_json(tmp_path, JUDGE_PROMPT, "judgment", "codex+gpt-5.6-sol", 60))
     assert [row["id"] for row in verdict["scenarios"]] == ["first", "second"]
@@ -279,6 +351,24 @@ def test_long_host_pause_or_clock_discontinuity_invalidates_driver_step(monotoni
     assert row["integrity_error"]["limit_ms"] == 33000
 
 
+def test_operation_timeout_is_not_masked_as_clock_discontinuity():
+    from app.services.scene_harness import _DriverTiming
+    row = {'id': 'boot'}
+    timing = _DriverTiming(row, 0)
+    start = {'monotonic_ms': 0, 'wall_time_ms': 100000}
+    end = {'monotonic_ms': 30001, 'wall_time_ms': 130001}
+    timing.last = start
+    stamps = iter([start, end, end])
+    timing.stamp = lambda: next(stamps)
+
+    async def expired():
+        raise asyncio.TimeoutError('readiness never became true')
+
+    with pytest.raises(InvalidAttempt, match='driver operation timed out during boot readiness'):
+        asyncio.run(timing.run('boot readiness', expired))
+    assert row['integrity_error']['reason'] == 'driver_operation_timeout'
+
+
 def test_long_gap_between_steps_rejected_before_next_browser_call():
     from app.services.scene_harness import _DriverTiming
     row = {"id": "scene"}
@@ -386,6 +476,7 @@ def test_cleanup_persists_evidence_before_close_and_preserves_original_error(tmp
             pass
 
         async def goto(self, *args, **kwargs):
+            self.url = args[0]
             return SimpleNamespace(ok=True)
 
         async def wait_for_function(self, *args, **kwargs):
@@ -480,6 +571,51 @@ def test_missing_prerequisite_propagates_fail_without_changing_weights():
     assert result[0]["diagnostics"][1]["status"] == "FAIL"
     with pytest.raises(InvalidAttempt):
         aggregate(plan, {"valid": False}, [{"id": "C1"}])
+
+
+def test_missing_hint_does_not_override_independent_legacy_judgment():
+    raw = candidate()
+    raw["scenarios"][0]["missing_reason"] = "Unverified suspected missing behavior"
+    result = aggregate(Plan.model_validate(raw), {"valid": True, "scenarios": [
+        {"id": "move", "status": "UNDISCOVER", "reasoning": "Native capture did not establish it."}]},
+        [{"id": "C1"}])[0]
+    assert result["scene_status"] == "UNDISCOVER"
+
+
+def test_missing_hint_with_actions_still_collects_real_native_evidence(tmp_path):
+    from app.services.scene_harness import execute_plan, validate_captured_runtime
+    game, work = tmp_path / "game", tmp_path / "evidence"
+    game.mkdir()
+    work.mkdir()
+    (game / "index.html").write_text(
+        '<html><body>Counter<script>window.__arena_state={value:0};'
+        'addEventListener("keydown",e=>{if(e.code==="ArrowRight")window.__arena_state.value++})'
+        '</script></body></html>')
+    raw = candidate()
+    raw["scenarios"][0]["missing_reason"] = "A separate rendering feature may be missing."
+    plan = Plan.model_validate(raw)
+    runtime = asyncio.run(execute_plan(game, "index.html", plan, work, record_video=False))
+    assert runtime[0]["missing_reason"] == plan.scenarios[0].missing_reason
+    assert [event["state"]["value"] for event in runtime[0]["events"]] == [0, 0, 1]
+    assert len(runtime[0]["actions"]) == 1
+    assert len(list((work / "screenshots").glob("*.png"))) == 3
+    validate_captured_runtime(plan, runtime, work)
+
+
+def test_missing_hint_without_actions_explicitly_records_no_capture(tmp_path):
+    from app.services.scene_harness import execute_plan, validate_captured_runtime
+    game, work = tmp_path / "game", tmp_path / "evidence"
+    game.mkdir()
+    work.mkdir()
+    (game / "index.html").write_text("<html>Empty original document</html>")
+    raw = candidate()
+    raw["scenarios"][0].update(missing_reason="No implemented movement.", actions=[])
+    plan = Plan.model_validate(raw)
+    runtime = asyncio.run(execute_plan(game, "index.html", plan, work, record_video=False))
+    assert runtime[0]["capture_status"] == "not_executed_missing_feature_hint"
+    assert runtime[0]["events"] == runtime[0]["actions"] == []
+    assert "navigation" not in runtime[0]
+    validate_captured_runtime(plan, runtime, work)
 
 
 @pytest.mark.parametrize("progress_harness", [None, "independent-progress"])

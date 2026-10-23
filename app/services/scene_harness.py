@@ -13,7 +13,6 @@ import json
 import math
 import os
 import re
-import signal
 import shutil
 import sys
 import threading
@@ -31,6 +30,13 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.config import browser_launch_args, get_harness_spec
 from app.services.folder_eval import snapshot, web_files
 from app.services.scoring import JudgeUnmeasurable
+from app.services.scene_syntax import check_inserted_javascript
+from app.services.scene_payload import compact_judgment_material, scope_judgment_material
+from app.services.scene_model_process import finish_cleanup, reap_model_process, start_model_process
+from app.services.frame_state_observer import (
+    FRAME_STATE_JS, SOURCE_SHA256 as FRAME_STATE_SOURCE_SHA256,
+    captured_frames, validate_capture as validate_frame_capture, validate_paths as validate_frame_paths,
+)
 
 
 class InvalidAttempt(JudgeUnmeasurable):
@@ -108,6 +114,7 @@ class Scenario(StrictModel):
     source_evidence: list[str] = Field(min_length=1)
     # Atomic subclaims are diagnostics; parent rubric IDs/weights never change.
     dimension: str = "behavior"
+    transport: Literal['http', 'file'] = 'http'
     depends_on: list[str] = Field(default_factory=list)
     boot_js: str = "true"
     prepare_js: str = "null"
@@ -117,11 +124,13 @@ class Scenario(StrictModel):
         default=None, min_length=1,
         description="Optional read-only expression for intermediate state samples. Defaults to observe_js. Preserve every field needed by sampled temporal checks; full event observations still use observe_js.")
     actions: list[Action] = Field(default_factory=list, max_length=60)
-    missing_reason: str = ""
+    missing_reason: str = Field(default="", description="Unverified source-grounded missing-feature hint, not a verdict. Actions still execute; no-action hints collect no runtime evidence.")
     atomic_checks: list[AtomicCheck] = Field(default_factory=list)
     sample_interval_ms: int = Field(
         default=0, ge=0, le=1000,
         description="0 disables sampling; enabled sampling must be 50..1000 ms (1..49 is invalid). Read-only state samples during hold/wait, not per-frame capture.")
+    frame_state_paths: list[str] = Field(default_factory=list, max_length=64,
+        description="Opt-in fixed read-only window.__arena_state data paths, observed at page rAF callback boundaries during hold/wait. No arbitrary expression, image, physics-substep, or render-completion coverage. Mutually exclusive with sample_interval_ms.")
 
     @model_validator(mode="after")
     def sampling_interval(self):
@@ -129,6 +138,10 @@ class Scenario(StrictModel):
             raise ValueError("sample_interval_ms must be 0 or at least 50")
         if self.sample_observe_js is not None and not self.sample_interval_ms:
             raise ValueError("sample_observe_js requires enabled state sampling")
+        if self.frame_state_paths:
+            validate_frame_paths(self.frame_state_paths)
+            if self.sample_interval_ms:
+                raise ValueError("frame_state_paths and sample_interval_ms are alternative observation modes")
         return self
 
 
@@ -149,14 +162,14 @@ class Plan(StrictModel):
     # driving competence). Declared cases become UNKNOWN diagnostics, never FAIL.
     unplannable: list[UnplannableCase] = Field(default_factory=list)
 
-    def check_coverage(self, criteria, rubric_specification=None):
+    def check_coverage(self, criteria, rubric_specification=None, *, blocked_cases=None):
         ids = [s.id for s in self.scenarios]
         declared = {c["id"] for c in criteria}
         if self.version != 1 or len(set(ids)) != len(ids):
             raise InvalidAttempt("unsupported plan or duplicate scenario IDs")
         if rubric_specification is not None:
             from app.services.atomic_scene import check_coverage
-            check_coverage(self, rubric_specification)
+            check_coverage(self, rubric_specification, blocked_cases=blocked_cases)
         elif {s.criterion_id for s in self.scenarios} != declared:
             raise InvalidAttempt("plan must cover exactly the declared rubric IDs")
         seen = set()
@@ -262,6 +275,9 @@ Do not require CUA to replay an entire past history just to allow a local fixtur
 Missing necessary prerequisites mean downstream
 FAIL, not local PASS. If a feature truly has no implementation, use missing_reason with
 precise source evidence (not merely inability to find a variable), no fabricated fixture.
+This is an unverified hint, not a verdict. Keep feasible native actions to capture the
+original game and unaffected checks; declared actions still execute. No-action hints
+produce no runtime capture and do not prove any check failed.
 If you cannot construct a valid adapter, say so; an invalid attempt must be retried, never
 scored as game failure. Existing attempt errors in request.json are repair feedback.
 Keep scenarios short, reproducible and evidential. Never assert a result from a snapshot
@@ -350,6 +366,17 @@ def merge_judgments(batches, judgments):
     return merged
 
 
+def _engine_library_references():
+    repo = Path(__file__).resolve().parents[2]
+    references = {}
+    for name in ('three.module.min.js', 'three.core.min.js'):
+        relative = 'authoring_module/arena_authoring/vendor/three/build/' + name
+        reference = repo / relative
+        if reference.is_file():
+            references[hashlib.sha256(reference.read_bytes()).hexdigest()] = relative
+    return references
+
+
 def source_bundle(source_dir: Path, entry: str):
     """Keep browser source, excluding unreferenced alternate entrypoints and Node tools.
 
@@ -360,11 +387,12 @@ def source_bundle(source_dir: Path, entry: str):
     code_files = [p for p in web_files(source_dir)
                   if p.suffix.lower() in {".html", ".htm", ".js", ".mjs", ".css"}
                   and p.is_relative_to(entry_path.parent)]
-    vendor_names = {"three.min.js", "three.module.min.js", "three.core.min.js", "three.js", "three.module.js"}
+    verified_engines = _engine_library_references()
     omitted, sources = {}, {}
     for path in code_files:
         name = path.relative_to(source_dir).as_posix()
-        if path.name in vendor_names:
+        content = path.read_bytes()
+        if hashlib.sha256(content).hexdigest() in verified_engines:
             omitted[name] = "engine_library"
             continue
         content = path.read_text(encoding="utf-8")
@@ -390,17 +418,45 @@ def source_bundle(source_dir: Path, entry: str):
     return {p.relative_to(source_dir).as_posix(): sources[p] for p in sorted(included)}, omitted
 
 
+def source_inventory(source_dir: Path, sources, omitted):
+    """Describe the complete runnable snapshot; filenames confer no library trust."""
+    references = _engine_library_references()
+    rows = {}
+    for path in web_files(source_dir):
+        name = path.relative_to(source_dir).as_posix()
+        with path.open('rb') as handle:
+            digest = hashlib.file_digest(handle, 'sha256').hexdigest()
+        rows[name] = {'sha256': digest, 'bytes': path.stat().st_size,
+                      'source_text_supplied': name in sources,
+                      'omission': omitted.get(name) if name in omitted else
+                                  None if name in sources else 'outside_text_bundle',
+                      'byte_identical_repository_reference': references.get(digest)}
+    return {'scope': 'All web_files in the original runnable snapshot; not a creation/ownership ledger '
+                     'or the complete archive (non-web instructions and packaging files are outside this scope).',
+            'policy': 'An engine_library omission requires byte equality with a bundled repository engine. '
+                      'Only byte_identical_repository_reference identifies equality with the named repository file. '
+                      'Hashes do not prove that code was inspected, used, unmodified at runtime, runner-owned, '
+                      'or that gameplay passes. Use archived workspace_context for delivery interpretation; '
+                      'check actual references and game bindings. Do not fabricate source quotes for omitted bodies. '
+                      'Unused preinstalled files alone do not prove an extra game implementation dependency.',
+            'files': rows}
+
+
 async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeout: int,
                       scenario_ids=None, *, data_only=False, data_images=None):
     """Pure model worker: supply source/evidence as data; no shell access needed."""
     spec = get_harness_spec(harness_id)
-    if not spec or spec.binary != "codex":
+    # Rubric-only selection: do not change global archive execution presets.
+    if harness_id == 'codex+gpt-6.1-sol':
+        model = 'gpt-6.1-sol'
+    elif spec and spec.binary == 'codex':
+        args = list(spec.args_template)
+        model = args[args.index('-m') + 1]
+    else:
         raise JudgeUnmeasurable("binary_missing", "Scene harness currently requires a Codex judge preset")
     binary = shutil.which("codex")
     if not binary:
         raise JudgeUnmeasurable("binary_missing", "codex is not on PATH")
-    args = list(spec.args_template)
-    model = args[args.index("-m") + 1]
     output = work / f"{name}.json"
     request = json.loads((work / "request.json").read_text(encoding="utf-8"))
     judgment_call = name == "judgment" or scenario_ids is not None
@@ -420,6 +476,7 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
         sources, omitted = source_bundle(source_dir, request["entry"])
         material.update({
                 "driver_contract": {
+                    "transport": "Each scenario defaults to transport=http. Use transport=file only when the frozen criterion actually tests direct file:// opening; the host opens the disposable game entry by file URI without changing browser security flags or falling back to HTTP/assets. A successful HTTP run alone cannot prove file:// compatibility. Runtime records the transport and navigation URL. reload retains this transport. Original source evidence remains distinct from runtime navigation.",
                     "assets": "Serve the declared source root. Missing /assets/* URLs fall back only to the assets directory beside this checkpoint entry; existing root files take precedence. No assets are downloaded or substituted and no source files are changed. The runtime archives this policy in asset-serving.json.",
                     "ms": "Only hold and wait consume ms. click/press/move/key_down/key_up/mouse_down/mouse_up/wheel/reload ignore ms, even when the schema default is 200.",
                     "acquisition": "hold/wait may use until_js, a read-only boolean predicate on original live state. ms is then the maximum acquisition timeout, not a fixed duration. The host polls at most every 50 ms plus observation overhead, records condition_wait checks, and releases a held key immediately after satisfaction without a screenshot in between. Predicates must not write state or invoke tested behavior. A timeout invalidates the attempt; predicate satisfaction alone never proves a rubric result or rendered visibility. Inspect native state and captured images separately.",
@@ -427,13 +484,18 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
                     "input_budget": "The complete prompt including source, request, plan and runtime must fit 950000 characters. Return compact direct observations of contract-relevant live fields, avoiding repeated full mesh/model dumps. Plan sampling without weakening the contract. Already captured evidence and screenshots must not be trimmed to fit; unresolved continuous coverage remains UNKNOWN.",
                     "order": "For every action: perform input (hold/wait includes its delay), evaluate observe_js immediately, then await screenshot. Screenshot I/O adds unspecified real elapsed time before the next action; it is NOT a fixed 200 ms action delay.",
                     "video": "When recording is enabled, whole-scenario video is archived for replay. Raw video is NOT attached, decoded or viewable by build, review or judge models. Only attached screenshots provide rendered evidence; do not prescribe watching raw video as a repair. Use runtime timestamps and real game-state timers, not schema defaults, for timing.",
-                    "sampling": "Screenshots and observe_js observations are captured before/after preparation and after each action, with unspecified screenshot I/O gaps. sample_interval_ms=50..1000 adds read-only state samples during hold/wait; 0 disables sampling. Samples use sample_observe_js when specified, otherwise observe_js. The separate sample expression must retain all properties requiring intermediate coverage; rich event observations remain unchanged. Samples contain no images, are not synchronized to animation frames/runtime updates, and cannot cover every update. Only pre-existing native event/trajectory history can provide complete intervening records; adding hooks or per-frame logging is forbidden.",
+                    "sampling": "Screenshots and observe_js observations are captured before/after preparation and after each action, with unspecified screenshot I/O gaps. sample_interval_ms=50..1000 adds read-only state samples during hold/wait; 0 disables this mode. Samples use sample_observe_js when specified, otherwise observe_js. The separate sample expression must retain all properties requiring intermediate coverage; rich event observations remain unchanged. Samples contain no images, are not synchronized to animation frames/runtime updates, and cannot cover every update. No generated hooks or custom per-frame logging are permitted. The separate opt-in fixed frame_state_paths observer is documented below.",
+                    "frame_state_sampling": {"source_sha256": FRAME_STATE_SOURCE_SHA256,
+                        "contract": "frame_state_paths selects 1..64 own data paths BELOW window.__arena_state (e.g. phase, playerPosition.x); no arbitrary expression or getters. This mode is mutually exclusive with sample_interval_ms. A fixed host-owned private rAF closure observes selected JSON data during hold/wait only; no game state/API is patched. frame_collections records exact paths, fixed script hash, whole-sample hash, page clocks, visibility, truncation and gaps. Samples use page_clock.now_ms/raf_timestamp_ms for individual timing; their host observation bounds/t_ms enclose retrieval of the WHOLE collection, not individual frame dispatch. This is one observation per scheduled observer rAF callback, not a render-completion barrier, every game callback, every physics substep, screenshot or navigation coverage. Inspect actual interval, errors, gaps and callback ordering before a throughout/render_frame claim; do not infer between-callback behavior. Missing paths/getters/size overflow are evidence limitations, not healthy values. Legacy captures without this opt-in have no such coverage."},
                     "timing": "Host timestamps are monotonic_ms since this execute_plan began plus wall_time_ms (Unix epoch). navigation brackets page.goto. Each event capture brackets observation and screenshot separately; screenshot.page_clock_before/after are host-read performance.timeOrigin/now values bounding image acquisition. actions[].input_edges bracket acknowledged Playwright dispatch calls, NOT exact DOM-event execution timestamps. hold_duration_ms_bounds derives conservative key-down/up dispatch bounds. A driver step exceeding its requested wait plus 30 seconds, or a host clock discontinuity over 30 seconds, invalidates the attempt; this is an infrastructure limit, NOT a rubric tolerance.",
                     "errors": "errors[] retains Playwright pageerror strings; error_events[] records index, name, message, stack and host_received timestamps. error_collection covers uncaught page JavaScript exceptions. console_error_collection separately covers Playwright console messages whose type is error, with console_errors[] text, location and host_received timestamps. Both collectors start before navigation and end after tested actions, with completed flags. They do NOT cover all handled exceptions, network failures not surfaced on the console, every browser error or native game logs. Older captures may lack the console collector; judge only the exact scope actually recorded. Atomic event references may cite record=pageerror_collection or console_error_collection; record=navigation cites the original navigation only for a navigation-bound check.",
                 },
                 "omitted_engine_libraries": [p for p, reason in omitted.items() if reason == "engine_library"],
                 "omitted_source_files": omitted,
-                "source_files": sources})
+                "source_inventory": source_inventory(source_dir, sources, omitted),
+                "source_files": sources,
+                "source_file_sha256": {name: hashlib.sha256((work / 'source' / name).read_bytes()).hexdigest()
+                                       for name in sources}})
     filenames = ("schema.json",) if data_only else ("schema.json", "plan.json", "runtime.json", "interventions.json", "discovery.json")
     for filename in filenames:
         if (work / filename).is_file():
@@ -469,7 +531,8 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             rows = [row for row in material["runtime.json"] if row["id"] in ids]
             wanted = sorted({event["screenshot"] for row in rows for event in row.get("events", [])
                              if event.get("screenshot")})
-            scoped = {**material, "runtime.json": rows, "judgment_scope": ids, "screenshot_files": wanted}
+            scoped = {**scope_judgment_material(material, ids), "judgment_scope": ids, "screenshot_files": wanted}
+            scoped = compact_judgment_material(scoped)
             chars = len(prompt + data_note + batch_note) + len(json.dumps(scoped, ensure_ascii=False, separators=(",", ":")))
             capacity.append({"scenarios": ids, "prompt_chars": chars, "images": len(wanted)})
         write_json(work / "judgment-capacity.json", {"limit": 950_000, "batches": capacity})
@@ -513,14 +576,15 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             material["judgment_scope"] = scenario_ids
             # [probe-2026-10-10] Each judge call only returns its scoped scenarios;
             # ship only their runtime rows so one batch cannot exceed the input budget.
-            material["runtime.json"] = [row for row in material["runtime.json"]
-                                        if row["id"] in set(scenario_ids)]
+            material = scope_judgment_material(material, scenario_ids)
             prompt += batch_note
         if len(images) > 100:
             raise InvalidAttempt("split evaluation: more than 100 judgment images")
         material["screenshot_files"] = [p.relative_to(work).as_posix() for p in images]
         for image in images:
             image_args.extend(["--image", str(image.resolve())])
+    if judgment_call:
+        material = compact_judgment_material(material)
     prompt += json.dumps(material, ensure_ascii=False, separators=(",", ":"))
     if len(prompt) > 950_000:
         raise InvalidAttempt("source/evidence bundle exceeds the model input character budget")
@@ -563,45 +627,58 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
                          "-c", 'model_providers.arena_env.requires_openai_auth=true']
     # Redirect output to disk so a timeout or worker exit cannot discard diagnostics.
     with log_path.open("wb") as log:
-        proc = await asyncio.create_subprocess_exec(
-            binary, "exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check",
-            "--sandbox", "read-only", "-m", model, "-c", 'model_reasoning_effort="medium"',
-            *provider_args,
-            "--output-last-message", str(output.resolve()), *image_args, "-",
-            cwd=str(work.resolve()), stdin=asyncio.subprocess.PIPE,
-            stdout=log, stderr=asyncio.subprocess.STDOUT,
-            start_new_session=os.name == "posix")
-        process_record = {"pid": proc.pid, "started_unix": time.time(), "timeout_seconds": timeout,
-                          "model": model, "reasoning_effort": "medium", "status": "running"}
+        process_record = {"started_unix": time.time(), "timeout_seconds": timeout,
+                          "model": model, "reasoning_effort": "medium", "status": "starting",
+                          "process_scope": "windows_job" if os.name == "nt" else "posix_process_group"}
+        write_json(work / f"{name}-process.json", process_record)
+        try:
+            tree = await start_model_process(
+                binary, "exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check",
+                "--sandbox", "read-only", "-m", model, "-c", 'model_reasoning_effort="medium"',
+                *provider_args,
+                "--output-last-message", str(output.resolve()), *image_args, "-",
+                cwd=str(work.resolve()), stdin=asyncio.subprocess.PIPE,
+                stdout=log, stderr=asyncio.subprocess.STDOUT)
+        except BaseException as error:
+            process_record.update(status="cancelled" if isinstance(error, asyncio.CancelledError) else "launch_failed",
+                                  error=f"{type(error).__name__}: {error}", finished_unix=time.time())
+            if getattr(error, "__notes__", None):
+                process_record["cleanup_notes"] = error.__notes__
+            write_json(work / f"{name}-process.json", process_record)
+            raise
+        proc = tree.process
+        process_record.update(pid=proc.pid, status="running")
         write_json(work / f"{name}-process.json", process_record)
         try:
             await asyncio.wait_for(proc.communicate(prompt.encode()), timeout)
         except (asyncio.TimeoutError, asyncio.CancelledError) as error:
             process_record["status"] = "timeout" if isinstance(error, asyncio.TimeoutError) else "cancelled"
-            if os.name == "posix":
-                # Codex's launcher spawns the native CLI. Killing only the
-                # launcher leaves it retrying and writing after this attempt.
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                except OSError:
-                    if proc.returncode is None:
-                        proc.kill()
-            elif proc.returncode is None:
-                proc.kill()
-            try:
-                await asyncio.wait_for(proc.wait(), 10)
-            except asyncio.TimeoutError:
-                process_record["process_exit_timeout"] = True
+            process_record["process_tree_cleanup"] = await reap_model_process(tree)
             if isinstance(error, asyncio.TimeoutError):
                 raise TimeoutError(f"{name} model call timed out after {timeout}s; see {log_path.name}") from error
             raise
         finally:
+            cleanup_cancelled = False
+            if "process_tree_cleanup" not in process_record:
+                # A successful wrapper can leave native children behind too.
+                # Preserve cancellation arriving here without abandoning cleanup.
+                cleanup_task = asyncio.create_task(reap_model_process(tree))
+                try:
+                    process_record["process_tree_cleanup"] = await asyncio.shield(cleanup_task)
+                except asyncio.CancelledError:
+                    process_record["status"] = "cancelled"
+                    cleanup_cancelled = True
+                    process_record["process_tree_cleanup"] = await finish_cleanup(cleanup_task)
             if process_record["status"] == "running":
-                process_record["status"] = "completed" if proc.returncode == 0 else "failed"
+                process_record["status"] = ("cleanup_failed"
+                    if process_record["process_tree_cleanup"]["status"] == "cleanup_failed"
+                    else "completed" if proc.returncode == 0 else "failed")
             process_record.update(returncode=proc.returncode, finished_unix=time.time())
             write_json(work / f"{name}-process.json", process_record)
+            if cleanup_cancelled:
+                raise asyncio.CancelledError
+    if process_record["status"] == "cleanup_failed":
+        raise JudgeUnmeasurable("process_cleanup", process_record["process_tree_cleanup"]["error"])
     if proc.returncode or not output.is_file():
         from app.services.scoring import detect_infra_failure
         tail = log_path.read_text(encoding="utf-8", errors="replace")[-3000:]
@@ -699,8 +776,10 @@ class _DriverTiming:
         self.last = start
         self.check(previous, start, "between driver steps")
         interval = {"host_start": start}
+        completed = False
         try:
             value = await asyncio.wait_for(invoke(), timeout=limit_ms / 1000)
+            completed = True
         except asyncio.TimeoutError as error:
             self.row["integrity_error"] = {
                 "operation": operation, "host_start": start, "host_end": self.stamp(),
@@ -710,7 +789,10 @@ class _DriverTiming:
             end = self.stamp()
             interval["host_end"] = end
             self.last = end
-            self.check(start, end, operation, limit_ms)
+            # A failed operation already invalidates the attempt. Do not replace
+            # its actual timeout/JavaScript error with a secondary elapsed-time error.
+            if completed:
+                self.check(start, end, operation, limit_ms)
         return value, interval
 
 
@@ -796,7 +878,8 @@ async def perform_action(page, action: Action, *, timing=None, record=None, wait
         if record is not None and timing:
             edge = record["input_edges"][-1]
             navigation.update(host_before=edge["host_start"], host_after=edge["host_end"])
-        if not response or not response.ok:
+        if ((response is None and not getattr(page, 'url', '').startswith('file://'))
+                or (response is not None and not response.ok)):
             raise InvalidAttempt("reload did not load the game entry successfully")
         _, initialized = await reload_step(
             "reload initialization", lambda: page.wait_for_function(boot_js, timeout=30000))
@@ -841,6 +924,8 @@ def validate_captured_runtime(plan, runtime, work, record_video=False):
     for scenario, row in zip(plan.scenarios, runtime, strict=True):
         if row.get("criterion_id") != scenario.criterion_id or row.get("integrity_error") is not None:
             raise InvalidAttempt(f"{scenario.id}: runtime identity or capture integrity failed")
+        if row.get('transport', 'http') != scenario.transport:
+            raise InvalidAttempt(f"{scenario.id}: captured navigation transport changed")
         captured_checks = row.get("atomic_checks", [])
         # Older captures predate optional case prerequisites. Only the absent,
         # empty default is equivalent; never discard a recorded dependency.
@@ -850,9 +935,17 @@ def validate_captured_runtime(plan, runtime, work, record_video=False):
             raise InvalidAttempt(f"{scenario.id}: captured atom/case bindings changed")
         if row.get("sample_observe_js") != scenario.sample_observe_js:
             raise InvalidAttempt(f"{scenario.id}: captured sample observation expression changed")
-        if scenario.missing_reason:
-            if row.get("missing_reason") != scenario.missing_reason or row.get("events"):
+        if scenario.missing_reason and row.get("missing_reason") != scenario.missing_reason:
+            raise InvalidAttempt(f"{scenario.id}: missing-feature hint changed")
+        if scenario.missing_reason and not row.get("events"):
+            # Old attempts skipped even declared actions. Admit their empty records
+            # as unexecuted evidence, never as proof of either PASS or FAIL.
+            if row.get("actions", []) != [] or any(row.get(key) for key in (
+                    "navigation", "preparation", "samples", "frame_collections", "video",
+                    "error_collection", "console_error_collection")):
                 raise InvalidAttempt(f"{scenario.id}: missing-feature runtime changed")
+            if row.get("capture_status") == "not_executed_missing_feature_hint" and scenario.actions:
+                raise InvalidAttempt(f"{scenario.id}: missing-feature hint skipped declared actions")
             continue
         collection = row.get("error_collection", {})
         if collection.get("completed") is not True or collection.get("source") != "playwright.pageerror":
@@ -947,7 +1040,7 @@ def validate_captured_runtime(plan, runtime, work, record_video=False):
             if path in screenshots:
                 raise InvalidAttempt("duplicate captured screenshot reference")
             screenshots.add(path)
-        samples = row.get("samples", [] if not scenario.sample_interval_ms else None)
+        samples = row.get("samples", [] if not (scenario.sample_interval_ms or scenario.frame_state_paths) else None)
         if not isinstance(samples, list):
             raise InvalidAttempt(f"{scenario.id}: missing sample records")
         for sample in samples:
@@ -956,6 +1049,40 @@ def validate_captured_runtime(plan, runtime, work, record_video=False):
                     or not 0 <= index < len(actions) or scenario.actions[index].kind not in {"hold", "wait"}):
                 raise InvalidAttempt(f"{scenario.id}: invalid sampled observation")
             interval(sample.get("capture", {}).get("observation"))
+        if row.get("frame_state_paths", []) != scenario.frame_state_paths:
+            raise InvalidAttempt(f"{scenario.id}: frame observation paths changed")
+        if scenario.frame_state_paths:
+            observer_source = work / "frame-state-observer.js"
+            if not observer_source.is_file() or observer_source.read_text(encoding="utf-8") != FRAME_STATE_JS:
+                raise InvalidAttempt(f"{scenario.id}: fixed frame observer source is missing or changed")
+            collections = row.get("frame_collections")
+            expected_actions = [index for index, action in enumerate(scenario.actions)
+                                if action.kind in {"hold", "wait"}]
+            if (not isinstance(collections, list)
+                    or [c.get("action_index") for c in collections] != expected_actions):
+                raise InvalidAttempt(f"{scenario.id}: incomplete frame observation collections")
+            cursor = 0
+            for collection in collections:
+                start, end = collection.get("sample_start"), collection.get("sample_end")
+                if type(start) is not int or type(end) is not int or start != cursor or not start <= end <= len(samples):
+                    raise InvalidAttempt(f"{scenario.id}: frame observation sample ranges changed")
+                interval(collection.get("host_capture"))
+                frames = samples[start:end]
+                try:
+                    validate_frame_capture(collection, frames, scenario.frame_state_paths)
+                except (KeyError, TypeError, ValueError) as error:
+                    raise InvalidAttempt(f"{scenario.id}: invalid frame observation: {error}") from error
+                action_index = collection["action_index"]
+                origin = events[action_index + 2]["capture"]["screenshot"]["page_clock_before"]["time_origin_ms"]
+                if collection["time_origin_ms"] != origin or any(
+                        s["action_index"] != action_index or s["capture"]["observation"] != collection["host_capture"]
+                        for s in frames):
+                    raise InvalidAttempt(f"{scenario.id}: frame observation document/action/timing changed")
+                cursor = end
+            if cursor != len(samples):
+                raise InvalidAttempt(f"{scenario.id}: unbound frame observation samples")
+        elif "frame_collections" in row or any(s.get("source") == "page_raf_readonly_data_v1" for s in samples):
+            raise InvalidAttempt(f"{scenario.id}: frame observations were not explicitly enabled")
         if record_video:
             evidence_path(row.get("video", ""), "videos")
     if screenshots != {p.resolve() for p in (work / "screenshots").glob("*.png")}:
@@ -973,6 +1100,8 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
     """Replayable frozen scenarios; generated JS may prepare, never drive tested actions."""
     from playwright.async_api import async_playwright
 
+    if any(scenario.frame_state_paths for scenario in plan.scenarios):
+        (work / "frame-state-observer.js").write_text(FRAME_STATE_JS, encoding="utf-8")
     entry_directory = (root / entry).resolve().parent
     server = ThreadingHTTPServer(("127.0.0.1", 0), partial(
         QuietHandler, directory=str(root), entry_directory=str(entry_directory)))
@@ -1026,20 +1155,26 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
             try:
                 for scenario in plan.scenarios:
                     row = {"id": scenario.id, "criterion_id": scenario.criterion_id,
+                           "transport": scenario.transport,
                            "goal": scenario.goal, "tests": scenario.tests,
                            "forbidden": scenario.forbidden, "dimension": scenario.dimension,
                            "depends_on": scenario.depends_on, "events": [], "errors": [],
                            "actions": [], "error_events": []}
                     if scenario.atomic_checks:
                         row["atomic_checks"] = [check.model_dump() for check in scenario.atomic_checks]
-                    if scenario.sample_interval_ms:
+                    if scenario.sample_interval_ms or scenario.frame_state_paths:
                         row["samples"] = []
+                    if scenario.frame_state_paths:
+                        row["frame_state_paths"] = scenario.frame_state_paths
+                        row["frame_collections"] = []
                     if scenario.sample_observe_js is not None:
                         row["sample_observe_js"] = scenario.sample_observe_js
                     runtime.append(row)
                     if scenario.missing_reason:
                         row["missing_reason"] = scenario.missing_reason
-                        continue
+                        if not scenario.actions:
+                            row["capture_status"] = "not_executed_missing_feature_hint"
+                            continue
                     options = {"viewport": {"width": 1280, "height": 720}}
                     if record_video:
                         options.update(record_video_dir=str(work / "videos"),
@@ -1074,12 +1209,19 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                     video = page.video
                     pump = None
                     try:
+                        scenario_url = url
+                        if scenario.transport == 'file':
+                            entry_path = (root / entry).resolve()
+                            if not entry_path.is_relative_to(root.resolve()) or not entry_path.is_file():
+                                raise InvalidAttempt('file transport entry must be inside game root')
+                            scenario_url = entry_path.as_uri()
                         response, navigation = await timing.run(
-                            "navigation", lambda: page.goto(url, wait_until="load", timeout=60000), limit_ms=60000)
+                            "navigation", lambda: page.goto(scenario_url, wait_until="load", timeout=60000), limit_ms=60000)
                         row["navigation"] = {"host_before": navigation["host_start"],
-                                             "host_after": navigation["host_end"]}
-                        if not response or not response.ok:
-                            raise InvalidAttempt(f"game entry did not load: {url}")
+                                             "host_after": navigation["host_end"], 'url': page.url}
+                        if ((response is None and scenario.transport != 'file')
+                                or (response is not None and not response.ok)):
+                            raise InvalidAttempt(f"game entry did not load: {scenario_url}")
                         page_clock, _ = await timing.run("navigation clock", lambda: page.evaluate(PAGE_CLOCK_JS))
                         row["navigation"]["page_clock"] = page_clock
                         await timing.run("boot readiness", lambda: page.wait_for_function(scenario.boot_js, timeout=30000))
@@ -1143,6 +1285,10 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
 
                             action_record = {"action_index": action_index, "action": action.model_dump(), "input_edges": []}
                             row["actions"].append(action_record)
+                            frame_observer = None
+                            if scenario.frame_state_paths and action.kind in {"hold", "wait"}:
+                                frame_observer, frame_start = await timing.run("frame observer start",
+                                    lambda: page.evaluate_handle(FRAME_STATE_JS, scenario.frame_state_paths))
                             try:
                                 _, action_interval = await timing.run(
                                     "action", lambda: perform_action(
@@ -1167,6 +1313,19 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                                     f"{scenario.id}: action {action_index} ({action.kind}) acquisition timed out; "
                                     f"{diagnostic[:2500]}; no game result may be inferred. "
                                     "Full diagnostic is archived in runtime.json.") from error
+                            finally:
+                                if frame_observer is not None:
+                                    try:
+                                        observed, frame_stop = await timing.run("frame observer stop",
+                                            lambda: frame_observer.evaluate("observer => observer.stop()"))
+                                        frame_samples, frame_collection = captured_frames(observed, action_index,
+                                            {"host_start": frame_start["host_start"], "host_end": frame_stop["host_end"]})
+                                        frame_collection.update(paths=scenario.frame_state_paths,
+                                            sample_start=len(row["samples"]), sample_end=len(row["samples"]) + len(frame_samples))
+                                        row["samples"].extend(frame_samples)
+                                        row["frame_collections"].append(frame_collection)
+                                    finally:
+                                        await frame_observer.dispose()
                             action_record.update(action_interval)
                             await capture("action", action.model_dump(), action_index)
                         row["error_collection"]["completed"] = True
@@ -1218,7 +1377,7 @@ def aggregate(plan: Plan, verdict: dict, criteria: list[dict]):
         if row.get("status") not in {"PASS", "FAIL", "UNDISCOVER"} or not row.get("reasoning"):
             raise InvalidAttempt(f"invalid verdict: {s.id}")
         deps = [judgments[d]["status"] for d in s.depends_on]
-        if s.missing_reason or "FAIL" in deps:
+        if "FAIL" in deps:
             row.update(status="FAIL", reasoning="Necessary feature/prerequisite missing or failed. " + row["reasoning"])
         elif "UNDISCOVER" in deps:
             row.update(status="UNDISCOVER", reasoning="Prerequisite not discovered by CUA. " + row["reasoning"])
@@ -1237,13 +1396,32 @@ def aggregate(plan: Plan, verdict: dict, criteria: list[dict]):
 
 async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specification,
                                source_hashes, game_hashes, harness_id, progress_harness,
-                               timeout, model_call, number, emit):
+                               timeout, model_call, number, emit, max_judgment_attempts=None):
     """Shared judgment/publication artifacts for new captures and verified recovery."""
     from app.services.atomic_scene import aggregate_atomic, JUDGE_PROMPT as ATOMIC_JUDGE_PROMPT
     from app.services.rubric_specification import specification_hash
 
     atomic_mode = rubric_specification is not None
+    default_attempts = 3 if atomic_mode else 1
+    if max_judgment_attempts is None:
+        max_judgment_attempts = default_attempts
+    if type(max_judgment_attempts) is not int or not 1 <= max_judgment_attempts <= default_attempts:
+        raise ValueError(f"max_judgment_attempts must be an integer in 1..{default_attempts}")
     judge_prompt = ATOMIC_JUDGE_PROMPT if atomic_mode else JUDGE_PROMPT
+    blocked_cases = []
+    if atomic_mode and rubric_specification.get("assurance_mode") == "advisory_audit":
+        if (work / "blocked-adapter.json").is_file():
+            blocked_cases = json.loads((work / "blocked-adapter.json").read_text())["cases"]
+        audit = json.loads((work / "review.json").read_text())
+        judge_prompt += (
+            "\nADVISORY AUTHORING MODE: audit findings are diagnostics, not approval or game verdicts. "
+            "Judge only checks in the safe plan. Withheld adapter cases were NOT executed and are "
+            "host-recorded evaluator errors; do not create verdicts for them or invalidate safe scenes "
+            "merely because withheld cases have no evidence. Inspect source/specification/measurement "
+            "findings; genuine unresolved interpretation or insufficient evidence remains UNKNOWN, "
+            "never an invented threshold or automatic PASS/FAIL. Valid evidence of an actual violation "
+            "may still establish FAIL. New adapter/runtime mistakes still invalidate the attempt.\n"
+            + json.dumps({"scene_advisory_audit": audit}, ensure_ascii=False))
     metadata = ({"rubric_specification_sha256": specification_hash(rubric_specification)} if atomic_mode else {})
     recovery = None
     if (work / "recovery.json").is_file():
@@ -1259,6 +1437,8 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
     protected.extend(work / name for name in ("review-request.json", "cleanup.json") if (work / name).is_file())
     if recovery is not None:
         protected.append(work / "recovery.json")
+    if (work / "blocked-adapter.json").is_file():
+        protected.append(work / "blocked-adapter.json")
     protected.extend((work / "screenshots").glob("*.png"))
     hashes = {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in protected}
     image_paths = set((work / "screenshots").glob("*.png"))
@@ -1274,7 +1454,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
             raise InvalidAttempt("original artifact changed during evaluation")
 
     invocation_prompt = judge_prompt
-    for judgment_number in range(1, 4 if atomic_mode else 2):
+    for judgment_number in range(1, max_judgment_attempts + 1):
         check_integrity()
         archive = work / "judgment-attempts" / f"{judgment_number:03d}"
         archive.mkdir(parents=True)
@@ -1297,12 +1477,13 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         write_json(archive / "parsed-verdict.json", verdict)
         write_json(work / "judgment.json", verdict)
         try:
-            results = (aggregate_atomic(plan, verdict, criteria, rubric_specification, runtime, work)
+            results = (aggregate_atomic(plan, verdict, criteria, rubric_specification, runtime, work,
+                                        blocked_cases=blocked_cases)
                        if atomic_mode else aggregate(plan, verdict, criteria))
         except InvalidAttempt as error:
             check_integrity()
             write_json(archive / "validation-error.json", {"error": str(error)})
-            if not atomic_mode or verdict.get("valid") is not True or judgment_number == 3:
+            if not atomic_mode or verdict.get("valid") is not True or judgment_number == max_judgment_attempts:
                 raise
             invocation_prompt = judge_prompt + (
                 "\nThe previous judgment failed host validation. Independently review ALL checks and "
@@ -1340,6 +1521,7 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
     if recovery_interruption_record is not None and recovery_from is None:
         raise InvalidAttempt("an interruption record requires recovery_from")
     atomic_mode = rubric_specification is not None
+    advisory_mode = atomic_mode and rubric_specification.get("assurance_mode") == "advisory_audit"
     manifest, specification_metadata = [], {}
     build_prompt, review_prompt = BUILD_PROMPT, REVIEW_PROMPT
     if atomic_mode:
@@ -1353,6 +1535,12 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
         specification_metadata = {"rubric_specification_sha256": specification_hash(rubric_specification)}
         build_prompt += BUILD_RULES
         review_prompt += REVIEW_RULES
+        if advisory_mode:
+            build_prompt += ('\nADVISORY MODE OVERRIDE: if EVERY supplied case genuinely has no safe native '
+                'route, an empty scenarios array is allowed ONLY with a concrete per-case unplannable '
+                'declaration covering every case. Never invent a dummy scene or write tested outcomes. '
+                'Declarations remain pending route diagnosis, not evidence of bad game or bad rubric. '
+                'Inconvenience and an unanalyzed route are not infeasibility.\n')
     progress_harness = progress_harness or harness_id
     destination = destination.resolve()
     destination.mkdir(parents=True, exist_ok=True)
@@ -1397,7 +1585,8 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
                     continue
         except (OSError, ValueError, KeyError):
             continue
-    for number in range(1, max_attempts + 1):
+    attempt_budget = min(max_attempts, 2) if advisory_mode else max_attempts
+    for number in range(1, attempt_budget + 1):
         work = destination / f"attempt-{number}-{uuid.uuid4().hex[:8]}"
         work.mkdir()
         async def emit(action, detail):
@@ -1431,18 +1620,46 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
             plan.check_coverage(criteria, rubric_specification)
             write_json(work / "plan.json", plan.model_dump())
             await emit("scene_review", "Independent source/adapter intervention review")
-            review = ({"approved": True, "issues": [], "reasoning": "No executable atoms or interventions"}
-                      if atomic_mode and not manifest else
-                      await model_call(work, review_prompt, "review", progress_harness, timeout))
+            if advisory_mode:
+                from app.services.scene_advisory import (
+                    AUDIT_PROMPT, SceneAdvisoryAudit, adapter_findings, safe_subplan, validate_scene_audit,
+                )
+                from app.services.atomic_scene import EVIDENCE_CAPABILITIES, NATIVE_ROUTE_RULES
+                write_json(work / "schema.json", SceneAdvisoryAudit.model_json_schema())
+                review = ({"checked_scenario_ids": [], "bridge_safety": "inert",
+                           "bridge_reason": "No executable atoms or insertions", "issues": []}
+                          if not manifest else
+                          await model_call(work, AUDIT_PROMPT + EVIDENCE_CAPABILITIES + NATIVE_ROUTE_RULES,
+                                           "review", progress_harness, timeout))
+                audit = validate_scene_audit(review, plan)
+                write_json(work / "review.json", audit.model_dump(mode="json"))
+                check_request()
+                if adapter_findings(audit) and number < attempt_budget:
+                    raise InvalidAttempt("Advisory adapter repair required: " + json.dumps(review, ensure_ascii=False))
+                safe_plan, blocked = safe_subplan(plan, audit)
+                write_json(work / "candidate-plan.json", plan.model_dump())
+                write_json(work / "blocked-adapter.json", {"cause": "evaluator_error", "cases": blocked,
+                    "note": "Withheld by host before execution; not valid-test UNKNOWN, not a game failure"})
+                safe_plan.check_coverage(criteria, rubric_specification, blocked_cases=blocked)
+                plan = safe_plan
+                write_json(work / "plan.json", plan.model_dump())
+                write_json(work / "schema.json", Plan.model_json_schema())
+            else:
+                review = ({"approved": True, "issues": [], "reasoning": "No executable atoms or interventions"}
+                          if atomic_mode and not manifest else
+                          await model_call(work, review_prompt, "review", progress_harness, timeout))
             check_request()
             write_json(work / "review.json", review)
-            if review.get("approved") is not True:
+            if not advisory_mode and review.get("approved") is not True:
                 raise InvalidAttempt(review.get("issues", ["adapter review rejected"]))
             if digest_files(work / "source") != original_hashes:
                 raise InvalidAttempt("model modified the source copy")
             await asyncio.to_thread(snapshot, work / "source", web_files(work / "source"), work / "game")
             audit = apply_insertions(work / "game", plan)
             write_json(work / "interventions.json", audit)
+            syntax = await asyncio.to_thread(check_inserted_javascript,
+                work / 'source', work / 'game', [edit.path for edit in plan.insertions])
+            write_json(work / 'adapter-syntax.json', syntax)
             frozen = digest_files(work / "game")
             await emit("scene_execute", f"Executing {len(plan.scenarios)} frozen scenarios with evidence")
             runtime = await execute_plan(work / "game", entry, plan, work, record_video) if plan.scenarios else []
@@ -1463,4 +1680,4 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
             await emit("scene_invalid", f"Attempt discarded; existing results unchanged: {str(error)[:500]}")
             if isinstance(error, JudgeUnmeasurable) and not error.retryable:
                 raise
-    raise InvalidAttempt(f"{max_attempts} invalid attempts; no result updated. Last error: {feedback[-1]['error']}")
+    raise InvalidAttempt(f"{attempt_budget} invalid attempts; no result updated. Last error: {feedback[-1]['error']}")

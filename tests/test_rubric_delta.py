@@ -11,9 +11,9 @@ from test_rubric_revision_review import inputs, provider
 from test_rubric_specification import specification
 
 
-def fixture_spec(request, publication='full'):
+def fixture_spec(request, publication='full', harness='codex+gpt-6.1-sol'):
     spec = specification()
-    spec.update(input=request, publication=publication)
+    spec.update(input=request, publication=publication, harness=harness)
     spec['detailed_rubrics'] = {'checkpoint': request['checkpoint'], 'rubrics': [
         {'criterion_id': row['id'], 'original_text': row['text'], 'weight': row['weight'],
          'requirements': [], 'unresolved': [{'source_quote': row['text'], 'reason': 'Fixture unresolved scope'}], 'atoms': []}
@@ -64,18 +64,22 @@ def test_delta_preserves_history_weights_and_full_denominator(tmp_path):
 
 
 @pytest.mark.parametrize('publication', ['full', 'partial', 'failed'])
-def test_local_group_publication_never_becomes_full_checkpoint(tmp_path, publication):
+@pytest.mark.parametrize('selected_harness', [None, 'codex+gpt-6-astra'])
+def test_local_group_publication_never_becomes_full_checkpoint(tmp_path, publication, selected_harness):
     artifact, full = reviewed(tmp_path)
     calls = []
+    options = {} if selected_harness is None else {'harness': selected_harness}
+    expected_harness = selected_harness or 'codex+gpt-6.1-sol'
     async def decompose(request, output, **options):
         calls.append(request)
+        assert options['harness_id'] == expected_harness
         assert [p['id'] for p in request['rubrics']] == ['attack']
         assert request['history'] == full['history']
         output.mkdir()
         if publication == 'failed':
             raise RuntimeError('controlled split failure')
-        return fixture_spec(request, publication)
-    result = asyncio.run(decompose_delta(artifact, full, ['attack'], tmp_path / 'delta', decompose=decompose))
+        return fixture_spec(request, publication, harness=options['harness_id'])
+    result = asyncio.run(decompose_delta(artifact, full, ['attack'], tmp_path / 'delta', decompose=decompose, **options))
     assert result['complete_checkpoint_publication'] is False and result['formal_ranking_ready'] is False
     assert result['full_declared_parent_count'] == 2 and result['excluded_ids'] == ['reset']
     group = result['groups'][0]
@@ -100,8 +104,8 @@ def test_two_changed_parents_are_independent_small_groups_with_full_model_contex
         output.mkdir()
         work = output / 'attempt-01'; work.mkdir()
         (work / 'request.json').write_text(json.dumps(request))
-        await options['model_call'](work, 'split', 'decomposition', 'codex+gpt-6-astra', 900, data_only=True)
-        return fixture_spec(request)
+        await options['model_call'](work, 'split', 'decomposition', options['harness_id'], 900, data_only=True)
+        return fixture_spec(request, harness=options['harness_id'])
     result = asyncio.run(decompose_delta(artifact, full, ['reset', 'attack'], tmp_path / 'delta',
                                          group_size=1, decompose=decompose, model_call=provider))
     assert [r['selected_ids'] for r in result['groups']] == [['attack'], ['reset']]
@@ -119,8 +123,8 @@ def test_delta_provider_tampering_fails_group_and_preserves_other_group(tmp_path
     async def decompose(request, output, **options):
         output.mkdir(); work = output / 'attempt-01'; work.mkdir()
         (work / 'request.json').write_text(json.dumps(request))
-        await options['model_call'](work, 'split', 'decomposition', 'codex+gpt-6-astra', 900, data_only=True)
-        return fixture_spec(request)
+        await options['model_call'](work, 'split', 'decomposition', options['harness_id'], 900, data_only=True)
+        return fixture_spec(request, harness=options['harness_id'])
     result = asyncio.run(decompose_delta(artifact, full, ['attack', 'reset'], tmp_path / 'delta',
                                          decompose=decompose, model_call=model))
     assert [r['status'] for r in result['groups']] == ['DELTA_GROUP_FAILED', 'DELTA_GROUP_RETURNED']
@@ -153,3 +157,23 @@ def test_returned_specification_requires_exact_input_and_independent_review(tmp_
     result = asyncio.run(decompose_delta(artifact, full, ['attack'], tmp_path / 'delta', decompose=decompose))
     assert result['groups'][0]['status'] == 'DELTA_GROUP_FAILED'
     assert result['complete_checkpoint_publication'] is False
+
+
+@pytest.mark.parametrize('selected_harness', [None, 'codex+gpt-6-astra'])
+def test_cli_forwards_default_sol_and_explicit_harness(tmp_path, monkeypatch, selected_harness):
+    from scripts import decompose_rubric_delta as script
+    artifact, full = reviewed(tmp_path)
+    (tmp_path/'review.json').write_text(json.dumps(artifact))
+    (tmp_path/'request.json').write_text(json.dumps(full))
+    async def decompose(review, request, ids, output, **options):
+        assert review == artifact and request == full and ids == ['attack']
+        assert output == tmp_path/'delta'
+        assert options['harness'] == (selected_harness or 'codex+gpt-6.1-sol')
+        return {'status': 'DELTA_GROUPS_PROCESSED', 'groups': [{'status': 'DELTA_GROUP_RETURNED'}]}
+    argv = ['decompose_rubric_delta.py', '--review', str(tmp_path/'review.json'),
+            '--input', str(tmp_path/'request.json'), '--ids', 'attack', '--output', str(tmp_path/'delta')]
+    if selected_harness is not None:
+        argv.extend(['--harness', selected_harness])
+    monkeypatch.setattr(script, 'decompose_delta', decompose)
+    monkeypatch.setattr('sys.argv', argv)
+    assert script.main() == 0

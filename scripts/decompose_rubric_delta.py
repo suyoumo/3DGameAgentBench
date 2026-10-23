@@ -42,7 +42,7 @@ def prepare_delta(review, full_request, ids):
 
 
 async def decompose_delta(review, full_request, ids, output, *, group_size=1,
-                          harness='codex+gpt-6-astra', timeout=1500, max_attempts=2,
+                          harness='codex+gpt-6.1-sol', timeout=1500, max_attempts=2,
                           decompose=decompose_rubrics, model_call=None):
     full, selected, manifest = prepare_delta(review, full_request, ids)
     if group_size not in [1, 2] or timeout < 1 or max_attempts < 1:
@@ -121,7 +121,7 @@ def main():
     parser.add_argument('--ids', required=True, nargs='+')
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--group-size', type=int, choices=[1, 2], default=1)
-    parser.add_argument('--harness', default='codex+gpt-6-astra')
+    parser.add_argument('--harness', default='codex+gpt-6.1-sol')
     parser.add_argument('--timeout', type=int, default=1500)
     parser.add_argument('--max-attempts', type=int, default=2)
     parser.add_argument('--preflight-only', action='store_true')

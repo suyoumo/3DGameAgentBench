@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -86,6 +87,58 @@ class LaunchBrowserRetryTests(unittest.IsolatedAsyncioTestCase):
             launch.await_args.kwargs["timeout"],
             browser_validation.LAUNCH_TIMEOUT_SECONDS * 1000,
         )
+
+
+class BrowserClosedRetryTests(unittest.IsolatedAsyncioTestCase):
+    class _Slot:
+        async def __aenter__(self):
+            return None
+
+        async def __aexit__(self, *_args):
+            return None
+
+    async def test_browser_close_is_retried_inside_validation(self):
+        closed = browser_validation.CheckpointValidationError(
+            "browser_validation_failed",
+            "Page.screenshot: Target page, context or browser has been closed",
+        )
+        render = AsyncMock(side_effect=[closed, {"ok": True}])
+        sleep = AsyncMock()
+        with (
+            patch.object(browser_validation, "_browser_validation_slot", return_value=self._Slot()),
+            patch.object(browser_validation, "_validate_rendered_checkpoint_once", render),
+            patch.object(browser_validation.asyncio, "sleep", sleep),
+        ):
+            result = await browser_validation.validate_rendered_checkpoint(
+                Path("checkpoint"),
+                "index.html",
+                Path("evidence"),
+                "attempt",
+                enabled=True,
+            )
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(render.await_count, 2)
+        sleep.assert_awaited_once_with(2)
+
+    async def test_product_failure_is_not_retried(self):
+        failure = browser_validation.CheckpointValidationError(
+            "browser_validation_failed",
+            "console_errors=['Uncaught ReferenceError']",
+        )
+        render = AsyncMock(side_effect=failure)
+        with (
+            patch.object(browser_validation, "_browser_validation_slot", return_value=self._Slot()),
+            patch.object(browser_validation, "_validate_rendered_checkpoint_once", render),
+        ):
+            with self.assertRaises(browser_validation.CheckpointValidationError):
+                await browser_validation.validate_rendered_checkpoint(
+                    Path("checkpoint"),
+                    "index.html",
+                    Path("evidence"),
+                    "attempt",
+                    enabled=True,
+                )
+        self.assertEqual(render.await_count, 1)
 
 
 if __name__ == "__main__":

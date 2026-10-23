@@ -28,9 +28,11 @@ def response(payload):
                     for row in payload['original_request']['rubrics']], 'coverage_suggestions': []}
 
 
-def provider(defect=None):
+def provider(defect=None, expected_harness=None):
     async def call(work, prompt, name, harness, timeout, **options):
         assert name == 'revision-review' and options == {'data_only': True}
+        if expected_harness is not None:
+            assert harness == expected_harness
         payload = json.loads((work / 'request.json').read_text())
         assert set(payload) == {'original_request', 'proposed_request', 'original_sha256',
                                 'proposed_sha256', 'changes', 'proposal_notes'}
@@ -100,16 +102,21 @@ def test_illegal_proposal_is_rejected_before_calls_or_output(tmp_path, defect):
     assert not output.exists()
 
 
-def test_approved_explicit_text_preserves_full_request_and_hashes(tmp_path):
+@pytest.mark.parametrize('selected_harness', [None, 'codex+gpt-6-astra'])
+def test_approved_explicit_text_preserves_full_request_and_hashes(tmp_path, selected_harness):
     original, proposed, notes = inputs()
     before = copy.deepcopy((original, proposed, notes))
-    artifact = asyncio.run(review_revisions(original, proposed, tmp_path / 'review', notes=notes, model_call=provider()))
+    options = {} if selected_harness is None else {'harness': selected_harness}
+    expected_harness = selected_harness or 'codex+gpt-6.1-sol'
+    artifact = asyncio.run(review_revisions(original, proposed, tmp_path / 'review', notes=notes,
+        model_call=provider(expected_harness=expected_harness), **options))
     exported = json.loads((tmp_path / 'review/reviewed-request.json').read_text())
     assert (original, proposed, notes) == before
     assert exported == proposed
     assert artifact['original_sha256'] == fingerprint(original)
     assert artifact['proposed_sha256'] == fingerprint(proposed)
     assert artifact['changed_parent_ids'] == ['attack']
+    assert artifact['harness'] == expected_harness
     assert artifact['formal_ranking_ready'] is False and artifact['empirical_calibration_performed'] is False
     assert verify_reviewed_revision(artifact, exported)['reviewed_request_sha256'] == fingerprint(proposed)
     assert 'parent-audit' not in artifact['module']
@@ -175,7 +182,7 @@ def test_decomposition_requires_review_gate_and_keeps_publication_status(tmp_pat
         calls.append(payload)
         artifact = json.loads((tmp_path / 'review/revision-review.json').read_text())
         verify_reviewed_revision(artifact, payload)
-        assert options == {'harness_id': 'codex+gpt-6-astra', 'timeout': 1500, 'max_attempts': 2}
+        assert options == {'harness_id': 'codex+gpt-6.1-sol', 'timeout': 1500, 'max_attempts': 2}
         output.mkdir()
         if publication == 'failed':
             raise RuntimeError('independent decomposition failed')
@@ -228,19 +235,23 @@ def test_review_and_decomposition_outputs_cannot_collide(tmp_path):
     assert not output.exists()
 
 
-def test_cli_passes_only_explicit_draft_and_notes(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize('selected_harness', [None, 'codex+gpt-6-astra'])
+def test_cli_passes_only_explicit_draft_and_notes(tmp_path, monkeypatch, capsys, selected_harness):
     from scripts import review_rubric_revisions as script
     original, proposed, notes = inputs()
     for name, data in [('original', original), ('proposed', proposed), ('notes', notes)]:
         (tmp_path / f'{name}.json').write_text(json.dumps(data))
     async def review(before, after, output, **options):
         assert before == original and after == proposed
-        assert options['notes'] == notes and options['harness'] == 'codex+gpt-6-astra'
+        assert options['notes'] == notes and options['harness'] == (selected_harness or 'codex+gpt-6.1-sol')
         assert options['decompose_output'] == tmp_path / 'atoms'
         return {'status': 'REVISION_REJECTED'}
     monkeypatch.setattr(script, 'review_revisions', review)
-    monkeypatch.setattr('sys.argv', ['review_rubric_revisions.py', '--original', str(tmp_path / 'original.json'),
+    argv = ['review_rubric_revisions.py', '--original', str(tmp_path / 'original.json'),
         '--proposed', str(tmp_path / 'proposed.json'), '--notes', str(tmp_path / 'notes.json'),
-        '--output', str(tmp_path / 'review'), '--decompose-output', str(tmp_path / 'atoms')])
+        '--output', str(tmp_path / 'review'), '--decompose-output', str(tmp_path / 'atoms')]
+    if selected_harness is not None:
+        argv.extend(['--harness', selected_harness])
+    monkeypatch.setattr('sys.argv', argv)
     assert script.main() == 1
     assert json.loads(capsys.readouterr().out)['status'] == 'REVISION_REJECTED'

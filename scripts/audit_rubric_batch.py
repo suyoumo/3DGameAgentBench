@@ -14,6 +14,7 @@ from app.services.rubric_design.parent_audit import audit_parent_rubrics, verify
 from app.services.rubric_design.schema import Capabilities
 from app.services.rubric_design.service import fingerprint
 from app.services.scene_harness import write_json
+from app.services.scoring import JudgeUnmeasurable
 
 
 def prepare(manifest_file):
@@ -41,7 +42,7 @@ def prepare(manifest_file):
     return rows, capabilities
 
 
-async def run(manifest_file, output, *, harness='codex+gpt-6-astra', timeout=900,
+async def run(manifest_file, output, *, harness='codex+gpt-6.1-sol', timeout=900,
               max_attempts=2, concurrency=2, resume=False, audit=audit_parent_rubrics):
     rows, capabilities = prepare(manifest_file)
     if not 1 <= concurrency <= 4:
@@ -94,7 +95,7 @@ async def run(manifest_file, output, *, harness='codex+gpt-6-astra', timeout=900
                     artifact = await audit(row['request'], dest, capabilities=capabilities,
                                            harness_id=harness, timeout=timeout,
                                            max_attempts=max_attempts)
-                except (OSError, ValueError, RuntimeError, TimeoutError) as error:
+                except (OSError, ValueError, RuntimeError, TimeoutError, JudgeUnmeasurable) as error:
                     record.update(status='AUDIT_FAILED', error=f'{type(error).__name__}: {error}')
                     results[name] = record
                     write_json(output/'status.json', {'results':results,'completed':len(results),'total':len(rows)})
@@ -132,7 +133,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--manifest', required=True, type=Path)
     p.add_argument('--output', required=True, type=Path)
-    p.add_argument('--harness', default='codex+gpt-6-astra')
+    p.add_argument('--harness', default='codex+gpt-6.1-sol')
     p.add_argument('--timeout', type=int, default=900)
     p.add_argument('--max-attempts', type=int, default=2)
     p.add_argument('--concurrency', type=int, default=2)

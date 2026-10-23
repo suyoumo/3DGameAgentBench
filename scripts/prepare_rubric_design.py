@@ -43,7 +43,9 @@ def prepare(requests, candidates, output, task_id, *, discovery_mode="five_candi
                 if not 1 <= start <= end <= len(lines):
                     raise ValueError("invalid explicitly selected source line range")
                 sample["content"] = "".join(lines[start - 1:end])
-                sample["scope"] += f"; supplied lines {start}-{end} of {len(lines)}; full-file SHA256 recorded"
+                full_sha = sample['sha256']
+                sample['sha256'] = hashlib.sha256(sample['content'].encode()).hexdigest()
+                sample["scope"] += f"; supplied lines {start}-{end} of {len(lines)}; full-file SHA256 {full_sha}"
             evidence.append(sample)
     request = DesignRequest(task_id=task_id, rounds=rounds, evidence=evidence,
                             expected_candidates=pool, discovery_mode=discovery_mode)
