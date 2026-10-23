@@ -2,6 +2,7 @@ import asyncio
 import copy
 import json
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -623,6 +624,8 @@ def test_atomic_prompt_and_checks_survive_image_batching(tmp_path, monkeypatch):
         return Process()
 
     monkeypatch.setattr("app.services.scene_harness.asyncio.create_subprocess_exec", launch)
+    monkeypatch.setattr("app.services.scene_harness.reap_model_process",
+                        AsyncMock(return_value={"status": "termination_sent_and_leader_reaped"}))
     monkeypatch.setattr("app.services.scene_harness.shutil.which", lambda _: "codex")
     result = asyncio.run(invoke_json(tmp_path, JUDGE_PROMPT, "judgment", "codex+gpt-6-astra", 60))
     assert calls == [["first"], ["second"]]
@@ -706,6 +709,8 @@ def test_all_model_stages_receive_identical_actual_acquisition_limits(tmp_path, 
             await invoke_json(tmp_path, prompt, name, "codex+gpt-6-astra", 60)
 
     monkeypatch.setattr("app.services.scene_harness.asyncio.create_subprocess_exec", launch)
+    monkeypatch.setattr("app.services.scene_harness.reap_model_process",
+                        AsyncMock(return_value={"status": "termination_sent_and_leader_reaped"}))
     monkeypatch.setattr("app.services.scene_harness.shutil.which", lambda _: "codex")
     asyncio.run(stages())
     assert captured["build"] == captured["review"] == captured["judgment"]

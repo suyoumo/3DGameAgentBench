@@ -34,6 +34,17 @@ An otherwise valid test may yield UNKNOWN for those limits. Approval does not im
 the unchanged full contract is required for PASS, and snapshots do not prove unobserved
 intervals. Incorrect bindings, omitted accessible evidence, malformed reads and generated
 exceptions remain repairable adapter errors; reject/retry them, never relabel them UNKNOWN.
+Temporal PASS must use the actual modality named by temporal_evidence.basis: rendered_sequence
+needs distinct timed images; sampled_state needs distinct timed actual state/geometry reads;
+native_log needs an actual original log or completed host collector covering its stated scope.
+Source-runtime invariants remain LOGIC-only and require the authorized joint route below.
+Image/sample counts are structural minimums, never proof that the full contract is covered.
+For VISUAL, follow the frozen contract's explicit sampling and observation window: throughout
+metadata alone adds no every-frame obligation. Conversely, literal every-frame or uninterrupted
+appearance remains UNKNOWN when rendered coverage has unresolved gaps. Source may bind target
+identity, but cannot fill unobserved visual appearance between images; neither state samples,
+source guards nor an archived unread video close those gaps. Apply this rule consistently to
+all visual checks. Preserve actual subsecond deadlines and tolerances; do not add timing slack.
 For an original page-load response_delay upper bound, bind trigger_phase=navigation and
 navigation_deadline_ms to the deadline already in the frozen contract. Review must verify
 both against that contract. A visible original (before preparation) screenshot can prove
@@ -254,6 +265,13 @@ not edit files or execute tests. rubric_specification is frozen. Judge exactly t
 scenario.atomic_checks supplied for each in-scope scenario, independently even when
 checks share execution. Do not create, merge or omit atom/case results. Only the current
 parent rubric authorizes scoring requirements; task_prompt and history are context.
+Distinguish representative case inputs from explicit numeric obligations using the frozen
+contract. Do not impose exact native-input equality merely to hit a representative example.
+Keep explicit example calculations and true boundaries; a source/runtime proof is available
+only where the original contract authorizes it and actual native bindings cover its meaning.
+If an old contract ambiguously makes an example value a mandatory trial, retain the case and
+report specification ambiguity/UNKNOWN rather than silently dropping or relaxing it. This
+never substitutes source for required VISUAL evidence or weakens a time limit.
 
 Return JSON {"valid":true/false,"issues":[strings],"scenarios":[
  {"id":"scenario id","checks":[{"atom_id":"fixed atom id","case_id":"fixed case id",
@@ -369,7 +387,10 @@ def check_coverage(plan, specification, *, blocked_cases=None):
         blocked.add(key)
     if blocked and specification.get("assurance_mode") != "advisory_audit":
         raise InvalidAttempt("host blocked-adapter ledger requires advisory mode")
-    unplannable = {(u.atom_id, u.case_id) for u in getattr(plan, "unplannable", [])}
+    unplannable_keys = [(u.atom_id, u.case_id) for u in getattr(plan, "unplannable", [])]
+    unplannable = set(unplannable_keys)
+    if len(unplannable_keys) != len(unplannable):
+        raise InvalidAttempt("duplicate atom/case in unplannable declarations")
     unknown_declared = unplannable - set(expected)
     if unknown_declared:
         raise InvalidAttempt(f"unplannable declaration references unknown atom/case: {sorted(unknown_declared)}")
@@ -521,6 +542,31 @@ def _navigation_upper_bound(atom, resolved, binding, navigation):
     return eligible
 
 
+def _timed_observation_count(observations, *, images=False):
+    """Count distinct observations on one clock, keeping page origins separate."""
+    times = {}
+    for _, event in observations:
+        if images and type(event.get("t_ms")) in (int, float) and isfinite(event["t_ms"]):
+            # Rendered before/after reload evidence may span documents on the
+            # same scenario's host clock. Page-clock offsets cannot be combined.
+            times.setdefault(("host",), set()).add(event["t_ms"])
+        clock = (event.get("capture", {}).get("screenshot", {}).get("page_clock_after", {})
+                 if images else event.get("page_clock", {}))
+        if clock:
+            if not isinstance(clock, dict) or any(
+                    type(clock.get(key)) not in (int, float) or not isfinite(clock[key])
+                    for key in ("time_origin_ms", "now_ms")):
+                continue
+            axis, stamp = ("page", clock["time_origin_ms"]), clock["now_ms"]
+        else:
+            stamp = event.get("t_ms")
+            if type(stamp) not in (int, float) or not isfinite(stamp):
+                continue
+            axis = ("host",)
+        times.setdefault(axis, set()).add(stamp)
+    return max(map(len, times.values()), default=0)
+
+
 def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=None, navigation=None,
                   evidence_route=None):
     source_refs = [(ref, event) for ref, event in resolved if ref['kind'] == 'source']
@@ -563,7 +609,7 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
         kinds.add('source')
     if required - {"video"} - kinds:
         return "Missing contract evidence kinds: " + ", ".join(sorted(required - {"video"} - kinds))
-    if "video" in required and not navigation_images and len({event.get("t_ms") for _, event in images}) < 2:
+    if "video" in required and not navigation_images and _timed_observation_count(images, images=True) < 2:
         return "Video contract requires a judged sequence of timestamped rendered frames."
     template = atom["template"]
     temporal = template["throughout"] or template["temporal_mode"] is not None
@@ -576,6 +622,13 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
         basis = temporal_evidence["basis"]
         if atom["dimension"] == "VISUAL" and basis != "rendered_sequence":
             return "VISUAL temporal coverage requires rendered_sequence evidence."
+        if (basis == "rendered_sequence" and not navigation_images
+                and _timed_observation_count(images, images=True) < 2):
+            return "rendered_sequence needs at least two distinct timed rendered images on a common clock."
+        states = [(ref, event) for ref, event in logical if ref["kind"] in {"state", "geometry"}
+                  and event.get("stage") in {"action", "sample"}]
+        if basis == "sampled_state" and _timed_observation_count(states) < 2:
+            return "sampled_state needs at least two distinct timed actual state/geometry observations on one clock."
         if basis == "native_log" and not logical:
             return "native_log needs a genuine runtime state/event/geometry reference containing the log."
         if basis == "source_runtime":
@@ -584,34 +637,14 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
             for field in ("execution_path", "invariant", "interval_scope", "runtime_binding"):
                 if not isinstance(temporal_evidence.get(field), str) or not temporal_evidence[field].strip():
                     return f"source_runtime needs an explicit {field} explanation."
-            times = {}
-            for ref, event in logical:
-                if ref['kind'] not in {'state', 'geometry'} or event.get('stage') == 'host_record':
-                    continue
-                clock = event.get('page_clock', {})
-                if all(type(clock.get(k)) in (int, float) and isfinite(clock[k])
-                       for k in ('time_origin_ms', 'now_ms')):
-                    times.setdefault(('page', clock['time_origin_ms']), set()).add(clock['now_ms'])
-                elif type(event.get('t_ms')) in (int, float) and isfinite(event['t_ms']):
-                    times.setdefault(('host',), set()).add(event['t_ms'])
-            if not any(len(stamps) >= 2 for stamps in times.values()):
+            if _timed_observation_count(states) < 2:
                 return "source_runtime needs at least two distinct timed actual state/geometry observations."
         if template["throughout"] and basis not in {"native_log", "source_runtime"}:
-            observed = images if basis == "rendered_sequence" else [(ref, event) for ref, event in resolved if ref['kind'] != 'source']
-            # Frame collections share a host retrieval bound. Their actual sample
-            # times live on the page clock; do not collapse every frame to t_ms.
-            timestamps = set()
-            for _, event in observed:
-                if event.get("stage") == "original":
-                    continue
-                clock = event.get("page_clock", {})
-                if event.get("source") == "page_raf_readonly_data_v1":
-                    if all(type(clock.get(key)) in (int, float) and isfinite(clock[key])
-                           for key in ("time_origin_ms", "now_ms")):
-                        timestamps.add(("page", clock["time_origin_ms"], clock["now_ms"]))
-                elif event.get("t_ms") is not None:
-                    timestamps.add(("host", event["t_ms"]))
-            if len(timestamps - {None}) < 3:
+            observed = images if basis == "rendered_sequence" else states
+            observed = [(ref, event) for ref, event in observed if event.get("stage") != "original"]
+            # This is only a structural floor, not proof of the contract's full
+            # window. State/source references never count as rendered frames.
+            if _timed_observation_count(observed, images=basis == "rendered_sequence") < 3:
                 return "Throughout snapshots lack intermediate evidence between observation endpoints."
     return None
 

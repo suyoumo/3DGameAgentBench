@@ -267,6 +267,30 @@ observation、cases都须等价。分别构造“父项满足而原子拒绝”�
 """
 
 
+_SEMANTIC_SCOPE_GUIDANCE = """
+数值与未决义务的共同边界（生成和审查均须逐项应用）：
+- 先按真实题面区分规则参数/边界、题面算例、代表操作目标。前两类的数值和适用范围须
+  保留；第三类只指导采集。cases写必要输入域及边界分支，建议时点放input_or_trigger，
+  不把一次按键必须精确落在建议值作为新评分前提，也不新增任何统一容差。
+- 例如迟放规则是δ>+0.05 s时v0=55，+0.2 s仅为代表操作目标；实际δ=+0.208333 s仍在
+  同一迟放域，应按真实δ及运动核验55，不因没采到恰好+0.2而把此分支记为未测。真实
+  ±0.05 s边界、1.2 s拉弓时长及速度值不变；不能用代表试验替代独立边界或错误分支检查。
+- 50%→45 m/s若是题面明确算例，须在expected及取证中保留。可用完整实际分支与原生运动联合核验
+  公式及该算例，不额外要求原生输入恰命中draw=0.5；draw=0.506944的实际速度须按该真实
+  draw验算，不改称45。若缺完整分支绑定、存在独立50%分支或关键边界，只采相邻值不足，
+  须取得对应证据并具体记缺口；源码常量或计划hold时长不算真实执行。
+- 对每条unresolved构造反例：两个实现都满足全部明确要求，仅采用不同的未规定选择，
+  是否会因此永远未测？若会，该选择放open_questions或实现自由度说明，移出unresolved
+  及coverage的未决义务。例如无指定等号归属且分区自洽、预测脱靶时隐藏或另作提示，不能
+  自造唯一规则。若题面明确规定包含端点、显示范围或其他边界，则仍按原文检查。
+- 真正改变明确要求含义的冲突/歧义、尚未由原子表达的要求，以及评估范围内的真实缺通道仍须
+  保留；已有完整原子的单次采集缺口放testability/open_questions和该次case结果，不重复
+  固化全局unresolved。不凭UNKNOWN删标准，不添加批准门；审查须给具体来源与反例。
+"""
+AUTHOR_PROMPT += _SEMANTIC_SCOPE_GUIDANCE
+REVIEW_PROMPT += _SEMANTIC_SCOPE_GUIDANCE
+
+
 def _validate_direct_basis(draft, request, capabilities):
     if draft.checkpoint != request.checkpoint:
         raise ValueError("authoring checkpoint changed")

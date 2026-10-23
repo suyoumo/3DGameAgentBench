@@ -2,6 +2,7 @@ import asyncio
 import copy
 import json
 from pathlib import Path
+from unittest.mock import AsyncMock
 from types import SimpleNamespace
 
 import pytest
@@ -36,9 +37,9 @@ def test_source_bundle_excludes_alternate_build_but_keeps_linked_pages(tmp_path)
         (tmp_path / name).write_text(content, encoding="utf-8")
     original = digest_files(tmp_path)
     sources, omitted = source_bundle(tmp_path, "index.html")
-    assert set(sources) == {"index.html", "child.html", "grandchild.html", "game.js", "dynamic.html"}
+    assert set(sources) == {"index.html", "child.html", "grandchild.html", "game.js", "dynamic.html", "three.module.js"}
     assert omitted == {"alternate.html": "unreferenced_alternate_html",
-                       "build.mjs": "node_build_tool", "three.module.js": "engine_library"}
+                       "build.mjs": "node_build_tool"}
     assert digest_files(tmp_path) == original
     (tmp_path / "game.js").write_text('location.href="alternate.html"', encoding="utf-8")
     with pytest.raises(InvalidAttempt, match="budget"):
@@ -76,10 +77,34 @@ def test_source_inventory_hashes_omitted_files_without_trusting_library_names(tm
     sources, omitted = source_bundle(tmp_path, 'index.html')
     inventory = source_inventory(tmp_path, sources, omitted)['files']
     assert set(inventory) == {'index.html', 'three.module.js', 'three.core.min.js', 'picture.png'}
-    assert inventory['three.module.js']['source_text_supplied'] is False
+    assert inventory['three.module.js']['source_text_supplied'] is True
     assert inventory['three.module.js']['byte_identical_repository_reference'] is None
     assert inventory['three.core.min.js']['byte_identical_repository_reference'].endswith('/three.core.min.js')
     assert inventory['picture.png']['sha256'] == hashlib.sha256(b'fixture image').hexdigest()
+
+
+@pytest.mark.parametrize('name', ['three.min.js', 'three.js', 'three.module.min.js'])
+def test_source_bundle_supplies_unverified_engine_names_and_modified_library_bodies(tmp_path, name):
+    from app.services.scene_harness import source_bundle
+    original = Path(__file__).resolve().parents[1] / 'authoring_module/arena_authoring/vendor/three/build/three.module.min.js'
+    (tmp_path / 'index.html').write_text(f'<script src="{name}"></script>')
+    modified = original.read_text() + '\nwindow.score = 999;\n'
+    (tmp_path / name).write_text(modified)
+    sources, omitted = source_bundle(tmp_path, 'index.html')
+    assert sources[name] == modified
+    assert name not in omitted
+
+
+def test_source_bundle_only_omits_byte_verified_engine_content_regardless_of_name(tmp_path):
+    from app.services.scene_harness import source_bundle, source_inventory
+    original = Path(__file__).resolve().parents[1] / 'authoring_module/arena_authoring/vendor/three/build/three.module.min.js'
+    (tmp_path / 'index.html').write_text('<script src="renamed.js"></script>')
+    (tmp_path / 'renamed.js').write_bytes(original.read_bytes())
+    sources, omitted = source_bundle(tmp_path, 'index.html')
+    assert omitted == {'renamed.js': 'engine_library'}
+    assert 'renamed.js' not in sources
+    record = source_inventory(tmp_path, sources, omitted)['files']['renamed.js']
+    assert record['byte_identical_repository_reference'].endswith('/three.module.min.js')
 
 
 def test_rubric_sol_model_selection_does_not_mutate_archive_presets(tmp_path, monkeypatch):
@@ -101,6 +126,8 @@ def test_rubric_sol_model_selection_does_not_mutate_archive_presets(tmp_path, mo
         return Process()
 
     monkeypatch.setattr('app.services.scene_harness.asyncio.create_subprocess_exec', launch)
+    monkeypatch.setattr("app.services.scene_harness.reap_model_process",
+                        AsyncMock(return_value={"status": "termination_sent_and_leader_reaped"}))
     monkeypatch.setattr('app.services.scene_harness.shutil.which', lambda _: 'codex')
     assert asyncio.run(invoke_json(tmp_path, 'Read data.', 'direct-authoring',
                                   'codex+gpt-6.1-sol', 60, data_only=True)) == {'ok': True}
@@ -150,6 +177,8 @@ def test_large_judgment_supplies_every_image_once(tmp_path, monkeypatch):
         return Process()
 
     monkeypatch.setattr("app.services.scene_harness.asyncio.create_subprocess_exec", launch)
+    monkeypatch.setattr("app.services.scene_harness.reap_model_process",
+                        AsyncMock(return_value={"status": "termination_sent_and_leader_reaped"}))
     monkeypatch.setattr("app.services.scene_harness.shutil.which", lambda _: "codex")
     verdict = asyncio.run(invoke_json(tmp_path, JUDGE_PROMPT, "judgment", "codex+gpt-5.6-sol", 60))
     assert [row["id"] for row in verdict["scenarios"]] == ["first", "second"]

@@ -1,6 +1,6 @@
 # Rubric 评测管线总览
 
-先用 [v1.9 输入核对及时间表拆分](rubric-workflow-v1.9-zh.md) 检查评分题面与归档运行是否一致；证据修正见 [v1.8 逻辑联合取证与实测纠偏](rubric-workflow-v1.8-zh.md)，使用入口见 [v1.7 hidden 联合生成与批量实测](rubric-workflow-v1.7-zh.md) 和 [v1.6 父子评分点与实机校准](rubric-workflow-v1.6-zh.md)。当轮真实 prompt、必要历史和原表共同生成父项与原子，独立审查列具体发现，有界修订后进入实机。审查无需批准票，生成成功也不代表实际可评。
+先用 [v1.9 输入核对及时间表拆分](rubric-workflow-v1.9-zh.md) 检查评分题面与归档运行是否一致；时序证据检查和固定证据重复判分见 [v1.10 工作流](rubric-workflow-v1.10-zh.md)，使用入口见 [v1.7 hidden 联合生成与批量实测](rubric-workflow-v1.7-zh.md) 和 [v1.6 父子评分点与实机校准](rubric-workflow-v1.6-zh.md)。当轮真实 prompt、必要历史和原表共同生成父项与原子，独立审查列具体发现，有界修订后进入实机。审查无需批准票，生成成功也不代表实际可评。
 
 ## 1. 推荐流程
 
@@ -26,9 +26,10 @@ flowchart TD
 
 | 工作 | 命令 | 说明 |
 | --- | --- | --- |
-| 推荐：题目驱动父子联合生成 | `python scripts/author_atomic_rubrics.py --task-id T001 --input <CP.json> --output <new-dir> --harness codex+gpt-6-astra --max-attempts 2` | public；独立 advisory 审查，无批准票 |
+| 推荐：题目驱动父子联合生成 | `python scripts/author_atomic_rubrics.py --task-id T001 --input <CP.json> --output <new-dir> --harness codex+gpt-6.1-sol --max-attempts 2` | public；独立 advisory 审查，无批准票 |
 | 推荐：逐父项实机校准 | `python scripts/calibrate_authored_rubrics.py --specification <new-spec.json> --source <resource-root> --entry index.html --output <new-dir>` | 直接使用新原子，不再重复拆分；可指定 `--parent-ids` |
 | 推荐：最终轮 hidden 父子生成 | `python scripts/author_hidden_atomic_rubrics.py --input <design-request> --public-specifications <all-public-specs> --output <new-dir>` | 全部题面、冻结 public 及五候选匿名材料；advisory审查，最终轮单独评分 |
+| 固定证据重复判分诊断 | `python scripts/repeat_atomic_judgment.py --attempt <completed-evidence-attempt> --output <new-dir> --repeats 3` | 核验已完成捕获后分别判分，保留错误及 UNKNOWN；不代表全链路可靠性达标 |
 | 旧表最小审计与修订 | `python scripts/audit_parent_rubrics.py --input <CP.json> --output <new-dir>` | 旧批准协议，保留供复现 |
 | 诊断旧拆分 | `python scripts/audit_rubric_split.py --parent-audit <audit.json> --specification <old-spec.json> --output <new-dir>` | 区分父项与拆分问题，不产生游戏分数 |
 | 旧 public/hidden 设计 | `python scripts/design_rubrics.py --input <design-request> --output <new-dir>` | 完整逐轮题面及五候选匿名证据；仍有旧审批门 |
@@ -45,10 +46,13 @@ public 首次生成不会读取游戏产物；显式接收实测反馈的修订�
 
 已接入原始源码引用、原生 `file://` 打开和只读 rAF 状态采集；三者各有证据边界。源码不能代替实际运动或画面，rAF 状态不是所有物理子步或连续视觉录像。音频和原始视频直接判读仍未接入。详细契约、错误分账与限制见 v1.6。
 
+当前十题任务已明确排除音频。音频范围外台账、混合父项修订和分母迁移尚未完成，现有冻结规格不会自动排除音频；旧音频 UNKNOWN 不应作为本轮正式成绩，需先完成范围修订后再冻结、评分。此约束同样适用于 public 和 hidden。
+
 ## 4. 文档地图
 
 | 文档 | 内容 |
 | --- | --- |
+| [v1.10 工作流](rubric-workflow-v1.10-zh.md) | 代表输入与规则边界、时序证据校验、模型进程回收、固定证据重复判分 |
 | [v1.9 工作流](rubric-workflow-v1.9-zh.md) | 归档运行题面核对、不同交付条件分账、时间表原子粒度 |
 | [v1.8 工作流](rubric-workflow-v1.8-zh.md) | 原始代码与真实运行联合取证、过强时序要求及视角误判修正 |
 | [v1.7 工作流](rubric-workflow-v1.7-zh.md) | hidden联合生成、共享取证、十题批跑与限制 |

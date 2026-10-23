@@ -365,6 +365,16 @@ def test_prompts_state_or_and_evidence_boundaries_without_approval_veto():
     assert "不作批准/拒绝" in REVIEW_PROMPT
 
 
+@pytest.mark.parametrize('prompt', [AUTHOR_PROMPT, REVIEW_PROMPT], ids=['author', 'reviewer'])
+def test_numeric_examples_and_implementation_choices_do_not_create_scoring_obligations(prompt):
+    assert '规则参数/边界、题面算例、代表操作目标' in prompt
+    assert '实际δ=+0.208333 s' in prompt and 'δ>+0.05 s' in prompt
+    assert '50%→45 m/s' in prompt and '±0.05 s' in prompt
+    assert '完整实际分支与原生运动联合核验' in prompt
+    assert '两个实现都满足全部明确要求' in prompt
+    assert '评估范围内的真实缺通道' in prompt
+
+
 def test_unresolved_can_quote_actual_prompt_without_becoming_new_atom_authority(tmp_path):
     candidate = draft()
     quote = request()['history'][0]['task_prompt']

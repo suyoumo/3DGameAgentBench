@@ -32,6 +32,7 @@ from app.services.folder_eval import snapshot, web_files
 from app.services.scoring import JudgeUnmeasurable
 from app.services.scene_syntax import check_inserted_javascript
 from app.services.scene_payload import compact_judgment_material, scope_judgment_material
+from app.services.scene_model_process import finish_cleanup, reap_model_process, start_model_process
 from app.services.frame_state_observer import (
     FRAME_STATE_JS, SOURCE_SHA256 as FRAME_STATE_SOURCE_SHA256,
     captured_frames, validate_capture as validate_frame_capture, validate_paths as validate_frame_paths,
@@ -365,6 +366,17 @@ def merge_judgments(batches, judgments):
     return merged
 
 
+def _engine_library_references():
+    repo = Path(__file__).resolve().parents[2]
+    references = {}
+    for name in ('three.module.min.js', 'three.core.min.js'):
+        relative = 'authoring_module/arena_authoring/vendor/three/build/' + name
+        reference = repo / relative
+        if reference.is_file():
+            references[hashlib.sha256(reference.read_bytes()).hexdigest()] = relative
+    return references
+
+
 def source_bundle(source_dir: Path, entry: str):
     """Keep browser source, excluding unreferenced alternate entrypoints and Node tools.
 
@@ -375,11 +387,12 @@ def source_bundle(source_dir: Path, entry: str):
     code_files = [p for p in web_files(source_dir)
                   if p.suffix.lower() in {".html", ".htm", ".js", ".mjs", ".css"}
                   and p.is_relative_to(entry_path.parent)]
-    vendor_names = {"three.min.js", "three.module.min.js", "three.core.min.js", "three.js", "three.module.js"}
+    verified_engines = _engine_library_references()
     omitted, sources = {}, {}
     for path in code_files:
         name = path.relative_to(source_dir).as_posix()
-        if path.name in vendor_names:
+        content = path.read_bytes()
+        if hashlib.sha256(content).hexdigest() in verified_engines:
             omitted[name] = "engine_library"
             continue
         content = path.read_text(encoding="utf-8")
@@ -407,13 +420,7 @@ def source_bundle(source_dir: Path, entry: str):
 
 def source_inventory(source_dir: Path, sources, omitted):
     """Describe the complete runnable snapshot; filenames confer no library trust."""
-    repo = Path(__file__).resolve().parents[2]
-    references = {}
-    for name in ('three.module.min.js', 'three.core.min.js'):
-        relative = 'authoring_module/arena_authoring/vendor/three/build/' + name
-        reference = repo / relative
-        if reference.is_file():
-            references[hashlib.sha256(reference.read_bytes()).hexdigest()] = relative
+    references = _engine_library_references()
     rows = {}
     for path in web_files(source_dir):
         name = path.relative_to(source_dir).as_posix()
@@ -426,7 +433,7 @@ def source_inventory(source_dir: Path, sources, omitted):
                       'byte_identical_repository_reference': references.get(digest)}
     return {'scope': 'All web_files in the original runnable snapshot; not a creation/ownership ledger '
                      'or the complete archive (non-web instructions and packaging files are outside this scope).',
-            'policy': 'An engine_library omission is a filename-based size policy, NOT verified library identity. '
+            'policy': 'An engine_library omission requires byte equality with a bundled repository engine. '
                       'Only byte_identical_repository_reference identifies equality with the named repository file. '
                       'Hashes do not prove that code was inspected, used, unmodified at runtime, runner-owned, '
                       'or that gameplay passes. Use archived workspace_context for delivery interpretation; '
@@ -620,34 +627,58 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
                          "-c", 'model_providers.arena_env.requires_openai_auth=true']
     # Redirect output to disk so a timeout or worker exit cannot discard diagnostics.
     with log_path.open("wb") as log:
-        proc = await asyncio.create_subprocess_exec(
-            binary, "exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check",
-            "--sandbox", "read-only", "-m", model, "-c", 'model_reasoning_effort="medium"',
-            *provider_args,
-            "--output-last-message", str(output.resolve()), *image_args, "-",
-            cwd=str(work.resolve()), stdin=asyncio.subprocess.PIPE,
-            stdout=log, stderr=asyncio.subprocess.STDOUT)
-        process_record = {"pid": proc.pid, "started_unix": time.time(), "timeout_seconds": timeout,
-                          "model": model, "reasoning_effort": "medium", "status": "running"}
+        process_record = {"started_unix": time.time(), "timeout_seconds": timeout,
+                          "model": model, "reasoning_effort": "medium", "status": "starting",
+                          "process_scope": "windows_job" if os.name == "nt" else "posix_process_group"}
+        write_json(work / f"{name}-process.json", process_record)
+        try:
+            tree = await start_model_process(
+                binary, "exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check",
+                "--sandbox", "read-only", "-m", model, "-c", 'model_reasoning_effort="medium"',
+                *provider_args,
+                "--output-last-message", str(output.resolve()), *image_args, "-",
+                cwd=str(work.resolve()), stdin=asyncio.subprocess.PIPE,
+                stdout=log, stderr=asyncio.subprocess.STDOUT)
+        except BaseException as error:
+            process_record.update(status="cancelled" if isinstance(error, asyncio.CancelledError) else "launch_failed",
+                                  error=f"{type(error).__name__}: {error}", finished_unix=time.time())
+            if getattr(error, "__notes__", None):
+                process_record["cleanup_notes"] = error.__notes__
+            write_json(work / f"{name}-process.json", process_record)
+            raise
+        proc = tree.process
+        process_record.update(pid=proc.pid, status="running")
         write_json(work / f"{name}-process.json", process_record)
         try:
             await asyncio.wait_for(proc.communicate(prompt.encode()), timeout)
         except (asyncio.TimeoutError, asyncio.CancelledError) as error:
             process_record["status"] = "timeout" if isinstance(error, asyncio.TimeoutError) else "cancelled"
-            if proc.returncode is None:
-                proc.kill()
-            try:
-                await asyncio.wait_for(proc.wait(), 10)
-            except asyncio.TimeoutError:
-                process_record["process_exit_timeout"] = True
+            process_record["process_tree_cleanup"] = await reap_model_process(tree)
             if isinstance(error, asyncio.TimeoutError):
                 raise TimeoutError(f"{name} model call timed out after {timeout}s; see {log_path.name}") from error
             raise
         finally:
+            cleanup_cancelled = False
+            if "process_tree_cleanup" not in process_record:
+                # A successful wrapper can leave native children behind too.
+                # Preserve cancellation arriving here without abandoning cleanup.
+                cleanup_task = asyncio.create_task(reap_model_process(tree))
+                try:
+                    process_record["process_tree_cleanup"] = await asyncio.shield(cleanup_task)
+                except asyncio.CancelledError:
+                    process_record["status"] = "cancelled"
+                    cleanup_cancelled = True
+                    process_record["process_tree_cleanup"] = await finish_cleanup(cleanup_task)
             if process_record["status"] == "running":
-                process_record["status"] = "completed" if proc.returncode == 0 else "failed"
+                process_record["status"] = ("cleanup_failed"
+                    if process_record["process_tree_cleanup"]["status"] == "cleanup_failed"
+                    else "completed" if proc.returncode == 0 else "failed")
             process_record.update(returncode=proc.returncode, finished_unix=time.time())
             write_json(work / f"{name}-process.json", process_record)
+            if cleanup_cancelled:
+                raise asyncio.CancelledError
+    if process_record["status"] == "cleanup_failed":
+        raise JudgeUnmeasurable("process_cleanup", process_record["process_tree_cleanup"]["error"])
     if proc.returncode or not output.is_file():
         from app.services.scoring import detect_infra_failure
         tail = log_path.read_text(encoding="utf-8", errors="replace")[-3000:]
@@ -1365,12 +1396,17 @@ def aggregate(plan: Plan, verdict: dict, criteria: list[dict]):
 
 async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specification,
                                source_hashes, game_hashes, harness_id, progress_harness,
-                               timeout, model_call, number, emit):
+                               timeout, model_call, number, emit, max_judgment_attempts=None):
     """Shared judgment/publication artifacts for new captures and verified recovery."""
     from app.services.atomic_scene import aggregate_atomic, JUDGE_PROMPT as ATOMIC_JUDGE_PROMPT
     from app.services.rubric_specification import specification_hash
 
     atomic_mode = rubric_specification is not None
+    default_attempts = 3 if atomic_mode else 1
+    if max_judgment_attempts is None:
+        max_judgment_attempts = default_attempts
+    if type(max_judgment_attempts) is not int or not 1 <= max_judgment_attempts <= default_attempts:
+        raise ValueError(f"max_judgment_attempts must be an integer in 1..{default_attempts}")
     judge_prompt = ATOMIC_JUDGE_PROMPT if atomic_mode else JUDGE_PROMPT
     blocked_cases = []
     if atomic_mode and rubric_specification.get("assurance_mode") == "advisory_audit":
@@ -1418,7 +1454,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
             raise InvalidAttempt("original artifact changed during evaluation")
 
     invocation_prompt = judge_prompt
-    for judgment_number in range(1, 4 if atomic_mode else 2):
+    for judgment_number in range(1, max_judgment_attempts + 1):
         check_integrity()
         archive = work / "judgment-attempts" / f"{judgment_number:03d}"
         archive.mkdir(parents=True)
@@ -1447,7 +1483,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         except InvalidAttempt as error:
             check_integrity()
             write_json(archive / "validation-error.json", {"error": str(error)})
-            if not atomic_mode or verdict.get("valid") is not True or judgment_number == 3:
+            if not atomic_mode or verdict.get("valid") is not True or judgment_number == max_judgment_attempts:
                 raise
             invocation_prompt = judge_prompt + (
                 "\nThe previous judgment failed host validation. Independently review ALL checks and "

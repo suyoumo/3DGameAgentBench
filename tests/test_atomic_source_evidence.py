@@ -125,6 +125,60 @@ def test_joint_basis_cannot_pass_without_bound_original_source_and_timed_runtime
         judge_joint(spec, raw, runtime, tmp_path)
 
 
+def visual_stage_case(tmp_path, frames=3):
+    spec, raw, runtime = joint_case(tmp_path)
+    atom = spec['detailed_rubrics']['rubrics'][0]['atoms'][0]
+    atom['dimension'] = 'VISUAL'
+    atom['contract']['evidence'] = [
+        {'kind': 'source', 'requirement': 'Bind the actual rendered object identity, not unseen appearance.'},
+        {'kind': 'image', 'requirement': 'Recognizable player at the contract-selected stages.'}]
+    atom['contract']['observation']['sampling'] = 'Representative start, intermediate and end-stage images; no every-frame claim.'
+    (tmp_path / 'screenshots').mkdir()
+    runtime[0]['events'] = []
+    check = raw['scenarios'][0]['checks'][0]
+    check['evidence_refs'] = check['evidence_refs'][:1]
+    for index in range(frames):
+        screenshot = f'screenshots/stage-{index}.png'
+        (tmp_path / screenshot).write_bytes(b'fixture rendered stage')
+        runtime[0]['events'].append({'stage': 'action', 't_ms': 100 + index * 200,
+            'state': {'playerId': 'actual-player'}, 'screenshot': screenshot})
+        check['evidence_refs'].append({'kind': 'image', 'event_index': index})
+    check['temporal_evidence'] = {'basis': 'rendered_sequence',
+        'reasoning': 'All explicitly selected stages have rendered images. Source binds identity only; no between-image appearance is inferred.'}
+    return spec, raw, runtime
+
+
+def test_source_and_state_cannot_replace_missing_intermediate_visual_frame(tmp_path):
+    spec, raw, runtime = visual_stage_case(tmp_path, frames=2)
+    check = raw['scenarios'][0]['checks'][0]
+    runtime[0]['samples'] = [{'stage': 'sample', 't_ms': t, 'state': {'playerId': 'actual-player'}}
+                             for t in (150, 200, 250)]
+    check['evidence_refs'] += [{'kind': 'state', 'sample_index': i} for i in range(3)]
+    with pytest.raises(InvalidAttempt, match='intermediate'):
+        judge_joint(spec, raw, runtime, tmp_path)
+    check.update(status='UNKNOWN', unknown_reason='insufficient_evidence',
+                 reasoning='No rendered intermediate image exists; source guards and state cannot fill it.')
+    result = judge_joint(spec, raw, runtime, tmp_path)[0]
+    assert result['scene_status'] == 'UNKNOWN'
+
+
+def test_explicit_stage_sampling_is_not_silently_replaced_by_every_frame_obligation(tmp_path):
+    spec, raw, runtime = visual_stage_case(tmp_path)
+    assert judge_joint(spec, raw, runtime, tmp_path)[0]['passed']
+
+
+def test_literal_continuous_visual_gap_can_remain_unknown_despite_source_and_three_frames(tmp_path):
+    spec, raw, runtime = visual_stage_case(tmp_path)
+    contract = spec['detailed_rubrics']['rubrics'][0]['atoms'][0]['contract']
+    contract['observation']['sampling'] = 'Every rendered frame, without disappearance anywhere in the interval.'
+    check = raw['scenarios'][0]['checks'][0]
+    check.update(status='UNKNOWN', unknown_reason='insufficient_evidence',
+        reasoning='Three screenshots do not cover every rendered frame; source cannot prove unseen visual appearance.')
+    result = judge_joint(spec, raw, runtime, tmp_path)[0]
+    assert result['scene_status'] == 'UNKNOWN'
+    assert result['diagnostics'][0]['contract'] == contract
+
+
 def alternative_case(tmp_path):
     spec, raw, runtime = joint_case(tmp_path)
     contract = spec['detailed_rubrics']['rubrics'][0]['atoms'][0]['contract']
