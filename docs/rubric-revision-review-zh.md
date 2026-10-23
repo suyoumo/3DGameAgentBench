@@ -26,10 +26,10 @@ python scripts/review_rubric_revisions.py \
   --proposed /path/to/CP02.proposed.json \
   --notes /path/to/CP02.notes.json \
   --output /path/to/new-source-review \
-  --harness codex+gpt-6.1-sol --timeout 900
+  --harness codex+gpt-6-astra --timeout 900
 ```
 
-一次执行只有一次独立源文复核调用，使用既有 data-only 模型调用层，默认 `gpt-6.1-sol`，可显式选择其他 harness；拒绝后只保留稿件、原响应和 `feedback.json`，退出状态非零。修改人稿后选择新输出目录再复核，程序不自动修正文、不抽重试审批。
+一次执行只有一次独立源文复核调用，使用既有 data-only 模型调用层，默认 `gpt-6-astra`，可显式选择其他 harness；拒绝后只保留稿件、原响应和 `feedback.json`，退出状态非零。修改人稿后选择新输出目录再复核，程序不自动修正文、不抽重试审批。
 
 全部父项批准才写 `revision-review.json` 和 `reviewed-request.json`。记录规范化原/新输入哈希、完整调用输入哈希、模板哈希、逐父项复核及工件哈希。`verify_reviewed_revision()` 在拆分前再次核对所有来源、批准、父项覆盖和精确导出。它不接受改过的正文继续沿用旧批准。
 

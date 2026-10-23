@@ -102,12 +102,12 @@ def test_illegal_proposal_is_rejected_before_calls_or_output(tmp_path, defect):
     assert not output.exists()
 
 
-@pytest.mark.parametrize('selected_harness', [None, 'codex+gpt-6-astra'])
+@pytest.mark.parametrize('selected_harness', [None, 'codex+gpt-6.1-sol'])
 def test_approved_explicit_text_preserves_full_request_and_hashes(tmp_path, selected_harness):
     original, proposed, notes = inputs()
     before = copy.deepcopy((original, proposed, notes))
     options = {} if selected_harness is None else {'harness': selected_harness}
-    expected_harness = selected_harness or 'codex+gpt-6.1-sol'
+    expected_harness = selected_harness or 'codex+gpt-6-astra'
     artifact = asyncio.run(review_revisions(original, proposed, tmp_path / 'review', notes=notes,
         model_call=provider(expected_harness=expected_harness), **options))
     exported = json.loads((tmp_path / 'review/reviewed-request.json').read_text())
@@ -182,7 +182,7 @@ def test_decomposition_requires_review_gate_and_keeps_publication_status(tmp_pat
         calls.append(payload)
         artifact = json.loads((tmp_path / 'review/revision-review.json').read_text())
         verify_reviewed_revision(artifact, payload)
-        assert options == {'harness_id': 'codex+gpt-6.1-sol', 'timeout': 1500, 'max_attempts': 2}
+        assert options == {'harness_id': 'codex+gpt-6-astra', 'timeout': 1500, 'max_attempts': 2}
         output.mkdir()
         if publication == 'failed':
             raise RuntimeError('independent decomposition failed')
@@ -235,7 +235,7 @@ def test_review_and_decomposition_outputs_cannot_collide(tmp_path):
     assert not output.exists()
 
 
-@pytest.mark.parametrize('selected_harness', [None, 'codex+gpt-6-astra'])
+@pytest.mark.parametrize('selected_harness', [None, 'codex+gpt-6.1-sol'])
 def test_cli_passes_only_explicit_draft_and_notes(tmp_path, monkeypatch, capsys, selected_harness):
     from scripts import review_rubric_revisions as script
     original, proposed, notes = inputs()
@@ -243,7 +243,7 @@ def test_cli_passes_only_explicit_draft_and_notes(tmp_path, monkeypatch, capsys,
         (tmp_path / f'{name}.json').write_text(json.dumps(data))
     async def review(before, after, output, **options):
         assert before == original and after == proposed
-        assert options['notes'] == notes and options['harness'] == (selected_harness or 'codex+gpt-6.1-sol')
+        assert options['notes'] == notes and options['harness'] == (selected_harness or 'codex+gpt-6-astra')
         assert options['decompose_output'] == tmp_path / 'atoms'
         return {'status': 'REVISION_REJECTED'}
     monkeypatch.setattr(script, 'review_revisions', review)

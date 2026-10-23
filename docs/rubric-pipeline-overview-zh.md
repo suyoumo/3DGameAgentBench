@@ -1,10 +1,10 @@
 # Rubric 评测管线总览
 
-先用 [v1.9 输入核对及时间表拆分](rubric-workflow-v1.9-zh.md) 检查评分题面与归档运行是否一致；统一 Sol、音频排除和旧稿迁移见 [v1.11 工作流](rubric-workflow-v1.11-zh.md)，时序证据检查和固定证据重复判分见 [v1.10 工作流](rubric-workflow-v1.10-zh.md)，使用入口见 [v1.7 hidden 联合生成与批量实测](rubric-workflow-v1.7-zh.md) 和 [v1.6 父子评分点与实机校准](rubric-workflow-v1.6-zh.md)。当轮真实 prompt、必要历史和原表共同生成父项与原子，独立审查列具体发现，有界修订后进入实机。审查无需批准票，生成成功也不代表实际可评。
+先用 [v1.9 输入核对及时间表拆分](rubric-workflow-v1.9-zh.md) 检查评分题面与归档运行是否一致；音频排除和旧稿迁移见 [v1.11 工作流](rubric-workflow-v1.11-zh.md)，时序证据检查和固定证据重复判分见 [v1.10 工作流](rubric-workflow-v1.10-zh.md)，使用入口见 [v1.7 hidden 联合生成与批量实测](rubric-workflow-v1.7-zh.md) 和 [v1.6 父子评分点与实机校准](rubric-workflow-v1.6-zh.md)。当轮真实 prompt、必要历史和原表共同生成父项与原子，独立审查列具体发现，有界修订后进入实机。审查无需批准票，生成成功也不代表实际可评。
 
-2026-10-23 起，生成、拆分、文本审查、场景构建和判分的新请求统一默认 `codex+gpt-6.1-sol`。显式 harness 优先，历史工件与分数保留真实模型；改变模型须使用新输出和独立评分条件。此默认仅用于 rubric/原生场景链路，不修改全局模型预设或归档生成默认。
+生成、拆分、文本审查、场景构建和判分默认使用 `codex+gpt-6-astra`。显式 harness 优先，历史工件与分数保留真实模型；改变模型须使用新输出和独立评分条件。此默认仅用于 rubric/原生场景链路，不修改全局模型预设或归档生成默认。
 
-`repeat_atomic_judgment.py` 的新实验也默认 Sol，可用 `--harness` 指定模型。它仍以原捕获的 harness 校验证据，分别记录 `source_judge_harness` 和本次 `judge_harness`；Sol 对旧 Astra 证据的重判属于新判分条件。底层 `repeat_judgment(..., harness_id=None)` 保留归档模型以兼容原样复现。不重玩游戏的固定证据实验不能证明新取证链路的可靠性。
+`repeat_atomic_judgment.py` 的新实验也默认 Astra，可用 `--harness` 指定模型。它以原捕获的 harness 校验证据，分别记录 `source_judge_harness` 和本次 `judge_harness`；改用其他模型重判属于新判分条件。底层 `repeat_judgment(..., harness_id=None)` 保留归档模型以兼容原样复现。不重玩游戏的固定证据实验不能证明新取证链路的可靠性。
 
 ## 1. 推荐流程
 
@@ -30,7 +30,7 @@ flowchart TD
 
 | 工作 | 命令 | 说明 |
 | --- | --- | --- |
-| 推荐：题目驱动父子联合生成 | `python scripts/author_atomic_rubrics.py --task-id T001 --input <CP.json> --output <new-dir> --harness codex+gpt-6.1-sol --max-attempts 2` | public；独立 advisory 审查，无批准票 |
+| 推荐：题目驱动父子联合生成 | `python scripts/author_atomic_rubrics.py --task-id T001 --input <CP.json> --output <new-dir> --harness codex+gpt-6-astra --max-attempts 2` | public；独立 advisory 审查，无批准票 |
 | 推荐：逐父项实机校准 | `python scripts/calibrate_authored_rubrics.py --specification <new-spec.json> --source <resource-root> --entry index.html --output <new-dir>` | 直接使用新原子，不再重复拆分；可指定 `--parent-ids` |
 | 推荐：最终轮 hidden 父子生成 | `python scripts/author_hidden_atomic_rubrics.py --input <design-request> --public-specifications <all-public-specs> --output <new-dir>` | 全部题面、冻结 public；默认五候选，可显式声明三候选探索；advisory审查，最终轮单独评分 |
 | 固定证据重复判分诊断 | `python scripts/repeat_atomic_judgment.py --attempt <completed-evidence-attempt> --output <new-dir> --repeats 3` | 核验已完成捕获后分别判分，保留错误及 UNKNOWN；不代表全链路可靠性达标 |

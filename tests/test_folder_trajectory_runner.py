@@ -644,9 +644,9 @@ def test_code_revision_checks_live_tasks_before_acceptance(tmp_path, monkeypatch
 def test_explicit_rubric_harnesses_are_preserved_and_define_frozen_identity(tmp_path):
     path = checkpoint_manifest(tmp_path)
     manifest = json.loads(path.read_text())
-    manifest.update(judge_harness='codex+gpt-6-astra',
+    manifest.update(judge_harness='codex+gpt-6.1-sol',
                     progress_harness='codex+gpt-5.6-sol',
-                    decomposition_harness='codex+gpt-6-astra')
+                    decomposition_harness='codex+gpt-6.1-sol')
     path.write_text(json.dumps(manifest))
     data = runner.prepare(path)
     item = data['rounds'][0]

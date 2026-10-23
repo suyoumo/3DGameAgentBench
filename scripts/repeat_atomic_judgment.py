@@ -15,7 +15,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True, help='New independent experiment directory')
     parser.add_argument('--repeats', type=int, default=3)
     parser.add_argument('--timeout', type=int, default=1500)
-    parser.add_argument('--harness', default='codex+gpt-6.1-sol',
+    parser.add_argument('--harness', default='codex+gpt-6-astra',
                         help='Judge for this new experiment; archived evidence retains its source harness')
     args = parser.parse_args()
     report = asyncio.run(repeat_judgment(args.attempt, args.output, repeats=args.repeats, timeout=args.timeout,

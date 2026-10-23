@@ -83,16 +83,16 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
                 req.rubric_specification, [c.model_dump() for c in req.criteria], prompt=req.prompt)
         except (ValueError, TypeError) as error:
             raise HTTPException(400, str(error)) from error
-    if req.judge_harness not in HARNESS_PRESETS and not (req.scene_harness and req.judge_harness == DEFAULT_HARNESS):
+    if req.judge_harness not in HARNESS_PRESETS and not (req.scene_harness and req.judge_harness == "codex+gpt-6.1-sol"):
         raise HTTPException(400, "Unknown judge harness")
-    if req.scene_harness and req.judge_harness != DEFAULT_HARNESS and HARNESS_PRESETS[req.judge_harness]["binary"] != "codex":
+    if req.scene_harness and req.judge_harness != "codex+gpt-6.1-sol" and HARNESS_PRESETS[req.judge_harness]["binary"] != "codex":
         raise HTTPException(400, "自动场景准备目前需要选择 Codex judge。")
     if req.progress_harness is not None:
         if not req.scene_harness:
             raise HTTPException(400, "进度控制模型仅用于自动场景准备模式。")
-        if req.progress_harness != DEFAULT_HARNESS and req.progress_harness not in HARNESS_PRESETS:
+        if req.progress_harness != "codex+gpt-6.1-sol" and req.progress_harness not in HARNESS_PRESETS:
             raise HTTPException(400, "Unknown progress harness")
-        if req.progress_harness != DEFAULT_HARNESS and HARNESS_PRESETS[req.progress_harness]["binary"] != "codex":
+        if req.progress_harness != "codex+gpt-6.1-sol" and HARNESS_PRESETS[req.progress_harness]["binary"] != "codex":
             raise HTTPException(400, "进度控制目前需要选择 Codex harness。")
     if len({c.id for c in req.criteria}) != len(req.criteria):
         raise HTTPException(400, "评分标准 ID 不能重复。")

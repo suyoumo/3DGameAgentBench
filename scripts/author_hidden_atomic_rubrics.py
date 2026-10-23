@@ -19,7 +19,7 @@ def main():
                         help='Caller-reviewed JSON list: checkpoint/source_quote/reason/optional retained_quotes')
     parser.add_argument('--legacy-public-scope-certificates', type=Path,
                         help='Caller-reviewed hash-bound JSON certificate list for unchanged legacy public specifications with empty audio scope')
-    parser.add_argument('--harness', default='codex+gpt-6.1-sol')
+    parser.add_argument('--harness', default='codex+gpt-6-astra')
     parser.add_argument('--timeout', type=int, default=1500)
     parser.add_argument('--max-attempts', type=int, default=2)
     args = parser.parse_args()

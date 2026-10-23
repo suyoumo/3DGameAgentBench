@@ -84,7 +84,7 @@ def measurement_feedback(results, trials):
 
 
 async def calibrate_authored(specification, *, source, entry, destination, parent_ids=None,
-                            harness_id='codex+gpt-6.1-sol', timeout=1500, max_attempts=2,
+                            harness_id='codex+gpt-6-astra', timeout=1500, max_attempts=2,
                             evaluator=None, group_size=1, record_video=True):
     spec = validate_rubric_specification(specification)
     if spec.get('assurance_mode') != 'advisory_audit':

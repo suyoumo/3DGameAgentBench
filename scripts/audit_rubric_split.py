@@ -14,7 +14,7 @@ def main():
     parser.add_argument("--parent-audit", type=Path, required=True)
     parser.add_argument("--specification", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--harness", default="codex+gpt-6.1-sol")
+    parser.add_argument("--harness", default="codex+gpt-6-astra")
     parser.add_argument("--timeout", type=int, default=900)
     args = parser.parse_args()
     result = asyncio.run(audit_existing_split(

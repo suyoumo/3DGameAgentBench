@@ -80,7 +80,7 @@ def test_decomposition_option_requires_prompt_and_freezes_before_judging(client,
     from test_rubric_specification import specification, parent_criteria
     api, _, _ = client
     body = {**payload(built), "decompose_rubrics": True}
-    judge_harness = "codex+gpt-6-astra" if explicit else "codex+gpt-6.1-sol"
+    judge_harness = "codex+gpt-6.1-sol" if explicit else "codex+gpt-6-astra"
     progress_harness = "codex+gpt-5.6-sol" if explicit else judge_harness
     if explicit:
         body.update(judge_harness=judge_harness, progress_harness=progress_harness)

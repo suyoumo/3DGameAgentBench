@@ -14,7 +14,7 @@ def main():
     parser.add_argument("--input", type=Path, required=True, help="Existing CP decomposition request")
     parser.add_argument("--output", type=Path, required=True, help="New directory; never overwrite old standards")
     parser.add_argument("--capabilities", type=Path, help="Explicit downstream Capabilities JSON")
-    parser.add_argument("--harness", default="codex+gpt-6.1-sol")
+    parser.add_argument("--harness", default="codex+gpt-6-astra")
     parser.add_argument("--timeout", type=int, default=900)
     parser.add_argument("--max-attempts", type=int, default=2)
     args = parser.parse_args()

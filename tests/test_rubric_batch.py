@@ -33,12 +33,12 @@ def test_preflight_rejects_duplicate_cp_and_invalid_request_before_remote_calls(
         prepare(path)
 
 
-@pytest.mark.parametrize('selected_harness', [None, 'codex+gpt-6-astra'])
+@pytest.mark.parametrize('selected_harness', [None, 'codex+gpt-6.1-sol'])
 def test_completed_audit_resume_revalidates_approval_and_exact_source(tmp_path, selected_harness):
     path=manifest(tmp_path)
     calls=[]
     options={} if selected_harness is None else {'harness':selected_harness}
-    expected_harness=selected_harness or 'codex+gpt-6.1-sol'
+    expected_harness=selected_harness or 'codex+gpt-6-astra'
     async def execute(request,dest,**kwargs):
         assert kwargs['harness_id']==expected_harness
         calls.append(request)
@@ -115,13 +115,13 @@ def test_batch_cancellation_propagates_instead_of_becoming_audit_failure(tmp_pat
     asyncio.run(check())
 
 
-@pytest.mark.parametrize('selected_harness', [None, 'codex+gpt-6-astra'])
-def test_cli_forwards_default_sol_and_explicit_harness(tmp_path, monkeypatch, selected_harness):
+@pytest.mark.parametrize('selected_harness', [None, 'codex+gpt-6.1-sol'])
+def test_cli_forwards_default_astra_and_explicit_harness(tmp_path, monkeypatch, selected_harness):
     from scripts import audit_rubric_batch as script
     path=manifest(tmp_path)
     async def batch(source,output,**options):
         assert source==path and output==tmp_path/'output'
-        assert options['harness']==(selected_harness or 'codex+gpt-6.1-sol')
+        assert options['harness']==(selected_harness or 'codex+gpt-6-astra')
         return {'requests':1}
     argv=['audit_rubric_batch.py','--manifest',str(path),'--output',str(tmp_path/'output')]
     if selected_harness is not None:

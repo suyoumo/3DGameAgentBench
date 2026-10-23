@@ -1,12 +1,12 @@
-# v1.11：统一 Sol 与明确排除音频
+# v1.11：明确排除音频与复用旧工件
 
-本版把新生成、拆分、审查、场景构建和判分默认统一为 `codex+gpt-6.1-sol`，并支持在父子联合生成时冻结“不评音频”的范围。已有规格和评分保留实际模型及原始哈希；新模型、新范围使用新的输出目录。
+本版支持在父子联合生成时冻结“不评音频”的范围，并保留适用的旧规格、证据和评分。生成、拆分、审查、场景构建和判分默认使用 `codex+gpt-6-astra`；显式模型参数优先。已有工件保留实际模型及原始哈希；新模型、新范围使用新的输出目录。
 
 ## 1. 模型条件
 
-public/hidden 联合生成、旧表拆分及审查、原生校准、`rubric_cp_v1` 和固定证据重复实验的 CLI 默认使用 Sol。文件夹 rubric 入口不再把显式传入的模型强制覆盖为 Astra，生成、进度控制和判分分别按冻结的参数执行。普通归档任务及全局 `HARNESS_PRESETS` 不受影响。
+public/hidden 联合生成、旧表拆分及审查、原生校准、`rubric_cp_v1` 和固定证据重复实验的 CLI 默认使用 Astra。文件夹 rubric 入口保留显式传入的模型，生成、进度控制和判分分别按冻结的参数执行。普通归档任务及全局 `HARNESS_PRESETS` 不受影响。
 
-用 `--harness codex+gpt-6.1-sol` 可以显式记录本轮条件。历史 Astra 稿可作为修订来源，但新稿须保存 `revised_from`；旧 Astra 判分不能改标签后混入 Sol 成绩。被评游戏来自哪个模型，与拆分/判分模型是两回事。
+用 `--harness` 可以显式选择并记录本轮条件。历史稿可作为修订来源，但新稿须保存 `revised_from`；旧判分不能改标签后混入其他模型条件的成绩。被评游戏来自哪个模型，与拆分/判分模型是两回事。
 
 ## 2. 冻结音频排除清单
 
@@ -30,9 +30,9 @@ public/hidden 联合生成、旧表拆分及审查、原生校准、`rubric_cp_v
 
 ```bash
 python scripts/author_atomic_rubrics.py \
-  --task-id T119 --input CP01.json --output public-sol-no-audio \
+  --task-id T119 --input CP01.json --output public-no-audio \
   --exclude-audio --scope-exclusions audio-exclusions.json \
-  --harness codex+gpt-6.1-sol --max-attempts 2
+  --harness codex+gpt-6-astra --max-attempts 2
 ```
 
 启用后，`evaluation_scope` 进入生成与审查上下文、规格来源、工件和哈希。当前轮排除片段须逐条进入 `out_of_scope` 覆盖台账，不绑定评分父项；纯音频旧父项须留原文及排除理由，混合父项保留非音频部分后修订。排除项不作为 UNKNOWN、游戏 FAIL 或有效评分分母。
@@ -43,20 +43,20 @@ python scripts/author_atomic_rubrics.py \
 
 ## 3. 修订旧稿后再评分
 
-已经完成且仍适用的旧稿、证据和评分直接复用，保留原作者与判分模型；不要只因切换 Sol 而重跑。存在真实音频义务或已经确认的父子语义问题时，才把旧稿作为修订输入，在新目录生成并审查：
+已经完成且仍适用的旧稿、证据和评分直接复用，保留原作者与判分模型；不要只因默认模型改变而重跑。存在真实音频义务或已经确认的父子语义问题时，才把旧稿作为修订输入，在新目录生成并审查：
 
 ```bash
 python scripts/author_atomic_rubrics.py \
-  --task-id T119 --input CP01.json --output revised-sol-no-audio \
+  --task-id T119 --input CP01.json --output revised-no-audio \
   --revise-from old-public/authoring.json \
   --revision-reason '排除音频，保留相邻玩法；核查旧审查中指出的具体父子语义问题。' \
   --exclude-audio --scope-exclusions audio-exclusions.json \
-  --harness codex+gpt-6.1-sol --max-attempts 2
+  --harness codex+gpt-6-astra --max-attempts 2
 
 python scripts/calibrate_authored_rubrics.py \
-  --specification revised-sol-no-audio/detailed_rubrics.json \
-  --source game --entry index.html --output calibration-sol-no-audio \
-  --harness codex+gpt-6.1-sol
+  --specification revised-no-audio/detailed_rubrics.json \
+  --source game --entry index.html --output calibration-no-audio \
+  --harness codex+gpt-6-astra
 ```
 
 `--revision-reason` 仅与 `--revise-from` 一起使用，实际进入模型上下文和修订沿革。它不是新题面，不授权增加题目义务。审查意见是待核查的问题，不能因为有意见就盲目改标准。
@@ -73,10 +73,10 @@ hidden 联合生成也接收 `--exclude-audio --scope-exclusions <完整清单>`
 
 ```bash
 python scripts/repeat_atomic_judgment.py \
-  --attempt completed-evidence-attempt --output repeat-sol \
-  --harness codex+gpt-6.1-sol --repeats 3
+  --attempt completed-evidence-attempt --output repeat-experiment \
+  --harness codex+gpt-6-astra --repeats 3
 ```
 
-重复工具先按原捕获条件核验已冻结证据，再按指定模型独立判分，记录 `source_judge_harness`、`judge_harness` 与 `condition_matches_capture`。底层 API 省略 `harness_id` 时仍保留原样复现行为；新 CLI 默认 Sol。对旧 Astra 采集证据用 Sol 重判，只能诊断新判分模型在固定证据上的一致性，不能证明 Sol 取证链路已经稳定。
+重复工具先按原捕获条件核验已冻结证据，再按指定模型独立判分，记录 `source_judge_harness`、`judge_harness` 与 `condition_matches_capture`。底层 API 省略 `harness_id` 时仍保留原样复现行为；新 CLI 默认 Astra。改用其他模型重判，只能诊断该判分模型在固定证据上的一致性，不能证明该模型的取证链路已经稳定。
 
 未决、调用错误及 UNKNOWN 不算有效 PASS/FAIL 一致。三次重复是试点，不证明准确性或 95% 一致率；五模型全轮成绩仍需同规格校准、实际评分与更充分的重复实验。

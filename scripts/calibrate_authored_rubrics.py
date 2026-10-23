@@ -16,7 +16,7 @@ def main():
     parser.add_argument('--entry', default='index.html', help='Path relative to --source, including rounds/cpN/index.html when applicable')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--parent-ids', nargs='+', help='Explicit pilot selection; full denominator is retained')
-    parser.add_argument('--harness', default='codex+gpt-6.1-sol')
+    parser.add_argument('--harness', default='codex+gpt-6-astra')
     parser.add_argument('--timeout', type=int, default=1500)
     parser.add_argument('--max-attempts', type=int, default=2)
     parser.add_argument('--group-size', type=int, choices=range(1, 5), default=1,

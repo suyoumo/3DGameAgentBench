@@ -183,7 +183,7 @@ def render_parent_audit(artifact):
 
 
 async def audit_parent_rubrics(request, destination, *, capabilities=None,
-                              harness_id="codex+gpt-6.1-sol", timeout=900,
+                              harness_id="codex+gpt-6-astra", timeout=900,
                               max_attempts=2, model_call=None):
     request = DecompositionRequest.model_validate(request)
     if timeout < 1 or max_attempts < 1:
@@ -246,7 +246,7 @@ async def audit_parent_rubrics(request, destination, *, capabilities=None,
 
 
 async def audit_existing_split(parent_audit, specification, destination, *,
-                               harness_id="codex+gpt-6.1-sol", timeout=900, model_call=None):
+                               harness_id="codex+gpt-6-astra", timeout=900, model_call=None):
     """Blindly review an old split, then cross-tabulate with the separate parent audit."""
     from app.services.rubric_decomposition.prompt import REVIEW_PROMPT
     from app.services.rubric_decomposition.schema import DetailedRubrics, SemanticReview

@@ -28,7 +28,7 @@ def main():
                         help='Actual native reports for exactly the prior specification; requires --revise-from')
     parser.add_argument("--evidence", type=Path,
                         help="Anonymous EvidenceSample JSON list, verified/archived ONLY; never sent to public author/reviewer")
-    parser.add_argument("--harness", default="codex+gpt-6.1-sol")
+    parser.add_argument("--harness", default="codex+gpt-6-astra")
     parser.add_argument("--timeout", type=int, default=900)
     parser.add_argument("--max-attempts", type=int, default=2,
                         help="At most this many draft+audit rounds; publish the last actually audited structural draft with open findings")

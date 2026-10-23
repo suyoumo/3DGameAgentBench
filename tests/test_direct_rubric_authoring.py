@@ -346,15 +346,20 @@ def test_legacy_decomposition_resume_refuses_advisory_mode_explicitly(tmp_path):
         asyncio.run(decompose_rubrics(spec["input"], tmp_path / "resume", harness_id="codex+gpt-6-astra", resume_specification=spec))
 
 
-def test_cli_passes_actual_input_and_explicit_model_and_budget(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize('selected_harness', [None, 'codex+gpt-6.1-sol'])
+def test_cli_passes_actual_input_and_model_and_budget(tmp_path, monkeypatch, capsys, selected_harness):
     namespace = runpy.run_path(str(Path(__file__).parents[1] / "scripts/author_atomic_rubrics.py"))
     path = tmp_path / "CP02.json"; path.write_text(json.dumps(request()))
     async def fake(payload, destination, **kwargs):
         assert payload == request() and kwargs["task_id"] == "T001"
-        assert kwargs["harness_id"] == "codex+gpt-6.1-sol" and kwargs["max_attempts"] == 1
+        assert kwargs["harness_id"] == (selected_harness or "codex+gpt-6-astra")
+        assert kwargs["max_attempts"] == 1
         return {"status": "AUDITED_SPECIFICATION_ONLY", "readiness": {"formal_ranking_ready": False}, "hidden_status": "NOT_GENERATED", "public_artifact_blind": True}
     namespace["main"].__globals__["author_atomic_rubrics"] = fake
-    monkeypatch.setattr(sys, "argv", ["author_atomic_rubrics.py", "--task-id", "T001", "--input", str(path), "--output", str(tmp_path / "new"), "--max-attempts", "1"])
+    argv = ["author_atomic_rubrics.py", "--task-id", "T001", "--input", str(path), "--output", str(tmp_path / "new"), "--max-attempts", "1"]
+    if selected_harness is not None:
+        argv.extend(['--harness', selected_harness])
+    monkeypatch.setattr(sys, "argv", argv)
     namespace["main"]()
     assert json.loads(capsys.readouterr().out)["public_artifact_blind"] is True
 

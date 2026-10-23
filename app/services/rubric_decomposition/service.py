@@ -11,7 +11,7 @@ from .schema import (
     VERSION, DecompositionRequest, DetailedRubrics, RubricBreakdown, RubricReview, SemanticReview,
 )
 
-DEFAULT_HARNESS = "codex+gpt-6.1-sol"
+DEFAULT_HARNESS = "codex+gpt-6-astra"
 
 # Parent-level terminal states (see golden20-pipeline-repair-plan P0).
 PUBLISHED = "PUBLISHED"
