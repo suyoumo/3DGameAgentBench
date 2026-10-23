@@ -37,9 +37,35 @@ python scripts/calibrate_authored_rubrics.py \
 
 分批容量包括原始源码、规格、计划、完整运行证据和解码说明。`judgment-capacity.json` 记录拆批后的实际容量；单个场景仍超限时明确报评估器容量错误，不计作游戏 FAIL。不得删除已采证据来获得分数。
 
+新的执行计划在浏览器启动前检查图片预算：每场景有原始、准备后两张截图，以及每个动作后的一张，因此最多46个动作。整份计划先通过这个检查，避免最后一个场景超限导致前面所有取证白做；多个各自合规的场景仍可分批判分。旧捕获解析与验证不因此改写，已经采集的图像不能裁掉。
+
 仅在完整捕获、审查、源码和哈希均通过恢复校验时，`evaluate_scenes(..., recovery_from=<old-attempt>)` 才能在新目录直接判分，无需重玩游戏。旧失败及其来源保留。缺少原子、审查仍有适配器问题或捕获不完整时仍拒绝，不能绕过校验复用。
 
 恢复兼容旧捕获中缺省的原子父项字段；若旧审查完整包含了新版识别为可省略的标准引擎库，只在库字节完全一致时接受这一传输差异。实际父项归属变动、未知源码遗漏或库内容变动仍拒绝。
+
+### 批量恢复已准入的旧捕获
+
+`scripts/recover_atomic_batch.py` 消费已保存的恢复准入清单。每份清单包含原始 `source`、`entry`、显式 `record_video`，以及按 `parent_id` 记录的 `rows`；每行的 `selected_attempt` 必须精确对应唯一一个 `admitted=true` 的 attempt，包含其 `source_attempt` 和完整 `validate_recovery()` proof。未准入项跳过，歧义选择或重复父项拒绝。它不是修改评分标准或导入旧分数的入口。
+
+```bash
+python scripts/recover_atomic_batch.py \
+  --manifest admitted-task-a.json admitted-task-b.json \
+  --output recovery-new --concurrency 5 --dry-run
+
+python scripts/recover_atomic_batch.py \
+  --manifest admitted-task-a.json admitted-task-b.json \
+  --output recovery-new --concurrency 5
+```
+
+全部候选先通过只读准入及原proof核对，再发模型调用；dry run 不创建输出或发调用。每份恢复保留原request中的真实判分与构建模型、规格和入口，不能借恢复悄悄换模型条件。并发上限是本进程最多5个恢复任务，每任务仍最多2个judge子批并发；不会自动限制其他控制器。
+
+`batch.json` 保存完整身份、每次独立trial及文件哈希。`SUCCESS` 仅表示该任务已完成合法判分，实际PASS/FAIL/UNKNOWN须读该trial的`result.json`，不能把调度状态当游戏分数。权限、配额、限流或缺失执行程序会停止新任务调度，已经运行的兄弟任务可完成；错误保留 `game_failure=false`。
+
+同一条件续跑使用相同命令加 `--resume`；成功项核验哈希后复用。外部阻断或控制器中断后必须显式加 `--retry-blocked`，在新trial重试并保留旧失败。恢复中断任务前还检查新判分进程记录；子进程仍活着或身份无法确认时拒绝重跑，不自动kill。普通评估失败不会因resume自动再跑，需先诊断，必要时新版本/新输出重做。
+
+source、规格、模型、manifest、评估器代码、runner或已完成结果变化都会拒绝原目录续跑。身份另绑定网关、transport、模型配置及有效preset；本CLI只支持Codex，不接受换成另一判分传输后沿用原批次。API key不写入身份，正常鉴权轮换不改变条件。模型进程清理失败会单独阻断队列，显式重试前仍需确认旧进程及进程组已退出。
+
+输出锁防止两个控制器共用目录；旧source和capture目录不能用作输出。运行脚本使用POSIX进程与文件锁语义，当前入口面向Linux/macOS。
 
 ## 4. 在执行前识别坏采样路线
 

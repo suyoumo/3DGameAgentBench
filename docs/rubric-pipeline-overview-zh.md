@@ -36,6 +36,7 @@ flowchart TD
 | 推荐：分组实机校准 | `python scripts/calibrate_authored_rubrics.py --specification <new-spec.json> --source <resource-root> --entry index.html --output <new-dir>` | 默认最多3个相关父项共同规划，兼容原子可共享场景但独立判分；`--group-size 1` 隔离，可用 `--parent-ids` 选项及 `--feedback-from <prior-calibration-dir>` 补评 |
 | 推荐：最终轮 hidden 父子生成 | `python scripts/author_hidden_atomic_rubrics.py --input <design-request> --public-specifications <all-public-specs> --output <new-dir>` | 全部题面、冻结 public；默认五候选，可显式声明三候选探索；advisory审查，最终轮单独评分 |
 | 固定证据重复判分诊断 | `python scripts/repeat_atomic_judgment.py --attempt <completed-evidence-attempt> --output <new-dir> --repeats 3` | 核验已完成捕获后分别判分，保留错误及 UNKNOWN；不代表全链路可靠性达标 |
+| 已准入旧捕获批量恢复 | `python scripts/recover_atomic_batch.py --manifest <admission.json> --output <new-dir> --dry-run` | 先核验完整捕获；移除dry-run执行，成功项哈希复用、外部错误停止新调度，详见v1.12 |
 | 旧表最小审计与修订 | `python scripts/audit_parent_rubrics.py --input <CP.json> --output <new-dir>` | 旧批准协议，保留供复现 |
 | 旧表可选：批量父项审计 | `python scripts/audit_rubric_batch.py --manifest <manifest.json> --output <new-dir>` | 来源绑定、单项失败隔离；不是推荐联合生成的前置门 |
 | 旧表可选：固定修订稿检查 | `python scripts/review_rubric_revisions.py --original <original.json> --proposed <proposed.json> --output <new-dir>` | 只改父项正文；该工具保留旧批准协议 |

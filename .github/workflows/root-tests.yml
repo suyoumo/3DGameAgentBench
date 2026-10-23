@@ -37,7 +37,13 @@ jobs:
           tests/test_judgment_group_capacity.py
           tests/test_scene_payload.py
           tests/test_scene_recovery.py
+          tests/test_recover_atomic_batch.py
           tests/test_evidence_groups.py
           tests/test_direct_calibration.py
           tests/test_scene_model_transport.py
+          -q
+      - name: Check planned image budgets before browser execution
+        run: >-
+          python -m pytest tests/test_scene_acquisition.py
+          -k 'plan_image_budget or oversized_later_scenario'
           -q

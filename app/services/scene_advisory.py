@@ -45,6 +45,11 @@ gameplay effects, replacements, hooks, fabricated observations or changes to tim
 physics, randomness, damage or rendering. A bridge may expose original state and prepare
 unrelated real preconditions only when explicitly invoked. Any shared/global unsafe effect
 is global, not a local issue. If uncertain, say uncertain; do not guess safety.
+Check the per-scenario 48-image budget: original + prepared + every action, at most
+46 actions. Multiple compliant scenarios may be judged in separate batches. Oversized
+plans fail before any browser starts; require a shorter faithful acquisition plan without
+dropping checks, reordering atoms or trimming evidence. missing_reason skips execution
+only for an empty action list.
 Audit each scenario's boot/ready/observe/until expressions as inert reads and preparation
 as consistent preconditions, never writing the result. Dynamic ready predicates must
 check stable fixture preconditions under normal native updates. Exact seed values for live

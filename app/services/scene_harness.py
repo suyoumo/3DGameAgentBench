@@ -258,6 +258,12 @@ button(left,right,middle)/dx/dy. Driver screenshots and observations are capture
 before preparation, after preparation and after EVERY action. Video, when enabled, is
 archived for replay; raw video is never supplied to the models. See driver_contract for
 available evidence and sampling limits; do not design tests around unavailable media.
+Each executed scenario must fit 48 screenshots: 2 initial/prepared images plus one per
+action, so at most 46 actions. The whole plan is rejected before browser startup if any
+executed scenario exceeds this limit. Design shorter independently valid scenarios that
+preserve every frozen check, prerequisite and evidence interval; never drop checks,
+reorder atoms or trim evidence merely to fit. Multiple compliant scenarios can be judged
+in separate batches. A missing_reason hint skips execution only when actions is empty.
 Native frames can run between preparation and ready_js, and during screenshot I/O.
 Check stable readiness properties (phase, linked objects, geometry), not exact seeded
 time/stamina/position values that normal simulation immediately changes. If exact seed
@@ -504,6 +510,7 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
                     "acquisition": "hold/wait may use until_js, a read-only boolean predicate on original live state. ms is then the maximum acquisition timeout, not a fixed duration. The host polls at most every 50 ms plus observation overhead, records condition_wait checks, and releases a held key immediately after satisfaction without a screenshot in between. Predicates must not write state or invoke tested behavior. A timeout invalidates the attempt; predicate satisfaction alone never proves a rubric result or rendered visibility. Inspect native state and captured images separately.",
                     "reload": "The explicit reload action calls Playwright page.reload(wait_until='load'), then waits for the scenario's read-only boot_js. It never repeats prepare_js or ready_js. The inert additive bridge is served again from the disposable game copy. Native navigation and initialization are bracketed in actions[].navigation, including old/new page clocks; the document timeOrigin must change. The same Page's pageerror collection continues across reload. F5/Ctrl+R key presses are not substitutes for reload in headless Chromium.",
                     "input_budget": "The complete prompt including source, request, plan and runtime must fit 950000 characters. Return compact direct observations of contract-relevant live fields, avoiding repeated full mesh/model dumps. Plan sampling without weakening the contract. Already captured evidence and screenshots must not be trimmed to fit; unresolved continuous coverage remains UNKNOWN.",
+                    "image_budget": "Each executed scenario has at most 48 screenshots: original + prepared + one after every action, so at most 46 actions. The complete plan is checked before browser startup. Multiple individually compliant scenarios may be judged in separate batches. Design bounded independently valid scenarios preserving frozen checks, prerequisites and evidence intervals; do not drop checks, reorder atoms or trim evidence to fit. missing_reason skips capture only with no actions.",
                     "order": "For every action: perform input (hold/wait includes its delay), evaluate observe_js immediately, then await screenshot. Screenshot I/O adds unspecified real elapsed time before the next action; it is NOT a fixed 200 ms action delay.",
                     "video": "When recording is enabled, whole-scenario video is archived for replay. Raw video is NOT attached, decoded or viewable by build, review or judge models. Only attached screenshots provide rendered evidence; do not prescribe watching raw video as a repair. Use runtime timestamps and real game-state timers, not schema defaults, for timing.",
                     "sampling": "Screenshots and observe_js observations are captured before/after preparation and after each action, with unspecified screenshot I/O gaps. sample_interval_ms=50..1000 adds read-only state samples during hold/wait; 0 disables this mode. Samples use sample_observe_js when specified, otherwise observe_js. The separate sample expression must retain all properties requiring intermediate coverage; rich event observations remain unchanged. Samples contain no images, are not synchronized to animation frames/runtime updates, and cannot cover every update. No generated hooks or custom per-frame logging are permitted. The separate opt-in fixed frame_state_paths observer is documented below.",
@@ -1139,8 +1146,23 @@ def post_capture_timeouts_only(errors):
         for error in errors)
 
 
+def validate_plan_image_budget(plan):
+    """Reject impossible complete-scenario transport before collecting any evidence."""
+    for scenario in plan.scenarios:
+        if scenario.missing_reason and not scenario.actions:
+            continue
+        images = 2 + len(scenario.actions)
+        if images > 48:
+            raise InvalidAttempt(f'{scenario.id}: planned {images} screenshots exceeds the 48-image '
+                'judgment limit (original + prepared + each action; maximum 46 actions). '
+                'Repair the acquisition plan with shorter independently valid scenarios preserving '
+                'all frozen checks, prerequisites and evidence intervals; do not drop checks, '
+                'reorder atoms or trim captured evidence to fit.')
+
+
 async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_video=True, on_frame=None):
     """Replayable frozen scenarios; generated JS may prepare, never drive tested actions."""
+    validate_plan_image_budget(plan)
     from playwright.async_api import async_playwright
 
     if any(scenario.frame_state_paths for scenario in plan.scenarios):
