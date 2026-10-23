@@ -159,7 +159,13 @@ guarantee), you may declare it in the top-level "unplannable" array as
 judged UNKNOWN, never FAIL. Covering everything else remains mandatory; an empty plan is
 always invalid. Do not use unplannable for inconvenience, long-but-feasible routes, or
 cases you merely did not finish analyzing — the reviewer audits every declaration.
-One scene may serve multiple checks of the same parent criterion, judged independently.
+One scene may serve multiple checks, including checks from different parent criteria,
+when their actual preparation, native stimuli and observation needs are compatible.
+Set atomic_checks[].criterion_id to the frozen owning parent when it differs from the
+scenario's primary criterion_id; the primary must own at least one check. Shared
+execution IDs are planning hints, never proof of compatibility or shared outcomes.
+Collect one native trajectory and its views for compatible checks, then judge EVERY
+atom/case independently against its own contract. Keep other checks in separate scenes.
 Use separate scenes for cases requiring separate preparation. unresolved requirements
 are reported UNKNOWN by the host; do not invent tests for them. role=null is diagnostic
 metadata and does not prevent a test. Preserve open questions; resolve only implementation
@@ -399,19 +405,24 @@ def check_coverage(plan, specification, *, blocked_cases=None):
     for scenario in plan.scenarios:
         if not scenario.atomic_checks:
             raise InvalidAttempt(f"{scenario.id}: fixed specification needs atomic_checks")
+        owners = set()
         for check in scenario.atomic_checks:
             key = (check.atom_id, check.case_id)
             if key not in expected:
                 raise InvalidAttempt(f"unknown atom/case: {key}")
             if key in seen:
                 raise InvalidAttempt(f"duplicate atom/case coverage: {key}")
-            if expected[key]["criterion_id"] != scenario.criterion_id:
+            owner = check.criterion_id or scenario.criterion_id
+            if expected[key]["criterion_id"] != owner:
                 raise InvalidAttempt(f"{scenario.id}: atom belongs to another parent criterion")
+            owners.add(owner)
             prerequisites = [(p.atom_id, p.case_id) for p in check.prerequisites]
             if len(prerequisites) != len(set(prerequisites)) or not set(prerequisites) <= earlier:
                 raise InvalidAttempt(f"{scenario.id}/{key}: prerequisites must reference distinct "
                                      "atom/cases owned by earlier scenarios")
             seen.add(key)
+        if scenario.criterion_id not in owners:
+            raise InvalidAttempt(f'{scenario.id}: primary criterion must own at least one atomic check')
         earlier.update((c.atom_id, c.case_id) for c in scenario.atomic_checks)
     if (seen & blocked) or (unplannable & blocked):
         raise InvalidAttempt("host-blocked case cannot also be executed or declared unplannable")

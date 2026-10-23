@@ -46,8 +46,19 @@ physics, randomness, damage or rendering. A bridge may expose original state and
 unrelated real preconditions only when explicitly invoked. Any shared/global unsafe effect
 is global, not a local issue. If uncertain, say uncertain; do not guess safety.
 Audit each scenario's boot/ready/observe/until expressions as inert reads and preparation
-as consistent preconditions, never writing the result. Original game missing features are
-not generated adapter defects when genuinely source-proven. Review only supplied criteria,
+as consistent preconditions, never writing the result. Dynamic ready predicates must
+check stable fixture preconditions under normal native updates. Exact seed values for live
+clocks/resources cannot be assumed to survive separate preparation/readiness awaits; if
+needed, verify them immediately within preparation, without freezing or restoring them.
+Native acquisition thresholds need source/runtime reachability evidence and a bounded
+native input route that establishes necessary energy or other conditions. Sustained input
+alone need not reach a pendulum threshold; use observed angle/velocity and bounded native
+direction changes where appropriate. Do not lower scoring thresholds or seed tested motion.
+Descriptor-only frame sampling cannot traverse getters. Treat an unavailable route as an
+acquisition/evidence limitation, never healthy state or game failure; do not invoke getters,
+install hooks, or substitute sparse observations for required continuous coverage.
+Original game missing features are not generated adapter defects when genuinely source-proven.
+Review only supplied criteria,
 not every task requirement; local fixtures may seed past progression, not the transition
 under test. Native input, target identity, legal alternatives, evidence modality and case
 bindings must remain faithful. Real limitations do not require rebuilding until approval;
@@ -101,7 +112,7 @@ def safe_subplan(plan, audit):
         if not additions:
             break
         blocked.update(additions)
-    ledger = [{"scenario_id": s.id, "criterion_id": s.criterion_id, "atom_id": c.atom_id,
+    ledger = [{"scenario_id": s.id, "criterion_id": c.criterion_id or s.criterion_id, "atom_id": c.atom_id,
                "case_id": c.case_id, "cause": "evaluator_error", "reason": blocked[s.id]}
               for s in plan.scenarios if s.id in blocked for c in s.atomic_checks]
     payload = plan.model_dump()

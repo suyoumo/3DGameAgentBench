@@ -13,7 +13,7 @@ flowchart TD
     A[当轮题面 + 必要历史 + 原评分表] --> B[联合生成新父项与原子、原表审计及覆盖台账]
     B --> C[独立审查：列具体问题]
     C --> D[有界定向修订，保留未决]
-    D --> E[逐父项实机校准]
+    D --> E[按取证路线分组实机校准]
     E --> F[查看逐原子判定、证据与覆盖]
     F --> G[题面或父项问题：改标准]
     F --> H[拆分额外加严或遗漏：改原子]
@@ -33,7 +33,7 @@ flowchart TD
 | 工作 | 命令 | 说明 |
 | --- | --- | --- |
 | 推荐：题目驱动父子联合生成 | `python scripts/author_atomic_rubrics.py --task-id T001 --input <CP.json> --output <new-dir> --harness codex+gpt-6-astra --max-attempts 2` | public；独立 advisory 审查，无批准票 |
-| 推荐：逐父项实机校准 | `python scripts/calibrate_authored_rubrics.py --specification <new-spec.json> --source <resource-root> --entry index.html --output <new-dir>` | 直接使用新原子，不再重复拆分；可指定 `--parent-ids`，同规格补评用 `--feedback-from <prior-calibration-dir>` 带入旧诊断 |
+| 推荐：分组实机校准 | `python scripts/calibrate_authored_rubrics.py --specification <new-spec.json> --source <resource-root> --entry index.html --output <new-dir>` | 默认最多3个相关父项共同规划，兼容原子可共享场景但独立判分；`--group-size 1` 隔离，可用 `--parent-ids` 选项及 `--feedback-from <prior-calibration-dir>` 补评 |
 | 推荐：最终轮 hidden 父子生成 | `python scripts/author_hidden_atomic_rubrics.py --input <design-request> --public-specifications <all-public-specs> --output <new-dir>` | 全部题面、冻结 public；默认五候选，可显式声明三候选探索；advisory审查，最终轮单独评分 |
 | 固定证据重复判分诊断 | `python scripts/repeat_atomic_judgment.py --attempt <completed-evidence-attempt> --output <new-dir> --repeats 3` | 核验已完成捕获后分别判分，保留错误及 UNKNOWN；不代表全链路可靠性达标 |
 | 旧表最小审计与修订 | `python scripts/audit_parent_rubrics.py --input <CP.json> --output <new-dir>` | 旧批准协议，保留供复现 |
@@ -51,6 +51,8 @@ public 首次生成不会读取游戏产物；显式接收实测反馈的修订�
 
 ## 3. 结果怎么读
 
+同类原子不需要各自调用一次模型。校准先按共同执行线索或相同取证路线分组，再核对前置条件、原生输入及观察要求，允许跨父项共享场景。最终每个原子/case仍有独立结果与证据，父项仅做程序汇总；详情及容量、采样故障排查见 [v1.12 工作流](rubric-workflow-v1.12-zh.md)。
+
 先看真实 evidence 和逐原子结果，再看分数、覆盖率与未决项。`execution_finished` 仅表示尝试结束；`all_selected_parents_decided` 和 `all_selected_measured` 分别表示父项已决定及所选子项无剩余未测。校准保留完整父项分母与分数上下界，`formal_ranking_ready` 不自动转为 true。
 
 已接入原始源码引用、原生 `file://` 打开和只读 rAF 状态采集；三者各有证据边界。源码不能代替实际运动或画面，rAF 状态不是所有物理子步或连续视觉录像。音频和原始视频直接判读仍未接入。详细契约、错误分账与限制见 v1.6。
@@ -67,6 +69,7 @@ public 的 `coverage` 只记录当轮题面引用。完整 `evaluation_scope` �
 
 | 文档 | 内容 |
 | --- | --- |
+| [v1.12 工作流](rubric-workflow-v1.12-zh.md) | 相关父项合批、跨父项共场景、独立原子判分、无损传输与采样预检 |
 | [v1.11 工作流](rubric-workflow-v1.11-zh.md) | Astra 默认、音频排除台账、旧稿复用、原子判定与父项汇总、证据传输 |
 | [v1.10 工作流](rubric-workflow-v1.10-zh.md) | 代表输入与规则边界、时序证据校验、模型进程回收、固定证据重复判分 |
 | [v1.9 工作流](rubric-workflow-v1.9-zh.md) | 归档运行题面核对、不同交付条件分账、时间表原子粒度 |

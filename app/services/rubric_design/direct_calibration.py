@@ -7,6 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from app.services.evidence_groups import calibration_evidence_groups
 from app.services.rubric_specification import specification_hash, validate_rubric_specification
 from app.services.scene_harness import digest_files, evaluate_scenes, write_json
 from app.services.scoring import JudgeUnmeasurable, score_run
@@ -152,7 +153,7 @@ def calibration_repair_feedback(directory, spec, source, entry, source_hashes):
 
 async def calibrate_authored(specification, *, source, entry, destination, parent_ids=None,
                             harness_id='codex+gpt-6-astra', timeout=1500, max_attempts=2,
-                            evaluator=None, group_size=1, record_video=True, feedback_from=None):
+                            evaluator=None, group_size=3, record_video=True, feedback_from=None):
     spec = validate_rubric_specification(specification)
     if spec.get('assurance_mode') != 'advisory_audit':
         raise ValueError('expected the direct authoring advisory protocol')
@@ -168,6 +169,7 @@ async def calibrate_authored(specification, *, source, entry, destination, paren
         raise ValueError('timeout and max_attempts must be positive')
     if type(group_size) is not int or not 1 <= group_size <= 4:
         raise ValueError('group_size must be an integer from 1 to 4')
+    evidence_groups = calibration_evidence_groups(spec, selected, group_size)
     source_hashes = digest_files(source)
     code_hashes = evaluator_hashes()
     prior_findings, feedback_provenance = [], None
@@ -183,7 +185,7 @@ async def calibrate_authored(specification, *, source, entry, destination, paren
         'evaluator_code_sha256': code_hashes,
         'excluded_parent_ids': [cid for cid in ids if cid not in selected],
         'harness': harness_id, 'formal_ranking_ready': False,
-        'group_size': group_size, 'record_video': record_video,
+        'group_size': group_size, 'evidence_groups': evidence_groups, 'record_video': record_video,
         **({'repair_feedback_source': feedback_provenance} if feedback_provenance else {}),
     })
     evaluate = evaluator or evaluate_scenes
@@ -218,17 +220,22 @@ async def calibrate_authored(specification, *, source, entry, destination, paren
                if feedback_provenance else {}))
         if digest_files(source) != source_hashes or evaluator_hashes() != code_hashes:
             raise ValueError('original game or evaluator code changed during calibration')
+        if not isinstance(rows, list) or any(not isinstance(r, dict)
+                or not isinstance(r.get('criterion_id'), str) for r in rows):
+            raise ValueError('malformed native evaluator rows')
         matches = [r for r in rows if r['criterion_id'] in group]
-        if len(matches) != len(group) or {r['criterion_id'] for r in matches} != set(group):
-            raise ValueError('native evaluator must return exactly one result per selected parent')
+        if (any(type(r.get('passed')) is not bool or r.get('evidence_type') not in
+                {'scene_harness', 'undiscover', 'spec_unavailable'} for r in matches)
+                or len(matches) != len(group)
+                or {r['criterion_id'] for r in matches} != set(group)):
+            raise ValueError('native evaluator must return exactly one valid result per selected parent')
         return {r['criterion_id']: r for r in matches}, evidence
 
     shared = {}
+    starts = {g['parent_ids'][0]: g['parent_ids'] for g in evidence_groups}
     for index, cid in enumerate(selected, 1):
-        # Share planning/collection across a small consecutive group. A failed
-        # group falls back to the original isolated-parent path, never dropping it.
-        if group_size > 1 and (index - 1) % group_size == 0:
-            group = selected[index - 1:index - 1 + group_size]
+        if cid in starts:
+            group = starts[cid]
             if len(group) > 1:
                 folder = destination / f'group-{index:03d}'
                 folder.mkdir()
@@ -236,9 +243,8 @@ async def calibrate_authored(specification, *, source, entry, destination, paren
                                 'index': index, 'total': len(selected)})
                 try:
                     group_rows, evidence = await evaluate_group(group, folder, max_attempts)
-                    shared = {key: (value, evidence) for key, value in group_rows.items()}
+                    shared.update({key: (value, evidence) for key, value in group_rows.items()})
                 except Exception as error:
-                    shared = {}
                     blocker = infrastructure_blocker(error, group)
                     failure = {'parent_ids': group, 'error': f'{type(error).__name__}: {error}',
                                'game_failure': False,
@@ -311,7 +317,8 @@ async def calibrate_authored(specification, *, source, entry, destination, paren
         'score_bounds': {'lower': score.passed / score.declared,
                          'upper': (score.passed + score.declared - score.judged) / score.declared},
         'results': full_results, 'trials': trials,
-        'group_size': group_size, 'group_failures': group_failures, 'record_video': record_video,
+        'group_size': group_size, 'evidence_groups': evidence_groups,
+        'group_failures': group_failures, 'record_video': record_video,
         'source_unchanged': digest_files(source) == source_hashes,
         'evaluator_unchanged': evaluator_hashes() == code_hashes,
         'note': 'Native calibration; failures and unselected parents retain the full denominator. Bounds use parent counts; direct authoring assigns equal parent weights.'}

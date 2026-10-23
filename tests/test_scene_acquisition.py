@@ -7,6 +7,30 @@ import pytest
 from app.services.scene_harness import Action, InvalidAttempt, Plan, execute_plan, perform_action, validate_captured_runtime
 
 
+def test_fixed_frame_preflight_rejects_unreadable_root_before_long_actions(tmp_path):
+    game, work = tmp_path / 'game', tmp_path / 'work'
+    game.mkdir()
+    work.mkdir()
+    (game / 'index.html').write_text('''<script>
+        window.getterReads = 0;
+        Object.defineProperty(window, '__arena_state', {configurable:false,
+            get(){window.getterReads++; return {phase:'running'};}});
+    </script>''')
+    plan = Plan.model_validate({'summary': 'Unavailable fixed observation route', 'scenarios': [{
+        'id': 'fixed', 'criterion_id': 'C1', 'goal': 'Observe original state',
+        'tests': 'Read fixed own data paths', 'forbidden': ['call getter or modify game'],
+        'source_evidence': ['index.html'], 'observe_js': '({getterReads:window.getterReads})',
+        'frame_state_paths': ['phase'], 'actions': [{'kind': 'wait', 'ms': 10000}],
+    }]})
+    with pytest.raises(InvalidAttempt, match='fixed frame sampling cannot read'):
+        asyncio.run(execute_plan(game, 'index.html', plan, work, record_video=False))
+    row, = json.loads((work / 'runtime.json').read_text())
+    assert row['actions'] == [] and row['samples'] == []
+    assert row['events'][0]['state']['getterReads'] == 0
+    assert row['frame_state_preflight']['root_descriptor']['kind'] == 'accessor'
+    assert row['frame_state_preflight']['source_sha256']
+
+
 @pytest.mark.parametrize("root_override", [False, True])
 def test_nested_checkpoint_resolves_bundled_absolute_assets_without_changing_root_routes(tmp_path, root_override):
     game, work = tmp_path / "game", tmp_path / "work"

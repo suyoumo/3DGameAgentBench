@@ -66,3 +66,66 @@ def test_arbitrary_eval_paths_are_not_screenshot_captures():
 def test_longest_literal_id_wins_and_regex_punctuation_is_escaped():
     result = annotate_screenshots([{"name": "C.1_after.png"}], [], [{"id": "C"}, {"id": "C.1"}, {"id": "C+1"}])[0]
     assert result["criterion_ids"] == ["C.1"]
+
+
+def test_calibration_groups_follow_acquisition_routes_not_parent_adjacency():
+    from copy import deepcopy
+    from app.services.evidence_groups import calibration_evidence_groups
+    contract = {'target': {'description': 'ball', 'identity_rule': 'same ball'},
+                'conditions': ['ready'], 'input_or_trigger': 'press Space',
+                'observation': {'start': 'before', 'end': 'after'}, 'cases': []}
+    def parent(cid, trigger='press Space', shared=None):
+        own = deepcopy(contract)
+        own['input_or_trigger'] = trigger
+        return {'criterion_id': cid, 'atoms': [{'id': cid + '.a1', 'shared_execution_id': shared, 'contract': own}]}
+    rows = [parent('p1'), parent('p2', 'press R'), parent('p3')]
+    spec = {'detailed_rubrics': {'rubrics': rows}}
+    groups = calibration_evidence_groups(spec, ['p1', 'p2', 'p3'], 2)
+    assert [g['parent_ids'] for g in groups] == [['p1', 'p3'], ['p2']]
+    assert [g['parent_ids'] for g in calibration_evidence_groups(spec, ['p1', 'p3'], 1)] == [['p1'], ['p3']]
+    rows[2]['atoms'][0]['contract']['observation']['end'] = 'later'
+    assert len(calibration_evidence_groups(spec, ['p1', 'p3'], 2)) == 2
+
+
+def test_explicit_shared_cycle_is_only_a_planning_candidate_for_different_triggers():
+    from app.services.evidence_groups import calibration_evidence_groups
+    def parent(cid, trigger):
+        return {'criterion_id': cid, 'atoms': [{'id': cid + '.a1', 'shared_execution_id': 'cycle',
+            'contract': {'conditions': [], 'input_or_trigger': trigger,
+                         'observation': {}, 'cases': [], 'target': cid}}]}
+    spec = {'detailed_rubrics': {'rubrics': [parent('a', 'Space'), parent('b', 'R')]}}
+    from copy import deepcopy
+    original = deepcopy(spec)
+    groups = calibration_evidence_groups(spec, ['a', 'b'], 2)
+    assert groups[0]['parent_ids'] == ['a', 'b']
+    assert groups[0]['basis'] == 'shared_execution_candidate'
+    assert groups[0]['acquisition_routes'] == []
+    assert groups[0]['shared_execution_candidates'][0]['atoms'] == [
+        {'parent_id': 'a', 'atom_id': 'a.a1'}, {'parent_id': 'b', 'atom_id': 'b.a1'}]
+    assert spec == original
+
+
+def test_parents_can_share_one_route_without_all_their_atoms_matching():
+    from copy import deepcopy
+    from app.services.evidence_groups import calibration_evidence_groups
+    common = {'id': 'common', 'shared_execution_id': 'cycle', 'contract': {
+        'conditions': [], 'input_or_trigger': 'Space', 'observation': {}, 'cases': [], 'target': 'same'}}
+    other = deepcopy(common)
+    other['contract']['input_or_trigger'] = 'R'
+    spec = {'detailed_rubrics': {'rubrics': [
+        {'criterion_id': 'a', 'atoms': [common, other]},
+        {'criterion_id': 'b', 'atoms': [common]}]}}
+    assert [g['parent_ids'] for g in calibration_evidence_groups(spec, ['a', 'b'], 3)] == [['a', 'b']]
+
+
+def test_candidate_groups_keep_capacity_and_do_not_force_unrelated_parents():
+    from app.services.evidence_groups import calibration_evidence_groups
+    def parent(index, shared):
+        return {'criterion_id': str(index), 'atoms': [{'id': f'{index}.a1',
+            'shared_execution_id': shared, 'contract': {'target': str(index),
+                'conditions': [], 'input_or_trigger': str(index),
+                'observation': {}, 'cases': []}}]}
+    rows = [parent(i, 'cycle') for i in range(4)] + [parent(4, None)]
+    spec = {'detailed_rubrics': {'rubrics': rows}}
+    groups = calibration_evidence_groups(spec, [r['criterion_id'] for r in rows], 3)
+    assert [g['parent_ids'] for g in groups] == [['0', '1', '2'], ['3'], ['4']]

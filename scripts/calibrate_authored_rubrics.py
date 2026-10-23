@@ -1,4 +1,4 @@
-"""Run actual native calibration after joint parent+atom authoring, one parent at a time."""
+"""Calibrate authored atoms in related parent groups with isolated fallback."""
 import argparse
 import asyncio
 import json
@@ -21,8 +21,8 @@ def main():
     parser.add_argument('--harness', default='codex+gpt-6-astra')
     parser.add_argument('--timeout', type=int, default=1500)
     parser.add_argument('--max-attempts', type=int, default=2)
-    parser.add_argument('--group-size', type=int, choices=range(1, 5), default=1,
-                        help='Share collection across up to four parents; failed groups fall back to isolated trials')
+    parser.add_argument('--group-size', type=int, choices=range(1, 5), default=3,
+                        help='Batch parents with matching acquisition routes (default up to three); unresolved results fall back to isolated trials')
     parser.add_argument('--no-video', action='store_true',
                         help='Skip replay-only video to save disk; retain all judge images and runtime observations')
     args = parser.parse_args()

@@ -6,10 +6,14 @@ from unittest.mock import AsyncMock
 import signal
 import subprocess
 import sys
+import runpy
 
 import pytest
 
 from app.services.scene_harness import invoke_json
+
+
+expand_transport = runpy.run_path(str(Path(__file__).with_name('test_scene_payload.py')))['expand']
 
 
 @pytest.mark.parametrize("model", ["gpt-6-astra", "gpt-6.1-sol"])
@@ -88,7 +92,7 @@ def test_lossless_compact_material_fits_without_dropping_runtime(tmp_path, monke
                 assert len(prompt) <= 950_000
                 material = json.loads(prompt[prompt.index('{"request.json":'):])
                 assert material["request.json"] == request
-                assert material["runtime.json"] == runtime
+                assert expand_transport(material) == runtime
                 output.write_text(json.dumps({"valid": True, "scenarios": [{"id": "s"}]}))
                 return b"", b""
         return Process()
@@ -164,7 +168,7 @@ def test_judgment_batches_overlap_with_bounded_concurrency_and_cancel_on_rejecti
     (tmp_path / "source/index.html").write_text("<html>game</html>")
     (tmp_path / "request.json").write_text(json.dumps({"entry": "index.html"}))
     (tmp_path / "runtime.json").write_text(json.dumps([
-        {"id": f"s{i}", "events": [], "observation": "x" * 300_000} for i in range(3)]))
+        {"id": f"s{i}", "events": [], "observation": "x" * 600_000} for i in range(3)]))
     monkeypatch.setattr("app.services.scene_harness.shutil.which", lambda _: "codex")
     active, finished = set(), []
     peak = 0

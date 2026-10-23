@@ -99,6 +99,35 @@ def test_recovery_copies_exact_reviewed_evidence_and_keeps_original_unchanged(ca
     assert (work / "screenshots/2.png").read_bytes() == (old / "screenshots/2.png").read_bytes()
 
 
+@pytest.mark.parametrize('defect', [None, 'changed', 'unknown', 'non_engine', 'missing_review'])
+def test_legacy_reviewed_engine_requires_exact_full_bytes_and_verified_omission(captured, monkeypatch, defect):
+    old, options = captured
+    name, content = 'assets/engine.js', '/* complete verified engine */\r\n'
+    for directory in (options['source'], old / 'source', old / 'game'):
+        path = directory / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content.encode('utf-8'))
+    wrapped = json.loads((old / 'review-request.json').read_text())
+    material = json.loads(wrapped['prompt'].split('\n', 1)[1])
+    if defect != 'missing_review':
+        material['source_files'][name] = content + ('changed' if defect == 'changed' else '')
+    write_json(old / 'review-request.json', {'prompt': json.dumps(material)})
+    original_bundle = source_bundle
+    def bundle(directory, entry):
+        sources, omitted = original_bundle(directory, entry)
+        sources.pop(name, None)
+        omitted[name] = {'unknown': 'unknown', 'non_engine': 'file_too_large'}.get(defect, 'engine_library')
+        return sources, omitted
+    monkeypatch.setattr('app.services.scene_recovery.source_bundle', bundle)
+    before = _file_hashes(old)
+    if defect is None:
+        validate_recovery(old, **options)
+    else:
+        with pytest.raises(InvalidAttempt, match='material actually reviewed'):
+            validate_recovery(old, **options)
+    assert _file_hashes(old) == before
+
+
 def test_legacy_missing_short_circuit_is_admitted_only_as_unexecuted_evidence(captured):
     from app.services.scene_harness import validate_captured_runtime
     old, _ = captured
@@ -186,6 +215,27 @@ def test_recovery_accepts_absent_legacy_empty_case_dependencies_but_rejects_chan
     check["prerequisites"] = [{"atom_id": "invented", "case_id": "default"}]
     write_json(old / "runtime.json", runtime)
     with pytest.raises(InvalidAttempt, match="bindings changed"):
+        validate_recovery(old, **options)
+
+
+def test_recovery_accepts_absent_legacy_parent_owner_but_rejects_rebinding(captured):
+    old, options = captured
+    plan = json.loads((old / 'plan.json').read_text())
+    for check in plan['scenarios'][0]['atomic_checks']:
+        check.pop('criterion_id')
+    write_json(old / 'plan.json', plan)
+    prompt = json.loads((old / 'review-request.json').read_text())['prompt']
+    material = json.loads(prompt.split('\n', 1)[1])
+    material['plan.json'] = plan
+    write_json(old / 'review-request.json', {'prompt': json.dumps(material)})
+    runtime = json.loads((old / 'runtime.json').read_text())
+    for check in runtime[0]['atomic_checks']:
+        check.pop('criterion_id')
+    write_json(old / 'runtime.json', runtime)
+    validate_recovery(old, **options)
+    runtime[0]['atomic_checks'][0]['criterion_id'] = 'another-parent'
+    write_json(old / 'runtime.json', runtime)
+    with pytest.raises(InvalidAttempt, match='bindings changed'):
         validate_recovery(old, **options)
 
 

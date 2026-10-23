@@ -35,6 +35,7 @@ from app.services.scene_payload import compact_judgment_material, scope_judgment
 from app.services.scene_model_process import finish_cleanup, reap_model_process, start_model_process
 from app.services.frame_state_observer import (
     FRAME_STATE_JS, SOURCE_SHA256 as FRAME_STATE_SOURCE_SHA256,
+    FRAME_STATE_PREFLIGHT_JS, FRAME_STATE_PREFLIGHT_SHA256, permanently_unavailable_root,
     captured_frames, validate_capture as validate_frame_capture, validate_paths as validate_frame_paths,
 )
 
@@ -92,6 +93,8 @@ class AtomicPrerequisite(StrictModel):
 class AtomicCheck(StrictModel):
     atom_id: str = Field(min_length=1)
     case_id: str = Field(min_length=1)
+    criterion_id: str | None = Field(default=None, min_length=1,
+        description="Frozen parent owning this atom. Required when different from the scenario's primary criterion_id; never changes the atom or its score.")
     prerequisites: list[AtomicPrerequisite] = Field(default_factory=list)
     trigger_phase: Literal["action", "navigation"] = "action"
     navigation_deadline_ms: float | None = Field(
@@ -255,6 +258,13 @@ button(left,right,middle)/dx/dy. Driver screenshots and observations are capture
 before preparation, after preparation and after EVERY action. Video, when enabled, is
 archived for replay; raw video is never supplied to the models. See driver_contract for
 available evidence and sampling limits; do not design tests around unavailable media.
+Native frames can run between preparation and ready_js, and during screenshot I/O.
+Check stable readiness properties (phase, linked objects, geometry), not exact seeded
+time/stamina/position values that normal simulation immediately changes. If exact seed
+values need verification, check them inside preparation without freezing or restoring
+them. A condition-based input must have a source-grounded reachable route: constant
+input on a damped system may settle below the desired threshold. Use bounded native
+feedback actions when needed; never inject energy, lower the contract or call updaters.
 reload performs a real Playwright page.reload navigation and waits for boot_js before
 the next observation. It reinstalls the inert bridge from the disposable game copy but
 NEVER repeats prepare_js or ready_js. F5/Ctrl+R key presses are not reload actions and
@@ -330,20 +340,23 @@ otherwise any UNDISCOVER makes parent UNDISCOVER. Parent weights remain unchange
 """
 
 
-def judgment_batches(runtime, limit=48, char_budget=400_000):
+def judgment_batches(runtime, limit=48, char_budget=400_000, *, measure=None):
     """Keep each scenario's complete evidence together, without dropping images.
 
     [probe-2026-10-10] Batches are also bounded by runtime JSON size: long native
     routes with dense sampling can exceed the model input character budget even
     with few images, and each judge call embeds the full runtime of its scope.
     """
+    # The live caller measures the entire losslessly encoded payload, including
+    # its fixed source/spec/prompt overhead. Raw runtime size is only a fallback.
     batches, current, count, chars = [], [], 0, 0
     for row in runtime:
         size = sum(bool(event.get("screenshot")) for event in row.get("events", []))
         row_chars = len(json.dumps(row, ensure_ascii=False))
         if size > limit:
             raise InvalidAttempt(f"{row['id']}: one scenario exceeds the judgment image budget")
-        if current and (count + size > limit or chars + row_chars > char_budget):
+        candidate_chars = measure(current + [row['id']]) if measure else chars + row_chars
+        if current and (count + size > limit or candidate_chars > char_budget):
             batches.append(current)
             current, count, chars = [], 0, 0
         current.append(row["id"])
@@ -529,22 +542,37 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             material["image_files"].append({"path": path.relative_to(work.resolve()).as_posix(),
                 "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
             image_args.extend(["--image", str(path)])
-    runtime_chars = len(json.dumps(material.get("runtime.json") or [], ensure_ascii=False))
     judgment_image_count = len(list((work / "screenshots").glob("*.png"))) if name == "judgment" else 0
-    # [probe-2026-10-10] Split not only by image count but also by runtime size:
-    # dense sampling on long native routes can blow the input budget with few images.
-    if name == "judgment" and (judgment_image_count > 48 or runtime_chars > 400_000):
-        batches = judgment_batches(material["runtime.json"])
-        capacity = []
-        for ids in batches:
+    full_chars = 0
+    if name == 'judgment':
+        full_material = compact_judgment_material({**material, 'screenshot_files': [
+            p.relative_to(work).as_posix() for p in sorted((work / 'screenshots').glob('*.png'))]})
+        full_chars = len(prompt) + len(json.dumps(full_material, ensure_ascii=False, separators=(',', ':')))
+    if name == "judgment" and (judgment_image_count > 48 or full_chars > 950_000):
+        measured = {}
+
+        def measure_batch(ids):
+            key = tuple(ids)
+            if key in measured:
+                return measured[key]['prompt_chars']
             rows = [row for row in material["runtime.json"] if row["id"] in ids]
             wanted = sorted({event["screenshot"] for row in rows for event in row.get("events", [])
                              if event.get("screenshot")})
             scoped = {**scope_judgment_material(material, ids), "judgment_scope": ids, "screenshot_files": wanted}
             scoped = compact_judgment_material(scoped)
             chars = len(prompt + data_note + batch_note) + len(json.dumps(scoped, ensure_ascii=False, separators=(",", ":")))
-            capacity.append({"scenarios": ids, "prompt_chars": chars, "images": len(wanted)})
-        write_json(work / "judgment-capacity.json", {"limit": 950_000, "batches": capacity})
+            measured[key] = {"scenarios": ids, "prompt_chars": chars, "images": len(wanted)}
+            return chars
+
+        batches = judgment_batches(material["runtime.json"], char_budget=950_000, measure=measure_batch)
+        if not batches:
+            raise InvalidAttempt('source/evidence bundle exceeds the model input character budget before judgment')
+        capacity = []
+        for ids in batches:
+            measure_batch(ids)
+            capacity.append(measured[tuple(ids)])
+        write_json(work / "judgment-capacity.json", {"limit": 950_000,
+            'measurement': 'complete_lossless_transport_with_prompt', "batches": capacity})
         for batch in capacity:
             if batch["prompt_chars"] > 950_000:
                 raise InvalidAttempt(f"source/evidence bundle exceeds the model input character budget before judgment: {batch}")
@@ -942,10 +970,10 @@ def validate_captured_runtime(plan, runtime, work, record_video=False):
         if row.get('transport', 'http') != scenario.transport:
             raise InvalidAttempt(f"{scenario.id}: captured navigation transport changed")
         captured_checks = row.get("atomic_checks", [])
-        # Older captures predate optional case prerequisites. Only the absent,
-        # empty default is equivalent; never discard a recorded dependency.
+        # Older captures predate optional dependencies and cross-parent owners.
+        # Only absent defaults are equivalent; retain every recorded binding.
         if isinstance(captured_checks, list) and all(isinstance(c, dict) for c in captured_checks):
-            captured_checks = [{"prerequisites": [], **c} for c in captured_checks]
+            captured_checks = [{"prerequisites": [], "criterion_id": None, **c} for c in captured_checks]
         if captured_checks != [c.model_dump() for c in scenario.atomic_checks]:
             raise InvalidAttempt(f"{scenario.id}: captured atom/case bindings changed")
         if row.get("sample_observe_js") != scenario.sample_observe_js:
@@ -1274,6 +1302,19 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                         if ready is not True:
                             raise InvalidAttempt(f"{scenario.id}: prepared state failed validation")
                         row["preparation"] = {"expression": scenario.prepare_js, "validated": True, **preparation_interval}
+                        if scenario.frame_state_paths:
+                            preflight, preflight_interval = await timing.run('frame path preflight',
+                                lambda: page.evaluate(FRAME_STATE_PREFLIGHT_JS, scenario.frame_state_paths))
+                            row['frame_state_preflight'] = {**preflight,
+                                'source_sha256': FRAME_STATE_PREFLIGHT_SHA256,
+                                'host_capture': preflight_interval}
+                            if permanently_unavailable_root(preflight):
+                                raise InvalidAttempt(f'{scenario.id}: fixed frame sampling cannot read '
+                                    'non-configurable accessor window.__arena_state; no getter was called. '
+                                    'Repair the observation route using original source and the frozen '
+                                    'evidence contract. Boundary/interval observations do not establish '
+                                    'per-frame coverage. See runtime.json frame_state_preflight; no game '
+                                    'failure may be inferred.')
                         await capture("prepared")
                         for action_index, action in enumerate(scenario.actions):
                             if pump and pump.done():

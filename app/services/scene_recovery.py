@@ -105,6 +105,18 @@ def _validate_capture(source_attempt: Path, *, source: Path, entry: str, criteri
     except (ValueError, TypeError) as error:
         raise InvalidAttempt("recovery review request material is missing or malformed") from error
     sources, omitted = source_bundle(work / "source", entry)
+    # Older reviews included verified engines before the transport allowlist
+    # omitted them. Restore only an exact, fully reviewed engine for comparison;
+    # every other omission and all source/request/plan bindings remain strict.
+    reviewed_sources = reviewed.get("source_files")
+    reviewed_omitted = reviewed.get("omitted_source_files")
+    if isinstance(reviewed_sources, dict) and isinstance(reviewed_omitted, dict):
+        for name, reason in list(omitted.items()):
+            if reason == "engine_library" and name in reviewed_sources and name not in reviewed_omitted:
+                content = reviewed_sources[name]
+                if isinstance(content, str) and content.encode("utf-8") == (work / "source" / name).read_bytes():
+                    sources[name] = content
+                    del omitted[name]
     if (reviewed.get("request.json") != request or reviewed.get("plan.json") != raw_plan
             or reviewed.get("source_files") != sources or reviewed.get("omitted_source_files") != omitted):
         raise InvalidAttempt("recovery request/plan/source differs from material actually reviewed")

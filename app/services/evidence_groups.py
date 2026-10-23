@@ -1,4 +1,5 @@
 """Attach auditable rubric links to screenshots without changing judge artifacts."""
+import json
 import re
 
 
@@ -42,3 +43,55 @@ def annotate_screenshots(screenshots, commands, criteria):
                     t_ms=command.get("t_ms"), capture_count=count)
         annotated.append(shot)
     return sorted(annotated, key=lambda s: (s["t_ms"] is not None, s["t_ms"] or 0, s["name"]))
+
+
+def calibration_evidence_groups(specification, parent_ids, max_size):
+    """Plan related batches; never infer shared execution or verdicts from IDs.
+
+    An explicit shared execution ID is a candidate for joint planning. The scene
+    planner/reviewer must compare every frozen contract before sharing a run.
+    Otherwise only identical acquisition routes link parents. Every parent and
+    all its atoms remain in the selected specification, including unmatched ones.
+    """
+    parents = {row['criterion_id']: row
+               for row in specification['detailed_rubrics']['rubrics']}
+    groups, common_ids, common_routes = [], [], []
+    for cid in parent_ids:
+        shared_ids, routes = set(), {}
+        for atom in parents[cid]['atoms']:
+            shared = atom.get('shared_execution_id')
+            if shared:
+                shared_ids.add(shared)
+            contract = atom['contract']
+            route = {key: contract[key] for key in
+                     ('target', 'conditions', 'input_or_trigger', 'observation', 'cases')}
+            routes[json.dumps(route, sort_keys=True, ensure_ascii=False)] = route
+        candidates = [i for i, group in enumerate(groups)
+                      if len(group['parent_ids']) < max_size]
+        match = next((i for i in candidates if common_ids[i] & shared_ids), None)
+        basis = 'shared_execution_candidate'
+        if match is None:
+            match = next((i for i in candidates if common_routes[i] & routes.keys()), None)
+            basis = 'identical_acquisition_route'
+        if match is None:
+            match = len(groups)
+            groups.append({'parent_ids': [cid], 'basis': 'isolated'})
+            common_ids.append(shared_ids)
+            common_routes.append(set(routes))
+        else:
+            groups[match]['parent_ids'].append(cid)
+            groups[match]['basis'] = basis
+            common_ids[match] &= shared_ids
+            common_routes[match] &= routes.keys()
+        group = groups[match]
+        group['acquisition_routes'] = [routes[key] for key in sorted(common_routes[match])]
+        group['shared_execution_candidates'] = [
+            {'shared_execution_id': shared,
+             'atoms': [{'parent_id': parent_id, 'atom_id': atom['id']}
+                       for parent_id in group['parent_ids']
+                       for atom in parents[parent_id]['atoms']
+                       if atom.get('shared_execution_id') == shared]}
+            for shared in sorted(common_ids[match])]
+        group['policy'] = ('Planning candidates only; compare all frozen contracts before sharing '
+                           'a scenario. No atom/case or verdict is omitted or shared by this plan.')
+    return groups
