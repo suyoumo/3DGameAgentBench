@@ -93,13 +93,23 @@ def test_plan_must_bind_exact_frozen_cases(defect):
         Plan.model_validate(raw).check_coverage(criteria(spec), spec)
 
 
-def test_shared_scene_has_independent_atom_results_and_preserves_metadata():
+@pytest.mark.parametrize('statuses,parent_status', [
+    (['PASS', 'PASS'], 'PASS'),
+    (['PASS', 'FAIL'], 'FAIL'),
+    (['FAIL', 'UNKNOWN'], 'FAIL'),
+    (['UNKNOWN', 'FAIL'], 'FAIL'),
+    (['PASS', 'UNKNOWN'], 'UNKNOWN'),
+])
+def test_shared_scene_has_independent_atom_results_and_preserves_metadata(statuses, parent_status):
     spec = specification(visual=True)
     raw = verdict(spec)
-    raw["scenarios"][0]["checks"][1].update(status="FAIL", reasoning="projectile invisible")
+    for check, status in zip(raw['scenarios'][0]['checks'], statuses, strict=True):
+        check.update(status=status, reasoning=f'Observed child result: {status}',
+                     unknown_reason='Insufficient observation coverage' if status == 'UNKNOWN' else None)
     result = aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, records())[0]
-    assert result["scene_status"] == "FAIL"
-    assert [atom["status"] for atom in result["atoms"]] == ["PASS", "FAIL"]
+    assert result["scene_status"] == parent_status
+    assert result['passed'] is (parent_status == 'PASS')
+    assert [atom["status"] for atom in result["atoms"]] == statuses
     assert [part["dimension"] for part in result["diagnostics"]] == ["LOGIC", "VISUAL"]
     assert all(part["role"] is None for part in result["diagnostics"])
     assert result["diagnostics"][1]["evidence_refs"] == [
@@ -593,7 +603,7 @@ def test_atomic_prompt_and_checks_survive_image_batching(tmp_path, monkeypatch):
     (tmp_path / "request.json").write_text(json.dumps({"entry": "index.html", "rubric_specification": specification()}))
     (tmp_path / "screenshots").mkdir()
     runtime = []
-    for name, count in [("first", 60), ("second", 53)]:
+    for name, count in [("first", 48), ("second", 48), ("third", 17)]:
         events = []
         for index in range(count):
             filename = f"screenshots/{name}-{index}.png"
@@ -628,8 +638,8 @@ def test_atomic_prompt_and_checks_survive_image_batching(tmp_path, monkeypatch):
                         AsyncMock(return_value={"status": "termination_sent_and_leader_reaped"}))
     monkeypatch.setattr("app.services.scene_harness.shutil.which", lambda _: "codex")
     result = asyncio.run(invoke_json(tmp_path, JUDGE_PROMPT, "judgment", "codex+gpt-6-astra", 60))
-    assert calls == [["first"], ["second"]]
-    assert [row["checks"][0]["atom_id"] for row in result["scenarios"]] == ["first", "second"]
+    assert calls == [["first"], ["second"], ["third"]]
+    assert [row["checks"][0]["atom_id"] for row in result["scenarios"]] == ["first", "second", "third"]
 
 
 def test_frozen_specification_is_supplied_to_all_stages_and_all_retries(tmp_path, monkeypatch):

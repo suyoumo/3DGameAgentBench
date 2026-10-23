@@ -297,6 +297,25 @@ def test_visual_video_contract_remains_valid_without_screenshot():
         assert "VISUAL 证据禁止单独依赖 video" not in prompt
 
 
+@pytest.mark.parametrize('routes,valid', [
+    ([['image'], ['video']], True),
+    ([['state', 'image'], ['geometry', 'video']], True),
+    ([['image'], ['state']], False),
+])
+def test_visual_alternative_routes_must_each_include_rendered_evidence(routes, valid):
+    response = response_data()
+    atom = response['rubrics'][0]['atoms'][0]
+    atom['dimension'] = 'VISUAL'
+    atom['contract']['evidence_any_of'] = [
+        [{'kind': kind, 'requirement': 'Evidence for the same visible target'} for kind in route]
+        for route in routes]
+    if valid:
+        DetailedRubrics.model_validate(response)
+    else:
+        with pytest.raises(ValueError, match='rendered'):
+            DetailedRubrics.model_validate(response)
+
+
 def test_exact_coverage_duplicate_ids_and_historical_references():
     request = request_data()
     request["history"] = [{"checkpoint": 1, "task_prompt": "左键发射1颗子弹。", "rubrics": []}]

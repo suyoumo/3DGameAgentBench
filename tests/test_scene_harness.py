@@ -48,9 +48,9 @@ def test_source_bundle_excludes_alternate_build_but_keeps_linked_pages(tmp_path)
 
 def test_judgment_batches_keep_all_images_and_scenarios():
     runtime = [{"id": str(i), "events": [{"screenshot": f"{i}-{j}.png"} for j in range(n)]}
-               for i, n in enumerate([50, 30, 0, 33])]
+               for i, n in enumerate([48, 30, 0, 33])]
     batches = judgment_batches(runtime)
-    assert batches == [["0", "1", "2"], ["3"]]
+    assert batches == [["0"], ["1", "2"], ["3"]]
     verdicts = [{"valid": True, "scenarios": [
         {"id": i, "status": "PASS", "reasoning": "evidence"} for i in batch]}
         for batch in batches]
@@ -64,6 +64,8 @@ def test_judgment_batches_keep_all_images_and_scenarios():
         merge_judgments(batches, verdicts)
     with pytest.raises(InvalidAttempt):
         judgment_batches(runtime, limit=40)
+    with pytest.raises(InvalidAttempt, match='one scenario exceeds'):
+        judgment_batches([{'id': 'too-many', 'events': [{'screenshot': f'{i}.png'} for i in range(49)]}])
 
 
 def test_source_inventory_hashes_omitted_files_without_trusting_library_names(tmp_path):
@@ -142,7 +144,7 @@ def test_large_judgment_supplies_every_image_once(tmp_path, monkeypatch):
     (tmp_path / "request.json").write_text(json.dumps({"entry": "index.html"}))
     (tmp_path / "screenshots").mkdir()
     runtime = []
-    for name, size in [("first", 60), ("second", 53)]:
+    for name, size in [("first", 48), ("second", 48), ("third", 17)]:
         events = []
         for index in range(size):
             filename = f"screenshots/{name}-{index}.png"
@@ -155,6 +157,7 @@ def test_large_judgment_supplies_every_image_once(tmp_path, monkeypatch):
     async def launch(*args, **kwargs):
         output = Path(args[args.index("--output-last-message") + 1])
         images = [args[i + 1] for i, arg in enumerate(args) if arg == "--image"]
+        assert len(images) <= 48
         received.extend(images)
         class Process:
             pid = 1234
@@ -181,10 +184,10 @@ def test_large_judgment_supplies_every_image_once(tmp_path, monkeypatch):
                         AsyncMock(return_value={"status": "termination_sent_and_leader_reaped"}))
     monkeypatch.setattr("app.services.scene_harness.shutil.which", lambda _: "codex")
     verdict = asyncio.run(invoke_json(tmp_path, JUDGE_PROMPT, "judgment", "codex+gpt-5.6-sol", 60))
-    assert [row["id"] for row in verdict["scenarios"]] == ["first", "second"]
+    assert [row["id"] for row in verdict["scenarios"]] == ["first", "second", "third"]
     assert len(received) == len(set(received)) == 113
     manifest = json.loads((tmp_path / "judgment-request.json").read_text())
-    assert len(json.loads(manifest["prompt"])) == 2
+    assert len(json.loads(manifest["prompt"])) == 3
 
 
 def test_additive_only_and_path_containment(tmp_path):

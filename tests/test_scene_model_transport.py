@@ -13,7 +13,13 @@ from app.services.scene_harness import invoke_json
 
 
 @pytest.mark.parametrize("model", ["gpt-6-astra", "gpt-6.1-sol"])
-def test_data_only_authoring_attaches_selected_images_with_hashes(tmp_path, monkeypatch, model):
+@pytest.mark.parametrize('response', [
+    '{"hidden_rubrics":[]}',
+    'Reviewed the supplied material.\n{"hidden_rubrics":[]}',
+    '```json\n{"hidden_rubrics":[]}\n```',
+    '\ufeffReviewed the supplied material.\r\n{"hidden_rubrics":[]}\r\n',
+])
+def test_data_only_authoring_attaches_selected_images_with_hashes(tmp_path, monkeypatch, model, response):
     import hashlib
     from pathlib import Path
     image = tmp_path / "sample.png"
@@ -31,7 +37,7 @@ def test_data_only_authoring_attaches_selected_images_with_hashes(tmp_path, monk
                 assert "source_files" not in material and "runtime.json" not in material
                 assert material["image_files"] == [{"path": "sample.png",
                     "sha256": hashlib.sha256(image.read_bytes()).hexdigest()}]
-                output.write_text('{"hidden_rubrics":[]}')
+                output.write_bytes(response.encode('utf-8'))
                 return b"", b""
         return Process()
     monkeypatch.setattr("app.services.scene_harness.asyncio.create_subprocess_exec", launch)
@@ -41,6 +47,11 @@ def test_data_only_authoring_attaches_selected_images_with_hashes(tmp_path, monk
     result = asyncio.run(invoke_json(tmp_path, "Author", "hidden", f"codex+{model}", 60,
         data_only=True, data_images=[image]))
     assert result == {"hidden_rubrics": []}
+    assert (tmp_path / 'hidden.json').read_bytes() == response.encode('utf-8')
+    if response != '{"hidden_rubrics":[]}':
+        assert (tmp_path / 'hidden-raw-response.txt').read_bytes() == response.encode('utf-8')
+        envelope = json.loads((tmp_path / 'hidden-parse-envelope.json').read_text())
+        assert envelope['raw_sha256'] == hashlib.sha256(response.encode()).hexdigest()
 
 
 def test_data_only_authoring_rejects_outside_images_before_model_call(tmp_path, monkeypatch):

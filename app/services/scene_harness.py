@@ -330,7 +330,7 @@ otherwise any UNDISCOVER makes parent UNDISCOVER. Parent weights remain unchange
 """
 
 
-def judgment_batches(runtime, limit=80, char_budget=400_000):
+def judgment_batches(runtime, limit=48, char_budget=400_000):
     """Keep each scenario's complete evidence together, without dropping images.
 
     [probe-2026-10-10] Batches are also bounded by runtime JSON size: long native
@@ -374,6 +374,15 @@ def _engine_library_references():
         reference = repo / relative
         if reference.is_file():
             references[hashlib.sha256(reference.read_bytes()).hexdigest()] = relative
+    # Exact upstream bytes were independently verified; filenames never confer trust.
+    references.update({
+        '170c6789f43217c96b3170f4b42fafe135de7f7cd48497a4218f9757ee1d49fa':
+            'https://github.com/mrdoob/three.js/blob/r160/build/three.min.js',
+        '3718df126d69c125362a03340913204470d8c50238605150e57f808840fb7759':
+            'https://github.com/mrdoob/three.js/blob/r185/build/three.core.js',
+        'bbf5ed13fe4373f5bd38b14ea8e62e9f157327da5638edc6d3863e08b167c9c7':
+            'https://github.com/mrdoob/three.js/blob/r185/build/three.module.js',
+    })
     return references
 
 
@@ -433,8 +442,8 @@ def source_inventory(source_dir: Path, sources, omitted):
                       'byte_identical_repository_reference': references.get(digest)}
     return {'scope': 'All web_files in the original runnable snapshot; not a creation/ownership ledger '
                      'or the complete archive (non-web instructions and packaging files are outside this scope).',
-            'policy': 'An engine_library omission requires byte equality with a bundled repository engine. '
-                      'Only byte_identical_repository_reference identifies equality with the named repository file. '
+            'policy': 'An engine_library omission requires byte equality with a bundled repository or verified upstream engine. '
+                      'Only byte_identical_repository_reference identifies equality with the named repository file or upstream URL. '
                       'Hashes do not prove that code was inspected, used, unmodified at runtime, runner-owned, '
                       'or that gameplay passes. Use archived workspace_context for delivery interpretation; '
                       'check actual references and game bindings. Do not fabricate source quotes for omitted bodies. '
@@ -524,7 +533,7 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
     judgment_image_count = len(list((work / "screenshots").glob("*.png"))) if name == "judgment" else 0
     # [probe-2026-10-10] Split not only by image count but also by runtime size:
     # dense sampling on long native routes can blow the input budget with few images.
-    if name == "judgment" and (judgment_image_count > 100 or runtime_chars > 400_000):
+    if name == "judgment" and (judgment_image_count > 48 or runtime_chars > 400_000):
         batches = judgment_batches(material["runtime.json"])
         capacity = []
         for ids in batches:
@@ -578,8 +587,8 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             # ship only their runtime rows so one batch cannot exceed the input budget.
             material = scope_judgment_material(material, scenario_ids)
             prompt += batch_note
-        if len(images) > 100:
-            raise InvalidAttempt("split evaluation: more than 100 judgment images")
+        if len(images) > 48:
+            raise InvalidAttempt("split evaluation: more than 48 judgment images")
         material["screenshot_files"] = [p.relative_to(work).as_posix() for p in images]
         for image in images:
             image_args.extend(["--image", str(image.resolve())])
@@ -688,11 +697,17 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
         errors = [line for line in tail.splitlines()
                   if line.startswith("Error:")]
         raise InvalidAttempt(f"{name} exited {proc.returncode}: {errors[-1] if errors else tail[-800:]}")
-    raw = output.read_text(encoding="utf-8-sig").strip()
-    if raw.startswith("```"):
-        raw = raw.split("\n", 1)[1].rsplit("```", 1)[0]
+    raw_bytes = output.read_bytes()
+    raw = raw_bytes.decode('utf-8-sig')
     try:
-        parsed = json.loads(raw)
+        from app.services.model_json_envelope import parse_model_object
+        parsed, envelope = parse_model_object(raw)
+        if envelope is not None:
+            # Unwrap only the transport envelope; preserve the exact response and
+            # never repair schema, source quotes or substantive audit findings.
+            (work / f'{name}-raw-response.txt').write_bytes(raw_bytes)
+            envelope['raw_sha256'] = hashlib.sha256(raw_bytes).hexdigest()
+            write_json(work / f'{name}-parse-envelope.json', envelope)
         if isinstance(parsed, dict) and "error" in parsed:
             raise InvalidAttempt(f"{name}: {parsed['error']}")
         return parsed
