@@ -233,3 +233,97 @@ def test_legacy_design_route_rejects_scope_before_it_can_drop_frozen_metadata(tm
     with pytest.raises(ValueError, match='direct public/hidden'):
         export_requests(None, None, request)
     assert not (tmp_path / 'legacy').exists()
+
+
+def test_history_exclusion_rejected_with_exact_current_scope_difference(scoped):
+    request, draft, _, scope = scoped
+    quote = 'Play music.'
+    request['history'][0]['task_prompt'] += ' ' + quote
+    scope['exclusions'].insert(0, {'checkpoint': 1, 'source_quote': quote,
+        'reason': 'Historical audio excluded.', 'retained_quotes': ['Press Enter to start.']})
+    draft['coverage'].append({'checkpoint': 1, 'source_quote': quote, 'property': 'History audio',
+        'rubric_ids': [], 'disposition': 'out_of_scope', 'reason': 'Historical audio excluded.'})
+    draft['coverage'].pop(2)  # Also omit the required current exclusion.
+    before = copy.deepcopy(draft)
+    with pytest.raises(ValueError) as error:
+        validate_direct_draft(draft, request, Capabilities(), scope)
+    message = str(error.value)
+    assert 'missing=[(2, \'Play a chime.\')]' in message
+    assert 'unexpected=[(1, \'Play music.\')]' in message
+    assert 'parent prompt_refs' in message
+    assert draft == before
+
+
+def test_history_retained_coverage_points_to_parent_sources(scoped):
+    request, draft, _, scope = scoped
+    draft['coverage'].append({'checkpoint': 1, 'source_quote': 'Press Enter to start.',
+        'property': 'Historical retained control', 'rubric_ids': [draft['parents'][0]['id']],
+        'disposition': 'covered', 'reason': 'History remains relevant.'})
+    with pytest.raises(ValueError) as error:
+        validate_direct_draft(draft, request, Capabilities(), scope)
+    assert '(1, \'Press Enter to start.\')' in str(error.value)
+    assert 'parent prompt_refs' in str(error.value)
+    assert 'current checkpoint=2' in str(error.value)
+
+
+def test_scope_audit_feedback_lists_illegal_and_allowed_refs(scoped):
+    request, draft, _, scope = scoped
+    draft['original_audit'][-1]['findings'][0]['prompt_refs'].append({
+        'checkpoint': 2, 'quote': 'Press R to reset scores to zero.'})
+    with pytest.raises(ValueError) as error:
+        validate_direct_draft(draft, request, Capabilities(), scope)
+    message = str(error.value)
+    assert 'sound' in message and 'illegal=[(2, \'Press R to reset scores to zero.\')]' in message
+    assert 'allowed=[(2, \'Play a chime.\')]' in message
+    assert 'non-audio' in message and 'parent prompt_refs' in message
+
+
+def test_current_scope_template_preserves_full_history_scope_without_history_coverage(scoped, tmp_path):
+    request, draft, audit, scope = scoped
+    request['history'][0]['task_prompt'] += ' Play music.'
+    scope['exclusions'].insert(0, {'checkpoint': 1, 'source_quote': 'Play music.',
+        'reason': 'Historical audio excluded.', 'retained_quotes': ['Press Enter to start.']})
+    # Historical non-audio provenance remains legal without copying it into coverage.
+    draft['parents'][0]['prompt_refs'].append({'checkpoint': 1, 'quote': 'Press Enter to start.'})
+    observed = []
+    asyncio.run(author_atomic_rubrics(request, tmp_path / 'run', task_id='T001',
+        evaluation_scope=scope, model_call=model_for(draft, audit, observed)))
+    for payload in observed:
+        assert payload['evaluation_scope'] == scope
+        template = payload['current_scope_coverage_template']
+        assert template['checkpoint'] == 2
+        assert [{k: row[k] for k in ('checkpoint', 'source_quote', 'rubric_ids', 'disposition', 'reason')}
+                for row in template['out_of_scope']] == [{k: draft['coverage'][-1][k]
+                    for k in ('checkpoint', 'source_quote', 'rubric_ids', 'disposition', 'reason')}]
+        assert [row['source_quote'] for row in template['retained']] == ['Press R to reset scores to zero.']
+        assert all(row['checkpoint'] == 2 for row in template['out_of_scope'] + template['retained'])
+
+
+@pytest.mark.parametrize('template_state', ['absent', 'mismatched'])
+def test_scoped_reuse_accepts_legacy_missing_hint_but_rejects_changed_hint(scoped, tmp_path, template_state):
+    request, draft, audit, scope = scoped
+    asyncio.run(author_atomic_rubrics(request, tmp_path / 'seed', task_id='T001',
+        evaluation_scope=scope, model_call=model_for(draft, audit)))
+    work = tmp_path / 'seed/attempt-01/author'
+    payload = json.loads((work / 'request.json').read_text())
+    if template_state == 'absent':
+        payload.pop('current_scope_coverage_template')
+    else:
+        payload['current_scope_coverage_template']['out_of_scope'] = []
+    (work / 'request.json').write_text(json.dumps(payload))
+    calls = []
+    async def fresh_audit(work, prompt, name, *args, **kwargs):
+        calls.append(name)
+        assert name == 'direct-review'  # Generation is reused, audit is always fresh.
+        return copy.deepcopy(audit)
+    async def reuse():
+        return await author_atomic_rubrics(request, tmp_path / 'reuse', task_id='T001',
+            evaluation_scope=scope, reuse_draft=work / 'response.json', model_call=fresh_audit)
+    if template_state == 'absent':
+        artifact = asyncio.run(reuse())
+        assert artifact['evaluation_scope'] == scope
+        assert calls == ['direct-review']
+    else:
+        with pytest.raises(ValueError, match='reused draft'):
+            asyncio.run(reuse())
+        assert calls == []
