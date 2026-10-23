@@ -12,13 +12,15 @@ import pytest
 from app.services.scene_harness import invoke_json
 
 
-def test_data_only_authoring_attaches_selected_images_with_hashes(tmp_path, monkeypatch):
+@pytest.mark.parametrize("model", ["gpt-6-astra", "gpt-6.1-sol"])
+def test_data_only_authoring_attaches_selected_images_with_hashes(tmp_path, monkeypatch, model):
     import hashlib
     from pathlib import Path
     image = tmp_path / "sample.png"
     image.write_bytes(b"selected rendered PNG")
     (tmp_path / "request.json").write_text(json.dumps({"task": "author hidden rubric"}))
     async def launch(*args, **kwargs):
+        assert args[args.index("-m") + 1] == model
         assert args[args.index("--image") + 1] == str(image)
         output = Path(args[args.index("--output-last-message") + 1])
         class Process:
@@ -36,7 +38,7 @@ def test_data_only_authoring_attaches_selected_images_with_hashes(tmp_path, monk
     monkeypatch.setattr("app.services.scene_harness.reap_model_process",
                         AsyncMock(return_value={"status": "termination_sent_and_leader_reaped"}))
     monkeypatch.setattr("app.services.scene_harness.shutil.which", lambda _: "codex")
-    result = asyncio.run(invoke_json(tmp_path, "Author", "hidden", "codex+gpt-6-astra", 60,
+    result = asyncio.run(invoke_json(tmp_path, "Author", "hidden", f"codex+{model}", 60,
         data_only=True, data_images=[image]))
     assert result == {"hidden_rubrics": []}
 

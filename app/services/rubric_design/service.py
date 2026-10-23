@@ -68,6 +68,8 @@ def apply_public_revision(base, revision):
 
 def export_requests(public, hidden, request):
     """Existing decomposition inputs plus a separate public/hidden scoring ledger."""
+    if request.evaluation_scope is not None:
+        raise ValueError('Scoped authoring requires the direct public/hidden atomic authoring entry points')
     history, exports = [], {}
     final = len(request.rounds)
     for row in request.rounds:
@@ -160,9 +162,11 @@ def calibration_request(design, payload, rubric_ids, *, allow_capability_gaps=Fa
         "reason": "Pilot selection does not resolve ambiguous requirements or remove excluded parents from the full-score denominator."}
 
 
-async def design_rubrics(request, destination, *, harness_id="codex+gpt-6-astra", timeout=900,
+async def design_rubrics(request, destination, *, harness_id="codex+gpt-6.1-sol", timeout=900,
                          max_attempts=2, model_call=None, reuse_public=None):
     request = DesignRequest.model_validate(request)
+    if request.evaluation_scope is not None:
+        raise ValueError('Scoped authoring requires the direct public/hidden atomic authoring entry points')
     if timeout < 1 or max_attempts < 1:
         raise ValueError("timeout and max_attempts must be positive")
     destination = Path(destination).resolve()

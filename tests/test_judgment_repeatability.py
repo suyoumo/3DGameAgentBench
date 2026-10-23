@@ -45,6 +45,7 @@ def test_repetitions_have_fresh_contexts_no_repair_retries_and_preserve_failed_r
 
     async def model(work, prompt, name, harness, timeout):
         calls.append(work)
+        assert harness == json.loads((original / 'request.json').read_text())['judge_harness']
         assert not (work / 'judgment.json').exists()
         assert not (work / 'result.json').exists()
         assert len(list((work / 'judgment-attempts').iterdir())) == 1
@@ -153,3 +154,32 @@ def test_failed_case_cannot_hide_unmeasured_cases_of_the_same_atom():
     assert report['atoms'][0]['all_cases_decided_by_run'] == [False] * 3
     assert report['cases'][1]['valid_pf_agreement_descriptive'] == 0
     assert report['accuracy_assessed'] is report['full_pipeline_repeatability_assessed'] is False
+
+
+def test_new_judge_condition_preserves_archived_evidence_and_separates_identity(completed, tmp_path):
+    original, options = completed
+    before = _file_hashes(original)
+    source_request = json.loads((original / 'request.json').read_text())
+    actual = 'codex+gpt-6.1-sol'
+    calls = []
+
+    async def model(work, prompt, name, harness, timeout):
+        calls.append(harness)
+        assert json.loads((work / 'request.json').read_text()) == source_request
+        answer = verdict(options['rubric_specification'])
+        answer['scenarios'][0]['checks'][0]['evidence_refs'][0]['event_index'] = 2
+        return answer
+
+    output = tmp_path / 'sol-repeated'
+    report = asyncio.run(repeat_judgment(original, output, repeats=2,
+        harness_id=actual, model_call=model))
+    assert calls == [actual, actual]
+    assert _file_hashes(original) == before
+    documents = [report, json.loads((output / 'experiment.json').read_text())]
+    for directory in output.glob('repeat-*'):
+        documents += [json.loads((directory / name).read_text()) for name in ('repeat.json', 'result.json')]
+    for document in documents:
+        assert document['judge_harness'] == actual
+        assert document['source_judge_harness'] == source_request['judge_harness']
+        assert document['condition_matches_capture'] is False
+    assert report['accuracy_assessed'] is False

@@ -8,7 +8,7 @@
 
 已有 `Task Prompts` 下的逐轮文件直接复用。`scripts/prepare_rubric_cp_inputs.py` 从原评分表提取标题和判据，排除人工得分和备注；不会生成或重写题目。标题与判据冲突时两者都保留。现有三条游戏轨迹共 20 个 CP、128 条父评分点；猫咖的生成模型未记录，清单不猜测其身份。
 
-每个 CP 先由 `codex+gpt-6-astra` 拆分和独立调用复核，再保存完整 `detailed_rubrics.json`。随后对游戏产物生成场景、审查、执行、判定。所有模型调用都使用 Astra，共享调用层的 reasoning effort 为 `medium`；浏览器负责执行原生输入。
+每个 CP 默认由 `codex+gpt-6.1-sol` 拆分和独立调用复核，再保存完整 `detailed_rubrics.json`。随后默认使用同一模型生成场景、审查和判分，共享调用层的 reasoning effort 为 `medium`；浏览器负责执行原生输入。清单可显式指定 `decomposition_harness`、`progress_harness` 和 `judge_harness`，这些条件进入恢复身份，不能在原结果目录混用模型。
 
 规格随任务持久化，原始父项 ID、文本、权重必须对应。每个原子及其 case 都要映射到测试场景；同一场景可同时检查同一父项的多个原子，各自判定。跨模型比较应使用相同的 `rubric_specification_file`，避免为每个模型重新拆分评分标准。
 
@@ -87,7 +87,7 @@ python scripts/prepare_owner_check_inputs.py --package-root /path/to/owner-check
 }
 ```
 
-`criteria_file` 可替代内联 criteria；`rubric_specification_file` 可指定已保存的 Astra 规格。checkpoint 必须从 1 连续。外部规格的原文、历史和 CP 必须与本次输入一致。`checkpoint_concurrency` 接受 1–4，默认 2；内存有限时设为 1。GET 查询最多重试三次，耗尽后仍保存已提交的 task ID，恢复时复用它。
+`criteria_file` 可替代内联 criteria；`rubric_specification_file` 可指定已保存的规格，其 `harness` 必须与清单的 `decomposition_harness` 一致。旧 Astra 规格须显式声明原模型，不能改写历史标签。checkpoint 必须从 1 连续。外部规格的原文、历史和 CP 必须与本次输入一致。`checkpoint_concurrency` 接受 1–4，默认 2；内存有限时设为 1。GET 查询最多重试三次，耗尽后仍保存已提交的 task ID，恢复时复用它。
 
 ## 取证与判分的运行边界
 

@@ -20,6 +20,10 @@ def main():
     parser.add_argument('--reuse-draft', type=Path,
                         help='Prior author/response.json with adjacent request.json; exact context match, fresh advisory audit')
     parser.add_argument('--revise-from', type=Path, help='Prior authoring.json; revise its actual draft and findings, then audit afresh')
+    parser.add_argument('--revision-reason', help='Frozen, source-grounded revision instruction; requires --revise-from')
+    parser.add_argument('--exclude-audio', action='store_true', help='Freeze audio outside the scoring scope, including historical audio')
+    parser.add_argument('--scope-exclusions', type=Path,
+                        help='Caller-reviewed JSON list: checkpoint/source_quote/reason/optional retained_quotes; requires --exclude-audio')
     parser.add_argument('--calibration-reports', type=Path, nargs='+',
                         help='Actual native reports for exactly the prior specification; requires --revise-from')
     parser.add_argument("--evidence", type=Path,
@@ -29,6 +33,8 @@ def main():
     parser.add_argument("--max-attempts", type=int, default=2,
                         help="At most this many draft+audit rounds; publish the last actually audited structural draft with open findings")
     args = parser.parse_args()
+    if args.scope_exclusions and not args.exclude_audio:
+        parser.error('--scope-exclusions requires --exclude-audio')
     def read(path):
         return json.loads(path.read_text(encoding="utf-8-sig")) if path else None
     result = asyncio.run(author_atomic_rubrics(read(args.input), args.output, task_id=args.task_id,
@@ -36,7 +42,10 @@ def main():
         timeout=args.timeout, max_attempts=args.max_attempts, reuse_draft=args.reuse_draft,
         revise_from=args.revise_from,
         calibration_reports=[read(path) for path in args.calibration_reports or []],
-        workspace_context=read(args.workspace_context)))
+        workspace_context=read(args.workspace_context), revision_reason=args.revision_reason,
+        evaluation_scope={'exclude_audio': True, 'exclusions': read(args.scope_exclusions)
+                          if args.scope_exclusions else []}
+                         if args.exclude_audio else None))
     print(json.dumps({"authoring": str(args.output / "authoring.json"),
         "request": str(args.output / "request.json"),
         "specification": str(args.output / "detailed_rubrics.json"),

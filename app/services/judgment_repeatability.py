@@ -84,7 +84,7 @@ def summarize_repeats(expected, runs):
                       'No pooled or simultaneous 95% guarantee, accuracy claim, or ranking approval is implied.'}
 
 
-async def repeat_judgment(source_attempt, destination, *, repeats=3, timeout=1500, model_call=invoke_json):
+async def repeat_judgment(source_attempt, destination, *, repeats=3, timeout=1500, harness_id=None, model_call=invoke_json):
     if type(repeats) is not int or not 2 <= repeats <= 200:
         raise ValueError('repeats must be between 2 and 200; default 3 is a diagnostic pilot')
     original, destination = Path(source_attempt).resolve(), Path(destination).resolve()
@@ -92,6 +92,11 @@ async def repeat_judgment(source_attempt, destination, *, repeats=3, timeout=150
         raise ValueError('repeat output must be outside the original evidence')
     request = json.loads((original / 'request.json').read_text())
     spec = request['rubric_specification']
+    judge_harness = request['judge_harness'] if harness_id is None else harness_id
+    condition = {'source_judge_harness': request['judge_harness'],
+                 'judge_harness': judge_harness,
+                 'source_progress_harness': request['progress_harness'],
+                 'condition_matches_capture': judge_harness == request['judge_harness']}
     plan, proof = validate_completed_capture(original, source=original / 'source',
         entry=request['entry'], criteria=request['criteria'], prompt=request['task_prompt'],
         rubric_specification=spec, harness_id=request['judge_harness'],
@@ -108,7 +113,7 @@ async def repeat_judgment(source_attempt, destination, *, repeats=3, timeout=150
     destination.mkdir(parents=True, exist_ok=False)
     code_hashes = _code_hashes()
     write_json(destination / 'experiment.json', {'mode': 'fixed_evidence', 'repeats': repeats,
-        'harness': request['judge_harness'], 'rubric_specification_sha256': proof['rubric_specification_sha256'],
+        'harness': judge_harness, **condition, 'rubric_specification_sha256': proof['rubric_specification_sha256'],
         'evidence': proof, 'copied_evidence_sha256': selected, 'evaluator_sha256': code_hashes,
         'baseline_result_used_as_ground_truth': False, 'host_judgment_attempts_per_repeat': 1})
     runs = []
@@ -131,14 +136,16 @@ async def repeat_judgment(source_attempt, destination, *, repeats=3, timeout=150
                 shutil.copy2(source, work / name)
         if _file_hashes(work) != selected:
             raise InvalidAttempt('copied evidence differs from frozen capture')
-        run = {'repeat': index, 'status': 'judged', 'directory': work.name}
+        run = {'repeat': index, 'status': 'judged', 'directory': work.name, **condition}
         try:
             results, metadata = await _judge_scene_attempt(work=work, source=original / 'source', plan=plan,
                 criteria=request['criteria'], rubric_specification=spec,
                 source_hashes=proof['source_sha256'], game_hashes=proof['game_sha256'],
-                harness_id=request['judge_harness'], progress_harness=request['progress_harness'],
+                harness_id=judge_harness, progress_harness=request['progress_harness'],
                 timeout=timeout, model_call=model_call, number=index, emit=emit, max_judgment_attempts=1)
-            run.update(results=results, metadata=metadata)
+            result_path = work / 'result.json'
+            write_json(result_path, {**json.loads(result_path.read_text()), **condition})
+            run.update(results=results, metadata={**metadata, **condition})
         except Exception as error:
             run.update(status='run_error', error=f'{type(error).__name__}: {error}')
         if _file_hashes(original) != proof['source_file_sha256']:
@@ -149,6 +156,7 @@ async def repeat_judgment(source_attempt, destination, *, repeats=3, timeout=150
         write_json(work / 'repeat.json', run)
         write_json(destination / 'runs.json', runs)
         report = summarize_repeats(expected, runs)
+        report.update(condition)
         report['planned_runs'] = repeats
         report['completed_runs'] = len(runs)
         report['unresolved_requirements'] = [

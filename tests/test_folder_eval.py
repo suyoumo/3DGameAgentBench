@@ -75,10 +75,15 @@ def payload(built):
             "criteria": [{"id": "C1", "description": "Player can move", "check_type": "interaction"}]}
 
 
-def test_decomposition_option_requires_prompt_and_freezes_before_judging(client, built, monkeypatch):
+@pytest.mark.parametrize("explicit", [False, True])
+def test_decomposition_option_requires_prompt_and_freezes_before_judging(client, built, monkeypatch, explicit):
     from test_rubric_specification import specification, parent_criteria
     api, _, _ = client
     body = {**payload(built), "decompose_rubrics": True}
+    judge_harness = "codex+gpt-6-astra" if explicit else "codex+gpt-6.1-sol"
+    progress_harness = "codex+gpt-5.6-sol" if explicit else judge_harness
+    if explicit:
+        body.update(judge_harness=judge_harness, progress_harness=progress_harness)
     assert api.post("/api/folder-eval", json=body).status_code == 400
     artifact = specification()
     body.update(prompt=artifact["input"]["task_prompt"], criteria=parent_criteria(artifact),
@@ -86,13 +91,14 @@ def test_decomposition_option_requires_prompt_and_freezes_before_judging(client,
     observed = []
     async def decompose(request, destination, **kwargs):
         assert request["rubrics"] == artifact["input"]["rubrics"]
-        assert kwargs["harness_id"] == "codex+gpt-6-astra"
+        assert kwargs["harness_id"] == judge_harness
         return artifact
     async def judge(task_id):
         async with folder_eval_router.async_session() as db:
             task = await db.get(folder_eval_router.EvalTask, task_id)
             observed.append(task.rubric_specification_json)
-            assert task.judge_harness == task.progress_harness == "codex+gpt-6-astra"
+            assert task.judge_harness == judge_harness
+            assert task.progress_harness == progress_harness
     monkeypatch.setattr(folder_eval_router, "decompose_rubrics", decompose)
     monkeypatch.setattr(folder_eval_router, "_rejudge_in_background", judge)
     assert api.post("/api/folder-eval", json=body).status_code == 200
@@ -225,7 +231,8 @@ def test_scene_invalid_rejudge_preserves_rows_score_status_and_evidence(client, 
 
 def test_scene_mode_rejects_unsupported_judge(client, built):
     api, _, _ = client
-    assert api.post("/api/folder-eval", json={**payload(built), "scene_harness": True}).status_code == 400
+    assert api.post("/api/folder-eval", json={**payload(built), "scene_harness": True,
+        "judge_harness": "qwencli+qwen3.7-plus"}).status_code == 400
 
 
 def frozen_payload(built):
@@ -435,6 +442,7 @@ def test_folder_frontend_scan_select_submit_and_invalidation():
             page.locator("#folder-start").click()
             page.wait_for_function("!document.querySelector('#folder-start').disabled")
             assert calls[-1]["decompose_rubrics"] is True
+            assert all(key not in calls[-1] for key in ('judge_harness', 'judge_model', 'progress_harness'))
             assert calls[-1]["prompt"] == "当前轮原始题目"
             assert calls[-1]["checkpoint"] == 3
             page.locator("#folder-decompose-rubrics").uncheck()

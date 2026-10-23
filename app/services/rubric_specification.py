@@ -78,7 +78,10 @@ def validate_rubric_specification(spec: dict, criteria=None, *, prompt: str | No
                 raise ValueError("Advisory audit scope differs from the published specification")
             if 'authoring_source' in spec:
                 from app.services.rubric_design.direct_authoring import validate_direct_source
-                validate_direct_source(spec['authoring_source'], request, detailed, audit)
+                source = validate_direct_source(spec['authoring_source'], request, detailed, audit)
+                if spec.get('evaluation_scope') != (source.evaluation_scope.model_dump(mode='json')
+                                                   if source.evaluation_scope is not None else None):
+                    raise ValueError('Specification evaluation scope differs from its frozen authoring source')
             review = audit.semantic_audit
         else:
             review = SemanticReview.model_validate(spec["semantic_review"])
@@ -101,6 +104,47 @@ def validate_rubric_specification(spec: dict, criteria=None, *, prompt: str | No
                 raise ValueError("partial review must cover exactly the published rubrics")
     except KeyError as error:
         raise ValueError(f"Specification missing {error.args[0]}") from error
+    if 'evaluation_scope' in spec:
+        from app.services.rubric_scope import (
+            EvaluationScope, validate_scope, validate_scored_scope, validate_legacy_public_scope_certificates,
+        )
+        scope = EvaluationScope.model_validate(spec['evaluation_scope'])
+        if spec.get('rubric_track', 'public') == 'hidden':
+            from app.services.rubric_design.schema import HiddenRubric, Round, validate_refs
+            source = spec.get('hidden_scope_source')
+            if (not isinstance(source, dict)
+                    or set(source) not in ({'rounds', 'parents', 'evaluation_scope'},
+                                          {'rounds', 'parents', 'evaluation_scope', 'legacy_public_scope_certificates'})
+                    or source.get('evaluation_scope') != spec['evaluation_scope']):
+                raise ValueError('Scoped hidden requires its frozen source and matching evaluation scope')
+            if source.get('legacy_public_scope_certificates') != spec.get('legacy_public_scope_certificates'):
+                raise ValueError('Hidden legacy scope certificates differ from the frozen source')
+            validate_legacy_public_scope_certificates(spec.get('legacy_public_scope_certificates', []),
+                                                      scope, spec.get('public_specification_hashes', {}))
+            rounds = [Round.model_validate(r) for r in source['rounds']]
+            validate_scope(scope, {r.checkpoint: r for r in rounds})
+            if {r.checkpoint: r.task_prompt for r in rounds} != {
+                    r.checkpoint: r.task_prompt for r in [*request.history, request]}:
+                raise ValueError('Hidden scope source prompts differ from the specification input')
+            parents = [HiddenRubric.model_validate(p) for p in source['parents']]
+            for parent in parents:
+                if parent.checkpoint != request.checkpoint or parent.origin_checkpoint > parent.checkpoint:
+                    raise ValueError('Hidden scope source must retain final-checkpoint applicability')
+                validate_refs(parent.prompt_refs, {r.checkpoint: r for r in rounds}, request.checkpoint)
+                if not any(r.checkpoint == parent.origin_checkpoint for r in parent.prompt_refs):
+                    raise ValueError('Hidden scope source must retain its introducing prompt reference')
+            if [{'id': p.id, 'text': p.text, 'weight': 1.0} for p in parents] != [
+                    p.model_dump(mode='json') for p in request.rubrics]:
+                raise ValueError('Hidden scope source differs from the scored parent table')
+            validate_scored_scope(scope, parents, detailed)
+        elif 'authoring_source' not in spec:
+            raise ValueError('Scoped public requires a frozen authoring source')
+    elif 'hidden_scope_source' in spec:
+        raise ValueError('Cannot remove the frozen hidden evaluation scope')
+    if 'legacy_public_scope_certificates' in spec and (spec.get('rubric_track') != 'hidden' or 'evaluation_scope' not in spec):
+        raise ValueError('Legacy public scope certificates require a scoped hidden specification')
+    if spec.get('authoring_protocol') == 'hidden_parent_atoms_legacy_empty_audio_scope_v1' and not spec.get('legacy_public_scope_certificates'):
+        raise ValueError('Legacy-compatible hidden protocol requires its frozen public scope certificates')
     if assurance != "advisory_audit" and any(row.issues for row in review.rubrics):
         raise ValueError("Specification has unresolved semantic review rejections")
     if prompt is not None and request.task_prompt != prompt:

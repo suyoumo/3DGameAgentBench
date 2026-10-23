@@ -13,6 +13,7 @@ from app.services.rubric_design.hidden_authoring import author_hidden_atomic
 from app.services.rubric_design.schema import DesignRequest
 from app.services.rubric_design.service import discovery_scope
 from app.services.rubric_specification import validate_rubric_specification
+from app.services.rubric_specification import specification_hash
 
 
 @pytest.fixture
@@ -83,6 +84,164 @@ def test_zero_hidden_is_audited_without_dummy_criteria(inputs, tmp_path):
     result = asyncio.run(author_hidden_atomic(design, specs, tmp_path / 'hidden', model_call=model))
     assert result['status'] == 'AUDITED_EMPTY_HIDDEN'
     assert not (tmp_path / 'hidden/detailed_rubrics.json').exists()
+
+
+@pytest.fixture
+def scoped_inputs(inputs, tmp_path):
+    design, originals, candidate, findings = copy.deepcopy(inputs)
+    scope = {'exclude_audio': True, 'exclusions': []}
+    design['evaluation_scope'] = scope
+    specs = []
+    for original in originals:
+        source = original['authoring_source']
+        draft = {k: source[k] for k in ['checkpoint', 'parents', 'original_audit', 'coverage']}
+        draft['detailed_rubrics'] = original['detailed_rubrics']
+        async def model(work, prompt, name, *args, **kwargs):
+            return draft if name == 'direct-authoring' else original['joint_audit']
+        dest = tmp_path / f"scoped-public-{source['checkpoint']}"
+        asyncio.run(author_atomic_rubrics(source['original_request'], dest, task_id='T001',
+            evaluation_scope=scope, model_call=model, max_attempts=1))
+        specs.append(json.loads((dest / 'detailed_rubrics.json').read_text()))
+    return design, specs, candidate, findings
+
+
+def test_hidden_scope_is_frozen_and_revalidated_without_audio_capability_gap(scoped_inputs, tmp_path):
+    design, specs, candidate, findings = scoped_inputs
+    observed = []
+    async def model(work, prompt, name, *args, **kwargs):
+        observed.append(json.loads((work / 'request.json').read_text())['evaluation_scope'])
+        return candidate if name == 'hidden-authoring' else findings
+    artifact = asyncio.run(author_hidden_atomic(design, specs, tmp_path / 'hidden', model_call=model, max_attempts=1))
+    spec = json.loads((tmp_path / 'hidden/detailed_rubrics.json').read_text())
+    assert artifact['evaluation_scope'] == design['evaluation_scope']
+    assert observed == [design['evaluation_scope']] * 2
+    assert validate_rubric_specification(spec) == spec
+    for defect in ['audio_parent', 'missing_source', 'removed_scope']:
+        changed = copy.deepcopy(spec)
+        if defect == 'audio_parent':
+            changed['hidden_scope_source']['parents'][0]['testability'].update(channels=['audio'], status='capability_gap')
+        elif defect == 'missing_source':
+            changed.pop('hidden_scope_source')
+        else:
+            changed.pop('evaluation_scope')
+        with pytest.raises(ValueError):
+            validate_rubric_specification(changed)
+
+
+@pytest.mark.parametrize('changed_part', ['hidden', 'public'])
+def test_hidden_cannot_silently_use_different_scope(scoped_inputs, tmp_path, changed_part):
+    design, specs, _, _ = scoped_inputs
+    if changed_part == 'hidden':
+        design.pop('evaluation_scope')
+    else:
+        specs[0].pop('evaluation_scope')
+        specs[0]['authoring_source'].pop('evaluation_scope')
+    async def forbidden(*args, **kwargs):
+        pytest.fail('scope mismatch must fail before remote calls')
+    with pytest.raises(ValueError, match='evaluation scopes differ'):
+        asyncio.run(author_hidden_atomic(design, specs, tmp_path / 'hidden', model_call=forbidden))
+
+
+def test_hidden_audio_parent_is_rejected_before_audit_even_with_capability_gap(scoped_inputs, tmp_path):
+    design, specs, candidate, _ = scoped_inputs
+    candidate['parents'][0]['testability'].update(channels=['audio'], status='capability_gap')
+    names = []
+    async def model(work, prompt, name, *args, **kwargs):
+        names.append(name)
+        return candidate
+    with pytest.raises(ValueError, match='exclude_audio forbids scored audio parents'):
+        asyncio.run(author_hidden_atomic(design, specs, tmp_path / 'hidden', model_call=model, max_attempts=1))
+    assert names == ['hidden-authoring']
+
+
+@pytest.fixture
+def legacy_certified_inputs(inputs):
+    design, specs, candidate, findings = copy.deepcopy(inputs)
+    design['evaluation_scope'] = {'exclude_audio': True, 'exclusions': []}
+    certificates = [{'protocol': 'legacy_public_empty_audio_scope_v1',
+        'checkpoint': spec['input']['checkpoint'], 'specification_sha256': specification_hash(spec),
+        'input_sha256': 'a' * 64, 'evaluation_scope': design['evaluation_scope'],
+        'review': {'audio_obligations_present': False,
+            'checked_sources': ['original_prompt', 'history', 'parents', 'atoms', 'unresolved', 'testability'],
+            'reason': 'Caller reviewed all sources and confirmed no audio obligation; sound impossibility argument is a logic phrase.'}}
+        for spec in specs]
+    return design, specs, candidate, findings, certificates
+
+
+def test_legacy_public_empty_scope_certificate_preserves_old_spec_bytes_and_freezes_proof(legacy_certified_inputs, tmp_path):
+    design, specs, candidate, findings, certificates = legacy_certified_inputs
+    before = copy.deepcopy(specs)
+    observed = []
+    async def model(work, prompt, name, *args, **kwargs):
+        observed.append(json.loads((work / 'request.json').read_text())['legacy_public_scope_certificates'])
+        return candidate if name == 'hidden-authoring' else findings
+    result = asyncio.run(author_hidden_atomic(design, specs, tmp_path / 'hidden', model_call=model,
+        max_attempts=1, legacy_public_scope_certificates=certificates))
+    spec = json.loads((tmp_path / 'hidden/detailed_rubrics.json').read_text())
+    assert specs == before
+    assert all('evaluation_scope' not in old for old in specs)
+    assert result['legacy_public_scope_certificates'] == certificates
+    assert spec['hidden_scope_source']['legacy_public_scope_certificates'] == certificates
+    assert observed == [certificates] * 2
+    assert validate_rubric_specification(spec) == spec
+    for defect in ['top_hash', 'source_removed', 'both_removed', 'public_hash', 'review']:
+        changed = copy.deepcopy(spec)
+        if defect == 'top_hash':
+            changed['legacy_public_scope_certificates'][0]['specification_sha256'] = '0' * 64
+        elif defect == 'source_removed':
+            changed['hidden_scope_source'].pop('legacy_public_scope_certificates')
+        elif defect == 'both_removed':
+            changed.pop('legacy_public_scope_certificates')
+            changed['hidden_scope_source'].pop('legacy_public_scope_certificates')
+        elif defect == 'public_hash':
+            changed['public_specification_hashes']['1'] = '0' * 64
+        else:
+            changed['legacy_public_scope_certificates'][0]['review']['audio_obligations_present'] = True
+            changed['hidden_scope_source']['legacy_public_scope_certificates'] = copy.deepcopy(changed['legacy_public_scope_certificates'])
+        with pytest.raises(ValueError):
+            validate_rubric_specification(changed)
+
+
+@pytest.mark.parametrize('defect', ['missing', 'hash', 'checkpoint', 'duplicate', 'review', 'empty_review', 'nonempty_scope', 'history_audio'])
+def test_legacy_public_scope_certificate_must_be_complete_bound_and_only_empty_prefix(legacy_certified_inputs, tmp_path, defect):
+    design, specs, _, _, certificates = legacy_certified_inputs
+    if defect == 'missing':
+        certificates.pop()
+    elif defect == 'hash':
+        certificates[0]['specification_sha256'] = '0' * 64
+    elif defect == 'checkpoint':
+        certificates[0]['checkpoint'] = 9
+    elif defect == 'duplicate':
+        certificates.append(copy.deepcopy(certificates[0]))
+    elif defect == 'review':
+        certificates[0]['review']['audio_obligations_present'] = True
+    elif defect == 'empty_review':
+        certificates[0]['review']['checked_sources'] = []
+    elif defect == 'nonempty_scope':
+        certificates[0]['evaluation_scope'] = {'exclude_audio': True, 'exclusions': [
+            {'checkpoint': 1, 'source_quote': 'sound', 'reason': 'Sound excluded.'}]}
+    else:
+        design['rounds'][0]['task_prompt'] += ' Play a chime.'
+        design['evaluation_scope'] = {'exclude_audio': True, 'exclusions': [
+            {'checkpoint': 1, 'source_quote': 'Play a chime.', 'reason': 'Audio excluded.'}]}
+        # CP2 has no current audio, but its history prefix is nonempty.
+        certificates = certificates[1:]
+    async def forbidden(*args, **kwargs):
+        pytest.fail('invalid compatibility proof must fail before any model call')
+    with pytest.raises(ValueError):
+        asyncio.run(author_hidden_atomic(design, specs, tmp_path / 'hidden', model_call=forbidden,
+            legacy_public_scope_certificates=certificates))
+
+
+def test_legacy_scope_certificate_cannot_override_declared_audio_parent(legacy_certified_inputs, tmp_path):
+    design, specs, _, _, certificates = legacy_certified_inputs
+    specs[0]['authoring_source']['parents'][0]['testability'].update(channels=['audio'], status='capability_gap')
+    certificates[0]['specification_sha256'] = specification_hash(specs[0])
+    async def forbidden(*args, **kwargs):
+        pytest.fail('a declared audio parent must be rejected even with a caller certificate')
+    with pytest.raises(ValueError, match='exclude_audio forbids scored audio parents'):
+        asyncio.run(author_hidden_atomic(design, specs, tmp_path / 'hidden', model_call=forbidden,
+            legacy_public_scope_certificates=certificates))
 
 
 def test_discovery_requires_all_five_and_verified_bytes(inputs, tmp_path):

@@ -84,7 +84,7 @@ def checkpoint_manifest(tmp_path):
 def artifact_for(request):
     from app.services.rubric_decomposition.schema import VERSION
     return {"module": "rubric_decomposition", "version": VERSION, "status": "SPECIFICATION_ONLY",
-            "harness": runner.ASTRA_HARNESS, "prompt_sha256": "a" * 64, "review_prompt_sha256": "b" * 64,
+            "harness": runner.DEFAULT_RUBRIC_HARNESS, "prompt_sha256": "a" * 64, "review_prompt_sha256": "b" * 64,
             "input": copy.deepcopy(request),
             "detailed_rubrics": {"checkpoint": request["checkpoint"], "rubrics": [
                 {"criterion_id": r["id"], "original_text": r["text"], "weight": r["weight"],
@@ -104,7 +104,7 @@ def test_checkpoint_preflight_is_offline_and_reuses_prepared_prompts(tmp_path, m
     monkeypatch.setattr(runner.sys, "argv", ["run_folder_trajectory.py", str(path), "--preflight-only"])
     runner.main()
     data = runner.prepare(path)
-    assert data["judge_harness"] == data["progress_harness"] == data["decomposition_harness"] == runner.ASTRA_HARNESS
+    assert data["judge_harness"] == data["progress_harness"] == data["decomposition_harness"] == runner.DEFAULT_RUBRIC_HARNESS
     assert data["rounds"][1]["prompt"] == "Prepared prompt 2"
     request = data["rounds"][1]["decomposition_request"]
     assert request["history"][0]["task_prompt"] == "Prepared prompt 1"
@@ -119,7 +119,7 @@ def test_checkpoint_runner_freezes_passes_contract_and_resume_does_not_redecompo
     data = runner.prepare(manifest_path)
     decomp_calls, posts, gets = [], [], []
     async def decompose(request, destination, *, harness_id, timeout, max_attempts):
-        assert harness_id == runner.ASTRA_HARNESS
+        assert harness_id == runner.DEFAULT_RUBRIC_HARNESS
         assert max_attempts == 3
         decomp_calls.append(request["checkpoint"])
         destination.mkdir(parents=True)
@@ -132,7 +132,7 @@ def test_checkpoint_runner_freezes_passes_contract_and_resume_does_not_redecompo
             posts.append(payload)
             cp = payload["rubric_specification"]["input"]["checkpoint"]
             assert payload["scene_harness"] is True
-            assert payload["judge_harness"] == payload["progress_harness"] == runner.ASTRA_HARNESS
+            assert payload["judge_harness"] == payload["progress_harness"] == runner.DEFAULT_RUBRIC_HARNESS
             assert payload["prompt"] == f"Prepared prompt {cp}"
             assert [r["id"] for r in payload["criteria"]] == [f"r{cp}"]
             assert payload["rubric_specification"] == artifact_for(data["rounds"][cp - 1]["decomposition_request"])
@@ -639,3 +639,27 @@ def test_code_revision_checks_live_tasks_before_acceptance(tmp_path, monkeypatch
             asyncio.run(runner.execute(args, previous, path))
         assert "evaluation_code_revisions" not in previous
         assert previous["runner_sha256"] == "old-runner"
+
+
+def test_explicit_rubric_harnesses_are_preserved_and_define_frozen_identity(tmp_path):
+    path = checkpoint_manifest(tmp_path)
+    manifest = json.loads(path.read_text())
+    manifest.update(judge_harness='codex+gpt-6-astra',
+                    progress_harness='codex+gpt-5.6-sol',
+                    decomposition_harness='codex+gpt-6-astra')
+    path.write_text(json.dumps(manifest))
+    data = runner.prepare(path)
+    item = data['rounds'][0]
+    artifact = artifact_for(item['decomposition_request'])
+    artifact['harness'] = data['decomposition_harness']
+    runner.validate_checkpoint_specification(item, artifact, data['decomposition_harness'])
+    with pytest.raises(ValueError, match='decomposition_harness'):
+        runner.validate_checkpoint_specification(item, artifact)
+    item['rubric_specification'] = artifact
+    payload = runner.submission_payload(SimpleNamespace(id='explicit'), data, item)
+    assert payload['judge_harness'] == manifest['judge_harness']
+    assert payload['progress_harness'] == manifest['progress_harness']
+    other = copy.deepcopy(data)
+    other['judge_harness'] = runner.DEFAULT_RUBRIC_HARNESS
+    with pytest.raises(ValueError, match='judge_harness'):
+        runner.check_resume(data, other)

@@ -98,12 +98,14 @@
                     prompt: document.getElementById('folder-cp-prompt').value.trim(),
                     checkpoint: Number(document.getElementById('folder-checkpoint').value),
                 } : {}),
-                judge_harness: document.getElementById('judge-harness').value,
-                judge_model: document.getElementById('judge-model').value,
+                ...(!decomposition.checked ? {
+                    judge_harness: document.getElementById('judge-harness').value,
+                    judge_model: document.getElementById('judge-model').value,
+                    progress_harness: sceneMode.checked ? progressHarness.value || null : null,
+                } : {}),
                 judge_timeout: parseInt(document.getElementById('judge-timeout').value) || 3600,
                 record_video: document.getElementById('folder-record-video').checked,
                 scene_harness: sceneMode.checked,
-                progress_harness: sceneMode.checked ? progressHarness.value || null : null,
             });
             status.textContent = '已创建目录评测任务；原目录未修改。';
             judgeLog = {}; modelOutput = {};

@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import HARNESS_PRESETS, settings
+from app.services.rubric_decomposition.service import DEFAULT_HARNESS
 from app.database import get_db, async_session
 from app.models import EvalTask, ModelRun
 from app.routers.eval_router import _rejudge_in_background, _task_to_response
@@ -67,8 +68,13 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
         if not req.prompt.strip() or req.prompt == FolderEvalRequest.model_fields["prompt"].default:
             raise HTTPException(400, "拆分评分点需要填写当前 CP 的原始 prompt。")
         req.scene_harness = True
-        req.judge_harness = "codex+gpt-6-astra"
-        req.progress_harness = "codex+gpt-6-astra"
+    if req.scene_harness:
+        if "judge_harness" not in req.model_fields_set:
+            req.judge_harness = DEFAULT_HARNESS
+        if "progress_harness" not in req.model_fields_set:
+            req.progress_harness = req.judge_harness
+        if "judge_model" not in req.model_fields_set:
+            req.judge_model = req.judge_harness
     if req.rubric_specification is not None:
         if not req.scene_harness:
             raise HTTPException(400, "Frozen rubric specifications require scene_harness=true")
@@ -77,16 +83,16 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
                 req.rubric_specification, [c.model_dump() for c in req.criteria], prompt=req.prompt)
         except (ValueError, TypeError) as error:
             raise HTTPException(400, str(error)) from error
-    if req.judge_harness not in HARNESS_PRESETS:
+    if req.judge_harness not in HARNESS_PRESETS and not (req.scene_harness and req.judge_harness == DEFAULT_HARNESS):
         raise HTTPException(400, "Unknown judge harness")
-    if req.scene_harness and HARNESS_PRESETS[req.judge_harness]["binary"] != "codex":
+    if req.scene_harness and req.judge_harness != DEFAULT_HARNESS and HARNESS_PRESETS[req.judge_harness]["binary"] != "codex":
         raise HTTPException(400, "自动场景准备目前需要选择 Codex judge。")
     if req.progress_harness is not None:
         if not req.scene_harness:
             raise HTTPException(400, "进度控制模型仅用于自动场景准备模式。")
-        if req.progress_harness not in HARNESS_PRESETS:
+        if req.progress_harness != DEFAULT_HARNESS and req.progress_harness not in HARNESS_PRESETS:
             raise HTTPException(400, "Unknown progress harness")
-        if HARNESS_PRESETS[req.progress_harness]["binary"] != "codex":
+        if req.progress_harness != DEFAULT_HARNESS and HARNESS_PRESETS[req.progress_harness]["binary"] != "codex":
             raise HTTPException(400, "进度控制目前需要选择 Codex harness。")
     if len({c.id for c in req.criteria}) != len(req.criteria):
         raise HTTPException(400, "评分标准 ID 不能重复。")
@@ -137,16 +143,16 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
     if req.decompose_rubrics:
         request = DecompositionRequest(checkpoint=req.checkpoint, task_prompt=req.prompt,
             rubrics=[{"id": c.id, "text": c.description, "weight": c.weight} for c in req.criteria])
-        bg.add_task(_decompose_and_rejudge, task.id, request.model_dump(mode="json"), req.judge_timeout)
+        bg.add_task(_decompose_and_rejudge, task.id, request.model_dump(mode="json"), req.judge_timeout, req.judge_harness)
     else:
         bg.add_task(_rejudge_in_background, task.id)
     return await _task_to_response(task, db)
 
 
-async def _decompose_and_rejudge(task_id: str, request: dict, timeout: int):
+async def _decompose_and_rejudge(task_id: str, request: dict, timeout: int, harness_id=DEFAULT_HARNESS):
     try:
         artifact = await decompose_rubrics(request, settings.sandbox_dir / task_id / "rubric-specification",
-                                         harness_id="codex+gpt-6-astra", timeout=timeout)
+                                         harness_id=harness_id, timeout=timeout)
         async with async_session() as db:
             task = await db.get(EvalTask, task_id)
             task.rubric_specification_json = validate_rubric_specification(

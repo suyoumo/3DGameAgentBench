@@ -41,7 +41,7 @@ async def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--url", default="http://127.0.0.1:8430")
     parser.add_argument("--root", type=Path, default=Path("C:/Github/3dgamebench_tasks/Built_Games"))
-    parser.add_argument("--harness", default="codex+gpt-5.6-sol")
+    parser.add_argument("--harness", default="codex+gpt-6.1-sol")
     parser.add_argument("--progress-harness", help="Adapter generation/review harness; defaults to --harness")
     parser.add_argument("--case", type=int, choices=[0, 1])
     parser.add_argument("--full-requiem", action="store_true",
