@@ -20,6 +20,8 @@ def main():
     parser.add_argument("--harness", default=DEFAULT_HARNESS)
     parser.add_argument("--timeout", type=int, default=300)
     parser.add_argument("--max-attempts", type=int, default=2)
+    parser.add_argument("--review-mode", choices=("strict", "advisory"), default="strict",
+                        help="Keep or only record semantic findings; strict remains the default")
     parser.add_argument("--resume-specification", type=Path,
                         help="Continue a validated partial artifact with identical input/harness; keep frozen parents")
     parser.add_argument("--design", type=Path,
@@ -59,7 +61,7 @@ def main():
                 validate_design_input(design, request, allow_capability_gaps=args.allow_capability_gaps)
         artifact = asyncio.run(decompose_rubrics(request, args.output, harness_id=args.harness,
                                                 timeout=args.timeout, max_attempts=args.max_attempts,
-                                                resume_specification=previous))
+                                                resume_specification=previous, review_mode=args.review_mode))
     except Exception as error:
         print(f"No specification published: {error}", file=sys.stderr)
         return 1
