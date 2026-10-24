@@ -145,14 +145,20 @@ addEventListener('keydown',e=>{if(e.key==='d'&&document.pointerLockElement)game.
     parent = '''<script>window.messages=[];addEventListener('message',e=>messages.push(e.data))</script>
     <iframe id="game" sandbox="allow-scripts allow-pointer-lock" src="http://127.0.0.1/game" style="width:800px;height:500px"></iframe>'''
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=True, args=browser_launch_args())
+        browser = pw.chromium.launch(headless=False, args=browser_launch_args())
         try:
             page = browser.new_page()
             page.route("http://localhost/**", lambda route: route.fulfill(body=parent, content_type="text/html"))
             page.route("http://127.0.0.1/**", lambda route: route.fulfill(body=child, content_type="text/html"))
             page.goto("http://localhost/")
             page.wait_for_function("messages.some(m=>m.status==='ready')")
+            page.bring_to_front()
+            page.locator("#game").focus()
+            page.frames[1].evaluate("window.focus()")
             page.frame_locator("#game").locator("#arena-progress-resume").click()
+            page.wait_for_function("messages.some(m=>['playing','handoff_error'].includes(m.status))", timeout=10000)
+            error = page.evaluate("messages.find(m=>m.status==='handoff_error')?.error || null")
+            assert error is None, error
             page.wait_for_function("messages.some(m=>m.status==='playing')")
             game = page.frames[1]
             assert game.evaluate("!!document.pointerLockElement")
