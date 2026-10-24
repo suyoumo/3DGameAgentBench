@@ -177,7 +177,7 @@ class AuthoringAdapterTests(unittest.TestCase):
             owned_process,
             "os",
             SimpleNamespace(name="posix", killpg=Mock(side_effect=ProcessLookupError)),
-        ):
+        ), patch.object(owned_process.signal, "SIGKILL", 9, create=True):
             asyncio.run(tree.terminate_and_reap())
 
     def test_timed_probe_terminates_complete_descendant_tree(self):
