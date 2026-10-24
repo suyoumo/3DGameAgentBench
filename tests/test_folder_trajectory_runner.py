@@ -15,9 +15,16 @@ spec.loader.exec_module(runner)
 
 
 def api_schema():
-    return {"components": {"schemas": {
-        "FolderEvalRequest": {"properties": {"rubric_specification": {"type": "object"}}},
-        "EvalTaskResponse": {"properties": {"rubric_specification_sha256": {"type": "string"}}}}}}
+    return {
+        "components": {"schemas": {
+            "FolderEvalRequest": {"properties": {
+                "rubric_specification": {"type": "object"}, "scoring_mode": {"type": "string"},
+                "checkpoint_bindings": {"type": "object"},
+            }},
+            "EvalTaskResponse": {"properties": {"rubric_specification_sha256": {"type": "string"}}},
+        }},
+        "paths": {"/api/eval/{task_id}/resume-checkpoint-evaluation": {"post": {}}},
+    }
 
 
 def supported_api(handle):

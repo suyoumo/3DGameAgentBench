@@ -1020,6 +1020,8 @@ async def judge_run(
     timeout: int | None = None,
     provenance: dict | None = None,
     record_video: bool = True,
+    *, before_agent: Callable[[dict], Awaitable[dict | None]] | None = None,
+    after_agent: Callable[[dict], Awaitable[dict | None]] | None = None,
 ) -> list[dict]:
     """Run judge: collect static evidence, start browser server, spawn CLI agent to play + evaluate."""
 
@@ -1114,6 +1116,13 @@ async def judge_run(
         log.warning(f"Failed to start browser server: {e}")
         browser_proc = None
 
+    if before_agent is not None:
+        try:
+            await before_agent({"judge_dir": judge_dir, "html_url": html_url})
+        except BaseException:
+            await _cleanup_browser(browser_proc, judge_dir)
+            raise
+
     # ── Step 3: Spawn CLI agent as judge ──
     harness = get_harness_spec(judge_harness_id) or get_harness_spec("qwencli+qwen3.7-plus")
     if harness is None:
@@ -1161,6 +1170,8 @@ async def judge_run(
         stderr_text = stderr.decode(errors="replace")
         await _emit({"step": 4, "action": "judge_agent_done",
                      "detail": f"Exit code: {proc.returncode}, stdout: {len(stdout_text)} chars"})
+        if after_agent is not None:
+            await after_agent({"judge_dir": judge_dir, "html_url": html_url})
 
     # Every path below is a HARNESS failure, not a model failure. Each used to return
     # "all criteria FAIL", which the orchestrator stored as a 0.0 the model never earned.
@@ -1171,6 +1182,8 @@ async def judge_run(
         # A judge that finished its verdict and then hung is still usable.
         salvaged = _read_verdict_file(judge_dir / "verdict.json", criteria)
         if salvaged is not None:
+            if after_agent is not None:
+                await after_agent({"judge_dir": judge_dir, "html_url": html_url})
             salvaged = _fuse_verdicts(salvaged, fusion_data)
             await _emit({"step": 5, "action": "verdict_salvaged_after_timeout",
                          "detail": f"{sum(1 for r in salvaged if r['passed'])}/{len(salvaged)} passed"})

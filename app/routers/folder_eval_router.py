@@ -35,6 +35,20 @@ class ImportedCriterion(CriterionSchema):
         return value.strip()
 
 
+class CheckpointBinding(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    job_id: str
+    attempt_id: str
+
+    @field_validator("job_id", "attempt_id")
+    @classmethod
+    def nonempty(cls, value):
+        if not value.strip():
+            raise ValueError("Checkpoint binding job and attempt IDs must not be empty")
+        return value.strip()
+
+
 class FolderEvalRequest(ScanRequest):
     entries: list[str] = Field(min_length=1, max_length=32)
     criteria: list[ImportedCriterion] = Field(min_length=1, max_length=200)
@@ -45,6 +59,8 @@ class FolderEvalRequest(ScanRequest):
     judge_timeout: int = Field(default=3600, ge=60, le=7200)
     record_video: bool = True
     scene_harness: bool = False
+    scoring_mode: str | None = None
+    checkpoint_bindings: dict[str, CheckpointBinding] = Field(default_factory=dict)
     decompose_rubrics: bool = False
     checkpoint: int = Field(default=1, ge=1)
     rubric_specification: dict | None = None
@@ -61,13 +77,28 @@ async def scan(req: ScanRequest):
 
 @router.post("", response_model=EvalTaskResponse)
 async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession = Depends(get_db)):
-    specification = None
+    if req.scoring_mode is not None:
+        if req.scoring_mode not in {"legacy", "scene_harness", "checkpoint_judge"}:
+            raise HTTPException(400, "Unknown scoring mode")
+        scene_mode = req.scoring_mode == "scene_harness"
+        if "scene_harness" in req.model_fields_set and req.scene_harness != scene_mode:
+            raise HTTPException(400, "scoring_mode conflicts with scene_harness")
+        req.scene_harness = scene_mode
     if req.decompose_rubrics:
+        if req.scoring_mode not in (None, "scene_harness"):
+            raise HTTPException(400, "Rubric decomposition requires scoring_mode=scene_harness")
         if req.rubric_specification is not None:
             raise HTTPException(400, "请选择自动拆分或提供已冻结评分表，不能同时使用。")
         if not req.prompt.strip() or req.prompt == FolderEvalRequest.model_fields["prompt"].default:
             raise HTTPException(400, "拆分评分点需要填写当前 CP 的原始 prompt。")
         req.scene_harness = True
+    scoring_mode = req.scoring_mode or ("scene_harness" if req.scene_harness else "legacy")
+    req.scoring_mode = scoring_mode
+    if req.checkpoint_bindings and scoring_mode != "checkpoint_judge":
+        raise HTTPException(400, "checkpoint_bindings require scoring_mode=checkpoint_judge")
+    if unknown := set(req.checkpoint_bindings) - set(req.entries):
+        raise HTTPException(400, f"Checkpoint bindings contain unselected entries: {sorted(unknown)}")
+    specification = None
     if req.scene_harness:
         if "judge_harness" not in req.model_fields_set:
             req.judge_harness = DEFAULT_HARNESS
@@ -88,8 +119,8 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
     if req.scene_harness and req.judge_harness != "codex+gpt-6.1-sol" and HARNESS_PRESETS[req.judge_harness]["binary"] != "codex":
         raise HTTPException(400, "自动场景准备目前需要选择 Codex judge。")
     if req.progress_harness is not None:
-        if not req.scene_harness:
-            raise HTTPException(400, "进度控制模型仅用于自动场景准备模式。")
+        if scoring_mode not in {"scene_harness", "checkpoint_judge"}:
+            raise HTTPException(400, "进度控制模型仅用于自动场景准备或 checkpoint 评测模式。")
         if req.progress_harness != "codex+gpt-6.1-sol" and req.progress_harness not in HARNESS_PRESETS:
             raise HTTPException(400, "Unknown progress harness")
         if req.progress_harness != "codex+gpt-6.1-sol" and HARNESS_PRESETS[req.progress_harness]["binary"] != "codex":
@@ -123,9 +154,13 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
     task_dir = sandbox / task.id
     try:
         for entry in entries:
+            binding = req.checkpoint_bindings.get(entry)
             run = ModelRun(task_id=task.id, model=f"imported:{entry}", display_name=entry,
-                           status="completed", metrics_json={"imported": True, "source_root": str(root),
-                                                             "scene_harness": req.scene_harness})
+                           status="completed", metrics_json={
+                               "imported": True, "source_root": str(root), "scene_harness": req.scene_harness,
+                               "scoring_mode": scoring_mode,
+                               "checkpoint_binding": binding.model_dump() if binding else None,
+                           })
             db.add(run)
             await db.flush()
             destination = task_dir / run.id

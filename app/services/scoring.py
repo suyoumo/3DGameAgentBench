@@ -175,10 +175,16 @@ def score_run(criteria: list[dict], results: list[dict]) -> tuple[ScoreOutcome, 
 
     rows, duplicates, unknown = dedupe_results(criteria, results)
 
-    if results and all(r.get("evidence_type") in {"scene_harness", "undiscover", "spec_unavailable"} for r in results):
+    evidence_types = {r.get("evidence_type") for r in results or []}
+    checkpoint_mode = "checkpoint_judge" in evidence_types
+    if checkpoint_mode and not evidence_types <= {"checkpoint_judge", "undiscover"}:
+        raise JudgeUnmeasurable("mixed_evaluators", "Checkpoint evaluation cannot mix evaluator evidence types")
+    scene_mode = results and evidence_types <= {"scene_harness", "undiscover", "spec_unavailable"}
+    if checkpoint_mode or scene_mode:
         if duplicates or unknown or len(rows) != declared:
             raise JudgeUnmeasurable("partial_verdict", "Scene evaluation must cover every original rubric exactly once")
-        measured = [r for r in rows if r["evidence_type"] == "scene_harness"]
+        evaluator = "checkpoint_judge" if checkpoint_mode else "scene_harness"
+        measured = [r for r in rows if r["evidence_type"] == evaluator]
         weights = {c["id"]: float(c.get("weight", 1)) for c in criteria}
         import math
         if any(not math.isfinite(w) or w <= 0 for w in weights.values()):
@@ -187,7 +193,7 @@ def score_run(criteria: list[dict], results: list[dict]) -> tuple[ScoreOutcome, 
         earned = sum(weights[r["criterion_id"]] for r in measured if r["passed"])
         return ScoreOutcome(score=earned / total if total else None,
                             passed=sum(r["passed"] for r in measured), judged=len(measured), declared=declared,
-                            not_evaluated=[r["criterion_id"] for r in rows if r["evidence_type"] != "scene_harness"]), rows
+                            not_evaluated=[r["criterion_id"] for r in rows if r["evidence_type"] != evaluator]), rows
 
     judged_rows = [r for r in rows if r.get("evidence_type") != EVIDENCE_NOT_EVALUATED]
     not_evaluated = [r["criterion_id"] for r in rows if r.get("evidence_type") == EVIDENCE_NOT_EVALUATED]

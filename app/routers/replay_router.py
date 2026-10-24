@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import time
 from pathlib import Path
@@ -45,12 +46,174 @@ def video_evidence(judge_dir: Path, prefix: str, running: bool):
     return {"status": "failed", "reason": "本次录像未完成或文件不可用；截图与 Judge 评价不受影响。"}
 
 
+def _checkpoint_json(path):
+    value = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError(f"{path.name} must contain an object")
+    return value
+
+
+def _checkpoint_group_hash(record):
+    content = {key: value for key, value in record.items() if key != "content_sha256"}
+    encoded = json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def _checkpoint_criteria_hash(group):
+    encoded = json.dumps(group["criteria"], ensure_ascii=False, sort_keys=True).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _checkpoint_file(base, relative):
+    if not isinstance(relative, str) or not relative or Path(relative).is_absolute():
+        raise ValueError("Invalid checkpoint evidence path")
+    path = (base / relative).resolve()
+    if not path.is_relative_to(base) or not path.is_file():
+        raise ValueError("Checkpoint evidence file is missing or outside its attempt")
+    return path
+
+
+def _checkpoint_shots(work, judge_dir, group, prefix):
+    shots = []
+    model_id = judge_dir.name.removeprefix("judge_")
+    candidates = [(work / "screenshots", f"{model_id}_*.png"), (judge_dir / "screenshots", "*.png")]
+    for directory, pattern in candidates:
+        if not directory.is_dir():
+            continue
+        for path in sorted(directory.glob(pattern)):
+            resolved = path.resolve()
+            if resolved.parent != directory.resolve() or not resolved.is_file():
+                raise ValueError("Checkpoint screenshot is outside its group directory")
+            relative = resolved.relative_to(work).as_posix()
+            shots.append({"name": relative, "url": prefix + quote(relative, safe="/"),
+                          "label": f"{group['key']} · {path.stem}", "criterion_ids": group["items"],
+                          "association_source": "checkpoint_judge", "checkpoint_group": group["key"]})
+    return shots
+
+
+def checkpoint_evidence(task_id, run, task, verdicts):
+    """Inspect only the frozen checkpoint attempt; never substitute a legacy HTML replay."""
+    metrics = run.metrics_json or {}
+    published = metrics.get("checkpoint_evidence")
+    interrupted = metrics.get("evaluation_attempt") or {}
+    metadata = published or interrupted
+    try:
+        if metadata.get("evaluator", "checkpoint_judge") != "checkpoint_judge":
+            raise ValueError("Checkpoint evaluator identity does not match")
+        directory = metadata["directory"]
+        number = metadata["attempt"]
+        if type(number) is not int or number < 1 or not isinstance(directory, str):
+            raise ValueError("Invalid checkpoint attempt identity")
+        base = (settings.sandbox_dir / task_id / f"judge_{run.id}" / "checkpoint-attempts").resolve()
+        sandbox = settings.sandbox_dir.resolve()
+        if not base.is_relative_to(sandbox):
+            raise ValueError("Invalid checkpoint task path")
+        work = (base / directory).resolve()
+        if work.parent != base or not directory.startswith(f"attempt-{number}-") or not work.is_dir():
+            raise ValueError("Checkpoint attempt directory does not match its identity")
+        request = _checkpoint_json(_checkpoint_file(work, "request.json"))
+        checkpoint = _checkpoint_json(_checkpoint_file(work, "checkpoint.json"))
+        if (request.get("format") != "checkpoint-judge-request/1" or
+                request.get("evaluator") != "checkpoint_judge" or checkpoint.get("format") != "checkpoint-judge/1" or
+                checkpoint.get("attempt") != number or request.get("criteria") != (task.criteria_json or [])):
+            raise ValueError("Checkpoint request, criteria or attempt format does not match")
+        for name, key in (("request.json", "request_sha256"), ("start-binding.json", "start_binding_sha256"),
+                          ("plugin.json", "plugin_sha256")):
+            path = work / name
+            digest = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+            if digest != checkpoint.get(key):
+                raise ValueError(f"Checkpoint {name} integrity check failed")
+        groups = request.get("groups")
+        if not isinstance(groups, list) or not groups:
+            raise ValueError("Checkpoint request has no groups")
+        items = [item for group in groups for item in group["items"]]
+        criterion_ids = [criterion["id"] for criterion in request["criteria"]]
+        if len(items) != len(set(items)) or set(items) != set(criterion_ids):
+            raise ValueError("Checkpoint groups do not cover the criteria exactly once")
+        result = None
+        if published is not None:
+            result = _checkpoint_json(_checkpoint_file(work, "result.json"))
+            if (result.get("format") != "checkpoint-judge-result/1" or result.get("attempt") != number or
+                    result.get("source_sha256") != checkpoint.get("source_sha256") or
+                    result.get("plugin_game_sha256") != checkpoint.get("plugin_game_sha256")):
+                raise ValueError("Checkpoint result identity or format does not match")
+            for key in ("groups", "start_binding", "unknown_causes"):
+                if published.get(key) != result.get(key):
+                    raise ValueError(f"Published checkpoint {key} does not match the frozen result")
+            result_ids = [row.get("criterion_id") for row in result.get("results", [])]
+            if len(result_ids) != len(set(result_ids)) or set(result_ids) != set(criterion_ids):
+                raise ValueError("Checkpoint results do not cover the criteria exactly once")
+        elif interrupted.get("status") != "interrupted" or (work / "result.json").exists():
+            raise ValueError("Checkpoint attempt is neither published nor resumably interrupted")
+        prefix = f"/judge-evidence/{task_id}/{run.id}/checkpoint-attempts/{quote(directory)}/"
+        response_groups, screenshots = [], []
+        for group in groups:
+            path = work / "groups" / f"{group['key']}.json"
+            if not path.is_file():
+                if published is not None:
+                    raise ValueError(f"Published checkpoint group {group['key']} is missing")
+                response_groups.append({"key": group["key"], "start": group["start"], "items": group["items"],
+                                        "status": "pending", "results": [], "screenshots": []})
+                continue
+            record = _checkpoint_json(path)
+            if (record.get("content_sha256") != _checkpoint_group_hash(record) or
+                    record.get("format") != "checkpoint-group/1" or
+                    (record.get("key"), record.get("start"), record.get("items")) !=
+                    (group["key"], group["start"], group["items"]) or
+                    record.get("criteria_sha256") != _checkpoint_criteria_hash(group) or
+                    record.get("judge_harness") != request.get("judge_harness") or
+                    record.get("status") not in {"judged", "jump_failed"}):
+                raise ValueError(f"Checkpoint group {group['key']} identity or integrity check failed")
+            judge_dir = (work / record.get("judge_dir", "")).resolve()
+            if judge_dir.parent != work or not judge_dir.is_dir() or not judge_dir.name.startswith(f"judge_{group['key']}-"):
+                raise ValueError(f"Checkpoint group {group['key']} has an invalid judge directory")
+            rows = record.get("rows", [])
+            if record["status"] == "judged":
+                row_ids = [row.get("criterion_id") for row in rows]
+                if len(row_ids) != len(set(row_ids)) or set(row_ids) != set(group["items"]):
+                    raise ValueError(f"Checkpoint group {group['key']} rows do not match its items")
+            elif len(record.get("failures", [])) != 2:
+                raise ValueError(f"Checkpoint group {group['key']} jump failure record is incomplete")
+            group_prefix = prefix + quote(judge_dir.name) + "/"
+            group_shots = _checkpoint_shots(work, judge_dir, group, prefix)
+            screenshots.extend(group_shots)
+            results = ([row for row in result["results"] if row["criterion_id"] in group["items"]]
+                       if result is not None else [])
+            replay = judge_dir / "replay.jsonl"
+            response_groups.append({**record, "results": results, "screenshots": group_shots,
+                                    "video": video_evidence(judge_dir, group_prefix, False),
+                                    "agent_recording_url": group_prefix + "replay.jsonl" if replay.is_file() else None})
+        interrupt = _checkpoint_json(work / "interrupted.json") if (work / "interrupted.json").is_file() else None
+        return {"scoring_mode": "checkpoint_judge", "criteria": request["criteria"], "verdicts": verdicts,
+                "screenshots": screenshots, "attempt": number,
+                "recording": {"available": False, "commands": [], "warnings": [],
+                              "reason": "Checkpoint 证据按冻结起点分组展示；不使用原始 HTML 冒充 checkpoint 回放。"},
+                "video": {"status": "missing", "reason": "请在各 checkpoint 分组中查看 Agent 录像。"},
+                "checkpoint": {"directory": directory, "attempt": number, "groups": response_groups,
+                               "start_binding": request.get("start_binding"),
+                               "unknown_causes": (result or {}).get("unknown_causes"), "interrupt": interrupt,
+                               "resumable": published is None and interrupted.get("status") == "interrupted"},
+                "evaluation_attempt": interrupted}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        raise ValueError(f"Checkpoint 证据无效或不完整：{error}") from error
+
+
 async def evidence(task_id, run_id, db):
     run = await db.get(ModelRun, run_id)
     task = await db.get(EvalTask, task_id)
     if not run or not task or run.task_id != task_id:
         raise HTTPException(404, "Run not found")
-    if (run.metrics_json or {}).get("scene_harness"):
+    metrics = run.metrics_json or {}
+    if (metrics.get("scoring_mode") == "checkpoint_judge" or
+            (metrics.get("checkpoint_evidence") or {}).get("evaluator") == "checkpoint_judge"):
+        result = await _task_to_response(task, db)
+        judged = next(r for r in result.runs if r.id == run_id)
+        try:
+            payload = checkpoint_evidence(task_id, run, task, [v.model_dump() for v in judged.judge_results])
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
+        return run, payload["recording"], payload
+    if metrics.get("scene_harness"):
         from app.services.scene_evidence import scene_evidence
         result = await _task_to_response(task, db)
         judged = next(r for r in result.runs if r.id == run_id)

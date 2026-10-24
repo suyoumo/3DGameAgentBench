@@ -18,7 +18,9 @@ import httpx
 
 from app.config import get_harness_spec, settings
 from app.routers.folder_eval_router import FolderEvalRequest
+from app.services.checkpoint_judge import CODE_FILES as CHECKPOINT_CODE_FILES
 from app.services.folder_eval import scan_folder, web_files, folder_root
+from app.services.start_mapping import select_plugin
 from app.services.rubric_decomposition import DecompositionRequest, InvalidDecomposition, decompose_rubrics
 from app.services.rubric_specification import specification_hash, validate_rubric_specification
 from app.services.trajectory_eval import RUBRIC_CP_PROTOCOL, compile_rounds, summarize
@@ -54,6 +56,35 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def checkpoint_binding_fingerprints(bindings, rounds, source_hashes):
+    if not isinstance(bindings, dict):
+        raise ValueError("checkpoint_bindings must be an object keyed by entry")
+    entries = {item["entry"] for item in rounds}
+    if unknown := sorted(set(bindings) - entries):
+        raise ValueError(f"checkpoint_bindings entries are not selected checkpoints: {unknown}")
+    identities, hashes = {}, {}
+    for entry, binding in sorted(bindings.items()):
+        if not isinstance(binding, dict) or set(binding) != {"job_id", "attempt_id"}:
+            raise ValueError(f"checkpoint_bindings[{entry!r}] requires only job_id and attempt_id")
+        job_id, attempt_id = binding["job_id"], binding["attempt_id"]
+        if not isinstance(job_id, str) or not job_id.strip() or (
+                attempt_id is not None and (not isinstance(attempt_id, str) or not attempt_id.strip())):
+            raise ValueError(f"Invalid plugin job/attempt for {entry}")
+        _, status, selected_attempt, package = select_plugin(job_id, attempt_id)
+        selected = package or status["request"]
+        if status.get("id") != job_id or selected.get("entry") != entry:
+            raise ValueError(f"Plugin binding job or entry does not match {entry}")
+        if selected.get("source_sha256") != source_hashes:
+            raise ValueError(f"Plugin binding source does not match {entry}")
+        identity = {"job_id": job_id, "attempt_id": selected_attempt, "entry": entry,
+                    "plugin_id": package.get("plugin_id") if package else None,
+                    "source_sha256": selected["source_sha256"]}
+        identities[entry] = identity
+        hashes[entry] = hashlib.sha256(json.dumps(
+            identity, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+    return identities, hashes
+
+
 def prepare(spec_path):
     spec_path = Path(spec_path).resolve()
     spec = json.loads(spec_path.read_text(encoding="utf-8-sig"))
@@ -62,6 +93,15 @@ def prepare(spec_path):
     if type(spec["checkpoint_concurrency"]) is not int or not 1 <= spec["checkpoint_concurrency"] <= 4:
         raise ValueError("checkpoint_concurrency must be an integer from 1 to 4")
     rubric_mode = spec.get("scoring_protocol") == RUBRIC_CP_PROTOCOL
+    scoring_mode = spec.get("scoring_mode")
+    if scoring_mode not in {None, "legacy", "scene_harness", "checkpoint_judge"}:
+        raise ValueError("scoring_mode must be legacy, scene_harness or checkpoint_judge")
+    if rubric_mode and scoring_mode not in {None, "scene_harness"}:
+        raise ValueError("rubric_cp_v1 is incompatible with this scoring_mode")
+    if scoring_mode != "checkpoint_judge" and spec.get("checkpoint_bindings"):
+        raise ValueError("checkpoint_bindings require scoring_mode=checkpoint_judge")
+    if scoring_mode == "checkpoint_judge":
+        spec.setdefault("checkpoint_bindings", {})
     if rubric_mode:
         spec.setdefault("title", spec.get("game_title", spec_path.stem))
         for key in ("judge_harness", "progress_harness", "decomposition_harness"):
@@ -121,6 +161,16 @@ def prepare(spec_path):
         names += [p.relative_to(REPOSITORY).as_posix() for p in
                   sorted((REPOSITORY / "app/services/rubric_decomposition").glob("*.py"))]
         prepared["evaluation_code_hashes"] = {name: digest(REPOSITORY / name) for name in names}
+    if scoring_mode == "checkpoint_judge":
+        identities, hashes = checkpoint_binding_fingerprints(spec["checkpoint_bindings"], rounds, source_hashes)
+        prepared["checkpoint_binding_identities"] = identities
+        prepared["checkpoint_binding_hashes"] = hashes
+        names = set(CHECKPOINT_CODE_FILES) | {
+            "app/services/plugin_starts.py", "app/routers/folder_eval_router.py", "app/routers/eval_router.py",
+            "app/services/checkpoint_evaluation.py", "app/services/orchestrator.py",
+        }
+        prepared["evaluation_code_hashes"] = {
+            name: digest(REPOSITORY / name) for name in sorted(names) if (REPOSITORY / name).is_file()}
     return prepared
 
 
@@ -178,6 +228,13 @@ def submission_payload(args, data, item):
                                   "Do not generate or modify game files. Use runtime evidence and do not fabricate state."),
                "judge_harness": data["judge_harness"], "judge_timeout": data["judge_timeout"],
                "record_video": data["record_video"]}
+    scoring_mode = data.get("scoring_mode")
+    if scoring_mode is not None:
+        payload.update(scoring_mode=scoring_mode, scene_harness=scoring_mode == "scene_harness")
+        if data.get("progress_harness") is not None:
+            payload["progress_harness"] = data["progress_harness"]
+        if scoring_mode == "checkpoint_judge" and item["entry"] in data.get("checkpoint_bindings", {}):
+            payload["checkpoint_bindings"] = {item["entry"]: data["checkpoint_bindings"][item["entry"]]}
     if data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL:
         payload.update(scene_harness=True, progress_harness=data["progress_harness"],
                        rubric_specification=item["rubric_specification"])
@@ -201,6 +258,11 @@ def check_resume(previous, prepared, *, accept_evaluation_code_change=False):
             "runner_sha256", "judge_sha256", "browser_sha256", "checkpoint_concurrency"]
     if prepared.get("scoring_protocol") == RUBRIC_CP_PROTOCOL:
         keys += ["scoring_protocol", "progress_harness", "decomposition_harness", "task_timeout", "evaluation_code_hashes"]
+    if prepared.get("scoring_mode") is not None or previous.get("scoring_mode") is not None:
+        keys.append("scoring_mode")
+    if prepared.get("scoring_mode") == "checkpoint_judge" or previous.get("scoring_mode") == "checkpoint_judge":
+        keys += ["checkpoint_bindings", "checkpoint_binding_identities", "checkpoint_binding_hashes",
+                 "evaluation_code_hashes", "progress_harness"]
     for key in keys:
         if previous.get(key) != prepared.get(key):
             if accept_evaluation_code_change and key in EVALUATION_CODE_KEYS:
@@ -245,20 +307,36 @@ async def get_task_with_retry(client, url):
             await asyncio.sleep(2 ** (attempt + 1))
 
 
+async def check_server_capabilities(client, data):
+    rubric = data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL
+    scoring_mode = data.get("scoring_mode")
+    if not rubric and scoring_mode is None:
+        return
+    response = await client.get("/openapi.json")
+    try:
+        response.raise_for_status()
+        document = response.json()
+        properties = document["components"]["schemas"]["FolderEvalRequest"]["properties"]
+        supported = True
+        if rubric:
+            supported = ("rubric_specification" in properties and "rubric_specification_sha256" in
+                         document["components"]["schemas"]["EvalTaskResponse"]["properties"])
+        if scoring_mode is not None:
+            supported = supported and "scoring_mode" in properties
+        if scoring_mode == "checkpoint_judge":
+            resume = document["paths"].get("/api/eval/{task_id}/resume-checkpoint-evaluation", {})
+            supported = supported and "checkpoint_bindings" in properties and "post" in resume
+    except (httpx.HTTPStatusError, ValueError, KeyError, AttributeError, TypeError):
+        supported = False
+    if not supported:
+        detail = "冻结评分规格" if rubric else "显式 scoring_mode/checkpoint 绑定与续评"
+        raise RuntimeError(f"评测服务尚不支持{detail}；请重启更新后的评测服务，再运行本批次。")
+
+
 async def execute(args, data, path):
     semaphore = asyncio.Semaphore(data.get("checkpoint_concurrency", 2))
     async with httpx.AsyncClient(base_url=args.api, trust_env=False, timeout=120) as client:
-        if data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL:
-            response = await client.get("/openapi.json")
-            try:
-                response.raise_for_status()
-                schemas = response.json().get("components", {}).get("schemas", {})
-                supported = ("rubric_specification" in schemas.get("FolderEvalRequest", {}).get("properties", {}) and
-                             "rubric_specification_sha256" in schemas.get("EvalTaskResponse", {}).get("properties", {}))
-            except (httpx.HTTPStatusError, ValueError, AttributeError, TypeError):
-                supported = False
-            if not supported:
-                raise RuntimeError("评测服务尚不支持冻结评分规格；请重启更新后的评测服务，再运行本批次。")
+        await check_server_capabilities(client, data)
         revision = getattr(args, "evaluation_code_revision", None)
         if revision:
             # A stopped runner's cached report may be older than the API results.
@@ -283,6 +361,8 @@ async def execute(args, data, path):
             async with semaphore:
                 if item.get("submitting") and not item.get("task_id"):
                     raise RuntimeError("Uncertain prior POST; inspect Tasks and reconcile task_id before resuming")
+                if item.get("checkpoint_resume_submitting"):
+                    raise RuntimeError("Uncertain prior checkpoint resume POST; inspect the task before resuming")
                 if data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL:
                     try:
                         await freeze_specification(item, data, path)
@@ -304,6 +384,7 @@ async def execute(args, data, path):
                     save(path, data)
                     print(f"cp{item['round']} created {task['id']}", flush=True)
                 last = None
+                awaiting_resume = None
                 started = asyncio.get_running_loop().time()
                 while True:
                     try:
@@ -324,25 +405,63 @@ async def execute(args, data, path):
                     if task["status"] != last:
                         last = task["status"]
                         print(f"cp{item['round']} {last}", flush=True)
-                    if last in TERMINAL_STATUSES:
+                    interrupted_run = next((
+                        candidate for candidate in task.get("runs", [])
+                        if ((candidate.get("metrics") or candidate.get("metrics_json") or {}).get(
+                            "evaluation_attempt") or {}).get("status") == "interrupted"), None)
+                    interruption = ((interrupted_run.get("metrics") or interrupted_run.get("metrics_json") or {})
+                                    .get("evaluation_attempt") or {}) if interrupted_run else {}
+                    if last in TERMINAL_STATUSES and interruption:
+                        if data.get("scoring_mode") != "checkpoint_judge":
+                            raise RuntimeError("This evaluation mode cannot use checkpoint continuation")
+                        identity = {"directory": interruption.get("directory"), "attempt": interruption.get("attempt")}
+                        if not isinstance(identity["directory"], str) or type(identity["attempt"]) is not int:
+                            raise RuntimeError("Checkpoint interruption has no stable directory/attempt identity")
+                        if item.get("checkpoint_resume") == identity and awaiting_resume != identity:
+                            raise RuntimeError("This checkpoint interruption was already resumed; inspect the task before retrying")
+                        if awaiting_resume != identity:
+                            item["checkpoint_resume_submitting"] = identity
+                            save(path, data)
+                            try:
+                                response = await client.post(
+                                    f"/api/eval/{item['task_id']}/resume-checkpoint-evaluation",
+                                    json={"run_id": interrupted_run["id"], "continue_from": interruption["directory"]})
+                                response.raise_for_status()
+                            except httpx.HTTPStatusError:
+                                item.pop("checkpoint_resume_submitting", None)
+                                save(path, data)
+                                raise
+                            item["checkpoint_resume"] = identity
+                            item.pop("checkpoint_resume_submitting", None)
+                            awaiting_resume = identity
+                            started = asyncio.get_running_loop().time()
+                            last = None
+                            save(path, data)
+                            print(f"cp{item['round']} checkpoint resume requested", flush=True)
+                            continue
+                    elif last in TERMINAL_STATUSES:
                         item["task_status"] = last
                         item["run"] = task["runs"][0] if task["runs"] else None
                         save(path, data)
                         break
+                    else:
+                        awaiting_resume = None
                     if asyncio.get_running_loop().time() - started >= data.get("task_timeout", 21600):
                         item["polling_error"] = "Task polling timed out; resume reuses the saved task ID"
                         save(path, data)
                         raise TimeoutError(f"cp{item['round']}: {item['polling_error']}")
                     await asyncio.sleep(15)
         await asyncio.gather(*(run(item) for item in data["rounds"]))
-        if data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL:
+        local_summary = (data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL or
+                         data.get("scoring_mode") == "checkpoint_judge")
+        if local_summary:
             data["summary"] = summarize(data["rounds"])
         else:
             report = await client.get(f"/api/trajectories/{args.id}")
             report.raise_for_status()
             data["summary"] = report.json()
         root = Path(data["root"])
-        if data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL:
+        if local_summary:
             try:
                 current_sources = {p.relative_to(root).as_posix(): digest(p) for p in web_files(root)}
                 data["source_unchanged"] = current_sources == data["source_hashes"]

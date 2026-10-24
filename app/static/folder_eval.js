@@ -5,9 +5,16 @@
     const start = document.getElementById('folder-start');
     const status = document.getElementById('folder-status');
     const list = document.getElementById('folder-entries');
-    const sceneMode = document.getElementById('folder-scene-harness');
+    const scoringModes = Array.from(document.querySelectorAll('input[name="folder-scoring-mode"]'));
     const decomposition = document.getElementById('folder-decompose-rubrics');
     const progressHarness = document.getElementById('folder-progress-harness');
+    const bindings = document.getElementById('folder-checkpoint-bindings');
+    const selectedMode = () => scoringModes.find(input => input.checked)?.value || 'legacy';
+    const syncModeControls = () => {
+        const mode = selectedMode();
+        bindings.hidden = mode !== 'checkpoint_judge';
+        progressHarness.disabled = decomposition.checked || mode === 'legacy';
+    };
     // Share the existing harness registry and availability check; no separate model list.
     window.renderProgressHarnesses = presets => {
         const selected = progressHarness.value;
@@ -20,12 +27,13 @@
         progressHarness.value = Array.from(progressHarness.options).some(o => o.value === selected) ? selected : '';
     };
     if (typeof harnesses !== 'undefined') window.renderProgressHarnesses(harnesses);
-    sceneMode.addEventListener('change', () => { progressHarness.disabled = !sceneMode.checked; });
+    scoringModes.forEach(input => input.addEventListener('change', syncModeControls));
     decomposition.addEventListener('change', () => {
         document.getElementById('folder-rubric-inputs').hidden = !decomposition.checked;
-        sceneMode.disabled = decomposition.checked;
-        progressHarness.disabled = decomposition.checked || !sceneMode.checked;
+        scoringModes.forEach(input => { input.disabled = decomposition.checked; });
+        syncModeControls();
     });
+    syncModeControls();
     let scannedRoot = null;
     let requestVersion = 0;
     const updateSelection = () => {
@@ -89,6 +97,7 @@
                 }));
             if (!Array.isArray(criteria) || !criteria.length) throw new Error('评分标准必须是非空 JSON 数组，或每行一条要求。');
             status.textContent = '正在复制独立快照并创建评测任务…';
+            const mode = decomposition.checked ? 'scene_harness' : selectedMode();
             const task = await post('', {
                 root: scannedRoot,
                 entries: Array.from(list.querySelectorAll('input:checked'), input => input.value),
@@ -101,11 +110,15 @@
                 ...(!decomposition.checked ? {
                     judge_harness: document.getElementById('judge-harness').value,
                     judge_model: document.getElementById('judge-model').value,
-                    progress_harness: sceneMode.checked ? progressHarness.value || null : null,
+                    progress_harness: mode === 'legacy' ? null : progressHarness.value || null,
                 } : {}),
                 judge_timeout: parseInt(document.getElementById('judge-timeout').value) || 3600,
                 record_video: document.getElementById('folder-record-video').checked,
-                scene_harness: sceneMode.checked,
+                scoring_mode: mode,
+                scene_harness: mode === 'scene_harness',
+                ...(mode === 'checkpoint_judge' ? {
+                    checkpoint_bindings: JSON.parse(document.getElementById('folder-bindings-json').value.trim() || '{}'),
+                } : {}),
             });
             status.textContent = '已创建目录评测任务；原目录未修改。';
             judgeLog = {}; modelOutput = {};
