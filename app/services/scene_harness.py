@@ -35,6 +35,7 @@ from app.services.scene_payload import compact_judgment_material, scope_judgment
 from app.services.scene_model_process import finish_cleanup, reap_model_process, start_model_process
 from app.services.frame_state_observer import (
     FRAME_STATE_JS, SOURCE_SHA256 as FRAME_STATE_SOURCE_SHA256,
+    FRAME_STATE_PREFLIGHT_JS, FRAME_STATE_PREFLIGHT_SHA256, permanently_unavailable_root,
     captured_frames, validate_capture as validate_frame_capture, validate_paths as validate_frame_paths,
 )
 
@@ -92,6 +93,8 @@ class AtomicPrerequisite(StrictModel):
 class AtomicCheck(StrictModel):
     atom_id: str = Field(min_length=1)
     case_id: str = Field(min_length=1)
+    criterion_id: str | None = Field(default=None, min_length=1,
+        description="Frozen parent owning this atom. Required when different from the scenario's primary criterion_id; never changes the atom or its score.")
     prerequisites: list[AtomicPrerequisite] = Field(default_factory=list)
     trigger_phase: Literal["action", "navigation"] = "action"
     navigation_deadline_ms: float | None = Field(
@@ -255,6 +258,19 @@ button(left,right,middle)/dx/dy. Driver screenshots and observations are capture
 before preparation, after preparation and after EVERY action. Video, when enabled, is
 archived for replay; raw video is never supplied to the models. See driver_contract for
 available evidence and sampling limits; do not design tests around unavailable media.
+Each executed scenario must fit 48 screenshots: 2 initial/prepared images plus one per
+action, so at most 46 actions. The whole plan is rejected before browser startup if any
+executed scenario exceeds this limit. Design shorter independently valid scenarios that
+preserve every frozen check, prerequisite and evidence interval; never drop checks,
+reorder atoms or trim evidence merely to fit. Multiple compliant scenarios can be judged
+in separate batches. A missing_reason hint skips execution only when actions is empty.
+Native frames can run between preparation and ready_js, and during screenshot I/O.
+Check stable readiness properties (phase, linked objects, geometry), not exact seeded
+time/stamina/position values that normal simulation immediately changes. If exact seed
+values need verification, check them inside preparation without freezing or restoring
+them. A condition-based input must have a source-grounded reachable route: constant
+input on a damped system may settle below the desired threshold. Use bounded native
+feedback actions when needed; never inject energy, lower the contract or call updaters.
 reload performs a real Playwright page.reload navigation and waits for boot_js before
 the next observation. It reinstalls the inert bridge from the disposable game copy but
 NEVER repeats prepare_js or ready_js. F5/Ctrl+R key presses are not reload actions and
@@ -330,20 +346,23 @@ otherwise any UNDISCOVER makes parent UNDISCOVER. Parent weights remain unchange
 """
 
 
-def judgment_batches(runtime, limit=48, char_budget=400_000):
+def judgment_batches(runtime, limit=48, char_budget=400_000, *, measure=None):
     """Keep each scenario's complete evidence together, without dropping images.
 
     [probe-2026-10-10] Batches are also bounded by runtime JSON size: long native
     routes with dense sampling can exceed the model input character budget even
     with few images, and each judge call embeds the full runtime of its scope.
     """
+    # The live caller measures the entire losslessly encoded payload, including
+    # its fixed source/spec/prompt overhead. Raw runtime size is only a fallback.
     batches, current, count, chars = [], [], 0, 0
     for row in runtime:
         size = sum(bool(event.get("screenshot")) for event in row.get("events", []))
         row_chars = len(json.dumps(row, ensure_ascii=False))
         if size > limit:
             raise InvalidAttempt(f"{row['id']}: one scenario exceeds the judgment image budget")
-        if current and (count + size > limit or chars + row_chars > char_budget):
+        candidate_chars = measure(current + [row['id']]) if measure else chars + row_chars
+        if current and (count + size > limit or candidate_chars > char_budget):
             batches.append(current)
             current, count, chars = [], 0, 0
         current.append(row["id"])
@@ -491,6 +510,7 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
                     "acquisition": "hold/wait may use until_js, a read-only boolean predicate on original live state. ms is then the maximum acquisition timeout, not a fixed duration. The host polls at most every 50 ms plus observation overhead, records condition_wait checks, and releases a held key immediately after satisfaction without a screenshot in between. Predicates must not write state or invoke tested behavior. A timeout invalidates the attempt; predicate satisfaction alone never proves a rubric result or rendered visibility. Inspect native state and captured images separately.",
                     "reload": "The explicit reload action calls Playwright page.reload(wait_until='load'), then waits for the scenario's read-only boot_js. It never repeats prepare_js or ready_js. The inert additive bridge is served again from the disposable game copy. Native navigation and initialization are bracketed in actions[].navigation, including old/new page clocks; the document timeOrigin must change. The same Page's pageerror collection continues across reload. F5/Ctrl+R key presses are not substitutes for reload in headless Chromium.",
                     "input_budget": "The complete prompt including source, request, plan and runtime must fit 950000 characters. Return compact direct observations of contract-relevant live fields, avoiding repeated full mesh/model dumps. Plan sampling without weakening the contract. Already captured evidence and screenshots must not be trimmed to fit; unresolved continuous coverage remains UNKNOWN.",
+                    "image_budget": "Each executed scenario has at most 48 screenshots: original + prepared + one after every action, so at most 46 actions. The complete plan is checked before browser startup. Multiple individually compliant scenarios may be judged in separate batches. Design bounded independently valid scenarios preserving frozen checks, prerequisites and evidence intervals; do not drop checks, reorder atoms or trim evidence to fit. missing_reason skips capture only with no actions.",
                     "order": "For every action: perform input (hold/wait includes its delay), evaluate observe_js immediately, then await screenshot. Screenshot I/O adds unspecified real elapsed time before the next action; it is NOT a fixed 200 ms action delay.",
                     "video": "When recording is enabled, whole-scenario video is archived for replay. Raw video is NOT attached, decoded or viewable by build, review or judge models. Only attached screenshots provide rendered evidence; do not prescribe watching raw video as a repair. Use runtime timestamps and real game-state timers, not schema defaults, for timing.",
                     "sampling": "Screenshots and observe_js observations are captured before/after preparation and after each action, with unspecified screenshot I/O gaps. sample_interval_ms=50..1000 adds read-only state samples during hold/wait; 0 disables this mode. Samples use sample_observe_js when specified, otherwise observe_js. The separate sample expression must retain all properties requiring intermediate coverage; rich event observations remain unchanged. Samples contain no images, are not synchronized to animation frames/runtime updates, and cannot cover every update. No generated hooks or custom per-frame logging are permitted. The separate opt-in fixed frame_state_paths observer is documented below.",
@@ -529,22 +549,37 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             material["image_files"].append({"path": path.relative_to(work.resolve()).as_posix(),
                 "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
             image_args.extend(["--image", str(path)])
-    runtime_chars = len(json.dumps(material.get("runtime.json") or [], ensure_ascii=False))
     judgment_image_count = len(list((work / "screenshots").glob("*.png"))) if name == "judgment" else 0
-    # [probe-2026-10-10] Split not only by image count but also by runtime size:
-    # dense sampling on long native routes can blow the input budget with few images.
-    if name == "judgment" and (judgment_image_count > 48 or runtime_chars > 400_000):
-        batches = judgment_batches(material["runtime.json"])
-        capacity = []
-        for ids in batches:
+    full_chars = 0
+    if name == 'judgment':
+        full_material = compact_judgment_material({**material, 'screenshot_files': [
+            p.relative_to(work).as_posix() for p in sorted((work / 'screenshots').glob('*.png'))]})
+        full_chars = len(prompt) + len(json.dumps(full_material, ensure_ascii=False, separators=(',', ':')))
+    if name == "judgment" and (judgment_image_count > 48 or full_chars > 950_000):
+        measured = {}
+
+        def measure_batch(ids):
+            key = tuple(ids)
+            if key in measured:
+                return measured[key]['prompt_chars']
             rows = [row for row in material["runtime.json"] if row["id"] in ids]
             wanted = sorted({event["screenshot"] for row in rows for event in row.get("events", [])
                              if event.get("screenshot")})
             scoped = {**scope_judgment_material(material, ids), "judgment_scope": ids, "screenshot_files": wanted}
             scoped = compact_judgment_material(scoped)
             chars = len(prompt + data_note + batch_note) + len(json.dumps(scoped, ensure_ascii=False, separators=(",", ":")))
-            capacity.append({"scenarios": ids, "prompt_chars": chars, "images": len(wanted)})
-        write_json(work / "judgment-capacity.json", {"limit": 950_000, "batches": capacity})
+            measured[key] = {"scenarios": ids, "prompt_chars": chars, "images": len(wanted)}
+            return chars
+
+        batches = judgment_batches(material["runtime.json"], char_budget=950_000, measure=measure_batch)
+        if not batches:
+            raise InvalidAttempt('source/evidence bundle exceeds the model input character budget before judgment')
+        capacity = []
+        for ids in batches:
+            measure_batch(ids)
+            capacity.append(measured[tuple(ids)])
+        write_json(work / "judgment-capacity.json", {"limit": 950_000,
+            'measurement': 'complete_lossless_transport_with_prompt', "batches": capacity})
         for batch in capacity:
             if batch["prompt_chars"] > 950_000:
                 raise InvalidAttempt(f"source/evidence bundle exceeds the model input character budget before judgment: {batch}")
@@ -942,10 +977,10 @@ def validate_captured_runtime(plan, runtime, work, record_video=False):
         if row.get('transport', 'http') != scenario.transport:
             raise InvalidAttempt(f"{scenario.id}: captured navigation transport changed")
         captured_checks = row.get("atomic_checks", [])
-        # Older captures predate optional case prerequisites. Only the absent,
-        # empty default is equivalent; never discard a recorded dependency.
+        # Older captures predate optional dependencies and cross-parent owners.
+        # Only absent defaults are equivalent; retain every recorded binding.
         if isinstance(captured_checks, list) and all(isinstance(c, dict) for c in captured_checks):
-            captured_checks = [{"prerequisites": [], **c} for c in captured_checks]
+            captured_checks = [{"prerequisites": [], "criterion_id": None, **c} for c in captured_checks]
         if captured_checks != [c.model_dump() for c in scenario.atomic_checks]:
             raise InvalidAttempt(f"{scenario.id}: captured atom/case bindings changed")
         if row.get("sample_observe_js") != scenario.sample_observe_js:
@@ -1111,8 +1146,23 @@ def post_capture_timeouts_only(errors):
         for error in errors)
 
 
+def validate_plan_image_budget(plan):
+    """Reject impossible complete-scenario transport before collecting any evidence."""
+    for scenario in plan.scenarios:
+        if scenario.missing_reason and not scenario.actions:
+            continue
+        images = 2 + len(scenario.actions)
+        if images > 48:
+            raise InvalidAttempt(f'{scenario.id}: planned {images} screenshots exceeds the 48-image '
+                'judgment limit (original + prepared + each action; maximum 46 actions). '
+                'Repair the acquisition plan with shorter independently valid scenarios preserving '
+                'all frozen checks, prerequisites and evidence intervals; do not drop checks, '
+                'reorder atoms or trim captured evidence to fit.')
+
+
 async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_video=True, on_frame=None):
     """Replayable frozen scenarios; generated JS may prepare, never drive tested actions."""
+    validate_plan_image_budget(plan)
     from playwright.async_api import async_playwright
 
     if any(scenario.frame_state_paths for scenario in plan.scenarios):
@@ -1274,6 +1324,19 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                         if ready is not True:
                             raise InvalidAttempt(f"{scenario.id}: prepared state failed validation")
                         row["preparation"] = {"expression": scenario.prepare_js, "validated": True, **preparation_interval}
+                        if scenario.frame_state_paths:
+                            preflight, preflight_interval = await timing.run('frame path preflight',
+                                lambda: page.evaluate(FRAME_STATE_PREFLIGHT_JS, scenario.frame_state_paths))
+                            row['frame_state_preflight'] = {**preflight,
+                                'source_sha256': FRAME_STATE_PREFLIGHT_SHA256,
+                                'host_capture': preflight_interval}
+                            if permanently_unavailable_root(preflight):
+                                raise InvalidAttempt(f'{scenario.id}: fixed frame sampling cannot read '
+                                    'non-configurable accessor window.__arena_state; no getter was called. '
+                                    'Repair the observation route using original source and the frozen '
+                                    'evidence contract. Boundary/interval observations do not establish '
+                                    'per-frame coverage. See runtime.json frame_state_preflight; no game '
+                                    'failure may be inferred.')
                         await capture("prepared")
                         for action_index, action in enumerate(scenario.actions):
                             if pump and pump.done():

@@ -5,17 +5,27 @@ from app.services.scene_payload import compact_judgment_material, scope_judgment
 
 
 def expand(material):
-    pool = material['runtime_value_pool']
-    key = pool['reference_key']
+    pool = material.get('runtime_value_pool')
+    key = pool['reference_key'] if pool else None
     def decode(value):
         if isinstance(value, dict):
-            if set(value) == {key}:
+            if pool and set(value) == {key}:
                 return decode(pool['values'][value[key]])
             return {k: decode(v) for k, v in value.items()}
         if isinstance(value, list):
             return [decode(v) for v in value]
         return value
-    return decode(material['runtime.json'])
+    runtime = decode(material['runtime.json'])
+    tables = material.get('runtime_sample_tables')
+    if tables:
+        for row in runtime:
+            marker = row.get('samples')
+            if isinstance(marker, dict) and set(marker) == {tables['reference_key']}:
+                table = tables['tables'][marker[tables['reference_key']]]
+                row['samples'] = [dict(zip(table['schemas'][schema],
+                    [table['values'][index] for index in indices]))
+                    for schema, indices in table['records']]
+    return runtime
 
 
 def test_repeated_geometry_is_lossless_without_dropping_events_times_or_evidence_indices():
@@ -60,3 +70,38 @@ def test_plan_projection_keeps_transitive_prerequisites_and_all_frozen_contracts
     assert scoped['plan.json']['insertions'] == plan['insertions']
     assert scoped['request.json'] == original['request.json']
     assert scoped['runtime.json'] == [original['runtime.json'][2]]
+
+
+def test_sample_table_preserves_missing_null_exact_times_errors_and_literal_markers():
+    samples = []
+    for i in range(1000):
+        sample = {'t_ms': i + 0.1234567890123, 'state': {}, 'read_errors': {'phase': 'accessor_not_read'},
+                  'capture': {'scope': 'whole_collection_not_individual_frame', 'bounds': [123.25, 456.75]},
+                  'literal': {'$arena_runtime_ref': 0, '$arena_sample_table': 0},
+                  'numeric': [1, 1.0, True, None], 'source': 'page_raf_readonly_data_v1'}
+        if i % 2:
+            sample['optional'] = None
+        samples.append(sample)
+    geometry = {'points': list(range(500))}
+    original = {'runtime.json': [{'id': 's', 'samples': samples,
+                'events': [{'state': geometry, 'screenshot': 'a.png'}, {'state': geometry}]}]}
+    before = copy.deepcopy(original)
+    compact = compact_judgment_material(original)
+    assert 'runtime_sample_tables' in compact and 'runtime_value_pool' in compact
+    assert compact['runtime_sample_tables']['reference_key'] != '$arena_sample_table'
+    restored = expand(json.loads(json.dumps(compact)))
+    assert json.dumps(restored) == json.dumps(original['runtime.json'])
+    assert original == before
+    assert len(json.dumps(compact)) < len(json.dumps(original)) / 2
+    assert compact_judgment_material(compact) is compact
+
+
+def test_existing_transport_metadata_is_literal_and_never_overwritten():
+    for field in ['runtime_sample_tables', 'runtime_value_pool']:
+        material = {'runtime.json': [{'samples': [{'state': 'x' * 500}] * 10}], field: {'literal': 42}}
+        assert compact_judgment_material(material) is material
+
+
+def test_samples_with_non_object_entries_or_unprofitable_tables_remain_literal():
+    material = {'runtime.json': [{'samples': [None, {'x': 1}]}, {'samples': [{'x': 1}]}]}
+    assert compact_judgment_material(material) is material

@@ -4,7 +4,10 @@ import json
 
 import pytest
 
-from app.services.frame_state_observer import SOURCE_SHA256
+from app.services.frame_state_observer import (
+    FRAME_STATE_JS, FRAME_STATE_PREFLIGHT_JS, FRAME_STATE_PREFLIGHT_SHA256,
+    SOURCE_SHA256, permanently_unavailable_root,
+)
 from app.services.atomic_scene import _evidence_gap
 from app.services.scene_harness import (
     InvalidAttempt, Plan, Scenario, execute_plan, validate_captured_runtime,
@@ -113,3 +116,64 @@ def test_frame_paths_cannot_supply_executable_expressions(paths):
 def test_frame_and_sparse_modes_cannot_be_silently_combined():
     with pytest.raises(ValueError, match='alternative observation modes'):
         Scenario.model_validate(scenario('bad', frame_state_paths=['flag'], sample_interval_ms=50))
+
+
+def test_descriptor_preflight_root_getter_and_transient_routes():
+    from playwright.async_api import async_playwright
+    from app.services.scene_harness import browser_launch_args
+    import hashlib
+
+    async def probe():
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(headless=True, args=browser_launch_args())
+            try:
+                page = await browser.new_page()
+                await page.set_content('''<script>
+                  window.getterReads=0;
+                  Object.defineProperty(window,'__arena_state',{
+                    configurable:false,get(){window.getterReads++;return {flag:1}}});
+                </script>''')
+                blocked = await page.evaluate(FRAME_STATE_PREFLIGHT_JS, ['flag', 'player.stamina'])
+                observer = await page.evaluate_handle(FRAME_STATE_JS, ['flag'])
+                await page.wait_for_timeout(60)
+                frames = await observer.evaluate('o=>o.stop()')
+                await observer.dispose()
+                assert await page.evaluate('window.getterReads') == 0
+                assert frames['frames'] and all(f['read_errors'] == {'flag': 'accessor_not_read'}
+                                                for f in frames['frames'])
+                await page.close()
+                page = await browser.new_page()
+                await page.set_content('''<script>
+                  window.getterReads=0;window.__arena_state={flag:1};
+                  Object.defineProperty(window.__arena_state,'nested',{
+                    get(){window.getterReads++;return 3}});
+                </script>''')
+                available = await page.evaluate(FRAME_STATE_PREFLIGHT_JS, ['flag', 'later', 'nested'])
+                observer = await page.evaluate_handle(FRAME_STATE_JS, ['flag'])
+                await page.wait_for_timeout(60)
+                frames = await observer.evaluate('o=>o.stop()')
+                await observer.dispose()
+                assert frames['frames'] and all(f['state'] == {'flag': 1} for f in frames['frames'])
+                await page.evaluate('window.__arena_state.later=2')
+                later = await page.evaluate(FRAME_STATE_PREFLIGHT_JS, ['later'])
+                assert await page.evaluate('window.getterReads') == 0
+                await page.evaluate("delete window.__arena_state")
+                missing = await page.evaluate(FRAME_STATE_PREFLIGHT_JS, ['flag'])
+                await page.evaluate("Object.defineProperty(window,'__arena_state',{configurable:true,get(){window.getterReads++;return {}}})")
+                configurable = await page.evaluate(FRAME_STATE_PREFLIGHT_JS, ['flag'])
+                assert await page.evaluate('window.getterReads') == 0
+                return blocked, available, later, missing, configurable
+            finally:
+                await browser.close()
+
+    blocked, available, later, missing, configurable = asyncio.run(probe())
+    assert hashlib.sha256(FRAME_STATE_PREFLIGHT_JS.encode()).hexdigest() == FRAME_STATE_PREFLIGHT_SHA256
+    assert permanently_unavailable_root(blocked)
+    assert blocked['paths'] == ['flag', 'player.stamina']
+    assert all(r['failed_at'] == '__arena_state' and r['error'] == 'accessor_not_read'
+               and r['descriptors'] == [{'key': '__arena_state', 'kind': 'accessor',
+                                        'configurable': False, 'enumerable': False}]
+               for r in blocked['records'])
+    assert [r['error'] for r in available['records']] == [None, 'missing_data_property', 'accessor_not_read']
+    assert later['records'][0]['error'] is None
+    assert all(not permanently_unavailable_root(p) for p in [available, later, missing, configurable])

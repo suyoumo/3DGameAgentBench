@@ -7,6 +7,63 @@ import pytest
 from app.services.scene_harness import Action, InvalidAttempt, Plan, execute_plan, perform_action, validate_captured_runtime
 
 
+def image_budget_plan(counts, missing_reason=''):
+    return Plan.model_validate({'summary': 'Complete scenario image budget', 'scenarios': [
+        {'id': f'scene-{i}', 'criterion_id': 'C1', 'goal': 'Native observation',
+         'tests': 'Complete evidence', 'forbidden': ['modify game'], 'source_evidence': ['index.html'],
+         'missing_reason': missing_reason,
+         'actions': [{'kind': 'wait', 'ms': 1}] * count}
+        for i, count in enumerate(counts)]})
+
+
+def test_plan_image_budget_boundary_and_missing_hint_semantics():
+    from app.services.scene_harness import validate_plan_image_budget, judgment_batches
+    validate_plan_image_budget(image_budget_plan([46, 46]))
+    validate_plan_image_budget(image_budget_plan([0], missing_reason='Source hint'))
+    for hint in ('', 'Source hint with actions still executes'):
+        with pytest.raises(InvalidAttempt, match='scene-0: planned 49 screenshots.*maximum 46 actions'):
+            validate_plan_image_budget(image_budget_plan([47], missing_reason=hint))
+    # Total plan images may exceed 48 when each indivisible scenario fits.
+    rows = [{'id': f'scene-{i}', 'events': [{'screenshot': f'{i}-{j}.png'} for j in range(48)]}
+            for i in range(2)]
+    assert judgment_batches(rows) == [['scene-0'], ['scene-1']]
+
+
+def test_oversized_later_scenario_rejects_whole_plan_before_browser_or_actions(tmp_path, monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail('No browser, server or action may start before the whole plan passes')
+    monkeypatch.setattr('playwright.async_api.async_playwright', forbidden)
+    monkeypatch.setattr('app.services.scene_harness.ThreadingHTTPServer', forbidden)
+    monkeypatch.setattr('app.services.scene_harness.perform_action', forbidden)
+    with pytest.raises(InvalidAttempt, match='scene-1: planned 50 screenshots'):
+        asyncio.run(execute_plan(tmp_path, 'index.html', image_budget_plan([1, 48]), tmp_path))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_fixed_frame_preflight_rejects_unreadable_root_before_long_actions(tmp_path):
+    game, work = tmp_path / 'game', tmp_path / 'work'
+    game.mkdir()
+    work.mkdir()
+    (game / 'index.html').write_text('''<script>
+        window.getterReads = 0;
+        Object.defineProperty(window, '__arena_state', {configurable:false,
+            get(){window.getterReads++; return {phase:'running'};}});
+    </script>''')
+    plan = Plan.model_validate({'summary': 'Unavailable fixed observation route', 'scenarios': [{
+        'id': 'fixed', 'criterion_id': 'C1', 'goal': 'Observe original state',
+        'tests': 'Read fixed own data paths', 'forbidden': ['call getter or modify game'],
+        'source_evidence': ['index.html'], 'observe_js': '({getterReads:window.getterReads})',
+        'frame_state_paths': ['phase'], 'actions': [{'kind': 'wait', 'ms': 10000}],
+    }]})
+    with pytest.raises(InvalidAttempt, match='fixed frame sampling cannot read'):
+        asyncio.run(execute_plan(game, 'index.html', plan, work, record_video=False))
+    row, = json.loads((work / 'runtime.json').read_text())
+    assert row['actions'] == [] and row['samples'] == []
+    assert row['events'][0]['state']['getterReads'] == 0
+    assert row['frame_state_preflight']['root_descriptor']['kind'] == 'accessor'
+    assert row['frame_state_preflight']['source_sha256']
+
+
 @pytest.mark.parametrize("root_override", [False, True])
 def test_nested_checkpoint_resolves_bundled_absolute_assets_without_changing_root_routes(tmp_path, root_override):
     game, work = tmp_path / "game", tmp_path / "work"

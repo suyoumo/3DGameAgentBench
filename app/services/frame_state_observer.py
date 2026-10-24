@@ -80,6 +80,47 @@ FRAME_STATE_JS = r"""paths => {
 SOURCE_SHA256 = hashlib.sha256(FRAME_STATE_JS.encode()).hexdigest()
 
 
+FRAME_STATE_PREFLIGHT_JS = r"""paths => {
+  function descriptor(d) {
+    if (!d) return {kind: 'missing'};
+    const data = Object.prototype.hasOwnProperty.call(d, 'value');
+    return {kind: data ? 'data' : 'accessor', configurable: d.configurable,
+      enumerable: d.enumerable, ...(data ? {writable: d.writable} : {})};
+  }
+  const root = Object.getOwnPropertyDescriptor(window, '__arena_state');
+  const records = paths.map(path => {
+    let value = window;
+    const descriptors = [];
+    for (const key of ['__arena_state', ...path.split('.')]) {
+      if (value === null || !['object', 'function'].includes(typeof value))
+        return {path, descriptors, failed_at: key, error: 'non_object_path'};
+      const d = key === '__arena_state' && descriptors.length === 0
+        ? root : Object.getOwnPropertyDescriptor(value, key);
+      descriptors.push({key, ...descriptor(d)});
+      if (!d) return {path, descriptors, failed_at: key, error: 'missing_data_property'};
+      if (!Object.prototype.hasOwnProperty.call(d, 'value'))
+        return {path, descriptors, failed_at: key, error: 'accessor_not_read'};
+      value = d.value;
+    }
+    return {path, descriptors, failed_at: null, error: null};
+  });
+  return {source: 'page_raf_readonly_data_preflight_v1', paths,
+    root_descriptor: descriptor(root), records,
+    page_clock: {time_origin_ms: performance.timeOrigin, now_ms: performance.now()}};
+}"""
+FRAME_STATE_PREFLIGHT_SHA256 = hashlib.sha256(FRAME_STATE_PREFLIGHT_JS.encode()).hexdigest()
+
+
+def permanently_unavailable_root(preflight):
+    """Only an immutable root accessor proves this data-only route unavailable.
+
+    Missing/configurable properties and nested failures may change during play.
+    A successful descriptor walk is not proof of cloneability or frame coverage.
+    """
+    root = preflight.get("root_descriptor", {})
+    return root.get("kind") == "accessor" and root.get("configurable") is False
+
+
 def fingerprint(value):
     text = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(text.encode()).hexdigest()

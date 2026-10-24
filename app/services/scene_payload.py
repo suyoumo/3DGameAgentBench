@@ -27,7 +27,7 @@ def scope_judgment_material(material, scenario_ids):
     return result
 
 
-def compact_judgment_material(material):
+def _compact_runtime_subtrees(material):
     runtime = material.get('runtime.json')
     if not runtime:
         return material
@@ -78,3 +78,73 @@ def compact_judgment_material(material):
             'timestamps and original indices are preserved. Evidence references still use the original '
             'scenario/event/sample indices. The original runtime.json on disk is unchanged.'}}
     return result if len(serialized(result)) < len(serialized(material)) else material
+
+
+def compact_judgment_material(material):
+    """Choose a smaller reversible transport; original runtime is never mutated."""
+    if not material.get('runtime.json') or any(
+            key in material for key in ('runtime_value_pool', 'runtime_sample_tables')):
+        return material
+
+    def serialized(value):
+        return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+
+    best = _compact_runtime_subtrees(material)
+    keys = set()
+
+    def collect_keys(value):
+        if isinstance(value, dict):
+            keys.update(value)
+            for child in value.values():
+                collect_keys(child)
+        elif isinstance(value, list):
+            for child in value:
+                collect_keys(child)
+
+    collect_keys(material['runtime.json'])
+    reference_key = '$arena_sample_table'
+    while reference_key in keys:
+        reference_key += '_'
+    tables, runtime = [], []
+    for row in material['runtime.json']:
+        samples = row.get('samples')
+        if not samples or not isinstance(samples, list) or not all(isinstance(s, dict) for s in samples):
+            runtime.append(row)
+            continue
+        schemas, schema_ids, values, value_ids, records = [], {}, [], {}, []
+        for sample in samples:
+            schema = tuple(sample)
+            if schema not in schema_ids:
+                schema_ids[schema] = len(schemas)
+                schemas.append(list(schema))
+            indices = []
+            for value in sample.values():
+                text = serialized(value)
+                if text not in value_ids:
+                    value_ids[text] = len(values)
+                    values.append(value)
+                indices.append(value_ids[text])
+            records.append([schema_ids[schema], indices])
+        table = {'schemas': schemas, 'records': records, 'values': values}
+        # Small/unique samples need not pay the table overhead.
+        if len(serialized(table)) >= len(serialized(samples)):
+            runtime.append(row)
+            continue
+        runtime.append({**row, 'samples': {reference_key: len(tables)}})
+        tables.append(table)
+    if not tables:
+        return best
+    candidate = {**material, 'runtime.json': runtime, 'runtime_sample_tables': {
+        'encoding': 'lossless_sample_rows_v1', 'reference_key': reference_key, 'tables': tables,
+        'instructions': 'First expand runtime_value_pool references within runtime.json and its pool '
+            'values only, if present. Then replace each scenario samples object containing only '
+            'reference_key and a table index with that table decoded as follows: records[i] is '
+            '[schema_index, value_indices]; zip schemas[schema_index] with literal '
+            'values[value_indices[j]] to reconstruct sample i. Table values are literal JSON, '
+            'never reference objects. Missing keys remain missing; null is an explicit value. '
+            'Every original sample and its zero-based sample_index, order, exact times, capture '
+            'bounds, read_errors and empty states are preserved. Empty states/read errors do not '
+            'prove successful observation. Events and image references are unchanged. '
+            'The original runtime.json on disk is unchanged.'}}
+    candidate = _compact_runtime_subtrees(candidate)
+    return candidate if len(serialized(candidate)) < len(serialized(best)) else best

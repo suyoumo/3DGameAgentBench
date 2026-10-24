@@ -20,6 +20,11 @@ def authored(tmp_path):
     return json.loads((folder / 'detailed_rubrics.json').read_text())
 
 
+def share_native_cycle(authored):
+    for parent in authored['detailed_rubrics']['rubrics']:
+        parent['atoms'][0]['shared_execution_id'] = 'one-native-cycle'
+
+
 def test_selection_preserves_full_request_and_real_audit_findings(authored):
     ids = [r['id'] for r in authored['input']['rubrics']]
     selected = select_parent(authored, ids[1])
@@ -121,6 +126,7 @@ def test_decisive_parent_fail_does_not_hide_unmeasured_children(authored, tmp_pa
 
 @pytest.mark.parametrize('group_fails', [False, True])
 def test_grouped_collection_preserves_denominator_and_isolates_failures(authored, tmp_path, group_fails):
+    share_native_cycle(authored)
     source = tmp_path / 'game'
     source.mkdir()
     (source / 'index.html').write_text('<html>original</html>')
@@ -146,6 +152,7 @@ def test_grouped_collection_preserves_denominator_and_isolates_failures(authored
 
 
 def test_duplicate_group_results_cannot_replace_a_missing_parent(authored, tmp_path):
+    share_native_cycle(authored)
     source = tmp_path / 'game'
     source.mkdir()
     (source / 'index.html').write_text('original')
@@ -164,6 +171,7 @@ def test_duplicate_group_results_cannot_replace_a_missing_parent(authored, tmp_p
 
 @pytest.mark.parametrize('group_size', [1, 2])
 def test_infrastructure_denial_stops_without_group_fallback_or_remaining_calls(authored, tmp_path, group_size):
+    share_native_cycle(authored)
     source = tmp_path / 'game'
     source.mkdir()
     (source / 'index.html').write_text('original')
@@ -217,3 +225,19 @@ def test_zero_native_results_are_not_reported_as_calibrated_with_gaps(authored, 
     assert report['execution_status'] == 'no_native_result'
     assert report['execution_finished'] and not report['infrastructure_blocker']
     assert len(report['trials']) == 2 and report['scoring']['score'] is None
+
+
+@pytest.mark.parametrize('row', [{'criterion_id': 'placeholder'},
+    {'criterion_id': 'placeholder', 'passed': 1, 'evidence_type': 'scene_harness'},
+    {'criterion_id': 'placeholder', 'passed': True, 'evidence_type': 'invented'}, None])
+def test_malformed_native_rows_are_not_scored(authored, tmp_path, row):
+    source = tmp_path / 'game'
+    source.mkdir()
+    (source / 'index.html').write_text('original')
+    async def evaluate(**kwargs):
+        return [dict(row, criterion_id=kwargs['rubric_specification']['detailed_rubrics']['rubrics'][0]['criterion_id'])
+                if row else row], {}
+    report = asyncio.run(calibrate_authored(authored, source=source, entry='index.html',
+        destination=tmp_path / 'pilot', evaluator=evaluate))
+    assert report['native_result_parents'] == 0
+    assert report['scoring']['score'] is None
