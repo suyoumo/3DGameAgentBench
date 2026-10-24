@@ -4,6 +4,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
@@ -212,6 +213,38 @@ async def rejudge(task_id: str, bg: BackgroundTasks, db: AsyncSession = Depends(
 
     bg.add_task(_rejudge_in_background, task_id)
     return {"status": "rejudging"}
+
+
+class ResumeCheckpointEvaluationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: str
+    continue_from: str | None = None
+
+
+async def _resume_checkpoint_in_background(task_id: str, run_id: str, continue_from: str | None):
+    from app.services.checkpoint_evaluation import run_checkpoint_judging
+    await run_checkpoint_judging(
+        task_id, async_session, emit_event, continue_run_id=run_id, continue_from=continue_from,
+    )
+
+
+@router.post("/{task_id}/resume-checkpoint-evaluation")
+async def resume_checkpoint_evaluation(
+    task_id: str, req: ResumeCheckpointEvaluationRequest,
+    bg: BackgroundTasks, db: AsyncSession = Depends(get_db),
+):
+    task = await db.get(EvalTask, task_id)
+    if not task:
+        raise HTTPException(404, "Task not found")
+    runs = (await db.execute(select(ModelRun).where(ModelRun.task_id == task_id))).scalars().all()
+    if not runs or any((run.metrics_json or {}).get("scoring_mode") != "checkpoint_judge" for run in runs):
+        raise HTTPException(400, "Resume is available only for checkpoint_judge tasks")
+    run = await db.get(ModelRun, req.run_id)
+    if not run or run.task_id != task_id:
+        raise HTTPException(404, "Run not found")
+    bg.add_task(_resume_checkpoint_in_background, task.id, run.id, req.continue_from)
+    return {"status": "resuming"}
 
 
 @router.post("/{task_id}/runs/{run_id}/cancel")

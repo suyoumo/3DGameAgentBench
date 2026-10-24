@@ -15,7 +15,7 @@
     let groups = [], selectedGroup = null, visibleShots = [], shotIndex = -1;
     const stamp = ms => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
     const option = (label, value) => new Option(label, String(value));
-    const sources = {scene_harness: '场景测试明确归属', judge_mark: 'Judge 明确标记', filename_id: '按文件名归类', global_mark: 'Judge 标记了全部评分项', unassigned: '未记录归属'};
+    const sources = {scene_harness: '场景测试明确归属', checkpoint_judge: '检查点明确归属', judge_mark: 'Judge 明确标记', filename_id: '按文件名归类', global_mark: 'Judge 标记了全部评分项', unassigned: '未记录归属'};
     const verdictStatus = row => row?.fusion?.scene_status || (row?.evidence_type === 'undiscover' ? 'UNDISCOVER' : row?.passed ? 'PASS' : 'FAIL');
     const verdictClass = row => ['UNDISCOVER', 'UNKNOWN'].includes(verdictStatus(row)) ? 'judge-undiscover' : row.passed ? 'judge-pass' : 'judge-fail';
     const manual = () => { byId('replay-follow').checked = false; };
@@ -139,6 +139,28 @@
             section.append(detail);
         }
         target.append(section);
+        for (const checkpoint of (data.checkpoint?.groups || []).filter(g => g.items.includes(criterion.id))) {
+            const detail = element('details', null, 'checkpoint-evidence');
+            detail.append(element('summary', `${checkpoint.key} · 起点 ${checkpoint.start || '从头加载'} · ${checkpoint.status}`));
+            const rows = (checkpoint.rows || []).filter(row => row.criterion_id === criterion.id);
+            detail.append(element('pre', JSON.stringify({rows, failures: checkpoint.failures, jump: checkpoint.jump}, null, 2)));
+            if (checkpoint.video?.status === 'available' && checkpoint.video.url) {
+                const recording = element('video');
+                recording.controls = true;
+                recording.preload = 'none';
+                recording.src = checkpoint.video.url;
+                recording.setAttribute('aria-label', `${checkpoint.key} 原始评委录像`);
+                detail.append(recording);
+            }
+            if (checkpoint.agent_recording_url) {
+                const link = element('a', '查看该组 Agent 动作记录');
+                link.href = checkpoint.agent_recording_url;
+                link.target = '_blank';
+                link.rel = 'noopener';
+                detail.append(link);
+            }
+            target.append(detail);
+        }
         for (const scene of (data.scenarios || []).filter(s => s.criterion_id === criterion.id)) {
             const detail = element('details', null, 'scene-evidence');
             detail.append(element('summary', `${scene.id} · 场景准备、测试过程与录像`));
@@ -223,7 +245,10 @@
         });
         const named = data.screenshots.filter(s => s.association_source === 'filename_id').length;
         const shared = groups.find(g => g.key === 'shared').shots.length;
-        byId('replay-overview').textContent = `${data.scenarios ? '有效场景评测证据（本次调用的第 ' + (data.attempt ?? 1) + ' 次尝试）' : '以下证据来自第 ' + (data.attempt ?? 1) + ' 次 Judge 尝试'}：${data.criteria.length} 项 rubric，${data.screenshots.length} 张截图。选择评分项，查看评价和整组证据。`;
+        byId('replay-overview').textContent = data.checkpoint
+            ? `Checkpoint 分组评测证据（第 ${data.attempt} 次尝试）：${data.checkpoint.groups.length} 组，${data.criteria.length} 项 rubric，${data.screenshots.length} 张截图。`
+            : `${data.scenarios ? '有效场景评测证据（本次调用的第 ' + (data.attempt ?? 1) + ' 次尝试）' : '以下证据来自第 ' + (data.attempt ?? 1) + ' 次 Judge 尝试'}：${data.criteria.length} 项 rubric，${data.screenshots.length} 张截图。选择评分项，查看评价和整组证据。`;
+        byId('replay-checkpoint-resume').hidden = !data.checkpoint?.resumable;
         byId('replay-grouping-note').textContent = `${named ? `${named} 张按文件名编号归类；` : ''}${shared} 张公共 / 未归属。分组不改变 Judge 原始判分。`;
         renderGroup(groups.find(g => g.criterion && g.shots.length)?.key || (shared ? 'shared' : groups[0].key));
     }
@@ -300,6 +325,7 @@
         taskId = selectedTaskId;
         runId = selectedRunId;
         data = null;
+        byId('replay-checkpoint-resume').hidden = true;
         start.disabled = true;
         steps.replaceChildren(); rubrics.replaceChildren(); thumbnails.replaceChildren();
         groups = []; visibleShots = []; selectedGroup = null; shotIndex = -1;
@@ -372,11 +398,31 @@
         } catch (error) { notice.textContent = error.message; start.disabled = !data?.recording.available; }
     });
     stop.addEventListener('click', () => stopSession().then(() => byId('replay-clock').textContent = '已停止').catch(e => notice.textContent = e.message));
+    byId('replay-checkpoint-resume').addEventListener('click', async event => {
+        const button = event.currentTarget;
+        if (!data.checkpoint?.resumable) return;
+        button.disabled = true;
+        try {
+            const response = await fetch(`${API}/api/eval/${taskId}/resume-checkpoint-evaluation`, {
+                method: 'POST', headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({run_id: runId, continue_from: data.checkpoint.directory}),
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.detail || '继续 checkpoint 评测失败');
+            button.hidden = true;
+            notice.textContent = '已从中断的检查点继续，只补跑缺失分组。';
+            if (typeof subscribeStream === 'function') subscribeStream(taskId);
+        } catch (error) {
+            notice.textContent = error.message;
+        } finally {
+            button.disabled = false;
+        }
+    });
     byId('replay-close').addEventListener('click', () => dialog.close());
     dialog.addEventListener('close', () => {
         // A queued close event from the previous run must not invalidate a reopened dialog.
         if (dialog.open) return;
-        dialog.querySelectorAll('.scene-evidence video').forEach(player => player.pause());
+        dialog.querySelectorAll('.scene-evidence video, .checkpoint-evidence video').forEach(player => player.pause());
         version++; releaseVideo(); stopSession().catch(() => {});
     });
     steps.addEventListener('change', () => { manual(); showStep(); });

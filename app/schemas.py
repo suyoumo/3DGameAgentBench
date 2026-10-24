@@ -93,7 +93,10 @@ class RunMetrics(BaseModel):
     visual_floor: dict | None = None
     scoring: dict | None = None
     scene_evidence: dict | None = None
+    checkpoint_evidence: dict | None = None
     evaluation_attempt: dict | None = None
+    scoring_mode: str | None = None
+    checkpoint_binding: dict | None = None
 
 
 class ModelRunResult(BaseModel):

@@ -376,6 +376,18 @@ async def run_evaluation(
         _cleanup_task(task_id)
 
 
+def run_scoring_mode(run: ModelRun) -> str:
+    metrics = run.metrics_json or {}
+    mode = metrics.get("scoring_mode")
+    if mode is None:
+        return "scene_harness" if metrics.get("scene_harness") else "legacy"
+    if mode not in {"legacy", "scene_harness", "checkpoint_judge"}:
+        raise ValueError(f"Unknown scoring mode {mode!r}")
+    if "scene_harness" in metrics and bool(metrics["scene_harness"]) != (mode == "scene_harness"):
+        raise ValueError("Persisted scoring_mode conflicts with scene_harness")
+    return mode
+
+
 async def run_rejudge(task_id: str, db_factory):
     """Re-run only the judging phase without re-executing models."""
     try:
@@ -384,9 +396,18 @@ async def run_rejudge(task_id: str, db_factory):
             if not task or not task.criteria_json:
                 return
             runs = (await db.execute(select(ModelRun).where(ModelRun.task_id == task_id))).scalars().all()
-            if runs and all((r.metrics_json or {}).get("scene_harness") for r in runs):
+            modes = {run_scoring_mode(run) for run in runs}
+            if len(modes) > 1:
+                raise ValueError(f"Mixed scoring modes are not supported: {sorted(modes)}")
+            mode = modes.pop() if modes else "legacy"
+            if mode == "scene_harness":
                 from app.services.scene_evaluation import run_scene_judging
                 await run_scene_judging(task_id, db_factory, emit_event)
+                _cleanup_task(task_id)
+                return
+            if mode == "checkpoint_judge":
+                from app.services.checkpoint_evaluation import run_checkpoint_judging
+                await run_checkpoint_judging(task_id, db_factory, emit_event)
                 _cleanup_task(task_id)
                 return
             await _run_judging(task_id, db_factory, task.criteria_json)
