@@ -145,7 +145,8 @@ def validate_rubric_specification(spec: dict, criteria=None, *, prompt: str | No
         raise ValueError('Legacy public scope certificates require a scoped hidden specification')
     if spec.get('authoring_protocol') == 'hidden_parent_atoms_legacy_empty_audio_scope_v1' and not spec.get('legacy_public_scope_certificates'):
         raise ValueError('Legacy-compatible hidden protocol requires its frozen public scope certificates')
-    if assurance != "advisory_audit" and any(row.issues for row in review.rubrics):
+    if (assurance != "advisory_audit" and spec.get("review_mode", "strict") != "advisory"
+            and any(row.issues for row in review.rubrics)):
         raise ValueError("Specification has unresolved semantic review rejections")
     if prompt is not None and request.task_prompt != prompt:
         raise ValueError("Task prompt differs from the frozen specification input")

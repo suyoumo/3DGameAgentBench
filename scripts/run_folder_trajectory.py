@@ -212,7 +212,7 @@ async def freeze_specification(item, data, path):
         # targeted revision passes against the reviewer's findings.
         artifact = await decompose_rubrics(item["decomposition_request"], destination,
                                           harness_id=data["decomposition_harness"], timeout=data["judge_timeout"],
-                                          max_attempts=3)
+                                          max_attempts=3, review_mode=data.get("review_mode", "strict"))
         artifact_path = destination / "detailed_rubrics.json"
     artifact = validate_checkpoint_specification(item, artifact, data["decomposition_harness"])
     item.update(rubric_specification=artifact, rubric_specification_sha256=specification_hash(artifact),
@@ -257,7 +257,7 @@ def check_resume(previous, prepared, *, accept_evaluation_code_change=False):
     keys = ["input_hashes", "source_hashes", "judge_harness", "judge_timeout", "record_video",
             "runner_sha256", "judge_sha256", "browser_sha256", "checkpoint_concurrency"]
     if prepared.get("scoring_protocol") == RUBRIC_CP_PROTOCOL:
-        keys += ["scoring_protocol", "progress_harness", "decomposition_harness", "task_timeout", "evaluation_code_hashes"]
+        keys += ["scoring_protocol", "progress_harness", "decomposition_harness", "task_timeout", "evaluation_code_hashes", "review_mode"]
     if prepared.get("scoring_mode") is not None or previous.get("scoring_mode") is not None:
         keys.append("scoring_mode")
     if prepared.get("scoring_mode") == "checkpoint_judge" or previous.get("scoring_mode") == "checkpoint_judge":

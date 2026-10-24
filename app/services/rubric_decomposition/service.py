@@ -99,11 +99,13 @@ def _validate_review_rows(raw_review, request, rows):
 async def decompose_rubrics(
     request: DecompositionRequest | dict, destination: Path, *,
     harness_id: str = DEFAULT_HARNESS, timeout: int = 300, max_attempts: int = 2,
-    model_call=None, resume_specification: dict | None = None,
+    model_call=None, resume_specification: dict | None = None, review_mode: str = "strict",
 ) -> dict:
     request = DecompositionRequest.model_validate(request)
     if max_attempts < 1 or timeout < 1:
         raise ValueError("max_attempts and timeout must be positive")
+    if review_mode not in {"strict", "advisory"}:
+        raise ValueError("review_mode must be strict or advisory")
     payload = request.model_dump(mode="json")
     frozen, resume_hash = {}, None
     if resume_specification is not None:
@@ -111,6 +113,8 @@ async def decompose_rubrics(
         previous = validate_rubric_specification(resume_specification)
         if previous.get("assurance_mode") == "advisory_audit":
             raise ValueError("Legacy decomposition resume does not accept advisory-authoring specifications")
+        if previous.get("review_mode", "strict") != review_mode:
+            raise ValueError("Resume specification must use the same review mode")
         if previous["input"] != payload or previous["harness"] != harness_id:
             raise ValueError("Resume specification must have the same complete input and harness")
         reviews = {row["criterion_id"]: row for row in previous["semantic_review"]["rubrics"]}
@@ -135,10 +139,9 @@ async def decompose_rubrics(
     schema = DetailedRubrics.model_json_schema()
     review_schema = SemanticReview.model_json_schema()
     write_json(destination / "schema.json", schema)
-    # [probe-2026-10-10 P0] Parent-level publication: a parent that passes schema and
-    # review is frozen at its first success and never re-rolled; failing parents keep
-    # revising. The final artifact publishes every frozen parent, so one bad parent no
-    # longer masks its siblings (golden20-pipeline-repair-plan #1).
+    # [probe-2026-10-10 P0] Parent-level publication: strict mode freezes a parent
+    # after schema and clean review; advisory mode preserves findings without making
+    # them a veto. Structurally invalid or uncovered parents keep their failure states.
     inherited_ids = set(frozen)
     last_state = {}   # criterion_id -> {"status", "reason"} from the latest attempt
     feedback = []
@@ -216,10 +219,13 @@ async def decompose_rubrics(
                 elif parent.id not in covered:
                     last_state[parent.id] = {"status": REVIEW_INCOMPLETE,
                                              "reason": "review omitted this rubric"}
-                elif parent.id in clean:
+                elif parent.id in clean or review_mode == "advisory":
+                    findings = issues_by_parent.get(parent.id, [])
                     frozen[parent.id] = {"row": rows[parent.id],
                                          "review_row": review_rows[parent.id],
                                          "attempt": number}
+                    if review_mode == "advisory" and findings:
+                        frozen[parent.id]["review_findings"] = len(findings)
                 else:
                     last_state[parent.id] = {
                         "status": SEMANTIC_REJECTED,
@@ -232,7 +238,7 @@ async def decompose_rubrics(
                       "parent_status": dict(last_state)}
             write_json(work / "invalid.json", detail)
             feedback.append({**detail, "candidate": raw})
-            if rows:
+            if rows and review_mode == "strict":
                 # Structurally valid candidate with semantic rejections: revise it.
                 last_rejection = (raw, review_raw)
             # else: nothing reviewable was produced; regenerate fresh with feedback.
@@ -251,9 +257,12 @@ async def decompose_rubrics(
     parent_status = []
     for parent in request.rubrics:
         if parent.id in frozen:
-            parent_status.append({"criterion_id": parent.id, "status": PUBLISHED,
-                                  "attempt": frozen[parent.id]["attempt"],
-                                  **({"inherited_from_sha256": resume_hash} if parent.id in inherited_ids else {})})
+            entry = {"criterion_id": parent.id, "status": PUBLISHED,
+                     "attempt": frozen[parent.id]["attempt"],
+                     **({"inherited_from_sha256": resume_hash} if parent.id in inherited_ids else {})}
+            if "review_findings" in frozen[parent.id]:
+                entry["review_findings"] = frozen[parent.id]["review_findings"]
+            parent_status.append(entry)
         else:
             state = last_state.get(parent.id, {"status": INFRA_FAILED, "reason": "no attempt recorded"})
             parent_status.append({"criterion_id": parent.id, "attempts": max_attempts,
@@ -268,6 +277,7 @@ async def decompose_rubrics(
     artifact = {
         "module": "rubric_decomposition", "version": VERSION,
         "status": "SPECIFICATION_ONLY", "harness": harness_id,
+        "review_mode": review_mode,
         "attempt": number,
         "publication": "full" if len(frozen) == len(request.rubrics) else "partial",
         "parent_status": parent_status,
