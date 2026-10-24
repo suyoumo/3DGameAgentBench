@@ -63,7 +63,7 @@ class AuthoringImportBrowserTests(unittest.TestCase):
             {"result": self.imported_document(), "hold": hold},
         )
 
-    def _assert_long_text_import_defaults_to_codex_and_populates_rounds_and_points(self, page):
+    def _assert_long_text_import_defaults_to_codex_and_populates_rounds(self, page):
         self._install_import_fetch(page)
         page.get_by_role("button", name="LLM \u667a\u80fd\u5bfc\u5165\u8bbe\u8ba1\u6848").click()
         selector = page.get_by_label("\u89e3\u6790 Harness")
@@ -79,7 +79,7 @@ class AuthoringImportBrowserTests(unittest.TestCase):
 
         self.assertEqual(page.locator(".draft-round-item").count(), 5)
         self.assertEqual(page.get_by_label("\u672c\u8f6e\u7528\u6237\u9700\u6c42").input_value(), "Imported round 1 requirement")
-        self.assertEqual(page.locator(".scoring-point-card").count(), 1)
+        self.assertEqual(page.locator(".scoring-point-card").count(), 0)
         page.locator(".draft-round-select").nth(4).click()
         self.assertEqual(page.get_by_label("\u672c\u8f6e\u7528\u6237\u9700\u6c42").input_value(), "Imported round 5 requirement")
         request = page.evaluate("window.__importRequests[0]")
@@ -108,7 +108,7 @@ class AuthoringImportBrowserTests(unittest.TestCase):
     def test_long_text_import_populates_the_draft_and_rejects_a_stale_result(self):
         context, page = self._page(drafts=[self._draft("draft-import", "Draft Import")])
         try:
-            self._assert_long_text_import_defaults_to_codex_and_populates_rounds_and_points(page)
+            self._assert_long_text_import_defaults_to_codex_and_populates_rounds(page)
             self._assert_edit_during_held_import_prevents_stale_result_from_replacing_draft(page)
         finally:
             context.close()

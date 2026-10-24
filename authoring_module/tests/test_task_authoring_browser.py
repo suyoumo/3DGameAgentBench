@@ -78,7 +78,7 @@ UI_STATE_MATRIX = (
             "value": {
                 "heading": "任务草稿",
                 "empty_heading": "还没有任务草稿",
-                "body": "从一个 5–12 轮的游戏改动任务开始。每轮写一条当轮用户需求，再补充人工评分点。",
+                "body": "从一个 5–12 轮的游戏改动任务开始。每轮写一条当轮用户需求，然后选择 Harness 开始构建。",
                 "cta": "+ 新建任务草稿",
                 "cards": 0,
                 "workspace_visible": False,
@@ -93,7 +93,7 @@ UI_STATE_MATRIX = (
         "observable": {"name": "empty_workspace", "kind": "empty_list"},
         "expectation": {"observable": "empty_workspace", "kind": "after_equals", "requires_change": True,
                         "value": {"heading": "任务草稿", "empty_heading": "还没有任务草稿",
-                                  "body": "从一个 5–12 轮的游戏改动任务开始。每轮写一条当轮用户需求，再补充人工评分点。",
+                                  "body": "从一个 5–12 轮的游戏改动任务开始。每轮写一条当轮用户需求，然后选择 Harness 开始构建。",
                                   "cta": "+ 新建任务草稿", "cards": 0, "workspace_visible": False}},
         "negative": {"fixture": {"kind": "drafts", "drafts": [{"title": "已存在草稿"}]}},
     },
@@ -103,7 +103,7 @@ UI_STATE_MATRIX = (
         "actions": [{"kind": "nav_click", "name": "长程 Long-Horizon"}, {"kind": "button_click", "name": "+ 新建任务草稿"}],
         "observable": {"name": "blank_round", "kind": "blank_round"},
         "expectation": {"observable": "blank_round", "kind": "after_equals", "requires_change": True,
-                        "value": {"rounds": 1, "round_label": "第 1 轮 · 构建 build · 0 评分点 · 当前编辑", "prompt": "", "points": 0}},
+                        "value": {"rounds": 1, "round_label": "第 1 轮 · 构建 build · 当前编辑", "prompt": "", "points": 0}},
         "negative": {"fixture": {"kind": "drafts", "drafts": [], "create": "complete"}},
     },
     {
@@ -113,15 +113,6 @@ UI_STATE_MATRIX = (
         "observable": {"name": "blank_editor", "kind": "blank_editor"},
         "expectation": {"observable": "blank_editor", "kind": "after_equals", "requires_change": True,
                         "value": {"type": "build", "prompt": "", "guidance": "只描述本轮要做的事；不要提前透露后续轮次。"}},
-        "negative": {"fixture": {"kind": "drafts", "drafts": [], "create": "complete"}},
-    },
-    {
-        "id": "UI-05", "viewport": {"width": 1280, "height": 800},
-        "fixture": {"kind": "drafts", "drafts": [], "create": "blank"},
-        "actions": [{"kind": "nav_click", "name": "长程 Long-Horizon"}, {"kind": "button_click", "name": "+ 新建任务草稿"}, {"kind": "first_round_click"}],
-        "observable": {"name": "zero_points", "kind": "zero_points"},
-        "expectation": {"observable": "zero_points", "kind": "after_equals", "requires_change": True,
-                        "value": {"points": 0, "add": "+ 添加评分点"}},
         "negative": {"fixture": {"kind": "drafts", "drafts": [], "create": "complete"}},
     },
     {
@@ -336,22 +327,8 @@ UI_STATE_MATRIX = (
      "actions": [{"kind": "nav_click", "name": "长程 Long-Horizon"}, {"kind": "first_open_click"}],
      "observable": {"name": "populated_rail", "kind": "populated_rail"},
      "expectation": {"observable": "populated_rail", "kind": "after_equals", "requires_change": True,
-                     "value": {"rounds": [[True, "第 1 轮 · 构建 build · 1 评分点 · 当前编辑", "Build the harbor wall."], [False, "第 2 轮 · 新增 add · 1 评分点", "Add a harbor gate."]]}},
+                     "value": {"rounds": [[True, "第 1 轮 · 构建 build · 当前编辑", "Build the harbor wall."], [False, "第 2 轮 · 新增 add", "Add a harbor gate."]]}},
      "negative": {"fixture": {"kind": "drafts", "drafts": [{**_POPULATED_DRAFT, "rounds": list(reversed(_POPULATED_DRAFT["rounds"]))}]} }},
-    {"id": "UI-29", "viewport": {"width": 1280, "height": 800},
-     "fixture": {"kind": "drafts", "drafts": [_POPULATED_DRAFT]},
-     "actions": [{"kind": "nav_click", "name": "长程 Long-Horizon"}, {"kind": "first_open_click"}],
-     "observable": {"name": "populated_points", "kind": "populated_points"},
-     "expectation": {"observable": "populated_points", "kind": "after_equals", "requires_change": True,
-                     "value": {"points": [["wall-01", "new", "Walk to the wall", "The wall blocks the water."]]}},
-     "negative": {"fixture": {"kind": "drafts", "drafts": [{**_POPULATED_DRAFT, "rounds": [{**_POPULATED_DRAFT["rounds"][0], "scoring_points": [{**_POPULATED_DRAFT["rounds"][0]["scoring_points"][0], "operation": "Changed operation"}]}]}]} }},
-    {"id": "UI-30", "viewport": {"width": 1280, "height": 800},
-     "fixture": {"kind": "drafts", "drafts": [_PARTIAL_DRAFT], "validation": [{"location": "第 1 轮 · 评分点 partial-01", "message": "预期结果为空", "field": "expected_result", "round_position": 1, "scoring_point_position": 1}]},
-     "actions": [{"kind": "nav_click", "name": "长程 Long-Horizon"}, {"kind": "first_open_click"}, {"kind": "first_locate"}],
-     "observable": {"name": "validation_focus", "kind": "validation_focus"},
-     "expectation": {"observable": "validation_focus", "kind": "after_equals", "requires_change": True,
-                     "value": {"issues": ["第 1 轮 · 评分点 partial-01：预期结果为空"], "focus": ["expected_result", "1", "1"]}},
-     "negative": {"fixture": {"kind": "drafts", "drafts": [_PARTIAL_DRAFT], "validation": [{"location": "第 1 轮 · 评分点 partial-01", "message": "操作为空", "field": "operation", "round_position": 1, "scoring_point_position": 1}]}}},
     {"id": "UI-31", "viewport": {"width": 1280, "height": 800},
      "fixture": {"kind": "drafts", "drafts": [_POPULATED_DRAFT], "history": [{"action": "创建草稿", "created_at": "2026-08-11T00:00:00Z"}, {"action": "更新评分点 wall-01", "created_at": "2026-08-12T00:00:00Z"}]},
      "actions": [{"kind": "nav_click", "name": "长程 Long-Horizon"}, {"kind": "first_open_click"}, {"kind": "history_expand_loaded"}],
@@ -378,7 +355,7 @@ UI_STATE_MATRIX = (
      "actions": [{"kind": "nav_click", "name": "长程 Long-Horizon"}, {"kind": "first_open_click"}],
      "observable": {"name": "incomplete_rail", "kind": "incomplete_rail"},
      "expectation": {"observable": "incomplete_rail", "kind": "after_equals", "requires_change": True,
-                     "value": {"rounds": [["true", "第 1 轮 · 待选择 · 1 评分点 · 当前编辑"], ["false", "第 2 轮 · 撤除 remove · 0 评分点"]]}},
+                     "value": {"rounds": [["true", "第 1 轮 · 待选择 · 当前编辑"], ["false", "第 2 轮 · 撤除 remove"]]}},
      "negative": {"fixture": {"kind": "drafts", "drafts": [{**_PARTIAL_DRAFT, "rounds": list(reversed(_PARTIAL_DRAFT["rounds"]))}]}}},
     {"id": "UI-35", "viewport": {"width": 1280, "height": 800},
      "fixture": {"kind": "drafts", "drafts": [_PARTIAL_DRAFT]},
@@ -387,13 +364,6 @@ UI_STATE_MATRIX = (
      "expectation": {"observable": "partial_round", "kind": "after_equals", "requires_change": True,
                      "value": {"type": "", "prompt": "Complete the unfinished request."}},
      "negative": {"fixture": {"kind": "drafts", "drafts": [{**_PARTIAL_DRAFT, "rounds": [{**_PARTIAL_DRAFT["rounds"][0], "turn_type": "build"}]}]}}},
-    {"id": "UI-36", "viewport": {"width": 1280, "height": 800},
-     "fixture": {"kind": "drafts", "drafts": [_PARTIAL_DRAFT]},
-     "actions": [{"kind": "nav_click", "name": "长程 Long-Horizon"}, {"kind": "first_open_click"}, {"kind": "edit_partial_point"}],
-     "observable": {"name": "partial_point", "kind": "partial_point"},
-     "expectation": {"observable": "partial_point", "kind": "after_equals", "requires_change": True,
-                     "value": {"point": ["partial-01", "", "Inspect the absence.", ""]}},
-     "negative": {"fixture": {"kind": "drafts", "drafts": [{**_PARTIAL_DRAFT, "rounds": [{**_PARTIAL_DRAFT["rounds"][0], "scoring_points": [{**_PARTIAL_DRAFT["rounds"][0]["scoring_points"][0], "expected_result": "Already complete"}]}]}]}}},
     {"id": "UI-37", "viewport": {"width": 1280, "height": 800},
      "fixture": {"kind": "drafts", "drafts": [_PARTIAL_DRAFT], "validation": [{"location": "第 1 轮", "message": "提示词为空", "field": "prompt", "round_position": 1}, {"location": "第 1 轮 · 评分点 partial-01", "message": "操作为空", "field": "operation", "round_position": 1, "scoring_point_position": 1}]},
      "actions": [{"kind": "nav_click", "name": "长程 Long-Horizon"}, {"kind": "first_open_click"}, {"kind": "first_locate"}],
@@ -426,7 +396,6 @@ UI_STATE_MATRIX = (
     },
     {"id": "UI-41", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "responsive", "surface": "header", "count": 18}, "actions": [{"kind": "capture"}], "observable": {"name": "header", "kind": "responsive"}, "expectation": {"observable": "header", "kind": "after_equals", "requires_change": True, "value": {"viewports": [{"width": 1024, "height": 800}, {"width": 680, "height": 800}]}}, "negative": {"fixture": {"kind": "responsive", "surface": "header", "count": 1}}},
     {"id": "UI-42", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "responsive", "surface": "rail", "count": 18}, "actions": [{"kind": "capture"}], "observable": {"name": "rail", "kind": "responsive"}, "expectation": {"observable": "rail", "kind": "after_equals", "requires_change": True, "value": {"viewports": [{"width": 800, "height": 800}, {"width": 680, "height": 800}]}}, "negative": {"fixture": {"kind": "responsive", "surface": "rail", "count": 1}}},
-    {"id": "UI-43", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "responsive", "surface": "points", "count": 18}, "actions": [{"kind": "capture"}], "observable": {"name": "points", "kind": "responsive"}, "expectation": {"observable": "points", "kind": "after_equals", "requires_change": True, "value": {"viewports": [{"width": 1280, "height": 800}]}}, "negative": {"fixture": {"kind": "responsive", "surface": "points", "count": 1}}},
     {"id": "UI-44", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "responsive", "surface": "issues", "count": 18}, "actions": [{"kind": "capture"}], "observable": {"name": "issues", "kind": "responsive"}, "expectation": {"observable": "issues", "kind": "after_equals", "requires_change": True, "value": {"viewports": [{"width": 1280, "height": 800}]}}, "negative": {"fixture": {"kind": "responsive", "surface": "issues", "count": 1}}},
     {"id": "UI-45", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "responsive", "surface": "history", "count": 18}, "actions": [{"kind": "capture"}], "observable": {"name": "history", "kind": "responsive"}, "expectation": {"observable": "history", "kind": "after_equals", "requires_change": True, "value": {"viewports": [{"width": 1280, "height": 800}]}}, "negative": {"fixture": {"kind": "responsive", "surface": "history", "count": 1}}},
     {"id": "UI-46", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "responsive", "surface": "prompt", "count": 18}, "actions": [{"kind": "capture"}], "observable": {"name": "prompt", "kind": "responsive"}, "expectation": {"observable": "prompt", "kind": "after_equals", "requires_change": True, "value": {"viewports": [{"width": 1280, "height": 800}]}}, "negative": {"fixture": {"kind": "responsive", "surface": "prompt", "count": 1}}},
@@ -434,14 +403,12 @@ UI_STATE_MATRIX = (
     {"id": "UI-48", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "responsive", "surface": "dialog", "count": 18}, "actions": [{"kind": "capture"}], "observable": {"name": "dialog", "kind": "responsive"}, "expectation": {"observable": "dialog", "kind": "after_equals", "requires_change": True, "value": {"viewports": [{"width": 680, "height": 800}]}}, "negative": {"fixture": {"kind": "responsive", "surface": "dialog", "count": 1}}},
     {"id": "UI-49", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "cardinality", "surface": "list", "counts": [0, 1, 18]}, "actions": [{"kind": "capture"}], "observable": {"name": "list", "kind": "cardinality"}, "expectation": {"observable": "list", "kind": "after_equals", "requires_change": True, "value": {"surface": "list"}}, "negative": {"fixture": {"kind": "cardinality", "surface": "list", "counts": [0, 18, 1]}}},
     {"id": "UI-50", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "cardinality", "surface": "rounds", "counts": [0, 1, 18]}, "actions": [{"kind": "capture"}], "observable": {"name": "rounds", "kind": "cardinality"}, "expectation": {"observable": "rounds", "kind": "after_equals", "requires_change": True, "value": {"surface": "rounds"}}, "negative": {"fixture": {"kind": "cardinality", "surface": "rounds", "counts": [0, 18, 1]}}},
-    {"id": "UI-51", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "cardinality", "surface": "scoring", "counts": [0, 1, 18]}, "actions": [{"kind": "capture"}], "observable": {"name": "scoring", "kind": "cardinality"}, "expectation": {"observable": "scoring", "kind": "after_equals", "requires_change": True, "value": {"surface": "scoring"}}, "negative": {"fixture": {"kind": "cardinality", "surface": "scoring", "counts": [0, 18, 1]}}},
     {"id": "UI-52", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "cardinality", "surface": "validation", "counts": [0, 1, 18]}, "actions": [{"kind": "capture"}], "observable": {"name": "validation", "kind": "cardinality"}, "expectation": {"observable": "validation", "kind": "after_equals", "requires_change": True, "value": {"surface": "validation"}}, "negative": {"fixture": {"kind": "cardinality", "surface": "validation", "counts": [0, 18, 1]}}},
     {"id": "UI-53", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "cardinality", "surface": "history", "counts": [0, 1, 18]}, "actions": [{"kind": "capture"}], "observable": {"name": "history", "kind": "cardinality"}, "expectation": {"observable": "history", "kind": "after_equals", "requires_change": True, "value": {"surface": "history"}}, "negative": {"fixture": {"kind": "cardinality", "surface": "history", "counts": [0, 18, 1]}}},
     {"id": "UI-54", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "long", "surface": "list-title", "value": "Long list title Long list title Long list title Long list title Long list title Long list title"}, "actions": [{"kind": "capture"}], "observable": {"name": "list-title", "kind": "long"}, "expectation": {"observable": "list-title", "kind": "after_equals", "requires_change": True, "value": {"surface": "list-title"}}, "negative": {"fixture": {"kind": "long", "surface": "list-title", "value": "Short title"}}},
     {"id": "UI-55", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "long", "surface": "workspace-title", "value": "Long workspace title Long workspace title Long workspace title Long workspace title Long workspace title"}, "actions": [{"kind": "capture"}], "observable": {"name": "workspace-title", "kind": "long"}, "expectation": {"observable": "workspace-title", "kind": "after_equals", "requires_change": True, "value": {"surface": "workspace-title"}}, "negative": {"fixture": {"kind": "long", "surface": "workspace-title", "value": "Short title"}}},
     {"id": "UI-56", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "long", "surface": "prompt", "value": "Long prompt Long prompt Long prompt Long prompt Long prompt Long prompt Long prompt Long prompt Long prompt Long prompt"}, "actions": [{"kind": "capture"}], "observable": {"name": "prompt-preview", "kind": "long"}, "expectation": {"observable": "prompt-preview", "kind": "after_equals", "requires_change": True, "value": {"surface": "prompt"}}, "negative": {"fixture": {"kind": "long", "surface": "prompt", "value": "Short prompt"}}},
     {"id": "UI-57", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "long", "surface": "prompt", "value": "Long prompt Long prompt Long prompt Long prompt Long prompt Long prompt Long prompt Long prompt Long prompt Long prompt"}, "actions": [{"kind": "capture"}], "observable": {"name": "prompt-editor", "kind": "long"}, "expectation": {"observable": "prompt-editor", "kind": "after_equals", "requires_change": True, "value": {"surface": "prompt"}}, "negative": {"fixture": {"kind": "long", "surface": "prompt", "value": "Short prompt"}}},
-    {"id": "UI-58", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "long", "surface": "point-fields", "value": "Long scoring field Long scoring field Long scoring field Long scoring field Long scoring field Long scoring field"}, "actions": [{"kind": "capture"}], "observable": {"name": "point-fields", "kind": "long"}, "expectation": {"observable": "point-fields", "kind": "after_equals", "requires_change": True, "value": {"surface": "point-fields"}}, "negative": {"fixture": {"kind": "long", "surface": "point-fields", "value": "Short value"}}},
     {"id": "UI-59", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "long", "surface": "issue", "value": "Long issue Long issue Long issue Long issue Long issue Long issue Long issue Long issue"}, "actions": [{"kind": "capture"}], "observable": {"name": "issue", "kind": "long"}, "expectation": {"observable": "issue", "kind": "after_equals", "requires_change": True, "value": {"surface": "issue"}}, "negative": {"fixture": {"kind": "long", "surface": "issue", "value": "Short issue"}}},
     {"id": "UI-60", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "long", "surface": "history", "value": "Long history Long history Long history Long history Long history Long history Long history"}, "actions": [{"kind": "capture"}], "observable": {"name": "history", "kind": "long"}, "expectation": {"observable": "history", "kind": "after_equals", "requires_change": True, "value": {"surface": "history"}}, "negative": {"fixture": {"kind": "long", "surface": "history", "value": "Short history"}}},
     {"id": "UI-61", "viewport": {"width": 1280, "height": 800}, "fixture": {"kind": "long", "surface": "modes", "value": "680"}, "actions": [{"kind": "capture"}], "observable": {"name": "modes", "kind": "long"}, "expectation": {"observable": "modes", "kind": "after_equals", "requires_change": True, "value": {"surface": "modes"}}, "negative": {"fixture": {"kind": "long", "surface": "modes", "value": "1024"}}},
@@ -708,7 +675,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             disclosure.locator("summary").click()
         return card
 
-    def test_standalone_builder_opens_directly_as_a_three_stage_authoring_page(self):
+    def test_standalone_builder_opens_directly_as_a_two_stage_authoring_page(self):
         context, page = self._page(enter_drafts=False, open_first=False)
         try:
             navigation = page.locator(".nav-btn").evaluate_all(
@@ -718,10 +685,10 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
 
             page.get_by_role("button", name="构建题目").click()
             self.assertTrue(page.locator("#authoring-section").is_visible())
-            self.assertEqual(page.get_by_role("tab").count(), 3)
+            self.assertEqual(page.get_by_role("tab").count(), 2)
             self.assertIn("轮次任务", page.locator("#authoring-task-tab").inner_text())
             self.assertIn("Harness 构建与试玩", page.locator("#authoring-build-tab").inner_text())
-            self.assertIn("人工复核", page.locator("#authoring-review-tab").inner_text())
+            self.assertFalse(page.locator("#authoring-review-tab").is_visible())
             page.locator("#authoring-build-tab").click()
             self.assertTrue(page.locator("#authoring-build-panel").is_visible())
             self.assertIn("先选择一个轮次任务", page.locator("#authoring-build-empty").inner_text())
@@ -773,7 +740,6 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             self.assertEqual(tabs.evaluate_all("items => items.map(item => [item.id, item.getAttribute('aria-controls')])"), [
                 ["authoring-task-tab", "authoring-task-panel"],
                 ["authoring-build-tab", "authoring-build-panel"],
-                ["authoring-review-tab", "authoring-review-panel"],
             ])
             self.assertEqual(hero.locator("h2").count(), 1)
             self.assertEqual(hero.locator("p").count(), 1)
@@ -798,7 +764,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             }""")
             self.assertEqual(page.locator(".lane-header").get_by_role("button", name="返回任务草稿").count(), 0)
             self.assertEqual(page.locator(".lane-workspace-body > .lane-summary").count(), 0)
-            self.assertEqual(page.locator(".lane-scoring-rail").count(), 1)
+            self.assertEqual(page.locator(".lane-scoring-rail").count(), 0)
             self.assertEqual(page.locator("[data-ui='harness-batch-builder']").count(), 1)
             self.assertEqual(page.locator("[data-ui='draft-batch-adapter-picker']").count(), 1)
         finally:
@@ -853,7 +819,6 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             page.wait_for_function("draftState.active?.id === 'draft-b'")
             page.get_by_label('任务名称').fill('Newest B title')
             page.locator('[data-draft-field="prompt"]').first.fill('Newest B prompt')
-            page.locator('.scoring-point-card').first.get_by_label('操作').fill('Newest B operation')
             request_id = page.evaluate("window.__authoringTest.heldRequests.find(request => request.kind === 'create').id")
             page.evaluate("requestId => window.__authoringTest.releaseHeldResponse(requestId)", request_id)
             page.evaluate("() => window.__heldCreate")
@@ -862,7 +827,6 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             self.assertTrue(page.evaluate('draftState.dirty'))
             self.assertEqual(page.get_by_label('任务名称').input_value(), 'Newest B title')
             self.assertEqual(page.locator('[data-draft-field="prompt"]').first.input_value(), 'Newest B prompt')
-            self.assertEqual(page.locator('.scoring-point-card').first.get_by_label('操作').input_value(), 'Newest B operation')
             self.assertEqual(page.evaluate('draftState.history[0].action'), 'history-draft-b')
         finally:
             context.close()
@@ -877,7 +841,6 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             page.wait_for_function("window.__authoringTest.heldRequests.some(request => request.kind === 'create')")
             page.get_by_label('任务名称').fill('Newest A title')
             page.locator('[data-draft-field="prompt"]').first.fill('Newest A prompt')
-            page.locator('.scoring-point-card').first.get_by_label('操作').fill('Newest A operation')
             page.get_by_label('任务名称').focus()
             request_id = page.evaluate("window.__authoringTest.heldRequests.find(request => request.kind === 'create').id")
             page.evaluate("requestId => window.__authoringTest.releaseHeldResponse(requestId)", request_id)
@@ -887,7 +850,6 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             self.assertTrue(page.evaluate('draftState.dirty'))
             self.assertEqual(page.get_by_label('任务名称').input_value(), 'Newest A title')
             self.assertEqual(page.locator('[data-draft-field="prompt"]').first.input_value(), 'Newest A prompt')
-            self.assertEqual(page.locator('.scoring-point-card').first.get_by_label('操作').input_value(), 'Newest A operation')
             self.assertTrue(page.get_by_label('任务名称').evaluate("element => element === document.activeElement"))
             self.assertTrue(any(
                 draft_id.startswith('draft-created')
@@ -901,7 +863,6 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
         try:
             page.get_by_label('任务名称').fill('Saving A title')
             page.locator('[data-draft-field="prompt"]').first.fill('Saving A prompt')
-            page.locator('.scoring-point-card').first.get_by_label('操作').fill('Saving A operation')
             page.evaluate("""() => {
                 window.__authoringTest.heldResponse = 'save';
                 window.__heldSave = saveDraft();
@@ -911,7 +872,6 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             page.wait_for_function("draftState.active?.id === 'draft-b'")
             page.get_by_label('任务名称').fill('Newest B title')
             page.locator('[data-draft-field="prompt"]').first.fill('Newest B prompt')
-            page.locator('.scoring-point-card').first.get_by_label('操作').fill('Newest B operation')
             request_id = page.evaluate("window.__authoringTest.heldRequests.find(request => request.kind === 'save').id")
             page.evaluate("requestId => window.__authoringTest.releaseHeldResponse(requestId)", request_id)
             page.evaluate("() => window.__heldSave")
@@ -920,7 +880,6 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             self.assertTrue(page.evaluate('draftState.dirty'))
             self.assertEqual(page.get_by_label('任务名称').input_value(), 'Newest B title')
             self.assertEqual(page.locator('[data-draft-field="prompt"]').first.input_value(), 'Newest B prompt')
-            self.assertEqual(page.locator('.scoring-point-card').first.get_by_label('操作').input_value(), 'Newest B operation')
             self.assertEqual(page.evaluate('draftState.history[0].action'), 'history-draft-b')
         finally:
             context.close()
@@ -937,7 +896,6 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             page.wait_for_function("draftState.active?.id === 'draft-b'")
             page.get_by_label('任务名称').fill('Newest B title')
             page.locator('[data-draft-field="prompt"]').first.fill('Newest B prompt')
-            page.locator('.scoring-point-card').first.get_by_label('操作').fill('Newest B operation')
             request_id = page.evaluate("window.__authoringTest.heldRequests.find(request => request.kind === 'duplicate').id")
             page.evaluate("requestId => window.__authoringTest.releaseHeldResponse(requestId)", request_id)
             page.evaluate("() => window.__heldDuplicate")
@@ -946,7 +904,6 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             self.assertTrue(page.evaluate('draftState.dirty'))
             self.assertEqual(page.get_by_label('任务名称').input_value(), 'Newest B title')
             self.assertEqual(page.locator('[data-draft-field="prompt"]').first.input_value(), 'Newest B prompt')
-            self.assertEqual(page.locator('.scoring-point-card').first.get_by_label('操作').input_value(), 'Newest B operation')
             self.assertEqual(page.evaluate('draftState.history[0].action'), 'history-draft-b')
         finally:
             context.close()
@@ -961,7 +918,6 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             page.wait_for_function("window.__authoringTest.heldRequests.some(request => request.kind === 'duplicate')")
             page.get_by_label('任务名称').fill('Newest A title')
             page.locator('[data-draft-field="prompt"]').first.fill('Newest A prompt')
-            page.locator('.scoring-point-card').first.get_by_label('操作').fill('Newest A operation')
             page.get_by_label('任务名称').focus()
             request_id = page.evaluate("window.__authoringTest.heldRequests.find(request => request.kind === 'duplicate').id")
             page.evaluate("requestId => window.__authoringTest.releaseHeldResponse(requestId)", request_id)
@@ -971,7 +927,6 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             self.assertTrue(page.evaluate('draftState.dirty'))
             self.assertEqual(page.get_by_label('任务名称').input_value(), 'Newest A title')
             self.assertEqual(page.locator('[data-draft-field="prompt"]').first.input_value(), 'Newest A prompt')
-            self.assertEqual(page.locator('.scoring-point-card').first.get_by_label('操作').input_value(), 'Newest A operation')
             self.assertTrue(page.get_by_label('任务名称').evaluate("element => element === document.activeElement"))
         finally:
             context.close()
@@ -1026,22 +981,6 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
         finally:
             context.close()
 
-    def test_absence_guidance_updates_and_remains_advisory(self):
-        context, page = self._page()
-        try:
-            card = page.locator('.scoring-point-card').first
-            category = card.get_by_label("类别")
-            category.select_option("absence")
-            helper = card.get_by_text("仅在 remove 轮使用；分别说明如何观察功能已不存在。", exact=True)
-            self.assertTrue(helper.is_visible())
-            card.get_by_label("操作").fill("")
-            card.get_by_label("预期可观察结果").fill("")
-            self.assertTrue(page.get_by_role("button", name="保存草稿").is_enabled())
-            category.select_option("new")
-            self.assertFalse(helper.is_visible())
-        finally:
-            context.close()
-
     def test_literal_ui_state_ledger_is_defined_once(self):
         tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
         assignments = [
@@ -1051,8 +990,8 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
         self.assertEqual(len(assignments), 1)
         matrix = assignments[0].value
         self.assertIsInstance(matrix, ast.Tuple)
-        self.assertEqual(len(matrix.elts), 62)
-        expected_ids = [f"UI-{number:02d}" for number in range(1, 63)]
+        self.assertEqual(len(matrix.elts), 55)
+        expected_ids = [f"UI-{number:02d}" for number in range(1, 63) if number not in {5, 29, 30, 36, 43, 51, 58}]
         actual_ids = []
         for row in matrix.elts:
             self.assertIsInstance(row, ast.Dict)
@@ -1151,13 +1090,11 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             page.get_by_label("任务名称").wait_for()
             page.get_by_label("任务名称").fill("Draft B unsaved")
             page.get_by_label("本轮用户需求").fill("B prompt remains authoritative")
-            page.get_by_label("操作").first.fill("B scoring operation")
             page.evaluate("window.__authoringTest.releaseOpen()")
             page.wait_for_timeout(100)
 
             self.assertEqual(page.get_by_label("任务名称").input_value(), "Draft B unsaved")
             self.assertEqual(page.get_by_label("本轮用户需求").input_value(), "B prompt remains authoritative")
-            self.assertEqual(page.get_by_label("操作").first.input_value(), "B scoring operation")
             self.assertEqual(page.evaluate("draftState.active.id"), "draft-b")
             self.assertTrue(page.evaluate("draftState.dirty"))
             self.assertEqual(page.evaluate("draftState.selectedRoundId"), "draft-b-r0")
@@ -1169,8 +1106,6 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
         context, page = self._page()
         try:
             page.get_by_label("本轮用户需求").fill("Dirty prompt survives rename")
-            page.get_by_label("操作").first.fill("Dirty operation survives rename")
-            page.get_by_label("预期可观察结果").first.fill("Dirty result survives rename")
             self._reveal_draft_list(page)
             self._open_draft_actions(page).get_by_role("button", name="重命名").click()
             page.locator("#draft-rename-draft-a").fill("Renamed while dirty")
@@ -1179,8 +1114,6 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
 
             self.assertEqual(page.get_by_label("任务名称").input_value(), "Renamed while dirty")
             self.assertEqual(page.get_by_label("本轮用户需求").input_value(), "Dirty prompt survives rename")
-            self.assertEqual(page.get_by_label("操作").first.input_value(), "Dirty operation survives rename")
-            self.assertEqual(page.get_by_label("预期可观察结果").first.input_value(), "Dirty result survives rename")
             self.assertEqual(page.evaluate("draftState.active.revision"), 2)
         finally:
             context.close()
@@ -1196,8 +1129,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             page.wait_for_timeout(100)
             self.assertTrue(page.get_by_role("button", name="在前插入").first.is_disabled())
             self.assertTrue(page.get_by_role("button", name="复制本轮").first.is_disabled())
-            self.assertTrue(page.get_by_role("button", name="+ 添加评分点").is_disabled())
-            page.evaluate("insertRound(0); duplicateRound(draftState.active.rounds[0].id); addScoringPoint(draftState.active.rounds[0].id)")
+            page.evaluate("insertRound(0); duplicateRound(draftState.active.rounds[0].id)")
             self.assertEqual(page.locator('.draft-round-item').count(), before_rounds)
             self.assertEqual(page.locator('.scoring-point-card').count(), before_points)
             page.get_by_label("本轮用户需求").fill("Text stays editable during save")
@@ -1411,7 +1343,6 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
     def test_ui_50_through_53_cardinality_contracts(self):
         cases = (
             ("UI-50", self._sample_ui50_round_sequence, self._assert_ui50_round_sequence),
-            ("UI-51", self._sample_ui51_point_sequence, self._assert_ui51_point_sequence),
             ("UI-52", self._sample_ui52_issue_sequence, self._assert_ui52_issue_sequence),
             ("UI-53", self._sample_ui53_history_sequence, self._assert_ui53_history_sequence),
         )
@@ -1424,7 +1355,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
 
     def test_ui_state_matrix_is_row_contained_and_generic(self):
         actual = [row["id"] for row in UI_STATE_MATRIX]
-        self.assertEqual(tuple(actual), tuple(f"UI-{number:02d}" for number in range(1, 63)), "literal ordered UI-01..UI-62 ledger is required")
+        self.assertEqual(tuple(actual), tuple(f"UI-{number:02d}" for number in range(1, 63) if number not in {5, 29, 30, 36, 43, 51, 58}), "literal ordered UI ledger is required")
         recorded = []
         for row in UI_STATE_MATRIX:
             if row["id"] in {"UI-16", "UI-25"}:
@@ -1433,8 +1364,8 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
             recorded.append(row["id"])
         self.assertEqual(
             tuple(recorded),
-            tuple(f"UI-{number:02d}" for number in range(1, 63) if number not in {16, 25}),
-            "standalone execution excludes only the two host Long-Horizon history rows",
+            tuple(f"UI-{number:02d}" for number in range(1, 63) if number not in {5, 16, 25, 29, 30, 36, 43, 51, 58}),
+            "standalone execution excludes retired scoring rows and the two host Long-Horizon history rows",
         )
 
     def _run_ui_state_matrix_row(self, row):
@@ -1746,53 +1677,6 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             self.assertEqual(self._sample_ui56_57_prompt("短提示词")["prompt"], prompt)
 
-    def test_ui_58_long_point_fields_contract(self):
-        value = "评分点作者值 <img src=x onerror=alert(1)> " * 36
-        sample = self._sample_ui58_point_fields(value)
-        self.assertEqual([sample["id"], sample["operation"], sample["result"]], [value, value, value])
-        self.assertTrue(sample["editable"] and sample["wrapped_or_scrolls"] and sample["focused"])
-        with self.assertRaises(AssertionError):
-            self.assertEqual(self._sample_ui58_point_fields("短值")["operation"], value)
-
-    def test_open_point_editor_keeps_round_scannable(self):
-        # The worst case is what matters: with long author text every open textarea has grown to its
-        # cap, which is what the live app looks like once a round is actually written.
-        long_value = "作者填写的评分点说明。" * 30
-        draft = self._cardinality_draft("scan", points=6)
-        for point in draft["rounds"][0]["scoring_points"]:
-            point["operation"] = long_value
-            point["expected_result"] = long_value
-        context, page = self._page(drafts=[], open_first=False)
-        try:
-            page.set_viewport_size({"width": 1440, "height": 1000})
-            self._open_cardinality_draft(page, draft)
-            sample = page.locator(".scoring-points").evaluate("""section => {
-                const box = section.getBoundingClientRect();
-                const top = box.top - 0.5;
-                const bottom = box.top + section.clientHeight + 0.5;
-                const summaries = [...section.querySelectorAll('.scoring-point-summary')];
-                return {
-                    total: summaries.length,
-                    visible: summaries.filter(row => {
-                        const rect = row.getBoundingClientRect();
-                        return rect.top >= top && rect.bottom <= bottom;
-                    }).length,
-                    scroll_top: section.scrollTop,
-                    open_heights: [...section.querySelectorAll('.scoring-point-card:not(.is-collapsed) textarea')].map(control => control.clientHeight),
-                };
-            }""")
-            sample["fits_1440"] = page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-            page.set_viewport_size({"width": 680, "height": 1000})
-            sample["fits_680"] = page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-        finally:
-            context.close()
-        self.assertEqual(sample["total"], 6, sample)
-        self.assertEqual(sample["scroll_top"], 0, sample)
-        self.assertGreaterEqual(sample["visible"], 4, sample)
-        self.assertEqual(len(sample["open_heights"]), 2, sample)
-        self.assertTrue(all(height >= 72 for height in sample["open_heights"]), sample)
-        self.assertTrue(sample["fits_1440"] and sample["fits_680"], sample)
-
     def test_ui_59_long_issue_contract(self):
         message = "长问题说明 <img src=x onerror=alert(1)> " * 40
         sample = self._sample_ui59_issue(message)
@@ -1895,9 +1779,9 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
         zero, one, many = samples
         self.assertEqual(zero, {"heading": "轮次", "add": ["+ 添加第 1 轮"], "rounds": [], "ordered": True, "rhythm": True, "scrolls": False})
         self.assertEqual(one["add"], [])
-        self.assertEqual(one["rounds"], [{"label": "第 1 轮 · 构建 build · 1 评分点 · 当前编辑", "preview": "第 1 轮用户需求", "current": "true"}])
+        self.assertEqual(one["rounds"], [{"label": "第 1 轮 · 构建 build · 当前编辑", "preview": "第 1 轮用户需求", "current": "true"}])
         self.assertTrue(one["ordered"] and one["rhythm"] and not one["scrolls"])
-        self.assertEqual([round_["label"] for round_ in many["rounds"]], [f"第 {index + 1} 轮 · 构建 build · 1 评分点{' · 当前编辑' if index == 0 else ''}" for index in range(18)])
+        self.assertEqual([round_["label"] for round_ in many["rounds"]], [f"第 {index + 1} 轮 · 构建 build{' · 当前编辑' if index == 0 else ''}" for index in range(18)])
         self.assertTrue(many["ordered"] and many["rhythm"] and many["scrolls"])
 
     def _sample_ui51_point_sequence(self, counts):
@@ -1967,7 +1851,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
         self.assertEqual(len(samples), 3)
         zero, one, many = samples
         self.assertEqual(zero, {"summary": "当前草稿可进入下一阶段。", "groups": [], "locate_count": 0, "scrolls": False})
-        self.assertEqual(one, {"summary": "发现 1 个需要修复的问题；保存不会自动改写提示词或评分点。", "groups": [{"location": "第 1 轮", "messages": ["问题 1"]}], "locate_count": 1, "scrolls": False})
+        self.assertEqual(one, {"summary": "发现 1 个需要修复的问题；保存不会自动改写提示词。", "groups": [{"location": "第 1 轮", "messages": ["问题 1"]}], "locate_count": 1, "scrolls": False})
         self.assertEqual([group["location"] for group in many["groups"]], [f"第 {index + 1} 轮" for index in range(6)])
         self.assertEqual(many["locate_count"], 18)
         self.assertTrue(many["scrolls"])
@@ -2060,7 +1944,7 @@ class TaskAuthoringBrowserTests(unittest.TestCase):
         self.assertEqual(zero, {
             "heading": "任务草稿",
             "empty_heading": "还没有任务草稿",
-            "empty_body": "从一个 5–12 轮的游戏改动任务开始。每轮写一条当轮用户需求，再补充人工评分点。",
+            "empty_body": "从一个 5–12 轮的游戏改动任务开始。每轮写一条当轮用户需求，然后选择 Harness 开始构建。",
             "create": "+ 新建任务草稿",
             "cards": [],
             "ordered": True,

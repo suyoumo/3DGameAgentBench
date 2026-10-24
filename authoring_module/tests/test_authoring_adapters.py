@@ -177,7 +177,7 @@ class AuthoringAdapterTests(unittest.TestCase):
             owned_process,
             "os",
             SimpleNamespace(name="posix", killpg=Mock(side_effect=ProcessLookupError)),
-        ):
+        ), patch.object(owned_process.signal, "SIGKILL", 9, create=True):
             asyncio.run(tree.terminate_and_reap())
 
     def test_timed_probe_terminates_complete_descendant_tree(self):
@@ -490,7 +490,7 @@ claude-opus-5-thinking-high - Duplicate
         expected_families = {
             "builtin-python", "qwencli", "opencode", "qodercli", "qoderclicn", "codex",
             "opencode-acp", "cursor", "cursor-backend", "kimi", "deepseek-harness", "geminicli",
-            "grokbuild", "folder-draft", "zcode", "mimo",
+            "grokbuild", "folder-draft", "zcode", "mimo", "minimaxcli",
         }
         observed_families = {spec.id.split("+", 1)[0] for spec in AUTHORING_ADAPTER_SPECS}
         self.assertEqual(observed_families, expected_families)

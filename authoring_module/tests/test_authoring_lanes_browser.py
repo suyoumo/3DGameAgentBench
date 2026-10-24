@@ -22,14 +22,12 @@ STATIC_ROOT = Path(__file__).resolve().parent.parent / "arena_authoring" / "stat
 UI_CONSIDERATIONS_MATRIX = (
     {"id": "UI2-01", "viewport": {"width": 1280, "height": 800}, "fixture": {"selection": 0}, "actions": ["open"], "observable": "unselected lane", "expectation": "primary disabled", "negative": {"selection": 1}},
     {"id": "UI2-02", "viewport": {"width": 1280, "height": 800}, "fixture": {"registry": "unavailable"}, "actions": ["open"], "observable": "unavailable registry", "expectation": "没有可用于初始化的适配器", "negative": {"registry": "available"}},
-    {"id": "UI2-03", "viewport": {"width": 1280, "height": 800}, "fixture": {"scoring": "missing"}, "actions": ["open"], "observable": "incomplete scoring", "expectation": "评分点信息不完整", "negative": {"scoring": "many"}},
     {"id": "UI2-04", "viewport": {"width": 1280, "height": 800}, "fixture": {"hold": "adapters"}, "actions": ["open"], "observable": "adapter loading", "expectation": "正在读取 Harness 与 Model 清单…", "negative": {"hold": None}},
     {"id": "UI2-05", "viewport": {"width": 1280, "height": 800}, "fixture": {"hold": "setup"}, "actions": ["select", "initialize"], "observable": "setup loading", "expectation": "正在创建批次…", "negative": {"hold": None}},
     {"id": "UI2-06", "viewport": {"width": 1280, "height": 800}, "fixture": {"hold": "adapters", "reset_on_return": False}, "actions": ["open", "return"], "observable": "preserved lane", "expectation": "session preserved", "negative": {"hold": None, "reset_on_return": True}},
     {"id": "UI2-07", "viewport": {"width": 1280, "height": 800}, "fixture": {"error": "adapters"}, "actions": ["open"], "observable": "adapter error", "expectation": "不会创建任何 Lane", "negative": {"error": None}},
     {"id": "UI2-08", "viewport": {"width": 1280, "height": 800}, "fixture": {"error": "setup"}, "actions": ["select", "initialize"], "observable": "setup error", "expectation": "无法启动批量构建", "negative": {"error": None}},
     {"id": "UI2-09", "viewport": {"width": 1280, "height": 800}, "fixture": {"status": 409}, "actions": ["select", "initialize"], "observable": "stale revision", "expectation": "任务修订版已变化", "negative": {"status": 200}},
-    {"id": "UI2-10", "viewport": {"width": 1280, "height": 800}, "fixture": {"rounds": 5}, "actions": ["open"], "observable": "ordered scoring", "expectation": "P-1", "negative": {"rounds": 1}},
     {"id": "UI2-11", "viewport": {"width": 1280, "height": 800}, "fixture": {"registry": "available"}, "actions": ["open", "details"], "observable": "adapter configuration", "expectation": "批量 Harness 构建", "negative": {"registry": "empty"}},
     {"id": "UI2-12", "viewport": {"width": 1280, "height": 800}, "fixture": {"lanes": 2}, "actions": ["open"], "observable": "initialized lanes", "expectation": "第 1 轮：就绪", "negative": {"lanes": 1}},
     {"id": "UI2-13", "viewport": {"width": 1280, "height": 800}, "fixture": {"registry": "mixed"}, "actions": ["open"], "observable": "mixed registry", "expectation": "Missing", "negative": {"registry": "available"}},
@@ -37,12 +35,9 @@ UI_CONSIDERATIONS_MATRIX = (
     {"id": "UI2-15", "viewport": {"width": 1280, "height": 800}, "fixture": {"partial": "state_namespace"}, "actions": ["select", "initialize"], "observable": "partial setup", "expectation": "无法重新打开已初始化的 Lane", "negative": {"partial": None}},
     {"id": "UI2-16", "viewport": {"width": 680, "height": 800}, "fixture": {"long": "collections"}, "actions": ["open"], "observable": "contained collections", "expectation": "no page overflow", "negative": {"long": None}},
     {"id": "UI2-17", "viewport": {"width": 680, "height": 800}, "fixture": {"long": "structured"}, "actions": ["open", "details"], "observable": "contained values", "expectation": "Fixture Built-in long", "negative": {"long": None}},
-    {"id": "UI2-18", "viewport": {"width": 680, "height": 800}, "fixture": {"rounds": 12}, "actions": ["open"], "observable": "narrow rail", "expectation": "第 12 轮", "negative": {"rounds": 1}},
     {"id": "UI2-19", "viewport": {"width": 1280, "height": 800}, "fixture": {"selection": 3}, "actions": ["select"], "observable": "selection limit", "expectation": "可同时选择 3 个构建配置", "negative": {"selection": 0}},
     {"id": "UI2-20", "viewport": {"width": 1280, "height": 800}, "fixture": {"lanes": 2}, "actions": ["open"], "observable": "lane cardinality", "expectation": "Lane 2", "negative": {"lanes": 1}},
-    {"id": "UI2-21", "viewport": {"width": 1280, "height": 800}, "fixture": {"points": "zero-one-many"}, "actions": ["open"], "observable": "point cardinality", "expectation": "预期可观察结果", "negative": {"points": "zero"}},
     {"id": "UI2-22", "viewport": {"width": 680, "height": 800}, "fixture": {"long": "identity"}, "actions": ["select"], "observable": "long identity", "expectation": "Fixture Built-in long", "negative": {"long": None}},
-    {"id": "UI2-23", "viewport": {"width": 680, "height": 800}, "fixture": {"long": "copy"}, "actions": ["open"], "observable": "long copy", "expectation": "Operate", "negative": {"long": None}},
     {"id": "UI2-24", "viewport": {"width": 680, "height": 800}, "fixture": {"long": "status"}, "actions": ["open"], "observable": "narrow actions", "expectation": "批量构建", "negative": {"long": None}},
 )
 
@@ -351,25 +346,22 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
         finally:
             context.close()
 
-    def test_build_workspace_places_builds_between_scoring_and_new_harness_selection(self):
+    def test_build_workspace_places_builds_before_new_harness_selection(self):
         context, page = self._page(lane_set=self._lane_set(), adapters=self._two_adapters())
         try:
             page.set_viewport_size({"width": 1600, "height": 900})
             page.get_by_role("button", name="\u914d\u7f6e Harness \u4e0e Model").click()
-            scoring = page.locator(".lane-scoring-rail")
             builds = page.locator(".harness-build-workspace")
             builder = page.locator("[data-ui='harness-batch-builder']")
-            for item in (scoring, builds, builder):
+            for item in (builds, builder):
                 item.wait_for(state="visible")
-            wide = [item.bounding_box() for item in (scoring, builds, builder)]
+            wide = [item.bounding_box() for item in (builds, builder)]
             self.assertLess(wide[0]["x"], wide[1]["x"])
-            self.assertLess(wide[1]["x"], wide[2]["x"])
 
             page.set_viewport_size({"width": 900, "height": 900})
             page.wait_for_timeout(50)
-            narrow = [item.bounding_box() for item in (scoring, builds, builder)]
+            narrow = [item.bounding_box() for item in (builds, builder)]
             self.assertLess(narrow[0]["y"], narrow[1]["y"])
-            self.assertLess(narrow[1]["y"], narrow[2]["y"])
             self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
         finally:
             context.close()
@@ -840,16 +832,16 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
         finally:
             context.close()
 
-    def test_lane_mode_scoring_context_is_read_only_and_requests_no_preview(self):
+    def test_lane_mode_omits_scoring_context_and_requests_no_preview(self):
         context, page = self._page()
         try:
             self.assertEqual(page.locator(".draft-helper").count(), 1)
             self.assertEqual(page.locator("#lane-entry-reason.lane-entry-reason").count(), 1)
             page.evaluate("window.__laneRequests = []")
             page.get_by_role("button", name="配置 Harness 与 Model").click()
-            page.get_by_text("评分点总览（5）").wait_for()
-            self.assertEqual(page.locator("text=操作: Operate 1").count(), 1)
-            self.assertEqual(page.locator("text=预期可观察结果: Observe 1").count(), 1)
+            page.locator("[data-ui='harness-batch-builder']").wait_for()
+            self.assertEqual(page.locator(".lane-scoring-rail").count(), 0)
+            self.assertEqual(page.get_by_text("评分点总览", exact=False).count(), 0)
             self.assertEqual(page.locator("iframe").count(), 0)
             controls = page.locator("button").all_text_contents()
             self.assertFalse(any(word in " ".join(controls) for word in ("执行", "检查点", "裁决", "导出", "提交")))
@@ -896,7 +888,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             context.close()
 
     def test_ui_considerations_static_responsive_and_long_content_rows(self):
-        self.assertEqual([row["id"] for row in UI_CONSIDERATIONS_MATRIX], [f"UI2-{index:02d}" for index in range(1, 25)])
+        self.assertEqual([row["id"] for row in UI_CONSIDERATIONS_MATRIX], [f"UI2-{index:02d}" for index in range(1, 25) if index not in {3, 10, 18, 21, 23}])
         for row in UI_CONSIDERATIONS_MATRIX:
             self.assertEqual(set(row), {"id", "viewport", "fixture", "actions", "observable", "expectation", "negative"})
             self.assertNotEqual(row["fixture"], row["negative"], row["id"])
@@ -906,7 +898,8 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             page.evaluate("window.__laneRequests = []")
             page.get_by_role("button", name="配置 Harness 与 Model").click()
             self._select_batch_harness(page, "fixture-built-in")
-            self.assertEqual(page.locator(".lane-scoring-rail").count(), 1)
+            self.assertEqual(page.locator(".lane-scoring-rail").count(), 0)
+            self.assertEqual(page.locator(".harness-build-workspace").count(), 1)
             self.assertEqual(page.locator("[data-ui='draft-batch-selected-harness'][data-harness='fixture-built-in']").count(), 1)
             self.assertEqual(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), True)
             self.assertGreaterEqual(page.locator("[data-ui='start-draft-batch']").bounding_box()["height"], 44)
@@ -953,11 +946,13 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
                 finally:
                     context.close()
 
-    def test_ui2_01_through_24_execute_literal_positive_and_controlled_negative_rows(self):
+    def test_ui2_literal_rows_execute_positive_and_controlled_negative_fixtures(self):
         self._run_ui2_matrix()
 
     def test_ui2_executor_uses_runtime_fixture_observable_instead_of_title_injection(self):
-        self._run_ui2_matrix()
+        row = UI_CONSIDERATIONS_MATRIX[0]
+        poisoned = {**row, "expectation": "NOT-A-FIXTURE-VALUE"}
+        self.assertFalse(self._execute_ui2_row(poisoned, False))
 
     def test_ui2_executor_ast_forbids_unused_fields_special_cases_and_source_substitutes(self):
         source = Path(__file__).read_text(encoding="utf-8")
@@ -969,14 +964,14 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
         self.assertIsNotNone(runner, "missing sole generic matrix loop")
         matrix = next(node for node in tree.body if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "UI_CONSIDERATIONS_MATRIX" for target in node.targets))
         self.assertIsInstance(matrix.value, ast.Tuple)
-        self.assertEqual(len(matrix.value.elts), 24)
+        self.assertEqual(len(matrix.value.elts), 19)
         literal_ids = []
         for row in matrix.value.elts:
             self.assertIsInstance(row, ast.Dict)
             keys = [key.value for key in row.keys if isinstance(key, ast.Constant)]
             self.assertEqual(keys, ["id", "viewport", "fixture", "actions", "observable", "expectation", "negative"])
             literal_ids.append(row.values[0].value)
-        self.assertEqual(literal_ids, [f"UI2-{index:02d}" for index in range(1, 25)])
+        self.assertEqual(literal_ids, [f"UI2-{index:02d}" for index in range(1, 25) if index not in {3, 10, 18, 21, 23}])
         executor_source = ast.get_source_segment(source, executor)
         fixture_source = ast.get_source_segment(source, methods["_ui2_fixture"])
         for field in ("id", "viewport", "fixture", "actions", "observable", "expectation", "negative"):
@@ -988,8 +983,8 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             for node in ast.walk(method):
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "_execute_ui2_row":
                     executor_calls.append(method.name)
-        self.assertEqual(executor_calls, ["_run_ui2_matrix", "_run_ui2_matrix"], "row execution is allowed only once per positive and negative path in the generic loop")
-        test = methods["test_ui2_01_through_24_execute_literal_positive_and_controlled_negative_rows"]
+        self.assertEqual(executor_calls, ["test_ui2_executor_uses_runtime_fixture_observable_instead_of_title_injection", "_run_ui2_matrix", "_run_ui2_matrix"], "row execution is allowed only in the poisoned-expectation check and the generic loop")
+        test = methods["test_ui2_literal_rows_execute_positive_and_controlled_negative_fixtures"]
         self.assertEqual(len(test.body), 1)
         self.assertIsInstance(test.body[0], ast.Expr)
 
@@ -1016,21 +1011,6 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
         lane_set = self._lane_set()
         adapters = self._two_adapters()
         responses = {}
-        if fixture.get("scoring") == "missing":
-            draft["rounds"][0]["scoring_points"] = [{"point_id": "", "category": "", "operation": "", "expected_result": ""}]
-        if "rounds" in fixture:
-            draft["rounds"] = self._draft()["rounds"][:fixture["rounds"]]
-            while len(draft["rounds"]) < fixture["rounds"]:
-                index = len(draft["rounds"]) + 1
-                draft["rounds"].append({"id": f"round-{index}", "turn_type": "build", "prompt": f"Operate {index}", "scoring_points": [{"id": f"point-{index}", "point_id": f"P-{index}", "category": "new", "operation": f"Operate {index}", "expected_result": f"Observe {index}"}]})
-        if fixture.get("points") == "zero":
-            draft["rounds"][0]["scoring_points"] = []
-        elif fixture.get("points") == "zero-one-many":
-            draft["rounds"][0]["scoring_points"] = []
-            draft["rounds"][2]["scoring_points"] = [
-                {"id": f"point-many-{index}", "point_id": f"P-many-{index}", "category": "new", "operation": f"Operate many {index}", "expected_result": f"Observe many {index}"}
-                for index in range(1, 4)
-            ]
         if fixture.get("registry") == "empty":
             adapters = {"registry_status": "empty", "adapters": []}
         elif fixture.get("registry") == "unavailable":
@@ -1122,16 +1102,14 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             selected_count = page.evaluate("draftState.laneBatchAdapterIds.length") if opened else 0
             picker_text = self._batch_picker(page).inner_text() if opened and self._batch_picker(page).count() else ""
             samples = {
-                "unselected lane": lambda: expectation == "primary disabled" and page.locator(".lane-scoring-rail").count() == 1 and selected_count == 0 and page.locator("[data-ui='start-draft-batch']").is_disabled(),
+                "unselected lane": lambda: expectation == "primary disabled" and page.locator(".harness-build-workspace").count() == 1 and selected_count == 0 and page.locator("[data-ui='start-draft-batch']").is_disabled(),
                 "unavailable registry": lambda: expectation in text,
-                "incomplete scoring": lambda: expectation in text,
                 "adapter loading": lambda: expectation in text,
                 "setup loading": lambda: expectation in text,
                 "preserved lane": lambda: expectation == "session preserved" and page.locator("#authoring-task-panel").is_visible() and page.evaluate("draftState.laneMode"),
                 "adapter error": lambda: expectation in text,
                 "setup error": lambda: expectation in text,
                 "stale revision": lambda: expectation in text,
-                "ordered scoring": lambda: expectation in text and page.locator(".lane-scoring-rail .lane-point").count() == setup["fixture"].get("rounds", 1) and setup["fixture"].get("rounds", 1) > 1,
                 "adapter configuration": lambda: expectation in text and page.locator("[data-ui='draft-batch-adapter-picker'] option:not([value=''])").count() > 0,
                 "initialized lanes": lambda: expectation in text and page.locator("article.execution-lane-card").count() == setup["fixture"].get("lanes", 1) and setup["fixture"].get("lanes", 1) > 1,
                 "mixed registry": lambda: expectation in picker_text,
@@ -1139,12 +1117,9 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
                 "partial setup": lambda: expectation in text,
                 "contained collections": lambda: expectation == "no page overflow" and "identity identity" in text and page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"),
                 "contained values": lambda: expectation in picker_text and page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"),
-                "narrow rail": lambda: expectation in text,
                 "selection limit": lambda: expectation == "可同时选择 3 个构建配置" and selected_count == 3 and page.locator("[data-ui='draft-batch-selected-harness']").count() == 3,
                 "lane cardinality": lambda: expectation in text,
-                "point cardinality": lambda: expectation in text and page.locator(".lane-scoring-rail .lane-point").count() == 6 and setup["fixture"].get("points") == "zero-one-many",
                 "long identity": lambda: expectation in picker_text and "identity identity" in text,
-                "long copy": lambda: expectation in text and text.count("Operate") > 20,
                 "narrow actions": lambda: expectation in text and "identity identity" in text,
             }
             return samples[observable]()
@@ -1159,7 +1134,7 @@ class AuthoringLaneBrowserTests(unittest.TestCase):
             if not positive or negative:
                 raise AssertionError(f"{row['id']} did not distinguish its declared runtime predicate")
             completed.append(row["id"])
-        if tuple(completed) != tuple(f"UI2-{index:02d}" for index in range(1, 25)):
+        if tuple(completed) != tuple(f"UI2-{index:02d}" for index in range(1, 25) if index not in {3, 10, 18, 21, 23}):
             raise AssertionError("literal matrix was not completed in order")
         self._ui2_completed_rows = tuple(completed)
 

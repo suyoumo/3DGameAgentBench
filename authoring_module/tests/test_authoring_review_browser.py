@@ -182,7 +182,7 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
         finally:
             context.close()
 
-    def test_authoring_workspace_has_exact_three_first_level_tabs_and_keyboard_navigation(self):
+    def test_authoring_workspace_has_two_visible_tabs_and_keyboard_navigation(self):
         context, page = self._page()
         try:
             page.evaluate("""() => {
@@ -218,38 +218,32 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
                 showViewNow('authoring');
             }""")
 
-            tabs = page.locator("#authoring-section [role='tablist'] > [role='tab']")
-            self.assertEqual(tabs.count(), 3)
+            tabs = page.locator("#authoring-section [role='tablist'] > [role='tab']:visible")
+            self.assertEqual(tabs.count(), 2)
             self.assertEqual(
-                [tabs.nth(index).inner_text().splitlines()[0] for index in range(3)],
-                ["01", "02", "03"],
+                [tabs.nth(index).inner_text().splitlines()[0] for index in range(2)],
+                ["01", "02"],
             )
             self.assertEqual(
-                [tabs.nth(index).get_attribute("aria-controls") for index in range(3)],
-                ["authoring-task-panel", "authoring-build-panel", "authoring-review-panel"],
+                [tabs.nth(index).get_attribute("aria-controls") for index in range(2)],
+                ["authoring-task-panel", "authoring-build-panel"],
             )
             self.assertTrue(page.locator("#authoring-build-tab").get_attribute("aria-selected") == "true")
+            self.assertFalse(page.locator("#authoring-review-tab").is_visible())
+            self.assertFalse(page.locator("#authoring-review-panel").is_visible())
             self.assertEqual(page.locator("#authoring-review-section").count(), 0)
             self.assertEqual(page.locator("#authoring-section [data-ui='authoring-review-entry']").count(), 0)
 
-            page.locator("#authoring-review-tab").click()
-            page.locator("#authoring-review-panel [data-ui='authoring-review-workspace']").wait_for()
-            page.locator("#authoring-review-panel .round-card").wait_for()
-            self.assertTrue(page.locator("#authoring-section").is_visible())
-            self.assertTrue(page.locator("#authoring-review-panel").is_visible())
-            self.assertEqual(page.locator("#authoring-review-panel .round-card").count(), 1)
-            self.assertEqual(page.locator("#authoring-review-panel iframe").count(), 0)
-
-            page.locator("#authoring-review-tab").press("ArrowRight")
-            self.assertEqual(page.evaluate("document.activeElement.id"), "authoring-task-tab")
-            page.locator("#authoring-review-tab").press("Home")
+            page.locator("#authoring-build-tab").press("ArrowRight")
             self.assertEqual(page.evaluate("document.activeElement.id"), "authoring-task-tab")
             page.locator("#authoring-task-tab").press("End")
-            self.assertEqual(page.evaluate("document.activeElement.id"), "authoring-review-tab")
+            self.assertEqual(page.evaluate("document.activeElement.id"), "authoring-build-tab")
+            page.locator("#authoring-build-tab").press("Home")
+            self.assertEqual(page.evaluate("document.activeElement.id"), "authoring-task-tab")
         finally:
             context.close()
 
-    def test_review_selects_one_build_and_ignores_other_builds_without_checkpoints(self):
+    def test_hidden_review_selects_one_build_and_ignores_other_builds_without_checkpoints(self):
         context, page = self._page()
         try:
             page.evaluate("""() => {
@@ -284,25 +278,27 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
             self.assertTrue(items.nth(1).locator("[data-ui='select-review-build']").is_disabled())
             self.assertIn("请先从上面的 Build 列表选择", page.locator("#authoring-review-host").inner_text())
 
-            items.nth(0).locator("[data-ui='select-review-build']").click()
-            page.locator("[data-ui='authoring-review-workspace']").wait_for()
+            self.assertFalse(page.locator("#authoring-review-tab").is_visible())
+            items.nth(0).locator("[data-ui='select-review-build']").evaluate("button => button.click()")
+            page.locator("[data-ui='authoring-review-workspace']").wait_for(state="attached")
             self.assertEqual(page.evaluate("reviewState().selectedBuildKey"), "review-set:lane-1")
             self.assertIn("/lane-sets/review-set/review?", page.evaluate("window.__reviewUrls[0]"))
-            page.locator("[data-ui='manual-verdict-cell']").wait_for()
+            page.locator("[data-ui='manual-verdict-cell']").wait_for(state="attached")
             self.assertEqual(page.locator("[data-ui='manual-verdict-cell']").count(), 1)
             self.assertNotIn("lane-empty", page.locator("[data-ui='authoring-review-workspace']").inner_text())
         finally:
             context.close()
 
-    def test_review_third_tab_prerequisites_reload_and_legacy_view_compatibility(self):
+    def test_hidden_review_prerequisites_and_legacy_route_normalize_to_tasks(self):
         context, page = self._page()
         try:
             page.evaluate("""() => {
                 clearActiveDraft(); resetLaneMode(); draftState.authoringStage = 'tasks';
                 showViewNow('authoring');
+                renderAuthoringReviewPage(draftState.active);
             }""")
-            page.locator("#authoring-review-tab").click()
-            self.assertTrue(page.locator("#authoring-review-panel").is_visible())
+            self.assertFalse(page.locator("#authoring-review-tab").is_visible())
+            self.assertFalse(page.locator("#authoring-review-panel").is_visible())
             self.assertIn("先选择一个轮次任务", page.locator("#authoring-review-host").inner_text())
             self.assertEqual(page.locator("#authoring-review-panel iframe").count(), 0)
             self.assertEqual(page.evaluate("window.__reviewWrites?.length || 0"), 0)
@@ -310,12 +306,14 @@ class AuthoringReviewBrowserTests(unittest.TestCase):
             page.evaluate("""() => {
                 draftState.active = {id: 'review-draft', title: 'Review task', revision: 7, validation_status: 'ready', issues: [], rounds: []};
                 showView('authoring-review');
+                renderAuthoringReviewPage(draftState.active);
             }""")
             self.assertTrue(page.locator("#authoring-section").is_visible())
-            self.assertTrue(page.locator("#authoring-review-tab").get_attribute("aria-selected") == "true")
+            self.assertEqual(page.locator("#authoring-task-tab").get_attribute("aria-selected"), "true")
+            self.assertFalse(page.locator("#authoring-review-tab").is_visible())
             self.assertIn("先初始化 Lane", page.locator("#authoring-review-host").inner_text())
-            page.get_by_role("button", name="返回 Harness 构建").click()
-            self.assertTrue(page.locator("#authoring-build-tab").get_attribute("aria-selected") == "true")
+            page.locator("#authoring-build-tab").click()
+            self.assertEqual(page.locator("#authoring-build-tab").get_attribute("aria-selected"), "true")
         finally:
             context.close()
 
