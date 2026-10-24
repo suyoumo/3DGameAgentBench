@@ -1,4 +1,4 @@
-﻿"""Immutable, manifest-backed publication for authoring checkpoints."""
+"""Immutable, manifest-backed publication for authoring checkpoints."""
 
 import hashlib
 import json
@@ -124,7 +124,10 @@ def _walk_regular_files(root: Path, *, excluded: set[str] | None = None) -> list
         # node_modules is a reproducible dependency tree (npm install restores
         # it) whose .bin directory is full of symlinks; archiving it would both
         # bloat every checkpoint and fail the no-symlink publication rule.
-        directories[:] = [d for d in directories if d != "node_modules"]
+        directories[:] = [
+            d for d in directories
+            if d != "node_modules" and (not excluded or _relative_path(root, current_path / d) not in excluded)
+        ]
         for directory in directories:
             if _is_unsafe(current_path / directory):
                 raise CheckpointPublicationError("checkpoint_invalid")
@@ -178,7 +181,7 @@ def build_manifest(
     attempt: AuthoringRoundAttempt,
 ) -> tuple[dict[str, object], bytes, str]:
     files = []
-    for relative, source in _walk_regular_files(root, excluded={STAGE_MARKER}):
+    for relative, source in _walk_regular_files(root, excluded={STAGE_MARKER, ".arena"}):
         payload = source.read_bytes()
         files.append({"path": relative, "size": len(payload), "sha256": _hash(payload)})
     if not files:
@@ -308,7 +311,7 @@ def publish_checkpoint(workspace: Path, checkpoints: Path, attempt: AuthoringRou
         (stage / STAGE_MARKER).write_bytes(_canonical_json({"attempt_id": attempt.id, "checkpoint_id": checkpoint_id}))
         _fsync_file(stage / STAGE_MARKER)
         total = 0
-        for relative, source in _walk_regular_files(workspace):
+        for relative, source in _walk_regular_files(workspace, excluded={".arena"}):
             target = stage / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             with source.open("rb") as reader, target.open("xb") as writer:

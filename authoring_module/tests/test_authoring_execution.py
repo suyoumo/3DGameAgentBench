@@ -32,14 +32,14 @@ class AuthoringExecutionQuotaSettingsTests(unittest.TestCase):
     def test_exact_defaults_and_arena_environment_names(self):
         settings = self._settings()
         self.assertEqual(settings.authoring_attempt_wall_timeout_seconds, 3600)
-        self.assertEqual(settings.authoring_attempt_retry_count, 3)
+        self.assertEqual(settings.authoring_attempt_retry_count, -1)
         self.assertEqual(settings.authoring_log_max_bytes, 24576)
         self.assertEqual(settings.authoring_checkpoint_max_bytes, 536870912)
 
     def test_inclusive_boundaries_and_invalid_overrides_fail_validation(self):
         fields = (
             ("authoring_attempt_wall_timeout_seconds", "ARENA_AUTHORING_ATTEMPT_WALL_TIMEOUT_SECONDS", 1, 86400),
-            ("authoring_attempt_retry_count", "ARENA_AUTHORING_ATTEMPT_RETRY_COUNT", 0, 10),
+            ("authoring_attempt_retry_count", "ARENA_AUTHORING_ATTEMPT_RETRY_COUNT", -1, 10),
             ("authoring_log_max_bytes", "ARENA_AUTHORING_LOG_MAX_BYTES", 1024, 24576),
             ("authoring_checkpoint_max_bytes", "ARENA_AUTHORING_CHECKPOINT_MAX_BYTES", 1048576, 4294967296),
         )
@@ -235,10 +235,11 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
         self.assertEqual(len(usage_files), 1)
         usage = json.loads(usage_files[0].read_text(encoding="utf-8"))
         self.assertEqual(usage["lane_id"], lane["id"])
-        self.assertEqual(usage["status"], "unavailable")
+        self.assertEqual(usage["status"], "estimated")
+        self.assertEqual(usage["records"][0]["source"], "local_estimate")
         self.assertEqual(body["lanes"][0]["checkpoints"][0]["entry_path"], "index.html")
-        # Two fixture files, two runner files, and three core three.js files.
-        self.assertEqual(body["lanes"][0]["checkpoints"][0]["file_count"], 7)
+        # Two fixture files, one runner note, and three core three.js files.
+        self.assertEqual(body["lanes"][0]["checkpoints"][0]["file_count"], 6)
         checkpoint = body["lanes"][0]["checkpoints"][0]
         self.assertTrue(checkpoint["preview_url"].endswith(f"/{checkpoint['id']}/index.html"))
         stale = self.client.post(
@@ -703,7 +704,7 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
     def test_acp_backend_receives_user_prompt_and_uses_lane_state(self):
         acp = dataclasses.replace(
             self.adapter,
-            id="codex-acp+gpt-5.6-sol",
+            id="codex+gpt-5.6-sol",
             display_name="Codex ACP + GPT-5.6-Sol",
             binary="agent",
             argv=("acp",),
@@ -753,6 +754,7 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
                 f"/api/drafts/{draft['id']}/lane-sets",
                 json={"base_revision": saved["revision"], "selections": [{"adapter_id": acp.id, "generation_parameters": {}}]},
             ).json()
+            self.assertIn("lanes", lane_set, lane_set)
             lane = lane_set["lanes"][0]
             started = self.client.post(
                 f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",
@@ -859,6 +861,8 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
             "arena_authoring.services.authoring_execution._run_owned_process",
             new=AsyncMock(side_effect=AssertionError("direct CLI must not run")),
         ), patch(
+            "arena_authoring.services.authoring_execution.settings.authoring_attempt_retry_count", 1,
+        ), patch(
             "arena_authoring.services.authoring_execution._retry_pause",
             new=AsyncMock(),
         ):
@@ -894,7 +898,7 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
             )
             self.assertEqual(started.status_code, 202, started.text)
             first = self.wait_for_lane_status(saved, lane_set, lane["id"])
-            self.assertEqual(first["status"], "succeeded")
+            self.assertEqual(first["status"], "succeeded", first)
             continued = self.client.post(
                 f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/2/attempts",
                 json={
@@ -904,7 +908,7 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
             )
             self.assertEqual(continued.status_code, 202, continued.text)
             terminal = self.wait_for_lane_status(saved, lane_set, lane["id"])
-            self.assertEqual(terminal["status"], "succeeded")
+            self.assertEqual(terminal["status"], "succeeded", terminal)
 
         self.assertEqual(len(observed), 3)
         # The execution layer must pass through the configured native-turn cap;
@@ -1410,7 +1414,7 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
     def test_rebuild_starts_a_fresh_acp_session_with_only_checkpoint_history(self):
         acp = dataclasses.replace(
             self.adapter,
-            id="codex-acp+gpt-5.6-sol",
+            id="codex+gpt-5.6-sol",
             display_name="Codex ACP + GPT-5.6-Sol",
             binary="fixture-server",
             argv=("serve",),
@@ -1470,6 +1474,7 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
                 f"/api/drafts/{draft['id']}/lane-sets",
                 json={"base_revision": saved["revision"], "selections": [{"adapter_id": acp.id, "generation_parameters": {}}]},
             ).json()
+            self.assertIn("lanes", lane_set, lane_set)
             lane = lane_set["lanes"][0]
             state_generation = 0
             for position in (1, 2, 3):
@@ -1511,7 +1516,7 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
 
         acp = dataclasses.replace(
             self.adapter,
-            id="codex-acp+gpt-5.6-sol",
+            id="codex+gpt-5.6-sol",
             display_name="Codex ACP + GPT-5.6-Sol",
             binary="fixture-server",
             argv=("serve",),
@@ -1558,6 +1563,7 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
                 f"/api/drafts/{draft['id']}/lane-sets",
                 json={"base_revision": saved["revision"], "selections": [{"adapter_id": acp.id, "generation_parameters": {}}]},
             ).json()
+            self.assertIn("lanes", lane_set, lane_set)
             lane = lane_set["lanes"][0]
             first = self.client.post(
                 f"/api/drafts/{draft['id']}/lane-sets/{lane_set['id']}/lanes/{lane['id']}/rounds/1/attempts",

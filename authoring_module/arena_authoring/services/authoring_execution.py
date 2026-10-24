@@ -771,6 +771,8 @@ def _tree_state(root: Path, *, exclude_rounds: bool = False) -> list[tuple[str, 
         relative = path.relative_to(root)
         if path.name == authoring_checkpoints.MANIFEST_NAME or "node_modules" in relative.parts:
             continue
+        if relative.parts and relative.parts[0] == ".arena":
+            continue
         if exclude_rounds and relative.parts and relative.parts[0] == "rounds":
             continue
         if path.is_symlink():

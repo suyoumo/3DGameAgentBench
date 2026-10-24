@@ -342,7 +342,12 @@ class ZcodeConcurrencyTests(unittest.TestCase):
                 environment={},
             )
 
-        with patch.object(zcode.ZcodeClient, "start", new=classmethod(fake_start)):
+        runtime = zcode._RuntimeConfiguration(
+            runtime_model={}, api_key="fixture-secret", signature="fixture-signature",
+        )
+        with patch.object(zcode, "_runtime_configuration", return_value=runtime), patch.object(
+            zcode.ZcodeClient, "start", new=classmethod(fake_start),
+        ):
             first = asyncio.run(acquire())
             second = asyncio.run(acquire())
 

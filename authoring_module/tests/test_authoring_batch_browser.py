@@ -124,7 +124,7 @@ class AuthoringBatchBrowserTests(unittest.TestCase):
             page.get_by_role("button", name="扫描目录").click()
             page.get_by_text("识别到 2 个游戏、10 轮", exact=False).wait_for()
 
-            self.assertEqual(page.get_by_label("结构解析 Harness").input_value(), "codex+gpt-5.6-sol")
+            self.assertEqual(page.get_by_label("解析方式", exact=False).input_value(), "__md_rounds__")
             gemini = page.locator(".authoring-batch-harnesses label", has_text="Gemini CLI + Default Model").locator("input")
             self.assertTrue(gemini.is_checked())
             page.locator("[data-ui='authoring-batch-concurrency']").fill("8")
@@ -137,7 +137,7 @@ class AuthoringBatchBrowserTests(unittest.TestCase):
 
             request = page.evaluate("window.__batchRequests[0]")
             self.assertEqual(request["root_path"], "C:\\prompts")
-            self.assertEqual(request["parser_adapter_id"], "codex+gpt-5.6-sol")
+            self.assertEqual(request["parser_adapter_id"], "__md_rounds__")
             self.assertEqual(request["target_adapter_ids"], ["geminicli+default"])
             self.assertEqual(set(request["game_keys"]), {"alpha", "beta"})
             self.assertEqual(request["concurrency"], 8)

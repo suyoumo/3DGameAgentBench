@@ -1,5 +1,6 @@
 import asyncio
 import json
+import socket
 import tempfile
 import threading
 import unittest
@@ -419,27 +420,34 @@ class AuthoringCheckpointPreviewBrowserTests(AuthoringCheckpointPreviewAPITests)
                 return await session.scalar(select(AuthoringCheckpoint))
 
         checkpoint = asyncio.run(checkpoint())
-        server = uvicorn.Server(uvicorn.Config(preview_app, host="127.0.0.1", port=8877, log_level="warning"))
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+        origin = f"http://127.0.0.1:{port}"
+        server = uvicorn.Server(uvicorn.Config(preview_app, host="127.0.0.1", port=port, log_level="warning"))
         thread = threading.Thread(target=server.run, daemon=True)
         thread.start()
-        for _ in range(50):
-            if server.started:
-                break
-            import time
-            time.sleep(0.05)
-        self.assertTrue(server.started)
-        requests = []
-        playwright = sync_playwright().start()
-        browser = playwright.chromium.launch(headless=True)
         try:
-            page = browser.new_page()
-            page.on("request", lambda request: requests.append(request.url))
-            response = page.goto(f"http://127.0.0.1:8877/authoring-checkpoints/{lane_set['id']}/{checkpoint.lane_id}/{checkpoint.id}/index.html")
-            self.assertEqual(response.status, 200)
-            self.assertTrue(all(url.startswith("http://127.0.0.1:8877/") for url in requests))
-            self.assertFalse(any("/api/" in url for url in requests))
+            for _ in range(50):
+                if server.started:
+                    break
+                import time
+                time.sleep(0.05)
+            self.assertTrue(server.started)
+            requests = []
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(headless=True)
+                try:
+                    page = browser.new_page()
+                    page.on("request", lambda request: requests.append(request.url))
+                    path = f"/authoring-checkpoints/{lane_set['id']}/{checkpoint.lane_id}/{checkpoint.id}/index.html"
+                    response = page.goto(f"{origin}{path}")
+                    self.assertEqual(response.status, 200)
+                    self.assertTrue(all(url.startswith(f"{origin}/") for url in requests))
+                    self.assertFalse(any("/api/" in url for url in requests))
+                finally:
+                    browser.close()
         finally:
-            browser.close()
-            playwright.stop()
             server.should_exit = True
             thread.join(5)
+            self.assertFalse(thread.is_alive())

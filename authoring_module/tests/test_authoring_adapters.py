@@ -490,7 +490,7 @@ claude-opus-5-thinking-high - Duplicate
         expected_families = {
             "builtin-python", "qwencli", "opencode", "qodercli", "qoderclicn", "codex",
             "opencode-acp", "cursor", "cursor-backend", "kimi", "deepseek-harness", "geminicli",
-            "grokbuild", "folder-draft", "zcode", "mimo",
+            "grokbuild", "folder-draft", "zcode", "mimo", "minimaxcli",
         }
         observed_families = {spec.id.split("+", 1)[0] for spec in AUTHORING_ADAPTER_SPECS}
         self.assertEqual(observed_families, expected_families)
