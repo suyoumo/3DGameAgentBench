@@ -999,13 +999,28 @@ def judge_prompt_hash(prompt) -> str:
 
 def _judge_model_id(harness: HarnessSpec, harness_id: str) -> str:
     """Model identifier the judge CLI actually runs with: the `-m` value from the
-    harness args, else the harness id itself (harness uses its built-in default model)."""
+    harness args (else the long `--model` value), else the harness id itself (harness
+    uses its built-in default model)."""
     args = harness.args_template
-    if "-m" in args:
-        idx = args.index("-m")
-        if idx + 1 < len(args):
-            return args[idx + 1]
+    for flag in ("-m", "--model"):
+        if flag in args:
+            idx = args.index(flag)
+            if idx + 1 < len(args):
+                return args[idx + 1]
     return harness_id
+
+
+def _judge_argv(harness: HarnessSpec, judge_prompt: str) -> list[str]:
+    """Harness args with the judge prompt placed where this CLI reads it: right after
+    `-p`, else after `--prompt`, else as the last positional argument."""
+    args = list(harness.args_template)
+    if "-p" in args:
+        args.insert(args.index("-p") + 1, judge_prompt)
+    elif "--prompt" in args:
+        args.insert(args.index("--prompt") + 1, judge_prompt)
+    else:
+        args.append(judge_prompt)
+    return args
 
 
 async def judge_run(
@@ -1139,15 +1154,7 @@ async def judge_run(
         provenance["judge_model"] = _judge_model_id(harness, judge_harness_id)
         provenance["judge_prompt_hash"] = judge_prompt_hash(judge_prompt)
 
-    args = list(harness.args_template)
-    if "-p" in args:
-        idx = args.index("-p")
-        args.insert(idx + 1, judge_prompt)
-    elif "--prompt" in args:
-        idx = args.index("--prompt")
-        args.insert(idx + 1, judge_prompt)
-    else:
-        args.append(judge_prompt)
+    args = _judge_argv(harness, judge_prompt)
 
     agent_env = _judge_environment()
     agent_env["QWEN_CODE_SUPPRESS_YOLO_WARNING"] = "1"

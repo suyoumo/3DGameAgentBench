@@ -43,6 +43,9 @@ def _preset(
     cwd_arg: str | None = None,
     session_start_flag: str | None = None,
     session_resume_flag: str | None = None,
+    evaluator_only: bool = False,
+    judgment_chars: int | None = None,
+    judgment_image_bytes: int | None = None,
 ) -> dict:
     return {
         "display_name": display_name,
@@ -52,6 +55,9 @@ def _preset(
         **({"cwd_arg": cwd_arg} if cwd_arg else {}),
         **({"session_start_flag": session_start_flag} if session_start_flag else {}),
         **({"session_resume_flag": session_resume_flag} if session_resume_flag else {}),
+        **({"evaluator_only": True} if evaluator_only else {}),
+        **({"judgment_chars": judgment_chars} if judgment_chars is not None else {}),
+        **({"judgment_image_bytes": judgment_image_bytes} if judgment_image_bytes is not None else {}),
     }
 
 
@@ -93,6 +99,17 @@ HARNESS_PRESETS: dict[str, dict] = {
         ("-p", "--always-approve", "--permission-mode", "bypassPermissions", "--disable-web-search", "--no-plan", "-m", "grok-4.6"),
         stdin_prompt=True,
     ),
+    # Legacy judge agent only, not evaluator_only and not a generation default. The
+    # scene evaluator chain (app/services/scene_harness.py invoke_json) is Codex-only on
+    # this commit, so an evaluator-only "claude+opus-5.5" preset would be dead. Add that
+    # variant only once a real scene-evaluator chain accepts a Claude binary.
+    "claudecode+opus-5.5": _preset(
+        "Claude Code + Opus 5.5 (judge agent)",
+        "claude",
+        ("-p", "--dangerously-skip-permissions", "--model", "claude-opus-5-5",
+         "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence",
+         "--disable-slash-commands"),
+    ),
 }
 
 
@@ -125,7 +142,9 @@ def get_harness_definition(harness_id: str) -> HarnessDefinition | None:
     spec = get_harness_spec(harness_id)
     if spec is None:
         return None
-    prompt_flag = "-p" if spec.binary in {"qwen", "kimi", "grok"} else None
+    # Derive the flag from the template itself: a binary-name allowlist silently
+    # mis-describes any new preset that carries a flag (e.g. Claude Code's -p).
+    prompt_flag = "-p" if "-p" in spec.args_template else None
     return HarnessDefinition(
         binary=spec.binary,
         evaluation=EvaluationProfile(
