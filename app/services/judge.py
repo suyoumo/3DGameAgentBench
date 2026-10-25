@@ -1020,7 +1020,8 @@ async def judge_run(
     timeout: int | None = None,
     provenance: dict | None = None,
     record_video: bool = True,
-    *, before_agent: Callable[[dict], Awaitable[dict | None]] | None = None,
+    *, enable_deterministic_fusion: bool = True,
+    before_agent: Callable[[dict], Awaitable[dict | None]] | None = None,
     after_agent: Callable[[dict], Awaitable[dict | None]] | None = None,
 ) -> list[dict]:
     """Run judge: collect static evidence, start browser server, spawn CLI agent to play + evaluate."""
@@ -1070,7 +1071,8 @@ async def judge_run(
                             f"liveness: {(scene_info.get('liveness') or {}).get('verdict')}")})
 
     # ── Step 1.5: Deterministic fusion (fresh page, independent of LLM judge) ──
-    fusion_data = await _run_deterministic_fusion(html_url, criteria, scene_info)
+    fusion_data = (await _run_deterministic_fusion(html_url, criteria, scene_info)
+                   if enable_deterministic_fusion else {})
     if fusion_data:
         await _emit({"step": 1, "action": "deterministic_fusion",
                      "detail": f"{len(fusion_data)} criteria have deterministic verdicts"})

@@ -86,6 +86,16 @@ def test_none_hook_is_identical(tmp_path, monkeypatch):
     assert len(runs[0][0]) == 2
 
 
+def test_deterministic_fusion_can_be_disabled(tmp_path, monkeypatch):
+    fakes(monkeypatch, [])
+    run_judge(tmp_path / "default")
+    judge._run_deterministic_fusion.assert_awaited_once()
+
+    fakes(monkeypatch, [])
+    run_judge(tmp_path / "disabled", enable_deterministic_fusion=False)
+    judge._run_deterministic_fusion.assert_not_awaited()
+
+
 def test_hook_runs_after_browser_and_before_agent(tmp_path, monkeypatch):
     order = []
     spawns, _, _ = fakes(monkeypatch, order)
