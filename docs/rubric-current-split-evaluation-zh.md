@@ -16,12 +16,27 @@
   → 冻结 detailed_rubrics.json 并记录 SHA256
   → 场景构建器只决定“怎么测”，不能改写“测什么”
   → 独立适配器复核
-  → 浏览器原生输入与只读观察取证
+  → 宿主按冻结 plan.json 回放原生 action，并采集只读观察与截图
   → judge 对每个 atom/case 独立判 PASS / FAIL / UNKNOWN
   → case → atom → 原始父项聚合
   → 按父项原权重计算 CP 分数，同时公布覆盖率
   → 所有 CP 有分后才计算轨迹总分
 ```
+
+### 0.1 action 回放在当前主评分中的准确地位
+
+当前主路线是**冻结动作计划的宿主回放评分**：
+
+- 场景构建阶段生成 `plan.json`，经独立 review 后冻结；
+- 执行阶段由 `execute_plan` 和 Playwright 逐条回放动作，LLM 不在执行过程中自由操作游戏；
+- 动作只允许 `press / hold / click / move / wait / key_down / key_up / mouse_down / mouse_up / wheel / reload`，不允许把任意 JS 当作测试动作；
+- `prepare_js` 只建立经审查的前提，不能代替待测原生行为；`observe_js` 只读；
+- 每个动作记录 input edges、主机时间边界、动作后观察和截图，judge 根据这些真实证据评分；
+- UI 的 scene replay 会再次执行哈希校验后的同一冻结计划，不调用 LLM、不更新分数。
+
+它不是“先把某个 agent 的一次操作录下来，再对所有模型原样重放”的 golden trace。当前每个模型产物会单独构建和审查 action plan；跨模型默认共享的是**评分规格**，不是同一份动作文件。若要求跨模型逐动作完全一致，需要另建正式的 plan 共享/绑定入口，不能把现有 checkpoint 录像当成该能力。
+
+`checkpoint_judge` 也不是 action-replay 主路线：它由旧 judge agent 现场操作，`replay.jsonl` 只用于审计，代码明确标注“never executable replay input”。
 
 三个配置维度不要混淆：
 
@@ -340,6 +355,21 @@ partial 不是把未发布父项删除：
 - 校验源文件未改、插入审计和 JS 语法；
 - 冻结 request、plan、source/game 哈希；
 - 游戏由浏览器通过原生输入运行，不能用脚本直接赋值代替玩法触发。
+
+动作回放顺序固定为：
+
+```text
+打开独立页面上下文
+→ 校验 boot
+→ original 观察与截图
+→ 经审查的 preparation + ready 校验
+→ prepared 观察与截图
+→ 逐条执行冻结 action
+→ 每个 action 后立即 observe，再截图并记录时间边界
+→ 保存 runtime.json、input edges、样本、错误采集和录像
+```
+
+截图 I/O 会消耗真实时间，不是固定 200ms 的动作间隔。需要过程证据时，应使用契约允许的采样、短 wait 图片序列或 rAF 只读观察，不能把动作边界截图当作完整逐帧覆盖。录像用于审计和回放，模型实际判分仍依靠传入的状态与图片序列。
 
 主要证据：
 
@@ -684,7 +714,9 @@ uv run python scripts/run_folder_trajectory.py \
 - 每个候选模型使用不同 report ID 和对应游戏产物；
 - 所有模型复用同一份 `rubric_specification_file`；
 - 固定 judge/progress harness、超时、录像和评分协议；
-- 不根据某个模型的 UNKNOWN 临时修改规格；
+- 正式取证使用宿主 action 回放，不用现场 agent 的临场发挥替代；
+- 每个游戏产物独立生成并审查 plan，核对 plan/runtime 后再比分数；不要默认不同产物动作逐条相同；
+- 不根据某个模型的 UNKNOWN 临时修改规格或动作计划；
 - 规格确需修改时，发布新版本并对所有模型重跑。
 
 ---
@@ -770,19 +802,39 @@ source/specification 一致性
 
 ---
 
-## 10. 当前边界与实施建议
+## 10. action 回放链路质量审核
 
-1. **主评分继续用 scene/atomic，checkpoint_judge 只做可选第二套。**两者不要共享分数表或直接横比覆盖率。
+当前主路线的工程设计是扎实且适合作为正式取证方式的：
+
+- **动作受控**：封闭 action 类型，不允许任意 JS 驱动待测行为；
+- **计划可审**：build 与 review 分离，计划、插入和源文件均有冻结校验；
+- **执行可证**：记录真实 input edges、动作时间边界、观察、截图和错误采集；
+- **判分可核**：judge 的每条证据引用由宿主回查，不能凭文本虚构；
+- **回放不污染分数**：UI 重放冻结计划但不调用 LLM、不更新结果；
+- **失败分账明确**：动作获取失败、适配器错误、UNKNOWN 和真实游戏 FAIL 不混为一谈。
+
+仍有四个边界需要在结果解读时保留：
+
+1. 当前是 per-run plan replay，不是跨模型统一 golden action trace；动作计划不同会增加执行条件差异。
+2. 回放能重复输入，不能保证不同帧率、异步时序和随机性下每次游戏状态完全相同，必须看真实 runtime 而非只看动作文件。
+3. 动作边界截图和离散采样不等于连续全过程；证据不足应为 UNKNOWN，不能为了“回放成功”强行 PASS。
+4. UI 回放证明同一计划可再次执行，不等于原评分证据重新通过校验，也不会重新评分。
+
+---
+
+## 11. 当前边界与实施建议
+
+1. **主评分继续用 scene/atomic 的宿主 action 回放，checkpoint_judge 只做可选第二套。**两者不要共享分数表或直接横比覆盖率。
 2. **strict 保持默认。**advisory 的价值是保留真实 findings 同时不阻断，不是降低结构、引用或证据要求。
 3. **优先提升有效覆盖，而不是单纯追分。**先解决 SPEC_UNAVAILABLE、错误适配器和可修复 UNKNOWN。
 4. **不要用 UNKNOWN 反向改松标准。**先区分原标准歧义、拆分问题、执行路线问题和真实证据缺口。
-5. **固定规格做跨模型评估。**模型间重拆会把标准变化混入模型差异。
+5. **固定规格做跨模型评估。**模型间重拆会把标准变化混入模型差异；同时明示各产物的 action plan 是否一致。
 6. **旧文档仅作背景。**当前代码已经支持严格原始源码引用；`rubric_cp_v1` 的 harness 规则是 Codex 系列而非全部固定 Astra。执行时以本文和当前代码为准。
 7. **浏览器原生能力测试用真实窗口。**Pointer Lock 测试需要 headed Chromium 和明确的页面/iframe 焦点；不应通过伪造锁定状态让测试通过。
 
 ---
 
-## 11. 关键代码索引
+## 12. 关键代码索引
 
 | 内容 | 文件 |
 |---|---|
