@@ -555,16 +555,18 @@ coverage = 已判定父项数 / 原始父项总数
 
 因此，即使单次 run 都使用权重，两个路线的**判定粒度、证据协议和轨迹汇总都不同**，不能把轨迹总分当成同口径指标。
 
-### 6.4 当前审核发现的 checkpoint 限制
+### 6.4 checkpoint fusion 审核与修复
 
-带非空 plugin start 的组存在一个需要修复的 deterministic fusion 顺序问题：
+审核发现过非空 plugin start 的 deterministic fusion 状态错配：`checkpoint_judge` 通过 `before_agent` 在 LLM agent 开始前完成插件跳转，但 fusion 自己新开页面，每条 deterministic assertion 前还会再次 `page.goto`，因此检查的是 fresh-load 初始状态，却可能覆盖跳转后 LLM 的 PASS/FAIL。
 
-- `checkpoint_judge` 通过 `before_agent` 在 LLM agent 开始前完成插件跳转；
-- 但 `judge_run` 的 deterministic fusion 在 `before_agent` 之前执行；
-- fusion 自己新开页面，并且每条 deterministic assertion 前还会再次 `page.goto`；
-- 因而 fusion 实际检查 fresh-load 初始状态，却能通过最终融合覆盖跳转后 LLM 的 PASS/FAIL。
+当前修复策略（PR #79）是：
 
-**使用结论：**fresh-load 组没有这一跳转状态错配；带 plugin start 且存在 deterministic assertions 的组，在修复前不应把 deterministic fusion 结果当成 checkpoint 证据。稳妥的短期修复是对非空 start 的组显式禁用 fusion，长期再为每条断言接入同样的 checkpoint 准备和恢复，不能仅在 fusion 前跳一次，因为断言内 reload 仍会丢失起点。
+- `judge_run` 的 `enable_deterministic_fusion` 默认仍为 true，legacy 行为不变；
+- 非空 checkpoint start 显式关闭 fusion，防止初始页面证据污染 checkpoint 判定；
+- fresh-load checkpoint 组继续启用 fusion；
+- 主 scene/atomic action-replay 路线不受影响。
+
+如果未来要让 deterministic assertions 在 checkpoint 生效，必须让每条断言都执行相同的 checkpoint 准备和恢复，不能只在 fusion 前跳一次，因为断言内 reload 会丢失起点。修复前已经发布的相关历史结果，应按新旧 fusion 条件分账，不能静默改标为同口径。
 
 此外，checkpoint 的组提交、request、plugin、source 和 code 有完整性校验，但它并不等价于 atomic scene recovery 的全量运行证据哈希和逐 atom/case 证据模态校验。审计时应同时检查组判词、judge 目录、录像和 replay，不能只看 group JSON 的哈希存在。
 
