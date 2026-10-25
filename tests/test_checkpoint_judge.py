@@ -299,6 +299,17 @@ def test_no_binding_is_one_fresh_load_group(tmp_path, source):
     assert [r["scene_status"] for r in results] == ["PASS", "PASS"]
 
 
+def test_plugin_start_disables_fresh_page_fusion(tmp_path, source, bound, monkeypatch):
+    fake_hooks(monkeypatch)
+    calls = []
+
+    evaluate(tmp_path, source, fake_judge(calls), bound({"r1": "boss", "r2": None}))
+
+    assert [(call["model_id"], call["enable_deterministic_fusion"]) for call in calls] == [
+        ("g1-1", False), ("g2-1", True),
+    ]
+
+
 def test_jump_retries_once_then_commits_unknown_plugin(tmp_path, source, bound, monkeypatch):
     failure = StartFailed("arrival", "not ready", {"ready": False})
     hooks = fake_hooks(monkeypatch, [failure, failure])

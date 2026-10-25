@@ -348,11 +348,13 @@ async def _run_group(work: Path, group: dict, package: dict | None, *, number: i
                   "after_agent": resume_check_hook(package, start, record)} if start else {})
         try:
             async with _serve(root) as origin:
+                # Fresh-page assertions must not override judgments from a prepared checkpoint.
                 rows = await judge(
                     html_url=f"{origin}/{quote(entry, safe='/')}", criteria=group["criteria"], prompt=prompt,
                     model_id=model_id, screenshot_dir=work / "screenshots", sandbox_html_path=root / entry,
                     judge_harness_id=harness_id, on_step=step, timeout=timeout,
-                    provenance=provenance, record_video=record_video, **hooks,
+                    provenance=provenance, record_video=record_video,
+                    enable_deterministic_fusion=start is None, **hooks,
                 )
         except StartFailed as error:
             failures.append({
