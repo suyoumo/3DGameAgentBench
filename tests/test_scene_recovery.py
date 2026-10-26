@@ -272,6 +272,42 @@ def test_judgment_capacity_recovery_requires_complete_capture_and_never_reexecut
         validate_recovery(old, **options)
 
 
+@pytest.mark.parametrize("detail", [
+    "invalid_scene_attempt: shot: one scenario exceeds the judgment image budget",
+    "invalid_scene_attempt: split evaluation: more than 48 judgment images",
+])
+def test_judgment_image_budget_recovery_has_distinct_reason(captured, detail):
+    old, options = captured
+    (old / "cleanup.json").unlink()
+    runtime = json.loads((old / "runtime.json").read_text())
+    runtime[0]["cleanup_errors"] = []
+    write_json(old / "runtime.json", runtime)
+    write_json(old / "invalid.json", {"error": detail, "result_updated": False})
+    _, proof = validate_recovery(old, **options)
+    assert proof["reason"] == "complete capture; judgment input exceeded the image budget"
+
+
+@pytest.mark.parametrize("defect", ["execution", "cleanup"])
+def test_recovery_rejects_execution_errors_and_image_budget_with_cleanup_errors(captured, defect):
+    old, options = captured
+    detail = ("invalid_scene_attempt: shot failed during execution" if defect == "execution" else
+              "invalid_scene_attempt: shot: one scenario exceeds the judgment image budget")
+    if defect == "execution":
+        (old / "cleanup.json").unlink()
+        runtime = json.loads((old / "runtime.json").read_text())
+        runtime[0]["cleanup_errors"] = []
+        write_json(old / "runtime.json", runtime)
+    else:
+        cleanup = [{"operation": "context.close", "error": "RuntimeError: cleanup failed"}]
+        write_json(old / "cleanup.json", {"cleanup_errors": cleanup})
+        runtime = json.loads((old / "runtime.json").read_text())
+        runtime[0]["cleanup_errors"] = cleanup
+        write_json(old / "runtime.json", runtime)
+    write_json(old / "invalid.json", {"error": detail, "result_updated": False})
+    with pytest.raises(InvalidAttempt, match="recovery requires only post-capture"):
+        validate_recovery(old, **options)
+
+
 @pytest.mark.parametrize("defect", [None, "receipt", "running", "missing_image", "incomplete", "review", "rejected"])
 def test_interrupted_judgment_requires_receipt_and_complete_reviewed_capture(captured, tmp_path, monkeypatch, defect):
     old, options = captured
