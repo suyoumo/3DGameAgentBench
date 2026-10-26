@@ -61,8 +61,12 @@ def _validate_capture(source_attempt: Path, *, source: Path, entry: str, criteri
     detail = invalid.get("error", "")
     teardown = (isinstance(detail, str) and detail.startswith("invalid_scene_attempt: browser cleanup failed:")
                 and post_capture_timeouts_only(errors))
-    capacity = (isinstance(detail, str) and detail.startswith(
-        "invalid_scene_attempt: source/evidence bundle exceeds the model input character budget") and errors == [])
+    character_budget = (isinstance(detail, str) and detail.startswith(
+        "invalid_scene_attempt: source/evidence bundle exceeds the model input character budget"))
+    image_budget = (isinstance(detail, str) and detail.startswith("invalid_scene_attempt: ")
+                    and (detail.endswith(": one scenario exceeds the judgment image budget")
+                         or detail.endswith(": more than 48 judgment images")))
+    capacity = (character_budget or image_budget) and errors == []
     interrupted = False
     receipt = None
     if interruption_record is not None:
@@ -163,7 +167,8 @@ def _validate_capture(source_attempt: Path, *, source: Path, entry: str, criteri
                   "rubric_specification_sha256": specification_hash(spec),
                   "reason": ("completed capture selected for independent repeated judgment; old verdict is not ground truth" if completed else
                              "complete capture; judging worker stopped before a final verdict" if interrupted else
-                             "complete capture; judgment input exceeded the character budget" if capacity else
+                             "complete capture; judgment input exceeded the image budget" if image_budget else
+                             "complete capture; judgment input exceeded the character budget" if character_budget else
                              "complete capture; only post-capture browser/driver cleanup timed out"),
                   **({"interruption_record": receipt, "interruption_record_path": str(receipt_path),
                       "interruption_record_sha256": hashlib.sha256(receipt_bytes).hexdigest()} if interrupted else {}),

@@ -226,8 +226,10 @@ def load_group(work: Path, group: dict, harness_id: str) -> dict | None:
             raise ValueError("group checkpoint content integrity check failed")
         if record["format"] != GROUP_FORMAT:
             raise ValueError("unsupported group checkpoint format")
-        if ((record["key"], record["start"], record["items"], record["criteria_sha256"], record["judge_harness"])
-                != (key, group["start"], group["items"], _criteria_sha256(group), harness_id)):
+        if ((record["key"], record["start"], record["deterministic_fusion"], record["items"],
+             record["criteria_sha256"], record["judge_harness"])
+                != (key, group["start"], group["start"] is None, group["items"],
+                    _criteria_sha256(group), harness_id)):
             raise ValueError("checkpoint belongs to another group, criteria or judge harness")
         if record["status"] == "judged":
             rows, judge_dir = record["rows"], record["judge_dir"]
@@ -259,6 +261,7 @@ def save_group(work: Path, group: dict, harness_id: str, *, status: str, judge_d
                jump: dict | None = None) -> dict:
     record = {
         "format": GROUP_FORMAT, "key": group["key"], "start": group["start"], "items": group["items"],
+        "deterministic_fusion": group["start"] is None,
         "criteria_sha256": _criteria_sha256(group), "judge_harness": harness_id, "status": status,
         "judge_dir": judge_dir,
     }
@@ -354,6 +357,7 @@ async def _run_group(work: Path, group: dict, package: dict | None, *, number: i
                     model_id=model_id, screenshot_dir=work / "screenshots", sandbox_html_path=root / entry,
                     judge_harness_id=harness_id, on_step=step, timeout=timeout,
                     provenance=provenance, record_video=record_video,
+                    evidence_scope=(f"fresh_load_baseline_before_checkpoint:{start}" if start else "fresh_load"),
                     enable_deterministic_fusion=start is None, **hooks,
                 )
         except StartFailed as error:
@@ -405,6 +409,7 @@ async def _run_groups(work: Path, request: dict, package: dict | None, *, number
         checkpoint = json.loads((work / "checkpoint.json").read_text(encoding="utf-8"))
         summary = [{
             "key": group["key"], "start": group["start"], "items": group["items"],
+            "deterministic_fusion": group["start"] is None,
             "status": outcome["status"], "judge_dir": outcome["judge_dir"],
             "judge_model": (outcome.get("provenance") or {}).get("judge_model"),
             "judge_prompt_hash": (outcome.get("provenance") or {}).get("judge_prompt_hash"),

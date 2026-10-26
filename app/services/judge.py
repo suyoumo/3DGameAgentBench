@@ -740,7 +740,7 @@ def _normalise_criteria(criteria: list[dict]) -> list[dict]:
     return out
 
 
-def _build_evidence_brief(scene_info: dict) -> str:
+def _build_evidence_brief(scene_info: dict, evidence_scope: str = "fresh_load") -> str:
     """Compress the (potentially 100KB+) scene_info into a compact evidence brief that can be
     embedded directly in the judge prompt. This lets the judge evaluate from the brief without
     reading the huge scene_info.json — the main cause of the judge exhausting its context and
@@ -789,7 +789,14 @@ def _build_evidence_brief(scene_info: dict) -> str:
         "state_diff": _trim_state(scene_info.get("state_diff")),
         "self_advancing": _trim_state(scene_info.get("self_advancing")),
     }
-    return _json.dumps(brief, ensure_ascii=False)
+    scope_warning = ""
+    if evidence_scope.startswith("fresh_load_baseline_before_checkpoint:"):
+        scope_warning = (
+            "EVIDENCE SCOPE: The fresh-load scene_info and screenshots below are a baseline captured "
+            "before the checkpoint jump. They must not be used as post-checkpoint visual, interaction, "
+            "liveness, or timing evidence.\n"
+        )
+    return scope_warning + _json.dumps(brief, ensure_ascii=False)
 
 
 async def _run_deterministic_fusion(
@@ -1036,6 +1043,7 @@ async def judge_run(
     provenance: dict | None = None,
     record_video: bool = True,
     *, enable_deterministic_fusion: bool = True,
+    evidence_scope: str = "fresh_load",
     before_agent: Callable[[dict], Awaitable[dict | None]] | None = None,
     after_agent: Callable[[dict], Awaitable[dict | None]] | None = None,
 ) -> list[dict]:
@@ -1146,7 +1154,8 @@ async def judge_run(
         await _cleanup_browser(browser_proc, judge_dir)
         raise JudgeUnmeasurable("binary_missing", "No judge harness is configured")
     binary = harness.binary
-    judge_prompt = JUDGE_PROMPT.replace("./bt", browser_command).replace("<<EVIDENCE_BRIEF>>", _build_evidence_brief(scene_info))
+    judge_prompt = JUDGE_PROMPT.replace("./bt", browser_command).replace(
+        "<<EVIDENCE_BRIEF>>", _build_evidence_brief(scene_info, evidence_scope))
 
     # Provenance for the judge_results rows the caller will persist: which model and
     # which exact prompt produced this judgment.
