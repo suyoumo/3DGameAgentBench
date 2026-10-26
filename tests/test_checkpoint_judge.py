@@ -303,7 +303,7 @@ def test_plugin_start_disables_fresh_page_fusion(tmp_path, source, bound, monkey
     fake_hooks(monkeypatch)
     calls = []
 
-    evaluate(tmp_path, source, fake_judge(calls), bound({"r1": "boss", "r2": None}))
+    _, evidence = evaluate(tmp_path, source, fake_judge(calls), bound({"r1": "boss", "r2": None}))
 
     assert [(call["model_id"], call["enable_deterministic_fusion"]) for call in calls] == [
         ("g1-1", False), ("g2-1", True),
@@ -311,6 +311,13 @@ def test_plugin_start_disables_fresh_page_fusion(tmp_path, source, bound, monkey
     assert [(call["model_id"], call["evidence_scope"]) for call in calls] == [
         ("g1-1", "fresh_load_baseline_before_checkpoint:boss"), ("g2-1", "fresh_load"),
     ]
+    work = attempt(tmp_path)
+    assert [read(work / "groups" / f"{key}.json")["deterministic_fusion"] for key in ("g1", "g2")] == [
+        False, True,
+    ]
+    assert [group["deterministic_fusion"] for group in evidence["groups"]] == [False, True]
+    result = read(work / "result.json")
+    assert [group["deterministic_fusion"] for group in result["groups"]] == [False, True]
 
 
 def test_jump_retries_once_then_commits_unknown_plugin(tmp_path, source, bound, monkeypatch):
@@ -446,6 +453,18 @@ def test_jump_failed_group_content_tampering_is_stale(tmp_path, field):
         tampered["failures"][-1]["error"] = "changed"
     else:
         tampered["jump"]["arrival"]["ready"] = True
+    assert_group_stale(work, group, path, tampered)
+
+
+@pytest.mark.parametrize("tamper", ["missing", "mismatched"])
+def test_group_fusion_identity_is_stale_even_with_a_valid_fingerprint(tmp_path, tamper):
+    work, group, path, record = committed_group(tmp_path, "judged")
+    tampered = copy.deepcopy(record)
+    if tamper == "missing":
+        tampered.pop("deterministic_fusion", None)
+    else:
+        tampered["deterministic_fusion"] = False
+    tampered["content_sha256"] = checkpoint_judge._group_content_sha256(tampered)
     assert_group_stale(work, group, path, tampered)
 
 
