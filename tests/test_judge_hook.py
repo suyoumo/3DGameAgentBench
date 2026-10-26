@@ -96,6 +96,19 @@ def test_deterministic_fusion_can_be_disabled(tmp_path, monkeypatch):
     judge._run_deterministic_fusion.assert_not_awaited()
 
 
+def test_evidence_brief_marks_only_checkpoint_baseline_scope():
+    baseline = judge._build_evidence_brief(
+        {}, evidence_scope="fresh_load_baseline_before_checkpoint:boss")
+    fresh = judge._build_evidence_brief({}, evidence_scope="fresh_load")
+
+    assert baseline.startswith("EVIDENCE SCOPE:")
+    assert "fresh-load scene_info and screenshots" in baseline
+    assert "before the checkpoint jump" in baseline
+    assert "must not be used as post-checkpoint visual, interaction, liveness, or timing evidence" in baseline
+    assert not fresh.startswith("EVIDENCE SCOPE:")
+    assert "checkpoint jump" not in fresh
+
+
 def test_hook_runs_after_browser_and_before_agent(tmp_path, monkeypatch):
     order = []
     spawns, _, _ = fakes(monkeypatch, order)

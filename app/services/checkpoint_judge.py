@@ -354,6 +354,7 @@ async def _run_group(work: Path, group: dict, package: dict | None, *, number: i
                     model_id=model_id, screenshot_dir=work / "screenshots", sandbox_html_path=root / entry,
                     judge_harness_id=harness_id, on_step=step, timeout=timeout,
                     provenance=provenance, record_video=record_video,
+                    evidence_scope=(f"fresh_load_baseline_before_checkpoint:{start}" if start else "fresh_load"),
                     enable_deterministic_fusion=start is None, **hooks,
                 )
         except StartFailed as error:

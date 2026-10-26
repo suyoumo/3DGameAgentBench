@@ -308,6 +308,9 @@ def test_plugin_start_disables_fresh_page_fusion(tmp_path, source, bound, monkey
     assert [(call["model_id"], call["enable_deterministic_fusion"]) for call in calls] == [
         ("g1-1", False), ("g2-1", True),
     ]
+    assert [(call["model_id"], call["evidence_scope"]) for call in calls] == [
+        ("g1-1", "fresh_load_baseline_before_checkpoint:boss"), ("g2-1", "fresh_load"),
+    ]
 
 
 def test_jump_retries_once_then_commits_unknown_plugin(tmp_path, source, bound, monkeypatch):
