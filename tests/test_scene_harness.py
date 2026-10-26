@@ -291,6 +291,109 @@ def test_driver_records_actual_hold_dispatch_bounds_and_releases_after_failure()
     assert calls == [("down", "ArrowRight"), ("up", "ArrowRight")]
 
 
+def test_blur_requires_a_key_to_release_outside_the_game():
+    from app.services.scene_harness import Action
+    assert Action(kind="blur", key="Space").key == "Space"
+    with pytest.raises(ValueError, match="keyboard action needs key"):
+        Action(kind="blur")
+
+
+def make_blur_pages(lose_focus=True):
+    calls, closed = [], []
+    focused = {"game": True, "blank": False}
+    context = SimpleNamespace()
+
+    def front(name):
+        async def invoke():
+            for key in focused:
+                focused[key] = False
+            if name == "game" or lose_focus:
+                focused[name] = True
+            calls.append(("front", name))
+        return invoke
+
+    def observe(name):
+        async def invoke(expression):
+            calls.append(("observe", name))
+            return {"has_focus": focused[name],
+                    "visibility": "visible" if focused[name] else "hidden"}
+        return invoke
+
+    def wait(name):
+        async def invoke(expression, **kwargs):
+            calls.append(("wait_focus", name))
+            if not lose_focus:
+                raise TimeoutError("simulated focus timeout")
+        return invoke
+
+    async def new_cdp_session(target):
+        name = "blank" if target is getattr(context, "blank", None) else "game"
+
+        async def send(method, params):
+            assert method == "Emulation.setFocusEmulationEnabled"
+            calls.append(("focus_emulation", name, params["enabled"]))
+
+        async def detach():
+            calls.append(("detach", name))
+
+        return SimpleNamespace(send=send, detach=detach)
+
+    context.new_cdp_session = new_cdp_session
+
+    async def game_up(key):
+        calls.append(("up", "game", key))
+
+    async def blank_up(key):
+        calls.append(("up", "blank", key))
+
+    async def close():
+        closed.append(True)
+        calls.append(("close", "blank"))
+
+    async def new_page():
+        context.blank = SimpleNamespace(keyboard=SimpleNamespace(up=blank_up),
+                                       bring_to_front=front("blank"),
+                                       evaluate=observe("blank"),
+                                       wait_for_function=wait("blank"), close=close)
+        calls.append(("new_page", "blank"))
+        return context.blank
+
+    context.new_page = new_page
+    page = SimpleNamespace(context=context, keyboard=SimpleNamespace(up=game_up),
+                           bring_to_front=front("game"), evaluate=observe("game"),
+                           wait_for_function=wait("game"))
+    return page, context, calls, focused, closed
+
+
+def test_blur_releases_key_on_temporary_page_and_restores_game_focus():
+    from app.services.scene_harness import Action, perform_action
+    page, context, calls, focused, closed = make_blur_pages()
+    record = {"input_edges": []}
+    asyncio.run(perform_action(page, Action(kind="blur", key="Space"), record=record))
+    assert ("up", "blank", "Space") in calls
+    assert ("up", "game", "Space") not in calls
+    assert calls.index(("front", "blank")) < calls.index(("up", "blank", "Space")) < calls.index(("front", "game"))
+    assert closed == [True] and focused["game"] is True
+    assert record["focus_cycle"]["game_focus"] == {"has_focus": False, "visibility": "hidden"}
+    assert record["focus_cycle"]["temporary_focus"]["has_focus"] is True
+    assert record["focus_cycle"]["returned_focus"]["has_focus"] is True
+    assert record["focus_cycle"]["key_released_on"] == "temporary_blank_page"
+    assert record["focus_cycle"]["initial_focus"]["has_focus"] is True
+    assert record["focus_cycle"]["focus_emulation_enabled"] is False
+    assert ("focus_emulation", "game", False) in calls
+    assert ("focus_emulation", "blank", False) in calls
+    assert not [call for call in calls if call[0] == "focus_emulation" and call[2] is not False]
+
+
+def test_blur_rejects_missing_focus_transition_and_cleans_up():
+    from app.services.scene_harness import Action, perform_action
+    page, context, calls, focused, closed = make_blur_pages(lose_focus=False)
+    with pytest.raises(InvalidAttempt, match="focus"):
+        asyncio.run(perform_action(page, Action(kind="blur", key="Shift"), record={"input_edges": []}))
+    assert not [call for call in calls if call[0] == "up"]
+    assert closed == [True] and focused["game"] is True
+
+
 @pytest.mark.parametrize("failure", [None, "http", "unchanged_origin", "initialization"])
 def test_reload_uses_native_navigation_and_boot_readiness(failure):
     from app.services.scene_harness import Action, PAGE_CLOCK_JS, perform_action
