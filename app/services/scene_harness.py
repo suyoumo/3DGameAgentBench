@@ -74,11 +74,11 @@ class Action(StrictModel):
 
     @model_validator(mode="after")
     def allowed(self):
-        if self.kind not in {"press", "hold", "click", "move", "wait", "key_down", "key_up", "mouse_down", "mouse_up", "wheel", "reload"}:
+        if self.kind not in {"press", "hold", "click", "move", "wait", "key_down", "key_up", "mouse_down", "mouse_up", "wheel", "reload", "blur"}:
             raise ValueError("test actions must be browser inputs, never arbitrary JS")
         if not all(math.isfinite(v) and 0 <= v <= 10000 for v in (self.x, self.y)):
             raise ValueError("invalid mouse position")
-        if self.kind in {"press", "hold", "key_down", "key_up"} and not self.key:
+        if self.kind in {"press", "hold", "key_down", "key_up", "blur"} and not self.key:
             raise ValueError("keyboard action needs key")
         if self.until_js is not None and (self.kind not in {"hold", "wait"} or self.ms <= 0):
             raise ValueError("until_js needs a hold/wait action with a positive timeout")
@@ -253,7 +253,7 @@ For each scenario specify goal, tests, forbidden interventions, source_evidence,
 depends_on (earlier scenario IDs), boot_js (read-only boolean readiness), prepare_js (one
 expression calling your bridge), ready_js (read-only boolean precondition), observe_js
 (read-only expression with concrete useful state), and actions. Actions are ONLY press,
-hold, click, move, wait, key_down, key_up, mouse_down, mouse_up, wheel, reload, with key/x/y/ms/
+hold, click, move, wait, key_down, key_up, mouse_down, mouse_up, wheel, reload, blur, with key/x/y/ms/
 button(left,right,middle)/dx/dy. Driver screenshots and observations are captured
 before preparation, after preparation and after EVERY action. Video, when enabled, is
 archived for replay; raw video is never supplied to the models. See driver_contract for
@@ -506,7 +506,8 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
                 "driver_contract": {
                     "transport": "Each scenario defaults to transport=http. Use transport=file only when the frozen criterion actually tests direct file:// opening; the host opens the disposable game entry by file URI without changing browser security flags or falling back to HTTP/assets. A successful HTTP run alone cannot prove file:// compatibility. Runtime records the transport and navigation URL. reload retains this transport. Original source evidence remains distinct from runtime navigation.",
                     "assets": "Serve the declared source root. Missing /assets/* URLs fall back only to the assets directory beside this checkpoint entry; existing root files take precedence. No assets are downloaded or substituted and no source files are changed. The runtime archives this policy in asset-serving.json.",
-                    "ms": "Only hold and wait consume ms. click/press/move/key_down/key_up/mouse_down/mouse_up/wheel/reload ignore ms, even when the schema default is 200.",
+                    "ms": "Only hold and wait consume ms. click/press/move/key_down/key_up/mouse_down/mouse_up/wheel/reload/blur ignore ms, even when the schema default is 200.",
+                    "blur": "blur requires key and native browser focus transitions (on macOS use headed Chromium, not a headless substitute). It disables Playwright's forced focus emulation using CDP, creates a temporary about:blank page in the same context, brings it to front, waits for and verifies actual game focus loss, releases that key on the temporary page, restores the game, and records focus_cycle with actual document.hasFocus/visibility. The game never receives this keyup. No synthetic blur event is dispatched. A missing focus transition or failed restoration invalidates the attempt, never a game FAIL.",
                     "acquisition": "hold/wait may use until_js, a read-only boolean predicate on original live state. ms is then the maximum acquisition timeout, not a fixed duration. The host polls at most every 50 ms plus observation overhead, records condition_wait checks, and releases a held key immediately after satisfaction without a screenshot in between. Predicates must not write state or invoke tested behavior. A timeout invalidates the attempt; predicate satisfaction alone never proves a rubric result or rendered visibility. Inspect native state and captured images separately.",
                     "reload": "The explicit reload action calls Playwright page.reload(wait_until='load'), then waits for the scenario's read-only boot_js. It never repeats prepare_js or ready_js. The inert additive bridge is served again from the disposable game copy. Native navigation and initialization are bracketed in actions[].navigation, including old/new page clocks; the document timeOrigin must change. The same Page's pageerror collection continues across reload. F5/Ctrl+R key presses are not substitutes for reload in headless Chromium.",
                     "input_budget": "The complete prompt including source, request, plan and runtime must fit 950000 characters. Return compact direct observations of contract-relevant live fields, avoiding repeated full mesh/model dumps. Plan sampling without weakening the contract. Already captured evidence and screenshots must not be trimmed to fit; unresolved continuous coverage remains UNKNOWN.",
@@ -910,6 +911,56 @@ async def perform_action(page, action: Action, *, timing=None, record=None, wait
     elif action.kind in {"key_down", "key_up"}:
         method = page.keyboard.down if action.kind == "key_down" else page.keyboard.up
         await dispatch(action.kind, lambda: method(action.key))
+    elif action.kind == "blur":
+        async def focus_cycle():
+            expression = "() => ({has_focus: document.hasFocus(), visibility: document.visibilityState})"
+
+            async def observe_focus(target, expected):
+                state = await target.evaluate(expression)
+                if state["has_focus"] is not expected:
+                    try:
+                        await target.wait_for_function(
+                            f"document.hasFocus() === {str(expected).lower()}",
+                            polling=100, timeout=5000)
+                    except Exception as error:
+                        raise InvalidAttempt(f"blur timed out waiting for focus={expected}") from error
+                    state = await target.evaluate(expression)
+                if state["has_focus"] is not expected:
+                    raise InvalidAttempt(f"blur expected focus={expected}, got {state}")
+                return state
+
+            evidence = {"key_released_on": "temporary_blank_page",
+                        "focus_emulation_enabled": False}
+            if record is not None:
+                record["focus_cycle"] = evidence
+            session = await page.context.new_cdp_session(page)
+            try:
+                await session.send("Emulation.setFocusEmulationEnabled", {"enabled": False})
+                evidence["initial_focus"] = await observe_focus(page, True)
+                temporary = await page.context.new_page()
+                temporary_session = None
+                try:
+                    temporary_session = await page.context.new_cdp_session(temporary)
+                    await temporary_session.send("Emulation.setFocusEmulationEnabled", {"enabled": False})
+                    await temporary.bring_to_front()
+                    evidence["game_focus"] = await observe_focus(page, False)
+                    evidence["temporary_focus"] = await observe_focus(temporary, True)
+                    await temporary.keyboard.up(action.key)
+                    await page.bring_to_front()
+                    evidence["returned_focus"] = await observe_focus(page, True)
+                finally:
+                    if temporary_session is not None:
+                        await temporary_session.detach()
+                    await page.bring_to_front()
+                    await temporary.close()
+            finally:
+                await session.detach()
+            return evidence
+
+        if record is not None:
+            record["focus_cycle"] = await dispatch("blur", focus_cycle)
+        else:
+            await focus_cycle()
     elif action.kind in {"mouse_down", "mouse_up"}:
         await dispatch("move", lambda: page.mouse.move(action.x, action.y))
         method = page.mouse.down if action.kind == "mouse_down" else page.mouse.up

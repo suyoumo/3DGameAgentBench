@@ -140,6 +140,10 @@ identity and phase and inspect the actual result separately.
 hold releases its key before the event observation and screenshot. If rendered evidence
 is required DURING a held input, use key_down, a frame-spanning wait, and key_up so the
 owner collects actual images while the key is down. Intermediate samples have no images.
+For a lost-keyup/focus-loss check, use blur with the same held key. blur brings a
+temporary blank page to the front, releases that key there, then restores the game;
+it never sends that keyup to the game. Observe actual focus and post-return behavior.
+Do not replace this with a synthetic blur event or a key_up delivered to the game.
 Apply these same rules when generating and independently reviewing the plan.
 """
 
