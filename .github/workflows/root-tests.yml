@@ -47,3 +47,20 @@ jobs:
           python -m pytest tests/test_scene_acquisition.py
           -k 'plan_image_budget or oversized_later_scenario'
           -q
+      # mining-gate 是纯标准库工具，不依赖项目依赖，但需要独立的工作目录：
+      # 它的包名是 gate_tests（不是 tests），否则会和仓库根的 tests/ 撞名。
+      - name: Run mining-gate acceptance verifier tests
+        working-directory: docs/eval-methodology/mining-gate
+        run: python -m unittest discover -s gate_tests -t . -v
+      - name: Verify mining-gate CLI wiring
+        working-directory: docs/eval-methodology/mining-gate
+        run: |
+          python mining_gate.py audit --help > /dev/null
+          python mining_gate.py stage1 --help > /dev/null
+          python mining_gate.py stage2 --help > /dev/null
+      - name: Assert mining-gate has no machine-specific paths
+        run: |
+          if grep -rn "/Users/" docs/eval-methodology/mining-gate --include='*.py'; then
+            echo "::error::mining-gate must not hardcode local absolute paths"
+            exit 1
+          fi
