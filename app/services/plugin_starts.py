@@ -7,6 +7,7 @@ from pathlib import Path
 
 from app.services import start_mapping
 from app.services.progress_plugin import fingerprint
+from app.services.scoring import JudgeUnmeasurable
 from app.services.scene_harness import digest_files
 
 log = logging.getLogger(__name__)
@@ -45,8 +46,9 @@ async def acquire_plugin_starts(*, source: Path, entry: str, items: list[dict], 
             binding = start_mapping.load_start_binding(path, source_dir=source, package=package, items=items)
         except Exception as error:
             log.warning("Start mapping failed for %s: %s", entry, error)
-            await step(f"评分项起点映射失败，全部评分项从头加载：{error}")
-            return None, {**record, "status": "mapping_failed", "error": f"{type(error).__name__}: {error}"}
+            await step(f"评分项起点映射失败：{error}")
+            return None, {**record, "status": "mapping_failed", "error": f"{type(error).__name__}: {error}",
+                          "error_kind": error.kind if isinstance(error, JudgeUnmeasurable) else None}
     record.update(status="applied" if package is not None else "no_checkpoints",
                   binding_id=binding["binding_id"], binding_file=str(path), reused_binding=reused)
     await step(f"进度插件 {record['status']}：{job_id}")

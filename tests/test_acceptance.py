@@ -89,18 +89,18 @@ def test_specification_is_required_by_atomic_and_refused_without_it(tmp_path):
                  rubric_spec=specification())
 
 
-def test_unsupported_combination_is_refused_and_never_substituted(tmp_path):
+def test_atomic_plugin_requires_explicit_frozen_inputs_and_never_substitutes(tmp_path):
     with pytest.raises(ValueError) as error:
         prepared(tmp_path, manifest={"variants": ["atomic_plugin"]})
-    assert "checkpoint_judge rejects rubric_specification" in str(error.value)
-    assert "never" in driver.UNSUPPORTED_COMBINATIONS[0]["reason"].lower() or \
-        "not supported" in str(error.value) or "will not silently substitute" in str(error.value)
+    assert "rubric_specification_file is required" in str(error.value)
+    assert driver.VARIANTS["atomic_plugin"]["scoring_mode"] == "scene_harness"
+    assert driver.DEFAULTS["variants"] == ["legacy", "atomic", "checkpoint_fresh", "checkpoint_bound"]
 
 
 def test_manifest_records_the_honest_matrix(tmp_path):
     data = prepared(tmp_path, manifest={"variants": ["legacy", "checkpoint_fresh"]})
     assert data["variant_modes"] == {"legacy": "legacy", "checkpoint_fresh": "checkpoint_judge"}
-    assert {row["name"] for row in data["unsupported_combinations"]} == {"atomic_plugin"}
+    assert data["unsupported_combinations"] == []
 
 
 # ---------------------------------------------------------------- payloads
@@ -198,6 +198,105 @@ def test_binding_is_only_valid_for_the_bound_variant(tmp_path):
         prepared(tmp_path, manifest={"variants": ["checkpoint_bound"],
                                      "checkpoint_binding": {"job_id": "a", "attempt_id": "attempt-1",
                                                             "source_sha256": "x"}})
+
+
+def atomic_plugin_input(tmp_path, monkeypatch, *, policies=None, variants=None):
+    root = game(tmp_path)
+    job_id, _ = plugin_job(tmp_path, root, monkeypatch)
+    policy = {"atom_id": "r1.a1", "case_id": "default", "requires_native_transition": True}
+    (tmp_path / "policies.json").write_text(json.dumps(policies if policies is not None else [policy]))
+    path = files(tmp_path, manifest={"variants": variants or ["atomic_plugin"],
+                                  "rubric_specification_file": "spec.json",
+                                  "atomic_case_policies_file": "policies.json",
+                                  "checkpoint_binding": {"job_id": job_id, "attempt_id": "attempt-1"}},
+                 rubrics={"task_prompt": PROMPT, "rubrics": specification()["input"]["rubrics"]},
+                 rubric_spec=specification())
+    return path
+
+
+def test_atomic_plugin_payload_uses_the_api_binding_and_keeps_other_variants_separate(tmp_path, monkeypatch):
+    data = driver.prepare(atomic_plugin_input(tmp_path, monkeypatch,
+                                             variants=["atomic", "atomic_plugin", "checkpoint_bound"]))
+    payload = driver.submission_payload(data, "atomic_plugin", "test")
+    assert payload["scoring_mode"] == "scene_harness" and payload["scene_harness"] is True
+    assert payload["rubric_specification"] == data["rubric_specification"]
+    assert payload["checkpoint_bindings"]["index.html"] == {
+        **data["checkpoint_binding"], "case_policies": data["atomic_case_policies"]}
+    assert not set(payload) & set(driver.RETIRED_KEYS)
+    assert "checkpoint_bindings" not in driver.submission_payload(data, "atomic", "test")
+    assert "case_policies" not in driver.submission_payload(data, "checkpoint_bound", "test")[
+        "checkpoint_bindings"]["index.html"]
+    assert driver.recorded(data)["atomic_case_policies_sha256"] == driver.specification_hash(
+        data["atomic_case_policies"])
+
+
+@pytest.mark.parametrize("policies", [[], [{"atom_id": "other", "case_id": "default"}],
+                                      [{"atom_id": "r1.a1", "case_id": "default"}] * 2])
+def test_atomic_plugin_requires_exact_full_case_policies(tmp_path, monkeypatch, policies):
+    with pytest.raises(ValueError, match="frozen cases|duplicate atomic case"):
+        driver.prepare(atomic_plugin_input(tmp_path, monkeypatch, policies=policies))
+
+
+def test_atomic_plugin_refuses_missing_and_unused_policy_files(tmp_path, monkeypatch):
+    path = atomic_plugin_input(tmp_path, monkeypatch)
+    raw = json.loads(path.read_text())
+    raw.pop("atomic_case_policies_file")
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match="atomic_case_policies_file is required"):
+        driver.prepare(path)
+    raw["atomic_case_policies_file"] = "policies.json"
+    raw["variants"] = ["atomic"]
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match="only used by atomic_plugin"):
+        driver.prepare(path)
+
+
+def test_policy_and_original_history_bytes_are_resume_fingerprints(tmp_path, monkeypatch):
+    history = tmp_path / "original-history.json"
+    history.write_text('{"native_pages": 2}')
+    policy = {"atom_id": "r1.a1", "case_id": "default", "requires_native_transition": True,
+              "history_refs": [{"path": history.name, "sha256": driver.digest(history)}]}
+    path = atomic_plugin_input(tmp_path, monkeypatch, policies=[policy])
+    data = driver.prepare(path)
+    assert data["input_hashes"][str(history)] == driver.digest(history)
+    assert data["input_hashes"][str(tmp_path / "policies.json")] == driver.digest(tmp_path / "policies.json")
+    assert data["atomic_case_policies"][0]["history_refs"][0]["path"] == str(history)
+    previous = driver.recorded(data)
+    driver.check_resume(previous, driver.prepare(path))
+    history.write_text('{"native_pages": 3}')
+    with pytest.raises(ValueError, match="original history hash mismatch"):
+        driver.prepare(path)
+    policy["history_refs"][0]["sha256"] = driver.digest(history)
+    (tmp_path / "policies.json").write_text(json.dumps([policy]))
+    with pytest.raises(ValueError, match="Resume fingerprint mismatch"):
+        driver.check_resume(previous, driver.prepare(path))
+
+
+def test_atomic_plugin_caps_and_completed_http_identity(tmp_path, monkeypatch):
+    data = driver.prepare(atomic_plugin_input(tmp_path, monkeypatch))
+    with pytest.raises(RuntimeError, match="CheckpointBinding.case_policies"):
+        driver.check_capabilities(probe(openapi()), ["atomic_plugin"])
+    document = openapi()
+    document["components"]["schemas"]["CheckpointBinding"] = {"properties": {"case_policies": {}}}
+    driver.check_capabilities(probe(document), ["atomic_plugin"])
+    metrics = {"scoring_mode": "scene_harness", "checkpoint_binding": {
+        **data["checkpoint_binding"], "case_policies": data["atomic_case_policies"]},
+        "scene_evidence": {"rubric_specification_sha256": data["rubric_specification_sha256"],
+                           "atomic_plugin": {"binding_id": "bound", "plugin_job": data["checkpoint_binding"]["job_id"],
+                                             "plugin_attempt": "attempt-1",
+                                             "plugin_id": data["checkpoint_binding_identity"]["plugin_id"],
+                                             "source_sha256": data["checkpoint_binding_identity"]["plugin_source_sha256"],
+                                             "policies_sha256": data["atomic_case_policies_sha256"],
+                                             "specification_sha256": data["rubric_specification_sha256"]}}}
+    terminal = task("completed", metrics=metrics, spec_hash=data["rubric_specification_sha256"])
+    calls, client = journal(lambda request: httpx.Response(200, json=terminal))
+    row = driver.plan_rows(data, "atomic-bound")[0]
+    (tmp_path / "tasks").mkdir()
+    driver.run_one(client, data, row, [row], tmp_path, sleep=lambda _: None)
+    assert [call for call in calls if call[0] == "POST"] == [("POST", "/api/folder-eval")]
+    assert row["binding_applied"] and row["checkpoint_binding_id"] == "bound"
+    metrics["scene_evidence"]["atomic_plugin"]["policies_sha256"] = "wrong"
+    assert "policy hash" in driver.check_task(data, row, terminal)
 
 
 # ---------------------------------------------------------------- capability probe

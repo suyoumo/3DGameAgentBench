@@ -10,7 +10,7 @@ module does not import the scoring, fusion or judge code, so it cannot arrive at
 number than the run it describes. What it does compute is coverage, flip rates and set equality
 over those published rows.
 
-The four variants belong to three trajectory families (legacy / scene / checkpoint). Coverage and
+The four defaults and optional atomic_plugin belong to three families (legacy / scene / checkpoint). Coverage and
 stability are reported per variant. The two scenery families compute their aggregate differently,
 so the report puts them side by side and labels them non-comparable; it never pools them into one
 figure and never ranks models.
@@ -43,7 +43,7 @@ LEGACY_CAUSE = "unreported"  # the legacy judge publishes no cause axis at all
 ALL_CAUSES = (*CHECKPOINT_CAUSES, "unreported")
 
 # Families whose item/aggregate definitions match. Only these may be compared with each other.
-FAMILIES = {"legacy": "legacy", "atomic": "scene", "checkpoint_fresh": "checkpoint",
+FAMILIES = {"legacy": "legacy", "atomic": "scene", "atomic_plugin": "scene", "checkpoint_fresh": "checkpoint",
             "checkpoint_bound": "checkpoint"}
 FAMILY_NOTE = {
     "legacy": "legacy: parent rubrics only, score = passed/judged.",
@@ -99,7 +99,7 @@ def item_record(item_id: str, parent: str, rows: list[dict], family: str, status
 def run_items(run: dict, variant: str) -> dict[str, dict]:
     """Item rows from the diagnostics each evaluator already published. Nothing is inferred."""
     family = FAMILIES[variant]
-    atomic = variant == "atomic"
+    atomic = variant in {"atomic", "atomic_plugin"}
     items: dict[str, dict] = {}
     for result in run.get("judge_results") or []:
         fusion = result.get("fusion") or {}
@@ -113,6 +113,9 @@ def run_items(run: dict, variant: str) -> dict[str, dict]:
                 groups.setdefault(row.get("atom_id") or row["id"], []).append(row)
             for item_id, group in groups.items():
                 items[item_id] = item_record(item_id, parent, group, family)
+                if variant == "atomic_plugin":
+                    # Preserve the published case diagnostics and evidence links; never synthesize a grade.
+                    items[item_id]["cases"] = group
         else:
             # checkpoint_judge publishes exactly one diagnostic per parent criterion.
             for row in rows:
@@ -177,7 +180,7 @@ def integrity(row: dict, task: dict, manifest: dict, metrics: dict) -> tuple[lis
     if mode != row["scoring_mode"]:
         problems.append(f"scoring_mode {mode!r} differs from the planned {row['scoring_mode']!r}")
     published_spec = task.get("rubric_specification_sha256")
-    if row["variant"] == "atomic":
+    if row["variant"] in {"atomic", "atomic_plugin"}:
         if published_spec != manifest.get("rubric_specification_sha256"):
             problems.append(f"specification hash {published_spec!r} differs from "
                             f"{manifest.get('rubric_specification_sha256')!r}")
@@ -186,21 +189,35 @@ def integrity(row: dict, task: dict, manifest: dict, metrics: dict) -> tuple[lis
     elif published_spec is not None:
         problems.append(f"server recorded a frozen specification ({published_spec}) for a rubric-level variant")
     binding = metrics.get("checkpoint_binding")
-    if row["variant"] == "checkpoint_bound":
+    if row["variant"] in {"checkpoint_bound", "atomic_plugin"}:
         planned = manifest.get("checkpoint_binding") or {}
         if not isinstance(binding, dict) or binding.get("job_id") != planned.get("job_id"):
             problems.append("checkpoint binding job differs from the planned plugin job")
         elif binding.get("attempt_id") != planned.get("attempt_id"):
             problems.append("checkpoint binding attempt differs from the planned attempt")
-        evidence = (metrics.get("checkpoint_evidence") or {}).get("start_binding") or {}
+        evidence = ((metrics.get("scene_evidence") or {}).get("atomic_plugin") or {}
+                    if row["variant"] == "atomic_plugin" else
+                    (metrics.get("checkpoint_evidence") or {}).get("start_binding") or {})
         if not evidence:
             problems.append("the bound run published no start binding")
         else:
             for key, want in (("plugin_job", planned.get("job_id")), ("plugin_attempt", planned.get("attempt_id"))):
                 if evidence.get(key) != want:
                     problems.append(f"published start binding {key} {evidence.get(key)!r} differs from {want!r}")
+        if row["variant"] == "atomic_plugin":
+            if not isinstance(binding, dict) or binding.get("case_policies") != manifest.get("atomic_case_policies"):
+                problems.append("atomic case policies differ from the frozen host policies")
+            for key, want in (("policies_sha256", manifest.get("atomic_case_policies_sha256")),
+                              ("specification_sha256", manifest.get("rubric_specification_sha256")),
+                              ("plugin_id", (manifest.get("checkpoint_binding_identity") or {}).get("plugin_id"))):
+                if evidence.get(key) != want:
+                    problems.append(f"published atomic plugin {key} differs from the frozen binding")
+            expected_source = (manifest.get("checkpoint_binding_identity") or {}).get("plugin_source_sha256")
+            if expected_source is not None and evidence.get("source_sha256") != expected_source:
+                problems.append("published atomic plugin source differs from the frozen game snapshot")
         # The checkpoint tally is the server's own; re-deriving it from the published rows must agree.
-        evidence_unknown = (metrics.get("checkpoint_evidence") or {}).get("unknown_causes")
+        evidence_unknown = ((metrics.get("checkpoint_evidence") or {}).get("unknown_causes")
+                            if row["variant"] == "checkpoint_bound" else None)
         if isinstance(evidence_unknown, dict):
             derived = {cause: 0 for cause in CHECKPOINT_CAUSES}
             for result in (task.get("runs") or [{}])[0].get("judge_results") or []:
@@ -226,6 +243,8 @@ def run_summary(row: dict, task: dict | None, manifest: dict, weights: dict[str,
     run = (task.get("runs") or [{}])[0]
     metrics = run.get("metrics") or {}
     evidence = metrics.get("checkpoint_evidence") or {}
+    atomic_plugin = (metrics.get("scene_evidence") or {}).get("atomic_plugin") or {}
+    start_binding = atomic_plugin if row["variant"] == "atomic_plugin" else evidence.get("start_binding") or {}
     summary = {"order": row["order"], "variant": row["variant"], "repeat": row["repeat"],
                "family": FAMILIES[row["variant"]], "scoring_mode": row["scoring_mode"],
                "task_id": row.get("task_id"), "run_id": run.get("id", row.get("run_id")),
@@ -233,10 +252,11 @@ def run_summary(row: dict, task: dict | None, manifest: dict, weights: dict[str,
                "score": run.get("score"), "included": reason is None, "excluded_reason": reason,
                "scoring_mode_recorded": metrics.get("scoring_mode"),
                "rubric_specification_sha256": task.get("rubric_specification_sha256"),
-               "binding_id": (evidence.get("start_binding") or {}).get("binding_id"),
+               "binding_id": start_binding.get("binding_id"),
                "binding_job": (metrics.get("checkpoint_binding") or {}).get("job_id"),
                "binding_attempt": (metrics.get("checkpoint_binding") or {}).get("attempt_id"),
-               "binding_applied": bool((evidence.get("start_binding") or {}).get("binding_id")),
+               "binding_applied": bool(start_binding.get("binding_id")),
+               "atomic_plugin": atomic_plugin if row["variant"] == "atomic_plugin" else None,
                "starts": sorted({group.get("start") for group in evidence.get("groups") or []},
                                 key=lambda start: (start is not None, start or "")),
                "elapsed_s": row.get("elapsed_s"),
@@ -246,8 +266,19 @@ def run_summary(row: dict, task: dict | None, manifest: dict, weights: dict[str,
         return summary
     summary["integrity_problems"], summary["integrity_notes"] = integrity(row, task, manifest, metrics)
     expected = set((manifest.get("expected_item_ids") or {}).get(
-        "atoms" if row["variant"] == "atomic" else "rubrics") or [])
+        "atoms" if row["variant"] in {"atomic", "atomic_plugin"} else "rubrics") or [])
     summary["items"] = run_items(run, row["variant"])
+    if row["variant"] == "atomic_plugin":
+        selected = {(item.get("atom_id"), item.get("case_id")): item.get("start")
+                    for item in atomic_plugin.get("case_starts") or []}
+        for item in summary["items"].values():
+            item["selected_case_starts"] = [{"case_id": case.get("case_id"),
+                                             "start": selected.get((case.get("atom_id"), case.get("case_id")))}
+                                            for case in item["cases"]]
+            item["starts"] = sorted({case["start"] for case in item["selected_case_starts"]},
+                                    key=lambda start: (start is not None, start or ""))
+        summary["starts"] = sorted({start for item in summary["items"].values() for start in item["starts"]},
+                                   key=lambda start: (start is not None, start or ""))
     summary["coverage"] = coverage(summary["items"], expected, weights)
     return summary
 
@@ -328,7 +359,8 @@ def variant_summary(variant: str, rows: list[dict], summaries: list[dict], expec
         "unknown_by_cause_mean": {cause: mean(c["unknown_by_cause"][cause] for c in covers) or 0
                                   for cause in ALL_CAUSES},
         "blocked_adapter_mean": mean(c["blocked_adapter"] for c in covers),
-        "binding_applied": [summary["binding_applied"] for summary in included if variant == "checkpoint_bound"],
+        "binding_applied": [summary["binding_applied"] for summary in included
+                            if variant in {"checkpoint_bound", "atomic_plugin"}],
         "binding_ids": sorted({summary["binding_id"] for summary in included if summary["binding_id"]}),
         "starts": sorted({start for summary in included for start in summary["starts"]},
                          key=lambda start: (start is not None, start or "")),
@@ -382,7 +414,8 @@ def build_report(manifest: dict, rows: list[dict], tasks: dict, *, report_id: st
     summaries = [run_summary(row, tasks.get(row.get("task_id") or ""), manifest, weights) for row in rows]
     summary_by_variant = {variant: variant_summary(
         variant, rows, summaries,
-        set((manifest.get("expected_item_ids") or {}).get("atoms" if variant == "atomic" else "rubrics") or []))
+        set((manifest.get("expected_item_ids") or {}).get(
+            "atoms" if variant in {"atomic", "atomic_plugin"} else "rubrics") or []))
         for variant in variants}
     completed = [summary for summary in summaries if summary["included"]]
     families = {}
@@ -396,6 +429,7 @@ def build_report(manifest: dict, rows: list[dict], tasks: dict, *, report_id: st
         "rubric_specification_sha256": manifest.get("rubric_specification_sha256"),
         "rubric_specification_harness": manifest.get("rubric_specification_harness"),
         "checkpoint_binding_identity": manifest.get("checkpoint_binding_identity"),
+        "atomic_case_policies_sha256": manifest.get("atomic_case_policies_sha256"),
         "unsupported_combinations": manifest.get("unsupported_combinations") or [],
         "planned": len(rows), "completed": len(completed), "excluded": len(rows) - len(completed),
         "completion": {
@@ -405,6 +439,7 @@ def build_report(manifest: dict, rows: list[dict], tasks: dict, *, report_id: st
                                       "completed": summary_by_variant[variant]["completed"]}
                             for variant in variants},
             "binding_applied": summary_by_variant.get("checkpoint_bound", {}).get("binding_applied") or [],
+            "atomic_plugin_binding_applied": summary_by_variant.get("atomic_plugin", {}).get("binding_applied") or [],
             "integrity_problems": sum(len(summary_by_variant[variant]["integrity_problems"]) for variant in variants),
         },
         "families": {family: members for family, members in families.items()},
@@ -414,6 +449,12 @@ def build_report(manifest: dict, rows: list[dict], tasks: dict, *, report_id: st
             [summary for summary in completed if summary["variant"] == "checkpoint_fresh"],
             [summary for summary in completed if summary["variant"] == "checkpoint_bound"])
         if {"checkpoint_fresh", "checkpoint_bound"} <= set(variants) else {"available": False},
+        "atomic_plugin_effect": plugin_effect(
+            [summary for summary in completed if summary["variant"] == "atomic"],
+            [summary for summary in completed if summary["variant"] == "atomic_plugin"])
+        if ({"atomic", "atomic_plugin"} <= set(variants)
+            and not any(summary["integrity_problems"] for summary in completed
+                        if summary["variant"] in {"atomic", "atomic_plugin"})) else {"available": False},
         "runs": [{key: value for key, value in summary.items() if key != "items"} for summary in summaries],
         "items": {str(summary["order"]): summary["items"] for summary in summaries if summary["included"]},
     }
@@ -553,6 +594,23 @@ def render_markdown(report: dict) -> str:
             lines += ["", *table(["Item", "Start (bound)", "Fresh", "Bound", "Moved"],
                                  [[item["id"], cell(item["start"]), item["off"], item["on"],
                                    "yes" if item["moved"] else ""] for item in effect["rows"]])]
+
+    atomic_effect = report.get("atomic_plugin_effect") or {}
+    if any(v["variant"] == "atomic_plugin" for v in report["variants"]):
+        lines += ["", "### Atomic plugin (frozen atom cases)", "",
+                  f"- Host policy hash: `{report.get('atomic_case_policies_sha256') or '—'}`",
+                  f"- Binding recorded: {completion.get('atomic_plugin_binding_applied') or []}",
+                  "A recorded binding identifies the selected package; it does not prove a jump ran or a rubric passed."]
+        lines += ["", *table(["Run", "Binding", "Selected starts", "Invoked scenes"],
+                              [[str(run["order"]), cell(run["binding_id"]), start_text(run["starts"]),
+                                str(sum(bool(scene.get("invoked")) for scene in
+                                        (run.get("atomic_plugin") or {}).get("captured_scenes") or []))]
+                               for run in report["runs"] if run["variant"] == "atomic_plugin" and run["included"]])]
+        if atomic_effect.get("available"):
+            lines += [f"- UNKNOWN(native_reach) atoms that became judged: {atomic_effect['moved']}",
+                      f"- Atoms that regressed from judged to unjudged: {atomic_effect['regressed']}"]
+        else:
+            lines += ["No atomic/plugin effect estimate: both `atomic` and `atomic_plugin` must complete."]
 
     lines += ["", "## 6. Not directly comparable", "",
               *[f"- {FAMILY_NOTE[family]}" for family in report["families"]], "",

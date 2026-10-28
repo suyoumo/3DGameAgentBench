@@ -11,6 +11,7 @@ spec.loader.exec_module(report)
 JOB = "0f0f0f0f-1111-2222-3333-444444444444"
 ATTEMPT = "attempt-1"
 MODES = {"legacy": "legacy", "atomic": "scene_harness",
+         "atomic_plugin": "scene_harness",
          "checkpoint_fresh": "checkpoint_judge", "checkpoint_bound": "checkpoint_judge"}
 CRITERIA = [{"id": "r1", "weight": 3}, {"id": "r2", "weight": 1}]
 START_BINDING = {"binding_id": "b1", "plugin_job": JOB, "plugin_attempt": ATTEMPT}
@@ -212,6 +213,74 @@ def test_atomic_items_are_the_atoms_and_checkpoint_items_are_the_parents():
     checkpoint = report.run_items({"judge_results": [
         result("r1", diagnostic("r1", "PASS"))]}, "checkpoint_fresh")
     assert sorted(checkpoint) == ["r1"]
+
+
+def atomic_plugin_sample():
+    manifest, rows, tasks = sample(("atomic",))
+    manifest["variants"] = ["atomic", "atomic_plugin"]
+    manifest["unsupported_combinations"] = []
+    policies = [{"atom_id": "r1.a1", "case_id": "default", "requires_native_transition": True},
+                {"atom_id": "r2.a1", "case_id": "default", "allowed_controls": ["near-target"]}]
+    manifest["atomic_case_policies"] = policies
+    manifest["atomic_case_policies_sha256"] = "p" * 64
+    manifest["checkpoint_binding_identity"]["plugin_id"] = "plugin-version"
+    judge = [result("r1", {**diagnostic("r1.a1/default", "PASS", atomic=True), "atom_id": "r1.a1",
+                           "case_id": "default", "evidence_refs": [{"event": 3}]}),
+             result("r2", {**diagnostic("r2.a1/default", "PASS", atomic=True), "atom_id": "r2.a1",
+                           "case_id": "default", "evidence_refs": [{"event": 5}]})]
+    plugin = {**START_BINDING, "plugin_id": "plugin-version", "policies_sha256": "p" * 64,
+              "specification_sha256": "s" * 64,
+              "case_starts": [{"atom_id": "r1.a1", "case_id": "default", "start": None},
+                              {"atom_id": "r2.a1", "case_id": "default", "start": "near-target"}],
+              "captured_scenes": [{"scenario_id": "s1", "start": None, "invoked": False},
+                                  {"scenario_id": "s2", "start": "near-target", "invoked": True}]}
+    metrics = {"scoring_mode": "scene_harness", "checkpoint_binding": {
+        "job_id": JOB, "attempt_id": ATTEMPT, "case_policies": policies},
+        "scene_evidence": {"rubric_specification_sha256": "s" * 64, "atomic_plugin": plugin}}
+    tasks["t2"] = published_task(judge, score=0.42, metrics=metrics, spec_hash="s" * 64)
+    rows.append({**rows[0], "order": 2, "variant": "atomic_plugin", "task_id": "t2"})
+    return manifest, rows, tasks
+
+
+def test_atomic_plugin_reports_original_atoms_cases_and_real_binding():
+    manifest, rows, tasks = atomic_plugin_sample()
+    document = report.build_report(manifest, rows, tasks, report_id="atomic", source="test")
+    assert document["families"] == {"scene": ["atomic", "atomic_plugin"]}
+    assert document["comparable_within"] == {"scene": ["atomic", "atomic_plugin"]}
+    bound = document["runs"][1]
+    assert bound["score"] == 0.42 and bound["binding_id"] == "b1" and bound["binding_applied"]
+    assert bound["starts"] == [None, "near-target"] and not bound["integrity_problems"]
+    assert bound["coverage"]["items_judged"] == 2
+    item = document["items"]["2"]["r2.a1"]
+    assert item["cases"][0]["evidence_refs"] == [{"event": 5}]
+    assert item["selected_case_starts"] == [{"case_id": "default", "start": "near-target"}]
+    assert document["atomic_plugin_effect"]["moved"] == 1
+    assert document["plugin_effect"] == {"available": False}
+    text = report.render_markdown(document)
+    assert "Atomic plugin (frozen atom cases)" in text and "Invoked scenes" in text
+    assert "does not prove a jump ran or a rubric passed" in text
+
+
+def test_atomic_plugin_reports_missing_or_wrong_policies_and_binding():
+    manifest, rows, tasks = atomic_plugin_sample()
+    metrics = tasks["t2"]["runs"][0]["metrics"]
+    metrics["scene_evidence"]["atomic_plugin"]["policies_sha256"] = "wrong"
+    metrics["checkpoint_binding"]["case_policies"] = []
+    document = report.build_report(manifest, rows, tasks, report_id="atomic", source="test")
+    problems = document["runs"][1]["integrity_problems"]
+    assert any("policy" in p or "policies" in p for p in problems)
+    metrics["scene_evidence"].pop("atomic_plugin")
+    document = report.build_report(manifest, rows, tasks, report_id="atomic", source="test")
+    assert "the bound run published no start binding" in document["runs"][1]["integrity_problems"]
+
+
+def test_atomic_plugin_keeps_multiple_case_grades_in_one_atom():
+    rows = [{"id": "a/case-1", "atom_id": "a", "case_id": "case-1", "status": "PASS"},
+            {"id": "a/case-2", "atom_id": "a", "case_id": "case-2", "status": "UNKNOWN",
+             "unknown_reason": "unknown_prerequisite"}]
+    items = report.run_items({"judge_results": [result("r1", *rows)]}, "atomic_plugin")
+    assert list(items) == ["a"] and items["a"]["status"] == "UNKNOWN"
+    assert items["a"]["cases"] == rows
 
 
 # ---------------------------------------------------------------- coverage

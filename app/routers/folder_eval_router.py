@@ -12,6 +12,7 @@ from app.models import EvalTask, ModelRun
 from app.routers.eval_router import _rejudge_in_background, _task_to_response
 from app.schemas import CriterionSchema, EvalTaskResponse
 from app.services.folder_eval import MAX_BYTES, folder_root, scan_folder, snapshot, web_files
+from app.services.atomic_plugin import AtomicCaseStartPolicy, validate_case_policies
 from app.services.rubric_specification import validate_rubric_specification
 from app.services.rubric_decomposition import DecompositionRequest, decompose_rubrics
 from sqlalchemy import select
@@ -40,6 +41,7 @@ class CheckpointBinding(BaseModel):
 
     job_id: str
     attempt_id: str
+    case_policies: list[AtomicCaseStartPolicy] | None = None
 
     @field_validator("job_id", "attempt_id")
     @classmethod
@@ -94,8 +96,8 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
         req.scene_harness = True
     scoring_mode = req.scoring_mode or ("scene_harness" if req.scene_harness else "legacy")
     req.scoring_mode = scoring_mode
-    if req.checkpoint_bindings and scoring_mode != "checkpoint_judge":
-        raise HTTPException(400, "checkpoint_bindings require scoring_mode=checkpoint_judge")
+    if req.checkpoint_bindings and scoring_mode not in {"checkpoint_judge", "scene_harness"}:
+        raise HTTPException(400, "checkpoint_bindings require checkpoint_judge or frozen scene_harness")
     if unknown := set(req.checkpoint_bindings) - set(req.entries):
         raise HTTPException(400, f"Checkpoint bindings contain unselected entries: {sorted(unknown)}")
     specification = None
@@ -114,6 +116,19 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
                 req.rubric_specification, [c.model_dump() for c in req.criteria], prompt=req.prompt)
         except (ValueError, TypeError) as error:
             raise HTTPException(400, str(error)) from error
+    if req.checkpoint_bindings:
+        if scoring_mode == "scene_harness":
+            if specification is None:
+                raise HTTPException(400, "Atomic plugin bindings require a frozen rubric specification")
+            for binding in req.checkpoint_bindings.values():
+                if binding.case_policies is None:
+                    raise HTTPException(400, "Atomic plugin bindings require explicit policies for every case")
+                try:
+                    validate_case_policies(specification, binding.case_policies)
+                except (ValueError, TypeError) as error:
+                    raise HTTPException(400, str(error)) from error
+        elif any(binding.case_policies is not None for binding in req.checkpoint_bindings.values()):
+            raise HTTPException(400, "Atomic case policies require frozen scene_harness mode")
     if req.judge_harness not in HARNESS_PRESETS and not (req.scene_harness and req.judge_harness == "codex+gpt-6.1-sol"):
         raise HTTPException(400, "Unknown judge harness")
     if req.scene_harness and req.judge_harness != "codex+gpt-6.1-sol" and HARNESS_PRESETS[req.judge_harness]["binary"] != "codex":
@@ -159,7 +174,9 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
                            status="completed", metrics_json={
                                "imported": True, "source_root": str(root), "scene_harness": req.scene_harness,
                                "scoring_mode": scoring_mode,
-                               "checkpoint_binding": binding.model_dump() if binding else None,
+                               "checkpoint_binding": (binding.model_dump(
+                                   exclude={"case_policies"} if binding.case_policies is None else set())
+                                   if binding else None),
                            })
             db.add(run)
             await db.flush()

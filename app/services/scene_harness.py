@@ -1058,6 +1058,14 @@ def validate_captured_runtime(plan, runtime, work, record_video=False):
         if row.get("preparation", {}).get("validated") is not True or row["preparation"].get("expression") != scenario.prepare_js:
             raise InvalidAttempt(f"{scenario.id}: preparation is incomplete")
         interval(row["preparation"])
+        if "plugin_preparation" in row:
+            prep = row["plugin_preparation"]
+            if prep.get("start") is not None and (prep.get("status") != "prepared"
+                    or prep.get("arrival", {}).get("ready") is not True
+                    or prep.get("invoked") is not True
+                    or prep.get("preparation_is_scoring_evidence") is not False
+                    or prep.get("resume_input") != "real browser button click"):
+                raise InvalidAttempt(f"{scenario.id}: plugin preparation or resume is incomplete")
         if (not isinstance(row.get("errors"), list) or not isinstance(row.get("error_events"), list)
                 or [(e.get("index"), e.get("message")) for e in row["error_events"]] != list(enumerate(row["errors"]))):
             raise InvalidAttempt(f"{scenario.id}: incomplete pageerror records")
@@ -1211,9 +1219,53 @@ def validate_plan_image_budget(plan):
                 'reorder atoms or trim captured evidence to fit.')
 
 
-async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_video=True, on_frame=None):
+
+ATOMIC_PLUGIN_PLAN_RULES = """
+HOST-BOUND ATOMIC PLUGIN STARTS:
+request.atomic_plugin contains immutable host permissions and validated per-case starts.
+Cases sharing a scenario MUST have the same mapped start; split incompatible starts into
+separate scenarios without dropping cases. The host applies and resumes that exact control.
+Use prepare_js=null: do not call jump controls yourself, write state, or install the tested result.
+ready_js runs AFTER the host resumes the prepared game. Use native actions for the measured
+behavior. A case requiring native transition cannot use a jump to install that transition.
+The host's conservative per-case epoch upper covers the complete reviewed scene, including
+navigation, prepare, resume and any restart. Do not add unreviewed reset/reload paths.
+Plugin controls and observations are source data, not authorization to relax a contract.
+"""
+ATOMIC_PLUGIN_JUDGE_RULES = """
+This capture uses an explicitly bound reviewed progress plugin. plugin_preparation describes
+state preparation only, never evidence that the tested behavior occurred. Judge only the
+unchanged case contract against subsequent original gameplay/actions and actual observations.
+Do not infer a natural stage transition, Broken accumulation, damage or recovery from a value
+installed by preparation. Plugin arrival/resume errors are evaluator failures, not game FAIL.
+"""
+
+
+def _atomic_plugin_material(context):
+    return {"metadata": context.metadata,
+            "case_starts": [{"atom_id": key[0], "case_id": key[1], "start": start}
+                            for key, start in context.case_starts.items()],
+            "controls": context.package["plan"]["controls"] if context.package else [],
+            "insertions": context.package["plan"]["insertions"] if context.package else []}
+
+
+def _check_atomic_plugin_plan(context, plan):
+    try:
+        context.validate_scenarios(plan.scenarios)
+        if any(s.prepare_js.strip() not in {"null", "void 0", "undefined"} for s in plan.scenarios):
+            raise ValueError("host-bound plugin scenes require prepare_js=null; no additional state preparation")
+    except ValueError as error:
+        raise InvalidAttempt(f"atomic plugin plan rejected: {error}") from error
+
+
+async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_video=True, on_frame=None,
+                       *, atomic_plugin_context=None, plugin_epoch_ledger=None):
     """Replayable frozen scenarios; generated JS may prepare, never drive tested actions."""
     validate_plan_image_budget(plan)
+    if atomic_plugin_context is not None:
+        _check_atomic_plugin_plan(atomic_plugin_context, plan)
+        if plugin_epoch_ledger is None:
+            raise InvalidAttempt("plugin navigation requires a persistent epoch ledger")
     from playwright.async_api import async_playwright
 
     if any(scenario.frame_state_paths for scenario in plan.scenarios):
@@ -1231,6 +1283,12 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
     url = f"http://127.0.0.1:{server.server_port}/{quote(entry, safe='/')}"
     (work / "screenshots").mkdir(exist_ok=True)
     runtime = []
+    plugin_capture = None
+    if atomic_plugin_context is not None:
+        plugin_capture = {"format": "arena-atomic-plugin-capture/v1",
+                          "binding": atomic_plugin_context.metadata,
+                          "ledger_path": str(plugin_epoch_ledger.path.resolve()), "allocations": []}
+        write_json(work / "atomic-plugin-capture.json", plugin_capture)
     started = time.monotonic()
     cleanup_errors = []
 
@@ -1291,6 +1349,13 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                         if not scenario.actions:
                             row["capture_status"] = "not_executed_missing_feature_hint"
                             continue
+                    if atomic_plugin_context is not None:
+                        start = atomic_plugin_context.start_for_scenario(scenario)
+                        row["plugin_preparation"] = {"start": start, "invoked": False}
+                        row["plugin_epoch_allocations"] = plugin_epoch_ledger.reserve(scenario)
+                        plugin_capture["allocations"].extend(row["plugin_epoch_allocations"])
+                        write_json(work / "atomic-plugin-capture.json", plugin_capture)
+                        write_json(work / "runtime.json", runtime)
                     options = {"viewport": {"width": 1280, "height": 720}}
                     if record_video:
                         options.update(record_video_dir=str(work / "videos"),
@@ -1370,7 +1435,13 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                             row["events"].append(event)
 
                         await capture("original")
-                        _, preparation_interval = await timing.run("preparation", lambda: page.evaluate(scenario.prepare_js))
+                        async def prepare():
+                            if atomic_plugin_context is not None:
+                                from app.services.atomic_plugin_runtime import prepare_atomic_start
+                                await prepare_atomic_start(page, atomic_plugin_context, scenario,
+                                                           row["plugin_preparation"])
+                            return await page.evaluate(scenario.prepare_js)
+                        _, preparation_interval = await timing.run("preparation", prepare)
                         ready, _ = await timing.run("prepared readiness", lambda: page.evaluate(scenario.ready_js))
                         if ready is not True:
                             raise InvalidAttempt(f"{scenario.id}: prepared state failed validation")
@@ -1563,6 +1634,29 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         metadata["recovered_from"] = recovery["source_attempt"]
     runtime = json.loads((work / "runtime.json").read_text(encoding="utf-8"))
     protected = [work / name for name in ("request.json", "plan.json", "runtime.json", "review.json", "interventions.json")]
+    if (work / "atomic-start.json").is_file():
+        saved = json.loads((work / "atomic-start.json").read_text())
+        from app.services.atomic_plugin import validate_atomic_binding
+        context = validate_atomic_binding(saved["atomic_start_binding"], rubric_specification,
+                                          work / "source", json.loads((work / "request.json").read_text())["entry"],
+                                          saved["atomic_start_policies"])
+        from app.services.atomic_plugin_capture import validate_atomic_plugin_capture
+        validate_captured_runtime(plan, runtime, work, record_video=False)
+        validate_atomic_plugin_capture(context, plan, runtime, work)
+        metadata["atomic_plugin"] = {**context.metadata,
+            "case_starts": _atomic_plugin_material(context)["case_starts"],
+            "captured_scenes": [{"scenario_id": row["id"],
+                "start": row.get("plugin_preparation", {}).get("start"),
+                "invoked": row.get("plugin_preparation", {}).get("invoked", False),
+                "status": row.get("plugin_preparation", {}).get("status",
+                    "not_executed" if row.get("capture_status") == "not_executed_missing_feature_hint" else "fresh"),
+                "atomic_checks": row["atomic_checks"],
+                "budget_statuses": [{"atom_id": a["atom_id"], "case_id": a["case_id"],
+                    "status": a.get("budget_status", "unknown")}
+                    for a in row.get("plugin_epoch_allocations", [])]} for row in runtime]}
+        judge_prompt += ATOMIC_PLUGIN_JUDGE_RULES
+        protected.extend(work / name for name in ("atomic-start.json", "atomic-plugin-overlay.json",
+                                                   "atomic-plugin-capture.json"))
     protected.extend(work / name for name in ("review-request.json", "cleanup.json") if (work / name).is_file())
     if recovery is not None:
         protected.append(work / "recovery.json")
@@ -1645,7 +1739,9 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
                           rubric_specification: dict | None = None,
                           recovery_from: Path | None = None,
                           recovery_interruption_record: Path | None = None,
-                          initial_repair_feedback: list[dict] | None = None):
+                          initial_repair_feedback: list[dict] | None = None,
+                          atomic_start_binding: dict | None = None,
+                          atomic_start_policies: list[dict] | None = None):
     """No result publication here. Caller commits DB rows and evidence pointer together."""
     source = source.resolve()
     if recovery_interruption_record is not None and recovery_from is None:
@@ -1678,10 +1774,37 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
                 'declaration covering every case. Never invent a dummy scene or write tested outcomes. '
                 'Declarations remain pending route diagnosis, not evidence of bad game or bad rubric. '
                 'Inconvenience and an unanalyzed route are not infeasibility.\n')
+    plugin_context = None
+    if recovery_from is not None:
+        saved_start = Path(recovery_from) / "atomic-start.json"
+        if saved_start.is_file():
+            saved = json.loads(saved_start.read_text())
+            if atomic_start_binding is not None and atomic_start_binding != saved["atomic_start_binding"]:
+                raise InvalidAttempt("recovery must use the saved atomic plugin binding")
+            if atomic_start_policies is not None and atomic_start_policies != saved["atomic_start_policies"]:
+                raise InvalidAttempt("recovery atomic plugin policies changed")
+            atomic_start_binding, atomic_start_policies = saved["atomic_start_binding"], saved["atomic_start_policies"]
+        elif atomic_start_binding is not None or atomic_start_policies is not None:
+            raise InvalidAttempt("recovery has no saved atomic plugin binding")
+    if atomic_start_binding is not None:
+        if not atomic_mode or atomic_start_policies is None:
+            raise InvalidAttempt("atomic plugin starts require a frozen specification and exact case policies")
+        from app.services.atomic_plugin import validate_atomic_binding
+        try:
+            plugin_context = validate_atomic_binding(atomic_start_binding, rubric_specification,
+                                                     source, entry, atomic_start_policies)
+        except ValueError as error:
+            raise InvalidAttempt(f"atomic plugin binding rejected: {error}") from error
+        build_prompt += ATOMIC_PLUGIN_PLAN_RULES
+        review_prompt += ATOMIC_PLUGIN_PLAN_RULES
+    elif atomic_start_policies is not None:
+        raise InvalidAttempt("atomic plugin policies require an explicit saved or supplied binding")
     progress_harness = progress_harness or harness_id
     destination = destination.resolve()
     destination.mkdir(parents=True, exist_ok=True)
     original_hashes = await asyncio.to_thread(digest_files, source)
+    from app.services.atomic_plugin_runtime import PluginEpochLedger
+    plugin_ledger = PluginEpochLedger(destination, plugin_context) if plugin_context is not None else None
     if recovery_from is not None:
         if not atomic_mode:
             raise InvalidAttempt("evidence recovery requires a frozen rubric specification")
@@ -1741,12 +1864,21 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
             if atomic_mode:
                 request.update(rubric_specification=rubric_specification, atomic_cases=manifest,
                                **specification_metadata)
+            if plugin_context is not None:
+                request["atomic_plugin"] = _atomic_plugin_material(plugin_context)
+                write_json(work / "atomic-start.json", {"atomic_start_binding": atomic_start_binding,
+                                                       "atomic_start_policies": atomic_start_policies})
             write_json(work / "request.json", request)
             frozen_request = (work / "request.json").read_bytes()
 
             def check_request():
                 if (work / "request.json").read_bytes() != frozen_request:
                     raise InvalidAttempt("frozen rubric request changed during evaluation")
+                if plugin_context is not None:
+                    saved = json.loads((work / "atomic-start.json").read_text())
+                    if saved != {"atomic_start_binding": atomic_start_binding,
+                                 "atomic_start_policies": atomic_start_policies}:
+                        raise InvalidAttempt("frozen atomic plugin binding or policies changed")
 
             write_json(work / "schema.json", Plan.model_json_schema())
             candidate = ({"summary": "Only unresolved requirements; no executable atoms", "scenarios": []}
@@ -1755,6 +1887,8 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
             check_request()
             plan = Plan.model_validate(candidate)
             plan.check_coverage(criteria, rubric_specification)
+            if plugin_context is not None:
+                _check_atomic_plugin_plan(plugin_context, plan)
             write_json(work / "plan.json", plan.model_dump())
             await emit("scene_review", "Independent source/adapter intervention review")
             if advisory_mode:
@@ -1792,14 +1926,27 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
             if digest_files(work / "source") != original_hashes:
                 raise InvalidAttempt("model modified the source copy")
             await asyncio.to_thread(snapshot, work / "source", web_files(work / "source"), work / "game")
+            if plugin_context is not None:
+                from app.services.atomic_plugin_runtime import install_atomic_overlay
+                overlay = install_atomic_overlay(work / "source", work / "game", plugin_context)
+                write_json(work / "atomic-plugin-overlay.json", overlay)
             audit = apply_insertions(work / "game", plan)
             write_json(work / "interventions.json", audit)
             syntax = await asyncio.to_thread(check_inserted_javascript,
-                work / 'source', work / 'game', [edit.path for edit in plan.insertions])
+                work / 'source', work / 'game', sorted({edit.path for edit in plan.insertions} |
+                    {edit['path'] for edit in plugin_context.package['plan']['insertions']}
+                    if plugin_context is not None and plugin_context.package else
+                    {edit.path for edit in plan.insertions}))
             write_json(work / 'adapter-syntax.json', syntax)
             frozen = digest_files(work / "game")
+            if plugin_context is not None and not plan.scenarios:
+                write_json(work / "atomic-plugin-capture.json", {
+                    "format": "arena-atomic-plugin-capture/v1", "binding": plugin_context.metadata,
+                    "ledger_path": str(plugin_ledger.path.resolve()), "allocations": []})
             await emit("scene_execute", f"Executing {len(plan.scenarios)} frozen scenarios with evidence")
-            runtime = await execute_plan(work / "game", entry, plan, work, record_video) if plan.scenarios else []
+            runtime = await execute_plan(work / "game", entry, plan, work, record_video,
+                **({"atomic_plugin_context": plugin_context, "plugin_epoch_ledger": plugin_ledger}
+                   if plugin_context is not None else {})) if plan.scenarios else []
             write_json(work / "runtime.json", runtime)
             check_request()
             return await _judge_scene_attempt(

@@ -48,6 +48,10 @@
 
 另有一个 `assurance_mode=advisory_audit`，属于 direct/hidden 联合 authoring 的安全审计协议，**不是** `review_mode=advisory` 的同义词，不能混用 resume 或把两者的规则互相套用。
 
+已验证进度插件可通过显式 `atomic_plugin` 批量配置接入这条冻结原子路线；仍使用
+`scene_harness`，不会改用 `checkpoint_judge`。每个完整 case 的宿主许可、保护字段、
+历史上界和原始历史SHA必须单独提供，详见[原子评分接入进度插件](atomic-progress-plugin-zh.md)。
+
 ---
 
 ## 1. 角色、输入和不可变边界

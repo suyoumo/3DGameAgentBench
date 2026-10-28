@@ -15,6 +15,7 @@ from app.services.progress_plugin import fingerprint
 from app.services.rubric_decomposition.schema import DecompositionRequest
 from app.services.rubric_specification import specification_hash, validate_rubric_specification
 from app.services.scene_harness import StrictModel, digest_files, invoke_json, write_json
+from app.services.scoring import JudgeUnmeasurable
 
 DEFAULT_HARNESS = "codex+gpt-5.6-sol"
 FORMAT = "arena-start-binding/v1"
@@ -60,6 +61,27 @@ def atom_items(spec: dict) -> list[dict]:
                 f"Input or trigger: {contract['input_or_trigger']}",
                 f"Expected: {contract['expected']}"))
             items.append({"id": atom["id"], "kind": "atom", "criterion_id": row["criterion_id"], "text": text})
+    return items
+
+
+def case_items(spec: dict) -> list[dict]:
+    """Map each frozen case independently, retaining its entire unchanged contract."""
+    spec = validate_rubric_specification(spec)
+    from app.services.atomic_scene import atomic_cases
+
+    items = []
+    for row in atomic_cases(spec):
+        atom = row["atom"]
+        contract = atom["contract"]
+        text = "\n".join((
+            f"Observable: {atom['template']['observable']}",
+            f"Case: {row['case_text'] if row['case_text'] is not None else 'default'}",
+            "Full frozen contract: " + json.dumps(contract, ensure_ascii=False, sort_keys=True),
+        ))
+        items.append({"id": f"{row['atom_id']}/{row['case_id']}", "kind": "case",
+                      "criterion_id": row["criterion_id"], "atom_id": row["atom_id"],
+                      "case_id": row["case_id"], "case_text": row["case_text"],
+                      "contract_sha256": specification_hash(contract), "text": text})
     return items
 
 
@@ -226,6 +248,8 @@ async def map_starts(job_id: str, items: list[dict], *, attempt_id: str | None,
             except Exception as error:
                 detail = f"{type(error).__name__}: {error}"
                 write_json(attempt / "invalid.json", {"error": detail})
+                if isinstance(error, JudgeUnmeasurable) and not error.retryable:
+                    raise
                 feedback.append(detail)
                 continue
             break
