@@ -11,6 +11,7 @@
 | [SOTA harness](../../scripts/sota_eval/README.md) | 唯一可执行实现位于 `scripts/sota_eval/`：包含产物索引、rubric 提取、匿名化、烟雾测试、实机评审会话、复核、审计、汇总和缺陷挖掘。数据源与输出路径均可通过 CLI 或环境变量配置。`harness/` 只保留迁移说明，不再复制实现代码。 |
 | [examples/](examples/) | 完整样例：`T122.rubric.json`（rubric 输入）→ `T122.review.json`（初审输出）→ `T122.verify.json`（对抗复核输出）；另附 `T155.review.json`（初审样例） |
 | [live-evidence/](live-evidence/) | **实机取证增强**（2026-10 四模型横评沉淀）：可信输入替代合成事件、注入式进度控制（末段 3 秒可达）、无 `__arena_state` 时的 DOM HUD 对账、无头 SwiftShader + 画布导出兜底；含 serve.mjs / lib.mjs 与三个题型工作样例，及配套判定口径修订（双口径呈报、环境门排除、时序机制降档）。与 [3DGameAgentBench_DataSet 评估方法学/live-evidence/](https://github.com/suyoumo/3DGameAgentBench_DataSet/tree/main/评估方法学/live-evidence) 双仓同步维护 |
+| [mining-gate/](mining-gate/) | **挖掘评分点验收验证器**：`audit` 体检评分点有效性（找出末轮覆盖率不足、分数不可信的题）、`stage1` 结构预检（would_fail 引文会拿到真实文件里核对）、`stage2` 统计验收（末轮计数判定：opus5.5 与 opus5 中至少 2 个 ≤0.65）。纯标准库，50 个 unittest。规则见 [rubric-mined-acceptance-pipeline-zh.md](../rubric-mined-acceptance-pipeline-zh.md) 与 [mining-acceptance-rule-zh.md](../mining-acceptance-rule-zh.md) |
 
 ## 一页速览
 
