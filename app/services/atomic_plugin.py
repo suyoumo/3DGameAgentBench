@@ -158,8 +158,9 @@ class AtomicPluginContext:
                  "native_epoch_upper": policy.native_epoch_upper,
                  "native_navigation_lower": navigation_lower,
                  "budget_status": "known" if known else "unknown",
-                 "budget_within_limit": True if known and
-                     policy.prior_epoch_upper + policy.native_epoch_upper <= 5 else None,
+                 "budget_within_limit": (
+                     None if not known
+                     else policy.prior_epoch_upper + policy.native_epoch_upper <= 5),
                  "history_refs": policy.history_refs})
         return rows
 

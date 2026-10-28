@@ -25,6 +25,14 @@ def scenario(*, actions=(), case_ids=("case-1",)):
     }]}).scenarios[0]
 
 
+def test_known_budget_over_the_limit_reports_false_not_unknown(bound):
+    """A known upper that is already over five is a definite False, never an unknown None."""
+    ctx = context(bound, prior_epoch_upper=2, native_epoch_upper=4)
+    assert ctx.budget_for_scenario(scenario())[0]["budget_within_limit"] is False
+    with pytest.raises(ValueError, match="across assigned scenes"):
+        ctx.validate_scenarios([scenario()])
+
+
 def test_fresh_known_exhausted_case_cannot_start_navigation(bound):
     ctx = context(bound, prior_epoch_upper=5, native_epoch_upper=1)
     with pytest.raises(ValueError, match="exceeds five"):
