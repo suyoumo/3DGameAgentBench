@@ -114,7 +114,7 @@ true/false/missing、父项聚合与 missing 计分留待后续讨论，没有�
 随后按用户重跑三款游戏的请求，使用 `codex+gpt-5.6-sol` 完成旧实验同一批18条评分点的真实调用。
 9组输入全部产生通过格式及引用校验的结果，合计59个原子；5组发生自动重试，总计14次模型调用。
 输出仍出现独立性质合并、从上下文增添要求、弱化要求、前提假定待测能力成立和容差混用。
-[本次检查及完整结果](../../sandbox/rubric-decomposition-three-games-20261001/review.md)保留具体位置。
+本次检查及完整结果见本地 `sandbox/rubric-decomposition-three-games-20261001/review.md`（不入库）保留具体位置。
 软件检查通过不代表拆分语义正确；本次单次编译也不证明重复稳定性。未运行游戏或更新分数。
 
 ### 2.0 检查
@@ -131,5 +131,5 @@ true/false/missing、父项聚合与 missing 计分留待后续讨论，没有�
 地下挽歌CP4在3次尝试后仍被拒绝，没有发布新结果。共18次生成、16次复核调用。
 Boss文字/时长、猫咖额外1.5秒、枪战重演合并与清除要求的具体问题在保存结果中得到改善，
 但复核也可能从上下文引入新要求，实际库存与HUD显示的区分仍有遗漏。
-详见[重跑检查](../../sandbox/rubric-decomposition-three-games-20261001-v2/audit.md)。
+详见本地 `sandbox/rubric-decomposition-three-games-20261001-v2/audit.md`（不入库）。
 因此不能把复核通过等同于语义正确，也不能据此宣称自动拆分已稳定。
