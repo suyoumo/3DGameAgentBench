@@ -130,7 +130,29 @@ def _validate_capture(source_attempt: Path, *, source: Path, entry: str, criteri
     audit = _read(work, "interventions.json")
     if not isinstance(audit, list) or len(audit) != len(plan.insertions):
         raise InvalidAttempt("recovery insertion audit does not match the reviewed plan")
-    expected_game, modified = dict(source_hashes), {}
+    expected_game, modified, context = dict(source_hashes), {}, None
+    if (work / "atomic-start.json").is_file():
+        from app.services.atomic_plugin import validate_atomic_binding
+        from app.services.scene_harness import _atomic_plugin_material, _check_atomic_plugin_plan
+        from app.services.progress_plugin import install_plugin
+        saved = _read(work, "atomic-start.json")
+        context = validate_atomic_binding(saved["atomic_start_binding"], spec, work / "source",
+                                          entry, saved["atomic_start_policies"])
+        _check_atomic_plugin_plan(context, plan)
+        if request.get("atomic_plugin") != _atomic_plugin_material(context):
+            raise InvalidAttempt("recovery plugin binding differs from the actual reviewed request")
+        modified = install_plugin(work / "source", context.package) if context.package else {}
+        expected_game.update({name: hashlib.sha256(body).hexdigest() for name, body in modified.items()})
+        overlay = _read(work, "atomic-plugin-overlay.json")
+        if overlay.get("binding") != context.metadata:
+            raise InvalidAttempt("recovery plugin overlay does not bind the saved case policies")
+        wanted = {row["path"]: row for row in overlay.get("files", [])}
+        if set(wanted) != set(modified) or any(
+                wanted[name].get("original_sha256") != source_hashes[name]
+                or wanted[name].get("installed_sha256") != expected_game[name] for name in modified):
+            raise InvalidAttempt("recovery plugin overlay bytes differ from the reviewed plugin")
+    elif request.get("atomic_plugin") is not None:
+        raise InvalidAttempt("recovery is missing its frozen atomic plugin binding")
     for edit, record in zip(plan.insertions, audit, strict=True):
         if any(record.get(key) != value for key, value in edit.model_dump().items()):
             raise InvalidAttempt("recovery insertion differs from reviewed plan")
@@ -156,6 +178,9 @@ def _validate_capture(source_attempt: Path, *, source: Path, entry: str, criteri
         raise InvalidAttempt('archived result does not bind the captured source/game/specification')
     runtime = _read(work, "runtime.json")
     validate_captured_runtime(plan, runtime, work, record_video)
+    if context is not None:
+        from app.services.atomic_plugin_capture import validate_atomic_plugin_capture
+        validate_atomic_plugin_capture(context, plan, runtime, work)
     runtime_errors = [error for row in runtime for error in row.get("cleanup_errors", [])]
     if runtime_errors != errors:
         raise InvalidAttempt("recovery cleanup diagnostics disagree with captured runtime")

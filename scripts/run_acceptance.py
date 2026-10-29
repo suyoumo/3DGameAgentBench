@@ -5,8 +5,8 @@ Dry run:    python scripts/run_acceptance.py MANIFEST --id ID --dry-run
 Submit:     python scripts/run_acceptance.py MANIFEST --id ID --yes
 
 The manifest selects `variants`, never the retired {decompose, plugin} toggles.
-`atomic_plugin` is a combination this API cannot express (checkpoint_judge rejects
-rubric_specification); it is reported as unsupported and refused, never downgraded.
+`atomic_plugin` explicitly combines scene_harness, a frozen specification, an existing
+checkpoint binding and host-owned policies for every case. It is never enabled by default.
 
 Resume the same output id with --resume --yes. An interrupted checkpoint evaluation
 is continued in place through POST /api/eval/{task_id}/resume-checkpoint-evaluation
@@ -36,10 +36,11 @@ import httpx
 from app.config import HARNESS_PRESETS, settings
 from app.routers.folder_eval_router import FolderEvalRequest
 from app.services.folder_eval import folder_root, scan_folder, web_files
+from app.services.atomic_plugin import validate_case_policies
 from app.services.rubric_specification import specification_hash, validate_rubric_specification
 from app.services.scene_start import evaluation_items
 from app.services.start_mapping import DEFAULT_HARNESS as PROGRESS_HARNESS
-from app.services.start_mapping import select_plugin
+from app.services.start_mapping import case_items, select_plugin
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 TERMINAL_STATUSES = {"completed", "failed", "cancelled", "unmeasurable"}
@@ -54,12 +55,10 @@ VARIANTS: dict[str, dict] = {
     "atomic": {"scoring_mode": "scene_harness", "specification": True, "binding": False},
     "checkpoint_fresh": {"scoring_mode": "checkpoint_judge", "specification": False, "binding": False},
     "checkpoint_bound": {"scoring_mode": "checkpoint_judge", "specification": False, "binding": True},
+    "atomic_plugin": {"scoring_mode": "scene_harness", "specification": True, "binding": True},
 }
-# The old 2x2 matrix had four cells; D1P1 (decompose + plugin) does not exist today.
-UNSUPPORTED_COMBINATIONS = [{
-    "name": "atomic_plugin", "legacy_label": "D1P1",
-    "reason": "checkpoint_judge rejects rubric_specification; rubric_cp_v1 is incompatible",
-}]
+# Historical manifests keep their recorded unsupported rows; new manifests describe this API.
+UNSUPPORTED_COMBINATIONS = []
 DEFAULTS = {
     "api": "http://127.0.0.1:8404",
     "judge_harness": "codex+gpt-6-astra",
@@ -71,7 +70,7 @@ DEFAULTS = {
     "variants": ["legacy", "atomic", "checkpoint_fresh", "checkpoint_bound"],
 }
 REQUIRED = ("root", "entry", "rubrics_file")
-OPTIONAL = ("rubric_specification_file", "checkpoint_binding")
+OPTIONAL = ("rubric_specification_file", "checkpoint_binding", "atomic_case_policies_file")
 # Retired fields the old driver sent. They must never reappear in a payload (nor in a manifest).
 RETIRED_KEYS = ("progress_plugin", "plugin_harness", "decompose_rubrics", "decompose", "plugin")
 # folder_eval_router accepts this literal for scene judge / progress even though it is not
@@ -143,6 +142,28 @@ def load_input_file(manifest_path: Path, data: dict, key: str, inputs: dict) -> 
     return payload
 
 
+def load_case_policies(manifest_path: Path, data: dict, spec: dict, inputs: dict) -> list[dict]:
+    """Freeze the policy file and original history bytes without creating a policy or calling a model."""
+    path = (manifest_path.parent / data["atomic_case_policies_file"]).resolve()
+    inputs[str(path)] = digest(path)
+    data["atomic_case_policies_file"] = str(path)
+    raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    parsed = validate_case_policies(spec, raw)
+    by_key = {(policy.atom_id, policy.case_id): policy.model_dump(mode="json") for policy in parsed}
+    policies = [by_key[(item["atom_id"], item["case_id"])] for item in case_items(spec)]
+    for policy in policies:
+        for ref in policy["history_refs"]:
+            if not isinstance(ref.get("path"), str) or not ref["path"].strip():
+                raise ValueError("history refs require an original path")
+            original = (path.parent / ref["path"]).resolve()
+            actual = digest(original)
+            if ref.get("sha256") != actual:
+                raise ValueError(f"original history hash mismatch: {original}")
+            ref["path"] = str(original)
+            inputs[str(original)] = actual
+    return policies
+
+
 def check_variants(data: dict) -> None:
     variants = data["variants"]
     if not isinstance(variants, list) or not variants:
@@ -195,10 +216,11 @@ def prepare(manifest_path, *, repeats: int | None = None) -> dict:
     for key, low in (("judge_timeout", 60), ("task_timeout", 60), ("repeats", 1)):
         if type(data[key]) is not int or data[key] < low:
             raise ValueError(f"{key} must be an integer >= {low}")
-    if "atomic" in data["variants"] and harness_binary(data["judge_harness"]) != "codex":
-        raise ValueError("The atomic variant requires a Codex judge harness (automatic scene preparation)")
-    if data["judge_timeout"] < 900 and "atomic" in data["variants"]:
-        raise ValueError("The atomic variant runs a full scene preparation; judge_timeout must be >= 900")
+    atomic = bool({"atomic", "atomic_plugin"} & set(data["variants"]))
+    if atomic and harness_binary(data["judge_harness"]) != "codex":
+        raise ValueError("The atomic/atomic_plugin variants require a Codex judge harness (automatic scene preparation)")
+    if data["judge_timeout"] < 900 and atomic:
+        raise ValueError("The atomic/atomic_plugin variants run a full scene preparation; judge_timeout must be >= 900")
 
     inputs: dict[str, str] = {str(manifest_path): digest(manifest_path)}
     source = load_input_file(manifest_path, data, "rubrics_file", inputs)
@@ -214,9 +236,9 @@ def prepare(manifest_path, *, repeats: int | None = None) -> dict:
     if data.get("rubric_specification_file"):
         spec = validate_rubric_specification(load_input_file(manifest_path, data, "rubric_specification_file", inputs),
                                              data["criteria"], prompt=data["prompt"])
-    if "atomic" in data["variants"] and spec is None:
-        raise ValueError("rubric_specification_file is required for the atomic variant")
-    if spec is not None and "atomic" not in data["variants"]:
+    if atomic and spec is None:
+        raise ValueError("rubric_specification_file is required for the atomic/atomic_plugin variants")
+    if spec is not None and not atomic:
         raise ValueError("rubric_specification_file is only used by the atomic variant; "
                          "select that variant or drop the file")
     if spec is not None and spec["harness"] not in HARNESS_PRESETS:
@@ -225,6 +247,13 @@ def prepare(manifest_path, *, repeats: int | None = None) -> dict:
     data["rubric_specification_sha256"] = specification_hash(spec) if spec else None
     # Recorded, not checked: the frozen spec may come from any Codex decomposition harness.
     data["rubric_specification_harness"] = spec["harness"] if spec else None
+    if "atomic_plugin" in data["variants"]:
+        if not data.get("atomic_case_policies_file"):
+            raise ValueError("atomic_case_policies_file is required for atomic_plugin")
+        data["atomic_case_policies"] = load_case_policies(manifest_path, data, spec, inputs)
+        data["atomic_case_policies_sha256"] = specification_hash(data["atomic_case_policies"])
+    elif data.get("atomic_case_policies_file") is not None:
+        raise ValueError("atomic_case_policies_file is only used by atomic_plugin")
 
     root = folder_root(str((manifest_path.parent / data["root"]).resolve()))
     data["root"] = str(root)
@@ -240,10 +269,11 @@ def prepare(manifest_path, *, repeats: int | None = None) -> dict:
         for key, value in binding.items():
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"checkpoint_binding.{key} must be a nonempty string")
-    if binding is not None and "checkpoint_bound" not in data["variants"]:
-        raise ValueError("checkpoint_binding is only used by the checkpoint_bound variant")
-    if binding is None and "checkpoint_bound" in data["variants"]:
-        raise ValueError("The checkpoint_bound variant requires checkpoint_binding")
+    bound = bool({"checkpoint_bound", "atomic_plugin"} & set(data["variants"]))
+    if binding is not None and not bound:
+        raise ValueError("checkpoint_binding is only used by the checkpoint_bound variant or atomic_plugin")
+    if binding is None and bound:
+        raise ValueError("The checkpoint_bound/atomic_plugin variant requires checkpoint_binding")
     data["checkpoint_binding"] = binding
     data["checkpoint_binding_identity"] = None
     if binding is not None:
@@ -301,7 +331,10 @@ def submission_payload(data: dict, variant: str, title: str) -> dict:
     if spec["specification"]:
         payload["rubric_specification"] = data["rubric_specification"]
     if spec["binding"]:
-        payload["checkpoint_bindings"] = {data["entry"]: data["checkpoint_binding"]}
+        binding = dict(data["checkpoint_binding"])
+        if variant == "atomic_plugin":
+            binding["case_policies"] = data["atomic_case_policies"]
+        payload["checkpoint_bindings"] = {data["entry"]: binding}
     return payload
 
 
@@ -323,7 +356,7 @@ def check_resume(previous: dict, data: dict) -> None:
             raise ValueError(f"Resume fingerprint mismatch: {key}")
 
 
-def check_capabilities(client: httpx.Client) -> None:
+def check_capabilities(client: httpx.Client, variants=()) -> None:
     response = client.get("/openapi.json")
     try:
         response.raise_for_status()
@@ -331,6 +364,9 @@ def check_capabilities(client: httpx.Client) -> None:
         schemas = document["components"]["schemas"]
         missing = [f"{name}.{field}" for name, fields in CAPABILITIES.items() for field in fields
                    if field not in schemas.get(name, {}).get("properties", {})]
+        if "atomic_plugin" in variants and "case_policies" not in schemas.get(
+                "CheckpointBinding", {}).get("properties", {}):
+            missing.append("CheckpointBinding.case_policies")
         if "post" not in document["paths"].get(RESUME_PATH, {}):
             missing.append(RESUME_PATH)
     except (httpx.HTTPStatusError, ValueError, KeyError, AttributeError, TypeError):
@@ -359,19 +395,35 @@ def check_task(data: dict, row: dict, task: dict) -> str | None:
     recorded_mode = metrics.get("scoring_mode")
     if recorded_mode is not None and recorded_mode != row["scoring_mode"]:
         return f"Server scoring_mode {recorded_mode} differs from the planned {row['scoring_mode']}"
-    if row["variant"] == "atomic":
+    if row["variant"] in {"atomic", "atomic_plugin"}:
         expected = data["rubric_specification_sha256"]
         if task.get("rubric_specification_sha256") != expected:
             return (f"Server specification hash {task.get('rubric_specification_sha256')} differs from {expected}")
     elif task.get("rubric_specification_sha256") is not None:
         return "Server recorded a frozen rubric specification for a rubric-level variant"
     binding = metrics.get("checkpoint_binding")
-    if row["variant"] == "checkpoint_bound":
+    if row["variant"] in {"checkpoint_bound", "atomic_plugin"}:
         if not isinstance(binding, dict) or binding.get("job_id") != data["checkpoint_binding"]["job_id"]:
             return "Server checkpoint_binding does not match the planned plugin job"
         if binding.get("attempt_id") != data["checkpoint_binding"]["attempt_id"]:
             return "Server checkpoint_binding attempt differs from the planned attempt"
-        evidence = (metrics.get("checkpoint_evidence") or {}).get("start_binding") or {}
+        evidence = ((metrics.get("scene_evidence") or {}).get("atomic_plugin") or {}
+                    if row["variant"] == "atomic_plugin" else
+                    (metrics.get("checkpoint_evidence") or {}).get("start_binding") or {})
+        if row["variant"] == "atomic_plugin":
+            if binding.get("case_policies") != data["atomic_case_policies"]:
+                return "Server atomic case policies differ from the planned policies"
+            if metrics.get("scene_evidence") and not evidence:
+                return "Server scene evidence has no atomic plugin binding"
+            if evidence and evidence.get("policies_sha256") != data["atomic_case_policies_sha256"]:
+                return "Published atomic plugin policy hash differs from the planned policies"
+            if evidence and evidence.get("specification_sha256") != data["rubric_specification_sha256"]:
+                return "Published atomic plugin binding used a different frozen specification"
+            identity = data.get("checkpoint_binding_identity") or {}
+            if evidence and evidence.get("plugin_id") != identity.get("plugin_id"):
+                return "Published atomic plugin ID differs from the frozen plugin package"
+            if evidence and evidence.get("source_sha256") != identity.get("plugin_source_sha256"):
+                return "Published atomic plugin source differs from the frozen game snapshot"
         if evidence:
             if evidence.get("plugin_job") != data["checkpoint_binding"]["job_id"]:
                 return "Published checkpoint evidence used a different plugin job"
@@ -384,7 +436,10 @@ def check_task(data: dict, row: dict, task: dict) -> str | None:
 
 def stop_reason(run: dict) -> str | None:
     """quota/auth/cancel end the batch: every later run would fail the same way."""
-    attempt = (run.get("metrics") or {}).get("evaluation_attempt") or {}
+    attempt = (run.get("metrics") or run.get("metrics_json") or {}).get("evaluation_attempt") or {}
+    structured = attempt.get("failure_kind") or (attempt.get("start") or {}).get("error_kind")
+    if structured in STOP_KINDS:
+        return structured
     error = run.get("error") or attempt.get("error") or ""
     kind = str(error).split(":", 1)[0].strip()
     if kind in STOP_KINDS:
@@ -517,14 +572,17 @@ def finish_row(row: dict, task: dict) -> str | None:
     metrics = run.get("metrics") or {}
     attempt = metrics.get("evaluation_attempt") or {}
     evidence = metrics.get("checkpoint_evidence") or {}
+    start_binding = ((metrics.get("scene_evidence") or {}).get("atomic_plugin") or {}
+                     if row["variant"] == "atomic_plugin" else evidence.get("start_binding") or {})
     finished = datetime.now(timezone.utc)
     submitted = row.get("submitted_at")
     binding = metrics.get("checkpoint_binding") or {}
     row.update(run_id=run.get("id", row.get("run_id")), run_status=run.get("status"), score=run.get("score"),
                scoring_mode_recorded=metrics.get("scoring_mode"),
                rubric_specification_sha256=task.get("rubric_specification_sha256"),
-               checkpoint_binding_id=(evidence.get("start_binding") or {}).get("binding_id"),
-               binding_applied=(row["variant"] == "checkpoint_bound" and bool(evidence.get("start_binding"))),
+               checkpoint_binding_id=start_binding.get("binding_id"),
+               binding_applied=(row["variant"] in {"checkpoint_bound", "atomic_plugin"} and bool(start_binding)),
+               atomic_plugin=start_binding if row["variant"] == "atomic_plugin" else None,
                binding_job=binding.get("job_id"), binding_attempt=binding.get("attempt_id"),
                evaluation_status=attempt.get("status"), interrupt_reason=attempt.get("reason"),
                error=run.get("error") or attempt.get("error"),
@@ -537,7 +595,7 @@ def finish_row(row: dict, task: dict) -> str | None:
 
 def execute(client: httpx.Client, data: dict, rows: list[dict], directory: Path, *, sleep=time.sleep) -> dict:
     """Serial, repeat-major: one task finishes before the next is submitted."""
-    check_capabilities(client)
+    check_capabilities(client, data["variants"])
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "tasks").mkdir(exist_ok=True)
     for row in rows:
@@ -598,7 +656,7 @@ def main(argv=None) -> int:
     try:
         with httpx.Client(base_url=api, trust_env=False, timeout=120) as client:
             if args.dry_run:
-                check_capabilities(client)
+                check_capabilities(client, data["variants"])
                 print("Dry run OK: manifest valid and the API supports the modern variants; nothing submitted",
                       flush=True)
                 return 0

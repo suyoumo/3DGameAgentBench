@@ -1,14 +1,19 @@
 """Transactional publication for rubric-driven scene evaluations."""
 import asyncio
+import json
 import os
+from pathlib import Path
 
 from sqlalchemy import delete, select
 
 from app.config import settings
 from app.models import EvalTask, JudgeResult, ModelRun
+from app.services.atomic_plugin import validate_case_policies
 from app.services.folder_eval import entry_path
+from app.services.plugin_starts import acquire_plugin_starts
 from app.services.scene_harness import evaluate_scenes
 from app.services.scoring import score_run
+from app.services.start_mapping import case_items
 
 
 _active: set[str] = set()
@@ -37,6 +42,20 @@ def _claim(task_id):
     return handle
 
 
+def _check_recovery_binding(recovery_from, requested_binding):
+    """A requested plugin must recover the same saved selection, never remap."""
+    path = Path(recovery_from) / "atomic-start.json"
+    try:
+        saved = json.loads(path.read_bytes())
+        binding = saved["atomic_start_binding"]["binding"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ValueError("Atomic plugin recovery requires a saved atomic-start.json binding") from error
+    if (not isinstance(binding, dict)
+            or binding.get("plugin_job") != requested_binding["job_id"]
+            or binding.get("plugin_attempt") != requested_binding["attempt_id"]):
+        raise ValueError("Atomic plugin recovery differs from the requested job or attempt")
+
+
 async def run_scene_judging(task_id, db_factory, emit, *, recovery_from=None):
     if task_id in _active:
         return
@@ -59,11 +78,38 @@ async def run_scene_judging(task_id, db_factory, emit, *, recovery_from=None):
                 async def on_step(info):
                     await emit(task_id, {"phase": "judge_step", "run_id": run.id, **info})
                 try:
+                    start_binding = None
+                    start_policies = None
+                    previous_attempt = dict((run.metrics_json or {}).get("evaluation_attempt") or {})
+                    start_record = previous_attempt.get("start") if recovery_from is not None else None
                     if frozen_mode:
                         run.metrics_json = {**(run.metrics_json or {}),
-                                            "evaluation_attempt": {"status": "running"}}
+                                            "evaluation_attempt": {"status": "running", "start": start_record}}
                         await db.commit()
                     root = settings.sandbox_dir / task_id / run.id
+                    binding = (run.metrics_json or {}).get("checkpoint_binding")
+                    if binding:
+                        if not frozen_mode or (run.metrics_json or {}).get("scoring_mode") != "scene_harness":
+                            raise ValueError("Atomic plugin bindings require frozen scene_harness mode")
+                        if binding.get("case_policies") is None:
+                            raise ValueError("Atomic plugin bindings require explicit policies for every case")
+                        start_policies = [policy.model_dump(mode="json") for policy in
+                                          validate_case_policies(task.rubric_specification_json,
+                                                                 binding["case_policies"])]
+                        if recovery_from is not None:
+                            _check_recovery_binding(recovery_from, binding)
+                        else:
+                            start_binding, start_record = await acquire_plugin_starts(
+                                source=root, entry=entry_path(run.generated_html_path, root),
+                                items=case_items(task.rubric_specification_json),
+                                harness=task.progress_harness or task.judge_harness,
+                                job_id=binding["job_id"], attempt_id=binding["attempt_id"], emit=on_step)
+                            run.metrics_json = {**(run.metrics_json or {}),
+                                                "evaluation_attempt": {"status": "running", "start": start_record,
+                                                    "failure_kind": start_record.get("error_kind")}}
+                            await db.commit()
+                            if start_binding is None or start_record.get("status") == "mapping_failed":
+                                raise ValueError(f"Explicit atomic plugin mapping failed: {start_record.get('error')}")
                     results, evidence = await evaluate_scenes(
                         source=root, entry=entry_path(run.generated_html_path, root),
                         criteria=task.criteria_json, prompt=task.prompt,
@@ -71,6 +117,8 @@ async def run_scene_judging(task_id, db_factory, emit, *, recovery_from=None):
                         harness_id=task.judge_harness, timeout=task.judge_timeout or 900,
                         progress_harness=task.progress_harness,
                         rubric_specification=task.rubric_specification_json,
+                        atomic_start_binding=start_binding,
+                        atomic_start_policies=start_policies,
                         record_video=task.record_video, on_step=on_step,
                         **({"recovery_from": recovery_from} if recovery_from is not None else {}))
                     outcome, rows = score_run(task.criteria_json, results)
@@ -92,7 +140,9 @@ async def run_scene_judging(task_id, db_factory, emit, *, recovery_from=None):
                     run.metrics_json = {**(run.metrics_json or {}), "scene_evidence": evidence,
                                         "scoring": outcome.as_metrics()}
                     if frozen_mode:
-                        run.metrics_json = {**run.metrics_json, "evaluation_attempt": {"status": "completed"}}
+                        run.metrics_json = {**run.metrics_json, "evaluation_attempt": {
+                            "status": "completed", "start": start_record,
+                            "directory": evidence.get("directory"), "attempt": evidence.get("attempt")}}
                     await db.commit()
                     await emit(task_id, {"phase": "judge_done", "run_id": run.id, "score": run.score})
                 except asyncio.CancelledError:
@@ -106,8 +156,9 @@ async def run_scene_judging(task_id, db_factory, emit, *, recovery_from=None):
                         await db.refresh(existing)
                     completed = False
                     if frozen_mode:
+                        attempt = dict((run.metrics_json or {}).get("evaluation_attempt") or {})
                         run.metrics_json = {**(run.metrics_json or {}),
-                                            "evaluation_attempt": {"status": "failed", "error": str(error)}}
+                                            "evaluation_attempt": {**attempt, "status": "failed", "error": str(error)}}
                         if not run.metrics_json.get("scene_evidence"):
                             run.status = "unmeasurable"
                             run.unmeasurable_reason = str(error)
