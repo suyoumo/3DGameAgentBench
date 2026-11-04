@@ -61,11 +61,11 @@ def unknown_cause_counts(results) -> dict[str, int]:
                 counts[row["unknown_cause"]] += 1
     return counts
 
-REPOSITORY = Path(__file__).resolve().parents[2]
+REPOSITORY = Path(__file__).resolve().parents[3]
 CODE_FILES = (
     "app/services/judge.py", "app/services/browser_tool.py", "app/services/replay_recording.py",
-    "app/services/checkpoint_start.py", "app/services/checkpoint_judge.py",
-    "app/services/checkpoint_evaluation.py", "app/services/scene_evaluation.py", "app/services/scene_start.py",
+    "app/services/checkpoint_start.py", "app/services/deprecated/checkpoint_judge.py",
+    "app/services/deprecated/checkpoint_evaluation.py", "app/services/scene_evaluation.py", "app/services/scene_start.py",
     "app/services/progress_build.py", "app/services/progress_discovery.py",
     "app/services/progress_validation.py", "app/services/progress_plugin.py",
     "app/services/progress_contract.py", "app/services/start_mapping.py", "app/services/plugin_starts.py",

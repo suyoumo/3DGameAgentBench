@@ -8,8 +8,9 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.config import settings
 from app.database import Base
 from app.models import EvalTask, JudgeResult, ModelRun
-from app.services import checkpoint_evaluation, orchestrator
-from app.services.checkpoint_judge import EvaluationInterrupted
+from app.services.deprecated import checkpoint_evaluation
+from app.services import orchestrator
+from app.services.deprecated.checkpoint_judge import EvaluationInterrupted
 
 
 CRITERIA = [{"id": "C1", "description": "Player can move", "weight": 1}]

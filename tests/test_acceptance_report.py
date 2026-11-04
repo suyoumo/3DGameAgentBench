@@ -1,7 +1,10 @@
 import ast
+import copy
 import importlib.util
 import json
 from pathlib import Path
+
+import pytest
 
 source = Path(__file__).resolve().parents[1] / "scripts/acceptance_report.py"
 spec = importlib.util.spec_from_file_location("acceptance_report", source)
@@ -131,8 +134,10 @@ def test_report_does_not_import_the_scoring_stack():
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
             imported.add(node.module)
     assert imported == {"__future__", "argparse", "json", "pathlib", "statistics", "sys", "time",
-                        "httpx", "app.config"}
-    assert not [name for name in imported if name.startswith("app.") and name != "app.config"]
+                        "httpx", "app.config", "app.services.evidence_contract"}
+    assert not [name for name in imported if name in {
+        "app.services.scoring", "app.services.scene_harness", "app.services.atomic_scene",
+    }]
 
 
 def test_published_scores_are_reported_verbatim():
@@ -667,3 +672,99 @@ def test_main_writes_the_report_and_fails_an_incomplete_run(tmp_path):
 def test_main_refuses_a_missing_output_directory(tmp_path, capsys):
     assert report.main(["--id", "acc", "--output", str(tmp_path / "absent")]) == 1
     assert "Cannot build report" in capsys.readouterr().err
+
+
+def contract_sample():
+    manifest, rows, tasks = sample(("atomic",))
+    spec_sha256 = "b" * 64
+    manifest.update(evidence_contract_version="evidence-contract/1", reasoning_effort="medium",
+                    source_hashes={"index.html": "a" * 64}, evaluation_code_hashes={},
+                    rubric_specification_sha256=spec_sha256)
+    source_fingerprint = report.canonical_hash(manifest["source_hashes"])
+    evidence = {
+        "evidence_contract_version": "evidence-contract/1", "protocol_version": "rubric_cp_v1",
+        "rubric_specification_sha256": spec_sha256, "spec_sha256": spec_sha256,
+        "source_fingerprint_sha256": source_fingerprint,
+        "judge_model": "gpt-6-astra", "judge_harness": manifest["judge_harness"],
+        "reasoning_effort": "medium", "execution_status": "completed", "admission_status": "accepted",
+        "plan_sha256": "c" * 64, "runtime_sha256": "d" * 64, "evaluator_code_sha256": "e" * 64,
+        "evaluator_code_hashes": {}, "reviewed_at": "2026-11-04T00:00:00+00:00",
+    }
+    task = tasks["t1"]
+    task["rubric_specification_sha256"] = spec_sha256
+    for entry in task["runs"][0]["judge_results"]:
+        for diagnostic in entry["fusion"]["diagnostics"]:
+            diagnostic.update(status="PASS", unknown_reason=None)
+            diagnostic["evidence_contract"] = {
+                "contract_version": "evidence-contract/1", "protocol_version": "rubric_cp_v1",
+                "evaluation_mode": "scene", "evidence_method": "native_scene",
+                "evidence_protocol": "scene_harness/native_scene-v1",
+                "judge_model": "gpt-6-astra", "judge_harness": manifest["judge_harness"],
+                "reasoning_effort": "medium", "spec_sha256": spec_sha256,
+                "source_sha256": source_fingerprint, "plan_sha256": "c" * 64,
+                "runtime_sha256": "d" * 64,
+                "evidence_refs": [{"kind": "state", "event_index": 1}],
+                "observed_verdict": "PASS", "execution_status": "completed", "coverage": 1.0,
+                "admission_status": "accepted", "unknown_reason": None,
+                "evaluator_code_sha256": "e" * 64, "reviewed_at": "2026-11-04T00:00:00+00:00",
+                "dimension": "LOGIC", "required_evidence": ["state"],
+            }
+            diagnostic["evidence_refs"] = diagnostic["evidence_contract"]["evidence_refs"]
+    task["runs"][0]["metrics"]["scene_evidence"] = evidence
+    return manifest, rows, tasks
+
+
+def test_versioned_contract_passes_and_reports_evaluation_modes():
+    manifest, rows, tasks = contract_sample()
+    document = report.build_report(manifest, rows, tasks, report_id="acc", source="test")
+    assert document["completion"]["integrity_problems"] == 0
+    assert document["evaluation_modes"]["counts"] == {"scene": 2}
+    assert document["evaluation_modes"]["ratios"] == {"scene": 1.0}
+    text = report.render_markdown(document)
+    assert "scene=100.0% (2)" in text
+
+
+@pytest.mark.parametrize("mutation,expected", [
+    ("missing_admission", "missing fields"),
+    ("diagnostic", "non-accepted"),
+    ("model", "judge_harness"),
+    ("model_value", "judge_model"),
+    ("visual", "visual/audio"),
+    ("low_coverage", "below 0.60"),
+    ("source", "source fingerprint"),
+])
+def test_contract_gate_rejects_invalid_protocol_evidence(mutation, expected):
+    manifest, rows, tasks = contract_sample()
+    task = tasks["t1"]
+    evidence = task["runs"][0]["metrics"]["scene_evidence"]
+    diagnostics = task["runs"][0]["judge_results"][0]["fusion"]["diagnostics"]
+    if mutation == "missing_admission":
+        diagnostics[0]["evidence_contract"].pop("admission_status")
+    elif mutation == "diagnostic":
+        diagnostics[0]["evidence_contract"]["admission_status"] = "diagnostic"
+    elif mutation == "model":
+        evidence["judge_harness"] = "wrong-harness"
+    elif mutation == "model_value":
+        evidence["judge_model"] = "wrong-model"
+    elif mutation == "visual":
+        diagnostics[0]["evidence_contract"].update(
+            evaluation_mode="code", evidence_method="static_source",
+            dimension="VISUAL", required_evidence=["image"])
+    elif mutation == "low_coverage":
+        diagnostic = task["runs"][0]["judge_results"][1]["fusion"]["diagnostics"][0]
+        diagnostic.update(status="UNKNOWN", unknown_reason="insufficient_evidence", evidence_refs=[])
+        diagnostic["evidence_contract"].update(
+            observed_verdict="UNKNOWN", coverage=0.0, unknown_reason="insufficient_evidence")
+    elif mutation == "source":
+        evidence["source_fingerprint_sha256"] = "0" * 64
+    document = report.build_report(manifest, rows, tasks, report_id="acc", source="test")
+    problems = [item["problem"] for variant in document["variants"] for item in variant["integrity_problems"]]
+    assert any(expected in problem for problem in problems)
+    assert document["completion"]["integrity_problems"] > 0
+
+
+def test_legacy_report_without_contract_version_stays_read_only_compatible():
+    document = built(("atomic",))
+    assert document["completion"]["integrity_problems"] == 0
+    assert document["evaluation_modes"]["counts"] == {"unreported": 2}
+    assert "unreported=100.0% (2)" in report.render_markdown(document)

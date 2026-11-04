@@ -1623,6 +1623,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
             "may still establish FAIL. New adapter/runtime mistakes still invalidate the attempt.\n"
             + json.dumps({"scene_advisory_audit": audit}, ensure_ascii=False))
     metadata = ({"rubric_specification_sha256": specification_hash(rubric_specification)} if atomic_mode else {})
+    metadata["plan_sha256"] = hashlib.sha256((work / "plan.json").read_bytes()).hexdigest()
     recovery = None
     if (work / "recovery.json").is_file():
         recovery = json.loads((work / "recovery.json").read_text(encoding="utf-8"))
@@ -1720,6 +1721,12 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
             continue
         check_integrity()
         break
+    if atomic_mode:
+        from app.services.evidence_contract import attach_evidence_contracts
+        metadata.update(attach_evidence_contracts(
+            results, work=work, harness_id=harness_id,
+            spec_sha256=metadata["rubric_specification_sha256"], source_hashes=source_hashes,
+            plan_path=work / "plan.json", runtime_path=work / "runtime.json"))
     write_json(work / "result.json", {"results": results, "attempt": number,
                                        "source_sha256": source_hashes, "game_sha256": game_hashes, **metadata})
     await emit("scene_valid", "Validated attempt ready for atomic result publication")
@@ -1729,7 +1736,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
     return results, {"directory": work.name, "attempt": number,
                      "progress_harness": progress_harness, "judge_harness": harness_id,
                      "judge_prompt_hash": hashlib.sha1(judged_prompt.encode("utf-8")).hexdigest()[:12],
-                     "plan_sha256": hashlib.sha256((work / "plan.json").read_bytes()).hexdigest(), **metadata}
+                     **metadata}
 
 
 async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], prompt: str,

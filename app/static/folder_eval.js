@@ -8,11 +8,9 @@
     const scoringModes = Array.from(document.querySelectorAll('input[name="folder-scoring-mode"]'));
     const decomposition = document.getElementById('folder-decompose-rubrics');
     const progressHarness = document.getElementById('folder-progress-harness');
-    const bindings = document.getElementById('folder-checkpoint-bindings');
-    const selectedMode = () => scoringModes.find(input => input.checked)?.value || 'legacy';
+    const selectedMode = () => scoringModes.find(input => input.checked)?.value || 'scene_harness';
     const syncModeControls = () => {
         const mode = selectedMode();
-        bindings.hidden = mode !== 'checkpoint_judge';
         progressHarness.disabled = decomposition.checked || mode === 'legacy';
     };
     // Share the existing harness registry and availability check; no separate model list.
@@ -116,9 +114,6 @@
                 record_video: document.getElementById('folder-record-video').checked,
                 scoring_mode: mode,
                 scene_harness: mode === 'scene_harness',
-                ...(mode === 'checkpoint_judge' ? {
-                    checkpoint_bindings: JSON.parse(document.getElementById('folder-bindings-json').value.trim() || '{}'),
-                } : {}),
             });
             status.textContent = '已创建目录评测任务；原目录未修改。';
             judgeLog = {}; modelOutput = {};

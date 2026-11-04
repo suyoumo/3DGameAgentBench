@@ -80,7 +80,9 @@ async def scan(req: ScanRequest):
 @router.post("", response_model=EvalTaskResponse)
 async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession = Depends(get_db)):
     if req.scoring_mode is not None:
-        if req.scoring_mode not in {"legacy", "scene_harness", "checkpoint_judge"}:
+        if req.scoring_mode == "checkpoint_judge":
+            raise HTTPException(410, "checkpoint_judge 已废弃；新评测请使用 scene_harness 与冻结原子规格。")
+        if req.scoring_mode not in {"legacy", "scene_harness"}:
             raise HTTPException(400, "Unknown scoring mode")
         scene_mode = req.scoring_mode == "scene_harness"
         if "scene_harness" in req.model_fields_set and req.scene_harness != scene_mode:
@@ -96,8 +98,8 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
         req.scene_harness = True
     scoring_mode = req.scoring_mode or ("scene_harness" if req.scene_harness else "legacy")
     req.scoring_mode = scoring_mode
-    if req.checkpoint_bindings and scoring_mode not in {"checkpoint_judge", "scene_harness"}:
-        raise HTTPException(400, "checkpoint_bindings require checkpoint_judge or frozen scene_harness")
+    if req.checkpoint_bindings and scoring_mode != "scene_harness":
+        raise HTTPException(400, "checkpoint_bindings 仅用于带冻结原子规格的 scene_harness")
     if unknown := set(req.checkpoint_bindings) - set(req.entries):
         raise HTTPException(400, f"Checkpoint bindings contain unselected entries: {sorted(unknown)}")
     specification = None
@@ -117,25 +119,22 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
         except (ValueError, TypeError) as error:
             raise HTTPException(400, str(error)) from error
     if req.checkpoint_bindings:
-        if scoring_mode == "scene_harness":
-            if specification is None:
-                raise HTTPException(400, "Atomic plugin bindings require a frozen rubric specification")
-            for binding in req.checkpoint_bindings.values():
-                if binding.case_policies is None:
-                    raise HTTPException(400, "Atomic plugin bindings require explicit policies for every case")
-                try:
-                    validate_case_policies(specification, binding.case_policies)
-                except (ValueError, TypeError) as error:
-                    raise HTTPException(400, str(error)) from error
-        elif any(binding.case_policies is not None for binding in req.checkpoint_bindings.values()):
-            raise HTTPException(400, "Atomic case policies require frozen scene_harness mode")
+        if specification is None:
+            raise HTTPException(400, "Atomic plugin bindings require a frozen rubric specification")
+        for binding in req.checkpoint_bindings.values():
+            if binding.case_policies is None:
+                raise HTTPException(400, "Atomic plugin bindings require explicit policies for every case")
+            try:
+                validate_case_policies(specification, binding.case_policies)
+            except (ValueError, TypeError) as error:
+                raise HTTPException(400, str(error)) from error
     if req.judge_harness not in HARNESS_PRESETS and not (req.scene_harness and req.judge_harness == "codex+gpt-6.1-sol"):
         raise HTTPException(400, "Unknown judge harness")
     if req.scene_harness and req.judge_harness != "codex+gpt-6.1-sol" and HARNESS_PRESETS[req.judge_harness]["binary"] != "codex":
         raise HTTPException(400, "自动场景准备目前需要选择 Codex judge。")
     if req.progress_harness is not None:
-        if scoring_mode not in {"scene_harness", "checkpoint_judge"}:
-            raise HTTPException(400, "进度控制模型仅用于自动场景准备或 checkpoint 评测模式。")
+        if scoring_mode != "scene_harness":
+            raise HTTPException(400, "进度控制模型仅用于 scene_harness 自动场景准备。")
         if req.progress_harness != "codex+gpt-6.1-sol" and req.progress_harness not in HARNESS_PRESETS:
             raise HTTPException(400, "Unknown progress harness")
         if req.progress_harness != "codex+gpt-6.1-sol" and HARNESS_PRESETS[req.progress_harness]["binary"] != "codex":

@@ -28,6 +28,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import httpx
 
 from app.config import settings
+from app.services.evidence_contract import (
+    PROTOCOL_VERSION, canonical_hash, validate_evidence_contract,
+)
 
 # checkpoint_judge publishes this vocabulary on every diagnostic row (its UNKNOWN cause axis).
 CHECKPOINT_CAUSES = ("plugin", "native_reach", "evidence", "prerequisite", "specification", "test_design")
@@ -42,7 +45,8 @@ ATOMIC_DEFAULT_CAUSE = "evidence"
 LEGACY_CAUSE = "unreported"  # the legacy judge publishes no cause axis at all
 ALL_CAUSES = (*CHECKPOINT_CAUSES, "unreported")
 
-# Families whose item/aggregate definitions match. Only these may be compared with each other.
+# Historical variant labels remain readable in archived reports. New acceptance runs emit
+# only scene variants; checkpoint labels never make the retired evaluator runnable again.
 FAMILIES = {"legacy": "legacy", "atomic": "scene", "atomic_plugin": "scene", "checkpoint_fresh": "checkpoint",
             "checkpoint_bound": "checkpoint"}
 FAMILY_NOTE = {
@@ -92,8 +96,13 @@ def item_record(item_id: str, parent: str, rows: list[dict], family: str, status
     status = status or combine(row.get("status") for row in rows)
     causes = sorted({cause for cause in (row_cause(row, family) for row in rows) if cause})
     starts = sorted({row.get("start") for row in rows}, key=lambda start: (start is not None, start or ""))
+    contracts = [row["evidence_contract"] for row in rows if row.get("evidence_contract")]
+    modes = sorted({contract.get("evaluation_mode", "invalid") for contract in contracts})
     return {"id": item_id, "parent": parent, "status": status, "unknown_causes": causes,
-            "primary_cause": causes[0] if causes else None, "starts": starts}
+            "primary_cause": causes[0] if causes else None, "starts": starts,
+            "evaluation_mode": modes[0] if len(modes) == 1 else "mixed" if modes else "unreported",
+            "evidence_methods": sorted({contract.get("evidence_method", "invalid") for contract in contracts}),
+            "admission_statuses": sorted({contract.get("admission_status", "missing") for contract in contracts})}
 
 
 def run_items(run: dict, variant: str) -> dict[str, dict]:
@@ -173,6 +182,101 @@ def exclusion(row: dict, task: dict | None) -> str | None:
     return None
 
 
+def mode_statistics(items: dict[str, dict]) -> dict:
+    counts = {}
+    for record in items.values():
+        mode = record["evaluation_mode"]
+        counts[mode] = counts.get(mode, 0) + 1
+    total = sum(counts.values())
+    return {"counts": counts,
+            "ratios": {mode: count / total for mode, count in counts.items()} if total else {}}
+
+
+def merged_mode_statistics(summaries: list[dict]) -> dict:
+    counts = {}
+    for summary in summaries:
+        for mode, count in summary["evaluation_modes"]["counts"].items():
+            counts[mode] = counts.get(mode, 0) + count
+    total = sum(counts.values())
+    return {"counts": counts,
+            "ratios": {mode: count / total for mode, count in counts.items()} if total else {}}
+
+
+def contract_integrity(manifest: dict, task: dict, metrics: dict) -> list[str]:
+    expected_version = manifest.get("evidence_contract_version")
+    if not expected_version:
+        return []
+    evidence = metrics.get("scene_evidence") or {}
+    if evidence.get("evidence_contract_version") != expected_version:
+        return [f"scene evidence contract {evidence.get('evidence_contract_version')!r} differs from {expected_version!r}"]
+    problems = []
+    if evidence.get("protocol_version") != PROTOCOL_VERSION:
+        problems.append("scene evidence uses a different scoring protocol")
+    for key, want in (("judge_harness", manifest.get("judge_harness")),
+                      ("reasoning_effort", manifest.get("reasoning_effort"))):
+        if evidence.get(key) != want:
+            problems.append(f"scene evidence {key} {evidence.get(key)!r} differs from planned {want!r}")
+    actual_model, transport = evidence.get("judge_model"), evidence.get("judge_transport")
+    if transport:
+        if actual_model != transport:
+            problems.append("external judge transport/model identity is inconsistent")
+    elif manifest.get("judge_harness", "").startswith("codex+"):
+        expected_model = manifest["judge_harness"].split("+", 1)[1]
+        if actual_model != expected_model:
+            problems.append(f"judge_model {actual_model!r} differs from harness model {expected_model!r}")
+    elif not actual_model:
+        problems.append("scene evidence is missing the actual judge_model")
+    if evidence.get("execution_status") != "completed" or evidence.get("admission_status") != "accepted":
+        problems.append("scene execution/admission is not completed+accepted")
+    if evidence.get("spec_sha256") != manifest.get("rubric_specification_sha256"):
+        problems.append("scene evidence specification hash differs from the frozen manifest")
+    source_fingerprint = canonical_hash(manifest.get("source_hashes") or {})
+    if evidence.get("source_fingerprint_sha256") != source_fingerprint:
+        problems.append("scene evidence source fingerprint differs from the frozen source")
+    for key in ("plan_sha256", "runtime_sha256", "evaluator_code_sha256"):
+        if not evidence.get(key):
+            problems.append(f"scene evidence is missing {key}")
+    expected_code = manifest.get("evaluation_code_hashes") or {}
+    for name, sha in (evidence.get("evaluator_code_hashes") or {}).items():
+        if name in expected_code and expected_code[name] != sha:
+            problems.append(f"evaluator code changed for {name}")
+    for result in (task.get("runs") or [{}])[0].get("judge_results") or []:
+        for diagnostic in (result.get("fusion") or {}).get("diagnostics") or []:
+            contract = diagnostic.get("evidence_contract")
+            item_id = diagnostic.get("id") or diagnostic.get("atom_id") or "unknown"
+            if contract is None:
+                problems.append(f"{item_id}: missing evidence contract/admission status")
+                continue
+            try:
+                validate_evidence_contract(contract, expected_protocol=PROTOCOL_VERSION)
+            except (TypeError, ValueError) as error:
+                problems.append(f"{item_id}: invalid evidence contract: {error}")
+                continue
+            for key, want in (("spec_sha256", manifest.get("rubric_specification_sha256")),
+                              ("source_sha256", source_fingerprint),
+                              ("plan_sha256", evidence.get("plan_sha256")),
+                              ("runtime_sha256", evidence.get("runtime_sha256")),
+                              ("evaluator_code_sha256", evidence.get("evaluator_code_sha256")),
+                              ("judge_model", evidence.get("judge_model")),
+                              ("judge_harness", manifest.get("judge_harness")),
+                              ("reasoning_effort", manifest.get("reasoning_effort"))):
+                if contract.get(key) != want:
+                    problems.append(f"{item_id}: {key} differs from the frozen evaluation")
+            if contract.get("observed_verdict") != diagnostic.get("status"):
+                problems.append(f"{item_id}: observed verdict differs from the published diagnostic")
+            if contract.get("evidence_refs") != diagnostic.get("evidence_refs"):
+                problems.append(f"{item_id}: evidence refs differ from the published diagnostic")
+            if diagnostic.get("status") in JUDGED and contract.get("admission_status") != "accepted":
+                problems.append(f"{item_id}: non-accepted verdict cannot enter formal results")
+            expected_execution = "blocked_adapter" if diagnostic.get("status") == "BLOCKED_ADAPTER" else "completed"
+            if contract.get("execution_status") != expected_execution:
+                problems.append(f"{item_id}: execution status is inconsistent with the observed verdict")
+            expected_coverage = 1.0 if diagnostic.get("status") in JUDGED else 0.0
+            if contract.get("coverage") != expected_coverage:
+                problems.append(f"{item_id}: coverage is inconsistent with the observed verdict")
+    return problems
+
+
 def integrity(row: dict, task: dict, manifest: dict, metrics: dict) -> tuple[list[str], list[str]]:
     """Compare what the server published against what the plan froze. Returns (problems, notes)."""
     problems, notes = [], []
@@ -186,6 +290,7 @@ def integrity(row: dict, task: dict, manifest: dict, metrics: dict) -> tuple[lis
                             f"{manifest.get('rubric_specification_sha256')!r}")
         if not (metrics.get("scene_evidence") or {}).get("rubric_specification_sha256"):
             problems.append("scene evidence does not record the specification hash it evaluated")
+        problems.extend(contract_integrity(manifest, task, metrics))
     elif published_spec is not None:
         problems.append(f"server recorded a frozen specification ({published_spec}) for a rubric-level variant")
     binding = metrics.get("checkpoint_binding")
@@ -280,6 +385,11 @@ def run_summary(row: dict, task: dict | None, manifest: dict, weights: dict[str,
         summary["starts"] = sorted({start for item in summary["items"].values() for start in item["starts"]},
                                    key=lambda start: (start is not None, start or ""))
     summary["coverage"] = coverage(summary["items"], expected, weights)
+    summary["evaluation_modes"] = mode_statistics(summary["items"])
+    if manifest.get("evidence_contract_version") and (
+            summary["coverage"]["item_coverage"] is None or summary["coverage"]["item_coverage"] < 0.60):
+        problems = "judged item coverage below 0.60 cannot be admitted as complete"
+        summary["integrity_problems"].append(problems)
     return summary
 
 
@@ -359,6 +469,7 @@ def variant_summary(variant: str, rows: list[dict], summaries: list[dict], expec
         "unknown_by_cause_mean": {cause: mean(c["unknown_by_cause"][cause] for c in covers) or 0
                                   for cause in ALL_CAUSES},
         "blocked_adapter_mean": mean(c["blocked_adapter"] for c in covers),
+        "evaluation_modes": merged_mode_statistics(included),
         "binding_applied": [summary["binding_applied"] for summary in included
                             if variant in {"checkpoint_bound", "atomic_plugin"}],
         "binding_ids": sorted({summary["binding_id"] for summary in included if summary["binding_id"]}),
@@ -426,6 +537,7 @@ def build_report(manifest: dict, rows: list[dict], tasks: dict, *, report_id: st
         "id": report_id, "source": source, "root": manifest.get("root"), "entry": manifest.get("entry"),
         "repeats": manifest.get("repeats"),
         "judge_harness": manifest.get("judge_harness"), "progress_harness": manifest.get("progress_harness"),
+        "evidence_contract_version": manifest.get("evidence_contract_version"),
         "rubric_specification_sha256": manifest.get("rubric_specification_sha256"),
         "rubric_specification_harness": manifest.get("rubric_specification_harness"),
         "checkpoint_binding_identity": manifest.get("checkpoint_binding_identity"),
@@ -442,6 +554,7 @@ def build_report(manifest: dict, rows: list[dict], tasks: dict, *, report_id: st
             "atomic_plugin_binding_applied": summary_by_variant.get("atomic_plugin", {}).get("binding_applied") or [],
             "integrity_problems": sum(len(summary_by_variant[variant]["integrity_problems"]) for variant in variants),
         },
+        "evaluation_modes": merged_mode_statistics(completed),
         "families": {family: members for family, members in families.items()},
         "comparable_within": comparable,
         "variants": [summary_by_variant[variant] for variant in variants],
@@ -467,6 +580,11 @@ def pct(value) -> str:
 
 def number(value) -> str:
     return "n/a" if value is None else f"{value:g}"
+
+
+def mode_text(statistics: dict) -> str:
+    return ", ".join(f"{mode}={statistics['ratios'][mode]:.1%} ({count})"
+                     for mode, count in sorted(statistics["counts"].items())) or "n/a"
 
 
 def yes(value) -> str:
@@ -576,7 +694,10 @@ def render_markdown(report: dict) -> str:
                        pct(v["weight_coverage_mean"]), pct(v["spec_unavailable_weight_mean"]),
                        *(number(v["unknown_by_cause_mean"][cause]) for cause in ALL_CAUSES),
                        number(v["blocked_adapter_mean"])] for v in report["variants"]])]
-    lines += ["", "Adapter-blocked items are reported separately and are never folded into UNKNOWN."]
+    lines += ["", "Adapter-blocked items are reported separately and are never folded into UNKNOWN.",
+              "", f"- Evaluation modes overall: {mode_text(report['evaluation_modes'])}"]
+    for variant in report["variants"]:
+        lines.append(f"- {variant['variant']} evaluation modes: {mode_text(variant['evaluation_modes'])}")
 
     effect = report["plugin_effect"]
     lines += ["", "## 5. Plugin-start effect", ""]

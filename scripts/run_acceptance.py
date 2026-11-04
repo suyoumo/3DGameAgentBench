@@ -1,17 +1,18 @@
-"""Acceptance driver: run the modern scoring variants of one game build, one task at a time.
+"""Acceptance driver for scene_harness, one game build and one task at a time.
 
 Plan only:  python scripts/run_acceptance.py MANIFEST --id ID
 Dry run:    python scripts/run_acceptance.py MANIFEST --id ID --dry-run
 Submit:     python scripts/run_acceptance.py MANIFEST --id ID --yes
 
 The manifest selects `variants`, never the retired {decompose, plugin} toggles.
-`atomic_plugin` explicitly combines scene_harness, a frozen specification, an existing
-checkpoint binding and host-owned policies for every case. It is never enabled by default.
+`atomic` is the formal frozen-specification scene evaluation. `atomic_plugin` is the
+same evaluator with an optional frozen plugin start and host-owned policies for every
+case; it is never enabled by default. checkpoint_judge and legacy acceptance variants
+are retired.
 
-Resume the same output id with --resume --yes. An interrupted checkpoint evaluation
-is continued in place through POST /api/eval/{task_id}/resume-checkpoint-evaluation
-with {"run_id": ..., "continue_from": interruption.directory}. An uncertain POST is
-never re-sent automatically. The batch stops when a run ends on quota, auth or cancel.
+Resume the same output id with --resume --yes. The batch stops on quota, auth or cancel.
+Scene evidence recovery is performed by the scene recovery tools, never by the retired
+checkpoint continuation endpoint.
 
 Only the folder-eval HTTP API is called; the Arena server makes every model call.
 Output: <output>/manifest.json, runs.jsonl and tasks/<task_id>.json, read by
@@ -37,6 +38,7 @@ from app.config import HARNESS_PRESETS, settings
 from app.routers.folder_eval_router import FolderEvalRequest
 from app.services.folder_eval import folder_root, scan_folder, web_files
 from app.services.atomic_plugin import validate_case_policies
+from app.services.evidence_contract import CONTRACT_VERSION
 from app.services.rubric_specification import specification_hash, validate_rubric_specification
 from app.services.scene_start import evaluation_items
 from app.services.start_mapping import DEFAULT_HARNESS as PROGRESS_HARNESS
@@ -47,14 +49,10 @@ TERMINAL_STATUSES = {"completed", "failed", "cancelled", "unmeasurable"}
 STOP_KINDS = ("quota", "auth", "cancelled")
 POLL_SECONDS = 15
 ID_CHARS = set(string.ascii_letters + string.digits + "_-")
-RESUME_PATH = "/api/eval/{task_id}/resume-checkpoint-evaluation"
 
-# One row per scoring configuration this API can actually express.
+# These are configurations of the same scene evaluator, not alternative scoring protocols.
 VARIANTS: dict[str, dict] = {
-    "legacy": {"scoring_mode": "legacy", "specification": False, "binding": False},
     "atomic": {"scoring_mode": "scene_harness", "specification": True, "binding": False},
-    "checkpoint_fresh": {"scoring_mode": "checkpoint_judge", "specification": False, "binding": False},
-    "checkpoint_bound": {"scoring_mode": "checkpoint_judge", "specification": False, "binding": True},
     "atomic_plugin": {"scoring_mode": "scene_harness", "specification": True, "binding": True},
 }
 # Historical manifests keep their recorded unsupported rows; new manifests describe this API.
@@ -62,12 +60,13 @@ UNSUPPORTED_COMBINATIONS = []
 DEFAULTS = {
     "api": "http://127.0.0.1:8404",
     "judge_harness": "codex+gpt-6-astra",
+    "reasoning_effort": "medium",
     "progress_harness": PROGRESS_HARNESS,
     "judge_timeout": 3600,
     "record_video": True,
     "task_timeout": 21600,
     "repeats": 1,
-    "variants": ["legacy", "atomic", "checkpoint_fresh", "checkpoint_bound"],
+    "variants": ["atomic"],
 }
 REQUIRED = ("root", "entry", "rubrics_file")
 OPTIONAL = ("rubric_specification_file", "checkpoint_binding", "atomic_case_policies_file")
@@ -81,7 +80,7 @@ CAPABILITIES = {
     "FolderEvalRequest": ("scoring_mode", "scene_harness", "rubric_specification", "checkpoint_bindings",
                           "progress_harness"),
     "EvalTaskResponse": ("rubric_specification_sha256",),
-    "RunMetrics": ("scoring_mode", "checkpoint_evidence", "scene_evidence"),
+    "RunMetrics": ("scoring_mode", "scene_evidence"),
 }
 
 
@@ -211,6 +210,8 @@ def prepare(manifest_path, *, repeats: int | None = None) -> dict:
         raise ValueError("judge_harness must not be an evaluator-only preset")
     if harness_binary(data["progress_harness"]) != "codex":
         raise ValueError("progress_harness must be a Codex preset")
+    if data["reasoning_effort"] != "medium":
+        raise ValueError("The current scene evaluator records reasoning_effort=medium; use a new evaluator version for other efforts")
     if type(data["record_video"]) is not bool:
         raise ValueError("record_video must be true or false")
     for key, low in (("judge_timeout", 60), ("task_timeout", 60), ("repeats", 1)):
@@ -269,11 +270,11 @@ def prepare(manifest_path, *, repeats: int | None = None) -> dict:
         for key, value in binding.items():
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"checkpoint_binding.{key} must be a nonempty string")
-    bound = bool({"checkpoint_bound", "atomic_plugin"} & set(data["variants"]))
+    bound = "atomic_plugin" in data["variants"]
     if binding is not None and not bound:
-        raise ValueError("checkpoint_binding is only used by the checkpoint_bound variant or atomic_plugin")
+        raise ValueError("checkpoint_binding is only used by the atomic_plugin variant")
     if binding is None and bound:
-        raise ValueError("The checkpoint_bound/atomic_plugin variant requires checkpoint_binding")
+        raise ValueError("The atomic_plugin variant requires checkpoint_binding")
     data["checkpoint_binding"] = binding
     data["checkpoint_binding_identity"] = None
     if binding is not None:
@@ -302,6 +303,7 @@ def prepare(manifest_path, *, repeats: int | None = None) -> dict:
             f"{parent['criterion_id']}/unresolved-{index}" for parent in spec["detailed_rubrics"]["rubrics"]
             for index, _ in enumerate(parent["unresolved"], 1)]
     data["expected_item_ids"] = {"rubrics": rubrics, "atoms": atoms}
+    data["evidence_contract_version"] = CONTRACT_VERSION
     data["variant_modes"] = {name: VARIANTS[name]["scoring_mode"] for name in data["variants"]}
     data["unsupported_combinations"] = copy.deepcopy(UNSUPPORTED_COMBINATIONS)
     for name in data["variants"]:
@@ -367,8 +369,6 @@ def check_capabilities(client: httpx.Client, variants=()) -> None:
         if "atomic_plugin" in variants and "case_policies" not in schemas.get(
                 "CheckpointBinding", {}).get("properties", {}):
             missing.append("CheckpointBinding.case_policies")
-        if "post" not in document["paths"].get(RESUME_PATH, {}):
-            missing.append(RESUME_PATH)
     except (httpx.HTTPStatusError, ValueError, KeyError, AttributeError, TypeError):
         missing = ["openapi.json"]
     if missing:
@@ -395,40 +395,34 @@ def check_task(data: dict, row: dict, task: dict) -> str | None:
     recorded_mode = metrics.get("scoring_mode")
     if recorded_mode is not None and recorded_mode != row["scoring_mode"]:
         return f"Server scoring_mode {recorded_mode} differs from the planned {row['scoring_mode']}"
-    if row["variant"] in {"atomic", "atomic_plugin"}:
-        expected = data["rubric_specification_sha256"]
-        if task.get("rubric_specification_sha256") != expected:
-            return (f"Server specification hash {task.get('rubric_specification_sha256')} differs from {expected}")
-    elif task.get("rubric_specification_sha256") is not None:
-        return "Server recorded a frozen rubric specification for a rubric-level variant"
+    expected = data["rubric_specification_sha256"]
+    if task.get("rubric_specification_sha256") != expected:
+        return f"Server specification hash {task.get('rubric_specification_sha256')} differs from {expected}"
     binding = metrics.get("checkpoint_binding")
-    if row["variant"] in {"checkpoint_bound", "atomic_plugin"}:
+    if row["variant"] == "atomic_plugin":
         if not isinstance(binding, dict) or binding.get("job_id") != data["checkpoint_binding"]["job_id"]:
             return "Server checkpoint_binding does not match the planned plugin job"
         if binding.get("attempt_id") != data["checkpoint_binding"]["attempt_id"]:
             return "Server checkpoint_binding attempt differs from the planned attempt"
-        evidence = ((metrics.get("scene_evidence") or {}).get("atomic_plugin") or {}
-                    if row["variant"] == "atomic_plugin" else
-                    (metrics.get("checkpoint_evidence") or {}).get("start_binding") or {})
-        if row["variant"] == "atomic_plugin":
-            if binding.get("case_policies") != data["atomic_case_policies"]:
-                return "Server atomic case policies differ from the planned policies"
-            if metrics.get("scene_evidence") and not evidence:
-                return "Server scene evidence has no atomic plugin binding"
-            if evidence and evidence.get("policies_sha256") != data["atomic_case_policies_sha256"]:
-                return "Published atomic plugin policy hash differs from the planned policies"
-            if evidence and evidence.get("specification_sha256") != data["rubric_specification_sha256"]:
-                return "Published atomic plugin binding used a different frozen specification"
-            identity = data.get("checkpoint_binding_identity") or {}
-            if evidence and evidence.get("plugin_id") != identity.get("plugin_id"):
-                return "Published atomic plugin ID differs from the frozen plugin package"
-            if evidence and evidence.get("source_sha256") != identity.get("plugin_source_sha256"):
-                return "Published atomic plugin source differs from the frozen game snapshot"
+        evidence = (metrics.get("scene_evidence") or {}).get("atomic_plugin") or {}
+        if binding.get("case_policies") != data["atomic_case_policies"]:
+            return "Server atomic case policies differ from the planned policies"
+        if metrics.get("scene_evidence") and not evidence:
+            return "Server scene evidence has no atomic plugin binding"
+        if evidence and evidence.get("policies_sha256") != data["atomic_case_policies_sha256"]:
+            return "Published atomic plugin policy hash differs from the planned policies"
+        if evidence and evidence.get("specification_sha256") != data["rubric_specification_sha256"]:
+            return "Published atomic plugin binding used a different frozen specification"
+        identity = data.get("checkpoint_binding_identity") or {}
+        if evidence and evidence.get("plugin_id") != identity.get("plugin_id"):
+            return "Published atomic plugin ID differs from the frozen plugin package"
+        if evidence and evidence.get("source_sha256") != identity.get("plugin_source_sha256"):
+            return "Published atomic plugin source differs from the frozen game snapshot"
         if evidence:
             if evidence.get("plugin_job") != data["checkpoint_binding"]["job_id"]:
-                return "Published checkpoint evidence used a different plugin job"
+                return "Published scene evidence used a different plugin job"
             if evidence.get("plugin_attempt") != data["checkpoint_binding"]["attempt_id"]:
-                return "Published checkpoint evidence used a different plugin attempt"
+                return "Published scene evidence used a different plugin attempt"
     elif binding:
         return "Server recorded a checkpoint binding for an unbound variant"
     return None
@@ -461,8 +455,6 @@ def run_one(client: httpx.Client, data: dict, row: dict, rows: list[dict], direc
     if row.get("submitting") and not row.get("task_id"):
         raise BatchStop(f"Uncertain prior POST; find the task titled {row['display_title']!r} in Arena, "
                         "set its task_id in runs.jsonl, then resume")
-    if row.get("checkpoint_resume_submitting"):
-        raise BatchStop("Uncertain prior checkpoint resume POST; inspect the task before resuming")
     if not row.get("task_id"):
         row.update(submitting=True, error=None)
         save_rows(path, rows)
@@ -482,7 +474,6 @@ def run_one(client: httpx.Client, data: dict, row: dict, rows: list[dict], direc
         save_rows(path, rows)
         print(f"#{row['order']} {row['variant']} r{row['repeat']} created {task['id']}", flush=True)
     last = None
-    awaiting_resume = None
     started = time.monotonic()
     while True:
         try:
@@ -503,41 +494,7 @@ def run_one(client: httpx.Client, data: dict, row: dict, rows: list[dict], direc
         if task["status"] != last:
             last = task["status"]
             print(f"#{row['order']} {row['variant']} r{row['repeat']} {last}", flush=True)
-        interrupted_run = next((
-            candidate for candidate in task.get("runs", [])
-            if ((candidate.get("metrics") or candidate.get("metrics_json") or {}).get(
-                "evaluation_attempt") or {}).get("status") == "interrupted"), None)
-        interruption = ((interrupted_run.get("metrics") or interrupted_run.get("metrics_json") or {})
-                        .get("evaluation_attempt") or {}) if interrupted_run else {}
-        if last in TERMINAL_STATUSES and interruption:
-            if row["scoring_mode"] != "checkpoint_judge":
-                raise BatchStop("This evaluation mode cannot use checkpoint continuation")
-            identity = {"directory": interruption.get("directory"), "attempt": interruption.get("attempt")}
-            if not isinstance(identity["directory"], str) or type(identity["attempt"]) is not int:
-                raise BatchStop("Checkpoint interruption has no stable directory/attempt identity")
-            if item_resumed(row) == identity and awaiting_resume != identity:
-                raise BatchStop("This checkpoint interruption was already resumed; inspect the task before retrying")
-            if awaiting_resume != identity:
-                row["checkpoint_resume_submitting"] = identity
-                save_rows(path, rows)
-                try:
-                    response = client.post(f"/api/eval/{row['task_id']}/resume-checkpoint-evaluation",
-                                           json={"run_id": interrupted_run["id"],
-                                                 "continue_from": interruption["directory"]})
-                    response.raise_for_status()
-                except httpx.HTTPStatusError:
-                    row.pop("checkpoint_resume_submitting", None)
-                    save_rows(path, rows)
-                    raise
-                row["checkpoint_resume"] = identity
-                row.pop("checkpoint_resume_submitting", None)
-                awaiting_resume = identity
-                started = time.monotonic()
-                last = None
-                save_rows(path, rows)
-                print(f"#{row['order']} {row['variant']} r{row['repeat']} checkpoint resume requested", flush=True)
-                continue
-        elif last in TERMINAL_STATUSES:
+        if last in TERMINAL_STATUSES:
             row.update(task_status=last)
             kind = finish_row(row, task)
             # Persist the terminal row and its snapshot *before* a quota/auth stop
@@ -549,17 +506,11 @@ def run_one(client: httpx.Client, data: dict, row: dict, rows: list[dict], direc
                                 f"({(row.get('error') or '')[:300]}); no further runs submitted. "
                                 "Restore the model quota/login, then continue with --resume --yes")
             return
-        else:
-            awaiting_resume = None
         if time.monotonic() - started >= data["task_timeout"]:
             row["polling_error"] = "Task polling timed out; resume re-polls the saved task ID"
             save_rows(path, rows)
             raise TimeoutError(f"#{row['order']} {row['variant']} r{row['repeat']}: {row['polling_error']}")
         sleep(POLL_SECONDS)
-
-
-def item_resumed(row: dict):
-    return row.get("checkpoint_resume")
 
 
 def finish_row(row: dict, task: dict) -> str | None:
@@ -571,9 +522,7 @@ def finish_row(row: dict, task: dict) -> str | None:
     run = (task.get("runs") or [{}])[0]
     metrics = run.get("metrics") or {}
     attempt = metrics.get("evaluation_attempt") or {}
-    evidence = metrics.get("checkpoint_evidence") or {}
-    start_binding = ((metrics.get("scene_evidence") or {}).get("atomic_plugin") or {}
-                     if row["variant"] == "atomic_plugin" else evidence.get("start_binding") or {})
+    start_binding = (metrics.get("scene_evidence") or {}).get("atomic_plugin") or {}
     finished = datetime.now(timezone.utc)
     submitted = row.get("submitted_at")
     binding = metrics.get("checkpoint_binding") or {}
@@ -581,7 +530,7 @@ def finish_row(row: dict, task: dict) -> str | None:
                scoring_mode_recorded=metrics.get("scoring_mode"),
                rubric_specification_sha256=task.get("rubric_specification_sha256"),
                checkpoint_binding_id=start_binding.get("binding_id"),
-               binding_applied=(row["variant"] in {"checkpoint_bound", "atomic_plugin"} and bool(start_binding)),
+               binding_applied=(row["variant"] == "atomic_plugin" and bool(start_binding)),
                atomic_plugin=start_binding if row["variant"] == "atomic_plugin" else None,
                binding_job=binding.get("job_id"), binding_attempt=binding.get("attempt_id"),
                evaluation_status=attempt.get("status"), interrupt_reason=attempt.get("reason"),

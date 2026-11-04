@@ -13,6 +13,8 @@ spec = importlib.util.spec_from_file_location("trajectory_runner", source)
 runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
 
+from test_rubric_decomposition import request_data, response_data, review_data
+
 
 def api_schema():
     return {
@@ -21,9 +23,10 @@ def api_schema():
                 "rubric_specification": {"type": "object"}, "scoring_mode": {"type": "string"},
                 "checkpoint_bindings": {"type": "object"},
             }},
+            "CheckpointBinding": {"properties": {"case_policies": {"type": "array"}}},
             "EvalTaskResponse": {"properties": {"rubric_specification_sha256": {"type": "string"}}},
         }},
-        "paths": {"/api/eval/{task_id}/resume-checkpoint-evaluation": {"post": {}}},
+        "paths": {},
     }
 
 
@@ -670,3 +673,110 @@ def test_explicit_rubric_harnesses_are_preserved_and_define_frozen_identity(tmp_
     other['judge_harness'] = runner.DEFAULT_RUBRIC_HARNESS
     with pytest.raises(ValueError, match='judge_harness'):
         runner.check_resume(data, other)
+
+
+def scene_plugin_manifest(tmp_path, *, scoring_mode=None, policies=True):
+    root = tmp_path / "games"
+    entry = root / "cp1" / "index.html"
+    entry.parent.mkdir(parents=True)
+    entry.write_text("<html>game</html>", encoding="utf-8")
+    request = request_data()
+    detailed = response_data()
+    request["checkpoint"] = detailed["checkpoint"] = 1
+    for row in detailed["rubrics"]:
+        for atom in row["atoms"]:
+            for ref in atom["source_refs"]:
+                ref["checkpoint"] = 1
+    rubric = request["rubrics"][0]
+    (tmp_path / "round1_prompt.md").write_text(request["task_prompt"], encoding="utf-8")
+    (tmp_path / "cp1.json").write_text(json.dumps([
+        {"id": rubric["id"], "description": rubric["text"], "weight": rubric["weight"]},
+    ]), encoding="utf-8")
+    specification = {
+        "module": "rubric_decomposition", "version": "2.0.0", "status": "SPECIFICATION_ONLY",
+        "harness": runner.DEFAULT_RUBRIC_HARNESS, "attempt": 1,
+        "prompt_sha256": "a" * 64, "review_prompt_sha256": "b" * 64,
+        "input": request, "detailed_rubrics": detailed, "semantic_review": review_data(),
+    }
+    (tmp_path / "spec.json").write_text(json.dumps(specification), encoding="utf-8")
+    binding = {"job_id": "plugin-job", "attempt_id": "attempt-1"}
+    if policies:
+        binding["case_policies"] = [{
+            "atom_id": "r1.a1", "case_id": "default", "allowed_controls": [],
+            "protected_changes": ["bullets"], "requires_native_transition": True,
+            "prior_epoch_upper": 0, "native_epoch_upper": 1, "history_refs": [],
+        }]
+    manifest = {
+        "scoring_protocol": "rubric_cp_v1",
+        "root": str(root), "judge_harness": runner.DEFAULT_RUBRIC_HARNESS,
+        "progress_harness": runner.DEFAULT_RUBRIC_HARNESS,
+        "decomposition_harness": runner.DEFAULT_RUBRIC_HARNESS,
+        "checkpoint_bindings": {"cp1/index.html": binding},
+        "rounds": [{"checkpoint": 1, "entry": "cp1/index.html",
+                    "prompt_file": "round1_prompt.md", "criteria_file": "cp1.json",
+                    "rubric_specification_file": "spec.json"}],
+    }
+    if scoring_mode is not None:
+        manifest["scoring_mode"] = scoring_mode
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    return path
+
+
+def stub_scene_plugin(monkeypatch, root):
+    def select(job_id, attempt_id):
+        source = {path.relative_to(root).as_posix(): runner.digest(path) for path in runner.web_files(root)}
+        status = {"id": job_id, "request": {"entry": "cp1/index.html", "source_sha256": source}}
+        package = {"plugin_id": "fixture-plugin", "entry": "cp1/index.html", "source_sha256": source}
+        return None, status, "attempt-7", package
+    monkeypatch.setattr(runner, "select_plugin", select)
+
+
+def test_scene_plugin_binding_is_frozen_submitted_and_scored(tmp_path, monkeypatch):
+    path = scene_plugin_manifest(tmp_path)
+    stub_scene_plugin(monkeypatch, tmp_path / "games")
+    data = runner.prepare(path)
+    assert data.get("scoring_mode") is None
+    runner.check_resume(data, runner.prepare(path))
+    binding = data["checkpoint_bindings"]["cp1/index.html"]
+    assert binding["attempt_id"] == "attempt-7"
+    assert binding["case_policies"][0]["atom_id"] == "r1.a1"
+    identity = data["checkpoint_binding_identities"]["cp1/index.html"]
+    assert identity["policies_sha256"] == runner.specification_hash(binding["case_policies"])
+    payload = runner.submission_payload(SimpleNamespace(id="scene"), data, data["rounds"][0])
+    assert payload["scoring_mode"] == "scene_harness"
+    assert payload["checkpoint_bindings"] == {"cp1/index.html": binding}
+    posts = []
+
+    async def handle(request):
+        if request.method == "POST":
+            body = json.loads(request.content)
+            posts.append(body)
+            assert body["checkpoint_bindings"] == {"cp1/index.html": binding}
+            return httpx.Response(200, json={"id": "task2"})
+        assert request.url.path == "/api/eval/task2"
+        return httpx.Response(200, json={
+            "status": "completed", "rubric_specification_sha256": data["rounds"][0]["rubric_specification_sha256"],
+            "runs": [{"id": "run2", "status": "completed", "score": 1, "judge_results": [
+                {"criterion_id": "r1", "passed": True, "evidence_type": "scene_harness"},
+            ]}],
+        })
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(runner.httpx, "AsyncClient",
+                        lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle))))
+    asyncio.run(runner.execute(SimpleNamespace(api="http://test", id="scene"), data, tmp_path / "report.json"))
+    assert len(posts) == 1
+    assert data["summary"]["final"] == 1
+
+
+def test_folder_runner_rejects_checkpoint_judge(tmp_path):
+    path = scene_plugin_manifest(tmp_path, scoring_mode="checkpoint_judge")
+    with pytest.raises(ValueError, match="checkpoint_judge is deprecated"):
+        runner.prepare(path)
+
+
+def test_scene_binding_requires_case_policies(tmp_path):
+    path = scene_plugin_manifest(tmp_path, policies=False)
+    with pytest.raises(ValueError, match="requires job_id, attempt_id and case_policies"):
+        runner.prepare(path)

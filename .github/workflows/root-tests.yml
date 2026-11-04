@@ -42,6 +42,17 @@ jobs:
           tests/test_direct_calibration.py
           tests/test_scene_model_transport.py
           -q
+      - name: Run offline functional judge tests
+        run: python -m unittest discover -s scripts/functional_judge -p 'test_run.py' -v
+      - name: Run evidence contract and admission gates
+        run: >-
+          python -m pytest
+          tests/test_evidence_contract.py
+          tests/test_legacy_evidence.py
+          tests/test_acceptance.py
+          tests/test_acceptance_report.py
+          -k 'not real_scene_capture'
+          -q
       - name: Check planned image budgets before browser execution
         run: >-
           python -m pytest tests/test_scene_acquisition.py

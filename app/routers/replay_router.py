@@ -192,7 +192,8 @@ def checkpoint_evidence(task_id, run, task, verdicts):
                 "checkpoint": {"directory": directory, "attempt": number, "groups": response_groups,
                                "start_binding": request.get("start_binding"),
                                "unknown_causes": (result or {}).get("unknown_causes"), "interrupt": interrupt,
-                               "resumable": published is None and interrupted.get("status") == "interrupted"},
+                               "deprecated": True, "resumable": False,
+                               "continuation_reason": "checkpoint_judge 已废弃；历史证据只读，新评测使用 scene_harness。"},
                 "evaluation_attempt": interrupted}
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         raise ValueError(f"Checkpoint 证据无效或不完整：{error}") from error

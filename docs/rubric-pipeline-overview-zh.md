@@ -70,7 +70,7 @@ public 的 `coverage` 只记录当轮题面引用。完整 `evaluation_scope` �
 
 | 文档 | 内容 |
 | --- | --- |
-| [当前拆分与评估流程方案](rubric-current-split-evaluation-zh.md) | 最新 main 的拆分、复核、冻结、实机取证、计分、两套评分方式与 macOS SOP |
+| [当前拆分与评估流程方案](rubric-current-split-evaluation-zh.md) | 最新 main 的拆分、复核、冻结、实机取证、单一正式评分、历史兼容与 macOS SOP |
 | **[题目生产三段流程](rubric-three-flows-zh.md)** | **入口文档**：拆分评分 → 挖掘评分 → 最终准出，三段各自的判据、命令与边界。新同学从这里开始 |
 | [v1.12 工作流](rubric-workflow-v1.12-zh.md) | 相关父项合批、跨父项共场景、独立原子判分、无损传输与采样预检 |
 | [v1.11 工作流](rubric-workflow-v1.11-zh.md) | Astra 默认、音频排除台账、旧稿复用、原子判定与父项汇总、证据传输 |

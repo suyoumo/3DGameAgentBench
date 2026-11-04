@@ -7,7 +7,7 @@ from sqlalchemy import delete, select
 
 from app.config import settings
 from app.models import EvalTask, JudgeResult, ModelRun
-from app.services.checkpoint_judge import EvaluationInterrupted, evaluate_checkpoint_judge
+from app.services.deprecated.checkpoint_judge import EvaluationInterrupted, evaluate_checkpoint_judge
 from app.services.folder_eval import entry_path
 from app.services.plugin_starts import acquire_plugin_starts
 from app.services.scene_start import evaluation_items

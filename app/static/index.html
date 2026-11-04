@@ -71,16 +71,10 @@
                     </div>
                     <fieldset id="folder-scoring-modes">
                         <legend>评分模式</legend>
-                        <label for="folder-legacy-mode"><input id="folder-legacy-mode" name="folder-scoring-mode" type="radio" value="legacy" checked> legacy：普通 Judge</label>
-                        <label for="folder-scene-harness"><input id="folder-scene-harness" name="folder-scoring-mode" type="radio" value="scene_harness"> scene_harness：自动准备评测场景（实验功能，需要 Codex judge）</label>
-                        <label for="folder-checkpoint-judge"><input id="folder-checkpoint-judge" name="folder-scoring-mode" type="radio" value="checkpoint_judge"> checkpoint_judge：按冻结起点分组评测</label>
+                        <label for="folder-legacy-mode"><input id="folder-legacy-mode" name="folder-scoring-mode" type="radio" value="legacy" checked> legacy：旧版普通 Judge（仅历史对照）</label>
+                        <label for="folder-scene-harness"><input id="folder-scene-harness" name="folder-scoring-mode" type="radio" value="scene_harness"> scene_harness：冻结场景取证与原子评分（正式路线，需要 Codex judge）</label>
                     </fieldset>
-                    <p class="section-desc">scene_harness 由 LLM 构造前置状态；checkpoint_judge 复用已验证插件起点，未绑定入口从头加载。两种模式均只操作副本。</p>
-                </div>
-                <div id="folder-checkpoint-bindings" class="form-group" hidden>
-                    <label for="folder-bindings-json">checkpoint_bindings（按 entry 填写 JSON）</label>
-                    <textarea id="folder-bindings-json" rows="5" spellcheck="false" placeholder='{"cp1/index.html":{"job_id":"插件任务 ID","attempt_id":"attempt-1"}}'></textarea>
-                    <p class="section-desc">可绑定多个已选 entry；每个绑定必须包含 job_id 和 attempt_id。未列出的 entry 会从头加载。</p>
+                    <p class="section-desc">新正式评测使用 scene_harness；checkpoint_judge 已废弃。插件起点通过带完整 case policies 的原子插件配置接入，不在此简易表单中提供。</p>
                 </div>
                 <div class="form-group">
                     <label for="folder-progress-harness">进度控制模型（Harness）</label>
@@ -266,7 +260,6 @@
             <button id="replay-close" type="button" aria-label="关闭测试回放">关闭</button>
         </div>
         <p id="replay-notice" role="status"></p>
-        <button id="replay-checkpoint-resume" type="button" class="primary" hidden>继续 checkpoint 评测</button>
         <p id="replay-grouping-note" class="replay-help"></p>
         <div class="replay-layout">
             <aside class="replay-rubric-sidebar">
