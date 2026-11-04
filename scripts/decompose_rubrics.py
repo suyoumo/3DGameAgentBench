@@ -24,6 +24,8 @@ def main():
                         help="Keep or only record semantic findings; strict remains the default")
     parser.add_argument("--resume-specification", type=Path,
                         help="Continue a validated partial artifact with identical input/harness; keep frozen parents")
+    parser.add_argument("--legacy-evidence", type=Path,
+                        help="Historical result used only as diagnostic rubric-authoring hints, never as a current verdict")
     parser.add_argument("--design", type=Path,
                         help="Reviewed public/hidden design; verify exact export and measurement readiness")
     parser.add_argument("--parent-audit", type=Path,
@@ -37,6 +39,8 @@ def main():
     previous = (json.loads(args.resume_specification.read_text(encoding="utf-8-sig"))
                 if args.resume_specification else None)
     try:
+        from app.services.legacy_evidence import load_legacy_evidence
+        legacy = load_legacy_evidence(args.legacy_evidence) if args.legacy_evidence else None
         if args.calibration_ids and not args.design:
             raise ValueError("--calibration-ids requires --design")
         if args.allow_capability_gaps and not (args.design or args.parent_audit):
@@ -61,7 +65,8 @@ def main():
                 validate_design_input(design, request, allow_capability_gaps=args.allow_capability_gaps)
         artifact = asyncio.run(decompose_rubrics(request, args.output, harness_id=args.harness,
                                                 timeout=args.timeout, max_attempts=args.max_attempts,
-                                                resume_specification=previous, review_mode=args.review_mode))
+                                                resume_specification=previous, review_mode=args.review_mode,
+                                                legacy_evidence=legacy))
     except Exception as error:
         print(f"No specification published: {error}", file=sys.stderr)
         return 1

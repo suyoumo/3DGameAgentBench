@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from app.services import checkpoint_judge
-from app.services.checkpoint_judge import (
+from app.services.deprecated import checkpoint_judge
+from app.services.deprecated.checkpoint_judge import (
     CHECKPOINT_FORMAT, EVALUATOR, GROUP_FORMAT, REQUEST_FORMAT, RESULT_FORMAT, EvaluationInterrupted,
     aggregate, build_groups, evaluate_checkpoint_judge, item_criteria, item_verdict, parent_status,
 )

@@ -115,7 +115,7 @@ def test_atomic_policies_cannot_be_used_by_parent_or_legacy_evaluator(client, bu
     api, _, _ = client
     response = api.post("/api/folder-eval", json={**payload(built), "scoring_mode": mode,
         "checkpoint_bindings": {built[1]: {"job_id": "j", "attempt_id": "a", "case_policies": [policy()]}}})
-    assert response.status_code == 400
+    assert response.status_code == (410 if mode == "checkpoint_judge" else 400)
     assert api.get("/api/eval").json() == []
 
 

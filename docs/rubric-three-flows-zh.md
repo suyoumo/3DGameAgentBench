@@ -27,11 +27,13 @@
          ✅ 准出判据：全部硬门槛通过，才进排名
 ```
 
+> **路线边界**：第一段正式评分只使用 `rubric_cp_v1 + scene_harness`。`checkpoint_judge` 已废弃并移入 `app/services/deprecated/`，旧任务只能查看证据，不能创建、续跑或重评。离线 `functional_judge` 只辅助代码／状态取证，固定 `formal_ranking=false`。scene 报 `unmeasurable` 表示本次评估未完成，应修复规格、适配器、执行或判词，不能换路线出分后仍按同口径比较。
+
 ---
 
 # 第一段：拆分评分流程
 
-**权威出处**：[`rubric-current-split-evaluation-zh.md`](rubric-current-split-evaluation-zh.md)（858 行，主文档）
+**权威出处**：[`rubric-current-split-evaluation-zh.md`](rubric-current-split-evaluation-zh.md)（主文档）
 **配套**：[`rubric-design-public-hidden-zh.md`](rubric-design-public-hidden-zh.md)、[`rubric-parent-audit-zh.md`](rubric-parent-audit-zh.md)、[`rubric-revision-review-zh.md`](rubric-revision-review-zh.md)、[`rubric-cp-evaluation.md`](rubric-cp-evaluation.md)
 
 ## 1.1 五步拆分
@@ -102,6 +104,8 @@ spec_unavailable_weight = WspecUnavailable
 - [ ] atom 单属性，原文的数量/否定/条件/AND-OR 全部保留
 - [ ] `unresolved` 确属不可表达，不是逃避难点
 - [ ] 规格 SHA256 已记录
+- [ ] 每个原子/case 都有 `evidence-contract/1`：实际 judge/effort、规格/源码/plan/runtime/评估代码 SHA、证据引用和三种状态齐全
+- [ ] 只有 `accepted` 的 PASS/FAIL 进入 measured；辅助 codejudge 保持 diagnostic，视觉/音频纯 code PASS 被拒绝
 - [ ] 每个原始父项恰好一行评分，未声明/重复判词已丢弃
 
 ---

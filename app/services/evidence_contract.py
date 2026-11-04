@@ -1,0 +1,253 @@
+"""Machine-checkable evidence identity and admission for atomic evaluations."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import hashlib
+import json
+import math
+from pathlib import Path
+
+CONTRACT_VERSION = "evidence-contract/1"
+PROTOCOL_VERSION = "rubric_cp_v1"
+FUNCTIONAL_PROTOCOL_VERSION = "functional-judge/v1"
+REPOSITORY = Path(__file__).resolve().parents[2]
+EVALUATOR_FILES = (
+    "app/services/evidence_contract.py",
+    "app/services/atomic_scene.py",
+    "app/services/scene_harness.py",
+    "app/services/scene_evaluation.py",
+    "app/services/rubric_specification.py",
+    "app/services/scoring.py",
+    "app/services/folder_eval.py",
+    "app/config.py",
+    "app/schemas.py",
+)
+METHOD_MODES = {
+    "static_source": "code",
+    "offline_codejudge": "code",
+    "component_test": "code",
+    "manual_source_review": "code",
+    "native_scene": "scene",
+    "source_runtime": "source_runtime",
+    "human_review": "human",
+}
+VERDICTS = {"PASS", "FAIL", "UNKNOWN", "BLOCKED_ADAPTER", "SPEC_UNAVAILABLE"}
+EXECUTION_STATUSES = {"completed", "blocked_adapter", "unmeasurable"}
+ADMISSION_STATUSES = {"accepted", "diagnostic", "rejected"}
+REQUIRED_FIELDS = (
+    "contract_version", "protocol_version", "evaluation_mode", "evidence_method",
+    "evidence_protocol", "judge_model", "judge_harness", "reasoning_effort",
+    "spec_sha256", "source_sha256", "plan_sha256", "runtime_sha256",
+    "evidence_refs", "observed_verdict", "execution_status", "coverage",
+    "admission_status", "unknown_reason", "evaluator_code_sha256", "reviewed_at",
+)
+
+
+def canonical_hash(value) -> str:
+    encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def file_sha256(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def evaluator_fingerprint() -> tuple[dict[str, str], str]:
+    rows = {name: file_sha256(REPOSITORY / name) for name in EVALUATOR_FILES}
+    return rows, canonical_hash(rows)
+
+
+def judge_identity(work: Path, harness_id: str) -> dict:
+    model = harness_id
+    request = Path(work) / "judgment-request.json"
+    if request.is_file():
+        model = json.loads(request.read_text(encoding="utf-8")).get("model") or model
+    efforts, transports = set(), set()
+    for path in Path(work).glob("judgment*-process.json"):
+        record = json.loads(path.read_text(encoding="utf-8"))
+        if record.get("reasoning_effort"):
+            efforts.add(record["reasoning_effort"])
+        if record.get("transport"):
+            transports.add(record["transport"])
+    if transports:
+        model = "|".join(sorted(transports))
+    return {"judge_model": model, "judge_harness": harness_id,
+            "judge_transport": "|".join(sorted(transports)) or None,
+            "reasoning_effort": efforts.pop() if len(efforts) == 1 else "unspecified"}
+
+
+def _valid_hash(value) -> bool:
+    return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+
+def validate_evidence_contract(contract: dict, *, expected_protocol: str | None = None) -> None:
+    if not isinstance(contract, dict):
+        raise ValueError("evidence contract must be an object")
+    missing = [name for name in REQUIRED_FIELDS if name not in contract]
+    if missing:
+        raise ValueError(f"evidence contract missing fields: {missing}")
+    if contract["contract_version"] != CONTRACT_VERSION:
+        raise ValueError("unsupported evidence contract version")
+    if expected_protocol is not None and contract["protocol_version"] != expected_protocol:
+        raise ValueError("evidence protocol differs from the required scoring protocol")
+    method = contract["evidence_method"]
+    if method not in METHOD_MODES or contract["evaluation_mode"] != METHOD_MODES[method]:
+        raise ValueError("evaluation_mode and evidence_method are inconsistent")
+    for name in ("evidence_protocol", "judge_model", "judge_harness", "reasoning_effort"):
+        if not isinstance(contract[name], str) or not contract[name].strip():
+            raise ValueError(f"evidence contract requires {name}")
+    for name in ("spec_sha256", "source_sha256", "evaluator_code_sha256"):
+        if not _valid_hash(contract[name]):
+            raise ValueError(f"invalid {name}")
+    for name in ("plan_sha256", "runtime_sha256"):
+        if contract[name] is not None and not _valid_hash(contract[name]):
+            raise ValueError(f"invalid {name}")
+    if not isinstance(contract["evidence_refs"], list) or any(not isinstance(ref, dict) for ref in contract["evidence_refs"]):
+        raise ValueError("evidence_refs must be a list of objects")
+    for ref in contract["evidence_refs"]:
+        if "scenario_id" in ref and (not isinstance(ref["scenario_id"], str) or not ref["scenario_id"].strip()):
+            raise ValueError("evidence scenario_id must be nonempty")
+        if "path" in ref or "sha256" in ref:
+            if set(ref) - {"kind", "path", "sha256", "quote", "scenario_id"} or not isinstance(ref.get("path"), str) or not ref["path"]:
+                raise ValueError("invalid evidence file reference")
+            if not _valid_hash(ref.get("sha256")):
+                raise ValueError("evidence file reference requires SHA256")
+            if ref.get("kind") == "source" and (
+                    not {"kind", "path", "sha256", "quote"} <= set(ref)
+                    or not isinstance(ref.get("quote"), str) or not ref["quote"]):
+                raise ValueError("source evidence requires an exact quote")
+            if not ref["path"].strip() or Path(ref["path"]).name in {"", ".", ".."}:
+                raise ValueError("evidence file path is invalid")
+            continue
+        if ref.get("kind") not in {"state", "event", "geometry", "image"}:
+            raise ValueError("unsupported evidence reference kind")
+        if "record" in ref:
+            if (not {"kind", "record"} <= set(ref) or set(ref) - {"kind", "record", "scenario_id"}
+                    or ref["kind"] != "event" or not isinstance(ref["record"], str) or not ref["record"]):
+                raise ValueError("invalid host evidence record")
+            continue
+        indices = [key for key in ("event_index", "sample_index") if key in ref]
+        if (len(indices) != 1 or set(ref) - {"kind", indices[0], "scenario_id"}
+                or type(ref[indices[0]]) is not int or ref[indices[0]] < 0):
+            raise ValueError("runtime evidence reference needs one nonnegative event/sample index")
+    verdict = contract["observed_verdict"]
+    if verdict not in VERDICTS:
+        raise ValueError("invalid observed_verdict")
+    if verdict == "UNKNOWN" and (not isinstance(contract["unknown_reason"], str) or not contract["unknown_reason"].strip()):
+        raise ValueError("UNKNOWN requires unknown_reason")
+    if contract["execution_status"] not in EXECUTION_STATUSES:
+        raise ValueError("invalid execution_status")
+    admission = contract["admission_status"]
+    if admission not in ADMISSION_STATUSES:
+        raise ValueError("invalid admission_status")
+    coverage = contract["coverage"]
+    if isinstance(coverage, bool) or not isinstance(coverage, (int, float)) or not math.isfinite(coverage) or not 0 <= coverage <= 1:
+        raise ValueError("coverage must be a finite number in [0, 1]")
+    try:
+        datetime.fromisoformat(contract["reviewed_at"].replace("Z", "+00:00"))
+    except (TypeError, ValueError, AttributeError) as error:
+        raise ValueError("reviewed_at must be an ISO timestamp") from error
+    if admission == "accepted":
+        if contract["execution_status"] != "completed":
+            raise ValueError("only completed evidence can be accepted")
+        if verdict in {"PASS", "FAIL"} and not contract["evidence_refs"]:
+            raise ValueError("accepted PASS/FAIL requires evidence references")
+        if method == "offline_codejudge":
+            raise ValueError("offline codejudge evidence is diagnostic and cannot be accepted")
+        if method in {"manual_source_review", "human_review"} and not contract.get("reviewed_by"):
+            raise ValueError("accepted human/manual review requires reviewed_by")
+    if verdict == "PASS" and contract["evaluation_mode"] == "code":
+        required = set(contract.get("required_evidence") or [])
+        if contract.get("dimension") == "VISUAL" or required & {"image", "video", "audio"}:
+            raise ValueError("visual/audio evidence cannot be replaced by code-only PASS")
+
+
+def attach_evidence_contracts(results: list[dict], *, work: Path, harness_id: str,
+                              spec_sha256: str, source_hashes: dict,
+                              plan_path: Path, runtime_path: Path) -> dict:
+    """Attach per-case contracts after atomic host validation and before publication."""
+    code_hashes, code_sha256 = evaluator_fingerprint()
+    source_sha256 = canonical_hash(source_hashes)
+    plan_sha256 = file_sha256(plan_path)
+    runtime_sha256 = file_sha256(runtime_path)
+    reviewed_at = datetime.now(timezone.utc).isoformat()
+    mode_counts = {}
+    for row in results:
+        for diagnostic in row.get("diagnostics", []):
+            refs = diagnostic.get("evidence_refs") or []
+            has_source = any(ref.get("kind") == "source" for ref in refs)
+            has_runtime = any(ref.get("kind") != "source" for ref in refs)
+            temporal = diagnostic.get("temporal_evidence") or {}
+            if diagnostic.get("failure_basis") == "source_proven_missing":
+                method = "static_source"
+            elif temporal.get("basis") == "source_runtime" or (has_source and has_runtime):
+                method = "source_runtime"
+            elif has_source:
+                method = "static_source"
+            else:
+                method = "native_scene"
+            status = diagnostic["status"]
+            execution_status = "blocked_adapter" if status == "BLOCKED_ADAPTER" else "completed"
+            admission = "rejected" if execution_status == "blocked_adapter" else "accepted"
+            mode = METHOD_MODES[method]
+            mode_counts[mode] = mode_counts.get(mode, 0) + 1
+            contract = diagnostic.get("contract") or {}
+            required = {entry["kind"] for entry in contract.get("evidence", [])}
+            for route in contract.get("evidence_any_of", []) or []:
+                required.update(entry["kind"] for entry in route)
+            diagnostic["evidence_contract"] = {
+                "contract_version": CONTRACT_VERSION,
+                "protocol_version": PROTOCOL_VERSION,
+                "evaluation_mode": mode,
+                "evidence_method": method,
+                "evidence_protocol": f"scene_harness/{method}-v1",
+                **judge_identity(work, harness_id),
+                "spec_sha256": spec_sha256,
+                "source_sha256": source_sha256,
+                "plan_sha256": plan_sha256,
+                "runtime_sha256": runtime_sha256,
+                "evidence_refs": refs,
+                "observed_verdict": status,
+                "execution_status": execution_status,
+                "coverage": 1.0 if status in {"PASS", "FAIL"} else 0.0,
+                "admission_status": admission,
+                "unknown_reason": diagnostic.get("unknown_reason"),
+                "evaluator_code_sha256": code_sha256,
+                "reviewed_at": reviewed_at,
+                "dimension": diagnostic.get("dimension"),
+                "required_evidence": sorted(required),
+            }
+            validate_evidence_contract(diagnostic["evidence_contract"], expected_protocol=PROTOCOL_VERSION)
+    return {
+        "evidence_contract_version": CONTRACT_VERSION,
+        "protocol_version": PROTOCOL_VERSION,
+        **judge_identity(work, harness_id),
+        "spec_sha256": spec_sha256,
+        "source_fingerprint_sha256": source_sha256,
+        "runtime_sha256": runtime_sha256,
+        "evaluator_code_sha256": code_sha256,
+        "evaluator_code_hashes": code_hashes,
+        "reviewed_at": reviewed_at,
+        "execution_status": "completed",
+        "admission_status": "diagnostic" if any(
+            part["evidence_contract"]["admission_status"] == "rejected"
+            for row in results for part in row.get("diagnostics", [])) else "accepted",
+        "evaluation_mode_counts": mode_counts,
+    }
+
+
+def enforce_score_admission(results: list[dict]) -> None:
+    """Reject diagnostic/rejected measured verdicts; allow historical rows without contracts."""
+    for row in results:
+        contracts = [part.get("evidence_contract") for part in row.get("diagnostics", [])
+                     if part.get("evidence_contract") is not None]
+        for contract in contracts:
+            validate_evidence_contract(contract, expected_protocol=PROTOCOL_VERSION)
+        if row.get("evidence_type") != "scene_harness":
+            continue
+        for contract in contracts:
+            if (contract["observed_verdict"] in {"PASS", "FAIL"}
+                    and contract["admission_status"] != "accepted"):
+                raise ValueError(
+                    f"{row.get('criterion_id')}: non-accepted {contract['observed_verdict']} cannot enter the measured denominator"
+                )

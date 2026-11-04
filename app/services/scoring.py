@@ -176,10 +176,18 @@ def score_run(criteria: list[dict], results: list[dict]) -> tuple[ScoreOutcome, 
     rows, duplicates, unknown = dedupe_results(criteria, results)
 
     evidence_types = {r.get("evidence_type") for r in results or []}
+    # Checkpoint rows are accepted only for archived-result compatibility. The active
+    # creation/rejudge entry points reject that evaluator before reaching this function.
     checkpoint_mode = "checkpoint_judge" in evidence_types
     if checkpoint_mode and not evidence_types <= {"checkpoint_judge", "undiscover"}:
         raise JudgeUnmeasurable("mixed_evaluators", "Checkpoint evaluation cannot mix evaluator evidence types")
     scene_mode = results and evidence_types <= {"scene_harness", "undiscover", "spec_unavailable"}
+    if scene_mode and not checkpoint_mode:
+        from app.services.evidence_contract import enforce_score_admission
+        try:
+            enforce_score_admission(rows)
+        except ValueError as error:
+            raise JudgeUnmeasurable("evidence_contract", str(error)) from error
     if checkpoint_mode or scene_mode:
         if duplicates or unknown or len(rows) != declared:
             raise JudgeUnmeasurable("partial_verdict", "Scene evaluation must cover every original rubric exactly once")

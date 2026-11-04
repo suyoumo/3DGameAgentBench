@@ -455,55 +455,15 @@ def test_folder_frontend_scan_select_submit_and_invalidation():
             browser.close()
 
 
-def test_checkpoint_mode_persists_binding_and_uses_checkpoint_evidence(client, built, monkeypatch):
+def test_checkpoint_mode_is_gone(client, built):
     api, _, _ = client
-    binding = {"job_id": "plugin-job", "attempt_id": "attempt-7"}
-    acquired = []
-    evaluated = []
-
-    async def acquire(**kwargs):
-        acquired.append(kwargs)
-        return {"binding": {"binding_id": "frozen"}, "package": None}, {"status": "applied"}
-
-    async def evaluate(**kwargs):
-        evaluated.append(kwargs)
-        return ([{"criterion_id": "C1", "passed": True, "evidence_type": "checkpoint_judge",
-                  "judge_reasoning": "Observed", "scene_status": "PASS", "start": "boss",
-                  "diagnostics": [{"id": "C1", "status": "PASS", "unknown_cause": None}]}],
-                {"evaluator": "checkpoint_judge", "directory": "attempt-1-deadbeef", "attempt": 1})
-
-    monkeypatch.setattr("app.services.checkpoint_evaluation.acquire_plugin_starts", acquire)
-    monkeypatch.setattr("app.services.checkpoint_evaluation.evaluate_checkpoint_judge", evaluate)
     response = api.post("/api/folder-eval", json={
         **payload(built), "scoring_mode": "checkpoint_judge",
-        "checkpoint_bindings": {built[1]: binding},
+        "checkpoint_bindings": {built[1]: {"job_id": "plugin-job", "attempt_id": "attempt-7"}},
     })
-
-    assert response.status_code == 200, response.text
-    task = api.get(f"/api/eval/{response.json()['id']}").json()
-    metrics = task["runs"][0]["metrics"]
-    assert task["status"] == "completed" and task["runs"][0]["score"] == 1
-    assert metrics["scoring_mode"] == "checkpoint_judge"
-    assert metrics["checkpoint_binding"] == binding
-    assert metrics["checkpoint_evidence"]["directory"] == "attempt-1-deadbeef"
-    assert metrics["scene_evidence"] is None
-    assert metrics["evaluation_attempt"]["status"] == "completed"
-    assert task["runs"][0]["judge_results"][0]["fusion"]["diagnostics"][0]["id"] == "C1"
-    assert acquired[0]["job_id"] == "plugin-job" and acquired[0]["attempt_id"] == "attempt-7"
-    assert evaluated[0]["start_binding"]["binding"]["binding_id"] == "frozen"
-    assert "continue_from" not in evaluated[0]
-
-    resumed = []
-
-    async def resume(task_id, run_id, continue_from):
-        resumed.append((task_id, run_id, continue_from))
-
-    monkeypatch.setattr("app.routers.eval_router._resume_checkpoint_in_background", resume)
-    continuation = api.post(f"/api/eval/{task['id']}/resume-checkpoint-evaluation", json={
-        "run_id": task["runs"][0]["id"], "continue_from": "attempt-1-deadbeef",
-    })
-    assert continuation.status_code == 200
-    assert resumed == [(task["id"], task["runs"][0]["id"], "attempt-1-deadbeef")]
+    assert response.status_code == 410
+    assert "scene_harness" in response.json()["detail"]
+    assert api.get("/api/eval").json() == []
 
 
 @pytest.mark.parametrize("extra", [{}, {"scene_harness": False}, {"scoring_mode": "legacy"}])
@@ -538,19 +498,17 @@ def test_explicit_scene_mode_does_not_require_legacy_boolean(client, built, monk
 ])
 def test_invalid_scoring_mode_and_binding_combinations_fail_closed(client, built, extra):
     api, _, _ = client
-    body = {**payload(built), **extra}
-    if "checkpoint_bindings" in extra and "scoring_mode" not in extra:
-        body["scoring_mode"] = "checkpoint_judge"
-    assert api.post("/api/folder-eval", json=body).status_code == 400
+    expected = 410 if extra.get("scoring_mode") == "checkpoint_judge" else 400
+    assert api.post("/api/folder-eval", json={**payload(built), **extra}).status_code == expected
     assert api.get("/api/eval").json() == []
 
 
-def test_checkpoint_mode_rejects_rubrics_and_invalid_bindings(client, built):
+def test_checkpoint_mode_is_rejected_before_rubric_processing(client, built):
     api, _, _ = client
     for extra in ({"rubric_specification": {}}, {"decompose_rubrics": True, "prompt": "original prompt"}):
         assert api.post("/api/folder-eval", json={
             **payload(built), "scoring_mode": "checkpoint_judge", **extra,
-        }).status_code == 400
+        }).status_code == 410
     assert api.post("/api/folder-eval", json={
         **payload(built), "checkpoint_bindings": {built[1]: {"job_id": "j", "attempt_id": "a"}},
     }).status_code == 400
@@ -561,10 +519,17 @@ def test_checkpoint_mode_rejects_rubrics_and_invalid_bindings(client, built):
     assert api.get("/api/eval").json() == []
 
 
-def test_resume_checkpoint_route_rejects_legacy_task(client, built):
+def test_resume_checkpoint_route_is_gone(client, built):
     api, _, _ = client
     task = api.post("/api/folder-eval", json=payload(built)).json()
     response = api.post(f"/api/eval/{task['id']}/resume-checkpoint-evaluation", json={
         "run_id": task["runs"][0]["id"],
     })
-    assert response.status_code == 400
+    assert response.status_code == 410
+    assert "只能查看证据" in response.json()["detail"]
+
+
+def test_checkpoint_rejudge_is_rejected():
+    run = type("ArchivedRun", (), {"metrics_json": {"scoring_mode": "checkpoint_judge"}})()
+    with pytest.raises(ValueError, match="cannot be rejudged"):
+        orchestrator.run_scoring_mode(run)

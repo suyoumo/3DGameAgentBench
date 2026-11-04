@@ -93,6 +93,8 @@ def test_checkpoint_evidence_uses_frozen_attempt_and_group_artifacts(tmp_path, m
     assert payload["screenshots"][0]["url"].startswith(
         "/judge-evidence/task-1/run-1/checkpoint-attempts/attempt-1-deadbeef/")
     assert payload["recording"]["available"] is False
+    assert payload["checkpoint"]["deprecated"] is True
+    assert payload["checkpoint"]["resumable"] is False
 
 
 def test_checkpoint_evidence_rejects_tampered_group_rows(tmp_path, monkeypatch):

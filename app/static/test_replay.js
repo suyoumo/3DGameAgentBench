@@ -248,7 +248,6 @@
         byId('replay-overview').textContent = data.checkpoint
             ? `Checkpoint 分组评测证据（第 ${data.attempt} 次尝试）：${data.checkpoint.groups.length} 组，${data.criteria.length} 项 rubric，${data.screenshots.length} 张截图。`
             : `${data.scenarios ? '有效场景评测证据（本次调用的第 ' + (data.attempt ?? 1) + ' 次尝试）' : '以下证据来自第 ' + (data.attempt ?? 1) + ' 次 Judge 尝试'}：${data.criteria.length} 项 rubric，${data.screenshots.length} 张截图。选择评分项，查看评价和整组证据。`;
-        byId('replay-checkpoint-resume').hidden = !data.checkpoint?.resumable;
         byId('replay-grouping-note').textContent = `${named ? `${named} 张按文件名编号归类；` : ''}${shared} 张公共 / 未归属。分组不改变 Judge 原始判分。`;
         renderGroup(groups.find(g => g.criterion && g.shots.length)?.key || (shared ? 'shared' : groups[0].key));
     }
@@ -325,7 +324,6 @@
         taskId = selectedTaskId;
         runId = selectedRunId;
         data = null;
-        byId('replay-checkpoint-resume').hidden = true;
         start.disabled = true;
         steps.replaceChildren(); rubrics.replaceChildren(); thumbnails.replaceChildren();
         groups = []; visibleShots = []; selectedGroup = null; shotIndex = -1;
@@ -398,26 +396,6 @@
         } catch (error) { notice.textContent = error.message; start.disabled = !data?.recording.available; }
     });
     stop.addEventListener('click', () => stopSession().then(() => byId('replay-clock').textContent = '已停止').catch(e => notice.textContent = e.message));
-    byId('replay-checkpoint-resume').addEventListener('click', async event => {
-        const button = event.currentTarget;
-        if (!data.checkpoint?.resumable) return;
-        button.disabled = true;
-        try {
-            const response = await fetch(`${API}/api/eval/${taskId}/resume-checkpoint-evaluation`, {
-                method: 'POST', headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({run_id: runId, continue_from: data.checkpoint.directory}),
-            });
-            const result = await response.json();
-            if (!response.ok) throw new Error(result.detail || '继续 checkpoint 评测失败');
-            button.hidden = true;
-            notice.textContent = '已从中断的检查点继续，只补跑缺失分组。';
-            if (typeof subscribeStream === 'function') subscribeStream(taskId);
-        } catch (error) {
-            notice.textContent = error.message;
-        } finally {
-            button.disabled = false;
-        }
-    });
     byId('replay-close').addEventListener('click', () => dialog.close());
     dialog.addEventListener('close', () => {
         // A queued close event from the previous run must not invalidate a reopened dialog.

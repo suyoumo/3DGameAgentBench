@@ -36,15 +36,15 @@
 
 它不是“先把某个 agent 的一次操作录下来，再对所有模型原样重放”的 golden trace。当前每个模型产物会单独构建和审查 action plan；跨模型默认共享的是**评分规格**，不是同一份动作文件。若要求跨模型逐动作完全一致，需要另建正式的 plan 共享/绑定入口，不能把现有 checkpoint 录像当成该能力。
 
-`checkpoint_judge` 也不是 action-replay 主路线：它由旧 judge agent 现场操作，`replay.jsonl` 只用于审计，代码明确标注“never executable replay input”。
+历史 `checkpoint_judge` 也不是 action-replay：它由旧 judge agent 现场操作，`replay.jsonl` 只用于审计。该执行器现已废弃，不能用于新评测或续评。
 
 三个配置维度不要混淆：
 
 | 维度 | 可选值 | 当前建议 |
 |---|---|---|
 | 拆分复核 `review_mode` | `strict` / `advisory` | 默认 `strict`；`advisory` 只用于明确接受非阻断语义发现的实验或人工后续复核 |
-| 正式评分协议 | `rubric_cp_v1 + scene_harness` | 当前主路线：冻结原子规格、真实场景取证、原子评分 |
-| 可选评分方式 | `checkpoint_judge` / 旧 `legacy` | `checkpoint_judge` 保留为第二套独立方式；不与原子规格混用 |
+| 正式评分协议 | `rubric_cp_v1 + scene_harness` | 当前唯一正式路线：冻结原子规格、真实场景取证、原子评分 |
+| 历史评分方式 | `checkpoint_judge` / 旧 `legacy` | checkpoint 已废弃且历史证据只读；legacy 仅保留旧 API 兼容，不用于正式对比 |
 
 另有一个 `assurance_mode=advisory_audit`，属于 direct/hidden 联合 authoring 的安全审计协议，**不是** `review_mode=advisory` 的同义词，不能混用 resume 或把两者的规则互相套用。
 
@@ -498,7 +498,7 @@ coverage = 已判定父项数 / 原始父项总数
 
 ---
 
-## 6. 两套评分方式如何共存
+## 6. 单一正式评分与历史兼容
 
 ### 6.1 主路线：`rubric_cp_v1 + scene_harness`
 
@@ -509,11 +509,11 @@ coverage = 已判定父项数 / 原始父项总数
 - 需要冻结标准后跨模型公平比较；
 - 需要规格覆盖率、判分覆盖率、UNKNOWN 原因和源码/时序证据校验。
 
-这是本文默认正式方案。
+这是当前唯一正式方案。新任务、批量 runner 和 acceptance 均使用这条链；`atomic_plugin` 只是同一 evaluator 的可选起点配置，不是另一套评分协议。
 
-### 6.2 可选第二路线：`checkpoint_judge`
+### 6.2 已废弃：`checkpoint_judge`
 
-其链路是：
+历史链路是：
 
 ```text
 普通父评分点（不拆 atom 规格）
@@ -522,61 +522,118 @@ coverage = 已判定父项数 / 原始父项总数
   → 按 start 分组
   → 每组调用原有 judge_run
   → 父项直接判 PASS / FAIL / UNKNOWN
-  → 单次 run 使用同一权重聚合逻辑
 ```
 
-特点：
+它不接受 `rubric_specification`，使用旧 judge agent 现场操作、deterministic fusion 和旧 `change_v1` 轨迹汇总。这些判定与计分差异不会并入 scene。旧实现已移至 `app/services/deprecated/checkpoint_judge.py` 和 `app/services/deprecated/checkpoint_evaluation.py`，仅供历史复现。
 
-- 支持“进度插件起点 + 旧版评委 agent”；
-- 每个起点一组，未绑定项从头加载；
-- 插件跳转失败两次后，该组为 UNKNOWN/plugin，不启动 judge；
-- 每组独立提交 checkpoint，中断后只运行缺失组；
-- 保留 checkpoint/plugin/request/source/code 哈希；
-- 适合对照旧评委、复用已验证起点、减少重复前置操作。
+当前边界：
 
-硬边界：
+- 新任务选择 `scoring_mode=checkpoint_judge` 返回 **410 Gone**；
+- 旧任务不能 rejudge，旧 `resume-checkpoint-evaluation` 同样返回 410；
+- 历史证据和报告仍可只读查看，响应固定 `deprecated=true`、`resumable=false`；
+- 插件起点、逐 case policy、哈希绑定和完整证据恢复保留在 scene 的 `atomic_plugin*.py` 与 `scene_recovery.py`；
+- 不按组续跑旧 checkpoint。scene 使用同一冻结 plan 的完整证据恢复，避免把旧分组提交混入整体覆盖和依赖校验。
 
-- **不接受 `rubric_specification`**；
-- **`rubric_cp_v1` 与 `scoring_mode=checkpoint_judge` 不兼容**；
-- 不把它当作主原子评分的内部步骤；
-- 两套结果应分报告、分 evaluator 标签展示，不混算排名。
+### 6.3 历史差异为什么不能再混用
 
-### 6.3 `strict` 与 `checkpoint_judge` 不是同一层选项
+`review_mode=strict/advisory` 只控制拆分阶段的语义 findings 是否阻断父项发布；历史 `checkpoint_judge` 曾控制另一套实际评估方式，从来不是 strict 的替代配置。
 
-`review_mode=strict/advisory` 只控制拆分阶段的语义 findings 是否阻断父项发布；`checkpoint_judge` 控制实际如何执行评估。checkpoint 路线不接收原子规格，因此不存在“用 checkpoint_judge 代替 strict 复核”的配置。
-
-| 对比项 | 主路线 scene/atomic（通常 strict 拆分） | 可选 checkpoint_judge |
+| 对比项 | 正式 scene/atomic（通常 strict 拆分） | 已废弃 checkpoint_judge |
 |---|---|---|
 | 评分输入 | 冻结的 atom/case 规格 | 普通父评分点，无原子规格 |
 | 判定粒度 | 每个 atom/case 独立判定，再程序聚合父项 | 旧 judge 直接判父项 |
 | 执行方案 | 为当前规格生成并独立复核场景 | 可选复用已验证 plugin start，按 start 分组 |
 | 评委 | 固定契约和 runtime 的原子 judge | 原有 `judge_run` 浏览器 agent |
 | 证据校验 | 宿主校验逐条 evidence ref、模态、路线和时序 | 使用旧 judge 的结果和 deterministic fusion，不走 atomic 宿主校验 |
-| deterministic fusion | 不使用这条旧融合路径 | 可使用；det FAIL 覆盖 LLM PASS，det PASS 也可覆盖 LLM FAIL并标记 disputed |
+| deterministic fusion | 不使用这条旧融合路径 | 历史路径可使用 |
 | 单次 run 计分 | 父项原权重，UNKNOWN 排除分母 | 相同 |
-| 批量轨迹汇总 | `rubric_cp_v1` 的父项加权 CP 分及多层覆盖率 | 走旧 `change_v1` 的 new/reg/rem 分组通过率及 0.4/0.4/0.2 合成，不是同一轨迹公式 |
+| 批量轨迹汇总 | `rubric_cp_v1` 的父项加权 CP 分及多层覆盖率 | 旧 `change_v1` 的 new/reg/rem 分组通过率及 0.4/0.4/0.2 合成 |
 | 恢复 | 冻结规格、任务及有限完整证据恢复 | 每组独立提交，续跑缺失组，不重选 plugin |
 
-因此，即使单次 run 都使用权重，两个路线的**判定粒度、证据协议和轨迹汇总都不同**，不能把轨迹总分当成同口径指标。
+因此，即使单次 run 都使用权重，两个路线的**判定粒度、证据协议和轨迹汇总也不同**，不能把轨迹总分当成同口径指标。历史 checkpoint 结果继续按原 evaluator 标签展示，但不与 scene 混算排名。
 
-### 6.4 checkpoint fusion 审核与修复
+### 6.4 历史 checkpoint fusion 审核记录
 
-审核发现过非空 plugin start 的 deterministic fusion 状态错配：`checkpoint_judge` 通过 `before_agent` 在 LLM agent 开始前完成插件跳转，但 fusion 自己新开页面，每条 deterministic assertion 前还会再次 `page.goto`，因此检查的是 fresh-load 初始状态，却可能覆盖跳转后 LLM 的 PASS/FAIL。
+历史审核发现过非空 plugin start 的 deterministic fusion 状态错配：`checkpoint_judge` 通过 `before_agent` 在 LLM agent 开始前完成插件跳转，但 fusion 自己新开页面并在 assertion 前再次 `page.goto`，因此可能用 fresh-load 初始状态覆盖跳转后判词。
 
-当前修复策略（PR #79）是：
+PR #79 曾在非空 checkpoint start 显式关闭 fusion、fresh-load 组保留 fusion；主 scene/atomic action-replay 路线不受这条旧融合路径影响。相关历史结果应按新旧 fusion 条件分账，不能静默改标为同口径。
 
-- `judge_run` 的 `enable_deterministic_fusion` 默认仍为 true，legacy 行为不变；
-- 非空 checkpoint start 显式关闭 fusion，防止初始页面证据污染 checkpoint 判定；
-- fresh-load checkpoint 组继续启用 fusion；
-- 主 scene/atomic action-replay 路线不受影响。
-
-如果未来要让 deterministic assertions 在 checkpoint 生效，必须让每条断言都执行相同的 checkpoint 准备和恢复，不能只在 fusion 前跳一次，因为断言内 reload 会丢失起点。修复前已经发布的相关历史结果，应按新旧 fusion 条件分账，不能静默改标为同口径。
-
-此外，checkpoint 的组提交、request、plugin、source 和 code 有完整性校验，但它并不等价于 atomic scene recovery 的全量运行证据哈希和逐 atom/case 证据模态校验。审计时应同时检查组判词、judge 目录、录像和 replay，不能只看 group JSON 的哈希存在。
+checkpoint 的组提交、request、plugin、source 和 code 完整性校验也不等价于 scene recovery 的全量运行证据哈希和逐 atom/case 证据模态校验。审计历史结果时应同时检查组判词、judge 目录、录像和 replay，不能只看 group JSON 的哈希存在。
 
 ### 6.5 legacy
 
-未显式选择新评分方式时，API 为兼容旧调用仍可使用 legacy。它不是本文推荐的新正式路线，也不应与 scene/checkpoint 结果混在同一任务中。
+未显式选择新评分方式时，API 为兼容旧调用仍可使用 legacy。它不是本文推荐的新正式路线，也不应与 scene 或历史 checkpoint 结果混在同一任务中。
+
+### 6.6 离线 functional_judge：可选辅助取证，不是另一套正式评分
+
+`scripts/functional_judge/run.py` 提供 SHA 固定的 Source／spec／policy／review／native evidence 输入、按题适配的代码与状态检查、原生 plan 采集、缓存断点和本地报告。它用于整理和复核证据，不连接默认评测 API，结果固定为 `formal_ranking=false`。
+
+它不是 `scene_harness` 的替代配置，也不生成 `rubric_cp_v1` 或 `change_v1` 正式轨迹分。其 UNKNOWN 保留在得分上下界中，不自动记为游戏 FAIL；结果不能与正式评分或历史 checkpoint 结果混算。具体用法见[代码／状态优先的功能 judge](../scripts/functional_judge/README.md)。
+
+遇到 scene 的 `unmeasurable` 时，应按 G3–G5 区分适配器、执行和判词问题并修复，不能为了“出分”改用已废弃 checkpoint，或把 functional judge 的辅助结果宣称为同一正式口径。
+
+### 6.7 机器可校验的证据契约
+
+**统一的是评分协议和证据准入，不是强制所有原子使用同一种执行器。** 每条原子/case 诊断在发布前写入 `evidence_contract`，至少包含：
+
+```json
+{
+  "contract_version": "evidence-contract/1",
+  "protocol_version": "rubric_cp_v1",
+  "evaluation_mode": "code|scene|source_runtime|human",
+  "evidence_method": "static_source|offline_codejudge|component_test|manual_source_review|native_scene|source_runtime|human_review",
+  "evidence_protocol": "scene_harness/native_scene-v1",
+  "judge_model": "实际模型或明确的外部传输标识",
+  "judge_harness": "codex+gpt-6-astra",
+  "reasoning_effort": "medium（按实际记录，不能伪写 xhigh）",
+  "spec_sha256": "...",
+  "source_sha256": "...（完整源码哈希映射的规范化 SHA256）",
+  "plan_sha256": "...",
+  "runtime_sha256": "...",
+  "evidence_refs": [],
+  "observed_verdict": "PASS",
+  "execution_status": "completed",
+  "coverage": 1.0,
+  "admission_status": "accepted",
+  "unknown_reason": null,
+  "evaluator_code_sha256": "...",
+  "reviewed_at": "ISO-8601 时间"
+}
+```
+
+实现位于 `app/services/evidence_contract.py`。`scene_harness.py` 在原子证据校验通过后附加契约，`scoring.py` 再次阻止非 accepted 的 PASS/FAIL 进入 measured 分母。计划、运行和评估代码变化会改变相应身份，不得沿用旧分数静默覆盖。
+
+证据方式由评分点性质决定，但均须满足原冻结契约的最低充分证据：
+
+| 评分点性质 | 合法方式与边界 |
+|---|---|
+| 常量、公式、阈值、固定步长、枚举、分支存在性 | `code + static_source`，原始路径、SHA 和逐字 quote 必须可校验 |
+| 复杂算法、排序、图搜索、数值结算 | `component_test` 与数值证书；离线 codejudge 只能先作 diagnostic，不能自动晋级 |
+| 输入后移动、碰撞、状态转换、帧时序 | `native_scene`，真实输入与运行观察 |
+| 画面、可读性、遮挡、音频 | 真实图像/音频或经授权的人工复核；纯 code PASS 被拒绝 |
+| 静态实现存在且实际生效 | `source_runtime`，同时绑定原始源码与真实运行调用 |
+
+三个概念严格分开：
+
+- `observed_verdict`：实际观察的 PASS / FAIL / UNKNOWN；
+- `execution_status`：completed / blocked_adapter / unmeasurable；
+- `admission_status`：accepted / diagnostic / rejected。
+
+accepted UNKNOWN 是合法但尚未测到的记录，coverage 为 0，不进入 measured 分母；blocked_adapter 为 rejected，不是游戏 FAIL。unmeasurable 仍是整个评测器失败，不转为游戏 0 分。
+
+新 acceptance 运行写入 `evidence-contract/1`。报告逐案核对协议、judge harness、真实 effort、规格/源码/plan/runtime/评估代码哈希、执行与准入状态；缺契约、模型不符、证据不可解析、视觉/音频纯 code PASS、非 accepted 判定和低覆盖完成均成为 integrity problem。总览同时显示分数、覆盖率与 `code / scene / source_runtime / human` 占比。没有新契约版本的历史报告继续只读，方式记为 `unreported`，不伪装成已通过新门禁。
+
+**旧结果只用于评分点构建诊断。** `scripts/import_legacy_evidence.py` 将 scene、functional、golden candidates 等历史结果规范为 `legacy-evidence/v1`，保留原文件 SHA、协议、原规格/源码信息、原 `how`、弱原子和 uncovered defects，并固定 `admission_status=diagnostic`、`reuse_scope=rubric_authoring_hints_only`。缺少的来源写入 `provenance_gaps`，不得补猜。
+
+```bash
+uv run python scripts/import_legacy_evidence.py old-result.json imported-legacy.json
+uv run python scripts/decompose_rubrics.py \
+  --input /abs/path/request.json \
+  --output /abs/path/new-spec \
+  --legacy-evidence /abs/path/old-result.json
+```
+
+导入的旧原子契约、目标、条件、预期和证据缺口可帮助发现遗漏与执行难点；当前题面和原始父项仍是唯一需求权威。旧 PASS/FAIL 不进入新分母，也不替代当前证据。新规格保存完整导入清单及 SHA；resume 必须使用同一旧证据包，来源变化须新建版本。
 
 ---
 
@@ -830,7 +887,7 @@ source/specification 一致性
 
 ## 11. 当前边界与实施建议
 
-1. **主评分继续用 scene/atomic 的宿主 action 回放，checkpoint_judge 只做可选第二套。**两者不要共享分数表或直接横比覆盖率。
+1. **新正式评分只用 scene/atomic 的宿主 action 回放。**checkpoint_judge 已废弃，旧实现放入 `app/services/deprecated/`；历史结果只读，不与 scene 共享分数表或直接横比覆盖率。
 2. **strict 保持默认。**advisory 的价值是保留真实 findings 同时不阻断，不是降低结构、引用或证据要求。
 3. **优先提升有效覆盖，而不是单纯追分。**先解决 SPEC_UNAVAILABLE、错误适配器和可修复 UNKNOWN。
 4. **不要用 UNKNOWN 反向改松标准。**先区分原标准歧义、拆分问题、执行路线问题和真实证据缺口。
@@ -854,9 +911,11 @@ source/specification 一致性
 | 场景构建、执行、judgment | `app/services/scene_harness.py` |
 | atom/case 证据校验和聚合 | `app/services/atomic_scene.py` |
 | scene 事务发布 | `app/services/scene_evaluation.py` |
-| 统一分数发布 | `app/services/scoring.py` |
-| checkpoint 第二评分方式 | `app/services/checkpoint_judge.py`、`app/services/checkpoint_evaluation.py` |
+| 统一分数发布与准入复核 | `app/services/scoring.py` |
+| 机器可校验证据契约、实际 judge 与代码身份 | `app/services/evidence_contract.py` |
+| 历史结果诊断导入 | `app/services/legacy_evidence.py`、`scripts/import_legacy_evidence.py` |
+| 已废弃 checkpoint 实现（不可新跑） | `app/services/deprecated/checkpoint_judge.py`、`app/services/deprecated/checkpoint_evaluation.py` |
 | 完整取证恢复 | `app/services/scene_recovery.py` |
 | 历史 PR73 结果和失败分析边界 | `results/README.md` |
 
-当前基线验证：完整测试 **1392 passed，30 subtests passed**；PR #77 修复了 macOS 上真实 Pointer Lock 测试的窗口和 iframe 焦点条件。
+当前基线验证：完整测试 **1673 passed，31 subtests passed**；PR #77 修复了 macOS 上真实 Pointer Lock 测试的窗口和 iframe 焦点条件。

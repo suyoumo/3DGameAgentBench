@@ -2,7 +2,7 @@
 
 代码提供显式 `atomic_plugin` 验收配置：使用已验证插件准备允许的前提，再由原游戏
 接受原生输入，按冻结 atom/case 评分。插件准备成功不代表评分项通过。
-默认验收仍是 `legacy / atomic / checkpoint_fresh / checkpoint_bound` 四种，不自动增加第五种。
+默认验收只使用 `atomic`，不自动启用 `atomic_plugin`；`legacy / checkpoint_fresh / checkpoint_bound` 均已从活跃验收配置移除。
 
 当前插件、起点映射、场景规划和 Judge 使用已注册的 **Codex harness**。
 GLM-flash、DeepSeek-flash 的接口与 API 尚未提供，这份接入不声称已支持它们。
@@ -75,6 +75,11 @@ HTTP 请求仍是 `POST /api/folder-eval`，组合为 `scoring_mode="scene_harne
 OpenAPI 检查要求 `CheckpointBinding.case_policies`；仅有字段仍不能证明旧服务器已经
 支持该评分组合，服务端拒绝时停止并保留错误，不尝试其他配置。
 
+`run_folder_trajectory.py` 在 `scoring_protocol=rubric_cp_v1` 下也接受按 entry 填写的
+`checkpoint_bindings`，字段与上述 HTTP 请求一致。每轮必须先冻结规格，并为每个绑定
+提供完整 `case_policies`；预检会固定实际 attempt、政策和评估代码哈希。旧 manifest 未显式
+写 `scoring_mode` 时仍按原指纹恢复，但提交始终使用 `scene_harness`，不会转到旧 evaluator。
+
 ## 宿主政策与原生触发
 
 `atomic_case_policies_file` 是 JSON 列表。以下是一行结构示意，真实文件必须覆盖
@@ -127,11 +132,11 @@ OpenAPI 检查要求 `CheckpointBinding.case_policies`；仅有字段仍不能�
 历史 manifest 中的 `unsupported_combinations` 按历史记录继续显示，不改写旧事实。
 
 网络观察超时后 `--resume --yes` 复用原任务ID，不重复未知 POST。
-批量入口自动提交 `resume-checkpoint-evaluation` **仅限 checkpoint_judge**。
+`checkpoint_judge` 及其 `resume-checkpoint-evaluation` 已废弃，旧调用返回 410。
 scene/atomic_plugin 已完成 capture 的恢复走现有 `scripts/recover_atomic_batch.py`
 的正式 admission 文件，或 `evaluate_scenes(..., recovery_from=...)`，先核对全部原始
 capture、源码、冻结规格、绑定/政策与历史哈希，再只恢复评分；不自动重跑候选游戏。
-这不是新增的 HTTP 自动 judge-only 恢复入口。
+批量入口只提交 scene/atomic_plugin，不调用旧 checkpoint 续跑接口。
 
 ## 完整父项试点
 

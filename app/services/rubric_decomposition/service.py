@@ -5,8 +5,10 @@ import hashlib
 from pathlib import Path
 
 from app.services.scene_harness import InvalidAttempt, invoke_json, write_json
+from app.services.evidence_contract import canonical_hash
+from app.services.legacy_evidence import validate_legacy_bundle
 
-from .prompt import PROMPT, REVIEW_PROMPT, REVISE_PROMPT
+from .prompt import LEGACY_AUTHORING_RULES, PROMPT, REVIEW_PROMPT, REVISE_PROMPT
 from .schema import (
     VERSION, DecompositionRequest, DetailedRubrics, RubricBreakdown, RubricReview, SemanticReview,
 )
@@ -100,12 +102,19 @@ async def decompose_rubrics(
     request: DecompositionRequest | dict, destination: Path, *,
     harness_id: str = DEFAULT_HARNESS, timeout: int = 300, max_attempts: int = 2,
     model_call=None, resume_specification: dict | None = None, review_mode: str = "strict",
+    legacy_evidence: dict | None = None,
 ) -> dict:
     request = DecompositionRequest.model_validate(request)
     if max_attempts < 1 or timeout < 1:
         raise ValueError("max_attempts and timeout must be positive")
     if review_mode not in {"strict", "advisory"}:
         raise ValueError("review_mode must be strict or advisory")
+    if legacy_evidence is not None:
+        validate_legacy_bundle(legacy_evidence)
+    legacy_sha256 = canonical_hash(legacy_evidence) if legacy_evidence is not None else None
+    generation_prompt = PROMPT + (LEGACY_AUTHORING_RULES if legacy_evidence is not None else "")
+    review_prompt = REVIEW_PROMPT + (LEGACY_AUTHORING_RULES if legacy_evidence is not None else "")
+    revise_prompt = REVISE_PROMPT + (LEGACY_AUTHORING_RULES if legacy_evidence is not None else "")
     payload = request.model_dump(mode="json")
     frozen, resume_hash = {}, None
     if resume_specification is not None:
@@ -117,6 +126,10 @@ async def decompose_rubrics(
             raise ValueError("Resume specification must use the same review mode")
         if previous["input"] != payload or previous["harness"] != harness_id:
             raise ValueError("Resume specification must have the same complete input and harness")
+        previous_legacy = previous.get("legacy_evidence")
+        previous_legacy_sha256 = canonical_hash(previous_legacy) if previous_legacy is not None else None
+        if previous_legacy_sha256 != legacy_sha256:
+            raise ValueError("Resume specification must use the same legacy evidence bundle")
         reviews = {row["criterion_id"]: row for row in previous["semantic_review"]["rubrics"]}
         previous_status = {row["criterion_id"]: row for row in previous.get("parent_status", [])}
         resume_hash = specification_hash(previous)
@@ -131,11 +144,13 @@ async def decompose_rubrics(
     destination.mkdir(parents=True, exist_ok=False)
     model_call = model_call or invoke_json
     write_json(destination / "input.json", payload)
+    if legacy_evidence is not None:
+        write_json(destination / "legacy-evidence.json", legacy_evidence)
     if resume_hash is not None:
         write_json(destination / "resume-specification.json", previous)
-    (destination / "prompt.txt").write_text(PROMPT, encoding="utf-8")
-    (destination / "review_prompt.txt").write_text(REVIEW_PROMPT, encoding="utf-8")
-    (destination / "revise_prompt.txt").write_text(REVISE_PROMPT, encoding="utf-8")
+    (destination / "prompt.txt").write_text(generation_prompt, encoding="utf-8")
+    (destination / "review_prompt.txt").write_text(review_prompt, encoding="utf-8")
+    (destination / "revise_prompt.txt").write_text(revise_prompt, encoding="utf-8")
     schema = DetailedRubrics.model_json_schema()
     review_schema = SemanticReview.model_json_schema()
     write_json(destination / "schema.json", schema)
@@ -172,15 +187,18 @@ async def decompose_rubrics(
             write_json(work / "request.json", {"original_request": payload,
                                                "candidate": prev_subset,
                                                "review_issues": issues_subset,
-                                               "pending_parent_ids": [p.id for p in pending]})
-            call_prompt, call_name, revision_attempt = REVISE_PROMPT, "revision", True
+                                               "pending_parent_ids": [p.id for p in pending],
+                                               **({"legacy_evidence": legacy_evidence}
+                                                  if legacy_evidence is not None else {})})
+            call_prompt, call_name, revision_attempt = revise_prompt, "revision", True
         else:
-            material = {**payload, "validation_feedback": feedback}
+            material = {**payload, "validation_feedback": feedback,
+                        **({"legacy_evidence": legacy_evidence} if legacy_evidence is not None else {})}
             if resume_hash is not None:
                 material.update(rubrics=[p.model_dump(mode="json") for p in pending],
                                 original_request=payload, frozen_parent_ids=sorted(frozen))
             write_json(work / "request.json", material)
-            call_prompt, call_name, revision_attempt = PROMPT, "decomposition", False
+            call_prompt, call_name, revision_attempt = generation_prompt, "decomposition", False
         write_json(work / "schema.json", schema)
         attempt_failed_parents = False
         phase = "generation_call"
@@ -202,10 +220,11 @@ async def decompose_rubrics(
             review_work.mkdir()
             write_json(review_work / "request.json", {"original_request": payload,
                 "candidate": {"checkpoint": request.checkpoint,
-                              "rubrics": [row.model_dump(mode="json") for row in rows.values()]}})
+                              "rubrics": [row.model_dump(mode="json") for row in rows.values()]},
+                **({"legacy_evidence": legacy_evidence} if legacy_evidence is not None else {})})
             write_json(review_work / "schema.json", review_schema)
             phase = "review_call"
-            review_raw = await model_call(review_work, REVIEW_PROMPT, "review", harness_id, timeout, data_only=True)
+            review_raw = await model_call(review_work, review_prompt, "review", harness_id, timeout, data_only=True)
             write_json(review_work / "response.json", review_raw)
             phase = "review_validation"
             clean, issues_by_parent, covered = _validate_review_rows(review_raw, request, rows)
@@ -281,8 +300,8 @@ async def decompose_rubrics(
         "attempt": number,
         "publication": "full" if len(frozen) == len(request.rubrics) else "partial",
         "parent_status": parent_status,
-        "prompt_sha256": hashlib.sha256(PROMPT.encode("utf-8")).hexdigest(),
-        "review_prompt_sha256": hashlib.sha256(REVIEW_PROMPT.encode("utf-8")).hexdigest(),
+        "prompt_sha256": hashlib.sha256(generation_prompt.encode("utf-8")).hexdigest(),
+        "review_prompt_sha256": hashlib.sha256(review_prompt.encode("utf-8")).hexdigest(),
         "semantic_review": {"rubrics": [frozen[p.id]["review_row"].model_dump(mode="json")
                                         for p in request.rubrics if p.id in frozen]},
         "input": payload,
@@ -292,7 +311,10 @@ async def decompose_rubrics(
     }
     if revision_attempt or number > 1:
         artifact["revision_prompt_sha256"] = hashlib.sha256(
-            REVISE_PROMPT.encode("utf-8")).hexdigest()
+            revise_prompt.encode("utf-8")).hexdigest()
+    if legacy_evidence is not None:
+        artifact["legacy_evidence"] = legacy_evidence
+        artifact["legacy_evidence_sha256"] = legacy_sha256
     if resume_hash is not None:
         artifact["resumed_from_sha256"] = resume_hash
     write_json(destination / "detailed_rubrics.json", artifact)
