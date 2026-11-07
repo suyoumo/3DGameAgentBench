@@ -218,7 +218,7 @@ def contract_integrity(manifest: dict, task: dict, metrics: dict) -> list[str]:
             problems.append(f"scene evidence {key} {evidence.get(key)!r} differs from planned {want!r}")
     actual_model, transport = evidence.get("judge_model"), evidence.get("judge_transport")
     harness = manifest.get("judge_harness", "")
-    if harness.startswith("deepseek-api+"):
+    if harness.startswith(("deepseek-api+", "stepfun-api+")):
         expected_model = harness.split("+", 1)[1]
         if actual_model != expected_model:
             problems.append(f"judge_model {actual_model!r} differs from harness model {expected_model!r}")

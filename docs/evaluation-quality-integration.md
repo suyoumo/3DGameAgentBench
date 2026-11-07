@@ -44,11 +44,25 @@ JUDGE_USE_CURL=1 .venv/bin/python scripts/judge_quality_pilot.py /path/to/new-pi
 
 通道和场景串行调度，每个通道最多两个并发请求。请求有硬超时；鉴权、余额或模型身份失败不反复重试；输出截断不接受为判词。凭据仅从环境变量读取。源码/规格/证据或评估器改动后使用新目录，不改旧缓存来续跑。
 
+使用 Step-5 时，把三个通道配置的 `judge_model` 都设为 `step-5-preview`，被评产物的 `model` 保持原值；另开输出目录。客户端读取 `JUDGE_API_KEY`，不读取 `STEP_API_KEY`。凭据预先注入环境，不写入配置或版本库，然后执行：
+
+```sh
+JUDGE_BASE_URL=https://api.stepfun.com/step_plan/v1 \
+JUDGE_TRANSPORT=stepfun-openai-chat \
+JUDGE_REASONING_EFFORT=low \
+JUDGE_MAX_OUTPUT_TOKENS=4096 \
+JUDGE_DISABLE_THINKING=0 \
+JUDGE_USE_CURL=1 \
+.venv/bin/python scripts/judge_quality_pilot.py /path/to/new-step5-pilot
+```
+
+这里使用 OpenAI 兼容的 Chat Completions 接口，不能填 Anthropic Messages 地址。真实响应模型必须与配置一致；`reasoning_effort` 记录请求条件，响应中 `reasoning_tokens=0` 不能反推请求关闭了推理。
+
 这些 legacy 规格仍处于诊断状态。正式准出另外要求规范通过主链的结构及语义审核，并提供正式原子证据契约；不能仅改一个 `status` 字段冒充准出。
 
 ## 回归验证
 
-2026-11-08 在 Python 3.12 环境执行 `.venv/bin/python -m pytest tests -q --asyncio-mode=auto`：**1941 passed，31 subtests passed**。另外复查了原始响应与正式缓存隔离、非法响应 UNKNOWN 后续跑，以及 main 原有 GLM bridge 的模型身份兼容。
+2026-11-08 在 Python 3.12 环境执行 `.venv/bin/python -m pytest tests -q --asyncio-mode=auto`：**1953 passed，31 subtests passed**。另外复查了原始响应与正式缓存隔离、非法响应 UNKNOWN 后续跑、静态报告的真实推理配置，以及 main 原有 GLM bridge 和 StepFun API 的模型身份兼容。
 
 原始模型文本使用 `*-raw-response.txt`，只有宿主校验后的结果写入正式判词缓存。修复调用按尝试编号分别留档；运行时与视觉 prompt 显式提供合法引用标签，避免截图文件名与标签混淆造成反复调用。
 

@@ -250,3 +250,66 @@ def test_quota_failure_is_unknown_without_pointless_retries(tmp_path):
 def test_independent_double_judgment_cannot_be_disabled(repeats):
     with pytest.raises(ValueError, match="repeats"):
         evaluate_round({"repeats": repeats})
+
+
+@pytest.mark.parametrize("judge_model,disable_thinking,effort,expected", [
+    ("step-5-preview", "", "low", "low"),
+    ("deepseek-flash", "", "low", "disabled"),
+    ("step-5-preview", "1", "low", "disabled"),
+    ("step-5-preview", "", "", "not_applicable"),
+])
+def test_static_manifest_reasoning_matches_frozen_identity_and_sent_request(
+        tmp_path, monkeypatch, judge_model, disable_thinking, effort, expected):
+    from app.services import deepseek_judge
+
+    monkeypatch.setenv("JUDGE_API_KEY", "test-no-network")
+    monkeypatch.setenv("JUDGE_BASE_URL", "https://judge.invalid/v1")
+    monkeypatch.setenv("JUDGE_USE_CURL", "1")
+    monkeypatch.setenv("JUDGE_DISABLE_THINKING", disable_thinking)
+    if effort:
+        monkeypatch.setenv("JUDGE_REASONING_EFFORT", effort)
+    else:
+        monkeypatch.delenv("JUDGE_REASONING_EFFORT", raising=False)
+    requests = []
+
+    def transport(url, body, api_key, timeout):
+        payload = json.loads(body)
+        requests.append(payload)
+        judgment = {"verdicts": [{"atom_id": "a1", "verdict": "PASS", "evidence_kind": "code_static",
+                                  "source_quote": "const value = 42;"}]}
+        return json.dumps({"model": payload["model"], "usage": {
+            "completion_tokens_details": {"reasoning_tokens": 0}}, "choices": [{
+            "finish_reason": "stop", "message": {"content": json.dumps(judgment)}}]}).encode()
+
+    monkeypatch.setattr(deepseek_judge, "_curl_response", transport)
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "index.html").write_text("const value = 42;")
+    specification = tmp_path / "spec.json"
+    specification.write_text(json.dumps({"detailed_rubrics": {"rubrics": [
+        {"criterion_id": "C1", "original_text": "source requirement", "atoms": [
+            {"id": "a1", "contract": {"evidence": [{"kind": "code"}]}}]}]}}))
+    output = tmp_path / "out"
+    result = evaluate_round({"task": "T001", "checkpoint": 1, "model": "opus5.5",
+        "specification": str(specification), "source": str(source), "output": str(output),
+        "judge_model": judge_model, "repeats": 2, "workers": 1})
+    manifest = json.loads((output / "manifest.json").read_text())
+    assert result["reasoning_effort"] == manifest["reasoning_effort"] == expected
+    assert "thinking" not in manifest
+    assert manifest["run_identity"]["provider"]["reasoning_effort"] == effort
+    assert manifest["run_identity"]["provider"]["disable_thinking"] == disable_thinking
+    assert len(requests) == 2
+    for request in requests:
+        assert request["model"] == judge_model
+        if expected == "disabled":
+            assert request["thinking"] == {"type": "disabled"}
+            assert "reasoning_effort" not in request
+        elif expected == "not_applicable":
+            assert "thinking" not in request and "reasoning_effort" not in request
+        else:
+            assert request["reasoning_effort"] == expected
+            assert "thinking" not in request
+    processes = [json.loads(path.read_text()) for path in output.rglob("judgment-process.json")]
+    assert len(processes) == 2
+    assert all(process["reasoning_effort"] == expected for process in processes)
+    assert all(process["usage"]["completion_tokens_details"]["reasoning_tokens"] == 0 for process in processes)

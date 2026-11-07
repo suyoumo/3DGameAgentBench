@@ -138,7 +138,10 @@ def evaluate_round(config, *, model_call=invoke_deepseek_json):
     bind_output(output, identity)
     manifest = {
         "schema": SCHEMA, "task": config["task"], "checkpoint": config["checkpoint"],
-        "model": config["model"], "judge_model": config.get("judge_model", "deepseek-flash"), "thinking": "disabled",
+        "model": config["model"], "judge_model": identity["effective_config"]["judge_model"],
+        "reasoning_effort": ("disabled" if identity["effective_config"]["judge_model"].startswith("deepseek")
+                             or identity["provider"]["disable_thinking"] == "1"
+                             else identity["provider"]["reasoning_effort"] or "not_applicable"),
         "temperature": 0.0, "formal_ranking": False, "admission_status": "diagnostic",
         "evaluator_code_sha256": code_sha256, "evaluator_code_hashes": code_hashes,
         "source": str(source), "entry": entry, "source_sha256": canonical_hash(source_hashes),
