@@ -135,7 +135,7 @@ def test_visual_state_only_cannot_pass_and_explicit_unknown_needs_a_reason():
     spec = specification(visual=True)
     raw = verdict(spec)
     raw["scenarios"][0]["checks"][1]["evidence_refs"] = [{"kind": "state", "event_index": 1}]
-    with pytest.raises(InvalidAttempt, match="VISUAL requires rendered"):
+    with pytest.raises(InvalidAttempt, match="Image/video obligations require rendered"):
         aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, records())
     raw["scenarios"][0]["checks"][1]["status"] = "UNKNOWN"
     with pytest.raises(InvalidAttempt, match="unknown_reason"):
@@ -338,7 +338,7 @@ def test_navigation_image_does_not_relax_unrelated_state_video_evidence(basis):
     check = raw["scenarios"][0]["checks"][0]
     check["evidence_refs"].append({"kind": "state", "event_index": 1})
     check["temporal_evidence"]["basis"] = basis
-    with pytest.raises(InvalidAttempt, match="Video contract requires"):
+    with pytest.raises(InvalidAttempt, match="Image/video obligations require rendered evidence|Video contract requires"):
         aggregate_atomic(Plan.model_validate(plan), raw, criteria(spec), spec, runtime)
 
 

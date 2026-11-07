@@ -21,6 +21,7 @@ from scripts.plan_evaluation import plan_specification, verified_plan_rows
 from scripts.validate_evaluation import validate
 from scripts.release_readiness import evaluate as evaluate_release
 from app.services.evidence_contract import canonical_hash
+from app.services.evaluation_identity import output_lock
 from app.services.evaluation_identity import cached_response, checked_repeats, evidence_identity, source_identity
 
 CHANNELS = ("static", "visual", "runtime")
@@ -89,7 +90,10 @@ def _check_inputs(config, channel, task, spec_path, plan_path, plan):
                     "capture", "action_plan_metadata", "api_key", "access_token"}
         actual = {k: v for k, v in config.items() if k not in excluded}
         actual.update(judge_model=config.get("judge_model", "deepseek-flash"), repeats=repeats,
-                      timeout=config.get("timeout", 900), scope_evidence_by_atom=config.get("scope_evidence_by_atom", False))
+                      timeout=config.get("timeout", 900), max_attempts=config.get("max_attempts", 3),
+                      navigation_scheme=config.get("navigation_scheme", "http"),
+                      initial_wait_ms=config.get("initial_wait_ms", 400),
+                      scope_evidence_by_atom=config.get("scope_evidence_by_atom", False))
         if actual != effective:
             raise ValueError("saved run effective configuration differs from channel config")
     elif (output / "result.json").exists() or any(output.rglob("judgment.json")):
@@ -234,10 +238,22 @@ def _archive_interrupted_channel(root, task, variant, channel, config):
     identity_path = output / "run-identity.json"
     identity = _json(identity_path) if identity_path.exists() else None
     interrupted = []
+    seen_work = set()
     for process in processes:
-        work = process.parent
+        work = (process.parent.parent.parent if process.name == "process.json"
+                and process.parent.parent.name == "invocations" else process.parent)
+        if work in seen_work:
+            continue
+        seen_work.add(work)
         try:
-            saved = cached_response(work / "judgment.json", identity or {}, (work / "prompt.txt").read_text())
+            saved = _json(work / "judgment.json") if (work / "judgment.json").exists() else None
+            if saved:
+                if (saved.get("run_identity_sha256") != (identity or {}).get("identity_sha256")
+                        or saved.get("input_prompt_sha256") != _sha(work / "prompt.txt")):
+                    raise ValueError("cached judgment identity mismatch")
+                if (saved.get("judge_provenance") or {}).get("status") == "verified":
+                    from app.services.judge_provenance import verify_accepted
+                    verify_accepted(work, saved)
             verdicts = (saved or {}).get("verdicts") or [(saved or {}).get("result") or {}]
             accepted = bool(saved) and all(v.get("atom_id") and v.get("verdict") in {"PASS", "FAIL", "UNKNOWN"} for v in verdicts)
         except INPUT_ERRORS:
@@ -326,6 +342,12 @@ def quality_report(root):
                             completed_judgments=quality.get("successful_judgments", 0),
                             missing_judgments=quality.get("missing_judgments", 0),
                             stability=quality.get("stability"), flips=quality.get("flips", []))
+            for key in ("planned_atoms", "final_stability", "first_attempt_recorded_judgments",
+                        "first_attempt_valid_judgments", "first_attempt_validity_rate",
+                        "first_attempt_fully_judged_atoms", "first_attempt_stable_atoms",
+                        "first_attempt_stability", "first_attempt_pair_completion_rate",
+                        "repair_assisted_repeats", "repair_assisted_atoms", "provenance_statuses"):
+                metadata[key] = quality.get(key)
         row["resume_archives"] = _resume_archives(root, row)
         row["execution_status"] = row["status"]
         row["conflict_reviews"] = _conflict_reviews(root, row)
@@ -369,8 +391,8 @@ def quality_report(root):
         return report
     write_json(root / "quality-status.json", report)
     lines = ["# 评估试点状态", "", "本报告离线重核验现有判词，未启动远程调用。诊断结果不能自动获得正式计分资格。", "",
-             "证据覆盖＝(PASS + FAIL) / 本次所选原子；UNKNOWN单列。不是题面语义覆盖率。稳定性仅统计已完成的原始重复判词。", "",
-             "| 题目 / 变体 | 完成原子 | 覆盖 | 原始一致率 | PASS / FAIL / UNKNOWN | 缺评 / 不支持 | 执行 / 独立复核 | 状态 |",
+             "证据覆盖＝(PASS + FAIL) / 本次所选原子；UNKNOWN单列。不是题面语义覆盖率。最终一致率仅统计有调用凭证且已完成的重复判词；首次响应与修复次数另列。", "",
+             "| 题目 / 变体 | 完成原子 | 覆盖 | 最终一致率 | PASS / FAIL / UNKNOWN | 缺评 / 不支持 | 执行 / 独立复核 | 状态 |",
              "|---|---:|---:|---:|---:|---:|---|---|"]
     percent = lambda value: "—" if value is None else f"{value:.1%}"
     for row in rows:
@@ -378,7 +400,12 @@ def quality_report(root):
         lines.append(f"| {row['task']} / {row['variant']} | {row['completed_atoms']}/{row['atom_count']} | {percent(row['evidence_coverage'])} | {percent(row['raw_stability']['rate'])} | {counts['PASS']} / {counts['FAIL']} / {counts['UNKNOWN']} | {row['missing_atoms']} / {row['unsupported_atoms']} | {row['execution_status']} / {row['independent_review_status']} | {row['status']} |")
     for row in rows:
         lines.extend(["", f"## {row['task']} / {row['variant']}", ""])
-        lines.extend(f"- {name}：{c['completed_judgments']}/{c['expected_judgments']} 份所需判词完成。" for name, c in row["channels"].items())
+        for name, c in row["channels"].items():
+            lines.append(f"- {name}：{c['completed_judgments']}/{c['expected_judgments']} 份所需判词完成；"
+                         f"首次有效率 {percent(c['first_attempt_validity_rate'])}（已记录 {c['first_attempt_recorded_judgments']} 份）；"
+                         f"首次完整重复组 {c['first_attempt_fully_judged_atoms']}/{c['planned_atoms']}；"
+                         f"首次一致率 {percent(c['first_attempt_stability'])}；最终一致率 {percent(c['final_stability'])}；"
+                         f"修复后接受 {c['repair_assisted_repeats']} 份。")
         lines.extend(f"- 续跑前归档（{archive['channel']}）：{archive['archive_directory']}；哈希索引 {archive['manifest']}。" for archive in row["resume_archives"])
         lines.extend(f"- 独立复核：{review['atom_id']} / {review.get('review_status', 'MISSING_STATUS')}；来源 {review['source_file']}。" for review in row["conflict_reviews"])
         lines.extend(f"- {error}" for error in row["errors"])
@@ -418,8 +445,9 @@ def _run_channels(root):
                 workers = config.setdefault("workers", 2)
                 if type(workers) is not int or not 1 <= workers <= 2:
                     raise ValueError("Pilot workers must be an integer from one to two")
-                _archive_interrupted_channel(root, task_dir.name, variant.name, channel, config)
-                result = invoke(config)
+                with output_lock(config["output"]):
+                    _archive_interrupted_channel(root, task_dir.name, variant.name, channel, config)
+                    result = invoke(config)
                 channels[channel] = read_channel(Path(config["output"]) / "result.json")
                 print(json.dumps({"task": task_dir.name, "variant": variant.name, "channel": channel,
                                   "atoms": result.get("atom_count"), "verdict_counts": result.get("verdict_counts")}), flush=True)

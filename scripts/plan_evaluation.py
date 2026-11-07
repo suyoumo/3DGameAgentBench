@@ -11,20 +11,37 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.evidence_routing import (CODE_KINDS, RUNTIME_KINDS, UNSUPPORTED_RUNTIME_KINDS,
-                                      alternative_evidence, atom_route, common_evidence,
-                                      needs_static_code, evidence_selection)
+                                      alternative_evidence, common_evidence,
+                                      evidence_selection, unresolved_reason)
 
 SCHEMA = "atom-evaluation-plan/v1"
 NUMERIC = re.compile(r"\d+(?:\.\d+)?")
 UNIVERSAL = re.compile(r"始终|全程|所有|任意|任何|均|每次|always|every|any\b", re.IGNORECASE)
-STATIC_FACT = re.compile(r"单文件|依赖|源码|源文件|变量|常量|字段|函数|接口|导出|导入|事件监听|代码|脚本|"
-                         r"localStorage|package|importmap|source\b|file\b", re.IGNORECASE)
-RUNTIME_BEHAVIOR = re.compile(r"按|移动|命中|伤害|位置|状态|重置|切换|生成|消失|得分|解锁|碰撞|冷却|"
-                              r"计时|速度|方向|坐标|血量|HP|耐久|运行|玩家|敌人", re.IGNORECASE)
-VISUAL_APPEARANCE = re.compile(r"画面|可见|外观|颜色|字体|图标|动画|遮挡|视觉|渲染|残影|浮字|镜头|标题|"
-                               r"显示|HUD|布局|旗|形状|图像|截图", re.IGNORECASE)
-AUDIO_BEHAVIOR = re.compile(r"声音|音效|音频|audio|sound", re.IGNORECASE)
-EXACT_GEOMETRY = re.compile(r"坐标系|坐标|拓扑|邻接|挂点|刻印|local|局部|几何|精确位置", re.IGNORECASE)
+STATIC_FACT = re.compile(
+    r"单文件|依赖|源码|源文件|变量|常量|字段|函数|接口|导出|导入|事件监听|代码|脚本|"
+    r"localStorage|package|importmap|\b(?:source|file|constant|field|function|variable|import|export)\b", re.IGNORECASE)
+RUNTIME_BEHAVIOR = re.compile(
+    r"按|移动|命中|伤害|位置|状态|重置|切换|生成|消失|得分|解锁|碰撞|冷却|计时|速度|方向|坐标|血量|耐久|运行|玩家|敌人|"
+    r"\b(?:press(?:ed|ing)?|mov(?:e[sd]?|ing)|hit[st]?|damage|position|state|reset[st]?|switch(?:es|ed)?|"
+    r"spawn[st]?|disappear[st]?|score|unlock[st]?|collision|cooldown|timer?|speed|direction|coordinates?|"
+    r"health|HP|runtime|player|enemy|projectile|velocity)\b", re.IGNORECASE)
+# A declaration can contain identifiers such as MAX_HP, audioEnabled or localStorage.
+# Actual behavior in the same claim still needs observed evidence.
+RUNTIME_ACTION = re.compile(
+    r"重载|刷新|播放|发声|听到|按(?:下|住|键|\s*[A-Za-z])|移动|命中|造成伤害|碰撞|递增|减少|增加|消失|重置后|触发后|实际运行|"
+    r"\b(?:press(?:ed|ing)?|moves?|moving|hits?|collid(?:es?|ing)|increases?|decreases?|"
+    r"disappears?|reload(?:s|ed)?|persists?|plays?|hears?|after\s+reset|at\s+runtime|while\s+running)\b", re.IGNORECASE)
+VISUAL_APPEARANCE = re.compile(
+    r"画面|可见|外观|颜色|字体|图标|动画|遮挡|视觉|渲染|残影|浮字|镜头|标题|显示|呈现|展示|HUD|布局|旗|形状|图像|截图|"
+    r"\b(?:visible|appearance|colou?r|font|icon|animation|rendered|display(?:s|ed)?|title|screenshot|image|layout)\b", re.IGNORECASE)
+AUDIO_BEHAVIOR = re.compile(r"声音|音效|音频|\b(?:audio|sound)\b", re.IGNORECASE)
+EXACT_GEOMETRY = re.compile(
+    r"坐标系|坐标|拓扑|邻接|挂点|刻印|局部(?:坐标|空间)|几何|精确位置|"
+    r"\b(?:coordinates?|topology|adjacency|geometry|geometric|local\s+(?:space|coordinates?))\b", re.IGNORECASE)
+SOURCE_DECLARATION = re.compile(
+    r"(?:源码|源文件|代码).*(?:声明|定义|使用|导入|导出)|(?:常量|变量|字段)\s*[A-Za-z_]|"
+    r"\bsource\b.*\b(?:declares?|defines?|imports?|exports?|uses?)\b|\b(?:constant|field|variable)\b", re.IGNORECASE)
+DISPLAYED_TEXT = re.compile(r"文本|文字|文案|教程卡|标签|\b(?:text|label|caption|tutorial\s+card)\b", re.IGNORECASE)
 
 
 def classify_claim(atom):
@@ -33,16 +50,19 @@ def classify_claim(atom):
     temporal = ((atom.get("template") or {}).get("throughout")
                 or (atom.get("template") or {}).get("temporal_mode")
                 or (contract.get("observation") or {}).get("clock"))
+    if (STATIC_FACT.search(text) and not RUNTIME_ACTION.search(text) and not temporal
+            and (not RUNTIME_BEHAVIOR.search(text) or SOURCE_DECLARATION.search(text))):
+        return "static_fact"
     if AUDIO_BEHAVIOR.search(text):
         return "audio_behavior"
+    if DISPLAYED_TEXT.search(text) and VISUAL_APPEARANCE.search(text):
+        return "visual_appearance"
     if EXACT_GEOMETRY.search(text):
         return "exact_geometry"
     if NUMERIC.search(text) or temporal:
         return "quantitative_runtime"
     if VISUAL_APPEARANCE.search(text):
         return "visual_appearance"
-    if STATIC_FACT.search(text) and not RUNTIME_BEHAVIOR.search(text):
-        return "static_fact"
     if RUNTIME_BEHAVIOR.search(text):
         return "runtime_behavior"
     return "declared_evidence"
@@ -52,7 +72,9 @@ def atom_plan(parent, atom):
     contract = atom.get("contract") or {}
     common = common_evidence(atom)
     alternatives = alternative_evidence(atom)
-    route = atom_route(atom)
+    selection = evidence_selection(atom)
+    route = selection["route"]
+    unresolved = unresolved_reason(atom)
     errors, warnings, risks = [], [], []
     if not str(contract.get("expected") or "").strip():
         errors.append("missing_expected")
@@ -62,7 +84,9 @@ def atom_plan(parent, atom):
         warnings.append("missing_conditions")
     if not atom.get("source_refs"):
         warnings.append("missing_source_refs")
-    if not common and not alternatives:
+    if unresolved:
+        warnings.append("legacy_unresolved_requires_rubric_review")
+    if not common and not alternatives and not unresolved:
         errors.append("missing_evidence_contract")
     if route == "runtime_unsupported":
         warnings.append("capability_gap_runtime_channel_not_captured")
@@ -117,8 +141,11 @@ def atom_plan(parent, atom):
             "dimension": atom.get("dimension"), "claim_type": claim_type,
             "route": route, "suggested_route": suggested_route, "grouping": grouping,
             "required_evidence": sorted(common), "alternative_evidence": [sorted(route) for route in alternatives],
-            "static_code_required": needs_static_code(atom),
-            "selected_evidence": evidence_selection(atom)["selected_evidence"], "rationale": rationale,
+            "common_evidence": selection["common_evidence"],
+            "selected_evidence_route": selection["selected_evidence_route"],
+            "selected_evidence": selection["selected_evidence"],
+            "static_code_required": route != "runtime_unsupported" and selection["static_code_required"],
+            "unresolved_reason": unresolved, "rationale": rationale,
             "risks": risks, "warnings": warnings, "errors": errors}
 
 
@@ -160,14 +187,29 @@ def verified_plan_rows(spec, plan):
         if route not in {"native_visual", "static_source", "runtime_state", "runtime_unsupported"}:
             raise ValueError(f"invalid planned route for {atom_id}")
         original = generated[atom_id]
-        if route != original["route"]:
+        if original["route"] == "runtime_unsupported" and route != original["route"]:
+            raise ValueError(f"route override cannot bypass unsupported evidence for {atom_id}; repair the specification")
+        if route != original["route"] and not (str(row.get("override_reason") or "").strip() and str(row.get("reviewed_by") or "").strip()):
+            raise ValueError(f"route override for {atom_id} requires override_reason and reviewed_by")
+        branch_supplied = "selected_evidence_route" in row
+        branch = row.get("selected_evidence_route")
+        # Legacy plans without branch identity can retain their reviewed route. New
+        # plans must name a branch; a route alone cannot distinguish two state routes.
+        selection = (evidence_selection(atoms[atom_id], route, selected_evidence_route=branch)
+                     if branch_supplied else evidence_selection(atoms[atom_id], route))
+        changed = (route != original["route"] or
+                   selection["selected_evidence_route"] != original["selected_evidence_route"])
+        if changed:
             if not (str(row.get("override_reason") or "").strip() and str(row.get("reviewed_by") or "").strip()):
                 raise ValueError(f"route override for {atom_id} requires override_reason and reviewed_by")
             if original["route"] == "runtime_unsupported":
                 raise ValueError(f"route override cannot bypass unsupported evidence for {atom_id}; repair the specification")
-        selection = evidence_selection(atoms[atom_id], route)
-        # Recompute capability fields; reviewed metadata cannot drop an AND requirement.
+        if "selected_evidence" in row and set(row["selected_evidence"]) != set(selection["selected_evidence"]):
+            raise ValueError(f"selected_evidence differs from selected_evidence_route for {atom_id}")
+        # A supplied evidence list is descriptive, never a way to change the branch.
+        # Recompute capability fields so metadata cannot drop a common AND requirement.
         verified[atom_id] = {**row, **original, **selection}
+
     return verified
 
 
@@ -185,9 +227,16 @@ def preserve_reviewed_overrides(plan, output):
     preserved = []
     for row in plan["atoms"]:
         old = reviewed.get(row["atom_id"])
-        if old and old.get("route") != row["route"]:
+        if old and (old.get("route") != row["route"] or
+                    old.get("selected_evidence_route") != row.get("selected_evidence_route")):
             row.update(route=old["route"], override_reason=old["override_reason"],
                        reviewed_by=old["reviewed_by"])
+            if "selected_evidence" in old:
+                row["selected_evidence"] = old["selected_evidence"]
+            if "selected_evidence_route" in old:
+                row["selected_evidence_route"] = old["selected_evidence_route"]
+            else:
+                row.pop("selected_evidence_route", None)
             preserved.append(row["atom_id"])
     if preserved:
         plan["preserved_overrides"] = preserved

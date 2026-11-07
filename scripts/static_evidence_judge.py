@@ -11,12 +11,14 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.services.deepseek_judge import invoke_deepseek_json
+from app.services.judge_provenance import atomic_write_json, bind_accepted, record_host_validation
+from app.services.judge_repeat_metrics import summarize_repeats, summarize_atoms, first_attempt_for_atom
 from app.services.evidence_contract import canonical_hash, evaluator_fingerprint
 from app.services.scene_harness import digest_files, project_source_for_model, source_bundle
 from scripts.plan_evaluation import plan_specification, verified_plan_rows
 from scripts.evidence_routing import needs_static_code
 from app.services.evaluation_identity import (assert_inputs_unchanged, bind_output, build_identity,
-    cache_metadata, cached_response, checked_repeats, immutable_text, source_identity)
+    cache_metadata, cached_response, checked_repeats, exclusive_output, immutable_text, source_identity)
 
 SCHEMA = "static-evidence-judge/v1"
 VERDICTS = {"PASS", "FAIL", "UNKNOWN"}
@@ -27,14 +29,14 @@ PROMPT = """You are a diagnostic source judge for frozen game atoms. Use only th
 def write_json(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    atomic_write_json(path, value)
 
 
 def atoms_for_spec(spec):
     return [(parent, atom) for parent in spec["detailed_rubrics"]["rubrics"] for atom in parent["atoms"]]
 
 
-def validate_judgment(expected, judgment, original_sources):
+def validate_judgment(expected, judgment, original_sources, planned=None):
     if not isinstance(judgment, dict) or not isinstance(judgment.get("verdicts"), list):
         raise ValueError("judge response requires verdicts")
     expected_ids = [atom["id"] for atom in expected]
@@ -45,7 +47,8 @@ def validate_judgment(expected, judgment, original_sources):
     if Counter(ids) != Counter(expected_ids):
         raise ValueError("judge response must cover every atom exactly once")
     validated = {}
-    static_allowed = {atom["id"]: needs_static_code(atom) for atom in expected}
+    static_allowed = {atom["id"]: (planned[atom["id"]]["static_code_required"] if planned is not None
+                                      else needs_static_code(atom)) for atom in expected}
     for row in rows:
         verdict, kind = row.get("verdict"), row.get("evidence_kind")
         if verdict not in VERDICTS or kind not in EVIDENCE_KINDS:
@@ -73,13 +76,11 @@ def aggregate_results(spec, repeats):
     for parent in spec["detailed_rubrics"]["rubrics"]:
         atom_statuses = []
         for atom in parent["atoms"]:
-            states = [run[atom["id"]]["verdict"] for run in repeats]
-            atom_statuses.append(states)
-            atom_rows.append({"atom_id": atom["id"], "verdicts": states,
-                              "all_state_agreement": len(set(states)) == 1,
-                              "completed_repeats": sum(bool(run[atom["id"]].get("judgment_completed")) for run in repeats),
-                              "judgments_completed": all(run[atom["id"]].get("judgment_completed") for run in repeats)})
-        statuses = [states[0] if len(set(states)) == 1 else "UNKNOWN" for states in atom_statuses]
+            summary = summarize_repeats([run[atom["id"]] for run in repeats])
+            atom_statuses.append(summary["verdicts"])
+            atom_rows.append({"atom_id": atom["id"], **summary})
+        parent_atoms = atom_rows[-len(parent["atoms"]):]
+        statuses = [row["verdicts"][0] if row["all_state_agreement"] else "UNKNOWN" for row in parent_atoms]
         if "FAIL" in statuses:
             status = "FAIL"
         elif "UNKNOWN" in statuses or parent.get("unresolved"):
@@ -96,15 +97,18 @@ def aggregate_results(spec, repeats):
         "weighted_coverage": measured / total if total else 0,
         "counts": dict(Counter(row["status"] for row in parent_rows)),
         "parents": parent_rows, "atoms": atom_rows,
-        "all_state_agreement": all(row["all_state_agreement"] for row in atom_rows),
+        **summarize_atoms(atom_rows),
     }
 
 
+@exclusive_output
 def evaluate_round(config, *, model_call=invoke_deepseek_json):
     repeats = checked_repeats(config)
     chunk_size = config.get("chunk_size", 1)
     if isinstance(chunk_size, bool) or not isinstance(chunk_size, int) or chunk_size < 1:
         raise ValueError("chunk_size must be a positive integer")
+    if chunk_size != 1:
+        raise ValueError("grouped judgments require prior calibration; the current plan authorizes single atoms only")
     config = dict(config, chunk_size=chunk_size)
     spec_raw = Path(config["specification"]).read_bytes()
     spec = json.loads(spec_raw.decode("utf-8-sig"))
@@ -150,6 +154,7 @@ def evaluate_round(config, *, model_call=invoke_deepseek_json):
         "source_projections": projections, "repeats": repeats,
         "run_identity_sha256": identity["identity_sha256"], "run_identity": identity,
         "chunk_size": chunk_size, "judged_atom_count": len(expected),
+        "judged_atom_ids": sorted(atom["id"] for _, atom in expected),
         "evaluation_plan_sha256": plan_sha256,
     }
     write_json(output / "manifest.json", manifest)
@@ -165,23 +170,32 @@ def evaluate_round(config, *, model_call=invoke_deepseek_json):
         repeat, index, chunk = job
         work = output / f"repeat-{repeat:02d}" / f"chunk-{index:03d}"
         work.mkdir(parents=True, exist_ok=True)
-        atoms = [{"parent_text": parent["original_text"], **atom} for parent, atom in chunk]
+        atoms = [{"parent_text": parent["original_text"], **atom,
+                  "selected_evidence": planned[atom["id"]]["selected_evidence"],
+                  "evidence_route": planned[atom["id"]].get("selected_evidence_route")} for parent, atom in chunk]
         prompt = PROMPT + json.dumps({"atoms": atoms, **json.loads(material)}, ensure_ascii=False)
         initial_prompt = prompt
         immutable_text(work / "prompt.txt", prompt)
         cached = work / "judgment.json"
         validation_error = None
         previous = cached_response(cached, identity, initial_prompt)
+        def annotated(rows, accepted_attempt=None):
+            for atom_id, row in rows.items():
+                row["accepted_attempt"] = accepted_attempt
+                row["first_attempt"] = first_attempt_for_atom(work, atom_id)
+            return rows
         if previous is not None:
-            return validate_judgment([atom for _, atom in chunk], previous, originals)
-        for attempt in range(1, 4):
+            return annotated(validate_judgment([atom for _, atom in chunk], previous, originals, planned),
+                             previous.get("accepted_attempt"))
+        for attempt in range(1, config.get("max_attempts", 3) + 1):
             if validation_error is not None:
                 prompt += ("\nPrevious response failed host validation: " + str(validation_error)
                            + "\nReturn only newly checked output. Every source_quote must be one exact "
                              "contiguous excerpt from the supplied source; do not join separated lines or paraphrase.")
                 (work / f"prompt-repair-{attempt}.txt").write_text(prompt, encoding="utf-8")
             try:
-                response = model_call(work, prompt, "judgment" if attempt == 1 else f"judgment-repair-{attempt:02d}",
+                attempt_name = "judgment" if attempt == 1 else f"judgment-repair-{attempt:02d}"
+                response = model_call(work, prompt, attempt_name,
                                       manifest["judge_model"], config.get("timeout", 900), [])
             except Exception as error:
                 validation_error = error
@@ -191,19 +205,23 @@ def evaluate_round(config, *, model_call=invoke_deepseek_json):
                 continue
             write_json(work / f"response-{attempt:02d}.json", response)
             try:
-                validated = validate_judgment([atom for _, atom in chunk], response, originals)
-                write_json(cached, response | cache_metadata(identity, initial_prompt))
-                return validated
+                validated = validate_judgment([atom for _, atom in chunk], response, originals, planned)
             except ValueError as error:
+                record_host_validation(work, response, valid=False, error=str(error))
                 validation_error = error
+                continue
+            record_host_validation(work, response, valid=True, normalized=validated)
+            document = dict(response) | cache_metadata(identity, initial_prompt) | {"accepted_attempt": attempt}
+            write_json(cached, bind_accepted(work, attempt_name, response, document))
+            return annotated(validated, attempt)
         write_json(work / "judgment-failure.json", {"error": str(validation_error),
                    "kind": getattr(validation_error, "kind", "validation"), "attempts": attempt})
-        return {atom["id"]: {"atom_id": atom["id"], "verdict": "UNKNOWN",
+        return annotated({atom["id"]: {"atom_id": atom["id"], "verdict": "UNKNOWN",
                              "evidence_kind": "runtime_only", "source_quote": None,
                              "reasoning": f"Judge failed host validation after {attempt} attempts: {validation_error}"}
-                for _, atom in chunk}
+                for _, atom in chunk})
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=config.get("workers", 4)) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=config.get("workers", 2)) as pool:
         rows = list(pool.map(run, jobs))
     by_repeat = [dict() for _ in range(manifest["repeats"])]
     expected_ids = {atom["id"] for _, atom in expected}
@@ -219,6 +237,7 @@ def evaluate_round(config, *, model_call=invoke_deepseek_json):
         by_repeat[repeat - 1].update(row)
     assert_inputs_unchanged(config, spec_raw, code_sha256, source_hashes, identity=identity, prompt=PROMPT)
     result = aggregate_results(spec, by_repeat)
+    result.update(summarize_atoms([row for row in result["atoms"] if row["atom_id"] in expected_ids]))
     result.update(manifest)
     result["evidence_method"] = "offline_codejudge"
     result["new_game_execution"] = False

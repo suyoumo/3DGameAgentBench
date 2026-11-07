@@ -8,6 +8,8 @@ from math import isfinite
 from pathlib import Path
 
 from app.services.scene_harness import InvalidAttempt
+from scripts.evidence_routing import CODE_KINDS, selected_obligations
+from scripts.plan_evaluation import classify_claim
 
 
 EVIDENCE_CAPABILITIES = """
@@ -37,9 +39,9 @@ exceptions remain repairable adapter errors; reject/retry them, never relabel th
 Temporal PASS must use the actual modality named by temporal_evidence.basis: rendered_sequence
 needs distinct timed images; sampled_state needs distinct timed actual state/geometry reads;
 native_log needs an actual original log or completed host collector covering its stated scope.
-Source-runtime invariants remain LOGIC-only and require the authorized joint route below.
+Source-runtime invariants require the authorized joint route below and cannot prove rendered appearance.
 Image/sample counts are structural minimums, never proof that the full contract is covered.
-For VISUAL, follow the frozen contract's explicit sampling and observation window: throughout
+For rendered-appearance obligations, follow the frozen contract's explicit sampling and observation window: throughout
 metadata alone adds no every-frame obligation. Conversely, literal every-frame or uninterrupted
 appearance remains UNKNOWN when rendered coverage has unresolved gaps. Source may bind target
 identity, but cannot fill unobserved visual appearance between images; neither state samples,
@@ -90,7 +92,7 @@ authorizes source-based appearance judgments or relaxes any PASS evidence requir
 {"kind":"source","path":"index.html","sha256":"provided source_file_sha256 value",
 "quote":"exact nonempty original source excerpt"}. The host verifies the ORIGINAL source
 snapshot, exact excerpt, supplied-source scope and hash. Generated game/bridge code is not
-source evidence. Source-only checks must be LOGIC, non-temporal and explicitly static,
+source evidence. Source-only checks must be non-temporal and explicitly static,
 e.g. script tags, forbidden external dependencies or a specified implementation rule.
 Read the whole relevant source before claiming absence; one safe excerpt is not proof of
 no forbidden code elsewhere. Omitted engine files are not inspected evidence.
@@ -100,14 +102,15 @@ provide no time samples, input edges or native event history. A static check can
 safe wait scenario; it does not need a fabricated window state field.
 When contract.evidence_any_of is present, evidence lists common mandatory requirements;
 each nested list is one alternative sufficient route, with all of its items required.
-For PASS, choose one complete route and report evidence_route as its zero-based index.
+For PASS or FAIL, choose one complete route and report evidence_route as its zero-based index.
+VISUAL and LOGIC are semantic labels; evidence obligations, not these labels, determine the channel.
 Judge every textual requirement of that route as well as the common requirements.
 Other routes are alternatives, not extra obligations. Never invent a PASS route for a frozen
 contract that lacks this field. Source for ordinary judgments must be explicitly declared in
 common evidence or a route; source_runtime PASS must select a route requiring source.
 
 JOINT SOURCE AND RUNTIME EVIDENCE:
-When a LOGIC contract explicitly requires source plus runtime evidence, original control
+When the selected contract explicitly requires source plus runtime evidence, original control
 flow may support a bounded invariant together with actual native trials. Examples include
 Ready-state update guards, clamped lane targets, one-time score guards and interpolation
 of the actual player position. Trace all relevant writes, callbacks and alternate paths
@@ -118,7 +121,7 @@ where useful, and check for contradictory motion/events. Do not demand a complet
 log solely to exclude hypothetical between-sample changes when the verified active update
 paths exclude those changes. This is bounded code-supported runtime assessment, not a
 claim that sparse samples capture every update or that all possible executions were tested.
-For a temporal LOGIC PASS using this method, temporal_evidence.basis=source_runtime and
+For a temporal PASS using this method, temporal_evidence.basis=source_runtime and
 include nonempty execution_path, invariant, interval_scope and runtime_binding explanations,
 in addition to reasoning. Cite verified original source and at least two distinct timed
 actual state/geometry observations. Explain all relevant writes, the tested interval,
@@ -204,9 +207,9 @@ action before observing those results. ready_js checks established preconditions
 it must not assume frame-derived outputs have already refreshed.
 
 Follow the contract's target identity, conditions, trigger, expected value, observation
-window, clock, tolerance and evidence. LOGIC needs real runtime state/event/geometry or
-the rendered measurements required by its contract; a source assertion or an assigned
-success flag is not evidence. VISUAL needs actual rendered screenshots. For duration,
+window, clock, tolerance and evidence. Runtime claims need real state/event/geometry or
+the rendered measurements required by their contract; a source assertion or an assigned
+success flag is not evidence. Rendered-appearance obligations need actual screenshots. For duration,
 trajectory or throughout requirements, use sample_interval_ms (50..1000) to collect
 read-only state during hold/wait. Samples do NOT contain images. For changing visual
 claims, use several short wait actions to collect timestamped rendered frames. A video
@@ -281,7 +284,7 @@ Keep explicit example calculations and true boundaries; a source/runtime proof i
 only where the original contract authorizes it and actual native bindings cover its meaning.
 If an old contract ambiguously makes an example value a mandatory trial, retain the case and
 report specification ambiguity/UNKNOWN rather than silently dropping or relaxing it. This
-never substitutes source for required VISUAL evidence or weakens a time limit.
+never substitutes source for required rendered evidence or weakens a time limit.
 
 Return JSON {"valid":true/false,"issues":[strings],"scenarios":[
  {"id":"scenario id","checks":[{"atom_id":"fixed atom id","case_id":"fixed case id",
@@ -313,10 +316,10 @@ invent a universal cutoff, ignore the timing, or replace a quantitative contract
 qualitative one. Implementation freedoms not required by the contract are not failures.
 
 PASS requires the full frozen contract and case: true target identity, real trigger,
-expected result, clock/window, tolerance and required evidence. LOGIC may use genuine
-state, event, geometry or contract-required rendered measurements, together with authorized
+expected result, clock/window, tolerance and required evidence. Use genuine
+state, event, geometry or rendered measurements required by the selected contract, together with authorized
 original source where applicable; source alone, HUD substitution, or a prepared result is
-insufficient for runtime behavior. VISUAL needs rendered frames. Natural self-occlusion
+insufficient for runtime behavior. Rendered-appearance obligations need rendered frames. Natural self-occlusion
 does not prove that a required body part is absent. Unless the contract explicitly requires
 visibility from that view, an obstructed view is insufficient evidence: seek a permitted
 native view or report UNKNOWN, not FAIL based solely on inability to see it.
@@ -365,7 +368,7 @@ For a temporal/throughout PASS, each check must include temporal_evidence:
 {"basis":"native_log|sampled_state|rendered_sequence|source_runtime","reasoning":"how the actual
 references cover the contract window, clock and sampling"}. A single observation may
 contain a complete native timestamped event/trajectory log; this is valid native_log
-evidence, not a requirement to repeat snapshots. VISUAL always uses rendered_sequence.
+evidence, not a requirement to repeat snapshots. Image/video obligations require rendered_sequence.
 Throughout claims based only on snapshots need intermediate evidence, not just endpoints.
 source_runtime instead requires the additional explanations and evidence described below.
 """ + EVIDENCE_CAPABILITIES
@@ -585,21 +588,22 @@ def _timed_observation_count(observations, *, images=False):
 def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=None, navigation=None,
                   evidence_route=None):
     source_refs = [(ref, event) for ref, event in resolved if ref['kind'] == 'source']
-    required = {entry['kind'] for entry in atom['contract']['evidence']}
+    common = {entry['kind'] for entry in atom['contract']['evidence']}
     routes = atom['contract'].get('evidence_any_of', [])
-    authorized = required | {entry['kind'] for route in routes for entry in route}
-    if source_refs and 'source' not in authorized:
+    authorized = common | {entry['kind'] for route in routes for entry in route}
+    if source_refs and not authorized & CODE_KINDS:
         return 'Source evidence was not authorized by the frozen contract.'
-    if status == 'PASS' and routes:
-        if type(evidence_route) is not int or not 0 <= evidence_route < len(routes):
-            return 'PASS requires an explicit valid evidence_route for the frozen alternatives.'
-        required |= {entry['kind'] for entry in routes[evidence_route]}
-    elif status == 'PASS' and evidence_route is not None:
-        return 'The frozen contract has no alternative evidence routes.'
-    if required == {'source'} and not routes:
-        if (atom['dimension'] != 'LOGIC' or atom['template']['throughout']
-                or atom['template']['temporal_mode'] is not None):
-            return 'Source-only evidence cannot establish visual or runtime temporal behavior.'
+    try:
+        required = selected_obligations(atom, evidence_route)
+    except ValueError as error:
+        return str(error).replace('selected_evidence_route', 'evidence_route')
+    required = {'source' if kind in CODE_KINDS else kind for kind in required}
+    if required == {'source'}:
+        template = atom.get('template') or {}
+        if (template.get('throughout') or template.get('temporal_mode') is not None
+                or classify_claim(atom) in {'runtime_behavior', 'quantitative_runtime',
+                                           'visual_appearance', 'audio_behavior', 'exact_geometry'}):
+            return 'Source-only evidence cannot establish rendered or runtime temporal behavior.'
         return None if source_refs else 'Static source contract requires verified original source references.'
     navigation_images = (_navigation_upper_bound(atom, resolved, binding, navigation)
                          if isinstance(temporal_evidence, dict)
@@ -611,10 +615,10 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
     images = [(ref, event) for ref, event in resolved if ref["kind"] == "image"]
     logical = [(ref, event) for ref, event in actual if ref["kind"] != "image"
                and event.get("state") not in (None, {}, [], "")]
-    if atom["dimension"] == "VISUAL" and not any(ref["kind"] == "image" for ref, _ in actual):
-        return "VISUAL requires rendered evidence after input/time; state alone is insufficient."
-    if atom["dimension"] == "LOGIC" and not logical and not any(ref["kind"] == "image" for ref, _ in actual):
-        return "LOGIC requires genuine runtime observations or contract-required rendered measurements."
+    if required & {"image", "video"} and not any(ref["kind"] == "image" for ref, _ in actual):
+        return "Image/video obligations require rendered evidence after input/time; state alone is insufficient."
+    if not logical and not any(ref["kind"] == "image" for ref, _ in actual):
+        return "Runtime obligations require genuine observations or contract-required rendered measurements."
     # A concrete counterexample may falsify an invariant without observing its full window.
     if status == "FAIL":
         return None
@@ -635,8 +639,8 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
                 or not temporal_evidence["reasoning"].strip()):
             return "Temporal PASS needs temporal_evidence explaining actual window, clock and sampling coverage."
         basis = temporal_evidence["basis"]
-        if atom["dimension"] == "VISUAL" and basis != "rendered_sequence":
-            return "VISUAL temporal coverage requires rendered_sequence evidence."
+        if required & {"image", "video"} and basis != "rendered_sequence":
+            return "Image/video temporal coverage requires rendered_sequence evidence."
         if (basis == "rendered_sequence" and not navigation_images
                 and _timed_observation_count(images, images=True) < 2):
             return "rendered_sequence needs at least two distinct timed rendered images on a common clock."

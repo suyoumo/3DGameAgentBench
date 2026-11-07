@@ -199,7 +199,7 @@ def test_changed_identity_is_rejected_before_overwriting_old_records(tmp_path, m
     elif changed == "model":
         config["judge_model"] = "other-judge"
     elif changed == "config":
-        config["chunk_size"] = 2
+        config["max_attempts"] = 2
     elif changed == "provider":
         monkeypatch.setenv("JUDGE_MAX_OUTPUT_TOKENS", "1000")
     else:

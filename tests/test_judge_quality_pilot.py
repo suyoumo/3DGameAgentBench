@@ -1,11 +1,17 @@
 import hashlib
 import json
+import io
+import os
+from unittest.mock import patch
+from uuid import uuid4
 from pathlib import Path
 import shutil
 
 import pytest
 
+from app.services.deepseek_judge import invoke_deepseek_json
 from app.services.scene_harness import digest_files
+from diagnostic_test_support import observation
 from scripts import judge_quality_pilot as pilot
 from scripts.native_visual_judge import evaluate_visual
 from scripts.plan_evaluation import plan_specification
@@ -19,7 +25,19 @@ def forbidden(*args, **kwargs):
 
 
 @pytest.fixture
-def archive(tmp_path):
+def archive(tmp_path, monkeypatch):
+    for key in os.environ:
+        if key.startswith("JUDGE_") or key.startswith("DEEPSEEK_"):
+            monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("JUDGE_API_KEY", "offline-test-key")
+    monkeypatch.setenv("JUDGE_BASE_URL", "https://judge.invalid")
+
+    def provider_call(work, prompt, name, model, timeout, images, answer):
+        response = {"id": uuid4().hex, "model": model, "usage": {"total_tokens": 12},
+                    "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(answer)}}]}
+        with patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(response).encode())):
+            return invoke_deepseek_json(work, prompt, name, model, timeout, images)
+
     def make(*, kinds=("code", "image", "state"), image_verdicts=("PASS", "PASS")):
         root = tmp_path / "pilot"
         task, variant = root / "T001", root / "T001/candidate"
@@ -35,22 +53,22 @@ def archive(tmp_path):
             "source_file_hashes": digest_files(source), "evidence_sha256": "fixture"})
         spec = {"detailed_rubrics": {"rubrics": [{"criterion_id": "C1", "original_text": "frozen pilot", "weight": 1,
             "atoms": [{"id": f"T001.cp1.C1.{kind}", "dimension": "LOGIC", "contract": {
-                "expected": "ready", "input_or_trigger": "start", "evidence": [{"kind": kind}]}}
+                "expected": "ready", "input_or_trigger": "观察当前画面或状态", "evidence": [{"kind": kind}]}}
                 for kind in kinds]}]}}
         write_json(task / "specification.json", spec)
         plan = plan_specification(spec, hashlib.sha256((task / "specification.json").read_bytes()).hexdigest())
         write_json(task / "evaluation-plan.json", plan)
 
-        def static(work, prompt, *args, **kwargs):
-            write_json(work / "judgment-process.json", {"status": "completed", "model": "local-test"})
-            return {"verdicts": [{"atom_id": "T001.cp1.C1.code", "verdict": "PASS", "evidence_kind": "code_static",
-                                  "source_quote": "const fixed = 1;", "reasoning": "exact source"}]}
+        def static(work, prompt, name, model, timeout, images):
+            answer = {"verdicts": [{"atom_id": "T001.cp1.C1.code", "verdict": "PASS", "evidence_kind": "code_static",
+                                    "source_quote": "const fixed = 1;", "reasoning": "exact source"}]}
+            return provider_call(work, prompt, name, model, timeout, images, answer)
 
-        def observed(work, prompt, *args, **kwargs):
-            write_json(work / "judgment-process.json", {"status": "completed", "model": "local-test"})
+        def observed(work, prompt, name, model, timeout, images):
             repeat = next(int(p.removeprefix("repeat-")) for p in work.parts if p.startswith("repeat-"))
             verdict = image_verdicts[repeat - 1] if "visual" in work.parts else "PASS"
-            return {"verdict": verdict, "evidence_snapshots": ["title"], "reasoning": "captured observation"}
+            return provider_call(work, prompt, name, model, timeout, images,
+                                 observation(verdict, label="title", reasoning="captured observation"))
 
         for name, invoke, model in (("static", evaluate_round, static), ("visual", evaluate_visual, observed),
                                      ("runtime", evaluate_runtime, observed)):
@@ -133,6 +151,13 @@ def test_stable_unknown_remains_unknown_not_failure(archive):
     assert row["raw_stability"]["rate"] == 1
     assert row["raw_stability"]["definitive_atoms"] == 2
     assert row["formal_ranking"] is False
+    visual = row["channels"]["visual"]
+    assert visual["first_attempt_recorded_judgments"] == 2
+    assert visual["first_attempt_validity_rate"] == 1
+    assert visual["first_attempt_fully_judged_atoms"] == 1
+    assert visual["first_attempt_stability"] == visual["final_stability"] == 1
+    assert visual["repair_assisted_repeats"] == 0
+    assert "首次有效率 100.0%" in (root / "quality-status.md").read_text()
 
 
 def test_flips_use_raw_repeats_and_missing_judgments_do_not_count(archive):

@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import pytest
+from diagnostic_test_support import observation
 
 from app.services.scene_harness import digest_files
 from scripts.native_visual_judge import evaluate_visual, json_safe, validate_visual, visual_summary
@@ -10,7 +11,7 @@ from scripts.native_visual_judge import evaluate_visual, json_safe, validate_vis
 def spec():
     return {"detailed_rubrics": {"rubrics": [
         {"criterion_id": "C1", "original_text": "visual", "atoms": [
-            {"id": "v1", "dimension": "VISUAL", "contract": {"evidence": [{"kind": "image"}]}},
+            {"id": "v1", "dimension": "VISUAL", "contract": {"input_or_trigger": "观察当前画面", "evidence": [{"kind": "image"}]}},
             {"id": "l1", "dimension": "LOGIC", "contract": {"evidence": [{"kind": "code"}]}}]}]}}
 
 
@@ -20,7 +21,7 @@ def test_nonfinite_native_values_are_explicitly_tagged():
 
 
 def test_visual_validation_requires_known_image_for_decisive_verdict():
-    atom = {"id": "v1"}
+    atom = {"id": "v1", "contract": {"input_or_trigger": "观察当前画面"}}
     with pytest.raises(ValueError, match="unknown snapshot"):
         validate_visual(atom, {"verdict": "PASS", "evidence_snapshots": ["other"]}, {"file-title"})
     with pytest.raises(ValueError, match="requires an image"):
@@ -31,8 +32,8 @@ def test_visual_validation_requires_known_image_for_decisive_verdict():
 
 def test_visual_summary_counts_only_visual_atoms_and_flips():
     repeated = [
-        {"v1": {"verdict": "PASS"}, "l1": {"verdict": "FAIL"}},
-        {"v1": {"verdict": "UNKNOWN"}, "l1": {"verdict": "FAIL"}},
+        {"v1": {"verdict": "PASS", "judgment_completed": True}, "l1": {"verdict": "FAIL"}},
+        {"v1": {"verdict": "UNKNOWN", "judgment_completed": True}, "l1": {"verdict": "FAIL"}},
     ]
     result = visual_summary(spec(), repeated)
     assert result["atom_count"] == 1
@@ -58,7 +59,7 @@ def test_visual_round_uses_bound_screenshots_and_cache(tmp_path):
     def model(work, prompt, name, model, timeout, images):
         calls.append(images)
         (work / "judgment-process.json").write_text('{"status":"completed"}')
-        return {"verdict": "PASS", "evidence_snapshots": ["file-title"], "reasoning": "visible"}
+        return observation(label="file-title", reasoning="visible")
 
     config = {"task": "T001", "checkpoint": 1, "model": "opus5.5",
               "specification": str(specification), "source": str(source),
@@ -74,18 +75,17 @@ def test_visual_round_uses_bound_screenshots_and_cache(tmp_path):
 
 
 def test_visual_fail_cannot_be_inferred_from_missing_required_branch():
-    atom = {"id": "v1"}
+    atom = {"id": "v1", "contract": {"input_or_trigger": "观察当前画面"}}
     with pytest.raises(ValueError, match="untriggered or uncovered branch"):
         validate_visual(atom, {"verdict": "FAIL", "evidence_snapshots": ["file-title"],
                                "reasoning": "Q was never pressed and the required branch was not captured"},
                         {"file-title"})
-    row = validate_visual(atom, {"verdict": "FAIL", "evidence_snapshots": ["file-title"],
-                                 "reasoning": "Q was pressed and the actual visible projectile went starboard"},
-                          {"file-title"})
+    row = validate_visual(atom, observation("FAIL", reasoning="The actual visible projectile went starboard"),
+                          {"file-title"}, evidence={"snapshots": [{"label": "file-title", "path": "title.jpg"}]})
     assert row["verdict"] == "FAIL"
 
 
-def test_action_plan_is_spec_bound_and_does_not_double_start(tmp_path):
+def test_action_plan_is_spec_bound_and_preserves_the_complete_sequence(tmp_path):
     import hashlib
     from scripts.native_visual_judge import resolve_action_plan
     raw = json.dumps(spec()).encode()
@@ -96,7 +96,7 @@ def test_action_plan_is_spec_bound_and_does_not_double_start(tmp_path):
     path = tmp_path / "actions.json"
     path.write_text(json.dumps(plan))
     actions, metadata = resolve_action_plan({"action_plan": str(path)}, raw)
-    assert [action["key"] for action in actions] == ["W", "R"]
+    assert [action["key"] for action in actions] == ["Enter", "W", "R"]
     assert metadata["action_plan_uncovered"][0]["atom_id"] == "v1"
     assert len(metadata["action_plan_sha256"]) == 64
     with pytest.raises(ValueError, match="different specification"):
@@ -133,7 +133,7 @@ def test_atom_scoped_evidence_crops_prompt_images_and_binds_cache(tmp_path):
 
     document = spec()
     document["detailed_rubrics"]["rubrics"][0]["atoms"].append(
-        {"id": "v2", "dimension": "VISUAL", "contract": {"evidence": [{"kind": "image"}]}})
+        {"id": "v2", "dimension": "VISUAL", "contract": {"input_or_trigger": "观察当前画面", "evidence": [{"kind": "image"}]}})
     raw = json.dumps(document).encode()
     specification = tmp_path / "spec.json"
     specification.write_bytes(raw)
@@ -165,7 +165,7 @@ def test_atom_scoped_evidence_crops_prompt_images_and_binds_cache(tmp_path):
                       "labels": [row["label"] for row in payload["evidence"]["snapshots"]],
                       "images": images})
         (work / "judgment-process.json").write_text('{"status":"completed"}')
-        return {"verdict": "PASS", "evidence_snapshots": ["started"], "reasoning": "visible"}
+        return observation(label="started", reasoning="visible")
 
     config = {"task": "T001", "checkpoint": 1, "model": "opus5.5",
               "specification": str(specification), "output": str(output), "capture": False,
@@ -231,7 +231,7 @@ def test_visual_cache_rehashes_actual_evidence_and_freezes_inputs(tmp_path, monk
     calls = []
     def model(*args):
         calls.append(1)
-        return {"verdict": "PASS", "evidence_snapshots": ["file-title"], "reasoning": "visible"}
+        return observation(label="file-title", reasoning="visible")
     evaluate_visual(config, model_call=model)
     prompt_path = output / "v1/repeat-01/prompt.txt"
     old_prompt = prompt_path.read_bytes()

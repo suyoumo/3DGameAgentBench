@@ -1,0 +1,194 @@
+"""Check diagnostic observation claims against available native evidence.
+
+This verifies references and capture capabilities, not the semantic truth of a
+model's description. Independent review remains necessary for accuracy claims.
+"""
+from __future__ import annotations
+
+import re
+
+from scripts.plan_visual_actions import (NAMED_KEY_ALIASES, NEGATIVE_RE, WAIT_RE,
+                                         _key_mentions, plan_visual_actions)
+
+
+COVERAGE_PROMPT = """Also return coverage: {"trigger":"observed|not_required|missing", "branch":"observed|missing", "window":"complete|partial|not_required", "witness":"observed_fact|observed_counterexample|complete_absence", "input_indices":[], "snapshot_labels":[], "missing":[]}. Input indices are zero-based entries in evidence.inputs; cite every actual required input, preserving its order, key, duration and repetitions. Do not cite unrelated inputs. The host compares these records with input_or_trigger; unparsed/unsupported triggers cannot receive PASS/FAIL. not_required is only for an observation needing no interaction or no observation window. For PASS/FAIL the trigger and branch must be established, missing must be empty, and snapshot_labels must cite the decisive evidence. A short or sparse capture cannot prove a throughout/absence claim. PASS uses observed_fact. FAIL uses observed_counterexample for an actual contradiction or complete_absence when an expected event never occurred in a fully observed window. A PASS claiming an event never occurs also requires a complete observation window. One witnessed occurrence can prove an at-least-once claim; a short no-event capture cannot disprove it. UNKNOWN may omit coverage. For console/event obligations, also supply coverage.record_indices with console or events indices into the corresponding evidence arrays. Do not invent state, event or console records. """
+
+MISSING_COVERAGE = re.compile(
+    r"never (?:actually )?(?:satisfied|entered|captured|pressed|issued|fired|executed)|"
+    r"not (?:captured|exercised|covered|executed)|uncovered|unverified|"
+    r"evidence (?:is|was) insufficient|cannot be confirmed|required (?:trigger|branch)[^.]{0,100}"
+    r"(?:never|not|missing|absent)|no [a-z0-9_-]+ (?:keypress|press|input)|"
+    r"未(?:被)?(?:触发|覆盖|执行|采集|捕获|观察)|没有(?:按|触发|覆盖|执行)|"
+    r"证据不足|无法确认|缺少(?:前置|分支|触发|证据)", re.IGNORECASE)
+
+
+
+UNSUPPORTED_TRIGGER = re.compile(
+    r"点击|单击|双击|拖动|拖拽|滚动|滑动|触摸|鼠标|击败|完成.*后|到达|抵达|"
+    r"\b(?:click|drag|scroll|swipe|touch|mouse|defeat|reach|finish|complete|reload|refresh)\b|"
+    r"重新加载|重载|刷新", re.IGNORECASE)
+NAVIGATION_TRIGGER = re.compile(
+    r"(?:打开|加载)(?:页面|网页|\s*index\.html)|\b(?:open|load)\s+(?:the\s+)?(?:page|game|index\.html)\b|"
+    r"\bnavigate\b", re.IGNORECASE)
+PASSIVE_TRIGGER = re.compile(
+    r"观察|查看|检查|截图|读取|核对|比较|\b(?:observe|inspect|capture|read|check|compare|screenshot)\b", re.IGNORECASE)
+NEGATIVE_PRESENCE = re.compile(
+    r"从不|未(?:曾)?出现|不(?:会)?出现|没有.*(?:发生|出现|报错)|无(?:错误|报错|异常)|"
+    r"\bnever\b|\b(?:does|do|must|should|will)\s+not\s+(?:appear|occur|happen|show|emit|crash|error)\b|"
+    r"\bno\s+(?:errors?|crashes?|exceptions?)\b|\bno\b.{0,60}\b(?:appears?|occurs?|happens?)\b", re.IGNORECASE)
+
+
+def required_native_inputs(atom):
+    """Compile supported trigger primitives; unknown acquisition instructions stay UNKNOWN."""
+    text = (atom.get("contract") or {}).get("input_or_trigger")
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("trigger mapping unavailable: missing input_or_trigger; return UNKNOWN")
+    if UNSUPPORTED_TRIGGER.search(text) or NEGATIVE_RE.search(text):
+        raise ValueError("trigger mapping unavailable: unsupported action or input precondition; return UNKNOWN")
+    value = {**atom, "id": atom.get("id") or "coverage-atom"}
+    plan = plan_visual_actions({"detailed_rubrics": {"rubrics": [{"criterion_id": "coverage", "atoms": [value]}]}})
+    row = plan["atom_coverage"][0]
+    if plan["truncated"] or row.get("reason") not in (None, "wait_only", "no_explicit_native_key"):
+        raise ValueError("trigger mapping unavailable: " + str(row.get("reason") or "actions_truncated") + "; return UNKNOWN")
+    required = [{key: value for key, value in action.items() if key in {"kind", "key", "ms"}}
+                for action in plan["actions"]]
+    navigation = list(NAVIGATION_TRIGGER.finditer(text))
+    if navigation:
+        positions = [position for position, _ in _key_mentions(text)] + [m.start() for m in WAIT_RE.finditer(text)]
+        if len(navigation) != 1 or positions and navigation[0].start() > min(positions):
+            raise ValueError("trigger mapping unavailable: navigation ordering requires an explicit plan; return UNKNOWN")
+        required = [{"kind": "navigation"}, *required]
+    if not required and not PASSIVE_TRIGGER.search(text):
+        raise ValueError("trigger mapping unavailable: no supported action or explicit passive observation; return UNKNOWN")
+    return required
+
+
+def _key_identity(value):
+    text = str(value)
+    return NAMED_KEY_ALIASES.get(text.lower(), text.upper() if len(text) == 1 else text)
+
+
+def _matches_input(required, actual):
+    if not isinstance(actual, dict) or required["kind"] != actual.get("kind"):
+        return False
+    if "key" in required and _key_identity(required["key"]) != _key_identity(actual.get("key")):
+        return False
+    if "ms" in required and (type(actual.get("ms")) not in (int, float) or actual["ms"] != required["ms"]):
+        return False
+    return True
+
+
+def _validate_trigger(atom, coverage, inputs, snapshots, refs):
+    required = required_native_inputs(atom)
+    indices = coverage["input_indices"]
+    if not required:
+        return
+    if coverage["trigger"] != "observed":
+        raise ValueError("explicit trigger cannot be declared not_required; return UNKNOWN")
+    if len(indices) != len(required) or any(not _matches_input(expected, inputs[index])
+                                           for expected, index in zip(required, indices)):
+        raise ValueError("recorded inputs do not match the required trigger order, keys, durations and repetitions; return UNKNOWN")
+    after = [snapshots[label].get("after_input_index") for label in refs]
+    if any(type(index) is not int or not 0 <= index < len(inputs) for index in after):
+        raise ValueError("decisive snapshot lacks valid input order metadata; return UNKNOWN")
+    if any(index < indices[-1] for index in after):
+        raise ValueError("decisive snapshot precedes the complete required trigger; return UNKNOWN")
+    # An omitted reset/extra press between required actions or before the cited
+    # outcome can change the branch. Passive acquisition waits do not add key edges.
+    cited = set(indices)
+    if any(index not in cited and inputs[index].get("kind") != "wait"
+           for index in range(indices[0], max(after) + 1)):
+        raise ValueError("uncited intervening input changes the required trigger sequence; return UNKNOWN")
+
+
+def _negative_presence(expected):
+    # A displayed quoted string such as "No errors" is a positive text observation.
+    unquoted = re.sub(r'"[^"\n]*"|\'[^\'\n]*\'|“[^”\n]*”|「[^」\n]*」', "", expected)
+    return bool(NEGATIVE_PRESENCE.search(unquoted))
+
+def validate_coverage(atom, result, evidence, selected_evidence, risks=()):
+    """Reject unsupported decisive answers; UNKNOWN remains a valid judgment."""
+    if result["verdict"] == "UNKNOWN":
+        return
+    if MISSING_COVERAGE.search(str(result.get("reasoning") or "")):
+        raise ValueError("decisive verdict has an untriggered or uncovered branch; return UNKNOWN")
+    coverage = result.get("coverage")
+    if not isinstance(coverage, dict):
+        raise ValueError("decisive verdict requires structured coverage")
+    if coverage.get("trigger") not in {"observed", "not_required"} or coverage.get("branch") != "observed":
+        raise ValueError("required trigger and branch must be observed; return UNKNOWN")
+    if coverage.get("window") not in {"complete", "partial", "not_required"} or coverage.get("missing") != []:
+        raise ValueError("coverage must explicitly report the window and all missing evidence")
+    witnesses = {"observed_fact"} if result["verdict"] == "PASS" else {"observed_counterexample", "complete_absence"}
+    if coverage.get("witness") not in witnesses:
+        raise ValueError("coverage must identify an observed fact, counterexample, or complete absence")
+    refs = coverage.get("snapshot_labels")
+    if not isinstance(refs, list) or not refs or any(not isinstance(x, str) for x in refs):
+        raise ValueError("coverage requires decisive snapshot labels")
+    if not set(refs) <= set(result.get("evidence_snapshots") or []):
+        raise ValueError("coverage references differ from decisive evidence")
+    indices = coverage.get("input_indices")
+    if not isinstance(indices, list) or any(type(x) is not int or x < 0 for x in indices):
+        raise ValueError("coverage input_indices must be nonnegative integers")
+    if indices != sorted(set(indices)):
+        raise ValueError("coverage input_indices must preserve actual input order without duplicates")
+    if coverage["trigger"] == "observed" and not indices:
+        raise ValueError("observed trigger requires recorded input references")
+    if evidence is None:
+        raise ValueError("decisive coverage requires the native evidence bundle")
+    inputs = evidence.get("inputs") or []
+    if any(index >= len(inputs) for index in indices):
+        raise ValueError("coverage references an input that was not recorded")
+    snapshots = {row["label"]: row for row in evidence.get("snapshots", [])}
+    if not set(refs) <= set(snapshots):
+        raise ValueError("coverage references an absent snapshot")
+    if indices and any(type(snapshots[label].get("after_input_index")) is int
+                       and snapshots[label]["after_input_index"] < max(indices) for label in refs):
+        raise ValueError("decisive snapshot precedes the claimed trigger")
+    _validate_trigger(atom, coverage, inputs, snapshots, refs)
+    selected = set(selected_evidence) - {"source", "code"}
+    for kind in selected:
+        if kind == "image":
+            available = all(snapshots[label].get("path") for label in refs)
+        elif kind == "state":
+            available = all(isinstance(snapshots[label].get("state"), dict) and bool(snapshots[label]["state"])
+                            for label in refs)
+        elif kind == "console":
+            available = _record_refs(coverage, evidence, "console")
+        elif kind == "event":
+            # Keyboard inputs and page errors are not game events.
+            available = _record_refs(coverage, evidence, "events")
+        elif kind == "hud":
+            available = all(snapshots[label].get("hud") is not None for label in refs)
+        else:
+            available = False
+        if not available:
+            raise ValueError(f"selected {kind} evidence was not captured; return UNKNOWN")
+    expected = str((atom.get("contract") or {}).get("expected") or "")
+    existential = bool(re.search(r"至少(?:出现|发生)?一次|at\s+least\s+once", expected, re.IGNORECASE))
+    negative_presence = _negative_presence(expected)
+    if negative_presence and result["verdict"] == "FAIL" and coverage["witness"] == "complete_absence":
+        raise ValueError("absence cannot falsify a negative-existence claim; cite an actual counterexample or return UNKNOWN")
+    continuous = bool((atom.get("template") or {}).get("throughout"))
+    window_risk = bool(set(risks) & {"temporal_coverage", "universal_claim", "window_coverage"})
+    window_required = (coverage["witness"] == "complete_absence"
+                       or existential and result["verdict"] == "FAIL"
+                       or result["verdict"] == "PASS" and (negative_presence or continuous or window_risk and not existential))
+    if window_required:
+        if coverage["window"] != "complete":
+            raise ValueError("this verdict requires the complete required observation window")
+        # The pilot records discrete endpoints. A self-reported complete window
+        # cannot upgrade those into a continuous observation or a universal proof.
+        capabilities = evidence.get("capture_capabilities") or {}
+        if "image" in selected and not capabilities.get("continuous_visual"):
+            raise ValueError("sparse screenshots cannot establish continuous/window visual coverage")
+        if "state" in selected and not capabilities.get("continuous_state"):
+            raise ValueError("sparse state snapshots cannot establish continuous/window state coverage")
+
+
+def _record_refs(coverage, evidence, field):
+    indices = (coverage.get("record_indices") or {}).get(field)
+    records = evidence.get(field) or []
+    return (isinstance(indices, list) and bool(indices)
+            and all(type(i) is int and 0 <= i < len(records) for i in indices))
+

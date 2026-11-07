@@ -7,6 +7,8 @@ import json
 import math
 from pathlib import Path
 
+from scripts.evidence_routing import CODE_KINDS, selected_obligations
+
 CONTRACT_VERSION = "evidence-contract/1"
 PROTOCOL_VERSION = "rubric_cp_v1"
 FUNCTIONAL_PROTOCOL_VERSION = "functional-judge/v1"
@@ -14,6 +16,10 @@ REPOSITORY = Path(__file__).resolve().parents[2]
 EVALUATOR_FILES = (
     "app/services/evidence_contract.py",
     "app/services/deepseek_judge.py",
+    "app/services/model_json_envelope.py",
+    "app/services/judge_provenance.py",
+    "app/services/diagnostic_coverage.py",
+    "app/services/judge_repeat_metrics.py",
     "app/services/evaluation_identity.py",
     "app/services/atomic_scene.py",
     "app/services/scene_harness.py",
@@ -33,6 +39,8 @@ EVALUATOR_FILES = (
     "scripts/plan_evaluation.py",
     "scripts/import_legacy_decomposition.py",
     "scripts/merge_evidence_scores.py",
+    "scripts/judge_quality_pilot.py",
+    "scripts/protocol_calibration.py",
     "scripts/merge_evaluation_batch.py",
     "scripts/validate_evaluation.py",
     "scripts/audit_evaluation_plans.py",
@@ -182,8 +190,8 @@ def validate_evidence_contract(contract: dict, *, expected_protocol: str | None 
             raise ValueError("accepted human/manual review requires reviewed_by")
     if verdict == "PASS" and contract["evaluation_mode"] == "code":
         required = set(contract.get("required_evidence") or [])
-        if contract.get("dimension") == "VISUAL" or required & {"image", "video", "audio"}:
-            raise ValueError("visual/audio evidence cannot be replaced by code-only PASS")
+        if required - CODE_KINDS:
+            raise ValueError("runtime/visual/audio evidence cannot be replaced by code-only PASS")
 
 
 def attach_evidence_contracts(results: list[dict], *, work: Path, harness_id: str,
@@ -216,9 +224,13 @@ def attach_evidence_contracts(results: list[dict], *, work: Path, harness_id: st
             mode = METHOD_MODES[method]
             mode_counts[mode] = mode_counts.get(mode, 0) + 1
             contract = diagnostic.get("contract") or {}
-            required = {entry["kind"] for entry in contract.get("evidence", [])}
-            for route in contract.get("evidence_any_of", []) or []:
-                required.update(entry["kind"] for entry in route)
+            branch = diagnostic.get("evidence_route")
+            alternatives = contract.get("evidence_any_of") or []
+            if (alternatives and branch is None and
+                    (status not in {"PASS", "FAIL"} or diagnostic.get("failure_basis") == "source_proven_missing")):
+                required = {entry["kind"] for entry in contract.get("evidence", [])}
+            else:
+                required = selected_obligations({"contract": contract}, branch)
             diagnostic["evidence_contract"] = {
                 "contract_version": CONTRACT_VERSION,
                 "protocol_version": PROTOCOL_VERSION,
@@ -240,6 +252,9 @@ def attach_evidence_contracts(results: list[dict], *, work: Path, harness_id: st
                 "reviewed_at": reviewed_at,
                 "dimension": diagnostic.get("dimension"),
                 "required_evidence": sorted(required),
+                "common_evidence": sorted(entry["kind"] for entry in contract.get("evidence", [])),
+                "alternative_evidence": [[entry["kind"] for entry in route] for route in alternatives],
+                "selected_evidence_route": branch,
             }
             validate_evidence_contract(diagnostic["evidence_contract"], expected_protocol=PROTOCOL_VERSION)
     return {

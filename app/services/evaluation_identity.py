@@ -5,12 +5,55 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from uuid import uuid4
+from contextlib import contextmanager
+from functools import wraps
+import fcntl
+import threading
+
+from app.services.judge_provenance import atomic_write_bytes, atomic_write_json, verify_accepted
 
 from app.services.evidence_contract import canonical_hash, evaluator_fingerprint
 from app.services.scene_harness import digest_files
 
+_owned_outputs = threading.local()
+
+
+@contextmanager
+def output_lock(output):
+    """One writer owns a channel; kernel locks release on crash or cancellation."""
+    output = Path(output).resolve()
+    held = getattr(_owned_outputs, "paths", set())
+    if output in held:
+        yield
+        return
+    output.mkdir(parents=True, exist_ok=True)
+    with (output / ".evaluation.lock").open("a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError(f"evaluation output is already in use: {output}") from error
+        _owned_outputs.paths = held | {output}
+        try:
+            yield
+        finally:
+            _owned_outputs.paths = held
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def exclusive_output(function):
+    @wraps(function)
+    def evaluate(config, *args, **kwargs):
+        checked_repeats(config)
+        with output_lock(config["output"]):
+            return function(config, *args, **kwargs)
+    return evaluate
+
 
 def checked_repeats(config):
+    workers = config.get("workers", 2)
+    if type(workers) is not int or not 1 <= workers <= 2:
+        raise ValueError("workers must be an integer from one to two")
     repeats = config.get("repeats", 2)
     if isinstance(repeats, bool) or not isinstance(repeats, int) or repeats < 2:
         raise ValueError("repeats must be an integer >= 2")
@@ -51,9 +94,14 @@ def build_identity(config, spec_raw, prompt, code_sha256, source_hashes, *,
     effective = {key: value for key, value in config.items()
                  if key not in {"output", "source", "specification", "evidence_dir", "plan",
                                 "action_plan", "capture", "action_plan_metadata", "api_key", "access_token"}}
+    max_attempts = config.get("max_attempts", 3)
+    if type(max_attempts) is not int or max_attempts < 1:
+        raise ValueError("max_attempts must be a positive integer")
     effective.update(judge_model=config.get("judge_model", "deepseek-flash"),
                      repeats=checked_repeats(config), timeout=config.get("timeout", 900),
-                     workers=config.get("workers", 4), scope_evidence_by_atom=config.get("scope_evidence_by_atom", False))
+                     workers=config.get("workers", 2), max_attempts=max_attempts,
+                     navigation_scheme=config.get("navigation_scheme", "http"),
+                     initial_wait_ms=config.get("initial_wait_ms", 400), scope_evidence_by_atom=config.get("scope_evidence_by_atom", False))
     # Include transport semantics, not secrets. Hash the endpoint rather than publishing it.
     from app.services.deepseek_judge import DEFAULT_BASE_URL, MAX_OUTPUT_TOKENS
     endpoint = os.environ.get("JUDGE_BASE_URL") or os.environ.get("DEEPSEEK_BASE_URL", DEFAULT_BASE_URL)
@@ -85,8 +133,11 @@ def bind_output(output, identity):
     if (output / "manifest.json").exists() or (output / "result.json").exists() or any(output.rglob("judgment*.json")):
         raise ValueError("legacy cache has no immutable identity; use a new output directory")
     output.mkdir(parents=True, exist_ok=True)
-    with path.open("x", encoding="utf-8") as handle:
-        handle.write(json.dumps(identity, ensure_ascii=False, indent=2) + "\n")
+    try:
+        atomic_write_json(path, identity, exclusive=True)
+    except FileExistsError:
+        if json.loads(path.read_text()) != identity:
+            raise ValueError("evaluation identity changed; use a new output directory")
 
 
 def immutable_text(path, text):
@@ -95,17 +146,31 @@ def immutable_text(path, text):
         if path.read_text(encoding="utf-8") != text:
             raise ValueError("cached prompt differs from its run identity; use a new output directory")
     else:
-        path.write_text(text, encoding="utf-8")
+        try:
+            atomic_write_bytes(path, text.encode(), exclusive=True)
+        except FileExistsError:
+            if path.read_text(encoding="utf-8") != text:
+                raise ValueError("cached prompt differs from its run identity; use a new output directory")
 
 
 def cached_response(path, identity, prompt):
     if not Path(path).exists():
         return None
-    document = json.loads(Path(path).read_text())
+    path = Path(path)
+    try:
+        document = json.loads(path.read_text())
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        # Preserve an interrupted cache for diagnosis, but permit a fresh attempt.
+        path.rename(path.with_name(path.name + ".invalid-" + uuid4().hex))
+        return None
+    if not isinstance(document, dict):
+        raise ValueError("cached judgment is not an object")
     expected = {"run_identity_sha256": identity["identity_sha256"],
                 "input_prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()}
     if any(document.get(key) != value for key, value in expected.items()):
         raise ValueError("cached judgment identity mismatch; use a new output directory")
+    if (document.get("judge_provenance") or {}).get("status") == "verified":
+        verify_accepted(path.parent, document)
     return document
 
 

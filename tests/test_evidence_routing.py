@@ -27,7 +27,8 @@ def test_semantic_label_does_not_supply_missing_capability(dimension, kinds, rou
 
 def test_or_selects_one_supported_branch_but_never_discards_common_and():
     selected = evidence_selection(atom(("code",), (("audio",), ("image",))))
-    assert selected == {"route": "native_visual", "selected_evidence": ["code", "image"], "static_code_required": True}
+    assert selected == {"route": "native_visual", "selected_evidence": ["code", "image"],
+                        "common_evidence": ["code"], "selected_evidence_route": 1, "static_code_required": True}
     assert atom_route(atom(("audio",), (("code",), ("image",)))) == "runtime_unsupported"
     assert atom_route(atom((), (("source",), ("geometry",)))) == "static_source"
 
@@ -50,6 +51,7 @@ def test_reviewed_or_branch_preserves_required_static_companion():
     document = spec(atom(("code",), (("image",), ("state",))))
     plan = plan_specification(document, "s")
     plan["atoms"][0].update(route="runtime_state", static_code_required=False,
+                             selected_evidence_route=1, selected_evidence=["code", "state"],
                              override_reason="state branch is available", reviewed_by="reviewer")
     row = verified_plan_rows(document, plan)["T001.cp1.C1.a1"]
     assert row["static_code_required"] is True

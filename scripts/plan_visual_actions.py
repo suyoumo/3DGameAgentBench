@@ -29,7 +29,7 @@ NAMED_KEY_RE = re.compile(
 WASD_RE = re.compile(r"(?<![A-Za-z0-9_])WASD(?![A-Za-z0-9_])", re.IGNORECASE)
 SINGLE_KEY_RE = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z])(?![A-Za-z0-9_])")
 SINGLE_KEY_PREFIX_RE = re.compile(
-    r"(?:按(?:下|住)?|长按|点按|短按|按键|控制键|键盘|press|hold|tap|key)\s*$", re.IGNORECASE)
+    r"(?:按(?:下|住)?|长按|点按|短按|按键|控制键|键盘|press(?:ing|ed)?|hold(?:ing)?|tap(?:ping|ped)?|key)\s*$", re.IGNORECASE)
 SINGLE_KEY_SUFFIX_RE = re.compile(r"(?:\s*键|\s+key\b)", re.IGNORECASE)
 SINGLE_KEY_GROUP_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?:[A-Za-z]\s*(?:/|、|,|或|和|及)\s*)+[A-Za-z](?![A-Za-z0-9_])")
@@ -172,11 +172,7 @@ def _merge_metadata(action, atom_id, reference):
         action["input_text_refs"].append(dict(reference))
 
 
-def _add_action(actions, index, kind, key, milliseconds, atom_id, reference):
-    signature = (kind, key, milliseconds)
-    if signature in index:
-        _merge_metadata(index[signature], atom_id, reference)
-        return
+def _add_action(actions, kind, key, milliseconds, atom_id, reference):
     action = {"kind": kind}
     if key is not None:
         action["key"] = key
@@ -184,89 +180,80 @@ def _add_action(actions, index, kind, key, milliseconds, atom_id, reference):
         action["ms"] = milliseconds
     action.update({"source_atom_ids": [], "input_text_refs": []})
     _merge_metadata(action, atom_id, reference)
-    index[signature] = action
     actions.append(action)
 
 
-def _merge_action(target, source):
-    for atom_id in source["source_atom_ids"]:
-        if atom_id not in target["source_atom_ids"]:
-            target["source_atom_ids"].append(atom_id)
-    for reference in source["input_text_refs"]:
-        if reference not in target["input_text_refs"]:
-            target["input_text_refs"].append(reference)
+def _repeat_count(text, position, key):
+    named = NAMED_KEY_RE.match(text, position)
+    suffix = text[named.end() if named else position + 1:]
+    match = re.match(r"\s*(?:键)?\s*(?:(\d+|一|二|两|三|四|五|六|七|八|九|十)次|(once|twice)|"
+                     r"(\d+)\s+times?\b)", suffix, re.IGNORECASE)
+    if not match:
+        return 1
+    value = next(value for value in match.groups() if value is not None)
+    counts = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
+              "六": 6, "七": 7, "八": 8, "九": 9, "十": 10, "once": 1, "twice": 2}
+    return min(MAX_ACTIONS + 1, int(value) if value.isdigit() else counts[value.lower()])
 
 
-def _empty_key_action(kind, key, milliseconds=None):
-    action = {"kind": kind, "key": key}
-    if milliseconds is not None:
-        action["ms"] = milliseconds
-    action.update({"source_atom_ids": [], "input_text_refs": []})
-    return action
+def _unsupported_sequence(text, mentions):
+    if re.search(r"(?:Shift|Ctrl|Control|Alt|[A-Z])\s*\+\s*[A-Z](?![A-Za-z])", text):
+        return "concurrent_inputs_unsupported"
+    if len({key for _, key in mentions}) > 1:
+        if re.search(r"同时(?:按|长按|点按)|一边.*一边|simultaneously|together|"
+                     r"while.*(?:press|hold|tap)|hold.*\band\s+(?:press|tap)|按住.*(?:并按|且按)",
+                     text, re.IGNORECASE):
+            return "concurrent_inputs_unsupported"
+    if re.search(r"反复|多次|直到|重复至|repeatedly|until|several\s+times", text, re.IGNORECASE):
+        return "conditional_or_unbounded_sequence"
+    return None
 
 
 def plan_visual_actions(spec, spec_sha256=None):
-    candidates = []
-    action_index = {}
-    atom_states = []
+    candidates, atom_states = [], []
     for parent in spec["detailed_rubrics"]["rubrics"]:
         for atom in parent["atoms"]:
             atom_id = atom["id"]
             contract = atom.get("contract") or {}
-            references = []
+            references = [{"atom_id": atom_id, "field": field, "text": text}
+                          for field, text in _contract_texts(contract)]
+            text = str(contract.get("input_or_trigger") or "")
+            reference = {"atom_id": atom_id, "field": "contract.input_or_trigger", "text": text}
+            mentions = _key_mentions(text)
+            unsupported = _unsupported_sequence(text, mentions)
             has_explicit_key = False
-            for field, text in _contract_texts(contract):
-                reference = {"atom_id": atom_id, "field": field, "text": text}
-                references.append(reference)
-                events = [(position, 0, key) for position, key in _key_mentions(text)]
+            if not unsupported:
+                events = [(position, 0, key) for position, key in mentions]
                 events.extend((match.start(), 1, _duration_ms(match.group(1), match.group(2)))
                               for match in WAIT_RE.finditer(text))
                 for position, event_kind, value in sorted(events, key=lambda event: (event[0], event[1])):
                     if event_kind == 1:
-                        _add_action(candidates, action_index, "wait", None, value, atom_id, reference)
+                        _add_action(candidates, "wait", None, value, atom_id, reference)
                         continue
                     if _is_negated(text[:position]) or RELEASE_RE.search(text[:position]):
                         continue
                     has_explicit_key = True
-                    for kind, milliseconds in _key_actions(text, position, value):
-                        _add_action(candidates, action_index, kind, value, milliseconds, atom_id, reference)
+                    for _ in range(_repeat_count(text, position, value)):
+                        for kind, milliseconds in _key_actions(text, position, value):
+                            _add_action(candidates, kind, value, milliseconds, atom_id, reference)
             atom_states.append({"atom_id": atom_id, "has_explicit_key": has_explicit_key,
-                                "input_text_refs": references})
+                                "input_text_refs": references, "unsupported": unsupported})
 
-    start = _empty_key_action("press", "Enter")
-    middle = []
-    for action in candidates:
-        if action["kind"] == "press" and action.get("key") == "Enter":
-            _merge_action(start, action)
-        else:
-            middle.append(action)
-
-    reset_candidates = [action for action in middle if action.get("key") == "R"]
-    middle = [action for action in middle if action.get("key") != "R"]
-    reset_source = next((action for action in reset_candidates if action["kind"] == "hold"), None)
-    if reset_source is None:
-        reset = _empty_key_action("press", "R")
-    else:
-        reset = _empty_key_action("hold", "R", reset_source["ms"])
-    for action in reset_candidates:
-        _merge_action(reset, action)
-
-    capacity = MAX_ACTIONS - 2
-    omitted = middle[capacity:]
+    # Do not inject start/reset keys: they can invalidate Ready-state or ordered triggers.
+    actions, omitted = candidates[:MAX_ACTIONS], candidates[MAX_ACTIONS:]
     omitted_ids = {id(action) for action in omitted}
-    actions = [start, *middle[:capacity], reset]
-    atom_coverage = []
-    uncovered = []
+    atom_coverage, uncovered = [], []
     for state in atom_states:
         atom_id = state["atom_id"]
         atom_actions = [action for action in candidates if atom_id in action["source_atom_ids"]]
         covered_indices = [index for index, action in enumerate(actions)
                            if atom_id in action["source_atom_ids"]]
-        was_truncated = any(id(action) in omitted_ids for action in atom_actions)
         reason = None
-        if not state["has_explicit_key"] and not atom_actions:
+        if state["unsupported"]:
+            status, reason = "uncovered", state["unsupported"]
+        elif not state["has_explicit_key"] and not atom_actions:
             status, reason = "uncovered", "no_explicit_native_key"
-        elif was_truncated:
+        elif any(id(action) in omitted_ids for action in atom_actions):
             status, reason = "partial", "actions_truncated"
         elif not state["has_explicit_key"]:
             status, reason = "partial", "wait_only"

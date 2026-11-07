@@ -505,8 +505,17 @@ def archived_release(tmp_path):
             raw = verdict(spec)
             raw["scenarios"][0]["checks"][0]["status"] = status
             save(work / f"repeat-{index}/judgment.json", raw)
-            save(work / f"repeat-{index}/process.json", {"status": "completed", "actual_model": "gpt-test",
-                 "started_at": f"2026-11-07T00:00:0{index}Z", "finished_at": f"2026-11-07T00:00:0{index + 1}Z"})
+            # A real client call with an offline transport fixture retains the complete provider chain.
+            from unittest.mock import patch
+            from app.services.deepseek_judge import invoke_deepseek_json
+            from io import BytesIO
+            repeat_dir = work / f"repeat-{index}"
+            provider = {"model": "gpt-test", "choices": [{"finish_reason": "stop",
+                        "message": {"content": json.dumps(raw)}}]}
+            with patch.dict("os.environ", {"JUDGE_API_KEY": "offline-fixture", "JUDGE_USE_CURL": "0"}), \
+                    patch("urllib.request.urlopen", return_value=BytesIO(json.dumps(provider).encode())):
+                invoke_deepseek_json(repeat_dir, "Offline release fixture", "judgment", "gpt-test", 1, [])
+            save(repeat_dir / "process.json", json.loads((repeat_dir / "judgment-process.json").read_text()))
             repeats.append({"judgment": f"repeat-{index}/judgment.json", "process": f"repeat-{index}/process.json"})
         return {"id": name, "model": "opus5.5", "directory": name,
                 "files": {str(path.relative_to(work)): file_sha256(path) for path in work.rglob("*") if path.is_file()},
@@ -653,3 +662,69 @@ def test_forged_shortened_task_inventory_does_not_match_trusted_pin(tmp_path):
     assert report["scope_status"] == "READY"
     assert report["task_status"] == "REVIEW_REQUIRED"
     assert "scope:trusted_task_scope_sha256_required" in report["failed_reasons"]
+
+
+def _replace_retained_provider(directory, run, transform):
+    """Alter all retained provider artifacts consistently, leaving the accepted judgment untouched."""
+    from app.services.evidence_contract import file_sha256
+    from app.services.judge_provenance import object_sha256, sha256
+    process_path = directory / "repeat-1/process.json"
+    process = json.loads(process_path.read_text())
+    invocation = process_path.parent / process["invocation"]
+    provider = json.loads((invocation / "response-wire.bin").read_bytes())
+    parsed = transform(json.loads(provider["choices"][0]["message"]["content"]))
+    answer = json.dumps(parsed)
+    provider["choices"][0]["message"]["content"] = answer
+    wire = json.dumps(provider).encode()
+    (invocation / "response-wire.bin").write_bytes(wire)
+    (invocation / "api-response.json").write_text(json.dumps(provider))
+    (invocation / "raw-response.txt").write_text(answer)
+    (invocation / "parsed.json").write_text(json.dumps(parsed))
+    process.update(response_sha256=sha256(wire), answer_sha256=sha256(answer.encode()),
+                   parsed_sha256=object_sha256(parsed))
+    (invocation / "process.json").write_text(json.dumps(process))
+    process_path.write_text(json.dumps(process))
+    (process_path.parent / "judgment-process.json").write_text(json.dumps(process))
+    run["files"] = {str(path.relative_to(directory)): file_sha256(path)
+                    for path in directory.rglob("*") if path.is_file()}
+
+
+def test_formal_gate_rejects_provider_fail_despite_accepted_pass_and_consistent_manifest(tmp_path):
+    document = archived_release(tmp_path)
+    run = document["artifacts"]["checkpoints"][0]["candidate"]
+    def contradict(parsed):
+        parsed["scenarios"][0]["checks"][0]["status"] = "FAIL"
+        return parsed
+    _replace_retained_provider(tmp_path / "candidate", run, contradict)
+    report = evaluate_release(document, base_dir=tmp_path,
+        trusted_task_scope_sha256=(tmp_path / "trusted-task-scope.sha256").read_text())
+    assert report["status"] == "REVIEW_REQUIRED" and report["formal_ranking"] is False
+    assert any("accepted judgment differs from provider response" in reason for reason in report["failed_reasons"])
+
+
+def test_formal_gate_accepts_only_lossless_flat_provider_mapping(tmp_path):
+    document = archived_release(tmp_path)
+    run = document["artifacts"]["checkpoints"][0]["candidate"]
+    def flatten(parsed):
+        scenario = parsed["scenarios"][0]
+        return {"valid": parsed["valid"], "issues": parsed["issues"], "scenario_id": scenario["id"],
+                **scenario["checks"][0]}
+    _replace_retained_provider(tmp_path / "candidate", run, flatten)
+    report = evaluate_release(document, base_dir=tmp_path,
+        trusted_task_scope_sha256=(tmp_path / "trusted-task-scope.sha256").read_text())
+    assert report["status"] == "READY", report["failed_reasons"]
+
+
+def test_formal_gate_does_not_certify_legacy_completed_process_without_provider_chain(tmp_path):
+    from app.services.evidence_contract import file_sha256
+    document = archived_release(tmp_path)
+    run = document["artifacts"]["checkpoints"][0]["candidate"]
+    process_path = tmp_path / "candidate/repeat-1/process.json"
+    process = json.loads(process_path.read_text())
+    process.pop("invocation")
+    process_path.write_text(json.dumps(process))
+    run["files"]["repeat-1/process.json"] = file_sha256(process_path)
+    report = evaluate_release(document, base_dir=tmp_path,
+        trusted_task_scope_sha256=(tmp_path / "trusted-task-scope.sha256").read_text())
+    assert report["status"] == "REVIEW_REQUIRED" and report["formal_ranking"] is False
+    assert any("raw provider invocation missing" in reason for reason in report["failed_reasons"])

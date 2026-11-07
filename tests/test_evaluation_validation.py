@@ -240,8 +240,10 @@ def test_channel_integrity_excludes_atoms_routed_away(tmp_path):
     report = channel_quality(tmp_path / "visual", plans, "visual")
     assert report["atoms"] == 1
     assert report["expected_judgments"] == 2
-    assert report["successful_judgments"] == 1
-    assert report["missing_judgments"] == 1
+    assert report["successful_judgments"] == 0
+    assert report["missing_judgments"] == 2
+    assert report["provenance_statuses"] == {"legacy_unverified": 1}
+    assert report["first_attempt_validity_rate"] is None
 
 
 def test_validation_keeps_raw_flips_missing_rounds_and_unsupported_out_of_stability(tmp_path):
@@ -290,3 +292,27 @@ def test_all_pass_without_reference_fail_support_is_not_accuracy_certification()
     assert result["reference_pass_precision"] == 1
     assert result["reference_fail_recall"] is None
     assert result["accuracy_claim_supported"] is False
+
+
+def test_channel_report_keeps_verified_first_attempt_and_final_metrics_separate(tmp_path, monkeypatch):
+    from test_merge_evidence_scores import saved_channel
+    from scripts.validate_evaluation import channel_quality
+    root = tmp_path / "static"
+    path = root / "T001" / "cp01"
+    path.mkdir(parents=True)
+    saved_channel(path, monkeypatch, repair=True)
+    atom_id = "T001.cp1.C1.a1"
+    plans = {("T001", 1): {atom_id: {"route": "static_source"}},
+             ("T002", 1): {"not-run": {"route": "static_source"}}}
+    report = channel_quality(root, plans, "static")
+    assert report["expected_judgments"] == 4
+    assert report["successful_judgments"] == 2
+    assert report["final_stability"] == 1
+    assert report["first_attempt_recorded_judgments"] == 2
+    assert report["first_attempt_valid_judgments"] == 1
+    assert report["first_attempt_validity_rate"] is None  # One planned round has no records.
+    assert report["first_attempt_fully_judged_atoms"] == 0
+    assert report["first_attempt_stability"] is None
+    assert report["first_attempt_pair_completion_rate"] == 0
+    assert report["repair_assisted_repeats"] == 1
+    assert report["repair_assisted_atoms"] == 1

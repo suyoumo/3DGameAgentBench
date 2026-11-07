@@ -1,13 +1,27 @@
 import hashlib
 import json
+import io
+import os
+from unittest.mock import patch
+from uuid import uuid4
 from pathlib import Path
 
 import pytest
 
+from app.services.deepseek_judge import invoke_deepseek_json
 from scripts.merge_evidence_scores import read_channel
 from scripts.plan_evaluation import plan_specification
 from scripts.recheck_static_flips import recheck_flips
 from scripts.static_evidence_judge import PROMPT, evaluate_round
+
+
+@pytest.fixture(autouse=True)
+def offline_provider_environment(monkeypatch):
+    for key in os.environ:
+        if key.startswith("JUDGE_") or key.startswith("DEEPSEEK_"):
+            monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("JUDGE_API_KEY", "offline-test-key")
+    monkeypatch.setenv("JUDGE_BASE_URL", "https://judge.invalid")
 
 
 def atom(atom_id, dimension="LOGIC", kinds=("code",)):
@@ -40,10 +54,14 @@ def make_round(tmp_path, atoms=None, states=None, fail_repeat=None, with_plan=Fa
         if repeat == fail_repeat:
             raise RuntimeError("simulated incomplete repeat")
         requested = json.loads(prompt[len(PROMPT):])["atoms"]
-        return {"verdicts": [{"atom_id": row["id"],
+        answer = {"verdicts": [{"atom_id": row["id"],
                               "verdict": states.get(row["id"], ["PASS", "UNKNOWN"])[repeat - 1],
                               "evidence_kind": "code_static", "source_quote": "const value = 42;",
                               "reasoning": "baseline"} for row in requested]}
+        provider = {"id": uuid4().hex, "model": judge_model, "usage": {"total_tokens": 12},
+                    "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(answer)}}]}
+        with patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(provider).encode())):
+            return invoke_deepseek_json(work, prompt, name, judge_model, timeout, images)
 
     evaluate_round(config, model_call=baseline)
     return config, specification, source, output

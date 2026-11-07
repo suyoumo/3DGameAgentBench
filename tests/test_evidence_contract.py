@@ -64,6 +64,7 @@ def test_native_scene_contract_records_real_identity_and_hashes(tmp_path):
 def test_source_and_mixed_evidence_modes(tmp_path, refs, method, mode):
     row = result()
     row["diagnostics"][0]["evidence_refs"] = refs
+    row["diagnostics"][0]["contract"]["evidence"] = [{"kind": ref["kind"]} for ref in refs]
     contract, _ = attach(tmp_path, row)
     assert contract["evidence_method"] == method
     assert contract["evaluation_mode"] == mode

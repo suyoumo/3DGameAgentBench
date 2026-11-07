@@ -11,6 +11,7 @@ from datetime import datetime
 import json
 from pathlib import Path
 
+from app.services.judge_provenance import verify_invocation
 from app.services.atomic_scene import _evidence_gap, _runtime_refs
 from app.services.evidence_contract import (
     PROTOCOL_VERSION, REPOSITORY, canonical_hash, evaluator_fingerprint, file_sha256, validate_evidence_contract,
@@ -101,6 +102,30 @@ def _verify_task_scope(document, base, checkpoints, trusted_sha256):
     except (OSError, ValueError, TypeError, KeyError) as error:
         return False, [f"scope:{error}"]
     return True, []
+
+
+def _verify_provider_judgment(directory, files, process_path, process, accepted):
+    """Only retained wire data can establish what the judge actually returned."""
+    relative = process.get("invocation")
+    _require(isinstance(relative, str), "raw provider invocation missing; legacy judgment requires revalidation")
+    work = (directory / process_path).parent
+    invocation = (work / relative).resolve()
+    _require(invocation.parent == work.resolve() / "invocations", "provider invocation escapes repeat directory")
+    for name in ("process.json", "request.json", "prompt.txt", "response-wire.bin", "api-response.json",
+                 "raw-response.txt", "parsed.json"):
+        _require(str((invocation / name).relative_to(directory)) in files,
+                 f"provider invocation file not in manifest: {name}")
+    verified = verify_invocation(invocation)
+    _require(verified["process"] == process, "raw process alias differs from retained provider invocation")
+    parsed = verified["parsed"]
+    if "scenario_id" in parsed:
+        # The one permitted adapter is a lossless wrapper; no defaults, filtering or coercion.
+        _require({"valid", "issues", "scenario_id"} <= set(parsed), "incomplete flat provider response")
+        check = {key: value for key, value in parsed.items() if key not in {"valid", "issues", "scenario_id"}}
+        parsed = {"valid": parsed["valid"], "issues": parsed["issues"],
+                  "scenarios": [{"id": parsed["scenario_id"], "checks": [check]}]}
+    _require(parsed == accepted, "accepted judgment differs from provider response")
+    return verified["invocation_id"]
 
 
 def _verify_run(run, base, spec, selected, routes, model=None):
@@ -203,10 +228,11 @@ def _verify_run(run, base, spec, selected, routes, model=None):
                  and process["finished_at"], "raw judge invocation lacks string timestamps")
         _require(datetime.fromisoformat(process["finished_at"].replace("Z", "+00:00")) >=
                  datetime.fromisoformat(started.replace("Z", "+00:00")), "invalid invocation timestamps")
-        invocation = (actual_model, started)
+        accepted = read(raw_path)
+        invocation = _verify_provider_judgment(directory, files, process_path, process, accepted)
         _require(invocation not in seen_processes, "reused judge invocation cannot count as a repeat")
         seen_processes.add(invocation)
-        checks = _raw_checks(read(raw_path))
+        checks = _raw_checks(accepted)
         _require(expected_cases <= set(checks), "raw judgment misses selected cases")
         for key in expected_cases:
             check, diagnostic = checks[key], diagnostics[key]
