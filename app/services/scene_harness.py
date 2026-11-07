@@ -8,6 +8,8 @@ they do not prove arbitrary JavaScript semantically harmless.
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import hashlib
 import json
 import math
@@ -401,8 +403,69 @@ def _engine_library_references():
             'https://github.com/mrdoob/three.js/blob/r185/build/three.core.js',
         'bbf5ed13fe4373f5bd38b14ea8e62e9f157327da5638edc6d3863e08b167c9c7':
             'https://github.com/mrdoob/three.js/blob/r185/build/three.module.js',
+        '46bfe481f27b838cadea6f536e37c6ad95f6a4daf9f7c8696b32c2828d3722ef':
+            'https://github.com/mrdoob/three.js/blob/r185/build/three.core.min.js (verified CRLF-only variant)',
+        '1f065b8bf5eec3a5f73a2c0708990194c4b4658f1b54a2d0b3d0885c3a4b4284':
+            'https://github.com/mrdoob/three.js/blob/r185/build/three.module.min.js (verified CRLF-only variant)',
     })
     return references
+
+
+_EMBEDDED_BASE64 = re.compile(
+    r"data:[^,;\s\"']+(?:;[^,;\s\"']+)*;base64,(?P<payload>[A-Za-z0-9+/=\r\n]{1024,})")
+_EMBEDDED_GLTF = re.compile(r"(?P<payload>Z2xUR[A-Za-z0-9+/=]{1024,})")
+
+
+def project_embedded_base64(sources):
+    """Hash-bind embedded asset payloads while leaving every executable source character visible."""
+    projected, records = {}, []
+    for path, text in sources.items():
+        def replace(match):
+            payload = match.group("payload")
+            try:
+                decoded = base64.b64decode(re.sub(r"\s", "", payload), validate=True)
+            except binascii.Error:
+                return match.group(0)
+            if match.re is _EMBEDDED_GLTF and not decoded.startswith(b"glTF"):
+                return match.group(0)
+            digest = hashlib.sha256(decoded).hexdigest()
+            marker = f"__ARENA_BASE64_PAYLOAD_OMITTED_SHA256_{digest}__"
+            records.append({"path": str(path), "sha256": digest, "decoded_bytes": len(decoded),
+                            "encoded_characters": len(payload), "marker": marker})
+            return match.group(0)[:-len(payload)] + marker
+        projected[path] = _EMBEDDED_GLTF.sub(replace, _EMBEDDED_BASE64.sub(replace, text))
+    return projected, records
+
+
+_THREE_R147_SHA256 = "f34446bf875b5fb0dcd93819ffe1d9e182d46634ee855f5d904c6c4ac7cdbc95"
+
+
+def project_verified_three_r147(sources):
+    """Project only the independently verified engine prefix of the standard composite asset pack."""
+    marker = "/* THREE.GLTFLoader r147 (MIT) */"
+    projected, records = {}, []
+    for path, text in sources.items():
+        if marker not in text:
+            projected[path] = text
+            continue
+        prefix, remainder = text.split(marker, 1)
+        engine = prefix.removeprefix("/* three.js r147 (MIT) */\n")
+        if engine.endswith("\n"):
+            engine = engine[:-1]
+        if hashlib.sha256(engine.encode("utf-8")).hexdigest() != _THREE_R147_SHA256:
+            projected[path] = text
+            continue
+        transport_marker = f"__ARENA_VERIFIED_THREE_R147_SHA256_{_THREE_R147_SHA256}__"
+        projected[path] = transport_marker + "\n" + marker + remainder
+        records.append({"path": str(path), "sha256": _THREE_R147_SHA256, "marker": transport_marker,
+                        "reference": "https://github.com/mrdoob/three.js/blob/r147/build/three.min.js"})
+    return projected, records
+
+
+def project_source_for_model(sources):
+    sources, engines = project_verified_three_r147(sources)
+    sources, payloads = project_embedded_base64(sources)
+    return sources, {"verified_engine_prefixes": engines, "embedded_base64_payloads": payloads}
 
 
 def source_bundle(source_dir: Path, entry: str):
@@ -441,7 +504,19 @@ def source_bundle(source_dir: Path, entry: str):
         omitted[path.relative_to(source_dir).as_posix()] = "unreferenced_alternate_html"
     if entry_path not in included:
         raise InvalidAttempt("source bundle is empty; game entry must be inside the source copy")
-    if sum(p.stat().st_size for p in included) > 1_500_000:
+    seen_content = {}
+    for path in sorted(included, key=lambda item: (item != entry_path, item.as_posix())):
+        if path.suffix.lower() not in {".js", ".mjs", ".css"}:
+            continue
+        digest = hashlib.sha256(sources[path].encode("utf-8")).hexdigest()
+        if digest in seen_content:
+            omitted[path.relative_to(source_dir).as_posix()] = (
+                "duplicate_content_of:" + seen_content[digest].relative_to(source_dir).as_posix())
+            included.remove(path)
+        else:
+            seen_content[digest] = path
+    transport, _ = project_source_for_model({path: sources[path] for path in included})
+    if sum(len(text) for text in transport.values()) > 1_500_000:
         raise InvalidAttempt("game source exceeds the 1.5 MB source bundle budget")
     return {p.relative_to(source_dir).as_posix(): sources[p] for p in sorted(included)}, omitted
 
@@ -461,8 +536,9 @@ def source_inventory(source_dir: Path, sources, omitted):
                       'byte_identical_repository_reference': references.get(digest)}
     return {'scope': 'All web_files in the original runnable snapshot; not a creation/ownership ledger '
                      'or the complete archive (non-web instructions and packaging files are outside this scope).',
-            'policy': 'An engine_library omission requires byte equality with a bundled repository or verified upstream engine. '
-                      'Only byte_identical_repository_reference identifies equality with the named repository file or upstream URL. '
+            'policy': 'An engine_library omission requires byte equality with a bundled repository or verified upstream engine, '
+                      'or an explicitly labeled variant proved to differ only by CRLF line endings. '
+                      'byte_identical_repository_reference records the matched reference; a CRLF-only label is not a byte-equality claim. '
                       'Hashes do not prove that code was inspected, used, unmodified at runtime, runner-owned, '
                       'or that gameplay passes. Use archived workspace_context for delivery interpretation; '
                       'check actual references and game bindings. Do not fabricate source quotes for omitted bodies. '
@@ -474,17 +550,24 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
                       scenario_ids=None, *, data_only=False, data_images=None):
     """Pure model worker: supply source/evidence as data; no shell access needed."""
     spec = get_harness_spec(harness_id)
+    deepseek_api = harness_id.startswith("deepseek-api+")
     # Rubric-only selection: do not change global archive execution presets.
-    if harness_id == 'codex+gpt-6.1-sol':
-        model = 'gpt-6.1-sol'
-    elif spec and spec.binary == 'codex':
-        args = list(spec.args_template)
-        model = args[args.index('-m') + 1]
+    if deepseek_api:
+        model = harness_id.split("+", 1)[1]
+        if not model:
+            raise JudgeUnmeasurable("binary_missing", "deepseek-api requires an explicit model")
+        binary = None
     else:
-        raise JudgeUnmeasurable("binary_missing", "Scene harness currently requires a Codex judge preset")
-    binary = shutil.which("codex")
-    if not binary:
-        raise JudgeUnmeasurable("binary_missing", "codex is not on PATH")
+        if harness_id == 'codex+gpt-6.1-sol':
+            model = 'gpt-6.1-sol'
+        elif spec and spec.binary == 'codex':
+            args = list(spec.args_template)
+            model = args[args.index('-m') + 1]
+        else:
+            raise JudgeUnmeasurable("binary_missing", "Scene harness requires a Codex judge preset or an explicit deepseek-api model")
+        binary = shutil.which("codex")
+        if not binary:
+            raise JudgeUnmeasurable("binary_missing", "codex is not on PATH")
     output = work / f"{name}.json"
     request = json.loads((work / "request.json").read_text(encoding="utf-8"))
     judgment_call = name == "judgment" or scenario_ids is not None
@@ -502,6 +585,8 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
     if not data_only:
         source_dir = (work / "source").resolve()
         sources, omitted = source_bundle(source_dir, request["entry"])
+        inventory = source_inventory(source_dir, sources, omitted)
+        sources, source_projections = project_source_for_model(sources)
         material.update({
                 "driver_contract": {
                     "transport": "Each scenario defaults to transport=http. Use transport=file only when the frozen criterion actually tests direct file:// opening; the host opens the disposable game entry by file URI without changing browser security flags or falling back to HTTP/assets. A successful HTTP run alone cannot prove file:// compatibility. Runtime records the transport and navigation URL. reload retains this transport. Original source evidence remains distinct from runtime navigation.",
@@ -522,7 +607,15 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
                 },
                 "omitted_engine_libraries": [p for p, reason in omitted.items() if reason == "engine_library"],
                 "omitted_source_files": omitted,
-                "source_inventory": source_inventory(source_dir, sources, omitted),
+                "source_inventory": inventory,
+                "source_projections": {
+                    "encoding": "verified_engine_and_sha256_marked_base64_omission_v1",
+                    **source_projections,
+                    "notice": "Only independently verified engine prefixes and base64 data payloads "
+                              "are replaced by markers in model transport. Other executable source and "
+                              "original hashes are unchanged. Payload bytes and rendered appearance are "
+                              "not supplied as source text; use real runtime images for visual judgments. "
+                              "Source quotes must occur in this projection."},
                 "source_files": sources,
                 "source_file_sha256": {name: hashlib.sha256((work / 'source' / name).read_bytes()).hexdigest()
                                        for name in sources}})
@@ -634,6 +727,14 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
     if len(prompt) > 950_000:
         raise InvalidAttempt("source/evidence bundle exceeds the model input character budget")
     write_json(work / f"{name}-request.json", {"model": model, "prompt": prompt})
+    if deepseek_api:
+        from app.services.deepseek_judge import invoke_deepseek_json
+        images = [Path(image_args[index + 1]) for index in range(0, len(image_args), 2)]
+        try:
+            return await asyncio.to_thread(
+                invoke_deepseek_json, work, prompt, name, model, timeout, images)
+        except ValueError as error:
+            raise InvalidAttempt(f"{name}: {error}") from error
     # [probe-2026-10-10 GLM-judge bridge] Judgment calls can be served by an external
     # zcode agent (GLM-5.3) instead of the codex model: drop the full prompt on disk
     # and wait for a verdict file, keeping build/review/decomposition on codex.
@@ -1596,7 +1697,8 @@ def aggregate(plan: Plan, verdict: dict, criteria: list[dict]):
 
 async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specification,
                                source_hashes, game_hashes, harness_id, progress_harness,
-                               timeout, model_call, number, emit, max_judgment_attempts=None):
+                               timeout, model_call, number, emit, max_judgment_attempts=None,
+                               frozen_evaluator_code=None):
     """Shared judgment/publication artifacts for new captures and verified recovery."""
     from app.services.atomic_scene import aggregate_atomic, JUDGE_PROMPT as ATOMIC_JUDGE_PROMPT
     from app.services.rubric_specification import specification_hash
@@ -1722,7 +1824,9 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         check_integrity()
         break
     if atomic_mode:
-        from app.services.evidence_contract import attach_evidence_contracts
+        from app.services.evidence_contract import attach_evidence_contracts, evaluator_fingerprint
+        if frozen_evaluator_code is not None and evaluator_fingerprint()[1] != frozen_evaluator_code:
+            raise InvalidAttempt("evaluator code changed during scene evaluation; no result published")
         metadata.update(attach_evidence_contracts(
             results, work=work, harness_id=harness_id,
             spec_sha256=metadata["rubric_specification_sha256"], source_hashes=source_hashes,
@@ -1754,6 +1858,10 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
     if recovery_interruption_record is not None and recovery_from is None:
         raise InvalidAttempt("an interruption record requires recovery_from")
     atomic_mode = rubric_specification is not None
+    frozen_evaluator_code = None
+    if atomic_mode:
+        from app.services.evidence_contract import evaluator_fingerprint
+        frozen_evaluator_code = evaluator_fingerprint()[1]
     advisory_mode = atomic_mode and rubric_specification.get("assurance_mode") == "advisory_audit"
     manifest, specification_metadata = [], {}
     build_prompt, review_prompt = BUILD_PROMPT, REVIEW_PROMPT
@@ -1832,7 +1940,8 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
                 work=work, source=source, plan=plan, criteria=criteria, rubric_specification=rubric_specification,
                 source_hashes=original_hashes, game_hashes=digest_files(work / "game"),
                 harness_id=harness_id, progress_harness=progress_harness, timeout=timeout,
-                model_call=model_call, number=1, emit=emit_recovery)
+                model_call=model_call, number=1, emit=emit_recovery,
+                frozen_evaluator_code=frozen_evaluator_code)
         except Exception as error:
             write_json(work / "invalid.json", {"error": str(error), "result_updated": False})
             raise
@@ -1881,6 +1990,8 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
             def check_request():
                 if (work / "request.json").read_bytes() != frozen_request:
                     raise InvalidAttempt("frozen rubric request changed during evaluation")
+                if frozen_evaluator_code is not None and evaluator_fingerprint()[1] != frozen_evaluator_code:
+                    raise InvalidAttempt("evaluator code changed during scene evaluation")
                 if plugin_context is not None:
                     saved = json.loads((work / "atomic-start.json").read_text())
                     if saved != {"atomic_start_binding": atomic_start_binding,
@@ -1960,7 +2071,7 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
                 work=work, source=source, plan=plan, criteria=criteria, rubric_specification=rubric_specification,
                 source_hashes=original_hashes, game_hashes=frozen, harness_id=harness_id,
                 progress_harness=progress_harness, timeout=timeout, model_call=model_call,
-                number=number, emit=emit)
+                number=number, emit=emit, frozen_evaluator_code=frozen_evaluator_code)
         except asyncio.CancelledError:
             raise
         except Exception as error:

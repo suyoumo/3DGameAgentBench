@@ -1,12 +1,14 @@
 """Author public parents+atoms with bounded advisory audit; audit findings never veto publication."""
 import argparse
 import asyncio
+import hashlib
 import json
 from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.services.rubric_design.direct_authoring import author_atomic_rubrics
+from scripts.plan_evaluation import plan_specification
 
 
 def main():
@@ -46,9 +48,17 @@ def main():
         evaluation_scope={'exclude_audio': True, 'exclusions': read(args.scope_exclusions)
                           if args.scope_exclusions else []}
                          if args.exclude_audio else None))
+    specification_path = args.output / "detailed_rubrics.json"
+    plan_path = None
+    if specification_path.exists():
+        raw = specification_path.read_bytes()
+        plan = plan_specification(json.loads(raw.decode("utf-8-sig")), hashlib.sha256(raw).hexdigest())
+        plan_path = args.output / "evaluation-plan.json"
+        plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"authoring": str(args.output / "authoring.json"),
         "request": str(args.output / "request.json"),
-        "specification": str(args.output / "detailed_rubrics.json"),
+        "specification": str(specification_path),
+        "evaluation_plan": str(plan_path) if plan_path else None,
         "status": result["status"], "readiness": result["readiness"],
         "hidden_status": result["hidden_status"], "public_artifact_blind": result['public_artifact_blind']}, ensure_ascii=False))
 
