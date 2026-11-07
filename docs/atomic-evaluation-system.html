@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>原子评分与证据驱动评估系统</title>
+  <style>
+    :root{--ink:#172033;--muted:#5d6b7f;--paper:#f6f8fc;--card:#fff;--line:#dfe6ef;--blue:#2867d6;--teal:#008578;--amber:#a36600;--red:#ae3545;--violet:#6a4bc4;--dark:#172842}*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.7 Inter,"PingFang SC","Microsoft YaHei",sans-serif}.wrap{max-width:1180px;margin:auto;padding:38px 24px 70px}header{padding:34px 38px;border-radius:18px;background:linear-gradient(125deg,#162642,#2b67cc);color:#fff;box-shadow:0 14px 34px #16285022}h1{font-size:34px;line-height:1.22;margin:0 0 12px}h2{font-size:24px;margin:44px 0 14px}h3{font-size:17px;margin:0 0 8px}p{margin:8px 0}.lead{font-size:18px;max-width:880px;color:#e6efff}.tag{display:inline-block;padding:3px 10px;border:1px solid #bed2fa;border-radius:999px;color:#e8efff;font-size:12px;margin:18px 7px 0 0}.notice{margin-top:22px;padding:16px 19px;border-left:5px solid var(--blue);background:#eaf2ff;border-radius:9px}.warn{border-left-color:var(--amber);background:#fff5e5}.danger{border-left-color:var(--red);background:#fff0f2}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}.two{display:grid;grid-template-columns:1fr 1fr;gap:15px}.card{background:var(--card);border:1px solid var(--line);border-radius:13px;padding:19px}.blue{border-top:4px solid var(--blue)}.teal{border-top:4px solid var(--teal)}.amber{border-top:4px solid var(--amber)}.violet{border-top:4px solid var(--violet)}.flow{display:grid;grid-template-columns:repeat(8,1fr);gap:7px}.step{background:#fff;border:1px solid var(--line);border-radius:10px;padding:13px 11px;font-weight:700}.step small{display:block;font-weight:400;color:var(--muted);margin-top:5px}.arrow{display:none}table{width:100%;border-collapse:separate;border-spacing:0;background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden}th,td{padding:12px 14px;text-align:left;vertical-align:top;border-bottom:1px solid var(--line)}th{background:#eff4fb;font-size:13px}tr:last-child td{border-bottom:0}code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.9em;background:#edf1f7;padding:1px 4px;border-radius:4px}pre{padding:15px 17px;background:#172033;color:#edf3ff;border-radius:10px;overflow:auto;font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace}ul{padding-left:22px}li+li{margin-top:5px}.pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:700;white-space:nowrap}.pass{background:#e5f7f2;color:#057166}.unknown{background:#fff1d8;color:#926000}.fail{background:#fde9ed;color:#a32739}.muted{color:var(--muted)}.footer{margin-top:46px;color:var(--muted);font-size:13px}.small{font-size:13px}.section-note{color:var(--muted);margin-top:-5px;margin-bottom:14px}@media(max-width:850px){.grid,.two{grid-template-columns:1fr}.flow{grid-template-columns:1fr 1fr}.wrap{padding:22px 14px 48px}header{padding:25px}h1{font-size:28px}}
+  </style>
+</head>
+<body>
+<main class="wrap">
+  <header>
+    <h1>原子评分与证据驱动评估系统</h1>
+    <p class="lead">当前方案回答四件事：评分点是否覆盖题面、每个原子该用什么证据、评分是否稳定准确、题目何时具备质量准出。</p>
+    <span class="tag">Frozen Atomic Rubrics</span><span class="tag">Evidence-first</span><span class="tag">真实浏览器取证，非 CUA</span><span class="tag">难度挖掘独立</span>
+  </header>
+
+  <div class="notice"><strong>总原则：</strong>评估系统负责“准”，难度挖掘流水线负责“难”。两条流水线共享冻结规格、原子 ID、题面来源与证据契约，但不允许通过修改判分口径、容差或 UNKNOWN 规则来制造更低分。</div>
+
+  <h2>1. 总体流程</h2>
+  <div class="flow">
+    <div class="step">题面输入<small>当前需求、历史、范围、能力</small></div>
+    <div class="step">父项审核<small>来源、语义、覆盖台账</small></div>
+    <div class="step">原子拆分<small>一个目标、一种属性</small></div>
+    <div class="step">评估计划<small>通道、风险、动作、分组</small></div>
+    <div class="step">原生取证<small>源码、截图、状态、输入</small></div>
+    <div class="step">独立判分<small>逐原子、双重复、宿主校验</small></div>
+    <div class="step">质量验证<small>稳定、准确、覆盖、冲突</small></div>
+    <div class="step">准出处置<small>通过、修订、补测或放弃</small></div>
+  </div>
+  <p class="section-note">每一步都有独立产物；后续步骤只能使用冻结输入，不在评分时临时改变评分点含义。</p>
+
+  <h2>2. 最开始：如何生成原子评分点</h2>
+  <section class="grid">
+    <article class="card blue"><h3>① 输入与范围</h3><ul><li>当前轮完整 prompt、必要历史和原始评分点。</li><li>冻结的 <code>evaluation_scope</code>，例如明确排除音频。</li><li>可用证据能力 <code>Capabilities</code>：state、event、geometry、image、source、audio。</li><li>已有证据只能作为经核验的输入，不能冒充新实测。</li></ul></article>
+    <article class="card violet"><h3>② 父项审核</h3><ul><li>逐条决定保留、修订、阻断或出范围。</li><li>检查 ADDED / OMITTED / WEAKENED / STRENGTHENED REQUIREMENT。</li><li>记录重复、越界、代理指标、错误对象、非法全局化和未决语义。</li><li>每个父项保留原文、来源引文、权重和可测性。</li></ul></article>
+    <article class="card teal"><h3>③ 原子化</h3><ul><li>一个原子只判断明确条件下的一个目标和一种属性。</li><li>可分别失败的时长、方向、数值、状态不合成一个模糊大项。</li><li>保留合法实现自由度，不把个人偏好变成新门槛。</li><li>无法表达或无法取证的义务进入 unresolved，不静默删除。</li></ul></article>
+  </section>
+
+  <h3>每个原子的最小契约</h3>
+  <table><thead><tr><th>字段</th><th>回答的问题</th></tr></thead><tbody>
+    <tr><td><code>target / conditions</code></td><td>测哪个对象，在什么前提下测？</td></tr>
+    <tr><td><code>input_or_trigger</code></td><td>使用什么原生输入或场景触发？</td></tr>
+    <tr><td><code>expected</code></td><td>什么可观察结果算满足，什么算反例？</td></tr>
+    <tr><td><code>evidence / evidence_any_of</code></td><td>共同必需证据是 AND；合法替代路线才是 OR。视觉外观不能用源码替代。</td></tr>
+    <tr><td><code>observation / tolerance / cases</code></td><td>观察起止、时钟、采样、容差和必要分支是什么？</td></tr>
+    <tr><td><code>source_refs</code></td><td>这个原子来自题面或审核结果的哪一段原文？</td></tr>
+  </tbody></table>
+  <p class="small">实现入口：<code>author_atomic_rubrics.py</code>（新拆分）与 <code>import_legacy_decomposition.py</code>（已有拆分转换为诊断输入）。<code>shared_execution_id</code> 只能共享场景/执行，不能共享一个模糊判词。</p>
+
+  <h2>3. 视觉与非视觉：按证据划分，而不是只看 LOGIC/VISUAL</h2>
+  <p>原子的 <code>dimension</code> 是语义标签，不能直接决定评估器。实际通道由契约中要求的证据和语义类型共同决定。</p>
+  <table><thead><tr><th>评估通道</th><th>适用评分点</th><th>必要证据</th><th>不能做什么</th></tr></thead><tbody>
+    <tr><td><code>static_source</code></td><td>交付格式、依赖、字段绑定、实现约束等纯代码事实</td><td>原始源码与逐字引文</td><td>不能用常量或函数名推断真实运动、画面、声音或精确时序</td></tr>
+    <tr><td><code>native_visual</code></td><td>可见外观、HUD、颜色、布局、残影、遮挡、画面构图</td><td>真实渲染截图及相应输入/状态</td><td>没有图像路线的 VISUAL 原子属于规格错误；不能拿对象名代替可见外观</td></tr>
+    <tr><td><code>runtime_state</code></td><td>移动、命中、得分、状态切换、AI、冷却、位置、数值变化</td><td>真实运行状态、事件、输入；若声明图像则还需截图</td><td>缺前置、缺分支、短窗口没有覆盖时不能判 PASS 或 FAIL</td></tr>
+    <tr><td><code>runtime_unsupported</code></td><td>当前没有采集的 geometry、video、audio 等</td><td>保留能力缺口</td><td>保留 UNKNOWN；不能用源码 PASS 顶替，也不能自动判游戏失败</td></tr>
+  </tbody></table>
+  <p class="small">计划还记录 <code>claim_type</code>：static_fact、runtime_behavior、visual_appearance、quantitative_runtime、audio_behavior 或 declared_evidence；并标记时序、全称、窗口和精确测量风险。这样可以发现“语义是视觉，证据却只有代码”的错位。</p>
+
+  <h2>4. 评估前冻结逐原子计划</h2>
+  <div class="two">
+    <div class="card"><h3>计划包含什么</h3><ul><li><code>route</code>、必需证据、是否还需静态代码佐证。</li><li>语义类型、风险、规格错误和审核警告。</li><li>规格 SHA256；人工改路由必须有 <code>override_reason</code> 和 <code>reviewed_by</code>。</li><li>可选分组资格：默认单原子；只有同通道、同触发和同观察窗口的低风险原子才允许小组。</li><li>动作计划引用与逐原子 <code>covered / partial / uncovered</code> 台账。</li></ul></div>
+    <pre>{
+  "atom_id": "T001.cp1.C1#1.a01",
+  "route": "runtime_state",
+  "claim_type": "quantitative_runtime",
+  "static_code_required": true,
+  "risks": ["quantitative_measurement"],
+  "grouping": {"eligible": false, "max_group_size": 1},
+  "spec_sha256": "..."
+}</pre>
+  </div>
+  <p class="small">入口：<code>plan_evaluation.py</code>。动作规划使用 <code>plan_visual_actions.py</code>，只执行评分点明确要求的原生按键；没有明确按键的原子必须保留未覆盖记录，不臆造动作。</p>
+
+  <h2>5. 取证与判分</h2>
+  <section class="grid">
+    <article class="card blue"><h3>静态源码</h3><p>使用原始 runnable snapshot、逐字引文和完整路径分析。源码打包只省略已核验引擎和字节级重复副本，保留原文件哈希。</p><p class="small">实现：<code>static_evidence_judge.py</code></p></article>
+    <article class="card violet"><h3>真实视觉取证</h3><p>Playwright 启动真实 Chromium，执行计划中的 press/hold/wait，保存截图、输入、页面错误和 <code>window.__arena_state</code>。</p><p class="small">实现：<code>native_visual_judge.py</code>。这是确定性场景执行，不是 CUA 自主玩游戏。</p></article>
+    <article class="card teal"><h3>运行时证据判分</h3><p>LOGIC 原子若要求 state/image/event，使用已有真实截图与状态包判分，不让静态 PASS 顶替运行时事实。</p><p class="small">实现：<code>runtime_evidence_judge.py</code>；可复用已有 evidence，不重复捕获。</p></article>
+  </section>
+
+  <h3>判分硬规则</h3>
+  <ul>
+    <li><span class="pill pass">PASS</span> 必须满足完整契约并拥有所需证据；只看到正常样例不能证明全称命题。</li>
+    <li><span class="pill fail">FAIL</span> 必须在合法前置和所需分支内存在具体反例；不同按键或错误初始状态不是反例。</li>
+    <li><span class="pill unknown">UNKNOWN</span> 用于未触发、未覆盖、证据不足、完整窗口未观察或通道缺失；不是游戏失败。</li>
+    <li>每原子默认独立重复两次；翻转直接 UNKNOWN，不用多数票提升。</li>
+    <li>共同声明 code + state/image 的原子，需要代码与运行时通道都通过。</li>
+    <li>模型调用保留实际模型、温度、输出长度、传输和证据哈希；超时、限流、解析失败不是游戏 FAIL。</li>
+  </ul>
+
+  <h2>6. 父项聚合与分数口径</h2>
+  <table><thead><tr><th>父项状态</th><th>条件</th></tr></thead><tbody>
+    <tr><td><span class="pill pass">PASS</span></td><td>所有原子/必要 case 都 PASS，且没有未决要求。</td></tr>
+    <tr><td><span class="pill fail">FAIL</span></td><td>任一适用原子存在有效 FAIL。</td></tr>
+    <tr><td><span class="pill unknown">UNKNOWN</span></td><td>没有有效 FAIL，但仍有 UNKNOWN、未测或规格未决。</td></tr>
+  </tbody></table>
+  <div class="two" style="margin-top:15px">
+    <div class="card"><h3>已判定部分得分</h3><p><code>passed_weight / measured_weight</code>，只描述 PASS/FAIL 父项中的通过比例，不是完整游戏分。</p></div>
+    <div class="card"><h3>覆盖率与下界</h3><p><code>weighted_coverage = measured_weight / total_weight</code>。覆盖率折算分 <code>passed_weight / total_weight</code> 把 UNKNOWN 留在下界中，不伪装成完整评分。</p></div>
+  </div>
+  <div class="notice warn"><strong>不能混用：</strong>高一致率不等于高准确率；高参考一致率不等于绝对真值；低 UNKNOWN 成本不等于完整覆盖。三个指标必须同时展示。</div>
+
+  <h2>7. 如何证明评分可靠</h2>
+  <section class="grid">
+    <article class="card"><h3>重复与完整性</h3><ul><li>同一证据、同一原子、同一 judge 的独立重复一致率。</li><li>每个通道的成功判分/预期判分缺口。</li><li>规格、源码、证据、评估器代码和模型身份均绑定。</li></ul></article>
+    <article class="card"><h3>参考对照</h3><ul><li>按路由和语义类型分别给出样本数、方向一致率、误 PASS/FAIL。</li><li>同时报告 UNKNOWN 弃权、未覆盖和参考 UNVERIFIABLE。</li><li>旧 score.json 是校准参考，不是绝对真值；冲突须保留双方理由。</li></ul></article>
+    <article class="card"><h3>单原子与分组对照</h3><ul><li>翻转原子用独立单原子复核，不重跑整轮。</li><li>分组前后比较判定分布和方向变化。</li><li>缺复核只能报告 unavailable；不能为省调用而默认分组。</li></ul></article>
+  </section>
+  <p class="small">实现：<code>validate_evaluation.py</code>、<code>recheck_static_flips.py</code>、<code>compare_judge_policies.py</code>。参考样本不足时，只报告诊断结果，不宣称准确率达标。</p>
+
+  <h2>8. 一道题何时达到质量准出</h2>
+  <table><thead><tr><th>门禁</th><th>必须具备的证据</th></tr></thead><tbody>
+    <tr><td>基础设施完整</td><td>静态、视觉、运行时通道无未解释判分缺口，身份可核对。</td></tr>
+    <tr><td>评分点审核通过</td><td>题面需求映射完整、来源审核完整、无开放语义问题；rubric review 的规格和自哈希通过校验。</td></tr>
+    <tr><td>判分校准</td><td>各通道重复稳定率达到当前目标（默认至少 0.90），参考冲突已复核。</td></tr>
+    <tr><td>正负对照</td><td>已知可实现的正对照 PASS；已知坏实现/变异按预期 FAIL，证明评估器不是只会放行。</td></tr>
+    <tr><td>候选结果有效</td><td>最终轮、指定候选、accepted、允许正式计分且覆盖完整；UNKNOWN 不补零。</td></tr>
+  </tbody></table>
+  <p class="small">实现：<code>release_readiness.py</code>；语义覆盖合同：<code>app/services/rubric_design/coverage_review.py</code>。当前诊断产物默认 <code>formal_ranking=false</code>，没有这些证据时不得 READY。</p>
+
+  <h3>不可评估时如何处置</h3>
+  <table><thead><tr><th>情况</th><th>动作</th></tr></thead><tbody>
+    <tr><td>评分点语义或证据声明错误</td><td><code>REVISE_RUBRIC</code>，修规格，不改判分。</td></tr>
+    <tr><td>动作未覆盖、超时、证据不足</td><td><code>RETRY_EVALUATION</code>，补正确前置和完整窗口。</td></tr>
+    <tr><td>缺正/负对照</td><td><code>ADD_CONTROLS</code>，先证明评估器有区分度。</td></tr>
+    <tr><td>缺最终候选评分</td><td><code>RUN_FINAL_SOTA</code>，补最终轮结果。</td></tr>
+    <tr><td>核心需求确实不可采集且修复成本不合理</td><td>只有人工记录不可采核心需求、修复尝试、理由和审核人后，才允许 <code>DROP_TASK</code>；不得因 UNKNOWN 多或低分自动放弃。</td></tr>
+  </tbody></table>
+
+  <h2>9. 独立的难度挖掘流水线</h2>
+  <div class="flow" style="grid-template-columns:repeat(6,1fr)">
+    <div class="step">发现<small>旧缺陷、未测分支、过弱点</small></div>
+    <div class="step">挖掘<small>更难的机制、边界、组合场景</small></div>
+    <div class="step">审核<small>题面授权、语义、来源、可测性</small></div>
+    <div class="step">原子化<small>生成新规格版本和评估计划</small></div>
+    <div class="step">校准<small>正负对照、真实候选、独立判分</small></div>
+    <div class="step">难度报告<small>冻结后评估，不改评分规则</small></div>
+  </div>
+  <p>难度目标（例如最终轮 SOTA 分数低于 0.65）是挖掘流水线的独立结果，不是评估质量门禁。若 SOTA 得分偏高，应返回 <code>HARDEN_TASK</code>，让挖掘流水线增加有题面依据的难点；不能通过加严判分、补零 UNKNOWN 或修改容差来压低分数。</p>
+  <p class="small">新评分点进入新规格、新哈希和新输出目录；旧评分仅可作为难度与缺陷校准证据，不能混入不同规格的成绩。</p>
+
+  <h2>10. 复用与工程质量</h2>
+  <ul>
+    <li>只有规格、产物源码、证据、judge 模型和评估器代码身份匹配时才复用已有判定；任何变化都进入新目录或显式失效。</li>
+    <li>不同 judge 模型的缓存默认隔离；确需续跑时必须显式列出接受的旧模型，并记录实际使用模型。</li>
+    <li>已有 score.json、旧实玩评审和人工结论是校准参考，不直接改写成当前冻结规格的新分。</li>
+    <li>每个原子保留判分提示、原始响应、证据引用、输入与源码身份；失败、重试、降级和人工覆盖均可审计。</li>
+    <li>原生浏览器执行与判分解耦；同一截图/状态包可复用到符合契约的其他原子，但不能共享一个未经逐原子校验的判词。</li>
+  </ul>
+
+  <div class="notice danger"><strong>当前边界：</strong>系统优先保证“不乱判”。未覆盖分支、 unsupported 通道和语义未决仍会保留 UNKNOWN；在这些缺口解决前，不将结果包装成正式排名或完整游戏质量分。</div>
+
+  <p class="footer">本页对应当前原子评估实现；旧 Arena 的确定性断言融合说明另见 <code>docs/evaluation-method.html</code>。本页为静态方案说明，不参与评分。</p>
+</main>
+</body>
+</html>

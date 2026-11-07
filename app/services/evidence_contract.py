@@ -13,15 +13,36 @@ FUNCTIONAL_PROTOCOL_VERSION = "functional-judge/v1"
 REPOSITORY = Path(__file__).resolve().parents[2]
 EVALUATOR_FILES = (
     "app/services/evidence_contract.py",
+    "app/services/deepseek_judge.py",
+    "app/services/evaluation_identity.py",
     "app/services/atomic_scene.py",
     "app/services/scene_harness.py",
     "app/services/scene_evaluation.py",
     "app/services/rubric_specification.py",
     "app/services/scoring.py",
     "app/services/folder_eval.py",
+    "app/services/rubric_design/direct_calibration.py",
+    "app/services/rubric_design/coverage_review.py",
+    "app/services/release_artifacts.py",
+    "scripts/release_readiness.py",
+    "app/services/evidence_groups.py",
+    "scripts/static_evidence_judge.py",
+    "scripts/native_visual_judge.py",
+    "scripts/evidence_routing.py",
+    "scripts/runtime_evidence_judge.py",
+    "scripts/plan_evaluation.py",
+    "scripts/import_legacy_decomposition.py",
+    "scripts/merge_evidence_scores.py",
+    "scripts/merge_evaluation_batch.py",
+    "scripts/validate_evaluation.py",
+    "scripts/audit_evaluation_plans.py",
+    "scripts/recheck_static_flips.py",
+    "scripts/compare_judge_policies.py",
+    "scripts/plan_visual_actions.py",
     "app/config.py",
     "app/schemas.py",
 )
+EXTERNAL_JUDGE_MODELS = {"zcode-agent-glm-5.3": "glm-5.3"}
 METHOD_MODES = {
     "static_source": "code",
     "offline_codejudge": "code",
@@ -62,15 +83,18 @@ def judge_identity(work: Path, harness_id: str) -> dict:
     request = Path(work) / "judgment-request.json"
     if request.is_file():
         model = json.loads(request.read_text(encoding="utf-8")).get("model") or model
-    efforts, transports = set(), set()
+    efforts, transports, actual_models = set(), set(), set()
     for path in Path(work).glob("judgment*-process.json"):
         record = json.loads(path.read_text(encoding="utf-8"))
         if record.get("reasoning_effort"):
             efforts.add(record["reasoning_effort"])
         if record.get("transport"):
             transports.add(record["transport"])
-    if transports:
-        model = "|".join(sorted(transports))
+        actual_model = record.get("actual_model") or EXTERNAL_JUDGE_MODELS.get(record.get("transport"))
+        if actual_model:
+            actual_models.add(actual_model)
+    if actual_models:
+        model = "|".join(sorted(actual_models))
     return {"judge_model": model, "judge_harness": harness_id,
             "judge_transport": "|".join(sorted(transports)) or None,
             "reasoning_effort": efforts.pop() if len(efforts) == 1 else "unspecified"}

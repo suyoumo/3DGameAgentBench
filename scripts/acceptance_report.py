@@ -29,7 +29,7 @@ import httpx
 
 from app.config import settings
 from app.services.evidence_contract import (
-    PROTOCOL_VERSION, canonical_hash, validate_evidence_contract,
+    EXTERNAL_JUDGE_MODELS, PROTOCOL_VERSION, canonical_hash, validate_evidence_contract,
 )
 
 # checkpoint_judge publishes this vocabulary on every diagnostic row (its UNKNOWN cause axis).
@@ -217,11 +217,21 @@ def contract_integrity(manifest: dict, task: dict, metrics: dict) -> list[str]:
         if evidence.get(key) != want:
             problems.append(f"scene evidence {key} {evidence.get(key)!r} differs from planned {want!r}")
     actual_model, transport = evidence.get("judge_model"), evidence.get("judge_transport")
-    if transport:
+    harness = manifest.get("judge_harness", "")
+    if harness.startswith(("deepseek-api+", "stepfun-api+")):
+        expected_model = harness.split("+", 1)[1]
+        if actual_model != expected_model:
+            problems.append(f"judge_model {actual_model!r} differs from harness model {expected_model!r}")
+    elif transport in EXTERNAL_JUDGE_MODELS:
+        expected_model = EXTERNAL_JUDGE_MODELS[transport]
+        # Earlier accepted records used the full bridge identity as the model name.
+        if actual_model not in {expected_model, transport}:
+            problems.append(f"judge_model {actual_model!r} differs from external judge model {expected_model!r}")
+    elif transport:
         if actual_model != transport:
             problems.append("external judge transport/model identity is inconsistent")
-    elif manifest.get("judge_harness", "").startswith("codex+"):
-        expected_model = manifest["judge_harness"].split("+", 1)[1]
+    elif harness.startswith("codex+"):
+        expected_model = harness.split("+", 1)[1]
         if actual_model != expected_model:
             problems.append(f"judge_model {actual_model!r} differs from harness model {expected_model!r}")
     elif not actual_model:

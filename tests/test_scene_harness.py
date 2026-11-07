@@ -46,6 +46,50 @@ def test_source_bundle_excludes_alternate_build_but_keeps_linked_pages(tmp_path)
         source_bundle(tmp_path, "index.html")
 
 
+def test_embedded_asset_projection_preserves_code_and_hash_but_not_payload(tmp_path):
+    import base64
+    import hashlib
+    from app.services.scene_harness import project_embedded_base64, source_bundle
+    payload = base64.b64encode(b"model-bytes" * 1000).decode()
+    text = 'const before = 1; const model = "data:application/octet-stream;base64,' + payload + '"; const after = 2;'
+    (tmp_path / "index.html").write_text(text)
+    sources, _ = source_bundle(tmp_path, "index.html")
+    assert sources["index.html"] == text
+    projected, records = project_embedded_base64(sources)
+    assert payload not in projected["index.html"]
+    assert 'const before = 1;' in projected["index.html"] and 'const after = 2;' in projected["index.html"]
+    assert records == [{"path": "index.html", "sha256": hashlib.sha256(b"model-bytes" * 1000).hexdigest(),
+                        "decoded_bytes": len(b"model-bytes" * 1000), "encoded_characters": len(payload),
+                        "marker": records[0]["marker"]}]
+
+
+def test_gltf_json_payload_is_projected_without_dropping_its_executable_file():
+    import base64
+    from app.services.scene_harness import project_embedded_base64
+    payload = base64.b64encode(b"glTF" + b"model" * 1000).decode()
+    text = 'var ARENA_MODEL_DATA = {"player":"' + payload + '"};'
+    projected, records = project_embedded_base64({"assets/arena-assets.js": text})
+    assert payload not in projected["assets/arena-assets.js"]
+    assert 'var ARENA_MODEL_DATA = {"player":"' in projected["assets/arena-assets.js"]
+    assert len(records) == 1 and records[0]["decoded_bytes"] == 5004
+
+
+def test_composite_engine_projection_requires_the_verified_prefix(monkeypatch):
+    import hashlib
+    import app.services.scene_harness as harness
+    engine = "/* license */\nconsole.log('engine');\n"
+    text = ("/* three.js r147 (MIT) */\n" + engine + "\n"
+            + "/* THREE.GLTFLoader r147 (MIT) */\nconsole.log('loader');")
+    monkeypatch.setattr(harness, "_THREE_R147_SHA256", hashlib.sha256(engine.encode()).hexdigest())
+    projected, records = harness.project_verified_three_r147({"assets.js": text})
+    assert "console.log('engine')" not in projected["assets.js"]
+    assert "console.log('loader')" in projected["assets.js"]
+    assert len(records) == 1
+    changed = text.replace("console.log('engine')", "console.log('changed')")
+    modified, records = harness.project_verified_three_r147({"assets.js": changed})
+    assert modified["assets.js"] == changed and not records
+
+
 def test_judgment_batches_keep_all_images_and_scenarios():
     runtime = [{"id": str(i), "events": [{"screenshot": f"{i}-{j}.png"} for j in range(n)]}
                for i, n in enumerate([48, 30, 0, 33])]
@@ -927,3 +971,16 @@ def test_real_browser_reload_reinitializes_and_keeps_additive_bridge(tmp_path):
             broken[0]["events"][3]["capture"]["screenshot"]["page_clock_after"] = navigation["page_clock_before"]
         with pytest.raises(InvalidAttempt, match="reload"):
             validate_captured_runtime(plan, broken, work)
+
+
+def test_source_bundle_deduplicates_byte_identical_js_copies(tmp_path):
+    from app.services.scene_harness import source_bundle
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "index.html").write_text('<script src="assets/a.js"></script>')
+    (tmp_path / "assets/a.js").write_text("const game = 1;")
+    (tmp_path / "dist/a.js").write_text("const game = 1;")
+    (tmp_path / "dist/other.js").write_text("const other = 2;")
+    sources, omitted = source_bundle(tmp_path, "index.html")
+    assert set(sources) == {"index.html", "assets/a.js", "dist/other.js"}
+    assert omitted == {"dist/a.js": "duplicate_content_of:assets/a.js"}

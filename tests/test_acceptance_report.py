@@ -724,6 +724,34 @@ def test_versioned_contract_passes_and_reports_evaluation_modes():
     assert "scene=100.0% (2)" in text
 
 
+@pytest.mark.parametrize("harness_prefix,expected_model,transport", [
+    ("deepseek-api", "deepseek-flash", "deepseek-openai-chat"),
+    ("stepfun-api", "step-5-preview", "stepfun-openai-chat"),
+])
+@pytest.mark.parametrize("hard_timeout", [False, True])
+@pytest.mark.parametrize("model_matches", [False, True])
+def test_api_contract_binds_model_instead_of_transport(
+        harness_prefix, expected_model, transport, hard_timeout, model_matches):
+    manifest, rows, tasks = contract_sample()
+    manifest["judge_harness"] = f"{harness_prefix}+{expected_model}"
+    actual_model = expected_model if model_matches else "wrong-model"
+    task = tasks["t1"]
+    task["runs"][0]["metrics"]["scene_evidence"].update(
+        judge_harness=manifest["judge_harness"], judge_model=actual_model,
+        judge_transport=transport + ("-hard-timeout" if hard_timeout else ""))
+    for entry in task["runs"][0]["judge_results"]:
+        for diagnostic in entry["fusion"]["diagnostics"]:
+            diagnostic["evidence_contract"].update(
+                judge_harness=manifest["judge_harness"], judge_model=actual_model)
+    document = report.build_report(manifest, rows, tasks, report_id="acc", source="test")
+    problems = [item["problem"] for variant in document["variants"]
+                for item in variant["integrity_problems"]]
+    if model_matches:
+        assert document["completion"]["integrity_problems"] == 0
+    else:
+        assert any("differs from harness model" in problem for problem in problems)
+
+
 @pytest.mark.parametrize("mutation,expected", [
     ("missing_admission", "missing fields"),
     ("diagnostic", "non-accepted"),
