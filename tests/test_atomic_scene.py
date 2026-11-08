@@ -446,6 +446,26 @@ def test_original_source_can_prove_one_missing_behavior_without_failing_other_ch
     assert result["diagnostics"][1]["evidence_refs"] == []
 
 
+@pytest.mark.parametrize("nested_proof", [False, True])
+def test_misplaced_source_failure_route_has_actionable_feedback_without_auto_acceptance(tmp_path, nested_proof):
+    spec, plan, judgment, runtime = missing_feature_case(tmp_path)
+    check = judgment["scenarios"][0]["checks"][0]
+    check["failure_evidence"] = {"basis": check.pop("failure_basis")}
+    if nested_proof:
+        check["failure_evidence"]["missing_feature_evidence"] = check.pop("missing_feature_evidence")
+    before = copy.deepcopy(judgment)
+    with pytest.raises(InvalidAttempt, match=r"check\.failure_basis.*check\.missing_feature_evidence"):
+        aggregate_atomic(plan, judgment, criteria(spec), spec, runtime, tmp_path)
+    assert judgment == before
+
+
+def test_correct_source_failure_route_keeps_existing_acceptance_with_redundant_nested_label(tmp_path):
+    spec, plan, judgment, runtime = missing_feature_case(tmp_path)
+    check = judgment["scenarios"][0]["checks"][0]
+    check["failure_evidence"] = {"basis": "source_proven_missing"}
+    assert aggregate_atomic(plan, judgment, criteria(spec), spec, runtime, tmp_path)[0]["scene_status"] == "FAIL"
+
+
 def test_absent_visual_target_can_fail_from_verified_source_without_inventing_images(tmp_path):
     spec, plan, judgment, runtime = missing_feature_case(tmp_path)
     first, second = judgment["scenarios"][0]["checks"]

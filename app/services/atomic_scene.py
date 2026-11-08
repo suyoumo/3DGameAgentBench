@@ -391,6 +391,12 @@ route failure_basis="source_proven_missing" with missing_feature_evidence:
 target to original code", "missing_behavior":"the necessary implementation that is absent",
 "checked_source_paths":["index.html"], "complete_path_analysis":"explain every relevant
 construction/write/callback/alternate path and why it cannot implement this behavior"}.
+Place this route and proof directly on the check, as siblings of status and evidence_refs:
+{"status":"FAIL","failure_basis":"source_proven_missing","missing_feature_evidence":{
+"scope":"necessary_behavior_absent","target_identity":"...","missing_behavior":"...",
+"checked_source_paths":["index.html"],"complete_path_analysis":"..."},"evidence_refs":[...]}.
+Do not put this route in failure_evidence.basis or nest missing_feature_evidence inside
+failure_evidence. That object describes ordinary observed counterexamples, not this route.
 Cite original source in this check's evidence_refs for EVERY checked path, using
 {"kind":"source","path":"index.html","sha256":"exact original file SHA256",
 "quote":"exact contiguous excerpt from that original file"}.
@@ -920,6 +926,14 @@ def _validate_source_proven_missing(check, resolved, work):
 def validate_atomic_evidence(atom, check, resolved, *, binding, runtime, work):
     """Use the same evidence boundary at live aggregation and archived release."""
     failure_basis = check.get("failure_basis")
+    failure_evidence = check.get("failure_evidence")
+    if (check.get("status") == "FAIL" and failure_basis is None
+            and isinstance(failure_evidence, dict)
+            and failure_evidence.get("basis") == "source_proven_missing"):
+        raise InvalidAttempt(
+            'Use check.failure_basis="source_proven_missing" and check.missing_feature_evidence '
+            "as siblings of status and evidence_refs, not inside failure_evidence; "
+            "resubmit the check with its verified original source references and complete path analysis")
     if failure_basis is not None and failure_basis != "source_proven_missing":
         raise InvalidAttempt("unsupported atomic failure_basis")
     if failure_basis == "source_proven_missing":
