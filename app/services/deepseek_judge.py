@@ -3,13 +3,16 @@ from __future__ import annotations
 
 import base64
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from uuid import uuid4
@@ -57,6 +60,21 @@ def _safe_headers(headers):
     return {str(key).lower(): str(value) for key, value in (headers or {}).items()
             if str(key).lower() in {"content-type", "date", "retry-after", "request-id", "x-request-id",
                                     "x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset"}}
+
+
+def _retry_after_seconds(headers, *, now=None):
+    value = _safe_headers(headers).get("retry-after", "").strip()
+    try:
+        delay = float(value)
+    except ValueError:
+        try:
+            retry_at = parsedate_to_datetime(value)
+            if retry_at.tzinfo is None:
+                retry_at = retry_at.replace(tzinfo=timezone.utc)
+            delay = (retry_at - (now or datetime.now(timezone.utc))).total_seconds()
+        except (ValueError, TypeError, OverflowError):
+            delay = 2.0
+    return min(60.0, max(0.0, delay)) if math.isfinite(delay) else 2.0
 
 
 def _curl_response(url: str, body: bytes, api_key: str, timeout: int):
@@ -209,12 +227,25 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
         raw = error.read()
         retain_response(raw, error.code, error.headers)
         detail = raw.decode("utf-8", errors="replace")
-        failed(error)
         infra = detect_infra_failure(detail)
-        if infra:
-            raise JudgeUnmeasurable(*infra) from error
-        kind = "auth" if error.code in {401, 403} else "quota" if error.code in {402, 429} else "service"
-        raise JudgeUnmeasurable(kind, f"Judge HTTP {error.code}: {detail[:4000]}") from error
+        if error.code in {401, 402}:
+            kind = "auth" if error.code == 401 else "quota"
+        elif infra and infra[0] in {"auth", "quota", "access_denied"}:
+            kind = infra[0]
+        elif error.code == 429:
+            kind = "rate_limit"
+        else:
+            kind = infra[0] if infra else "auth" if error.code == 403 else "service"
+        failure = JudgeUnmeasurable(kind, f"Judge HTTP {error.code}: {detail[:4000]}")
+        process.update(error_kind=kind, retryable=failure.retryable)
+        if kind == "rate_limit":
+            process["retry_delay_seconds"] = _retry_after_seconds(error.headers)
+        failed(error)
+        # Writers own the bounded attempt budget. Retain this as a failed HTTP
+        # invocation, then back off before the caller can retry the same slot.
+        if process.get("retry_delay_seconds", 0):
+            time.sleep(process["retry_delay_seconds"])
+        raise failure from error
     except _TransportFailure as error:
         retain_response(error.raw, headers=error.headers)
         save_raw("transport-stderr.txt", error.stderr)

@@ -80,17 +80,18 @@ def scope_evidence_for_atom(atom_id, evidence, action_plan_metadata=None, enable
                      if row.get("atom_id") == atom_id), {})
     action_indices = list(coverage.get("covered_action_indices") or [])
     selected = set(action_indices)
-    previous = {index - 1 for index in selected if index > 1}
+    previous = {index - 1 for index in selected if index > 0}
     snapshots = []
     for snapshot in evidence["snapshots"]:
         label = snapshot["label"]
         if "action_plan_index" in snapshot:
-            if snapshot["action_plan_index"] in selected | {index - 1 for index in selected if index > 0}:
+            if snapshot["action_plan_index"] in selected | previous:
                 snapshots.append(snapshot)
             continue
         action = re.fullmatch(r"action-(\d+)", label)
+        # Legacy capture labels are one-based; plan coverage indices are zero-based.
         if (label in {"file-title", "started", "reset"}
-                or action and int(action.group(1)) in selected | previous):
+                or action and int(action.group(1)) - 1 in selected | previous):
             snapshots.append(snapshot)
     labels = [snapshot["label"] for snapshot in snapshots]
     scope_sha256 = canonical_hash({

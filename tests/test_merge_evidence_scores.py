@@ -39,6 +39,35 @@ def test_visual_and_source_conjunction_cannot_drop_source():
     assert set(result["merged_atoms"][0]["raw_verdicts_by_channel"]) == {"static", "visual"}
 
 
+@pytest.mark.parametrize("name,kinds", [("visual", ("image",)), ("runtime", ("state",))])
+def test_merge_cli_accepts_a_single_required_channel(tmp_path, monkeypatch, name, kinds):
+    import json
+    import sys
+    from scripts import merge_evidence_scores as cli
+
+    document = spec(kinds, "LOGIC")
+    specification = tmp_path / "specification.json"
+    specification.write_text(json.dumps(document, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+    result_path, output = tmp_path / f"{name}.json", tmp_path / "merged.json"
+    archived = channel(document, name)
+    reads = []
+
+    def read(path):
+        reads.append(path)
+        assert path == result_path
+        return archived
+
+    monkeypatch.setattr(cli, "read_channel", read)
+    monkeypatch.setattr(sys, "argv", ["merge", "--specification", str(specification),
+                                     f"--{name}", str(result_path), "--output", str(output)])
+    cli.main()
+    merged = json.loads(output.read_text())
+    assert reads == [result_path]
+    assert merged["counts"] == {"PASS": 1}
+    assert merged["completed_atoms"] == 1
+    assert merged["merged_atoms"][0]["raw_verdicts_by_channel"] == {name: ["PASS", "PASS"]}
+
+
 @pytest.mark.parametrize("values", [("PASS", "FAIL"), ("PASS", "UNKNOWN"), ("FAIL", "UNKNOWN")])
 def test_flips_remain_visible_and_never_become_stable_unknown(values):
     document = spec()

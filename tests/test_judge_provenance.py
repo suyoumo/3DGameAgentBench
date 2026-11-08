@@ -145,6 +145,7 @@ def test_reusing_attempt_name_after_resume_does_not_overwrite_previous_calls(tmp
 def test_complete_non_json_and_http_error_wire_bodies_are_archived(tmp_path, monkeypatch, status):
     monkeypatch.setenv("JUDGE_API_KEY", "offline-test-secret")
     monkeypatch.setenv("JUDGE_USE_CURL", "0")
+    monkeypatch.setattr("time.sleep", lambda _: None)
     raw = b"<html>" + b"non-json-error-body" * 1000 + b"</html>"
     def respond(*args, **kwargs):
         if status == 200:

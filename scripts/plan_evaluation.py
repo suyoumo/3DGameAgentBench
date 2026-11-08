@@ -36,8 +36,20 @@ VISUAL_APPEARANCE = re.compile(
     r"\b(?:visible|appearance|colou?r|font|icon|animation|rendered|display(?:s|ed)?|title|screenshot|image|layout)\b", re.IGNORECASE)
 AUDIO_BEHAVIOR = re.compile(r"声音|音效|音频|\b(?:audio|sound)\b", re.IGNORECASE)
 EXACT_GEOMETRY = re.compile(
-    r"坐标系|坐标|拓扑|邻接|挂点|刻印(?:的)?(?:精确|局部|相对)?(?:位置|坐标|朝向|对齐)|局部(?:坐标|空间)|几何|精确位置|"
-    r"\b(?:coordinates?|topology|adjacency|geometry|geometric|local\s+(?:space|coordinates?))\b", re.IGNORECASE)
+    r"坐标系|坐标|拓扑|邻接|挂点|刻印(?:的)?(?:精确|局部|相对)?(?:位置|坐标|朝向|对齐)|局部(?:坐标|空间)|精确位置|"
+    r"几何(?:精度|测量|约束|误差)|(?:精确|精密|保留|保持).{0,8}几何|几何.{0,8}(?:不变|一致|精确|精度|误差|完全相同)|"
+    r"\b(?:coordinates?|topology|adjacency|local\s+(?:space|coordinates?))\b|"
+    r"\b(?:exact|precise|preserve[sd]?|retain[sd]?|keep)\b.{0,24}\bgeometr(?:y|ic(?:al)?)\b|"
+    r"\bgeometr(?:y|ic(?:al)?)\s+(?:precision|accuracy|measurements?|constraints?|remains?\s+unchanged)\b", re.IGNORECASE)
+# Geometry can name a visible object, not a measurement obligation. Remove only
+# explicitly excluded assessment scope; prohibitions such as 不得更改拓扑 still bind.
+GEOMETRY_EXCLUDED_SCOPE = re.compile(
+    r"(?:不重复判定|不要求|不检查|不评估)"
+    r"(?:(?!但|然而|不过|同时|而且|并且|且|仍|却|必须|需要|应当|须)[^，,；;。.!?\n])*")
+GEOMETRY_NOUN = re.compile(r"几何|\b(?:geometry|geometric)\b", re.IGNORECASE)
+GEOMETRY_APPEARANCE_NOUN = re.compile(
+    r"基础几何(?=构成|后备)|几何(?=呈|仍呈|外观|轮廓|回退|的可辨识表现)|"
+    r"\b(?:geometry|geometric)\b(?=\s+(?:appearance|silhouette|outline|looks?|appears?)\b)", re.IGNORECASE)
 SOURCE_DECLARATION = re.compile(
     r"(?:源码|源文件|代码).*(?:声明|定义|使用|导入|导出)|(?:常量|变量|字段)\s*[A-Za-z_]|"
     r"\bsource\b.*\b(?:declares?|defines?|imports?|exports?|uses?)\b|\b(?:constant|field|variable)\b", re.IGNORECASE)
@@ -48,7 +60,8 @@ DISPLAYED_TEXT = re.compile(r"文本|文字|文案|教程卡|标签|\b(?:text|la
 TEMPORAL_OBLIGATION = re.compile(
     r"逐帧|每(?:个)?(?:对应)?(?:模拟|仿真)?帧|"
     r"(?:切换|变化|动画|轨迹|运动|镜头|相机|跟随).{0,24}(?:平滑|连续|突跳|抖动)|"
-    r"(?:连续|平滑).{0,12}(?:切换|过渡|动画|轨迹|变化)|"
+    r"(?:连续|平滑).{0,12}(?:切换|过渡|动画|轨迹|变化|追踪|跟踪)|"
+    r"保持.{0,40}(?:直到|直至)|"
     r"\b(?:each|every)\s+(?:(?:corresponding|simulation)\s+)*frame\b|\bframe[- ]by[- ]frame\b|"
     r"\b(?:follows?|transitions?|moves?|changes?|camera).{0,60}\b(?:smooth(?:ly)?|continuous(?:ly)?|jumps?|shaking)\b|"
     r"\bremains?\s+unchanged\b.{0,80}\buntil\b", re.IGNORECASE)
@@ -56,7 +69,9 @@ TEMPORAL_OBLIGATION = re.compile(
 
 def classify_claim(atom):
     contract = atom.get("contract") or {}
-    text = str(contract.get("expected") or "") + " " + str((atom.get("template") or {}).get("observable") or "")
+    expected = str(contract.get("expected") or "")
+    observable = str((atom.get("template") or {}).get("observable") or "")
+    text = expected + " " + observable
     temporal = ((atom.get("template") or {}).get("throughout")
                 or (atom.get("template") or {}).get("temporal_mode")
                 or (contract.get("observation") or {}).get("clock"))
@@ -67,7 +82,9 @@ def classify_claim(atom):
         return "audio_behavior"
     if DISPLAYED_TEXT.search(text) and VISUAL_APPEARANCE.search(text):
         return "visual_appearance"
-    if EXACT_GEOMETRY.search(text):
+    geometry_scope = ";".join(GEOMETRY_EXCLUDED_SCOPE.sub("", part) for part in (expected, observable))
+    if (EXACT_GEOMETRY.search(geometry_scope)
+            or GEOMETRY_NOUN.search(GEOMETRY_APPEARANCE_NOUN.sub("", geometry_scope))):
         return "exact_geometry"
     if NUMERIC.search(text) or temporal:
         return "quantitative_runtime"
@@ -162,7 +179,9 @@ def atom_plan(parent, atom):
 
 
 def plan_specification(spec, spec_sha256):
-    atoms = [atom_plan(parent, atom) for parent in spec["detailed_rubrics"]["rubrics"]
+    parents = spec["detailed_rubrics"]["rubrics"]
+    empty_parent_ids = [parent["criterion_id"] for parent in parents if not parent["atoms"]]
+    atoms = [atom_plan(parent, atom) for parent in parents
              for atom in parent["atoms"]]
     ids = [atom["atom_id"] for atom in atoms]
     duplicates = sorted(atom_id for atom_id, count in Counter(ids).items() if count > 1)
@@ -176,8 +195,11 @@ def plan_specification(spec, spec_sha256):
     return {"schema": SCHEMA, "spec_sha256": spec_sha256, "task": task, "checkpoint": checkpoint,
             "formal_ranking": False,
             "route_counts": dict(Counter(atom["route"] for atom in atoms)), "atom_count": len(atoms),
+            "empty_parent_ids": empty_parent_ids,
             "duplicate_atom_ids": duplicates, "atoms_with_errors": errors,
-            "atoms_with_warnings": warnings, "ready_for_evaluation": not duplicates and not errors and all(row["route"] != "runtime_unsupported" for row in atoms),
+            "atoms_with_warnings": warnings,
+            "ready_for_evaluation": bool(atoms) and not empty_parent_ids and not duplicates and not errors
+                                    and all(row["route"] != "runtime_unsupported" for row in atoms),
             "grouping_policy": {"default": "single_atom", "optional_max_group_size": 1, "shared_execution_only": True,
                                 "requires_same_route_trigger_window": True,
                                 "temporal_or_quantitative_atoms_stay_single": True},

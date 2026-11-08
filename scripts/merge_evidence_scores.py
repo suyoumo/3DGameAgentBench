@@ -401,16 +401,19 @@ def main():
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--specification", type=Path, required=True)
-    parser.add_argument("--static", type=Path, required=True)
+    parser.add_argument("--static", type=Path)
     parser.add_argument("--visual", type=Path)
     parser.add_argument("--runtime", type=Path)
     parser.add_argument("--plan", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if not any((args.static, args.visual, args.runtime)):
+        parser.error("supply at least one evidence channel: --static, --visual, or --runtime")
     spec_raw = args.specification.read_bytes()
     spec = json.loads(spec_raw.decode("utf-8-sig"))
     plan_raw = args.plan.read_bytes() if args.plan else None
-    result = merge_round(spec, read_channel(args.static), read_channel(args.visual) if args.visual else None,
+    result = merge_round(spec, read_channel(args.static) if args.static else None,
+                         read_channel(args.visual) if args.visual else None,
                          read_channel(args.runtime) if args.runtime else None,
                          json.loads(plan_raw) if plan_raw else None,
                          hashlib.sha256(plan_raw).hexdigest() if plan_raw else None,

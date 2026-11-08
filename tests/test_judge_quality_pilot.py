@@ -38,7 +38,8 @@ def archive(tmp_path, monkeypatch):
         with patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(response).encode())):
             return invoke_deepseek_json(work, prompt, name, model, timeout, images)
 
-    def make(*, kinds=("code", "image", "state"), image_verdicts=("PASS", "PASS")):
+    def make(*, kinds=("code", "image", "state"), image_verdicts=("PASS", "PASS"),
+             original_rubrics=None, empty_parent_ids=(), scope=None):
         root = tmp_path / "pilot"
         task, variant = root / "T001", root / "T001/candidate"
         variant.mkdir(parents=True)
@@ -55,6 +56,13 @@ def archive(tmp_path, monkeypatch):
             "atoms": [{"id": f"T001.cp1.C1.{kind}", "dimension": "LOGIC", "contract": {
                 "expected": "ready", "input_or_trigger": "观察当前画面或状态", "evidence": [{"kind": kind}]}}
                 for kind in kinds]}]}}
+        if original_rubrics is not None:
+            spec["input"] = {"rubrics": original_rubrics}
+        spec["detailed_rubrics"]["rubrics"].extend(
+            {"criterion_id": pid, "original_text": "unsplit parent", "weight": 1, "atoms": []}
+            for pid in empty_parent_ids)
+        if scope is not None:
+            spec["scope"] = scope
         write_json(task / "specification.json", spec)
         plan = plan_specification(spec, hashlib.sha256((task / "specification.json").read_bytes()).hexdigest())
         write_json(task / "evaluation-plan.json", plan)
@@ -157,6 +165,9 @@ def test_stable_unknown_remains_unknown_not_failure(archive):
     assert row["raw_stability"]["rate"] == 1
     assert row["raw_stability"]["definitive_atoms"] == 2
     assert row["formal_ranking"] is False
+    assert row["status"] == row["execution_status"] == "DIAGNOSTIC_COMPLETE"
+    assert row["processing_completed"] is row["judgment_completed"] is True
+    assert row["usable_signal"] is True
     visual = row["channels"]["visual"]
     assert visual["first_attempt_recorded_judgments"] == 2
     assert visual["first_attempt_validity_rate"] == 1
@@ -193,6 +204,7 @@ def test_all_green_diagnostic_does_not_trust_ready_summary(archive):
     assert release["status"] == "REVIEW_REQUIRED" and release["formal_ranking"] is False
     assert any("artifacts:" in reason for reason in release["failed_reasons"])
     assert "summary_diagnostic_reasons" not in release
+    assert report["status"] == "DIAGNOSTIC_COMPLETE"
 
 
 def test_visual_runtime_only_pilot_is_not_skipped_when_static_result_missing(archive):
@@ -202,9 +214,9 @@ def test_visual_runtime_only_pilot_is_not_skipped_when_static_result_missing(arc
     assert len(report["rows"]) == 1
     row = report["rows"][0]
     assert row["completed_atoms"] == 2 and row["atom_count"] == 2
-    assert row["channels"]["static"]["result_status"] == "MISSING_OR_INVALID"
+    assert row["channels"]["static"]["result_status"] == "NOT_REQUIRED"
     assert row["channels"]["static"]["expected_judgments"] == 0
-    assert row["status"] == "REVIEW_REQUIRED"
+    assert row["status"] == "DIAGNOSTIC_COMPLETE"
 
 
 def test_modes_are_offline_and_preserve_every_archived_file(archive, monkeypatch, capsys):
@@ -238,7 +250,7 @@ def test_original_run_return_shape_and_default_report(archive, monkeypatch):
 
 
 @pytest.mark.parametrize("location", ["root", "task", "variant"])
-def test_open_independent_conflict_blocks_all_green_execution(archive, location):
+def test_open_independent_conflict_quarantines_score_without_erasing_completed_execution(archive, location):
     root, variant, _ = archive()
     directory = {"root": root, "task": variant.parent, "variant": variant}[location]
     write_json(directory / "conflict-review.json", {
@@ -251,7 +263,11 @@ def test_open_independent_conflict_blocks_all_green_execution(archive, location)
     assert row["verdict_counts"] == {"PASS": 3, "FAIL": 0, "UNKNOWN": 0}
     assert row["raw_stability"]["rate"] == 1
     assert row["independent_review_status"] == "OPEN"
-    assert row["status"] == report["status"] == "REVIEW_REQUIRED"
+    assert row["status"] == report["status"] == "DIAGNOSTIC_COMPLETE"
+    assert row["processing_completed"] is row["judgment_completed"] is True
+    assert row["score_exclusions"][0]["atom_id"] == "T001.cp1.C1.code"
+    assert row["scoring_verdict_counts"] == {"PASS": 2, "FAIL": 0, "UNKNOWN": 1}
+    assert row["scoring"]["score_lower"] == 0 and row["scoring"]["score_upper"] == 1
     assert row["conflict_reviews"][0]["atom_id"] == "T001.cp1.C1.code"
     assert any("unverified clock" in action for action in row["next_actions"])
     assert "OPEN_EVIDENCE_GAP" in (root / "quality-status.md").read_text()
@@ -355,3 +371,205 @@ def test_archive_copy_failure_prevents_judge_invocation(archive, monkeypatch):
     with pytest.raises(OSError, match="resume copy failed"):
         pilot.run(root)
     assert calls == []
+
+
+@pytest.mark.parametrize(("kind", "required"), [("code", "static"), ("image", "visual"), ("state", "runtime")])
+def test_single_channel_needs_no_unused_configuration_result_or_capture(archive, monkeypatch, kind, required):
+    root, variant, evidence = archive(kinds=(kind,))
+    for name in pilot.CHANNELS:
+        if name != required:
+            (variant / f"{name}-config.json").unlink()
+            shutil.rmtree(variant / name)
+    if required == "static":
+        shutil.rmtree(evidence)
+    assert pilot.preflight(root)["ok"] is True
+    invokes = {"static": evaluate_round, "visual": evaluate_visual, "runtime": evaluate_runtime}
+    for name, attr in (("static", "evaluate_round"), ("visual", "evaluate_visual"), ("runtime", "evaluate_runtime")):
+        monkeypatch.setattr(pilot, attr, (
+            lambda config, invoke=invokes[name]: invoke(config, model_call=forbidden)) if name == required else forbidden)
+    rows = pilot.run(root)
+    assert len(rows) == 1  # A runtime-config is not required to discover this variant.
+    report = pilot.quality_report(root)
+    row = report["rows"][0]
+    assert row["status"] == "DIAGNOSTIC_COMPLETE"
+    assert row["processing_completed"] is row["judgment_completed"] is True
+    assert row["completed_atoms"] == 1 and row["missing_atoms"] == 0
+    for name in set(pilot.CHANNELS) - {required}:
+        assert row["channels"][name]["status"] == row["channels"][name]["result_status"] == "NOT_REQUIRED"
+        assert row["channels"][name]["expected_judgments"] == 0
+        assert not (variant / name).exists()
+
+
+@pytest.mark.parametrize("verdicts", [("UNKNOWN", "UNKNOWN"), ("PASS", "FAIL")])
+def test_complete_without_usable_signal_is_inconclusive(archive, verdicts):
+    root, _, _ = archive(kinds=("image",), image_verdicts=verdicts)
+    report = pilot.quality_report(root)
+    row = report["rows"][0]
+    assert row["processing_completed"] is row["judgment_completed"] is True
+    assert row["execution_status"] == "DIAGNOSTIC_COMPLETE"
+    assert row["status"] == report["status"] == "INCONCLUSIVE"
+    assert row["usable_signal"] is False
+    assert row["missing_atoms"] == 0
+    assert row["scoring"]["score_lower"] == 0 and row["scoring"]["score_upper"] == 1
+    assert row["raw_stability"]["rate"] == (1 if verdicts[0] == verdicts[1] else 0)
+
+
+@pytest.mark.parametrize("mixed", [True, False])
+def test_unsupported_diagnostic_is_handled_without_judge_repeats_or_unused_channels(archive, monkeypatch, mixed):
+    root, variant, _ = archive(kinds=("code", "audio") if mixed else ("audio",))
+    required = {"static"} if mixed else set()
+    for name in set(pilot.CHANNELS) - required:
+        (variant / f"{name}-config.json").unlink()
+        shutil.rmtree(variant / name)
+    disable_judging(monkeypatch)
+    if mixed:
+        monkeypatch.setattr(pilot, "evaluate_round", lambda config: evaluate_round(config, model_call=forbidden))
+    assert pilot.preflight(root)["ok"] is True
+    assert len(pilot.run(root)) == 1
+    report = pilot.quality_report(root)
+    row = report["rows"][0]
+    assert row["processing_completed"] is True and row["judgment_completed"] is False
+    assert row["status"] == ("DIAGNOSTIC_COMPLETE" if mixed else "INCONCLUSIVE")
+    assert row["usable_signal"] is mixed and row["missing_atoms"] == 0
+    assert row["capability_unavailable_atoms"] == 1
+    atom = next(a for a in row["atoms"] if a["atom_id"].endswith(".audio"))
+    assert atom["processing_completed"] is True and atom["judgments_completed"] is False
+    assert atom["disposition"]["kind"] == "capability_unavailable"
+    assert atom["disposition"]["specification_sha256"] == pilot._sha(variant.parent / "specification.json")
+    assert atom["raw_verdicts_by_channel"] == {} and atom["expected_judgments"] == 0
+    assert atom["stable"] is None
+    assert row["raw_stability"]["completed_atoms"] == int(mixed)
+    assert row["scoring"]["score_lower"] == 0 and row["scoring"]["score_upper"] == 1
+
+
+def test_unused_corrupt_configuration_and_result_do_not_invalidate_required_judgments(archive):
+    root, variant, _ = archive(kinds=("code",))
+    (variant / "visual-config.json").write_text("{broken")
+    (variant / "runtime/result.json").write_text("{broken")
+    assert pilot.preflight(root)["ok"] is True
+    report = pilot.quality_report(root)
+    assert report["rows"][0]["errors"] == []
+    assert report["status"] == "DIAGNOSTIC_COMPLETE"
+
+
+@pytest.mark.parametrize("packet", ["{broken", '["bad record"]', '{"conflicts": "bad collection"}',
+                                  '{"atom_id": "T001.cp1.C1.code", "review_verdict": []}'])
+def test_optional_quality_packet_errors_are_notes_not_execution_errors(archive, packet):
+    root, variant, _ = archive()
+    (variant / "conflict-review.json").write_text(packet)
+    report = pilot.quality_report(root)
+    row = report["rows"][0]
+    assert row["errors"] == []
+    assert row["status"] == row["execution_status"] == "DIAGNOSTIC_COMPLETE"
+    assert row["quality_notes"][0]["status"] == "invalid"
+    assert row["completed_atoms"] == 3 and row["verdict_counts"]["PASS"] == 3
+
+
+def test_legacy_items_review_preserves_valid_conflicts_and_quarantines_only_relevant_scores(archive):
+    root, variant, _ = archive()
+    write_json(variant / "conflict-review.json", {"items": [
+        "malformed optional sibling",
+        {"task": "T001", "atom_id": "T001.cp1.C1.code", "review_verdict": "FAIL",
+         "status": "OPEN_CONFLICT_BLOCK_RELEASE", "reason": "Source evidence contradicts the accepted judgment."},
+        {"task": "T001", "atom_id": "T001.cp1.C1.image", "review_verdict": "FAIL",
+         "review_status": "RESOLVED", "reason": "Confirmed incorrect PASS."},
+    ]})
+    report = pilot.quality_report(root)
+    row = report["rows"][0]
+    assert row["verdict_counts"] == {"PASS": 3, "FAIL": 0, "UNKNOWN": 0}
+    assert row["scoring_verdict_counts"] == {"PASS": 1, "FAIL": 0, "UNKNOWN": 2}
+    assert row["judgment_completed"] is True and row["usable_signal"] is True
+    assert len(row["score_exclusions"]) == 2 and row["quality_notes"][0]["status"] == "invalid"
+    assert row["scoring"]["score"] is None
+
+
+def test_parent_fail_does_not_hide_completed_siblings_or_capability_disposition(archive):
+    root, _, _ = archive(kinds=("code", "image", "state", "audio"), image_verdicts=("FAIL", "FAIL"))
+    row = pilot.quality_report(root)["rows"][0]
+    assert row["completed_atoms"] == 3 and row["atom_count"] == 4
+    assert row["missing_atoms"] == 0 and row["capability_unavailable_atoms"] == 1
+    assert row["processing_completed"] is True and row["judgment_completed"] is False
+    for name in pilot.CHANNELS:
+        assert row["channels"][name]["completed_judgments"] == 2
+    assert row["scoring"]["score"] == 0
+    parent = row["scoring"]["parents"][0]
+    assert parent["processing_completed"] is True and parent["judgments_completed"] is False
+
+
+def test_missing_required_reply_remains_incomplete_even_after_parent_fail(archive):
+    root, variant, _ = archive(image_verdicts=("FAIL", "FAIL"))
+    next(p for p in (variant / "runtime").rglob("judgment.json") if p.parent.name == "repeat-02").unlink()
+    row = pilot.quality_report(root)["rows"][0]
+    assert row["processing_completed"] is row["judgment_completed"] is False
+    assert row["missing_atoms"] == 1 and row["execution_status"] == "INCOMPLETE"
+    assert row["scoring"]["parents"][0]["verdict"] == "FAIL"
+    assert row["scoring"]["score_lower"] == row["scoring"]["score_upper"] == 0
+    assert row["scoring"]["score_exact"] is False
+    assert row["scoring"]["score"] is None
+
+
+def test_original_parent_denominator_does_not_disappear_when_decomposition_is_missing(archive):
+    root, _, _ = archive(original_rubrics=[{"id": "C1", "weight": 1}, {"id": "C2", "weight": 3}])
+    row = pilot.quality_report(root)["rows"][0]
+    assert row["processing_completed"] is False
+    assert row["missing_decomposition_parent_ids"] == ["C2"]
+    score = row["scoring"]
+    assert score["score_scope"] == "original_parent_rubrics"
+    assert score["score_lower"] == 0.25 and score["score_upper"] == 1
+    assert score["score"] is None and score["score_scope_complete"] is False
+    assert score["parents"][1]["missing_decomposition"] is True
+
+
+def test_empty_parent_keeps_scope_incomplete_without_blocking_supported_siblings(archive, monkeypatch):
+    root, _, _ = archive(kinds=("code",), empty_parent_ids=("C2",))
+    monkeypatch.setattr(pilot, "evaluate_round", lambda config: evaluate_round(config, model_call=forbidden))
+    monkeypatch.setattr(pilot, "evaluate_visual", forbidden)
+    monkeypatch.setattr(pilot, "evaluate_runtime", forbidden)
+    assert pilot.preflight(root)["ok"] is True
+    assert len(pilot.run(root)) == 1
+    row = pilot.quality_report(root)["rows"][0]
+    assert row["completed_atoms"] == 1 and row["missing_atoms"] == 0
+    assert row["missing_decomposition_parent_ids"] == ["C2"]
+    assert row["processing_completed"] is row["judgment_completed"] is False
+    assert row["execution_status"] == "INCOMPLETE"
+    assert row["scoring"]["score_scope_complete"] is False
+
+
+def test_explicit_atom_subset_does_not_authorize_parent_score(archive):
+    scope = {"kind": "diagnostic_atom_subset", "selected_atom_ids": ["T001.cp1.C1.code"],
+             "complete_parent": False, "complete_checkpoint": False, "complete_task": False,
+             "parent_score_authorized": False, "formal_ranking": False}
+    root, _, _ = archive(kinds=("code",), scope=scope)
+    row = pilot.quality_report(root)["rows"][0]
+    assert row["processing_completed"] is True and row["usable_signal"] is True
+    assert row["scope"] == row["scoring"]["scope"] == scope
+    assert row["scoring"]["parent_score_authorized"] is False
+    assert row["scoring"]["score"] is None and row["scoring"]["score_exact"] is False
+    assert row["scoring"]["score_lower"] is row["scoring"]["score_upper"] is None
+
+
+@pytest.mark.parametrize("kind", ["audio", "code"])
+def test_invalid_contract_is_not_waived_as_a_capability_disposition(archive, monkeypatch, kind):
+    root, variant, _ = archive(kinds=(kind,))
+    spec_path = variant.parent / "specification.json"
+    spec = json.loads(spec_path.read_text())
+    atom = spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]
+    atom["contract"]["expected"] = "" if kind == "audio" else "按下空格后玩家移动"
+    write_json(spec_path, spec)
+    write_json(variant.parent / "evaluation-plan.json", plan_specification(spec, pilot._sha(spec_path)))
+    disable_judging(monkeypatch)
+    assert pilot.preflight(root)["ok"] is False
+    with pytest.raises(ValueError, match="preflight failed"):
+        pilot.run(root)
+    row = pilot.quality_report(root)["rows"][0]
+    assert row["processing_completed"] is row["judgment_completed"] is False
+    assert row["capability_unavailable_atoms"] == 0 and row["missing_atoms"] == 1
+    assert row["execution_status"] == "INCOMPLETE" and row["errors"]
+
+
+def test_report_cli_distinguishes_inconclusive_completion_from_missing_calls(archive, capsys):
+    root, variant, _ = archive(kinds=("image",), image_verdicts=("UNKNOWN", "UNKNOWN"))
+    assert pilot.main([str(root), "--report-only"]) == 0
+    next((variant / "visual").rglob("judgment.json")).unlink()
+    assert pilot.main([str(root), "--report-only"]) == 1
+    capsys.readouterr()

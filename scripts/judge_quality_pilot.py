@@ -23,6 +23,7 @@ from scripts.release_readiness import evaluate as evaluate_release
 from app.services.evidence_contract import canonical_hash
 from app.services.evaluation_identity import output_lock
 from app.services.evaluation_identity import cached_response, checked_repeats, evidence_identity, source_identity
+from app.services.release_artifacts import _parent_scores
 
 CHANNELS = ("static", "visual", "runtime")
 INPUT_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError)
@@ -126,14 +127,26 @@ def _inspect(root):
                     raise ValueError("evaluation plan specification hash/task mismatch")
                 row.update(_spec=spec, _plan=plan, _spec_sha=_sha(spec_path), _plan_sha=_sha(plan_path),
                            _planned=verified_plan_rows(spec, plan))
+                detailed_ids = {parent["criterion_id"] for parent in spec["detailed_rubrics"]["rubrics"]}
+                original_ids = {parent["id"] for parent in (spec.get("input") or {}).get("rubrics", [])}
+                row["missing_decomposition_parent_ids"] = sorted(
+                    set(inferred["empty_parent_ids"]) | (original_ids - detailed_ids))
+                row["scope"] = spec.get("scope") or {"kind": "declared_specification"}
                 if not row["_planned"]:
                     raise ValueError("specification has no planned atoms")
+                for atom in row["_planned"].values():
+                    if atom["errors"]:
+                        row["errors"].append(f"plan {atom['atom_id']}: {', '.join(atom['errors'])}")
             except INPUT_ERRORS as error:
                 row["errors"].append(f"spec/plan: {error}")
             for channel in CHANNELS:
+                if row["_planned"] and not any(channel in _required_channels(p) for p in row["_planned"].values()):
+                    row["channels"][channel] = {"status": "NOT_REQUIRED", "result_status": "NOT_REQUIRED",
+                                                "required_atoms": 0, "expected_judgments": 0}
+                    continue
                 path = variant / f"{channel}-config.json"
                 try:
-                    config = _json(path)  # Read all three, even when another config is missing.
+                    config = _json(path)
                     if "_spec" not in row:
                         raise ValueError("repair task specification/plan first")
                     config, metadata = _check_inputs(config, channel, task.name, spec_path, plan_path, plan)
@@ -148,7 +161,7 @@ def _inspect(root):
             for name, metadata in row["channels"].items():
                 count = sum(name in _required_channels(p) for p in row["_planned"].values())
                 metadata["required_atoms"] = count
-                metadata["expected_judgments"] = count * metadata["repeats"] if "repeats" in metadata else None
+                metadata["expected_judgments"] = count * metadata.get("repeats", 2)
             configs = list(row["_configs"].values())
             for field in ("model", "repeats"):
                 if len({c.get(field, 2) for c in configs}) > 1:
@@ -214,19 +227,113 @@ def _conflict_reviews(root, row):
             continue
         try:
             document = _json(path)
-            records = document if isinstance(document, list) else document.get("conflicts", [document])
-            for record in records:
+            if isinstance(document, dict):
+                records = document.get("conflicts", document.get("items", [document]))
+            else:
+                records = document
+            if not isinstance(records, list):
+                raise ValueError("conflict records must be a list")
+        except INPUT_ERRORS as error:
+            row["quality_notes"].append({"status": "invalid", "source_file": str(path), "reason": str(error)})
+            continue
+        for index, record in enumerate(records):
+            try:
                 if not isinstance(record, dict) or not record.get("atom_id"):
                     raise ValueError("conflict record requires atom_id")
                 if (record.get("task", row["task"]) != row["task"] or
                         record.get("variant", row["variant"]) != row["variant"] or
+                        record.get("checkpoint", row.get("_plan", {}).get("checkpoint")) != row.get("_plan", {}).get("checkpoint") or
                         record["atom_id"] not in row["_planned"]):
                     continue
+                status = record.get("review_status", record.get("status"))
+                if status is not None and not isinstance(status, str):
+                    raise ValueError("conflict status must be text")
+                verdict = record.get("review_verdict")
+                if verdict is not None and (not isinstance(verdict, str) or verdict not in {"PASS", "FAIL", "UNKNOWN"}):
+                    raise ValueError("conflict review_verdict must be PASS, FAIL or UNKNOWN")
                 reviews.append({**record, "source_file": str(path),
-                    "open": record.get("review_status") not in {"RESOLVED", "CLOSED"}})
-        except INPUT_ERRORS as error:
-            row["errors"].append(f"conflict review {path}: {error}")
+                    "review_status": status, "open_issue": record.get("open_issue", record.get("reason")),
+                    "open": status not in {"RESOLVED", "CLOSED"}})
+            except INPUT_ERRORS as error:
+                row["quality_notes"].append({"status": "invalid", "source_file": str(path),
+                                             "record_index": index, "reason": str(error)})
     return reviews
+
+
+def _reported_atoms(row, merged):
+    observed = {atom["atom_id"]: atom for atom in (merged or {}).get("merged_atoms", [])}
+    atoms = []
+    for aid, planned in row["_planned"].items():
+        saved = observed.get(aid, {})
+        names = _required_channels(planned)
+        judged = saved.get("judgments_completed", False)
+        atom = {"atom_id": aid, "route": planned["route"], "verdict": saved.get("verdict", "UNKNOWN"),
+                "judgments_completed": judged, "processing_completed": judged,
+                "raw_verdicts_by_channel": saved.get("raw_verdicts_by_channel", {}),
+                "expected_judgments": sum(row["channels"][name].get("repeats", 2) for name in names),
+                "stable": saved.get("all_state_agreement") if judged else None,
+                "reasoning": saved.get("reasoning", "Required repeated judgments are missing or failed.")}
+        # A recorded capability limit is a completed disposition, not a judge vote.
+        # Invalid contracts and unresolved legacy atoms still need repair.
+        if (planned["route"] == "runtime_unsupported" and not planned["errors"]
+                and not planned.get("unresolved_reason")
+                and (set(planned["selected_evidence"]) & {"geometry", "audio", "video"}
+                     or planned["claim_type"] in {"exact_geometry", "audio_behavior"})):
+            disposition = {"kind": "capability_unavailable", "specification_sha256": row["_spec_sha"],
+                           "evaluation_plan_sha256": row["_plan_sha"], "atom_id": aid,
+                           "route": planned["route"], "selected_evidence": planned["selected_evidence"],
+                           "claim_type": planned["claim_type"]}
+            disposition["sha256"] = canonical_hash(disposition)
+            atom.update(processing_completed=True, disposition=disposition,
+                        reasoning="Required evidence capability is unavailable; no judge verdict was fabricated.")
+        atoms.append(atom)
+    return atoms
+
+
+def _scoring_summary(row):
+    statuses = {atom["atom_id"]: atom["verdict"] for atom in row["atoms"]}
+    exclusions = []
+    for review in row["conflict_reviews"]:
+        aid = review["atom_id"]
+        verdict = statuses[aid]
+        mismatch = review.get("review_verdict") in {"PASS", "FAIL", "UNKNOWN"} and review["review_verdict"] != verdict
+        if verdict != "UNKNOWN" and (review["open"] or mismatch):
+            exclusions.append({"atom_id": aid, "original_verdict": verdict, "score_verdict": "UNKNOWN",
+                               "reason": review})
+            statuses[aid] = "UNKNOWN"
+    row["score_exclusions"] = exclusions
+    row["scoring_verdict_counts"] = {v: sum(value == v for value in statuses.values()) for v in ("PASS", "FAIL", "UNKNOWN")}
+    row["usable_signal"] = any(value in {"PASS", "FAIL"} for value in statuses.values())
+    if "_spec" not in row:
+        return
+    spec = row["_spec"]
+    scope = row["scope"]
+    parent_authorized = (scope.get("parent_score_authorized") is not False
+                         and scope.get("complete_parent") is not False
+                         and scope.get("kind") != "diagnostic_atom_subset")
+    if not parent_authorized:
+        row["scoring"] = {"scope": scope, "parent_score_authorized": False,
+                          "score_scope": scope.get("kind"), "parents": [], "scoped_parent_scores": [],
+                          "score": None, "score_lower": None, "score_upper": None,
+                          "score_exact": False, "score_scope_complete": False,
+                          "reason": "The declared atom subset does not authorize parent scoring."}
+        return
+    declared_only = "rubrics" not in (spec.get("input") or {})
+    if declared_only:
+        # Legacy diagnostic archives do not declare a formal original inventory.
+        # Use their detailed inventory only for a clearly labelled report interval.
+        spec = {**spec, "input": {**(spec.get("input") or {}), "rubrics": [
+            {"id": p["criterion_id"], "weight": p.get("weight", 1)} for p in spec["detailed_rubrics"]["rubrics"]]}}
+    try:
+        row["scoring"] = _parent_scores(spec, {
+            "statuses": statuses, "cases": [{"atom_id": a["atom_id"], "judgment_completed": a["judgments_completed"]}
+                                          for a in row["atoms"]]},
+            {a["atom_id"] for a in row["atoms"] if a["processing_completed"]})
+        if declared_only:
+            row["scoring"]["score_scope"] = "declared_detailed_rubrics"
+        row["scoring"].update(scope=scope, parent_score_authorized=True)
+    except INPUT_ERRORS as error:
+        row["errors"].append(f"parent scoring: {error}")
 
 
 def _archive_interrupted_channel(root, task, variant, channel, config):
@@ -322,20 +429,24 @@ def quality_report(root):
                 row["errors"].append(f"merge verification: {error}")
         validation = _validate_archived(row, channels, merged)
         metrics = validation["tasks"][row["task"]] if validation else {}
-        atoms = merged["merged_atoms"] if merged else []
+        atoms = _reported_atoms(row, merged)
         total, complete = metrics.get("expected_atoms", 0), metrics.get("completed_atoms", 0)
         counts = {v: metrics.get("atom_counts", {}).get(v, 0) for v in ("PASS", "FAIL", "UNKNOWN")}
         unsupported = metrics.get("unsupported_atoms", 0)
-        row.update(status="REVIEW_REQUIRED" if row["errors"] or complete != total or counts["UNKNOWN"] else "DIAGNOSTIC_COMPLETE",
-                   atom_count=total, completed_atoms=complete, missing_atoms=metrics.get("unjudged_atoms", 0),
+        processed = sum(a["processing_completed"] for a in atoms)
+        missing_parents = row.get("missing_decomposition_parent_ids", [])
+        row.update(atom_count=total, completed_atoms=complete, processed_atoms=processed,
+                   missing_atoms=sum(not a["processing_completed"] for a in atoms),
                    unsupported_atoms=unsupported, verdict_counts=counts,
+                   capability_unavailable_atoms=sum("disposition" in a for a in atoms),
+                   processing_completed=bool(atoms) and processed == len(atoms) and not missing_parents,
+                   judgment_completed=bool(atoms) and all(a["judgments_completed"] for a in atoms) and not missing_parents,
                    evidence_coverage=metrics.get("evidence_coverage"),
                    raw_stability={"stable_atoms": metrics.get("stable_atoms", 0), "completed_atoms": complete,
                                   "rate": metrics.get("stability"),
                                   "definitive_atoms": metrics.get("definitive_repeat_atoms", 0),
                                   "definitive_rate": metrics.get("definitive_stability")},
-                   admission_status="diagnostic", formal_ranking=False,
-                   atoms=[{k: a[k] for k in ("atom_id", "verdict", "route", "judgments_completed", "raw_verdicts_by_channel", "reasoning")} for a in atoms])
+                   admission_status="diagnostic", formal_ranking=False, atoms=atoms, quality_notes=[])
         for name, metadata in row["channels"].items():
             quality = validation["channels"][name] if validation else {}
             metadata.update(expected_judgments=quality.get("expected_judgments", 0),
@@ -349,25 +460,30 @@ def quality_report(root):
                         "repair_assisted_repeats", "repair_assisted_atoms", "provenance_statuses"):
                 metadata[key] = quality.get(key)
         row["resume_archives"] = _resume_archives(root, row)
-        row["execution_status"] = row["status"]
         row["conflict_reviews"] = _conflict_reviews(root, row)
+        _scoring_summary(row)
         open_reviews = [review for review in row["conflict_reviews"] if review["open"]]
         row["independent_review_status"] = "OPEN" if open_reviews else "NO_OPEN_ISSUES_RECORDED"
-        if open_reviews or row["errors"]:
-            row["status"] = "REVIEW_REQUIRED"
+        row["execution_status"] = "DIAGNOSTIC_COMPLETE" if row["processing_completed"] and not row["errors"] else "INCOMPLETE"
+        row["status"] = ("REVIEW_REQUIRED" if row["execution_status"] == "INCOMPLETE" else
+                         "DIAGNOSTIC_COMPLETE" if row["usable_signal"] else "INCONCLUSIVE")
         actions = []
         for review in open_reviews:
             actions.append(f"复核 {review['atom_id']} ({review.get('review_status', 'MISSING_STATUS')})："
-                           f"{review.get('open_issue', '补齐独立复核证据')}；保留原判词，未决前不得认证正对照或准出。")
+                           f"{review.get('open_issue') or '补齐独立复核证据'}；保留原判词，争议项计分效果隔离为UNKNOWN。")
         if row["errors"]:
             actions.append("修复列出的文件/身份问题；只补缺评，身份变化须使用新输出目录。")
         if row["missing_atoms"]:
-            actions.append("补齐所需通道的独立重复判词；缺评不计入稳定性。")
+            actions.append("补齐所需通道的独立重复判词，或修复无效评分契约；缺评不计入稳定性。")
+        if missing_parents:
+            actions.append(f"以下父项尚无可评子项：{', '.join(missing_parents)}；已完成的其他原子保留，补拆分后继续。")
         if unsupported:
-            actions.append("隔离不支持的证据，补通道或修订评分点后重新验证。")
+            actions.append("不支持的证据保留能力缺口记录与原分母；只有需要该项信号时才补通道或修订评分点。")
         if counts["UNKNOWN"]:
             actions.append("按原子检查触发、分支、观察窗口和判词翻转；补证或复核，UNKNOWN不折算FAIL。")
-        actions.append("完成语义覆盖审核、冲突复核、正负对照和正式证据准入；诊断完成不代表整题READY。")
+        if row["quality_notes"]:
+            actions.append("附加质量材料存在格式问题，详见quality_notes；修复材料后可重新生成报告。")
+        actions.append("正式准出状态见独立release_checks；日常诊断完成与正式计分资格分别报告。")
         row["next_actions"] = actions
     release_checks = []
     locations = {root, *(root / row["task"] for row in rows), *(root / row["task"] / row["variant"] for row in rows)}
@@ -382,7 +498,12 @@ def quality_report(root):
                                          "scope", "verified_checkpoints"}}})
     report = {"schema": "judge-quality-pilot-status/v1", "root": str(root), "remote_calls": 0,
               "status": "REVIEW_REQUIRED" if errors or any(row["status"] == "REVIEW_REQUIRED" for row in rows)
-                        or any(release["status"] != "READY" for release in release_checks) else "DIAGNOSTIC_COMPLETE",
+                        else "DIAGNOSTIC_COMPLETE" if any(row["usable_signal"] for row in rows) else "INCONCLUSIVE",
+              "execution_status": "DIAGNOSTIC_COMPLETE" if not errors and rows and all(
+                  row["execution_status"] == "DIAGNOSTIC_COMPLETE" for row in rows) else "INCOMPLETE",
+              "processing_completed": bool(rows) and not errors and all(row["processing_completed"] for row in rows),
+              "judgment_completed": bool(rows) and not errors and all(row["judgment_completed"] for row in rows),
+              "usable_signal": any(row["usable_signal"] for row in rows),
               "formal_ranking": False, "admission_status": "diagnostic", "errors": errors,
               "coverage_definition": "(PASS + FAIL) / selected atoms; UNKNOWN remains separate; not semantic requirement coverage",
               "stability_definition": "agreement of saved raw repeats among completed atoms; missing repeats excluded, no majority vote",
@@ -392,12 +513,12 @@ def quality_report(root):
     write_json(root / "quality-status.json", report)
     lines = ["# 评估试点状态", "", "本报告离线重核验现有判词，未启动远程调用。诊断结果不能自动获得正式计分资格。", "",
              "证据覆盖＝(PASS + FAIL) / 本次所选原子；UNKNOWN单列。不是题面语义覆盖率。最终一致率仅统计有调用凭证且已完成的重复判词；首次响应与修复次数另列。", "",
-             "| 题目 / 变体 | 完成原子 | 覆盖 | 最终一致率 | PASS / FAIL / UNKNOWN | 缺评 / 不支持 | 执行 / 独立复核 | 状态 |",
+             "| 题目 / 变体 | 处理 / 实际判分 / 总原子 | 覆盖 | 最终一致率 | 原始 PASS / FAIL / UNKNOWN | 缺评 / 不支持 | 执行 / 独立复核 | 状态 |",
              "|---|---:|---:|---:|---:|---:|---|---|"]
     percent = lambda value: "—" if value is None else f"{value:.1%}"
     for row in rows:
         counts = row["verdict_counts"]
-        lines.append(f"| {row['task']} / {row['variant']} | {row['completed_atoms']}/{row['atom_count']} | {percent(row['evidence_coverage'])} | {percent(row['raw_stability']['rate'])} | {counts['PASS']} / {counts['FAIL']} / {counts['UNKNOWN']} | {row['missing_atoms']} / {row['unsupported_atoms']} | {row['execution_status']} / {row['independent_review_status']} | {row['status']} |")
+        lines.append(f"| {row['task']} / {row['variant']} | {row['processed_atoms']} / {row['completed_atoms']} / {row['atom_count']} | {percent(row['evidence_coverage'])} | {percent(row['raw_stability']['rate'])} | {counts['PASS']} / {counts['FAIL']} / {counts['UNKNOWN']} | {row['missing_atoms']} / {row['unsupported_atoms']} | {row['execution_status']} / {row['independent_review_status']} | {row['status']} |")
     for row in rows:
         lines.extend(["", f"## {row['task']} / {row['variant']}", ""])
         for name, c in row["channels"].items():
@@ -408,6 +529,12 @@ def quality_report(root):
                          f"修复后接受 {c['repair_assisted_repeats']} 份。")
         lines.extend(f"- 续跑前归档（{archive['channel']}）：{archive['archive_directory']}；哈希索引 {archive['manifest']}。" for archive in row["resume_archives"])
         lines.extend(f"- 独立复核：{review['atom_id']} / {review.get('review_status', 'MISSING_STATUS')}；来源 {review['source_file']}。" for review in row["conflict_reviews"])
+        lines.extend(f"- 质量材料：{note['source_file']} / {note['reason']}。" for note in row["quality_notes"])
+        lines.extend(f"- 计分隔离：{item['atom_id']} 原始{item['original_verdict']}保留，计分UNKNOWN。" for item in row["score_exclusions"])
+        if "scoring" in row:
+            score = row["scoring"]
+            lines.append(f"- 父项得分区间：{percent(score['score_lower'])}–{percent(score['score_upper'])}；"
+                         f"确定得分：{percent(score['score'])}；范围：{score['score_scope']}。")
         lines.extend(f"- {error}" for error in row["errors"])
         lines.extend(f"- 下一步：{action}" for action in row["next_actions"])
     lines.extend(["", "## 正式准出核验", ""])
@@ -435,36 +562,38 @@ def run(root):
 def _run_channels(root):
     rows = []
     preserve_summary = (root / "judgment-summary.json").exists()
+    contexts, errors = _inspect(root)
+    if errors or any(row["errors"] for row in contexts):
+        raise ValueError("Pilot inputs changed after preflight")
     # Sequential channels and variants share a maximum of two live requests.
-    for task_dir in sorted(p for p in root.iterdir() if p.is_dir() and (p / "specification.json").exists()):
-        for variant in sorted(p for p in task_dir.iterdir() if p.is_dir() and (p / "runtime-config.json").exists()):
-            started = time.monotonic()
-            channels = {}
-            for channel, invoke in (("static", evaluate_round), ("visual", evaluate_visual), ("runtime", evaluate_runtime)):
-                config = json.loads((variant / f"{channel}-config.json").read_text())
-                workers = config.setdefault("workers", 2)
-                if type(workers) is not int or not 1 <= workers <= 2:
-                    raise ValueError("Pilot workers must be an integer from one to two")
-                with output_lock(config["output"]):
-                    _archive_interrupted_channel(root, task_dir.name, variant.name, channel, config)
-                    result = invoke(config)
-                channels[channel] = read_channel(Path(config["output"]) / "result.json")
-                print(json.dumps({"task": task_dir.name, "variant": variant.name, "channel": channel,
-                                  "atoms": result.get("atom_count"), "verdict_counts": result.get("verdict_counts")}), flush=True)
-            spec_raw = (task_dir / "specification.json").read_bytes()
-            plan_raw = (task_dir / "evaluation-plan.json").read_bytes()
-            merged = merge_round(json.loads(spec_raw), **channels, plan=json.loads(plan_raw),
-                                 plan_sha256=hashlib.sha256(plan_raw).hexdigest(),
-                                 specification_sha256=hashlib.sha256(spec_raw).hexdigest())
+    for row in contexts:
+        variant = root / row["task"] / row["variant"]
+        started = time.monotonic()
+        channels = {name: None for name in CHANNELS}
+        for channel, invoke in (("static", evaluate_round), ("visual", evaluate_visual), ("runtime", evaluate_runtime)):
+            if channel not in row["_configs"]:
+                continue
+            config = row["_configs"][channel]
+            with output_lock(config["output"]):
+                _archive_interrupted_channel(root, row["task"], row["variant"], channel, config)
+                result = invoke(config)
+            channels[channel] = read_channel(Path(config["output"]) / "result.json")
+            print(json.dumps({"task": row["task"], "variant": row["variant"], "channel": channel,
+                              "atoms": result.get("atom_count"), "verdict_counts": result.get("verdict_counts")}), flush=True)
+        merged = None
+        if any(channels.values()):
+            merged = merge_round(row["_spec"], **channels, plan=row["_plan"],
+                                 plan_sha256=row["_plan_sha"], specification_sha256=row["_spec_sha"])
             if not (variant / "merged.json").exists():
                 write_json(variant / "merged.json", merged)
-            rows.append({"task": task_dir.name, "variant": variant.name,
-                         "elapsed_seconds": round(time.monotonic() - started, 2),
-                         "stability": merged["stability"], "definitive_stability": merged["definitive_stability"],
-                         "atoms": [{"id": row["atom_id"], "verdict": row["verdict"],
-                                    "raw": row["raw_verdicts_by_channel"]} for row in merged["merged_atoms"]]})
-            if not preserve_summary:
-                write_json(root / "judgment-summary.json", {"formal_ranking": False, "rows": rows})
+        rows.append({"task": row["task"], "variant": row["variant"],
+                     "elapsed_seconds": round(time.monotonic() - started, 2),
+                     "stability": (merged or {}).get("stability"),
+                     "definitive_stability": (merged or {}).get("definitive_stability"),
+                     "atoms": [{"id": atom["atom_id"], "verdict": atom["verdict"],
+                                "raw": atom["raw_verdicts_by_channel"]} for atom in _reported_atoms(row, merged)]})
+        if not preserve_summary:
+            write_json(root / "judgment-summary.json", {"formal_ranking": False, "rows": rows})
     return rows
 
 
@@ -483,7 +612,7 @@ def main(argv=None):
     if args.report_only:
         report = quality_report(root)
         print(json.dumps(report, ensure_ascii=False, indent=2))
-        return 1 if report["errors"] or any(row["errors"] for row in report["rows"]) else 0
+        return 0 if report["execution_status"] == "DIAGNOSTIC_COMPLETE" else 1
     run(root)
     return 0
 

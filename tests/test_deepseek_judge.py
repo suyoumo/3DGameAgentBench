@@ -263,3 +263,139 @@ def test_payment_required_is_quota_failure(tmp_path, monkeypatch):
     with pytest.raises(JudgeUnmeasurable) as error:
         invoke_deepseek_json(tmp_path, "Return JSON", "judgment", "deepseek-flash", 30, [])
     assert error.value.kind == "quota"
+
+
+@pytest.mark.parametrize("retry_after,delay", [
+    ("3", 3), ("120", 60), ("-10", 0), ("invalid", 2),
+    ("nan", 2), ("inf", 2), (None, 2),
+])
+def test_temporary_http_429_wait_is_bounded_and_remains_a_failed_invocation(
+        tmp_path, monkeypatch, retry_after, delay):
+    monkeypatch.setenv("JUDGE_API_KEY", "offline-secret")
+    monkeypatch.setenv("JUDGE_USE_CURL", "0")
+    waits = []
+    monkeypatch.setattr("time.sleep", waits.append)
+    headers = {} if retry_after is None else {"Retry-After": retry_after}
+    raw = b'{"error":{"message":"Too many requests; rate limit exceeded"}}'
+
+    def limited(*args, **kwargs):
+        raise urllib.error.HTTPError("https://example.invalid", 429, "limited", headers, io.BytesIO(raw))
+
+    monkeypatch.setattr("urllib.request.urlopen", limited)
+    with pytest.raises(JudgeUnmeasurable) as caught:
+        invoke_deepseek_json(tmp_path, "Return JSON", "judgment", "step-5-preview", 30, [])
+    assert caught.value.kind == "rate_limit" and caught.value.retryable
+    assert waits == ([delay] if delay else [])
+    process = json.loads((tmp_path / "judgment-process.json").read_text())
+    assert process["status"] == "failed"
+    assert process["error_kind"] == "rate_limit"
+    assert process["retryable"] is True and process["retry_delay_seconds"] == delay
+    assert (tmp_path / process["invocation"] / "response-wire.bin").read_bytes() == raw
+    assert not list(tmp_path.rglob("accepted.json"))
+
+
+def test_retry_after_http_date_and_invalid_date_have_bounded_delays():
+    from datetime import datetime, timezone
+    from app.services.deepseek_judge import _retry_after_seconds
+
+    now = datetime(2026, 11, 8, 12, 0, 0, tzinfo=timezone.utc)
+    assert _retry_after_seconds({"retry-after": "Sun, 08 Nov 2026 12:00:25 GMT"}, now=now) == 25
+    assert _retry_after_seconds({"retry-after": "Sun, 08 Nov 2026 12:30:00 GMT"}, now=now) == 60
+    assert _retry_after_seconds({"retry-after": "Sun, 08 Nov 2026 11:59:00 GMT"}, now=now) == 0
+    assert _retry_after_seconds({"retry-after": "not a date"}, now=now) == 2
+
+
+def test_curl_http_429_with_unrecognized_body_uses_shared_retry_and_records(tmp_path, monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("JUDGE_API_KEY", "offline-secret")
+    monkeypatch.setenv("JUDGE_USE_CURL", "1")
+    waits = []
+    monkeypatch.setattr("time.sleep", waits.append)
+    raw = b'{"error":{"message":"slow down"}}'
+
+    def call(command, **kwargs):
+        Path(command[command.index("--dump-header") + 1]).write_text("HTTP/2 429\nRetry-After: 4\n")
+        return SimpleNamespace(returncode=0, stderr=b"", stdout=raw + b"\n429")
+
+    monkeypatch.setattr("subprocess.run", call)
+    with pytest.raises(JudgeUnmeasurable) as caught:
+        invoke_deepseek_json(tmp_path, "Return JSON", "judgment", "step-5-preview", 30, [])
+    assert caught.value.kind == "rate_limit" and caught.value.retryable
+    assert waits == [4]
+    process = json.loads((tmp_path / "judgment-process.json").read_text())
+    assert process["status"] == "failed" and process["http_status"] == 429
+    assert process["retry_delay_seconds"] == 4
+    assert (tmp_path / process["invocation"] / "response-wire.bin").read_bytes() == raw
+
+
+@pytest.mark.parametrize("status,body,kind", [
+    (401, b'{"message":"invalid API key"}', "auth"),
+    (402, b'{"message":"Payment required"}', "quota"),
+    (429, b'{"error":{"type":"insufficient_quota","message":"insufficient balance"}}', "quota"),
+])
+def test_auth_and_exhausted_balance_never_wait_or_become_retryable(tmp_path, monkeypatch, status, body, kind):
+    monkeypatch.setenv("JUDGE_API_KEY", "offline-secret")
+    monkeypatch.setenv("JUDGE_USE_CURL", "0")
+    waits = []
+    monkeypatch.setattr("time.sleep", waits.append)
+
+    def rejected(*args, **kwargs):
+        raise urllib.error.HTTPError("https://example.invalid", status, "rejected",
+                                     {"Retry-After": "30"}, io.BytesIO(body))
+
+    monkeypatch.setattr("urllib.request.urlopen", rejected)
+    with pytest.raises(JudgeUnmeasurable) as caught:
+        invoke_deepseek_json(tmp_path, "Return JSON", "judgment", "step-5-preview", 30, [])
+    assert caught.value.kind == kind and not caught.value.retryable
+    assert waits == []
+    process = json.loads((tmp_path / "judgment-process.json").read_text())
+    assert process["status"] == "failed" and process["retryable"] is False
+    assert "retry_delay_seconds" not in process
+
+
+@pytest.mark.parametrize("recover", [True, False])
+def test_static_writer_retries_rate_limit_without_counting_failed_calls_as_repeats(tmp_path, monkeypatch, recover):
+    from scripts.static_evidence_judge import evaluate_round
+    from scripts.merge_evidence_scores import read_channel
+
+    monkeypatch.setenv("JUDGE_API_KEY", "offline-secret")
+    monkeypatch.setenv("JUDGE_BASE_URL", "https://example.invalid/v1")
+    monkeypatch.setenv("JUDGE_USE_CURL", "0")
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "index.html").write_text("const value = 42;")
+    spec = {"detailed_rubrics": {"rubrics": [
+        {"criterion_id": "C1", "original_text": "value is defined", "weight": 1, "unresolved": [],
+         "atoms": [{"id": "a1", "contract": {"evidence": [{"kind": "code"}]}}]}]}}
+    specification = tmp_path / "spec.json"
+    specification.write_text(json.dumps(spec))
+    calls, waits = [], []
+    monkeypatch.setattr("time.sleep", waits.append)
+
+    def respond(request, timeout):
+        calls.append(request)
+        if not recover or len(calls) == 1:
+            raise urllib.error.HTTPError("https://example.invalid", 429, "limited",
+                                         {"Retry-After": "5"}, io.BytesIO(b"Too many requests"))
+        answer = {"verdicts": [{"atom_id": "a1", "verdict": "PASS",
+                               "evidence_kind": "code_static", "source_quote": "const value = 42;"}]}
+        return Response({"id": f"offline-{len(calls)}", "model": "step-5-preview",
+                         "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(answer)}}]})
+
+    monkeypatch.setattr("urllib.request.urlopen", respond)
+    output = tmp_path / "out"
+    evaluate_round({"task": "T1", "checkpoint": 1, "model": "opus", "judge_model": "step-5-preview",
+                    "source": str(source), "specification": str(specification), "output": str(output),
+                    "repeats": 2, "workers": 1, "max_attempts": 2})
+    result = read_channel(output / "result.json")
+    assert len(calls) == (3 if recover else 4)
+    assert waits == [5] * (1 if recover else 4)
+    assert result["successful_judgments"] == (2 if recover else 0)
+    assert result["missing_judgments"] == (0 if recover else 2)
+    assert result["repair_assisted_repeats"] == (1 if recover else 0)
+    assert result["first_attempt_valid_judgments"] == (1 if recover else 0)
+    assert result["stability"] == (1 if recover else None)
+    processes = [json.loads(path.read_text()) for path in output.glob("repeat-*/chunk-*/invocations/*/process.json")]
+    assert sum(process["status"] == "failed" for process in processes) == (1 if recover else 4)

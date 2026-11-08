@@ -122,7 +122,7 @@ def test_runtime_atom_scope_crops_prompt_images_and_cache(tmp_path):
     specification.write_bytes(raw)
     evidence_dir = tmp_path / "evidence"
     (evidence_dir / "screenshots").mkdir(parents=True)
-    labels = ["file-title", "started", "action-01", "action-02", "reset"]
+    labels = ["file-title", "started", "action-01", "action-02", "action-03", "reset"]
     for label in labels:
         (evidence_dir / "screenshots" / f"{label}.jpg").write_bytes(b"image")
     evidence = {"snapshots": [{"label": label, "path": f"{label}.jpg", "state": {"hp": 100}}
@@ -146,14 +146,14 @@ def test_runtime_atom_scope_crops_prompt_images_and_cache(tmp_path):
         calls.append({"labels": [row["label"] for row in payload["evidence"]["snapshots"]],
                       "images": images})
         (work / "judgment-process.json").write_text('{"status":"completed"}')
-        return observation(label="action-02", reasoning="observed")
+        return observation(label="action-03", reasoning="observed")
 
     config = {"task": "T001", "checkpoint": 1, "model": "opus5.5",
               "specification": str(specification), "evidence_dir": str(evidence_dir),
               "output": str(output), "action_plan": str(action_plan),
               "scope_evidence_by_atom": True, "repeats": 2, "workers": 1}
     result = evaluate_runtime(config, model_call=model)
-    expected_labels = ["file-title", "started", "action-01", "action-02", "reset"]
+    expected_labels = ["file-title", "started", "action-02", "action-03", "reset"]
     assert calls == [{"labels": expected_labels,
                       "images": [evidence_dir / "screenshots" / f"{label}.jpg"
                                  for label in expected_labels]}] * 2

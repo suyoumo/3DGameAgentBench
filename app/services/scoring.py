@@ -72,9 +72,10 @@ _INFRA_PATTERNS: list[tuple[str, str]] = [
     ("auth", r"not logged in|please run\s*/login|unauthorized|invalid api ?key|authentication failed"
              r"|api key (not found|missing|invalid)|please (log ?in|login)|401 (unauthorized|error)"
              r"|http 401|未登录|请先登录"),
-    ("quota", r"rate ?limit(ed|ing|s)?\b|quota exceeded|insufficient balance|out of credits"
-              r"|too many requests|429 (too many|error)|http 429|额度(不足|用尽)|配额(不足|超限)"
-              r"|credit usage limit|upgrade your subscription|reached your .{0,20}limit"),
+    ("quota", r"quota exceeded|insufficient balance|out of credits|insufficient[_ ]quota"
+              r"|exceeded your (?:current )?quota|额度(不足|用尽)|配额(不足|超限)"),
+    ("rate_limit", r"rate[ _-]?limit(ed|ing|s)?(?:\b|_)|too many requests|429 (too many|error)|http 429"),
+    ("quota", r"credit usage limit|upgrade your subscription|reached your .{0,20}limit"),
     ("stream_idle", r"model stream idle timeout|ModelStreamIdleTimeoutError|ETIMEDOUT"
                     r"|first payload timeout|idle timeout waiting for SSE"),
     ("service", r"custom model service error|service error|internal server error|500 internal"

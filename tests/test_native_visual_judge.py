@@ -143,7 +143,7 @@ def test_atom_scoped_evidence_crops_prompt_images_and_binds_cache(tmp_path):
     raw = json.dumps(document).encode()
     specification = tmp_path / "spec.json"
     specification.write_bytes(raw)
-    labels = ["file-title", "started", "action-01", "action-02", "action-03", "reset"]
+    labels = ["file-title", "started", "action-01", "action-02", "action-03", "action-04", "reset"]
     output = tmp_path / "out"
     (output / "screenshots").mkdir(parents=True)
     for label in labels:
@@ -179,7 +179,7 @@ def test_atom_scoped_evidence_crops_prompt_images_and_binds_cache(tmp_path):
               "repeats": 2, "workers": 1}
     first = evaluate_visual(config, model_call=model)
     rows = {row["atom_id"]: row for row in first["atoms"]}
-    assert calls[0]["labels"] == ["file-title", "started", "action-01", "action-02", "reset"]
+    assert calls[0]["labels"] == ["file-title", "started", "action-02", "action-03", "reset"]
     assert calls[2]["labels"] == ["file-title", "started", "reset"]
     for call in calls:
         assert call["images"] == [output / "screenshots" / f"{label}.jpg" for label in call["labels"]]
@@ -201,7 +201,7 @@ def test_atom_scoped_evidence_crops_prompt_images_and_binds_cache(tmp_path):
     changed_scope = changed["atoms"][0]["evidence_scope"]
     assert changed_scope["scope_sha256"] != first_scope
     assert changed_scope["snapshot_labels"] == [
-        "file-title", "started", "action-02", "action-03", "reset"]
+        "file-title", "started", "action-03", "action-04", "reset"]
     assert len(json.loads((output / "evidence.json").read_text())["snapshots"]) == len(labels)
 
 

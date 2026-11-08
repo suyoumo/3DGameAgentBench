@@ -1,4 +1,5 @@
 from app.services.scoring import JudgeUnmeasurable, detect_infra_failure
+import pytest
 
 
 PLUGIN_WARNING = (
@@ -28,3 +29,22 @@ def test_gateway_html_403_is_a_non_retryable_denial_not_bad_adapter_or_quota():
     assert failure[0] == 'access_denied'
     assert not JudgeUnmeasurable(*failure).retryable
     assert detect_infra_failure('inspect source line 403; forbidden moves are rejected') is None
+
+
+@pytest.mark.parametrize("message,kind,retryable", [
+    ("rate limit exceeded; retry after 30 seconds", "rate_limit", True),
+    ("You reached your rate limit", "rate_limit", True),
+    ("rate_limit_exceeded", "rate_limit", True),
+    ("Too many requests", "rate_limit", True),
+    ("HTTP 429 from inference provider", "rate_limit", True),
+    ("quota exceeded", "quota", False),
+    ("insufficient balance", "quota", False),
+    ("insufficient_quota", "quota", False),
+    ("HTTP 429 rate limit error: insufficient_quota", "quota", False),
+    ("You exceeded your current quota; check billing details", "quota", False),
+    ("HTTP 401 unauthorized", "auth", False),
+])
+def test_temporary_rate_limit_is_distinct_from_exhausted_quota(message, kind, retryable):
+    failure = detect_infra_failure(message)
+    assert failure and failure[0] == kind
+    assert JudgeUnmeasurable(*failure).retryable is retryable
