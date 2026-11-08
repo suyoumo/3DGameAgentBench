@@ -809,3 +809,114 @@ def test_browser_samples_real_state_during_hold_without_inventing_frames(tmp_pat
     assert row["samples"][-1]["state"]["count"] > row["samples"][0]["state"]["count"]
     assert row["events"][-1]["state"]["down"] is False
     assert all("screenshot" not in sample for sample in row["samples"])
+
+
+def temporal_context_case():
+    spec = specification()
+    atom = spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]
+    atom["template"]["temporal_mode"] = "sequence"
+    atom["contract"]["evidence"].append({
+        "kind": "image", "requirement": "Original rendering in the observation window",
+        "temporal_role": "context"})
+    plan = candidate(spec)
+    plan["scenarios"][0]["actions"].append({"kind": "wait", "ms": 100})
+    runtime = records()
+    runtime[0]["events"][1]["state"] = {"count": 0}
+    runtime[0]["events"].append({"stage": "action", "t_ms": 200,
+        "state": {"count": 1}, "screenshot": "screenshots/later.png"})
+    raw = verdict(spec)
+    check = raw["scenarios"][0]["checks"][0]
+    check["evidence_refs"] = [{"kind": "state", "event_index": 1},
+        {"kind": "state", "event_index": 2}, {"kind": "image", "event_index": 2}]
+    check["temporal_evidence"] = {"basis": "sampled_state",
+        "reasoning": "The two timed native state observations show the count change; the image supplies context."}
+    return spec, Plan.model_validate(plan), runtime, raw
+
+
+@pytest.mark.parametrize("role", [None, "proof", "context"])
+def test_only_explicit_context_image_allows_sampled_state_temporal_proof(role):
+    spec, plan, runtime, raw = temporal_context_case()
+    entry = spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]["contract"]["evidence"][1]
+    if role is None:
+        entry.pop("temporal_role")
+    else:
+        entry["temporal_role"] = role
+    if role == "context":
+        result = aggregate_atomic(plan, raw, criteria(spec), spec, runtime)[0]
+        assert result["scene_status"] == "PASS"
+        assert result["diagnostics"][0]["temporal_evidence"]["basis"] == "sampled_state"
+    else:
+        with pytest.raises(InvalidAttempt, match="requires rendered_sequence"):
+            aggregate_atomic(plan, raw, criteria(spec), spec, runtime)
+
+
+def test_context_image_remains_mandatory_and_state_samples_remain_required():
+    spec, plan, runtime, raw = temporal_context_case()
+    refs = raw["scenarios"][0]["checks"][0]["evidence_refs"]
+    image = refs.pop()
+    with pytest.raises(InvalidAttempt, match="Image/video obligations require rendered"):
+        aggregate_atomic(plan, raw, criteria(spec), spec, runtime)
+    refs.append(image)
+    refs.pop(0)
+    with pytest.raises(InvalidAttempt, match="two distinct timed actual state"):
+        aggregate_atomic(plan, raw, criteria(spec), spec, runtime)
+
+
+@pytest.mark.parametrize("common_role,branch_roles,selected", [
+    ("context", ["proof", "context"], 0),
+    ("proof", ["context", "context"], 1),
+    ("context", ["proof", "context"], 1),
+])
+def test_temporal_roles_cannot_drop_common_proof_or_import_unselected_branch(common_role, branch_roles, selected):
+    spec, plan, runtime, raw = temporal_context_case()
+    contract = spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]["contract"]
+    contract["evidence"][1]["temporal_role"] = common_role
+    contract["evidence_any_of"] = [[{"kind": "image", "requirement": "Rendered requirement",
+                                    "temporal_role": role}] for role in branch_roles]
+    raw["scenarios"][0]["checks"][0]["evidence_route"] = selected
+    if common_role == "context" and branch_roles[selected] == "context":
+        assert aggregate_atomic(plan, raw, criteria(spec), spec, runtime)[0]["scene_status"] == "PASS"
+    else:
+        with pytest.raises(InvalidAttempt, match="requires rendered_sequence"):
+            aggregate_atomic(plan, raw, criteria(spec), spec, runtime)
+
+
+def test_judge_response_cannot_relabel_a_frozen_image_as_temporal_context():
+    spec, plan, runtime, raw = temporal_context_case()
+    spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]["contract"]["evidence"][1].pop("temporal_role")
+    check = raw["scenarios"][0]["checks"][0]
+    check["temporal_role"] = "context"
+    check["temporal_evidence"]["image_role"] = "context"
+    with pytest.raises(InvalidAttempt, match="requires rendered_sequence"):
+        aggregate_atomic(plan, raw, criteria(spec), spec, runtime)
+
+
+def test_video_still_requires_rendered_sequence_with_context_image():
+    spec, plan, runtime, raw = temporal_context_case()
+    contract = spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]["contract"]
+    contract["evidence"].append({"kind": "video", "requirement": "Rendered sequence of the observed change"})
+    check = raw["scenarios"][0]["checks"][0]
+    check["evidence_refs"].append({"kind": "image", "event_index": 1})
+    with pytest.raises(InvalidAttempt, match="requires rendered_sequence"):
+        aggregate_atomic(plan, raw, criteria(spec), spec, runtime)
+    check["temporal_evidence"]["basis"] = "rendered_sequence"
+    assert aggregate_atomic(plan, raw, criteria(spec), spec, runtime)[0]["scene_status"] == "PASS"
+
+
+@pytest.mark.parametrize("missing", ["image", "counterexample"])
+def test_context_image_fail_keeps_image_and_counterexample_requirements(missing):
+    spec, plan, runtime, raw = temporal_context_case()
+    check = raw["scenarios"][0]["checks"][0]
+    runtime[0]["events"][2]["state"] = {"count": 2}
+    check.update(status="FAIL", failure_evidence={**failure_evidence(spec),
+        "observed_violation": "The native post-click state reports count=2, contradicting one projectile."})
+    check.pop("temporal_evidence")
+    assert aggregate_atomic(plan, raw, criteria(spec), spec, runtime)[0]["scene_status"] == "FAIL"
+    if missing == "image":
+        check["evidence_refs"] = [ref for ref in check["evidence_refs"] if ref["kind"] != "image"]
+        error = "Image/video obligations require rendered"
+    else:
+        check.pop("failure_evidence")
+        error = "FAIL requires failure_evidence"
+    with pytest.raises(InvalidAttempt, match=error):
+        aggregate_atomic(plan, raw, criteria(spec), spec, runtime)

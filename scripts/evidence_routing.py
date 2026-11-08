@@ -30,6 +30,10 @@ def _kinds(entries, *, unresolved=False):
             continue
         if not isinstance(entry, dict) or not isinstance(entry.get("kind"), str) or entry["kind"] not in KNOWN_KINDS:
             raise ValueError("unknown or missing evidence kind")
+        role = entry.get("temporal_role")
+        if role is not None and (entry["kind"] != "image" or not isinstance(role, str)
+                                 or role not in {"proof", "context"}):
+            raise ValueError("temporal_role must be proof/context on image evidence only")
         kinds.add(entry["kind"])
     return kinds
 
@@ -61,6 +65,16 @@ def selected_obligations(atom, selected_evidence_route=None):
     if selected_evidence_route is not None:
         raise ValueError("the evidence contract has no alternative evidence routes")
     return common
+
+
+def selected_evidence_requirements(atom, selected_evidence_route=None):
+    """Keep each selected requirement, including common/branch roles on the same kind."""
+    required = selected_obligations(atom, selected_evidence_route)
+    contract = atom.get("contract") or {}
+    entries = list(contract.get("evidence", []))
+    if selected_evidence_route is not None:
+        entries.extend(contract["evidence_any_of"][selected_evidence_route])
+    return [entry for entry in entries if entry["kind"] in required]
 
 
 def evidence_selection(atom, preferred_route=None, *, selected_evidence_route=_UNSET):

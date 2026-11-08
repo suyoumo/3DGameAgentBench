@@ -496,3 +496,22 @@ def test_ledger_and_source_purpose_integrity(change):
         atom["source_refs"][0]["purpose"] = "definition"
     with pytest.raises(ValueError):
         DetailedRubrics.model_validate(result).validate_against(DecompositionRequest.model_validate(request_data()))
+
+
+def test_image_temporal_role_preserves_legacy_serialization_and_explicit_role():
+    from app.services.rubric_decomposition.schema import Evidence
+
+    old = {"kind": "image", "requirement": "Original rendering in the observation window"}
+    assert Evidence.model_validate(old).model_dump(mode="json") == old
+    for role in ("proof", "context"):
+        current = {**old, "temporal_role": role}
+        assert Evidence.model_validate(current).model_dump(mode="json") == current
+
+
+@pytest.mark.parametrize("kind,role", [("state", "context"), ("event", "proof"),
+    ("video", "context"), ("source", "context"), ("image", "background")])
+def test_image_temporal_role_rejects_unsupported_kind_or_role(kind, role):
+    from app.services.rubric_decomposition.schema import Evidence
+
+    with pytest.raises(ValueError):
+        Evidence.model_validate({"kind": kind, "requirement": "Observed evidence", "temporal_role": role})

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from app.services.failure_evidence import counterexample_gap
 from app.services.scene_harness import InvalidAttempt
-from scripts.evidence_routing import CODE_KINDS, selected_obligations
+from scripts.evidence_routing import CODE_KINDS, selected_evidence_requirements
 from scripts.plan_evaluation import classify_claim
 
 
@@ -42,6 +42,13 @@ needs distinct timed images; sampled_state needs distinct timed actual state/geo
 native_log needs an actual original log or completed host collector covering its stated scope.
 Source-runtime invariants require the authorized joint route below and cannot prove rendered appearance.
 Image/sample counts are structural minimums, never proof that the full contract is covered.
+All selected evidence requirements remain mandatory. Only an image entry explicitly marked
+with temporal_role=context in the reviewed frozen contract is contextual for the temporal
+relation: still cite and satisfy that image requirement, but use actual state/event evidence
+for a relation it can establish. Omitted/proof image roles and all video requirements still
+require rendered_sequence for temporal PASS. A common proof requirement cannot be overridden
+by a context entry in the selected alternative. Never assign these roles in a judge response
+or infer them from VISUAL/LOGIC; a change requires specification review and a new identity.
 For rendered-appearance obligations, follow the frozen contract's explicit sampling and observation window: throughout
 metadata alone adds no every-frame obligation. Conversely, literal every-frame or uninterrupted
 appearance remains UNKNOWN when rendered coverage has unresolved gaps. Source may bind target
@@ -342,6 +349,10 @@ The current host has no verified complete-window absence route for ordinary FAIL
 report UNKNOWN for such absence unless the narrow source_proven_missing route below
 actually proves a necessary implementation absent. Do not invent a deadline or causal
 proof to satisfy the output schema. Structured explanations remain subject to semantic review.
+For increase/decrease requirements, compare the actual signed observed values in temporal
+order. Merely changing, becoming nonzero or entering a running phase does not establish
+the required direction. Explain the values and their order; implementation intent or
+elapsed magnitude cannot replace the signed relation required by the frozen contract.
 A scenario missing_reason is an unverified builder hint, never a verdict. Scenarios with
 actions still execute. Older captures, or source-only scenes without actions, may contain
 that hint and no events; those scenes were NOT executed. Judge each check independently.
@@ -382,7 +393,9 @@ For a temporal/throughout PASS, each check must include temporal_evidence:
 {"basis":"native_log|sampled_state|rendered_sequence|source_runtime","reasoning":"how the actual
 references cover the contract window, clock and sampling"}. A single observation may
 contain a complete native timestamped event/trajectory log; this is valid native_log
-evidence, not a requirement to repeat snapshots. Image/video obligations require rendered_sequence.
+evidence, not a requirement to repeat snapshots. Image/video temporal proof obligations require
+rendered_sequence. A frozen image temporal_role=context retains the mandatory image but allows
+other actual evidence to prove the temporal relation, as described below; the judge cannot set this role.
 Throughout claims based only on snapshots need intermediate evidence, not just endpoints.
 source_runtime instead requires the additional explanations and evidence described below.
 """ + EVIDENCE_CAPABILITIES
@@ -608,7 +621,8 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
     if source_refs and not authorized & CODE_KINDS:
         return 'Source evidence was not authorized by the frozen contract.'
     try:
-        required = selected_obligations(atom, evidence_route)
+        requirements = selected_evidence_requirements(atom, evidence_route)
+        required = {entry["kind"] for entry in requirements}
     except ValueError as error:
         return str(error).replace('selected_evidence_route', 'evidence_route')
     required = {'source' if kind in CODE_KINDS else kind for kind in required}
@@ -657,7 +671,11 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
                 or not temporal_evidence["reasoning"].strip()):
             return "Temporal PASS needs temporal_evidence explaining actual window, clock and sampling coverage."
         basis = temporal_evidence["basis"]
-        if required & {"image", "video"} and basis != "rendered_sequence":
+        rendered_proof_required = any(
+            entry["kind"] == "video" or
+            (entry["kind"] == "image" and entry.get("temporal_role") != "context")
+            for entry in requirements)
+        if rendered_proof_required and basis != "rendered_sequence":
             return "Image/video temporal coverage requires rendered_sequence evidence."
         if (basis == "rendered_sequence" and not navigation_images
                 and _timed_observation_count(images, images=True) < 2):

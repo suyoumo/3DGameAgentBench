@@ -69,3 +69,24 @@ def test_duplicate_plan_ids_and_unsupported_promotions_are_rejected():
     plan["atoms"].append(copy.deepcopy(plan["atoms"][0]))
     with pytest.raises(ValueError, match="duplicates"):
         verified_plan_rows(spec(atom(("code",))), plan)
+
+
+def test_selected_requirements_keep_common_and_route_roles_for_the_same_kind():
+    from scripts.evidence_routing import selected_evidence_requirements
+
+    value = atom(("state", "image"), (("image",), ("image",)))
+    value["contract"]["evidence"][1]["temporal_role"] = "context"
+    value["contract"]["evidence_any_of"][0][0]["temporal_role"] = "proof"
+    value["contract"]["evidence_any_of"][1][0]["temporal_role"] = "context"
+    assert [row.get("temporal_role") for row in selected_evidence_requirements(value, 0)] == [None, "context", "proof"]
+    assert [row.get("temporal_role") for row in selected_evidence_requirements(value, 1)] == [None, "context", "context"]
+    with pytest.raises(ValueError, match="explicit valid"):
+        selected_evidence_requirements(value)
+
+
+@pytest.mark.parametrize("kind,role", [("state", "context"), ("video", "context"), ("image", "background")])
+def test_unvalidated_evidence_cannot_bypass_temporal_role_validation(kind, role):
+    value = atom((kind,))
+    value["contract"]["evidence"][0]["temporal_role"] = role
+    with pytest.raises(ValueError, match="temporal_role"):
+        evidence_selection(value)
