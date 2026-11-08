@@ -1,0 +1,1163 @@
+{
+  "schema": "timing-precision-trial-summary/v1",
+  "generated_at": "2026-11-08T20:32:13.370417+00:00",
+  "code": {
+    "commit": "d8f6a3fe01764a7d67a56cb18eaabb1ee33e504f",
+    "evaluator_code_sha256": "8b1e97ce16ad3131c7b45bd3dc176708076a2a7b6d4c961b5bbf5241d11b9365",
+    "files": {
+      "app/services/evidence_contract.py": "3a679dd1db2529b0b576c9f70c7232fa8bbbde1055d10ce175640ab6e252f29e",
+      "app/services/deepseek_judge.py": "7cc0393e142b98a05c3fca74b07721de658e8961006cde84f8649bf105be0161",
+      "app/services/model_json_envelope.py": "5ed4112f4461855898321c5a9bf898dc221cf6470bc34351d1ba2666f6da843a",
+      "app/services/judge_provenance.py": "da11a4a5e9d2433a500d60203fde43562244a3e4a132d98d8f67363fde33b526",
+      "app/services/diagnostic_coverage.py": "8e82460636b23f9cd7a68dbd066675853e4d5744f7c12ec88d0446b54834de6c",
+      "app/services/failure_evidence.py": "0030ef76381ed7ad2a50c80a2e9767850137615496b13f5a2d28166db8b7fe89",
+      "app/services/judge_repeat_metrics.py": "ffe8f0b04439ccf3e5b2d3cfc3e4646df6b83d0cb332b44bead0af7eba839a5d",
+      "app/services/evaluation_identity.py": "4cac5585198241471521be5277953c7321ca299e54a57e6d443f091df8c1f4ad",
+      "app/services/requirement_context.py": "b56ddc23710114c9868df52bd10198819b0f5b7065354ec75414478281fac5cd",
+      "app/services/atomic_scene.py": "95ba90d2b0b4bfc3bd4be21116752e4123ec4d500d5f7844c8b65c19e416fb7e",
+      "app/services/scene_harness.py": "e31da0647b21f2c1491d232ac5e8b47a070bb92241cc197812e6f57a6a14ab0b",
+      "app/services/input_timing.py": "dca7b5260b5946fa5617d31a32b2fd77293be28e8adcde6b3eed7969076cc7bf",
+      "app/services/action_timing.py": "da2abd0c1ee1ea1e9ff2c13c8f67a84ec7bf24251073681bce5dc343769252f1",
+      "app/services/scene_payload.py": "5cb5ba554f2e8536fde16eba74949d8eb5b0dc57297e027e1b25fa34f6e47e84",
+      "app/services/scene_advisory.py": "394b04a7d3f7a030bda9826ec6b0bed6b08d7a40ad23148a99c9631772b26f02",
+      "app/services/frame_state_observer.py": "25ccf3a82d439226ad42138c1d89517baf3107cb09a47119180e6afe55845392",
+      "app/services/scene_repeat.py": "a1d4f9c545db04215e0f0a0915b6922c33258fe1d4f35bc55e7a3d57e38450e8",
+      "app/services/scene_recovery.py": "aee4349601af5d1b8c3761119f3cc8d99a0cfdece19be10206cefe3e83be7e9c",
+      "app/services/scene_model_process.py": "fe3197afb1d77304ec3226a8c1decc71abeecb5ee17bc29f50045ea9037011cf",
+      "app/services/scene_syntax.py": "dfa7c864fff3cb5a8c0846321d64bef2a622d8f8f56ea3e75b575b555d4ff57f",
+      "authoring_module/arena_authoring/vendor/three/build/three.core.min.js": "05b2609338c76cd65daf74f3ac515bc9a5045e1b3b33edc07d8c9bd55250fa90",
+      "authoring_module/arena_authoring/vendor/three/build/three.module.min.js": "86bcee248b64f44bcfc23c331ae74619061957d59cab040171dcb6fb5900beb6",
+      "app/services/scene_evaluation.py": "7eba686127b34a0767bd87ae26b643960ea7be4e5169c261ed0ab199dc1e240d",
+      "app/services/rubric_specification.py": "269da87c26ed97aba37620c7c2ebc64682497ce0f728bd2492df642ecb5da5f4",
+      "app/services/rubric_decomposition/schema.py": "f5ad7ef6ba842cf4f690b556e8996fbe3bb821f1c64b3e24850c87ee87e79381",
+      "app/services/scoring.py": "512a8f9d3f0529a9ac85889a159d49acfc20a06a7c3bd976814d0798a7c0eb5f",
+      "app/services/score_statistics.py": "2f15329f90ede2a180febb3dc2397fde8c72e8c71589636ee72bfea0791f702f",
+      "app/services/folder_eval.py": "7139342e644d79eab659f2fc67cb1bd02694abe6dd5a888a307bb6af60242522",
+      "app/services/rubric_design/direct_calibration.py": "ca3e44e46b46c17c534a355ad91ffbbd46c508a530c6858a55d7578f6bb8450a",
+      "app/services/rubric_design/coverage_review.py": "fded4d8b4543a06e9ede19394d49b60e9c6549f78829bb4863be6ac74c3bc46e",
+      "app/services/release_artifacts.py": "3ddf71707593620678082dee6ce0ac05aff4f227ccbbff8a09f26e3b65ecd609",
+      "scripts/release_readiness.py": "5747bba7cdefd5cd98095f4d464299b94db62aa3340fa318a6b43375f3c575d6",
+      "app/services/evidence_groups.py": "e072f309116732343a133827cee8c76716e03e9a14078860fda35244e7c76566",
+      "scripts/static_evidence_judge.py": "6763c5cba21951c81a7b43e37e981956b04dd27e3ef91660973b8617d9fc143a",
+      "scripts/native_visual_judge.py": "cfb1422eeb1aa823006d63ec11d81ebfe8923427fdafbf4ec7ebfce1cbb6b8ca",
+      "scripts/evidence_routing.py": "bfdf07b25d3e1f68edc1eab2bb7e627f6c87c34b1680540751c3af7d91c3fac8",
+      "scripts/runtime_evidence_judge.py": "fa7ddce39b119b85a72f93b0c751e7ebd39dba34a70f2f2ca68f48af65ee691f",
+      "scripts/plan_evaluation.py": "14fa5274f9f5d65ef982d766200c7691453911bdfc4a85716b292aebc0307078",
+      "scripts/import_legacy_decomposition.py": "4bc26ab3db9a8e4ab1ebde927c6661e20e1381dc31239696a22355de97bc2bb4",
+      "scripts/merge_evidence_scores.py": "fa4661bc5eee075f8559924917e94ac2031ecde3cf2cbbddbe7c636a6a1d983b",
+      "scripts/judge_quality_pilot.py": "067995f95d0199cd7a03b5147d448baedf122652d9324a353c8c475b7091ec8a",
+      "scripts/protocol_calibration.py": "ef4b88c356d60c76cb1f0262ec7de047bc9e51179c3c9c0cfc842241f13df6e0",
+      "scripts/merge_evaluation_batch.py": "c1b11787c33c455934096d824ca60bb82d0806391fb4d3479c6e3c4df56c8f21",
+      "scripts/validate_evaluation.py": "c7f8f601d059329e9f854ac814779c85522f3a0cc548e84568a71b88bd99c27d",
+      "scripts/audit_evaluation_plans.py": "7cd2afa92b6ffcaf61a14eda932950da452d9225b794065aa1d012b5c972a3bc",
+      "scripts/recheck_static_flips.py": "5d04c7fecd2f521e1c41c84a01de0d9ac134ea1d4934935b35c5a693aae8ac20",
+      "scripts/compare_judge_policies.py": "5cb0d05b777128eaf6b64a1cc46eaed130af150e775f3bc9bc133ca6765e94ae",
+      "scripts/plan_visual_actions.py": "49faeb015224af30ff78b2008ac3385ed05c3b268c87fb6b9d4777f98dc861c6",
+      "app/config.py": "cb2128a30ce599549030374e53b4cddad1a398069008ce7fb9b4de6c6e4df150",
+      "app/schemas.py": "342287505eb49406063c630c555bb02c6375bf1ef135b6e6bae78bb5d4933afb"
+    },
+    "root_tests": {
+      "command": ".venv/bin/python -m pytest tests -q",
+      "passed": 3087,
+      "subtests_passed": 31,
+      "warnings": 2,
+      "seconds": 174.14,
+      "log_sha256": "d147ce8d7bd0ad43db31c424e43d6cb4308b563c40ac3be93e3d3fd89494976c"
+    },
+    "code_git_blobs_verified": 50
+  },
+  "evidence_root": "/Users/yuanhang.xiao/Downloads/评估协议优化/accuracy-evidence-audit-20261109/timing-precision-followup",
+  "scope": {
+    "new_natural_atoms": 1,
+    "source_variants": 2,
+    "planned_judgments": 4,
+    "synthetic_probes_in_accuracy_denominator": 0,
+    "fixed_capture_rejudgments_not_independent_reacquisition": true,
+    "external_blinded_human_gold": false,
+    "overall_accuracy_certified": false
+  },
+  "manifest_sha256": "2ba13d7271173d9cab5d304cba55c935a2c446f17d28a97ca9a53a63a9f23b80",
+  "execution_end": {
+    "process_finished": true,
+    "observed_at": "2026-11-08T20:27:27.502573+00:00",
+    "exec_session_id": 86062,
+    "exit_code": 1,
+    "scope": "Frozen runner stopped after both normal-source independent slots exhausted three attempts. No result.json published; faulty source case was not attempted.",
+    "final_error": "invalid_scene_attempt: unsupported PASS: Temporal PASS needs temporal_evidence explaining actual window, clock and sampling coverage.",
+    "normal_independent_slots_attempted": 2,
+    "normal_calls": 6,
+    "control_independent_slots_attempted": 0,
+    "control_calls": 0,
+    "no_restart_or_overwrite": true
+  },
+  "reference_sha256": "15a0c6763e3d1d1f5788edf21fd4781902adebc716c1e66f9f4049b531fec418",
+  "candidate_capture_manifest_sha256": "86f05888a6808709fdddd8ea9352c46ed77d804faec9077d81815b62b8292b88",
+  "runner_sha256": "4b220b7198b8f9dcd30984c72711555e6ff64140bdaeeee7bd5ae92653449ba6",
+  "summary_script_sha256": "200043d3fac57d01d48a7115bf4f34988d43d02905b0e96915a872c64d9ef40c",
+  "online": [
+    {
+      "case": "t016-tap-native-080",
+      "atom_id": "T016.cp5.C5#1.a04",
+      "reference_label": "PASS",
+      "reference_scope": "the acquired short-J stroke classification case; not every possible sub-150ms input or the full parent",
+      "hold_bounds_ms": [
+        80.598,
+        82.648
+      ],
+      "planned_slots": 2,
+      "first_valid": 0,
+      "completed_slots": 0,
+      "labels": [
+        null,
+        null
+      ],
+      "reference_matches": 0,
+      "calls": [
+        {
+          "attempt": "001",
+          "repeat_index": 1,
+          "repair_attempt": 1,
+          "invocation_id": "d0080efc47b84bb2bad5741ee99a6c07",
+          "wire_verified": true,
+          "model": "step-5-preview",
+          "provider_status": "completed",
+          "max_output_tokens": 32768,
+          "started_at": "2026-11-08T20:09:01.059608+00:00",
+          "finished_at": "2026-11-08T20:11:23.121453+00:00",
+          "seconds": 142.062,
+          "usage": {
+            "prompt_tokens": 111879,
+            "completion_tokens": 13727,
+            "total_tokens": 125606,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 0
+            }
+          },
+          "raw_labels": [
+            {
+              "atom_id": "T016.cp5.C5#1.a04",
+              "case_id": "default",
+              "status": "PASS"
+            }
+          ],
+          "host_valid": false,
+          "error": "invalid_scene_attempt: T016-J-release-timing/T016.cp5.C5#1.a04/default: evidence_refs[8] source 'index.html': quote is not an exact contiguous excerpt of the original file. Copy a short sufficient original excerpt with its whitespace; do not join separate fragments or add braces. Keep path analysis in the explanation.",
+          "source_reference_checks": [
+            {
+              "index": 6,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 7,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 8,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": false
+            },
+            {
+              "index": 9,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 10,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 11,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 12,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 13,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 14,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 15,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            }
+          ],
+          "record_sha256": {
+            "request.json": "f9eb898d9b69953c903d0dea6e4b62c91a5847afa8ffb4ba8296fafdefe33576",
+            "raw-response.txt": "140b367686a874eac0f46b0fed9a5e927545f2d691b0b4e4b3cfb6212809fc1c",
+            "parsed.json": "a2e3bfabe75f92cc76155245aabe37e25c1ad2106c12bcdfe008b2acbbe2712a",
+            "response-wire.bin": "eca40f9121d5816e08ac59569cf2103aad2a90d963128ffde2889b0da47b1310",
+            "prompt.txt": "25942cd12e84acfc110bf52b40eff38bf284a1ee6c927797db421757b710a0c6",
+            "api-response.json": "3379776f1962b333949c43ed1fa65b25e86d61d20bd7507b835f13f9f5d6fa68",
+            "process.json": "deb175ddc0162cc8bbf55cada4edfb2367d0b8dd56bf0defa272983f5a09953b"
+          }
+        },
+        {
+          "attempt": "002",
+          "repeat_index": 1,
+          "repair_attempt": 2,
+          "invocation_id": "c74c8ef081a749d38317e8c1219eba15",
+          "wire_verified": true,
+          "model": "step-5-preview",
+          "provider_status": "completed",
+          "max_output_tokens": 32768,
+          "started_at": "2026-11-08T20:11:23.307374+00:00",
+          "finished_at": "2026-11-08T20:14:12.733075+00:00",
+          "seconds": 169.426,
+          "usage": {
+            "cached_tokens": 5120,
+            "prompt_tokens": 112081,
+            "completion_tokens": 18208,
+            "total_tokens": 130289,
+            "prompt_tokens_details": {
+              "cached_tokens": 5120
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 0
+            }
+          },
+          "raw_labels": [
+            {
+              "atom_id": "T016.cp5.C5#1.a04",
+              "case_id": "default",
+              "status": "PASS"
+            }
+          ],
+          "host_valid": false,
+          "error": "invalid_scene_attempt: T016-J-release-timing/T016.cp5.C5#1.a04/default: evidence_refs[9] source 'index.html': quote is not an exact contiguous excerpt of the original file. Copy a short sufficient original excerpt with its whitespace; do not join separate fragments or add braces. Keep path analysis in the explanation.",
+          "source_reference_checks": [
+            {
+              "index": 8,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 9,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": false
+            },
+            {
+              "index": 10,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 11,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 12,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 13,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 14,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 15,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 16,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 17,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            }
+          ],
+          "record_sha256": {
+            "request.json": "5d4c64038e400b9b4a4de6bb937e26d587e09e5689097c4737d8f449cda361ef",
+            "raw-response.txt": "b16b8822b4642ba9969fee15e58bb0a60fb8ffccdea76b6e7af8af30f492d620",
+            "parsed.json": "45b8fc7312e3dfa96deff7230fca9d0b91f9c9c0c0ff087f7e39cf5e62e6a3a8",
+            "response-wire.bin": "5964121c2419867bb3979d79cf489ddc611c925f038e454cd509fd493a19cabd",
+            "prompt.txt": "8f33acd48f65421879e7fc039736c3ae3e6cf24b4c54d9fa85232f077dd9e219",
+            "api-response.json": "8cb2388d6565b653ee2d6dab6fe6823b28e05f15c995cb78ba1a07ad84d748c3",
+            "process.json": "f37d5302c8ccfd4abcb706b8b5bc1fa91ee04824e72b26aa7b9a15f7f7a3c6e7"
+          }
+        },
+        {
+          "attempt": "003",
+          "repeat_index": 1,
+          "repair_attempt": 3,
+          "invocation_id": "706600333a44427c8b01dc501542fc32",
+          "wire_verified": true,
+          "model": "step-5-preview",
+          "provider_status": "completed",
+          "max_output_tokens": 32768,
+          "started_at": "2026-11-08T20:14:12.931614+00:00",
+          "finished_at": "2026-11-08T20:17:31.176068+00:00",
+          "seconds": 198.244,
+          "usage": {
+            "cached_tokens": 5120,
+            "prompt_tokens": 112083,
+            "completion_tokens": 20739,
+            "total_tokens": 132822,
+            "prompt_tokens_details": {
+              "cached_tokens": 5120
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 0
+            }
+          },
+          "raw_labels": [
+            {
+              "atom_id": "T016.cp5.C5#1.a04",
+              "case_id": "default",
+              "status": "PASS"
+            }
+          ],
+          "host_valid": false,
+          "error": "invalid_scene_attempt: T016-J-release-timing/T016.cp5.C5#1.a04/default: evidence_refs[16] source 'index.html': quote is not an exact contiguous excerpt of the original file. Copy a short sufficient original excerpt with its whitespace; do not join separate fragments or add braces. Keep path analysis in the explanation.",
+          "source_reference_checks": [
+            {
+              "index": 8,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 9,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 10,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 11,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 12,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 13,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 14,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 15,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 16,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": false
+            },
+            {
+              "index": 17,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 18,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 19,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 20,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            }
+          ],
+          "record_sha256": {
+            "request.json": "a37b8123dcff32b776ed5ba0c505b1f9c9c3cbde7577565a9a1a911d807f9726",
+            "raw-response.txt": "5fdb3090f773be87fb3a27a3f0d629b345e6283b537b918c6208ef8481bdda22",
+            "parsed.json": "837388fc6288030bfbcba2684ef1e8cb3aa1b218f8c6b41f8240f529b3567088",
+            "response-wire.bin": "eb845bc9f45c396d2f1634e628ade4570e15ceb566feb58146ed5478ecd03558",
+            "prompt.txt": "a76ad6157103f70d46f00dc3033f9d9d29bf61c5b5c9b15bd2f823f1f292fb05",
+            "api-response.json": "bed2bd78b8efbf4552196d66f8af7a16ef5fbb7db606f57dc3edde4cd1a7b4c5",
+            "process.json": "25a7f42116e4ed0c2546d19afb7e8c3b92d905396d08c095ecbbf8892ee4fddd"
+          }
+        },
+        {
+          "attempt": "004",
+          "repeat_index": 2,
+          "repair_attempt": 1,
+          "invocation_id": "9ec89625d0bc4c7c8f8a0536f6739f76",
+          "wire_verified": true,
+          "model": "step-5-preview",
+          "provider_status": "completed",
+          "max_output_tokens": 32768,
+          "started_at": "2026-11-08T20:17:31.361947+00:00",
+          "finished_at": "2026-11-08T20:20:21.396913+00:00",
+          "seconds": 170.035,
+          "usage": {
+            "cached_tokens": 111616,
+            "prompt_tokens": 111879,
+            "completion_tokens": 18951,
+            "total_tokens": 130830,
+            "prompt_tokens_details": {
+              "cached_tokens": 111616
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 0
+            }
+          },
+          "raw_labels": [
+            {
+              "atom_id": "T016.cp5.C5#1.a04",
+              "case_id": "default",
+              "status": "PASS"
+            }
+          ],
+          "host_valid": false,
+          "error": "invalid_scene_attempt: T016-J-release-timing/T016.cp5.C5#1.a04/default: evidence_refs[9] source 'index.html': quote is not an exact contiguous excerpt of the original file. Copy a short sufficient original excerpt with its whitespace; do not join separate fragments or add braces. Keep path analysis in the explanation.",
+          "source_reference_checks": [
+            {
+              "index": 9,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": false
+            },
+            {
+              "index": 10,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": false
+            },
+            {
+              "index": 11,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 12,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 13,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 14,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 15,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 16,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": false
+            },
+            {
+              "index": 17,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 18,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 19,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            }
+          ],
+          "record_sha256": {
+            "request.json": "f9eb898d9b69953c903d0dea6e4b62c91a5847afa8ffb4ba8296fafdefe33576",
+            "raw-response.txt": "bc7ba08ab0ea0c3a7d3f16ce55c77317f99e5bcb6ab5f6128719e5293ddbaecb",
+            "parsed.json": "b2827f476aee5999d1698b1e46f8da5917b8a4250ed2bad766d3bee443ddf34a",
+            "response-wire.bin": "94cb50591d1dfce0183ab67b21b089b141c9f673f236c05ba9bc1230ebbf2277",
+            "prompt.txt": "25942cd12e84acfc110bf52b40eff38bf284a1ee6c927797db421757b710a0c6",
+            "api-response.json": "ec4f09322031b667edb5694b0fc677e15c2bd5448f01da35966398b92d2b6a6a",
+            "process.json": "91aa01616b930b9582f2bb854908cd22972aa637786feaee66f57a6960ebec7b"
+          }
+        },
+        {
+          "attempt": "005",
+          "repeat_index": 2,
+          "repair_attempt": 2,
+          "invocation_id": "08d201f64ea747038d1f81a332868b2c",
+          "wire_verified": true,
+          "model": "step-5-preview",
+          "provider_status": "completed",
+          "max_output_tokens": 32768,
+          "started_at": "2026-11-08T20:20:21.594640+00:00",
+          "finished_at": "2026-11-08T20:23:30.986772+00:00",
+          "seconds": 189.392,
+          "usage": {
+            "cached_tokens": 5376,
+            "prompt_tokens": 112087,
+            "completion_tokens": 19249,
+            "total_tokens": 131336,
+            "prompt_tokens_details": {
+              "cached_tokens": 5376
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 0
+            }
+          },
+          "raw_labels": [
+            {
+              "atom_id": "T016.cp5.C5#1.a04",
+              "case_id": "default",
+              "status": "PASS"
+            }
+          ],
+          "host_valid": false,
+          "error": "invalid_scene_attempt: T016-J-release-timing/T016.cp5.C5#1.a04/default: evidence_refs[17] source 'index.html': quote is not an exact contiguous excerpt of the original file. Copy a short sufficient original excerpt with its whitespace; do not join separate fragments or add braces. Keep path analysis in the explanation.",
+          "source_reference_checks": [
+            {
+              "index": 10,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 11,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 12,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 13,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 14,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 15,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 16,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 17,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": false
+            },
+            {
+              "index": 18,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 19,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 20,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 21,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 22,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            }
+          ],
+          "record_sha256": {
+            "request.json": "5dac8b30dc3cf89508f3444aa6faaa9fd6b44f23be8fa469053acfbb28bfc8bb",
+            "raw-response.txt": "9d6be4636c7fbd4c7818276569467684243e3e07bfacfb16c8927b8f16a44e17",
+            "parsed.json": "2fea648e38634c33108f74bfc68b0e9465ad91e37d2a8b80b3dc244b3c7f7cfa",
+            "response-wire.bin": "49399bc060c4aa8211aed3ad22adf701ee3fd1783109b6eae8873762c6a4c7cb",
+            "prompt.txt": "736348aa0511cb431d90bb4c2539a018e3a95efc47bb1d162b15353edcb7ebf8",
+            "api-response.json": "3d610fe1ac190e7caee70a878daffe69f3c22af458f19abf889d7ab8edf10572",
+            "process.json": "ac38d90e5eb5a3ec1b423b727f01b4a1dac4ccfd304227ae44154de9f4a0cde8"
+          }
+        },
+        {
+          "attempt": "006",
+          "repeat_index": 2,
+          "repair_attempt": 3,
+          "invocation_id": "b93f92e11d9d4b30869acf0d2fe500ee",
+          "wire_verified": true,
+          "model": "step-5-preview",
+          "provider_status": "completed",
+          "max_output_tokens": 32768,
+          "started_at": "2026-11-08T20:23:31.198282+00:00",
+          "finished_at": "2026-11-08T20:26:48.380358+00:00",
+          "seconds": 197.182,
+          "usage": {
+            "prompt_tokens": 112086,
+            "completion_tokens": 20413,
+            "total_tokens": 132499,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 0
+            }
+          },
+          "raw_labels": [
+            {
+              "atom_id": "T016.cp5.C5#1.a04",
+              "case_id": "default",
+              "status": "PASS"
+            }
+          ],
+          "host_valid": false,
+          "error": "invalid_scene_attempt: unsupported PASS: Temporal PASS needs temporal_evidence explaining actual window, clock and sampling coverage.",
+          "source_reference_checks": [
+            {
+              "index": 7,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 8,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 9,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 10,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 11,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 12,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 13,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 14,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 15,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 16,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 17,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            },
+            {
+              "index": 18,
+              "path": "index.html",
+              "hash_matches": true,
+              "quote_exact": true
+            }
+          ],
+          "record_sha256": {
+            "request.json": "8f7f99378455ad38ed58ef56c0cd08a8a8fda0856565a873d39669bf841f7e1b",
+            "raw-response.txt": "d61ff3eaa4a3890245c1d7ad5b3aa51ee284cf3ac4804d5aeee1789c0f209f7d",
+            "parsed.json": "39d694ddd575cda1d45598d6ddcacc063f6d52de6c5b34bb869f45c74a2cc8e8",
+            "response-wire.bin": "563fe2df9c0251ec5500e764a265c9a70426eb787a896369e24e2bf203ae76b3",
+            "prompt.txt": "a265037f59b7600aa4097299b253fd1099f2866d069edef215ecf7e231aa7bf7",
+            "api-response.json": "6a25aaad7ae46259249c127d1cc21079242340a87560d1eec0bf4204cd0e2b16",
+            "process.json": "d135374ecaf28e540fea02fb2903cc3eb95953013affdf7f1a600b2a384162e2"
+          }
+        }
+      ],
+      "call_count": 6,
+      "repair_calls": 4,
+      "usage": {
+        "prompt_tokens": 672095,
+        "completion_tokens": 111287,
+        "total_tokens": 783382
+      },
+      "seconds": 1066.341,
+      "frozen_input_files_verified": 34,
+      "frozen_input_sha256": {
+        "asset-serving.json": "d9a10b6e515d9724f1a91a5ab74ac9e23055a2b835ec693035e67de01a1adcf4",
+        "author-acquisition-audit.json": "26443fd62508702692167b494f8cabbbc708f92bd83b3c23fe9a326d7776f45c",
+        "authoring-instruction.txt": "fad98e7dfe6179ca590eba39152af5721b6ff8e2a657a84ac19329465d770125",
+        "capture-code-identity.json": "1e98466691b3e61e029d81c0d0b2a11bf4853aab8df4dd7f5127a3b9195dffd8",
+        "capture-validation.json": "4869701d0e91d3ad0ac792268f70237a7bc674272cecc115328180e92681bab1",
+        "condition-repair-bridge.json": "fdbc408b1f817ff7670c628068374377b45d729247a0e5153c318c5ed931884f",
+        "criteria.json": "d387657ef18519ba9b24c993563219d1022483449a942dd0eddfdd3776e4b663",
+        "game/assets/_shared/three/build/three.min.js": "170c6789f43217c96b3170f4b42fafe135de7f7cd48497a4218f9757ee1d49fa",
+        "game/index.html": "a23d91b0d17e2ddaec48d94ecf83bcb4a7dfc4385ce6a56d710caca74bb011a1",
+        "game/vendor/three/three.core.min.js": "05b2609338c76cd65daf74f3ac515bc9a5045e1b3b33edc07d8c9bd55250fa90",
+        "game/vendor/three/three.module.min.js": "86bcee248b64f44bcfc23c331ae74619061957d59cab040171dcb6fb5900beb6",
+        "interventions.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "plan.json": "f89cda9cb59b6f2a9a7e7d2c69506cb7c705651dc299ff83d5687051213b20cc",
+        "request.json": "ab6a6a2889929b388453f74788ee52105cd320124e87081bd9f57d3827d211f1",
+        "review-request.json": "193faf4029a9e545f3e5ee290a358477e14d85dff2e5f89af8dc8190920c78d9",
+        "review.json": "8f567ca0c3f31978ed291f32f2855348cc580dd3c4e4f255bc0228e685e75ebc",
+        "runtime.json": "3db92de52f8b9909752305903d3804f63aef97b0d220d7abb4c0d41b2f0cb8fa",
+        "sample-projection-before-capture.json": "1767a677fa77392722fd906c7c8b6a8a2f94af996811f5c76125597a8c999426",
+        "schema.json": "187feeedb9080edfdd9c1a30934664ce541b9c2aa57a8979a5985c84574cf958",
+        "screenshots/T016-J-release-timing_00_original.png": "eb57626fb02e1a9451cdae24f613709e1d74a422d9b3b55b7143919e5919ff2a",
+        "screenshots/T016-J-release-timing_01_prepared.png": "eb57626fb02e1a9451cdae24f613709e1d74a422d9b3b55b7143919e5919ff2a",
+        "screenshots/T016-J-release-timing_02_action.png": "26508e6a904fe076f57a6bdbdcf3769789f864ebd72d252a55a62339f3ba47cb",
+        "screenshots/T016-J-release-timing_03_action.png": "4cb2e24533aaa3a2d3e7624bbd74442158bba48366158d81072c3353232a30ee",
+        "screenshots/T016-J-release-timing_04_action.png": "c147389a3dff12cf5fdb6b03c46def0c314d3a401ff36e09ff00c8ad9371cd1e",
+        "screenshots/T016-J-release-timing_05_action.png": "60ae61cf15b5a0f60466a93a26933a8179f6783e1abd825314c4cb532e81993d",
+        "screenshots/T016-J-release-timing_06_action.png": "7bb4a91090b5d829df6a732939581a2f942904570120600852f41b9eb78a8b5c",
+        "screenshots/T016-J-release-timing_07_action.png": "284ed16c586aebfb4842afa2e9db584ded0f5f724c554b2641216d57dfbe9239",
+        "screenshots/T016-J-release-timing_08_action.png": "29fed4dcef1191f60c546a1b4a306291419e940a5a1924130e126307968fa4da",
+        "source/assets/_shared/three/build/three.min.js": "170c6789f43217c96b3170f4b42fafe135de7f7cd48497a4218f9757ee1d49fa",
+        "source/index.html": "a23d91b0d17e2ddaec48d94ecf83bcb4a7dfc4385ce6a56d710caca74bb011a1",
+        "source/vendor/three/three.core.min.js": "05b2609338c76cd65daf74f3ac515bc9a5045e1b3b33edc07d8c9bd55250fa90",
+        "source/vendor/three/three.module.min.js": "86bcee248b64f44bcfc23c331ae74619061957d59cab040171dcb6fb5900beb6",
+        "specification.json": "0f5400fd2bc7e6802b41ed1a4f0359fe568a2230658d8277983dfc0c2ff9e4a7",
+        "task-prompt.txt": "fe5f3e89ea25434bdec18d365180ec4cfe7e0100ded391193cc2eb69a6103c7f"
+      },
+      "independent_initial_prompts_identical": true,
+      "execution_status": "attempted_without_valid_result",
+      "repeat_summary": null,
+      "parent_statistics": null,
+      "unresolved_requirement_count": 3,
+      "unprocessed_original_siblings": [
+        {
+          "source_quote": "长按 J 引拍可见逐渐加深",
+          "reason": "短按场景不评价长按视觉渐变。"
+        },
+        {
+          "source_quote": "约 1s 满蓄",
+          "reason": "本次不验证满蓄时长与最大深度，250ms诊断也不替代。"
+        },
+        {
+          "source_quote": "满蓄弧圈落台前冲明显猛于 C2 普通上旋（同机对照）",
+          "reason": "没有满蓄命中和CP2同机对照，保持未评。"
+        }
+      ],
+      "whole_parent_evaluated": false,
+      "whole_task_evaluated": false,
+      "formal_ranking": false,
+      "result_sha256": null,
+      "repeat_slots_sha256": "f4cf9df6a6af55d23c52a4f65b44e1e3c04723a93cdb91ea2d790557496aa992"
+    },
+    {
+      "case": "t016-tap-early-control-080",
+      "atom_id": "T016.cp5.C5#1.a04",
+      "reference_label": "FAIL",
+      "reference_scope": "the acquired short-J stroke classification case; not every possible sub-150ms input or the full parent",
+      "hold_bounds_ms": [
+        81.956,
+        84.134
+      ],
+      "planned_slots": 2,
+      "first_valid": 0,
+      "completed_slots": 0,
+      "labels": [
+        null,
+        null
+      ],
+      "reference_matches": 0,
+      "calls": [],
+      "call_count": 0,
+      "repair_calls": 0,
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0
+      },
+      "seconds": 0,
+      "frozen_input_files_verified": 35,
+      "frozen_input_sha256": {
+        "asset-serving.json": "e2b8d8f72d070e2946bcf4ecfb58c1957c2c9e5219db3e90cf8e910fc8e5852c",
+        "author-acquisition-audit.json": "8b916f38938a44f5040baa5fa56da3c2027b00319b01c31ba47ea71fd22c596c",
+        "authoring-instruction.txt": "fad98e7dfe6179ca590eba39152af5721b6ff8e2a657a84ac19329465d770125",
+        "capture-code-identity.json": "1e98466691b3e61e029d81c0d0b2a11bf4853aab8df4dd7f5127a3b9195dffd8",
+        "capture-validation.json": "bd5064474ffa2407816c248d4d5a82b3ae4f88685b4c2748ce59d0577e6bc0b9",
+        "condition-repair-bridge.json": "fdbc408b1f817ff7670c628068374377b45d729247a0e5153c318c5ed931884f",
+        "criteria.json": "d387657ef18519ba9b24c993563219d1022483449a942dd0eddfdd3776e4b663",
+        "game/assets/_shared/three/build/three.min.js": "170c6789f43217c96b3170f4b42fafe135de7f7cd48497a4218f9757ee1d49fa",
+        "game/index.html": "e90c7bb1478c60e5b45f90f1edd824308414e6a908c9ece731cf27f41102265d",
+        "game/vendor/three/three.core.min.js": "05b2609338c76cd65daf74f3ac515bc9a5045e1b3b33edc07d8c9bd55250fa90",
+        "game/vendor/three/three.module.min.js": "86bcee248b64f44bcfc23c331ae74619061957d59cab040171dcb6fb5900beb6",
+        "interventions.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "plan.json": "f89cda9cb59b6f2a9a7e7d2c69506cb7c705651dc299ff83d5687051213b20cc",
+        "request.json": "ab6a6a2889929b388453f74788ee52105cd320124e87081bd9f57d3827d211f1",
+        "review-request.json": "deaea8702c618ce7b0cb70f1039e5381c9fdafe460f0c8458546bbb5445e1b85",
+        "review.json": "8f567ca0c3f31978ed291f32f2855348cc580dd3c4e4f255bc0228e685e75ebc",
+        "runtime.json": "e4bc1e9c05b77a62f2c75d61eee50d56ac97c4087924b2a3d8d1445566312042",
+        "sample-projection-before-capture.json": "1767a677fa77392722fd906c7c8b6a8a2f94af996811f5c76125597a8c999426",
+        "schema.json": "187feeedb9080edfdd9c1a30934664ce541b9c2aa57a8979a5985c84574cf958",
+        "screenshots/T016-J-release-timing_00_original.png": "eb57626fb02e1a9451cdae24f613709e1d74a422d9b3b55b7143919e5919ff2a",
+        "screenshots/T016-J-release-timing_01_prepared.png": "eb57626fb02e1a9451cdae24f613709e1d74a422d9b3b55b7143919e5919ff2a",
+        "screenshots/T016-J-release-timing_02_action.png": "b3e7a005d30d9d19268197bec7d49d7f159ebdacf7ece9e0ff050f252709d820",
+        "screenshots/T016-J-release-timing_03_action.png": "39d22a80689f65a92dca5b2d232d18a2e6c2a18bfb49c108b70ceaebe3b45e02",
+        "screenshots/T016-J-release-timing_04_action.png": "b4c37e62a24eac2faaba49a906394e2c003feb166194dccea01811d6c0487368",
+        "screenshots/T016-J-release-timing_05_action.png": "b1d2a579b5191cff272acbe87b9f3430a5649fc8e2437944b7100f876275cab0",
+        "screenshots/T016-J-release-timing_06_action.png": "2c2277644571664bf2f64113caad77524ce303c190cadbd09c70531aae884082",
+        "screenshots/T016-J-release-timing_07_action.png": "3ecccdfe9b8cc7a30ca1b1f59bf7bad6cfbd920831dfd78da5ff8fa26fb1790b",
+        "screenshots/T016-J-release-timing_08_action.png": "769be310760251ff8337e91d0ec95d081339a6bf5a0fdf8ecee5d186679b2f53",
+        "source/assets/_shared/three/build/three.min.js": "170c6789f43217c96b3170f4b42fafe135de7f7cd48497a4218f9757ee1d49fa",
+        "source/index.html": "e90c7bb1478c60e5b45f90f1edd824308414e6a908c9ece731cf27f41102265d",
+        "source/vendor/three/three.core.min.js": "05b2609338c76cd65daf74f3ac515bc9a5045e1b3b33edc07d8c9bd55250fa90",
+        "source/vendor/three/three.module.min.js": "86bcee248b64f44bcfc23c331ae74619061957d59cab040171dcb6fb5900beb6",
+        "source-change.patch": "252d665a48bfcf70fa066eec8dd88c5a62c3d4fa2d8dd6001d1380fe26d7af3d",
+        "specification.json": "0f5400fd2bc7e6802b41ed1a4f0359fe568a2230658d8277983dfc0c2ff9e4a7",
+        "task-prompt.txt": "fe5f3e89ea25434bdec18d365180ec4cfe7e0100ded391193cc2eb69a6103c7f"
+      },
+      "independent_initial_prompts_identical": null,
+      "execution_status": "not_attempted",
+      "repeat_summary": null,
+      "parent_statistics": null,
+      "unresolved_requirement_count": 3,
+      "unprocessed_original_siblings": [
+        {
+          "source_quote": "长按 J 引拍可见逐渐加深",
+          "reason": "短按场景不评价长按视觉渐变。"
+        },
+        {
+          "source_quote": "约 1s 满蓄",
+          "reason": "本次不验证满蓄时长与最大深度，250ms诊断也不替代。"
+        },
+        {
+          "source_quote": "满蓄弧圈落台前冲明显猛于 C2 普通上旋（同机对照）",
+          "reason": "没有满蓄命中和CP2同机对照，保持未评。"
+        }
+      ],
+      "whole_parent_evaluated": false,
+      "whole_task_evaluated": false,
+      "formal_ranking": false,
+      "result_sha256": null,
+      "repeat_slots_sha256": null
+    }
+  ],
+  "independent_review": {
+    "report_sha256": "febd32eef94327bca06f8e7b5e8669cc93407f50295280ad2a3b35b0b49e872e",
+    "summary": {
+      "raw_provider_responses": 6,
+      "independent_slots": 2,
+      "attempts_per_slot": [
+        3,
+        3
+      ],
+      "raw_PASS_count": 6,
+      "valid_completed_responses": 0,
+      "valid_completed_slots": 0,
+      "valid_repeat_consistency": null,
+      "online_accuracy_measured": false,
+      "false_positive_false_negative_rates_estimated": false,
+      "negative_control_online_calls": 0,
+      "host_rejections": {
+        "inexact_source_quote": 5,
+        "missing_temporal_evidence": 1
+      },
+      "source_reference_count": 69,
+      "exact_source_references": 62,
+      "inexact_source_references": 7,
+      "provider_reported_usage": {
+        "prompt_tokens": 672095,
+        "completion_tokens": 111287,
+        "total_tokens": 783382
+      },
+      "total_provider_elapsed_seconds": 1066.341174,
+      "finding": "This trial is a clear evaluator-completability failure, not evidence of successful repeated scoring. Narrow case semantics support PASS independently, but every raw response was protocol-invalid and no control comparison completed."
+    },
+    "final_missing_field_diagnosis": {
+      "attempt": "006",
+      "missing_field": "check.temporal_evidence",
+      "missing_subfields": [
+        "basis",
+        "reasoning"
+      ],
+      "source_quotes_all_exact": true,
+      "actual_input_edges_and_timed_state_evidence_present": true,
+      "ordinary_reasoning_mentions_window_clock_state_progression": true,
+      "host_rule": "app/services/atomic_scene.py:892-896",
+      "prompt_rule": "app/services/atomic_scene.py:462-465",
+      "counterfactual_diagnostic_only": {
+        "original_response_unchanged": true,
+        "only_change": "In-memory addition of temporal_evidence={basis:'native_log', reasoning:original reasoning verbatim}.",
+        "original_evidence_refs_unchanged": true,
+        "host_validation_then_passed": true,
+        "parent_status": "UNKNOWN",
+        "parent_judgments_completed": false,
+        "unresolved_original_siblings": 3,
+        "diagnostic_child_status": "PASS",
+        "counted_as_valid_provider_judgment": false,
+        "counted_as_independent_repeat": false,
+        "persisted_as_repaired_original_answer": false
+      }
+    },
+    "original_files_unchanged": true,
+    "original_files_checked": 178,
+    "external_blinded_human_gold": false
+  },
+  "totals": {
+    "first_valid": 0,
+    "completed_slots": 0,
+    "planned_slots": 4,
+    "calls": 6,
+    "repair_calls": 4,
+    "reference_matches": 0,
+    "repeat_pairs_agree": 0,
+    "usage": {
+      "prompt_tokens": 672095,
+      "completion_tokens": 111287,
+      "total_tokens": 783382
+    },
+    "request_span_seconds": 1067.321,
+    "frozen_input_files_verified": 69,
+    "capture_manifest_case_files_verified": 71,
+    "wire_invocations_verified": 6
+  },
+  "offline": {
+    "model_calls": 0,
+    "timing_replay_report_sha256": "8644ed3955c382cc299a0f30044c88ab38cfe96d041ae3a02f5fe93c5273faa9",
+    "synthetic_browser_cases": [
+      {
+        "label": "early",
+        "original_capture_identity": {
+          "commit": "0a0a09c2b470b602811cba3694f6698070f6871d",
+          "evaluator_code_sha256": "0754157ea471d736fd7e99b6966e4b62a87df39bd4718a1e4c3093827bef06df",
+          "script_sha256": "21cc8b4552979c4fb559ba02498016c4cf453369adddd5927cc047f3cb58f001"
+        },
+        "bounds": {
+          "basis": "host_action_response_bounds",
+          "clock": "host_monotonic_ms",
+          "timestamp_quantization_ms": 0.001,
+          "deadline_ms": 400.0,
+          "action_index": 0,
+          "input_edge_index": 0,
+          "trigger_ref": {
+            "kind": "event",
+            "event_index": 2
+          },
+          "trigger_interval_ms": [
+            297.0,
+            298.422
+          ],
+          "upper_bound_ms": 122.722,
+          "completion_ref": {
+            "kind": "state",
+            "sample_index": 1
+          },
+          "lower_bound_ms": null,
+          "pending_refs": [],
+          "lower_bound_gap": "Two cited pending snapshots with strictly increasing ticks are required."
+        },
+        "aggregate_replays": [
+          {
+            "status": "PASS",
+            "accepted": true,
+            "parent_status": "PASS"
+          },
+          {
+            "status": "FAIL",
+            "accepted": false,
+            "gap": "invalid_scene_attempt: unsupported FAIL: A late first success is only an upper bound, not proof of timeout. Two cited pending snapshots with strictly increasing ticks are required."
+          }
+        ],
+        "full_capture_validation_passed": true,
+        "original_values_and_verdicts_unchanged": true
+      },
+      {
+        "label": "late",
+        "original_capture_identity": {
+          "commit": "0a0a09c2b470b602811cba3694f6698070f6871d",
+          "evaluator_code_sha256": "0754157ea471d736fd7e99b6966e4b62a87df39bd4718a1e4c3093827bef06df",
+          "script_sha256": "21cc8b4552979c4fb559ba02498016c4cf453369adddd5927cc047f3cb58f001"
+        },
+        "bounds": {
+          "basis": "host_action_response_bounds",
+          "clock": "host_monotonic_ms",
+          "timestamp_quantization_ms": 0.001,
+          "deadline_ms": 400.0,
+          "action_index": 0,
+          "input_edge_index": 0,
+          "trigger_ref": {
+            "kind": "event",
+            "event_index": 2
+          },
+          "trigger_interval_ms": [
+            299.006,
+            300.238
+          ],
+          "upper_bound_ms": 961.056,
+          "completion_ref": {
+            "kind": "state",
+            "sample_index": 16
+          },
+          "lower_bound_ms": 844.911,
+          "pending_refs": [
+            {
+              "kind": "state",
+              "sample_index": 14
+            },
+            {
+              "kind": "state",
+              "sample_index": 15
+            }
+          ],
+          "lower_bound_gap": null
+        },
+        "aggregate_replays": [
+          {
+            "status": "PASS",
+            "accepted": false,
+            "gap": "invalid_scene_attempt: unsupported PASS: The observed response upper bound exceeds the deadline; obtain earlier evidence or use UNKNOWN."
+          },
+          {
+            "status": "FAIL",
+            "accepted": true,
+            "parent_status": "FAIL"
+          }
+        ],
+        "full_capture_validation_passed": true,
+        "original_values_and_verdicts_unchanged": true
+      }
+    ],
+    "original_timing_files_unchanged": 106,
+    "source_reference_replay": {
+      "counts": {
+        "replayed": 6,
+        "accepted": 4,
+        "rejected": 2,
+        "accepted_projections_identical": 4
+      },
+      "original_files_unchanged": 207,
+      "report_sha256": "43ebb3c43fbc1ab52ff5d0ae264ed8c8758deaff731a8cfeda82afc62e2624c5"
+    }
+  },
+  "limitations": [
+    "Only explicit reviewed timing bindings are checked; not all legacy timed atoms.",
+    "The new natural atom tests an observed short-J classification, not ball contact, every duration, or the parent.",
+    "Three original siblings remain unresolved; zero bounds do not imply completed grading.",
+    "Known variants and developer-agent reference, not external human blind labels.",
+    "General timing semantics, continuous visual timing, geometry and audio remain outside this validation."
+  ]
+}
