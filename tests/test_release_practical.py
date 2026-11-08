@@ -544,19 +544,28 @@ def test_omitted_original_parent_keeps_its_weight_and_explicit_scoped_results(tm
 
 
 def test_exact_final_checkpoint_does_not_hide_earlier_score_interval(monkeypatch):
+    from app.services.score_statistics import score_tracks
+
+    def tracks(verdict):
+        return score_tracks([{"criterion_id": "C1", "verdict": verdict, "weight": 1,
+                              "processing_completed": True, "judgments_completed": True}])
+
     monkeypatch.setattr("app.services.release_artifacts.verify_release_artifacts", lambda *a, **k: {
         "ready": True, "full_task": True, "failed_reasons": [], "scope": {"kind": "task"},
         "checkpoints": [
-            {"checkpoint": 1, "score_exact": False, "usable_signal": True, "candidate": {"cases": []}},
+            {"checkpoint": 1, "score_exact": False, "usable_signal": True, "candidate": {"cases": []},
+             "score_tracks": tracks("UNKNOWN")},
             {"checkpoint": 2, "score_exact": True, "score_valid": True, "score": 1,
              "score_lower": 1, "score_upper": 1, "usable_signal": True,
              "score_scope": "original_parent_rubrics", "score_scope_complete": True,
-             "scoped_parent_scores": [], "candidate": {"cases": []}},
+             "scoped_parent_scores": [], "candidate": {"cases": []}, "score_tracks": tracks("PASS")},
         ]})
     report = evaluate({"task": "T001", "final_checkpoint": 2})
     assert report["status"] == "READY"
     assert report["candidate_score"] == 1 and report["candidate_score_exact"] is True
     assert report["full_score_exact"] is False and report["formal_ranking"] is False
+    assert report["final_scores"]["combined"]["score"] == 1
+    assert report["trajectory_scores"]["combined"]["score"] is None
 
 
 def test_unsupported_evidence_can_remain_completed_unknown(tmp_path):

@@ -26,6 +26,7 @@ def validate_rubric_specification(spec: dict, criteria=None, *, prompt: str | No
     from app.services.rubric_decomposition.schema import (
         VERSION, DecompositionRequest, DetailedRubrics, SemanticReview,
     )
+    from app.services.score_statistics import criterion_tracks
 
     if not isinstance(spec, dict) or spec.get("module") != "rubric_decomposition":
         raise ValueError("Expected a rubric_decomposition artifact")
@@ -150,6 +151,7 @@ def validate_rubric_specification(spec: dict, criteria=None, *, prompt: str | No
         raise ValueError("Specification has unresolved semantic review rejections")
     if prompt is not None and request.task_prompt != prompt:
         raise ValueError("Task prompt differs from the frozen specification input")
+    criterion_tracks([row.model_dump(mode="json") for row in request.rubrics], spec)
     if criteria is not None:
         ids = [row["id"] for row in criteria]
         if len(ids) != len(set(ids)):
@@ -167,5 +169,6 @@ def validate_rubric_specification(spec: dict, criteria=None, *, prompt: str | No
                 raise ValueError(f"{parent.id}: criterion text differs from frozen specification")
             if effective_weight(row.get("weight")) != effective_weight(parent.weight):
                 raise ValueError(f"{parent.id}: criterion weight differs from frozen specification")
+        criterion_tracks(criteria, spec)
     specification_hash(spec)  # Reject non-JSON/non-finite artifact metadata as well.
     return copy.deepcopy(spec)

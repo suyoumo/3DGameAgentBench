@@ -13,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.services.deepseek_judge import invoke_deepseek_json
 from app.services.judge_provenance import atomic_write_json, bind_accepted, record_host_validation
 from app.services.requirement_context import requirement_context_by_atom
+from app.services.rubric_specification import effective_weight
+from app.services.score_statistics import criterion_tracks, score_tracks
 from app.services.judge_repeat_metrics import summarize_repeats, summarize_atoms, first_attempt_for_atom
 from app.services.evidence_contract import canonical_hash, evaluator_fingerprint
 from app.services.scene_harness import digest_files, project_source_for_model, source_bundle
@@ -82,7 +84,14 @@ def aggregate_atom_summaries(spec, atom_rows):
     """Parent score and measurement completion have different denominators."""
     parent_rows = []
     indexed = {row["atom_id"]: row for row in atom_rows}
-    for parent in spec["detailed_rubrics"]["rubrics"]:
+    detailed = {parent["criterion_id"]: parent for parent in spec["detailed_rubrics"]["rubrics"]}
+    originals = (spec.get("input") or {}).get("rubrics")
+    if originals is None:
+        originals = [{"id": p["criterion_id"], "weight": p.get("weight")}
+                     for p in detailed.values()]
+    tracks = criterion_tracks(originals, spec)
+    for original in originals:
+        parent = detailed.get(original["id"], {"atoms": []})
         parent_atoms = [indexed[atom["id"]] for atom in parent["atoms"]]
         atom_statuses = [row["verdicts"] for row in parent_atoms]
         statuses = [row["verdicts"][0] if row["all_state_agreement"] else "UNKNOWN" for row in parent_atoms]
@@ -92,7 +101,8 @@ def aggregate_atom_summaries(spec, atom_rows):
             status = "UNKNOWN"
         else:
             status = "PASS"
-        parent_rows.append({"criterion_id": parent["criterion_id"], "weight": parent.get("weight") or 1,
+        parent_rows.append({"criterion_id": original["id"], "weight": effective_weight(original.get("weight")),
+                            "rubric_track": tracks[original["id"]],
                             "status": status, "atoms": atom_statuses,
                             "required_atom_ids": [row["atom_id"] for row in parent_atoms],
                             "missing_atom_ids": [row["atom_id"] for row in parent_atoms if not row["judgments_completed"]],
@@ -107,7 +117,15 @@ def aggregate_atom_summaries(spec, atom_rows):
     total = sum(row["weight"] for row in parent_rows)
     measured = sum(row["weight"] for row in parent_rows if row["status"] in {"PASS", "FAIL"})
     passed = sum(row["weight"] for row in parent_rows if row["status"] == "PASS")
+    statistics = score_tracks([{**row, "verdict": row["status"],
+                                "processing_completed": row["judgments_completed"]} for row in parent_rows])
     return {
+        "score_tracks": statistics,
+        "score": statistics["combined"]["score"],
+        "score_lower": statistics["combined"]["score_lower"],
+        "score_upper": statistics["combined"]["score_upper"],
+        "score_exact": statistics["combined"]["score_exact"],
+        "score_scope": "original_parent_rubrics" if "rubrics" in (spec.get("input") or {}) else "declared_detailed_rubrics",
         "score_on_measured_parents": passed / measured if measured else None,
         "weighted_coverage": measured / total if total else 0,
         "parent_decision_coverage": measured / total if total else 0,

@@ -19,6 +19,7 @@ from app.services.evidence_contract import (
 from app.services.rubric_design.coverage_review import verify
 from app.services.scene_harness import InvalidAttempt, Plan, validate_captured_runtime
 from app.services.rubric_specification import effective_weight, validate_rubric_specification
+from app.services.score_statistics import criterion_tracks, score_tracks
 from scripts.evidence_routing import UNSUPPORTED_RUNTIME_KINDS
 from scripts.plan_evaluation import plan_specification, verified_plan_rows
 
@@ -426,6 +427,7 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
     statuses = {aid: _and_status([consensus[aid, case] for case in _case_ids(atom_map[aid][1])])
                 for aid in selected}
     return {"run_id": run["id"], "statuses": statuses, "source_sha256": source_sha,
+            "source_file_hashes": source_hashes, "model": run.get("model"),
             "processing_completed": True, "judgment_completed": not dispositions,
             "repeats": next(iter(repeat_counts)) if len(repeat_counts) == 1 else None if votes else 0,
             "cases": sorted(case_results, key=lambda row: (row["atom_id"], row["case_id"])),
@@ -523,12 +525,8 @@ def _verify_strict_release_artifacts(document, base, sota_model, *, trusted_task
                     _require(observed["source_sha256"] != candidate["source_sha256"], "negative control source equals candidate")
                     negative_coverage.update(aid for aid, status in expected.items() if status == "FAIL")
             _require(negative_coverage == selected, "negative controls do not cover every selected atom")
-            parents = spec["detailed_rubrics"]["rubrics"]
-            weights = [(float(parent.get("weight", 1)),
-                        all(candidate["statuses"].get(atom["id"]) == "PASS" for atom in parent["atoms"]))
-                       for parent in parents if {atom["id"] for atom in parent["atoms"]} <= selected]
-            score = sum(weight for weight, passed in weights if passed) / sum(weight for weight, _ in weights) if weights else None
-            checked.append({"checkpoint": cp, "atoms": sorted(selected), "candidate": candidate, "score": score})
+            checked.append({"checkpoint": cp, "atoms": sorted(selected), "candidate": candidate,
+                            **_parent_scores(spec, candidate, selected)})
         except (OSError, ValueError, TypeError, KeyError, InvalidAttempt) as error:
             reasons.append(f"artifacts:cp{cp}:{error}")
     if selected_ids and selected_ids != seen_atoms:
@@ -566,6 +564,7 @@ def _parent_scores(spec, candidate, selected):
     """Keep the original denominator; UNKNOWN is an interval, never a zero verdict."""
     parents, selected_parents = [], set()
     detailed = {parent["criterion_id"]: parent for parent in spec["detailed_rubrics"]["rubrics"]}
+    tracks = criterion_tracks(spec["input"]["rubrics"], spec)
     for original in spec["input"]["rubrics"]:
         parent = detailed.get(original["id"], {})
         ids = {atom["id"] for atom in parent.get("atoms", [])}
@@ -579,21 +578,29 @@ def _parent_scores(spec, candidate, selected):
         judged = complete and all(row["judgment_completed"] for row in candidate.get("cases", [])
                                   if row["atom_id"] in ids)
         parents.append({"criterion_id": original["id"], "weight": effective_weight(original.get("weight")),
+                        "rubric_track": tracks[original["id"]],
                         "verdict": verdict, "processing_completed": complete, "judgments_completed": judged,
                         "missing_decomposition": original["id"] not in detailed,
                         "missing_atom_ids": sorted(ids - selected),
                         "score_lower": int(verdict == "PASS"),
                         "score_upper": int(verdict != "FAIL")})
-    total = sum(row["weight"] for row in parents)
-    _require(total > 0, "score has no positive parent weights")
-    lower = sum(row["weight"] * row["score_lower"] for row in parents) / total
-    upper = sum(row["weight"] * row["score_upper"] for row in parents) / total
-    complete = all(row["processing_completed"] for row in parents)
-    exact = complete and all(row["verdict"] in {"PASS", "FAIL"} for row in parents)
-    return {"parents": parents, "score": lower if exact else None, "score_lower": lower,
-            "score_upper": upper, "score_exact": exact, "score_scope_complete": complete,
+    statistics = score_tracks(parents)
+    combined = statistics["combined"]
+    _require(combined["total_weight"] > 0, "score has no positive parent weights")
+    return {"parents": parents,
+            **{key: combined[key] for key in ("score", "score_lower", "score_upper", "score_exact")},
+            "score_scope_complete": combined["processing_completed"], "score_tracks": statistics,
             "score_scope": "original_parent_rubrics",
             "scoped_parent_scores": [row for row in parents if row["criterion_id"] in selected_parents]}
+
+
+def _verify_empty_hidden_scope(row, reference):
+    _require(isinstance(row, dict) and row.get("parent_ids") == [] and row.get("atom_ids") == []
+             and row.get("specification_sha256") is None and row.get("input_sha256") is None,
+             "task inventory differs from empty hidden table")
+    if "empty_authoring_sha256" in row:
+        _require(row["empty_authoring_sha256"] == reference["sha256"],
+                 "task inventory differs from empty hidden authoring identity")
 
 
 def _practical_task_scope(document, base, checkpoints, selected):
@@ -614,34 +621,195 @@ def _practical_task_scope(document, base, checkpoints, selected):
                      {r["checkpoint"] for r in inventory_rows} == set(range(1, final + 1)),
                      "task inventory omits declared checkpoints")
         for bundle in checkpoints:
-            spec = _json(bundle["specification"], base)
-            parents = {p["criterion_id"] for p in spec["detailed_rubrics"]["rubrics"]}
-            _require(parents == {p["id"] for p in spec["input"]["rubrics"]},
-                     "task scope omits original parent rubrics")
-            _require(set(_atoms(spec)) <= selected, "task scope omits declared atoms")
-            if inventory is not None:
-                row = next(r for r in inventory_rows if r["checkpoint"] == bundle["checkpoint"])
-                _require(row.get("specification_sha256") == bundle["specification"]["sha256"] and
-                         row.get("input_sha256") == canonical_hash(spec["input"]),
-                         "task inventory differs from specification")
-                _require(set(row["parent_ids"]) == parents and set(row["atom_ids"]) == set(_atoms(spec)),
-                         "task inventory differs from original parent/atom scope")
+            parts = bundle.get("tracks", {"public": bundle})
+            for track, part in parts.items():
+                row = None
+                if inventory is not None:
+                    row = next(r for r in inventory_rows if r["checkpoint"] == bundle["checkpoint"])
+                    if "tracks" in bundle:
+                        row = row["tracks"][track]
+                    _require(isinstance(row, dict), "task inventory track must be an object")
+                if "empty_authoring" in part:
+                    if row is not None:
+                        _verify_empty_hidden_scope(row, part["empty_authoring"])
+                    continue  # The reader verifies its frozen empty table and public bindings.
+                spec = _json(part["specification"], base)
+                parents = {p["criterion_id"] for p in spec["detailed_rubrics"]["rubrics"]}
+                _require(parents == {p["id"] for p in spec["input"]["rubrics"]},
+                         "task scope omits original parent rubrics")
+                _require(set(_atoms(spec)) <= selected, "task scope omits declared atoms")
+                if row is not None:
+                    _require(row.get("specification_sha256") == part["specification"]["sha256"] and
+                             row.get("input_sha256") == canonical_hash(spec["input"]),
+                             "task inventory differs from specification")
+                    _require(set(row["parent_ids"]) == parents and set(row["atom_ids"]) == set(_atoms(spec)),
+                             "task inventory differs from original parent/atom scope")
     except (OSError, ValueError, TypeError, KeyError, StopIteration) as error:
         return False, [f"scope:{error}"]
     return True, []
 
 
-def _verify_practical_release_artifacts(document, base, sota_model):
+def _verify_practical_track_artifacts(document, base, sota_model):
+    """Verify separate frozen tracks through the existing run/evidence reader."""
+    checkpoints = document["artifacts"]["checkpoints"]
+    final = document.get("final_checkpoint")
+    _require(type(final) is int and final >= 1, "dual-track release requires a declared final checkpoint")
+    public_hashes, bundles = {}, {}
+    for bundle in checkpoints:
+        cp = bundle["checkpoint"]
+        _require(type(cp) is int and 1 <= cp <= final and cp not in bundles, "invalid or duplicate checkpoint")
+        parts = bundle.get("tracks", {"public": bundle})
+        _require(isinstance(parts, dict) and "public" in parts and set(parts) <= {"public", "hidden"},
+                 "checkpoint tracks require public and optional final hidden")
+        _require(cp == final or "hidden" not in parts, "hidden applies only at the declared final checkpoint")
+        _require(isinstance(parts["public"], dict), "public bundle must be an object")
+        spec = _json(parts["public"].get("specification"), base)
+        public_hashes[str(cp)] = canonical_hash(spec)
+        bundles[cp] = parts
+    scope = document.get("scope") or {}
+    selected_cps = scope.get("checkpoints") or list(bundles)
+    _require(len(set(selected_cps)) == len(selected_cps) and set(selected_cps) == set(bundles),
+             "scope/checkpoint artifacts mismatch or duplicated")
+    selected_ids = set(scope.get("atom_ids") or [])
+    seen_atoms, seen_judgments = set(), set()
+    checked, reasons, notes, issues = [], [], [], []
+    for cp, parts in bundles.items():
+        try:
+            rows, all_parents, all_atoms = {}, set(), set()
+            missing_hidden = cp == final and "hidden" not in parts
+            if missing_hidden:
+                reasons.append(f"artifacts:cp{cp}:hidden:declared final hidden table or empty_authoring missing")
+            for track, part in parts.items():
+                _require(isinstance(part, dict) and "tracks" not in part, f"{track} bundle must be a single-track object")
+                if "checkpoint" in part:
+                    _require(part["checkpoint"] == cp, f"{track} bundle/checkpoint mismatch")
+                if "empty_authoring" in part:
+                    _require(track == "hidden" and set(part) == {"empty_authoring"},
+                             "empty_authoring must be the sole hidden bundle field")
+                    empty = _json(part["empty_authoring"], base)
+                    _require(isinstance(empty, dict) and isinstance(empty.get("draft"), dict),
+                             "hidden empty_authoring must contain a frozen draft object")
+                    _require(empty.get("module") == "hidden_atomic_authoring"
+                             and empty.get("status") == "AUDITED_EMPTY_HIDDEN"
+                             and empty.get("task_id") == document.get("task")
+                             and empty.get("rubric_track") == "hidden"
+                             and empty.get("specification_sha256") is None
+                             and (empty.get("draft") or {}).get("parents") == []
+                             and (empty.get("draft") or {}).get("detailed_rubrics") is None,
+                             "hidden empty_authoring is not a frozen empty table for this task")
+                    _require(empty.get("authoring_sha256") == canonical_hash(
+                        {key: value for key, value in empty.items() if key != "authoring_sha256"}),
+                        "hidden empty_authoring identity mismatch")
+                    binding = empty.get("public_specification_hashes") or {}
+                    _require(isinstance(binding, dict) and all(
+                        binding.get(key) == value for key, value in public_hashes.items()),
+                        "hidden public specification bindings differ")
+                    inventory_ref = document["artifacts"].get("task_scope")
+                    if inventory_ref:
+                        inventory = _json(inventory_ref, base)
+                        _require(isinstance(inventory, dict) and isinstance(inventory.get("checkpoints"), list),
+                                 "task inventory checkpoint list is invalid")
+                        declared = [row for row in inventory["checkpoints"]
+                                    if isinstance(row, dict) and row.get("checkpoint") == cp]
+                        _require(len(declared) == 1, "task inventory differs from empty hidden checkpoint")
+                        _verify_empty_hidden_scope(declared[0]["tracks"]["hidden"], part["empty_authoring"])
+                    notes.append({"checkpoint": cp, "rubric_track": track, "kind": "empty_hidden",
+                                  "status": "verified", "artifact": part["empty_authoring"]})
+                    continue
+                spec = _json(part.get("specification"), base)
+                validate_rubric_specification({**spec, "review_mode": "advisory"})
+                _require(spec["input"]["checkpoint"] == cp and spec["detailed_rubrics"]["checkpoint"] == cp,
+                         f"{track} specification/checkpoint mismatch")
+                tracks = criterion_tracks(spec["input"]["rubrics"], spec)
+                _require(set(tracks.values()) == {track}, f"{track} bundle contains another rubric track")
+                if track == "hidden":
+                    binding = spec.get("public_specification_hashes") or {}
+                    _require(isinstance(binding, dict) and all(
+                        binding.get(key) == value for key, value in public_hashes.items()),
+                        "hidden public specification bindings differ")
+                parents, atoms = set(tracks), set(_atoms(spec))
+                _require(not parents & all_parents and not atoms & all_atoms,
+                         "public and hidden contain duplicate parent or atom IDs")
+                all_parents.update(parents)
+                all_atoms.update(atoms)
+                rows[track] = {
+                    "atoms": [], "candidate": {"cases": []}, "scoring_statuses": {},
+                    "score_exclusions": [], "usable_signal": False,
+                    **_parent_scores(spec, {"statuses": {}, "cases": []}, set())}
+                track_selected = atoms & selected_ids if selected_ids else atoms
+                if not track_selected:
+                    continue
+                single = {**document,
+                          "scope": {"kind": "pilot", "checkpoints": [cp], "atom_ids": sorted(track_selected)},
+                          "artifacts": {"checkpoints": [{**part, "checkpoint": cp}]}}
+                result = _verify_practical_release_artifacts(
+                    single, base, sota_model, _seen_judgments=seen_judgments)
+                reasons.extend(f"{reason}:track={track}" for reason in result["failed_reasons"])
+                notes.extend({**note, "rubric_track": track} for note in result["quality_notes"])
+                issues.extend({**issue, "rubric_track": track} for issue in result["evaluation_issues"])
+                seen_atoms.update(result["scope"]["atom_ids"])
+                if result["checkpoints"]:
+                    rows[track] = result["checkpoints"][0]
+            candidates = [row["candidate"] for row in rows.values() if row["candidate"].get("source_file_hashes")]
+            _require(all(candidate["source_file_hashes"] == candidates[0]["source_file_hashes"]
+                         and candidate["model"] == candidates[0]["model"] for candidate in candidates),
+                     "public and hidden candidate source/model identities differ")
+            parents = [parent for row in rows.values() for parent in row["parents"]]
+            statistics = score_tracks(parents)
+            if missing_hidden:
+                # An absent table has no known denominator; it is not an empty rubric table.
+                for name in ("hidden", "combined"):
+                    statistics[name].update(
+                        applicable=True, score=None, score_lower=0.0, score_upper=1.0,
+                        score_bounds={"lower": 0.0, "upper": 1.0}, score_exact=False,
+                        processing_completed=False, judgments_completed=False, missing_track=True,
+                        declared=None, total_weight=None, unknown_weight=None, status="MISSING_TABLE",
+                        coverage=None, unknown=None)
+            combined = statistics["combined"]
+            checked.append({
+                "checkpoint": cp, "atoms": sorted({aid for row in rows.values() for aid in row["atoms"]}),
+                "candidate": {"cases": [case for row in rows.values() for case in row["candidate"]["cases"]],
+                              "runs_by_track": {track: row["candidate"] for track, row in rows.items()},
+                              **({key: candidates[0][key] for key in ("model", "source_sha256", "source_file_hashes")}
+                                 if candidates else {})},
+                "scoring_statuses": {aid: value for row in rows.values() for aid, value in row["scoring_statuses"].items()},
+                "score_exclusions": [exclusion for row in rows.values() for exclusion in row["score_exclusions"]],
+                "parents": parents, "score_tracks": statistics,
+                "usable_signal": any(row["usable_signal"] for row in rows.values()),
+                "score_scope": "original_parent_rubrics",
+                "scoped_parent_scores": [parent for row in rows.values() for parent in row["scoped_parent_scores"]],
+                "score_scope_complete": combined["processing_completed"],
+                **{key: combined[key] for key in ("score", "score_lower", "score_upper", "score_exact")},
+            })
+        except (OSError, ValueError, TypeError, KeyError, InvalidAttempt) as error:
+            reasons.append(f"artifacts:cp{cp}:{error}")
+    if selected_ids and selected_ids != seen_atoms:
+        reasons.append("artifacts:scope_contains_unknown_or_unverified_atoms")
+    full_task, scope_reasons = _practical_task_scope(document, base, checkpoints, seen_atoms)
+    if final not in bundles or "hidden" not in bundles[final]:
+        full_task = False
+        scope_reasons.append("scope:final_hidden_table_or_empty_authoring_missing")
+    return {"ready": bool(checked) and not reasons, "full_task": full_task,
+            "failed_reasons": reasons, "task_scope_reasons": scope_reasons, "checkpoints": checked,
+            "quality_notes": notes, "evaluation_issues": issues,
+            "scope": {"kind": scope.get("kind", "pilot"), "checkpoints": sorted(selected_cps),
+                      "atom_ids": sorted(seen_atoms)}}
+
+
+def _verify_practical_release_artifacts(document, base, sota_model, *, _seen_judgments=None):
     base = Path(base).resolve()
     checkpoints = (document.get("artifacts") or {}).get("checkpoints") or []
     _require(checkpoints, "artifacts:checkpoint_artifacts_missing")
+    if any("tracks" in bundle for bundle in checkpoints):
+        return _verify_practical_track_artifacts(document, base, sota_model)
     scope = document.get("scope") or {}
     selected_cps = scope.get("checkpoints") or [row["checkpoint"] for row in checkpoints]
     _require(len(set(selected_cps)) == len(selected_cps) == len(checkpoints) and
              set(selected_cps) == {row["checkpoint"] for row in checkpoints},
              "scope/checkpoint artifacts mismatch or duplicated")
     selected_ids = set(scope.get("atom_ids") or [])
-    seen_atoms, seen_judgments = set(), set()
+    seen_atoms = set()
+    seen_judgments = set() if _seen_judgments is None else _seen_judgments
     checked, reasons, notes, issues = [], [], [], []
     known_errors = document.get("known_judgment_errors") or []
     issues.extend({"kind": "known_judgment_error", "report": error} for error in known_errors)
@@ -728,7 +896,7 @@ def _verify_practical_release_artifacts(document, base, sota_model):
                     control_seen = set(seen_judgments)
                     observed = _verify_run(control, base, spec, control_atoms, routes,
                                            seen_judgments=control_seen, strict_certification=False)
-                    seen_judgments = control_seen
+                    seen_judgments.update(control_seen)
                     control_cases = {(row["atom_id"], row["case_id"]): row["verdict"] for row in observed["cases"]}
                     control_exclusions = _exclude_unmet_prerequisites(observed["cases"], control_cases)
                     control_statuses = {

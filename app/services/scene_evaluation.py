@@ -122,7 +122,8 @@ async def run_scene_judging(task_id, db_factory, emit, *, recovery_from=None):
                         atomic_start_policies=start_policies,
                         record_video=task.record_video, on_step=on_step,
                         **({"recovery_from": recovery_from} if recovery_from is not None else {}))
-                    outcome, rows = score_run(task.criteria_json, results)
+                    outcome, rows = score_run(task.criteria_json, results,
+                                              rubric_specification=task.rubric_specification_json)
                     # All validation has finished. Replace rows, score and evidence pointer
                     # in ONE transaction, never clear an earlier result at attempt start.
                     await db.execute(delete(JudgeResult).where(JudgeResult.run_id == run.id))

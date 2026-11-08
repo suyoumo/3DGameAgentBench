@@ -291,7 +291,7 @@ async def calibrate_authored(specification, *, source, entry, destination, paren
         'evidence_type': 'spec_unavailable', 'failure_category': 'incomplete',
         'judge_reasoning': 'No native result for this parent: not selected or calibration failed.'})
         for c in criteria]
-    score, _ = score_run(criteria, full_results)
+    score, _ = score_run(criteria, full_results, rubric_specification=spec)
     feedback = measurement_feedback(results, trials)
     if blocker and not any(t.get('infrastructure_blocker') for t in trials):
         feedback['findings'].append({'parent_ids': blocker['parent_ids'], 'status': 'NOT_SCORED',

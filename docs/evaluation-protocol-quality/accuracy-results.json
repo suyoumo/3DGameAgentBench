@@ -1,0 +1,2104 @@
+{
+  "schema": "evaluation-quality-results/v1",
+  "date": "2026-11-09",
+  "population_accuracy_certified": false,
+  "formal_ranking": false,
+  "sample_scope": {
+    "cases_per_version": 20,
+    "judgment_slots_per_version": 40,
+    "original_task_atoms": 3,
+    "historical_probes": 4,
+    "versions_are_paired": true,
+    "blinded_human_reference": false
+  },
+  "versions": [
+    {
+      "code_commit": "27ed0431ece87d4890fb9c2cc92c58bb986a4228",
+      "evaluator_code_sha256": "075e237383a54ddf469d114bff82774ed261fb242081a77180d7ffdb405fe492",
+      "manifest_sha256": "428da03193f71cd54c8dd018e42cec4db5c81fc274523b82d820e0b1527bf3ec",
+      "judge_model": "step-5-preview",
+      "overall": {
+        "cases": 20,
+        "planned_slots": 40,
+        "unique_task_atom_ids": 7,
+        "first_attempt_calls": 40,
+        "first_attempt_valid": 33,
+        "first_attempt_raw_label_matches": 34,
+        "first_attempt_false_pass": 5,
+        "first_attempt_false_fail": 0,
+        "first_attempt_complete_groups": 13,
+        "first_attempt_stable_groups": 13,
+        "accepted_slots": 39,
+        "missing_slots": 1,
+        "accepted_label_matches": 35,
+        "accepted_false_pass": 4,
+        "accepted_false_fail": 0,
+        "completed_groups": 19,
+        "stable_groups": 19,
+        "matching_groups": 17,
+        "production_unknown_groups": 1,
+        "confusion": {
+          "PASS->PASS": 10,
+          "FAIL->FAIL": 7,
+          "FAIL->PARTIAL": 1,
+          "FAIL->PASS": 2
+        },
+        "invocations": 47,
+        "repair_invocations": 7,
+        "repair_assisted_slots": 6,
+        "host_rejections": {
+          "decisive snapshot precedes the claimed trigger": 7
+        },
+        "image_transmissions": 134,
+        "http_statuses": {
+          "200": 47
+        },
+        "finish_reasons": {
+          "stop": 46,
+          "length": 1
+        },
+        "total_tokens": 509958,
+        "observed_request_span_seconds": 961.799,
+        "peak_concurrent_invocations": 2
+      },
+      "analysis_groups": {
+        "fixed-evidence": {
+          "cases": 4,
+          "planned_slots": 8,
+          "unique_task_atom_ids": 1,
+          "first_attempt_calls": 8,
+          "first_attempt_valid": 5,
+          "first_attempt_raw_label_matches": 7,
+          "first_attempt_false_pass": 1,
+          "first_attempt_false_fail": 0,
+          "first_attempt_complete_groups": 1,
+          "first_attempt_stable_groups": 1,
+          "accepted_slots": 8,
+          "missing_slots": 0,
+          "accepted_label_matches": 8,
+          "accepted_false_pass": 0,
+          "accepted_false_fail": 0,
+          "completed_groups": 4,
+          "stable_groups": 4,
+          "matching_groups": 4,
+          "production_unknown_groups": 0,
+          "confusion": {
+            "PASS->PASS": 2,
+            "FAIL->FAIL": 2
+          },
+          "invocations": 11,
+          "repair_invocations": 3,
+          "repair_assisted_slots": 3,
+          "host_rejections": {
+            "decisive snapshot precedes the claimed trigger": 3
+          },
+          "image_transmissions": 33,
+          "http_statuses": {
+            "200": 11
+          },
+          "finish_reasons": {
+            "stop": 11
+          },
+          "total_tokens": 135517,
+          "observed_request_span_seconds": 255.562,
+          "peak_concurrent_invocations": 2
+        },
+        "camera-evidence": {
+          "cases": 4,
+          "planned_slots": 8,
+          "unique_task_atom_ids": 1,
+          "first_attempt_calls": 8,
+          "first_attempt_valid": 5,
+          "first_attempt_raw_label_matches": 8,
+          "first_attempt_false_pass": 0,
+          "first_attempt_false_fail": 0,
+          "first_attempt_complete_groups": 1,
+          "first_attempt_stable_groups": 1,
+          "accepted_slots": 7,
+          "missing_slots": 1,
+          "accepted_label_matches": 7,
+          "accepted_false_pass": 0,
+          "accepted_false_fail": 0,
+          "completed_groups": 3,
+          "stable_groups": 3,
+          "matching_groups": 3,
+          "production_unknown_groups": 1,
+          "confusion": {
+            "PASS->PASS": 2,
+            "FAIL->FAIL": 1,
+            "FAIL->PARTIAL": 1
+          },
+          "invocations": 11,
+          "repair_invocations": 3,
+          "repair_assisted_slots": 2,
+          "host_rejections": {
+            "decisive snapshot precedes the claimed trigger": 4
+          },
+          "image_transmissions": 33,
+          "http_statuses": {
+            "200": 11
+          },
+          "finish_reasons": {
+            "stop": 11
+          },
+          "total_tokens": 135092,
+          "observed_request_span_seconds": 216.042,
+          "peak_concurrent_invocations": 2
+        },
+        "runtime-regression": {
+          "cases": 4,
+          "planned_slots": 8,
+          "unique_task_atom_ids": 4,
+          "first_attempt_calls": 8,
+          "first_attempt_valid": 8,
+          "first_attempt_raw_label_matches": 8,
+          "first_attempt_false_pass": 0,
+          "first_attempt_false_fail": 0,
+          "first_attempt_complete_groups": 4,
+          "first_attempt_stable_groups": 4,
+          "accepted_slots": 8,
+          "missing_slots": 0,
+          "accepted_label_matches": 8,
+          "accepted_false_pass": 0,
+          "accepted_false_fail": 0,
+          "completed_groups": 4,
+          "stable_groups": 4,
+          "matching_groups": 4,
+          "production_unknown_groups": 0,
+          "confusion": {
+            "PASS->PASS": 2,
+            "FAIL->FAIL": 2
+          },
+          "invocations": 8,
+          "repair_invocations": 0,
+          "repair_assisted_slots": 0,
+          "host_rejections": {},
+          "image_transmissions": 0,
+          "http_statuses": {
+            "200": 8
+          },
+          "finish_reasons": {
+            "stop": 8
+          },
+          "total_tokens": 58640,
+          "observed_request_span_seconds": 99.612,
+          "peak_concurrent_invocations": 2
+        },
+        "new-samples": {
+          "cases": 8,
+          "planned_slots": 16,
+          "unique_task_atom_ids": 2,
+          "first_attempt_calls": 16,
+          "first_attempt_valid": 15,
+          "first_attempt_raw_label_matches": 11,
+          "first_attempt_false_pass": 4,
+          "first_attempt_false_fail": 0,
+          "first_attempt_complete_groups": 7,
+          "first_attempt_stable_groups": 7,
+          "accepted_slots": 16,
+          "missing_slots": 0,
+          "accepted_label_matches": 12,
+          "accepted_false_pass": 4,
+          "accepted_false_fail": 0,
+          "completed_groups": 8,
+          "stable_groups": 8,
+          "matching_groups": 6,
+          "production_unknown_groups": 0,
+          "confusion": {
+            "FAIL->FAIL": 2,
+            "PASS->PASS": 4,
+            "FAIL->PASS": 2
+          },
+          "invocations": 17,
+          "repair_invocations": 1,
+          "repair_assisted_slots": 1,
+          "host_rejections": {},
+          "image_transmissions": 68,
+          "http_statuses": {
+            "200": 17
+          },
+          "finish_reasons": {
+            "stop": 16,
+            "length": 1
+          },
+          "total_tokens": 180709,
+          "observed_request_span_seconds": 390.207,
+          "peak_concurrent_invocations": 2
+        }
+      },
+      "limits": [
+        "T175 is a development sample. Fixed evidence includes input projection and corrected trigger validation, not a pure prompt ablation.",
+        "Runtime counterfactual probes change a relation in the requirement, not an independently corrupted real game.",
+        "T016 original-atom omission test uses verified original requirement excerpts; not an extra scoring requirement.",
+        "T145 heldout means not used to tune this version; no lifetime-unseen or population accuracy claim.",
+        "Independent agent references know the variants and are not blinded human ground truth.",
+        "Two judgments share the same evidence; independent captures are reported separately."
+      ],
+      "cases": [
+        {
+          "id": "fixed-evidence-c01",
+          "task": "T175",
+          "atom_id": "T175.cp1.r1::A15",
+          "analysis_group": "fixed-evidence",
+          "expected": "PASS",
+          "observed": "PASS",
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "production_verdict": "PASS",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 1,
+          "repair_assisted_repeats": 1
+        },
+        {
+          "id": "fixed-evidence-c02",
+          "task": "T175",
+          "atom_id": "T175.cp1.r1::A15",
+          "analysis_group": "fixed-evidence",
+          "expected": "PASS",
+          "observed": "PASS",
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "production_verdict": "PASS",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 1,
+          "repair_assisted_repeats": 1
+        },
+        {
+          "id": "fixed-evidence-c03",
+          "task": "T175",
+          "atom_id": "T175.cp1.r1::A15",
+          "analysis_group": "fixed-evidence",
+          "expected": "FAIL",
+          "observed": "FAIL",
+          "verdicts": [
+            "FAIL",
+            "FAIL"
+          ],
+          "production_verdict": "FAIL",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "fixed-evidence-c04",
+          "task": "T175",
+          "atom_id": "T175.cp1.r1::A15",
+          "analysis_group": "fixed-evidence",
+          "expected": "FAIL",
+          "observed": "FAIL",
+          "verdicts": [
+            "FAIL",
+            "FAIL"
+          ],
+          "production_verdict": "FAIL",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 1,
+          "repair_assisted_repeats": 1
+        },
+        {
+          "id": "camera-evidence-c01",
+          "task": "T175",
+          "atom_id": "T175.cp1.r1::A15",
+          "analysis_group": "camera-evidence",
+          "expected": "PASS",
+          "observed": "PASS",
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "production_verdict": "PASS",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 1,
+          "repair_assisted_repeats": 1
+        },
+        {
+          "id": "camera-evidence-c02",
+          "task": "T175",
+          "atom_id": "T175.cp1.r1::A15",
+          "analysis_group": "camera-evidence",
+          "expected": "PASS",
+          "observed": "PASS",
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "production_verdict": "PASS",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "camera-evidence-c03",
+          "task": "T175",
+          "atom_id": "T175.cp1.r1::A15",
+          "analysis_group": "camera-evidence",
+          "expected": "FAIL",
+          "observed": "FAIL",
+          "verdicts": [
+            "FAIL",
+            "FAIL"
+          ],
+          "production_verdict": "FAIL",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 1,
+          "repair_assisted_repeats": 1
+        },
+        {
+          "id": "camera-evidence-c04",
+          "task": "T175",
+          "atom_id": "T175.cp1.r1::A15",
+          "analysis_group": "camera-evidence",
+          "expected": "FAIL",
+          "observed": "PARTIAL",
+          "verdicts": [
+            "FAIL",
+            "UNKNOWN"
+          ],
+          "production_verdict": "UNKNOWN",
+          "completed_repeats": 1,
+          "first_attempt_valid_repeats": 1,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "runtime-regression-c01",
+          "task": "T016",
+          "atom_id": "T016.cp1.probe.862386c967def51e",
+          "analysis_group": "runtime-regression",
+          "expected": "PASS",
+          "observed": "PASS",
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "production_verdict": "PASS",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "runtime-regression-c02",
+          "task": "T016",
+          "atom_id": "T016.cp1.probe.4d5b49c6825a4446",
+          "analysis_group": "runtime-regression",
+          "expected": "FAIL",
+          "observed": "FAIL",
+          "verdicts": [
+            "FAIL",
+            "FAIL"
+          ],
+          "production_verdict": "FAIL",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "runtime-regression-c03",
+          "task": "T108",
+          "atom_id": "T108.cp1.probe.c14e793c9c995c78",
+          "analysis_group": "runtime-regression",
+          "expected": "PASS",
+          "observed": "PASS",
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "production_verdict": "PASS",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "runtime-regression-c04",
+          "task": "T108",
+          "atom_id": "T108.cp1.probe.d39af433fb5325f8",
+          "analysis_group": "runtime-regression",
+          "expected": "FAIL",
+          "observed": "FAIL",
+          "verdicts": [
+            "FAIL",
+            "FAIL"
+          ],
+          "production_verdict": "FAIL",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "new-samples-s01-c01",
+          "task": "T145",
+          "atom_id": "T145.cp1.T145.cp1.r1.a03",
+          "analysis_group": "new-samples",
+          "expected": "FAIL",
+          "observed": "FAIL",
+          "verdicts": [
+            "FAIL",
+            "FAIL"
+          ],
+          "production_verdict": "FAIL",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 1,
+          "repair_assisted_repeats": 1
+        },
+        {
+          "id": "new-samples-s01-c02",
+          "task": "T145",
+          "atom_id": "T145.cp1.T145.cp1.r1.a03",
+          "analysis_group": "new-samples",
+          "expected": "FAIL",
+          "observed": "FAIL",
+          "verdicts": [
+            "FAIL",
+            "FAIL"
+          ],
+          "production_verdict": "FAIL",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "new-samples-s02-c01",
+          "task": "T016",
+          "atom_id": "T016.cp1.C1#1.a02",
+          "analysis_group": "new-samples",
+          "expected": "PASS",
+          "observed": "PASS",
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "production_verdict": "PASS",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "new-samples-s02-c02",
+          "task": "T016",
+          "atom_id": "T016.cp1.C1#1.a02",
+          "analysis_group": "new-samples",
+          "expected": "PASS",
+          "observed": "PASS",
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "production_verdict": "PASS",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "new-samples-s03-c01",
+          "task": "T145",
+          "atom_id": "T145.cp1.T145.cp1.r1.a03",
+          "analysis_group": "new-samples",
+          "expected": "PASS",
+          "observed": "PASS",
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "production_verdict": "PASS",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "new-samples-s03-c02",
+          "task": "T145",
+          "atom_id": "T145.cp1.T145.cp1.r1.a03",
+          "analysis_group": "new-samples",
+          "expected": "PASS",
+          "observed": "PASS",
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "production_verdict": "PASS",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "new-samples-s04-c01",
+          "task": "T016",
+          "atom_id": "T016.cp1.C1#1.a02",
+          "analysis_group": "new-samples",
+          "expected": "FAIL",
+          "observed": "PASS",
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "production_verdict": "PASS",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "new-samples-s04-c02",
+          "task": "T016",
+          "atom_id": "T016.cp1.C1#1.a02",
+          "analysis_group": "new-samples",
+          "expected": "FAIL",
+          "observed": "PASS",
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "production_verdict": "PASS",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        }
+      ]
+    },
+    {
+      "code_commit": "4bdcda5d5795c58eae8a61a012ba5081bf03ffc3",
+      "evaluator_code_sha256": "53a659b411862b4e66d9433f29fceb363a00094df89aedcfd94c3c076f715462",
+      "manifest_sha256": "d11ee74188484630f0dea3538c4e946bc83cb3cc4601ae734743d4cc173d198c",
+      "judge_model": "step-5-preview",
+      "overall": {
+        "cases": 20,
+        "planned_slots": 40,
+        "unique_task_atom_ids": 7,
+        "first_attempt_calls": 40,
+        "first_attempt_valid": 39,
+        "first_attempt_raw_label_matches": 39,
+        "first_attempt_false_pass": 0,
+        "first_attempt_false_fail": 0,
+        "first_attempt_complete_groups": 19,
+        "first_attempt_stable_groups": 19,
+        "accepted_slots": 40,
+        "missing_slots": 0,
+        "accepted_label_matches": 40,
+        "accepted_false_pass": 0,
+        "accepted_false_fail": 0,
+        "completed_groups": 20,
+        "stable_groups": 20,
+        "matching_groups": 20,
+        "production_unknown_groups": 0,
+        "confusion": {
+          "PASS->PASS": 10,
+          "FAIL->FAIL": 10
+        },
+        "invocations": 41,
+        "repair_invocations": 1,
+        "repair_assisted_slots": 1,
+        "host_rejections": {},
+        "image_transmissions": 116,
+        "http_statuses": {
+          "200": 41
+        },
+        "finish_reasons": {
+          "stop": 40,
+          "length": 1
+        },
+        "total_tokens": 458570,
+        "observed_request_span_seconds": 916.402,
+        "peak_concurrent_invocations": 2
+      },
+      "analysis_groups": {
+        "fixed-evidence": {
+          "cases": 4,
+          "planned_slots": 8,
+          "unique_task_atom_ids": 1,
+          "first_attempt_calls": 8,
+          "first_attempt_valid": 8,
+          "first_attempt_raw_label_matches": 8,
+          "first_attempt_false_pass": 0,
+          "first_attempt_false_fail": 0,
+          "first_attempt_complete_groups": 4,
+          "first_attempt_stable_groups": 4,
+          "accepted_slots": 8,
+          "missing_slots": 0,
+          "accepted_label_matches": 8,
+          "accepted_false_pass": 0,
+          "accepted_false_fail": 0,
+          "completed_groups": 4,
+          "stable_groups": 4,
+          "matching_groups": 4,
+          "production_unknown_groups": 0,
+          "confusion": {
+            "PASS->PASS": 2,
+            "FAIL->FAIL": 2
+          },
+          "invocations": 8,
+          "repair_invocations": 0,
+          "repair_assisted_slots": 0,
+          "host_rejections": {},
+          "image_transmissions": 24,
+          "http_statuses": {
+            "200": 8
+          },
+          "finish_reasons": {
+            "stop": 8
+          },
+          "total_tokens": 93308,
+          "observed_request_span_seconds": 143.971,
+          "peak_concurrent_invocations": 2
+        },
+        "camera-evidence": {
+          "cases": 4,
+          "planned_slots": 8,
+          "unique_task_atom_ids": 1,
+          "first_attempt_calls": 8,
+          "first_attempt_valid": 8,
+          "first_attempt_raw_label_matches": 8,
+          "first_attempt_false_pass": 0,
+          "first_attempt_false_fail": 0,
+          "first_attempt_complete_groups": 4,
+          "first_attempt_stable_groups": 4,
+          "accepted_slots": 8,
+          "missing_slots": 0,
+          "accepted_label_matches": 8,
+          "accepted_false_pass": 0,
+          "accepted_false_fail": 0,
+          "completed_groups": 4,
+          "stable_groups": 4,
+          "matching_groups": 4,
+          "production_unknown_groups": 0,
+          "confusion": {
+            "PASS->PASS": 2,
+            "FAIL->FAIL": 2
+          },
+          "invocations": 8,
+          "repair_invocations": 0,
+          "repair_assisted_slots": 0,
+          "host_rejections": {},
+          "image_transmissions": 24,
+          "http_statuses": {
+            "200": 8
+          },
+          "finish_reasons": {
+            "stop": 8
+          },
+          "total_tokens": 100383,
+          "observed_request_span_seconds": 167.992,
+          "peak_concurrent_invocations": 2
+        },
+        "runtime-regression": {
+          "cases": 4,
+          "planned_slots": 8,
+          "unique_task_atom_ids": 4,
+          "first_attempt_calls": 8,
+          "first_attempt_valid": 8,
+          "first_attempt_raw_label_matches": 8,
+          "first_attempt_false_pass": 0,
+          "first_attempt_false_fail": 0,
+          "first_attempt_complete_groups": 4,
+          "first_attempt_stable_groups": 4,
+          "accepted_slots": 8,
+          "missing_slots": 0,
+          "accepted_label_matches": 8,
+          "accepted_false_pass": 0,
+          "accepted_false_fail": 0,
+          "completed_groups": 4,
+          "stable_groups": 4,
+          "matching_groups": 4,
+          "production_unknown_groups": 0,
+          "confusion": {
+            "PASS->PASS": 2,
+            "FAIL->FAIL": 2
+          },
+          "invocations": 8,
+          "repair_invocations": 0,
+          "repair_assisted_slots": 0,
+          "host_rejections": {},
+          "image_transmissions": 0,
+          "http_statuses": {
+            "200": 8
+          },
+          "finish_reasons": {
+            "stop": 8
+          },
+          "total_tokens": 60790,
+          "observed_request_span_seconds": 123.704,
+          "peak_concurrent_invocations": 2
+        },
+        "new-samples": {
+          "cases": 8,
+          "planned_slots": 16,
+          "unique_task_atom_ids": 2,
+          "first_attempt_calls": 16,
+          "first_attempt_valid": 15,
+          "first_attempt_raw_label_matches": 15,
+          "first_attempt_false_pass": 0,
+          "first_attempt_false_fail": 0,
+          "first_attempt_complete_groups": 7,
+          "first_attempt_stable_groups": 7,
+          "accepted_slots": 16,
+          "missing_slots": 0,
+          "accepted_label_matches": 16,
+          "accepted_false_pass": 0,
+          "accepted_false_fail": 0,
+          "completed_groups": 8,
+          "stable_groups": 8,
+          "matching_groups": 8,
+          "production_unknown_groups": 0,
+          "confusion": {
+            "FAIL->FAIL": 4,
+            "PASS->PASS": 4
+          },
+          "invocations": 17,
+          "repair_invocations": 1,
+          "repair_assisted_slots": 1,
+          "host_rejections": {},
+          "image_transmissions": 68,
+          "http_statuses": {
+            "200": 17
+          },
+          "finish_reasons": {
+            "stop": 16,
+            "length": 1
+          },
+          "total_tokens": 204089,
+          "observed_request_span_seconds": 480.377,
+          "peak_concurrent_invocations": 2
+        }
+      },
+      "limits": [
+        "T175 is a development sample. Fixed evidence includes input projection and corrected trigger validation, not a pure prompt ablation.",
+        "Runtime counterfactual probes change a relation in the requirement, not an independently corrupted real game.",
+        "T016 original-atom omission test uses verified original requirement excerpts; not an extra scoring requirement.",
+        "T145 heldout means not used to tune this version; no lifetime-unseen or population accuracy claim.",
+        "Independent agent references know the variants and are not blinded human ground truth.",
+        "Two judgments share the same evidence; independent captures are reported separately."
+      ],
+      "cases": [
+        {
+          "id": "fixed-evidence-c01",
+          "task": "T175",
+          "atom_id": "T175.cp1.r1::A15",
+          "analysis_group": "fixed-evidence",
+          "expected": "PASS",
+          "observed": "PASS",
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "production_verdict": "PASS",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "fixed-evidence-c02",
+          "task": "T175",
+          "atom_id": "T175.cp1.r1::A15",
+          "analysis_group": "fixed-evidence",
+          "expected": "PASS",
+          "observed": "PASS",
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "production_verdict": "PASS",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "fixed-evidence-c03",
+          "task": "T175",
+          "atom_id": "T175.cp1.r1::A15",
+          "analysis_group": "fixed-evidence",
+          "expected": "FAIL",
+          "observed": "FAIL",
+          "verdicts": [
+            "FAIL",
+            "FAIL"
+          ],
+          "production_verdict": "FAIL",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "fixed-evidence-c04",
+          "task": "T175",
+          "atom_id": "T175.cp1.r1::A15",
+          "analysis_group": "fixed-evidence",
+          "expected": "FAIL",
+          "observed": "FAIL",
+          "verdicts": [
+            "FAIL",
+            "FAIL"
+          ],
+          "production_verdict": "FAIL",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "camera-evidence-c01",
+          "task": "T175",
+          "atom_id": "T175.cp1.r1::A15",
+          "analysis_group": "camera-evidence",
+          "expected": "PASS",
+          "observed": "PASS",
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "production_verdict": "PASS",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "camera-evidence-c02",
+          "task": "T175",
+          "atom_id": "T175.cp1.r1::A15",
+          "analysis_group": "camera-evidence",
+          "expected": "PASS",
+          "observed": "PASS",
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "production_verdict": "PASS",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "camera-evidence-c03",
+          "task": "T175",
+          "atom_id": "T175.cp1.r1::A15",
+          "analysis_group": "camera-evidence",
+          "expected": "FAIL",
+          "observed": "FAIL",
+          "verdicts": [
+            "FAIL",
+            "FAIL"
+          ],
+          "production_verdict": "FAIL",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "camera-evidence-c04",
+          "task": "T175",
+          "atom_id": "T175.cp1.r1::A15",
+          "analysis_group": "camera-evidence",
+          "expected": "FAIL",
+          "observed": "FAIL",
+          "verdicts": [
+            "FAIL",
+            "FAIL"
+          ],
+          "production_verdict": "FAIL",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "runtime-regression-c01",
+          "task": "T016",
+          "atom_id": "T016.cp1.probe.862386c967def51e",
+          "analysis_group": "runtime-regression",
+          "expected": "PASS",
+          "observed": "PASS",
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "production_verdict": "PASS",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "runtime-regression-c02",
+          "task": "T016",
+          "atom_id": "T016.cp1.probe.4d5b49c6825a4446",
+          "analysis_group": "runtime-regression",
+          "expected": "FAIL",
+          "observed": "FAIL",
+          "verdicts": [
+            "FAIL",
+            "FAIL"
+          ],
+          "production_verdict": "FAIL",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "runtime-regression-c03",
+          "task": "T108",
+          "atom_id": "T108.cp1.probe.c14e793c9c995c78",
+          "analysis_group": "runtime-regression",
+          "expected": "PASS",
+          "observed": "PASS",
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "production_verdict": "PASS",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "runtime-regression-c04",
+          "task": "T108",
+          "atom_id": "T108.cp1.probe.d39af433fb5325f8",
+          "analysis_group": "runtime-regression",
+          "expected": "FAIL",
+          "observed": "FAIL",
+          "verdicts": [
+            "FAIL",
+            "FAIL"
+          ],
+          "production_verdict": "FAIL",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "new-samples-s01-c01",
+          "task": "T145",
+          "atom_id": "T145.cp1.T145.cp1.r1.a03",
+          "analysis_group": "new-samples",
+          "expected": "FAIL",
+          "observed": "FAIL",
+          "verdicts": [
+            "FAIL",
+            "FAIL"
+          ],
+          "production_verdict": "FAIL",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "new-samples-s01-c02",
+          "task": "T145",
+          "atom_id": "T145.cp1.T145.cp1.r1.a03",
+          "analysis_group": "new-samples",
+          "expected": "FAIL",
+          "observed": "FAIL",
+          "verdicts": [
+            "FAIL",
+            "FAIL"
+          ],
+          "production_verdict": "FAIL",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 1,
+          "repair_assisted_repeats": 1
+        },
+        {
+          "id": "new-samples-s02-c01",
+          "task": "T016",
+          "atom_id": "T016.cp1.C1#1.a02",
+          "analysis_group": "new-samples",
+          "expected": "PASS",
+          "observed": "PASS",
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "production_verdict": "PASS",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "new-samples-s02-c02",
+          "task": "T016",
+          "atom_id": "T016.cp1.C1#1.a02",
+          "analysis_group": "new-samples",
+          "expected": "PASS",
+          "observed": "PASS",
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "production_verdict": "PASS",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "new-samples-s03-c01",
+          "task": "T145",
+          "atom_id": "T145.cp1.T145.cp1.r1.a03",
+          "analysis_group": "new-samples",
+          "expected": "PASS",
+          "observed": "PASS",
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "production_verdict": "PASS",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "new-samples-s03-c02",
+          "task": "T145",
+          "atom_id": "T145.cp1.T145.cp1.r1.a03",
+          "analysis_group": "new-samples",
+          "expected": "PASS",
+          "observed": "PASS",
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "production_verdict": "PASS",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "new-samples-s04-c01",
+          "task": "T016",
+          "atom_id": "T016.cp1.C1#1.a02",
+          "analysis_group": "new-samples",
+          "expected": "FAIL",
+          "observed": "FAIL",
+          "verdicts": [
+            "FAIL",
+            "FAIL"
+          ],
+          "production_verdict": "FAIL",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        },
+        {
+          "id": "new-samples-s04-c02",
+          "task": "T016",
+          "atom_id": "T016.cp1.C1#1.a02",
+          "analysis_group": "new-samples",
+          "expected": "FAIL",
+          "observed": "FAIL",
+          "verdicts": [
+            "FAIL",
+            "FAIL"
+          ],
+          "production_verdict": "FAIL",
+          "completed_repeats": 2,
+          "first_attempt_valid_repeats": 2,
+          "repair_assisted_repeats": 0
+        }
+      ]
+    }
+  ],
+  "offline_scoring_replay": {
+    "schema": "archived-score-tracks-replay/v1",
+    "statistics_module": {
+      "path": "/Users/yuanhang.xiao/.codex/worktrees/eval-branch-review/3DGameAgentBench/app/services/score_statistics.py",
+      "sha256": "2f15329f90ede2a180febb3dc2397fde8c72e8c71589636ee72bfea0791f702f"
+    },
+    "remote_calls": 0,
+    "formal_ranking": false,
+    "provenance_status": "legacy_unverified",
+    "notice": "Bounds are conditional on saved labels being valid. No semantic, provider, or completion certification is performed. Null completion inputs mean unverified; false aggregate completion does not establish that historical processing failed. Original source/specification/judge identities are not rebound to this reader.",
+    "cohorts": [
+      {
+        "task": "T003",
+        "model": "opus5.5",
+        "series": "merged",
+        "final_checkpoint": 9,
+        "final_scores": {
+          "public": {
+            "applicable": true,
+            "score": null,
+            "score_lower": 0.0,
+            "score_upper": 1.0,
+            "score_exact": false,
+            "score_bounds": {
+              "lower": 0.0,
+              "upper": 1.0
+            },
+            "measured_score": null,
+            "declared": 10,
+            "passed": 0,
+            "failed": 0,
+            "unknown": 10,
+            "judged": 0,
+            "coverage": 0.0,
+            "not_evaluated": [
+              "C9#1",
+              "C9#2",
+              "C9#3",
+              "C9#4",
+              "C9#5",
+              "C9#6",
+              "C9#7",
+              "C9#8",
+              "C9#9",
+              "C9#10"
+            ],
+            "total_weight": 10.0,
+            "earned_weight": 0.0,
+            "unknown_weight": 10.0,
+            "processing_completed": false,
+            "judgments_completed": false,
+            "criterion_ids": [
+              "C9#1",
+              "C9#2",
+              "C9#3",
+              "C9#4",
+              "C9#5",
+              "C9#6",
+              "C9#7",
+              "C9#8",
+              "C9#9",
+              "C9#10"
+            ]
+          },
+          "hidden": {
+            "applicable": true,
+            "score": null,
+            "score_lower": 0.0,
+            "score_upper": 1.0,
+            "score_exact": false,
+            "score_bounds": {
+              "lower": 0.0,
+              "upper": 1.0
+            },
+            "measured_score": null,
+            "declared": 5,
+            "passed": 0,
+            "failed": 0,
+            "unknown": 5,
+            "judged": 0,
+            "coverage": 0.0,
+            "not_evaluated": [
+              "H01",
+              "H02",
+              "H03",
+              "H04",
+              "H05"
+            ],
+            "total_weight": 15.0,
+            "earned_weight": 0.0,
+            "unknown_weight": 15.0,
+            "processing_completed": false,
+            "judgments_completed": false,
+            "criterion_ids": [
+              "H01",
+              "H02",
+              "H03",
+              "H04",
+              "H05"
+            ]
+          },
+          "combined": {
+            "applicable": true,
+            "score": null,
+            "score_lower": 0.0,
+            "score_upper": 1.0,
+            "score_exact": false,
+            "score_bounds": {
+              "lower": 0.0,
+              "upper": 1.0
+            },
+            "measured_score": null,
+            "declared": 15,
+            "passed": 0,
+            "failed": 0,
+            "unknown": 15,
+            "judged": 0,
+            "coverage": 0.0,
+            "not_evaluated": [
+              "C9#1",
+              "C9#2",
+              "C9#3",
+              "C9#4",
+              "C9#5",
+              "C9#6",
+              "C9#7",
+              "C9#8",
+              "C9#9",
+              "C9#10",
+              "H01",
+              "H02",
+              "H03",
+              "H04",
+              "H05"
+            ],
+            "total_weight": 25.0,
+            "earned_weight": 0.0,
+            "unknown_weight": 25.0,
+            "processing_completed": false,
+            "judgments_completed": false,
+            "criterion_ids": [
+              "C9#1",
+              "C9#2",
+              "C9#3",
+              "C9#4",
+              "C9#5",
+              "C9#6",
+              "C9#7",
+              "C9#8",
+              "C9#9",
+              "C9#10",
+              "H01",
+              "H02",
+              "H03",
+              "H04",
+              "H05"
+            ]
+          }
+        },
+        "trajectory_scores": {
+          "public": {
+            "applicable_rounds": 9,
+            "score_exact": false,
+            "score": null,
+            "score_lower": 0.0,
+            "score_upper": 0.9861111111111112
+          },
+          "hidden": {
+            "applicable_rounds": 1,
+            "score_exact": false,
+            "score": null,
+            "score_lower": 0.0,
+            "score_upper": 1.0
+          },
+          "combined": {
+            "applicable_rounds": 9,
+            "score_exact": false,
+            "score": null,
+            "score_lower": 0.0,
+            "score_upper": 0.9861111111111112
+          }
+        },
+        "round_count": 9,
+        "task_inventory_source": {
+          "path": "/Users/yuanhang.xiao/Documents/长程游戏数据集结果/opus5.5/131/1组/T003/20260923_opus55_1-187_187packages_20260926/817_3_breakfast_table_dash_3d/rounds-and-scoring.json",
+          "sha256": "0f714e194e2594998fbf9069ef274caebebe532cd8bd2d4d3e32b5f358120eb1"
+        }
+      },
+      {
+        "task": "T016",
+        "model": "opus5.5",
+        "series": "merged",
+        "final_checkpoint": 6,
+        "final_scores": {
+          "public": {
+            "applicable": true,
+            "score": null,
+            "score_lower": 0.0,
+            "score_upper": 1.0,
+            "score_exact": false,
+            "score_bounds": {
+              "lower": 0.0,
+              "upper": 1.0
+            },
+            "measured_score": null,
+            "declared": 11,
+            "passed": 0,
+            "failed": 0,
+            "unknown": 11,
+            "judged": 0,
+            "coverage": 0.0,
+            "not_evaluated": [
+              "C6#1",
+              "C6#2",
+              "C6#3",
+              "C6#4",
+              "C6#5",
+              "C6#6",
+              "C6#7",
+              "C6#8",
+              "C6#9",
+              "C6#10",
+              "C6#11"
+            ],
+            "total_weight": 11.0,
+            "earned_weight": 0.0,
+            "unknown_weight": 11.0,
+            "processing_completed": false,
+            "judgments_completed": false,
+            "criterion_ids": [
+              "C6#1",
+              "C6#2",
+              "C6#3",
+              "C6#4",
+              "C6#5",
+              "C6#6",
+              "C6#7",
+              "C6#8",
+              "C6#9",
+              "C6#10",
+              "C6#11"
+            ]
+          },
+          "hidden": {
+            "applicable": true,
+            "score": null,
+            "score_lower": 0.0,
+            "score_upper": 1.0,
+            "score_exact": false,
+            "score_bounds": {
+              "lower": 0.0,
+              "upper": 1.0
+            },
+            "measured_score": null,
+            "declared": 8,
+            "passed": 0,
+            "failed": 0,
+            "unknown": 8,
+            "judged": 0,
+            "coverage": 0.0,
+            "not_evaluated": [
+              "H01",
+              "H02",
+              "H03",
+              "H04",
+              "H05",
+              "H06",
+              "H07",
+              "H08"
+            ],
+            "total_weight": 24.0,
+            "earned_weight": 0.0,
+            "unknown_weight": 24.0,
+            "processing_completed": false,
+            "judgments_completed": false,
+            "criterion_ids": [
+              "H01",
+              "H02",
+              "H03",
+              "H04",
+              "H05",
+              "H06",
+              "H07",
+              "H08"
+            ]
+          },
+          "combined": {
+            "applicable": true,
+            "score": null,
+            "score_lower": 0.0,
+            "score_upper": 1.0,
+            "score_exact": false,
+            "score_bounds": {
+              "lower": 0.0,
+              "upper": 1.0
+            },
+            "measured_score": null,
+            "declared": 19,
+            "passed": 0,
+            "failed": 0,
+            "unknown": 19,
+            "judged": 0,
+            "coverage": 0.0,
+            "not_evaluated": [
+              "C6#1",
+              "C6#2",
+              "C6#3",
+              "C6#4",
+              "C6#5",
+              "C6#6",
+              "C6#7",
+              "C6#8",
+              "C6#9",
+              "C6#10",
+              "C6#11",
+              "H01",
+              "H02",
+              "H03",
+              "H04",
+              "H05",
+              "H06",
+              "H07",
+              "H08"
+            ],
+            "total_weight": 35.0,
+            "earned_weight": 0.0,
+            "unknown_weight": 35.0,
+            "processing_completed": false,
+            "judgments_completed": false,
+            "criterion_ids": [
+              "C6#1",
+              "C6#2",
+              "C6#3",
+              "C6#4",
+              "C6#5",
+              "C6#6",
+              "C6#7",
+              "C6#8",
+              "C6#9",
+              "C6#10",
+              "C6#11",
+              "H01",
+              "H02",
+              "H03",
+              "H04",
+              "H05",
+              "H06",
+              "H07",
+              "H08"
+            ]
+          }
+        },
+        "trajectory_scores": {
+          "public": {
+            "applicable_rounds": 6,
+            "score_exact": false,
+            "score": null,
+            "score_lower": 0.016666666666666666,
+            "score_upper": 0.9648148148148148
+          },
+          "hidden": {
+            "applicable_rounds": 1,
+            "score_exact": false,
+            "score": null,
+            "score_lower": 0.0,
+            "score_upper": 1.0
+          },
+          "combined": {
+            "applicable_rounds": 6,
+            "score_exact": false,
+            "score": null,
+            "score_lower": 0.016666666666666666,
+            "score_upper": 0.9648148148148148
+          }
+        },
+        "round_count": 6,
+        "task_inventory_source": {
+          "path": "/Users/yuanhang.xiao/Documents/长程游戏数据集结果/opus5.5/131/1组/T016/20260923_opus55_1-187_187packages_20260926/818_16_pingpong_arena_3d/rounds-and-scoring.json",
+          "sha256": "ad3890c8ec1ea236d24c564bdc0377e31ce6bfa9ace684e0a63cf71a2eda69fc"
+        }
+      },
+      {
+        "task": "T108",
+        "model": "opus5.5",
+        "series": "merged",
+        "final_checkpoint": 10,
+        "final_scores": {
+          "public": {
+            "applicable": true,
+            "score": null,
+            "score_lower": 0.0,
+            "score_upper": 0.8571428571428571,
+            "score_exact": false,
+            "score_bounds": {
+              "lower": 0.0,
+              "upper": 0.8571428571428571
+            },
+            "measured_score": 0.0,
+            "declared": 7,
+            "passed": 0,
+            "failed": 1,
+            "unknown": 6,
+            "judged": 1,
+            "coverage": 0.14285714285714285,
+            "not_evaluated": [
+              "C10#2",
+              "C10#3",
+              "C10#4",
+              "C10#5",
+              "C10#6",
+              "C10#7"
+            ],
+            "total_weight": 7.0,
+            "earned_weight": 0.0,
+            "unknown_weight": 6.0,
+            "processing_completed": false,
+            "judgments_completed": false,
+            "criterion_ids": [
+              "C10#1",
+              "C10#2",
+              "C10#3",
+              "C10#4",
+              "C10#5",
+              "C10#6",
+              "C10#7"
+            ]
+          },
+          "hidden": {
+            "applicable": true,
+            "score": null,
+            "score_lower": 0.0,
+            "score_upper": 1.0,
+            "score_exact": false,
+            "score_bounds": {
+              "lower": 0.0,
+              "upper": 1.0
+            },
+            "measured_score": null,
+            "declared": 6,
+            "passed": 0,
+            "failed": 0,
+            "unknown": 6,
+            "judged": 0,
+            "coverage": 0.0,
+            "not_evaluated": [
+              "H01",
+              "H03",
+              "H04",
+              "H05",
+              "H06",
+              "H07"
+            ],
+            "total_weight": 18.0,
+            "earned_weight": 0.0,
+            "unknown_weight": 18.0,
+            "processing_completed": false,
+            "judgments_completed": false,
+            "criterion_ids": [
+              "H01",
+              "H03",
+              "H04",
+              "H05",
+              "H06",
+              "H07"
+            ]
+          },
+          "combined": {
+            "applicable": true,
+            "score": null,
+            "score_lower": 0.0,
+            "score_upper": 0.96,
+            "score_exact": false,
+            "score_bounds": {
+              "lower": 0.0,
+              "upper": 0.96
+            },
+            "measured_score": 0.0,
+            "declared": 13,
+            "passed": 0,
+            "failed": 1,
+            "unknown": 12,
+            "judged": 1,
+            "coverage": 0.07692307692307693,
+            "not_evaluated": [
+              "C10#2",
+              "C10#3",
+              "C10#4",
+              "C10#5",
+              "C10#6",
+              "C10#7",
+              "H01",
+              "H03",
+              "H04",
+              "H05",
+              "H06",
+              "H07"
+            ],
+            "total_weight": 25.0,
+            "earned_weight": 0.0,
+            "unknown_weight": 24.0,
+            "processing_completed": false,
+            "judgments_completed": false,
+            "criterion_ids": [
+              "C10#1",
+              "C10#2",
+              "C10#3",
+              "C10#4",
+              "C10#5",
+              "C10#6",
+              "C10#7",
+              "H01",
+              "H03",
+              "H04",
+              "H05",
+              "H06",
+              "H07"
+            ]
+          }
+        },
+        "trajectory_scores": {
+          "public": {
+            "applicable_rounds": 10,
+            "score_exact": false,
+            "score": null,
+            "score_lower": 0.014285714285714285,
+            "score_upper": 0.9571428571428571
+          },
+          "hidden": {
+            "applicable_rounds": 1,
+            "score_exact": false,
+            "score": null,
+            "score_lower": 0.0,
+            "score_upper": 1.0
+          },
+          "combined": {
+            "applicable_rounds": 10,
+            "score_exact": false,
+            "score": null,
+            "score_lower": 0.014285714285714285,
+            "score_upper": 0.9674285714285714
+          }
+        },
+        "round_count": 10,
+        "task_inventory_source": {
+          "path": "/Users/yuanhang.xiao/Documents/长程游戏数据集结果/opus5.5/131/8组/T108/20260923_opus55_1-187_187packages_20260926/826_108_colossus_ascent_3d/rounds-and-scoring.json",
+          "sha256": "bdab5229ab66b574b72dda4434e520ba76e4d75018993f4840b2d1b4cdbcceae"
+        }
+      },
+      {
+        "task": "T108",
+        "model": "opus5.5",
+        "series": "merged-single",
+        "final_checkpoint": 10,
+        "final_scores": {
+          "public": {
+            "applicable": true,
+            "score": null,
+            "score_lower": 0.0,
+            "score_upper": 0.8571428571428571,
+            "score_exact": false,
+            "score_bounds": {
+              "lower": 0.0,
+              "upper": 0.8571428571428571
+            },
+            "measured_score": 0.0,
+            "declared": 7,
+            "passed": 0,
+            "failed": 1,
+            "unknown": 6,
+            "judged": 1,
+            "coverage": 0.14285714285714285,
+            "not_evaluated": [
+              "C10#2",
+              "C10#3",
+              "C10#4",
+              "C10#5",
+              "C10#6",
+              "C10#7"
+            ],
+            "total_weight": 7.0,
+            "earned_weight": 0.0,
+            "unknown_weight": 6.0,
+            "processing_completed": false,
+            "judgments_completed": false,
+            "criterion_ids": [
+              "C10#1",
+              "C10#2",
+              "C10#3",
+              "C10#4",
+              "C10#5",
+              "C10#6",
+              "C10#7"
+            ]
+          },
+          "hidden": {
+            "applicable": true,
+            "score": null,
+            "score_lower": 0.0,
+            "score_upper": 0.6666666666666666,
+            "score_exact": false,
+            "score_bounds": {
+              "lower": 0.0,
+              "upper": 0.6666666666666666
+            },
+            "measured_score": 0.0,
+            "declared": 6,
+            "passed": 0,
+            "failed": 2,
+            "unknown": 4,
+            "judged": 2,
+            "coverage": 0.3333333333333333,
+            "not_evaluated": [
+              "H01",
+              "H03",
+              "H04",
+              "H05"
+            ],
+            "total_weight": 18.0,
+            "earned_weight": 0.0,
+            "unknown_weight": 12.0,
+            "processing_completed": false,
+            "judgments_completed": false,
+            "criterion_ids": [
+              "H01",
+              "H03",
+              "H04",
+              "H05",
+              "H06",
+              "H07"
+            ]
+          },
+          "combined": {
+            "applicable": true,
+            "score": null,
+            "score_lower": 0.0,
+            "score_upper": 0.72,
+            "score_exact": false,
+            "score_bounds": {
+              "lower": 0.0,
+              "upper": 0.72
+            },
+            "measured_score": 0.0,
+            "declared": 13,
+            "passed": 0,
+            "failed": 3,
+            "unknown": 10,
+            "judged": 3,
+            "coverage": 0.23076923076923078,
+            "not_evaluated": [
+              "C10#2",
+              "C10#3",
+              "C10#4",
+              "C10#5",
+              "C10#6",
+              "C10#7",
+              "H01",
+              "H03",
+              "H04",
+              "H05"
+            ],
+            "total_weight": 25.0,
+            "earned_weight": 0.0,
+            "unknown_weight": 18.0,
+            "processing_completed": false,
+            "judgments_completed": false,
+            "criterion_ids": [
+              "C10#1",
+              "C10#2",
+              "C10#3",
+              "C10#4",
+              "C10#5",
+              "C10#6",
+              "C10#7",
+              "H01",
+              "H03",
+              "H04",
+              "H05",
+              "H06",
+              "H07"
+            ]
+          }
+        },
+        "trajectory_scores": {
+          "public": {
+            "applicable_rounds": 10,
+            "score_exact": false,
+            "score": null,
+            "score_lower": 0.014285714285714285,
+            "score_upper": 0.9571428571428571
+          },
+          "hidden": {
+            "applicable_rounds": 1,
+            "score_exact": false,
+            "score": null,
+            "score_lower": 0.0,
+            "score_upper": 0.6666666666666666
+          },
+          "combined": {
+            "applicable_rounds": 10,
+            "score_exact": false,
+            "score": null,
+            "score_lower": 0.014285714285714285,
+            "score_upper": 0.9434285714285714
+          }
+        },
+        "round_count": 10,
+        "task_inventory_source": {
+          "path": "/Users/yuanhang.xiao/Documents/长程游戏数据集结果/opus5.5/131/8组/T108/20260923_opus55_1-187_187packages_20260926/826_108_colossus_ascent_3d/rounds-and-scoring.json",
+          "sha256": "bdab5229ab66b574b72dda4434e520ba76e4d75018993f4840b2d1b4cdbcceae"
+        }
+      }
+    ],
+    "saved_releases": [
+      {
+        "task": "T003",
+        "release_input": {
+          "path": "/Users/yuanhang.xiao/Downloads/评估协议优化/release-attempt-20261108/practical-v2/t003-parent/release-input.json",
+          "sha256": "0e506770f9bed4d02096cd893b0a7a1fb51379e681fb2d288c7cc826f42ff85c"
+        },
+        "saved_readiness": {
+          "path": "/Users/yuanhang.xiao/Downloads/评估协议优化/release-attempt-20261108/practical-v2/t003-parent/readiness.json",
+          "sha256": "322e9f6468314c90d10a4c7df576b2e81fd5ab8b7eee80c4bb1573bc7f641d4a"
+        },
+        "notice": "Saved report arithmetic only; provider evidence and completion were not revalidated.",
+        "rounds": [
+          {
+            "checkpoint": 1,
+            "specification": {
+              "path": "/Users/yuanhang.xiao/Downloads/评估协议优化/release-attempt-20261108/practical-v2/t003-parent/specification.json",
+              "sha256": "7a1ce84cd1ffbe2d02b1b57a9b1d2adc2e3007d760033cf5d1e0e448c4408a9b"
+            },
+            "parents": [
+              {
+                "criterion_id": "C1#1",
+                "weight": 1.0,
+                "rubric_track": "public",
+                "verdict": "PASS",
+                "result_missing": false,
+                "processing_completed": null,
+                "judgments_completed": null
+              },
+              {
+                "criterion_id": "C1#2",
+                "weight": 1.0,
+                "rubric_track": "public",
+                "verdict": "UNKNOWN",
+                "result_missing": false,
+                "processing_completed": null,
+                "judgments_completed": null
+              },
+              {
+                "criterion_id": "C1#3",
+                "weight": 1.0,
+                "rubric_track": "public",
+                "verdict": "UNKNOWN",
+                "result_missing": false,
+                "processing_completed": null,
+                "judgments_completed": null
+              },
+              {
+                "criterion_id": "C1#4",
+                "weight": 1.0,
+                "rubric_track": "public",
+                "verdict": "UNKNOWN",
+                "result_missing": false,
+                "processing_completed": null,
+                "judgments_completed": null
+              },
+              {
+                "criterion_id": "C1#5",
+                "weight": 1.0,
+                "rubric_track": "public",
+                "verdict": "UNKNOWN",
+                "result_missing": false,
+                "processing_completed": null,
+                "judgments_completed": null
+              },
+              {
+                "criterion_id": "C1#6",
+                "weight": 1.0,
+                "rubric_track": "public",
+                "verdict": "UNKNOWN",
+                "result_missing": false,
+                "processing_completed": null,
+                "judgments_completed": null
+              },
+              {
+                "criterion_id": "C1#7",
+                "weight": 1.0,
+                "rubric_track": "public",
+                "verdict": "UNKNOWN",
+                "result_missing": false,
+                "processing_completed": null,
+                "judgments_completed": null
+              },
+              {
+                "criterion_id": "C1#8",
+                "weight": 1.0,
+                "rubric_track": "public",
+                "verdict": "UNKNOWN",
+                "result_missing": false,
+                "processing_completed": null,
+                "judgments_completed": null
+              }
+            ],
+            "score_scope": "original_parent_rubrics",
+            "score_tracks": {
+              "public": {
+                "applicable": true,
+                "score": null,
+                "score_lower": 0.125,
+                "score_upper": 1.0,
+                "score_exact": false,
+                "score_bounds": {
+                  "lower": 0.125,
+                  "upper": 1.0
+                },
+                "measured_score": 1.0,
+                "declared": 8,
+                "passed": 1,
+                "failed": 0,
+                "unknown": 7,
+                "judged": 1,
+                "coverage": 0.125,
+                "not_evaluated": [
+                  "C1#2",
+                  "C1#3",
+                  "C1#4",
+                  "C1#5",
+                  "C1#6",
+                  "C1#7",
+                  "C1#8"
+                ],
+                "total_weight": 8.0,
+                "earned_weight": 1.0,
+                "unknown_weight": 7.0,
+                "processing_completed": false,
+                "judgments_completed": false,
+                "criterion_ids": [
+                  "C1#1",
+                  "C1#2",
+                  "C1#3",
+                  "C1#4",
+                  "C1#5",
+                  "C1#6",
+                  "C1#7",
+                  "C1#8"
+                ]
+              },
+              "hidden": {
+                "applicable": false,
+                "score": null,
+                "score_lower": null,
+                "score_upper": null,
+                "score_exact": false,
+                "score_bounds": {
+                  "lower": null,
+                  "upper": null
+                },
+                "measured_score": null,
+                "declared": 0,
+                "passed": 0,
+                "failed": 0,
+                "unknown": 0,
+                "judged": 0,
+                "coverage": 0,
+                "not_evaluated": [],
+                "total_weight": 0.0,
+                "earned_weight": 0.0,
+                "unknown_weight": 0.0,
+                "processing_completed": false,
+                "judgments_completed": false,
+                "criterion_ids": []
+              },
+              "combined": {
+                "applicable": true,
+                "score": null,
+                "score_lower": 0.125,
+                "score_upper": 1.0,
+                "score_exact": false,
+                "score_bounds": {
+                  "lower": 0.125,
+                  "upper": 1.0
+                },
+                "measured_score": 1.0,
+                "declared": 8,
+                "passed": 1,
+                "failed": 0,
+                "unknown": 7,
+                "judged": 1,
+                "coverage": 0.125,
+                "not_evaluated": [
+                  "C1#2",
+                  "C1#3",
+                  "C1#4",
+                  "C1#5",
+                  "C1#6",
+                  "C1#7",
+                  "C1#8"
+                ],
+                "total_weight": 8.0,
+                "earned_weight": 1.0,
+                "unknown_weight": 7.0,
+                "processing_completed": false,
+                "judgments_completed": false,
+                "criterion_ids": [
+                  "C1#1",
+                  "C1#2",
+                  "C1#3",
+                  "C1#4",
+                  "C1#5",
+                  "C1#6",
+                  "C1#7",
+                  "C1#8"
+                ]
+              }
+            },
+            "provenance_status": "legacy_unverified",
+            "formal_ranking": false
+          },
+          {
+            "checkpoint": 2,
+            "score_tracks": null,
+            "status": "MISSING"
+          },
+          {
+            "checkpoint": 3,
+            "score_tracks": null,
+            "status": "MISSING"
+          },
+          {
+            "checkpoint": 4,
+            "score_tracks": null,
+            "status": "MISSING"
+          },
+          {
+            "checkpoint": 5,
+            "score_tracks": null,
+            "status": "MISSING"
+          },
+          {
+            "checkpoint": 6,
+            "score_tracks": null,
+            "status": "MISSING"
+          },
+          {
+            "checkpoint": 7,
+            "score_tracks": null,
+            "status": "MISSING"
+          },
+          {
+            "checkpoint": 8,
+            "score_tracks": null,
+            "status": "MISSING"
+          },
+          {
+            "checkpoint": 9,
+            "score_tracks": null,
+            "status": "MISSING"
+          }
+        ],
+        "final_checkpoint": 9,
+        "final_scores": null,
+        "trajectory_scores": {
+          "public": {
+            "applicable_rounds": 1,
+            "score_exact": false,
+            "score": null,
+            "score_lower": null,
+            "score_upper": null
+          },
+          "hidden": {
+            "applicable_rounds": 0,
+            "score_exact": false,
+            "score": null,
+            "score_lower": null,
+            "score_upper": null
+          },
+          "combined": {
+            "applicable_rounds": 1,
+            "score_exact": false,
+            "score": null,
+            "score_lower": null,
+            "score_upper": null
+          }
+        },
+        "missing_checkpoints": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9
+        ],
+        "final_checkpoint_declared": true
+      }
+    ]
+  },
+  "evidence_root": "accuracy-evidence-audit-20261109",
+  "reference_review": "clarity-followup/post-run-review/new-runtime-review.md",
+  "limitations": [
+    "Three original atoms and four probes do not establish population accuracy.",
+    "Repair invocations are not independent repeats.",
+    "Historical numerical replay does not recertify provider provenance or label accuracy.",
+    "Separated public/hidden formal reading is covered by offline integration tests, not a new full-task online run."
+  ]
+}

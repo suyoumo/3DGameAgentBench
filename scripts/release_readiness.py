@@ -311,6 +311,22 @@ def _evaluate_summary(document, sota_model=DEFAULT_SOTA_MODEL):
 
 
 
+def _round_score_statistics(document, verified):
+    from app.services.score_statistics import summarize_round_scores
+
+    try:
+        summary = summarize_round_scores([
+            {"checkpoint": row["checkpoint"], "score_tracks": row["score_tracks"]}
+            for row in verified["checkpoints"]], document.get("final_checkpoint"))
+    except ValueError as error:
+        return {"round_scores": [], "final_scores": None, "trajectory_scores": None,
+                "score_statistics_error": str(error)}
+    return {"round_scores": summary["rounds"], "final_scores": summary["final_scores"],
+            "trajectory_scores": summary["trajectory_scores"],
+            "missing_score_checkpoints": summary["missing_checkpoints"],
+            "score_track_policy": "Original parent weights within each checkpoint; equal applicable checkpoint weights across rounds."}
+
+
 def _evaluate_practical(document, sota_model, base_dir):
     from app.services.release_artifacts import verify_release_artifacts
 
@@ -372,6 +388,7 @@ def _evaluate_practical(document, sota_model, base_dir):
                                if scope_ready else "REVIEW_REQUIRED"),
         "failed_reasons": reasons, "scope": verified["scope"],
         "verified_checkpoints": verified["checkpoints"],
+        **_round_score_statistics(document, verified),
     }
 
 
@@ -423,6 +440,7 @@ def evaluate(document, sota_model=DEFAULT_SOTA_MODEL, *, base_dir=None, trusted_
                   summary_diagnostic_reasons=summary_reasons,
                   admission_status="accepted" if task_ready else "diagnostic",
                   formal_ranking=task_ready)
+    report.update(_round_score_statistics(document, verified))
     return report
 
 

@@ -32,6 +32,7 @@ EVALUATOR_FILES = (
     "app/services/rubric_specification.py",
     "app/services/rubric_decomposition/schema.py",
     "app/services/scoring.py",
+    "app/services/score_statistics.py",
     "app/services/folder_eval.py",
     "app/services/rubric_design/direct_calibration.py",
     "app/services/rubric_design/coverage_review.py",

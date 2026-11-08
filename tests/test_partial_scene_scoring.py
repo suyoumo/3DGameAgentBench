@@ -1,6 +1,6 @@
 import pytest
 
-from app.services.scoring import score_run
+from app.services.scoring import JudgeUnmeasurable, score_run
 
 
 @pytest.mark.parametrize("statuses,measured_score,judged,bounds", [
@@ -41,6 +41,20 @@ def test_parent_zero_keeps_missing_sibling_pending():
     assert outcome.missing_case_ids == ["r1.a2/default"]
 
 
+@pytest.mark.parametrize("declared_complete", [None, True])
+def test_case_counts_cannot_hide_an_unreported_sibling(declared_complete):
+    row = {"criterion_id": "r1", "passed": False, "evidence_type": "scene_harness",
+           "required_case_count": 2, "completed_case_count": 1,
+           "diagnostics": [{"atom_id": "r1.a1", "judgment_completed": True}]}
+    if declared_complete is not None:
+        row["judgments_completed"] = declared_complete
+    outcome, _ = score_run([{"id": "r1"}], [row])
+    assert outcome.as_metrics()["judgment_coverage"] == .5
+    assert outcome.score_lower == outcome.score_upper == 0
+    assert outcome.score is None and not outcome.score_exact
+    assert not outcome.evaluation_completed
+
+
 @pytest.mark.parametrize("weights", [[0.3, 0.3, 0.4], [0.1, 0.2, 0.3]])
 def test_decimal_weights_do_not_make_a_complete_decisive_score_inexact(weights):
     criteria = [{"id": f"r{i}", "weight": weight} for i, weight in enumerate(weights)]
@@ -61,3 +75,43 @@ def test_small_unknown_weight_cannot_be_rounded_into_an_exact_score():
     outcome, _ = score_run(criteria, rows)
     assert outcome.evaluation_completed is True
     assert outcome.score_exact is False and outcome.score is None
+
+
+def test_frozen_default_weight_and_all_tracks_share_the_same_calculation():
+    criteria = [{"id": "public", "weight": None}, {"id": "hidden", "weight": 3}]
+    spec = {"input": {"rubrics": criteria},
+            "parent_tracks": {"public": "public", "hidden": "hidden"}}
+    rows = [{"criterion_id": criterion["id"], "passed": index == 0,
+             "evidence_type": "scene_harness", "judgments_completed": True}
+            for index, criterion in enumerate(criteria)]
+    outcome, _ = score_run(criteria, rows, rubric_specification=spec)
+    assert outcome.score == .25
+    assert outcome.score_tracks["public"]["score"] == 1
+    assert outcome.score_tracks["hidden"]["score"] == 0
+    combined = outcome.score_tracks["combined"]
+    assert (outcome.score, outcome.score_lower, outcome.score_upper, outcome.score_exact) == (
+        combined["score"], combined["score_lower"], combined["score_upper"], combined["score_exact"])
+    assert outcome.as_metrics()["score_tracks"] == outcome.score_tracks
+
+
+@pytest.mark.parametrize("supplied", [
+    [{"id": "public", "weight": 1}],
+    [{"id": "public", "weight": 1}, {"id": "hidden", "weight": 1}],
+    [{"id": "public", "weight": 1}, {"id": "public", "weight": 3}],
+])
+def test_frozen_parent_scope_cannot_be_replaced_by_a_subset_or_reweighted(supplied):
+    spec = {"input": {"rubrics": [{"id": "public", "weight": 1},
+                                  {"id": "hidden", "weight": 3}]}}
+    rows = [{"criterion_id": criterion["id"], "passed": True, "evidence_type": "scene_harness"}
+            for criterion in supplied]
+    with pytest.raises(JudgeUnmeasurable) as caught:
+        score_run(supplied, rows, rubric_specification=spec)
+    assert caught.value.kind == "invalid_scoring_scope"
+
+
+@pytest.mark.parametrize("weight", [0, -1, float("inf"), "invalid"])
+def test_invalid_weight_is_an_unmeasurable_run(weight):
+    with pytest.raises(JudgeUnmeasurable) as caught:
+        score_run([{"id": "p", "weight": weight}],
+                  [{"criterion_id": "p", "passed": True, "evidence_type": "scene_harness"}])
+    assert caught.value.kind == "invalid_weights"
