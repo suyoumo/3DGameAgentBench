@@ -213,6 +213,7 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
     runtime_rows = read("runtime.json", list)
     _require(isinstance(runtime_rows, list), "runtime must be the scene scenario list")
     if any(check.observe_before_action is not None or check.required_phase is not None
+           or check.input_duration is not None or check.action_response is not None
            for scenario in plan.scenarios for check in scenario.atomic_checks):
         validate_captured_runtime(plan, runtime_rows, directory)
     runtime = {row["id"]: row for row in runtime_rows}

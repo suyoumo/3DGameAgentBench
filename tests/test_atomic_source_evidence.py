@@ -56,7 +56,12 @@ def test_fabricated_or_unprovided_source_reference_is_rejected(tmp_path, defect)
         (tmp_path / 'source/unreferenced.html').write_text('unprovided code')
         ref.update(path='unreferenced.html', quote='unprovided code',
                    sha256=hashlib.sha256(b'unprovided code').hexdigest())
-    with pytest.raises(InvalidAttempt, match='supplied original source'):
+    message = {
+        'hash': 'sha256 differs', 'quote': 'quote is not an exact contiguous excerpt',
+        'outside': 'path was not supplied', 'generated': 'path was not supplied',
+        'omitted': 'path was not supplied',
+    }[defect]
+    with pytest.raises(InvalidAttempt, match=message):
         evaluate(spec, raw, tmp_path)
 
 

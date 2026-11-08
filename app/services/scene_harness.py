@@ -28,7 +28,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from app.config import browser_launch_args, get_harness_spec
 from app.services.folder_eval import snapshot, web_files
@@ -36,6 +36,8 @@ from app.services.scoring import JudgeUnmeasurable
 from app.services.scene_syntax import check_inserted_javascript
 from app.services.scene_payload import compact_judgment_material, judgment_image_material, scope_judgment_material
 from app.services.scene_model_process import finish_cleanup, reap_model_process, start_model_process
+from app.services.input_timing import InputDuration
+from app.services.action_timing import ActionResponse
 from app.services.frame_state_observer import (
     FRAME_STATE_JS, SOURCE_SHA256 as FRAME_STATE_SOURCE_SHA256,
     FRAME_STATE_PREFLIGHT_JS, FRAME_STATE_PREFLIGHT_SHA256, permanently_unavailable_root,
@@ -109,11 +111,28 @@ class AtomicCheck(StrictModel):
     required_phase: str | None = Field(
         default=None, min_length=1, strict=True,
         description="Native state.phase prerequisite on the unprepared original page. PASS/FAIL must cite a state observation in this phase; otherwise UNKNOWN, independently of other atom verdicts.")
+    input_duration: InputDuration | None = Field(
+        default=None,
+        description="Reviewed short-hold prerequisite from the original contract. Validate actual dispatch bounds, never requested action.ms; quote and maximum must match the original input condition.")
+    action_response: ActionResponse | None = Field(
+        default=None,
+        description="Reviewed state-response deadline after a specific native input edge. Uses actual state reads; a late first success cannot prove a timeout. Pending snapshot proof additionally requires reviewed monotonicity and freshness source bindings.")
+
+    @model_serializer(mode="wrap")
+    def omit_absent_timing(self, handler):
+        result = handler(self)
+        if self.input_duration is None:
+            result.pop("input_duration", None)
+        if self.action_response is None:
+            result.pop("action_response", None)
+        return result
 
     @model_validator(mode="after")
     def navigation_deadline(self):
         if self.navigation_deadline_ms is not None and self.trigger_phase != "navigation":
             raise ValueError("navigation_deadline_ms requires trigger_phase=navigation")
+        if self.action_response is not None and self.trigger_phase != "action":
+            raise ValueError("action_response requires trigger_phase=action")
         return self
 
 
@@ -155,6 +174,19 @@ class Scenario(StrictModel):
             if self.sample_interval_ms:
                 raise ValueError("frame_state_paths and sample_interval_ms are alternative observation modes")
         for check in self.atomic_checks:
+            response = check.action_response
+            if response is not None and (
+                    self.prepare_js != "null" or response.action_index >= len(self.actions)
+                    or self.actions[response.action_index].kind not in {
+                        "press", "hold", "click", "key_down", "key_up", "mouse_down", "mouse_up", "wheel"}
+                    or any(action.kind == "reload" for action in self.actions)
+                    or any(action.kind != "wait" for action in self.actions[response.action_index + 1:])):
+                raise ValueError("action_response requires an unprepared original page, native input, then waits only")
+            duration = check.input_duration
+            if duration is not None and (
+                    duration.action_index >= len(self.actions)
+                    or self.actions[duration.action_index].kind != "hold"):
+                raise ValueError("input_duration requires a native hold action")
             if check.required_phase is not None and self.prepare_js != "null":
                 raise ValueError("required_phase requires an unprepared original page")
             index = check.observe_before_action

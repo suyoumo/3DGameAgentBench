@@ -8,6 +8,8 @@ from math import isfinite
 from pathlib import Path
 
 from app.services.failure_evidence import counterexample_gap
+from app.services.input_timing import input_duration_contract_gap, input_duration_gap
+from app.services.action_timing import action_response_contract_gap, action_response_gap
 from app.services.scene_harness import InvalidAttempt
 from scripts.evidence_routing import CODE_KINDS, selected_evidence_requirements
 from scripts.plan_evaluation import classify_claim
@@ -65,6 +67,34 @@ event.t_ms is the rounded screenshot completion time, after the state read. Imag
 capture.screenshot bounds. Input edges bracket driver dispatch, not exact DOM execution.
 A first successful observation gives an upper bound on response completion, not its onset.
 If it arrives after a deadline, that alone cannot prove a late response or justify FAIL.
+For an explicit short-hold prerequisite, bind input_duration={action_index, maximum_ms,
+contract_quote} to the reviewed original input condition, not a source implementation
+constant. Use a native hold action and cite its event record. The host recomputes the
+key-down/up dispatch interval including 0.001ms rounding uncertainty; requested action.ms
+is not the actual hold duration. If the upper bound exceeds maximum_ms, that input cannot
+score this short-input case as PASS or FAIL: use UNKNOWN and acquire a shorter hold.
+All earlier explicit key-down actions must have matching releases before this hold
+(key-up, or a completed hold/press of the same key);
+a repeated key-down cannot restart the measured duration. The quote must contain one
+unambiguous explicit duration (ms/seconds or 毫秒/秒) equal to the frozen maximum.
+This guard establishes only the input prerequisite, never the resulting game behavior.
+For an explicit action-triggered state response_delay upper bound, the reviewed plan can
+bind action_response to the original deadline, exact expected quote, action_index,
+input_edge_index and native completion path/value. The host requires the cited trigger
+event and a cited completed state whose observation END minus input START is within the
+deadline. A single sufficient completion read supports this point upper bound; separate
+throughout/trajectory requirements still apply. Context images do not prove rendered timing.
+A late first completed read cannot prove FAIL. For a genuine late state response, the
+optional pending_snapshot route must be reviewed before capture: pending cannot recur
+after completion, and tick belongs to the same atomically published original snapshot.
+Freeze exact monotonicity/snapshot source references, then cite them on a source-authorized
+route with two pending reads whose tick increases. The conservative lower bound is the
+FIRST pending read START minus input END, not the second read or first success time.
+The host checks the complete retained sequence for resets/reversions; stale ticks,
+whole-collection frame times and changed documents cannot establish this lower bound.
+Use an unprepared original page, the frozen real input edge, then only waits in this
+scenario. Missing/crossing time bounds require UNKNOWN or better acquisition. The host
+derives these bounds even if a judge omits measurement fields; it never rewrites the verdict.
 For an original page-load response_delay upper bound, bind trigger_phase=navigation and
 navigation_deadline_ms to the deadline already in the frozen contract. Review must verify
 both against that contract. A visible original (before preparation) screenshot, or a later
@@ -489,6 +519,14 @@ def check_coverage(plan, specification, *, blocked_cases=None):
             owner = check.criterion_id or scenario.criterion_id
             if expected[key]["criterion_id"] != owner:
                 raise InvalidAttempt(f"{scenario.id}: atom belongs to another parent criterion")
+            if check.input_duration is not None:
+                gap = input_duration_contract_gap(check.input_duration, expected[key]["atom"])
+                if gap:
+                    raise InvalidAttempt(f"{scenario.id}/{key}: {gap}")
+            if check.action_response is not None:
+                gap = action_response_contract_gap(check.action_response, expected[key]["atom"])
+                if gap:
+                    raise InvalidAttempt(f"{scenario.id}/{key}: {gap}")
             owners.add(owner)
             prerequisites = [(p.atom_id, p.case_id) for p in check.prerequisites]
             if len(prerequisites) != len(set(prerequisites)) or not set(prerequisites) <= earlier:
@@ -522,23 +560,30 @@ def _runtime_refs(refs, runtime, work, *, allow_navigation=False):
     if not isinstance(refs, list):
         raise InvalidAttempt("evidence_refs must be an array")
     resolved = []
-    for ref in refs:
+    for index, ref in enumerate(refs):
         if not isinstance(ref, dict) or ref.get("kind") not in {"state", "event", "geometry", "image", "source"}:
             raise InvalidAttempt("unsupported atomic evidence reference")
         if ref['kind'] == 'source':
+            location = f"evidence_refs[{index}]"
             if work is None or set(ref) != {'kind', 'path', 'sha256', 'quote'}:
-                raise InvalidAttempt('source reference requires original snapshot, path, hash and exact quote')
+                raise InvalidAttempt(f'{location}: source reference requires original snapshot, path, hash and exact quote')
             if not all(isinstance(ref[key], str) and ref[key] for key in ('path', 'sha256', 'quote')):
-                raise InvalidAttempt('source reference has empty or invalid fields')
+                raise InvalidAttempt(f'{location}: source reference has empty or invalid fields')
+            location += f" source {ref['path']!r}"
             from app.services.scene_harness import source_bundle
             request = json.loads((work / 'request.json').read_text())
             sources, _ = source_bundle(work / 'source', request['entry'])
             text = sources.get(ref['path'])
             path = (work / 'source' / ref['path']).resolve()
-            if (text is None or not path.is_relative_to((work / 'source').resolve())
-                    or hashlib.sha256(path.read_bytes()).hexdigest() != ref['sha256']
-                    or ref['quote'] not in text):
-                raise InvalidAttempt('source reference differs from supplied original source/hash/quote')
+            if text is None or not path.is_relative_to((work / 'source').resolve()):
+                raise InvalidAttempt(f'{location}: path was not supplied as original source')
+            if hashlib.sha256(path.read_bytes()).hexdigest() != ref['sha256']:
+                raise InvalidAttempt(f'{location}: sha256 differs from the original file')
+            if ref['quote'] not in text:
+                raise InvalidAttempt(
+                    f'{location}: quote is not an exact contiguous excerpt of the original file. '
+                    'Copy a short sufficient original excerpt with its whitespace; do not join '
+                    'separate fragments or add braces. Keep path analysis in the explanation.')
             resolved.append((ref, {'stage': 'source', 'source_quote': ref['quote']}))
             continue
         if "record" in ref:
@@ -857,7 +902,9 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
             return "rendered_sequence needs at least two distinct timed rendered images on a common clock."
         states = [(ref, event) for ref, event in logical if ref["kind"] in {"state", "geometry"}
                   and event.get("stage") in {"action", "sample"}]
-        if basis == "sampled_state" and _timed_observation_count(states) < 2:
+        action_upper_bound = (binding is not None and binding.action_response is not None
+                              and not template["throughout"])
+        if basis == "sampled_state" and not action_upper_bound and _timed_observation_count(states) < 2:
             return "sampled_state needs at least two distinct timed actual state/geometry observations on one clock."
         if basis == "native_log" and not logical:
             return "native_log needs a genuine runtime state/event/geometry reference containing the log."
@@ -925,6 +972,15 @@ def _validate_source_proven_missing(check, resolved, work):
 
 def validate_atomic_evidence(atom, check, resolved, *, binding, runtime, work):
     """Use the same evidence boundary at live aggregation and archived release."""
+    if check["status"] != "UNKNOWN" and binding.input_duration is not None:
+        gap = input_duration_gap(binding.input_duration, atom, resolved, runtime)
+        if gap:
+            raise InvalidAttempt(f"unsupported {check['status']}: {gap}")
+    if binding.action_response is not None:
+        gap = action_response_gap(binding.action_response, atom, resolved, runtime, check["status"],
+                                  evidence_route=check.get("evidence_route"))
+        if gap:
+            raise InvalidAttempt(f"unsupported {check['status']}: {gap}")
     failure_basis = check.get("failure_basis")
     failure_evidence = check.get("failure_evidence")
     if (check.get("status") == "FAIL" and failure_basis is None
@@ -999,8 +1055,11 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
             ref_data = manifest[key]
             atom = ref_data["atom"]
             refs = deepcopy(raw_check.get("evidence_refs", []))
-            resolved = _runtime_refs(refs, records[scenario.id], work,
-                                     allow_navigation=bindings[key].trigger_phase == "navigation")
+            try:
+                resolved = _runtime_refs(refs, records[scenario.id], work,
+                                         allow_navigation=bindings[key].trigger_phase == "navigation")
+            except InvalidAttempt as error:
+                raise InvalidAttempt(f"{scenario.id}/{key[0]}/{key[1]}: {error.detail}") from error
             failure_basis = raw_check.get("failure_basis")
             validate_atomic_evidence(atom, raw_check, resolved, binding=bindings[key],
                                      runtime=records[scenario.id], work=work)

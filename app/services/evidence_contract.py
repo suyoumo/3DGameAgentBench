@@ -25,6 +25,8 @@ EVALUATOR_FILES = (
     "app/services/requirement_context.py",
     "app/services/atomic_scene.py",
     "app/services/scene_harness.py",
+    "app/services/input_timing.py",
+    "app/services/action_timing.py",
     "app/services/scene_payload.py",
     "app/services/scene_advisory.py",
     "app/services/frame_state_observer.py",
