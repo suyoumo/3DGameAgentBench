@@ -1,10 +1,11 @@
 """Practical release policy, using retained offline provider chains rather than summary booleans."""
 import copy
 import json
+import shutil
 
 import pytest
 
-from app.services.evidence_contract import canonical_hash, file_sha256
+from app.services.evidence_contract import attach_evidence_contracts, canonical_hash, file_sha256
 from app.services.release_artifacts import _parent_scores
 from scripts.release_readiness import evaluate, main
 from test_atomic_scene import failure_evidence
@@ -81,6 +82,63 @@ def dependencies(tmp_path, data, by_case, *, run=None):
     save_result(tmp_path, run, result)
 
 
+def unavailable(tmp_path, data, by_atom, *, unplannable=False):
+    """Archive formal host diagnostics without fabricating unsupported judge calls."""
+    run = candidate_run(data)
+    work = tmp_path / run["directory"]
+    spec_path = tmp_path / "spec.json"
+    spec = json.loads(spec_path.read_text())
+    for parent in spec["detailed_rubrics"]["rubrics"]:
+        for atom in parent["atoms"]:
+            if atom["id"] in by_atom:
+                atom["contract"]["evidence"] = [
+                    {"kind": by_atom[atom["id"]], "requirement": "Required uncaptured modality."}]
+                if atom["dimension"] == "VISUAL" and by_atom[atom["id"]] != "video":
+                    atom["contract"]["evidence"].append({"kind": "image", "requirement": "rendered projectile"})
+    spec_path.write_text(json.dumps(spec))
+    data["artifacts"]["checkpoints"][0]["specification"]["sha256"] = file_sha256(spec_path)
+    kept = []
+    for repeat, raw in zip(run["repeats"], _fixture_batches(tmp_path, run), strict=True):
+        checks = raw["scenarios"][0]["checks"]
+        assert len(checks) == 1  # The fixture uses independent single-case replies.
+        if checks[0]["atom_id"] in by_atom:
+            shutil.rmtree((work / repeat["judgment"]).parent)
+        else:
+            kept.append(repeat)
+    run["repeats"] = kept
+    if unplannable:
+        plan = json.loads((work / "plan.json").read_text())
+        plan["unplannable"] = []
+        for scenario in plan["scenarios"]:
+            remaining = []
+            for check in scenario["atomic_checks"]:
+                if check["atom_id"] in by_atom:
+                    plan["unplannable"].append({"atom_id": check["atom_id"], "case_id": check["case_id"],
+                                               "reason": "Capture does not support the frozen evidence modality."})
+                else:
+                    remaining.append(check)
+            scenario["atomic_checks"] = remaining
+        plan["scenarios"] = [row for row in plan["scenarios"] if row["atomic_checks"]]
+        (work / "plan.json").write_text(json.dumps(plan))
+        runtime = json.loads((work / "runtime.json").read_text())
+        runtime = [row for row in runtime if row["id"] in {s["id"] for s in plan["scenarios"]}]
+        (work / "runtime.json").write_text(json.dumps(runtime))
+    result = json.loads((work / "result.json").read_text())
+    for row in result["results"][0]["diagnostics"]:
+        if row["atom_id"] in by_atom:
+            row.update(status="UNKNOWN", judgment_completed=False,
+                       unknown_reason="unplannable_adapter_route" if unplannable else "capability_unavailable",
+                       evidence_refs=[])
+            # Native unplannable diagnostics do not copy the atom's contract.
+            row.pop("contract", None)
+    result.update(attach_evidence_contracts(
+        result["results"], work=work, harness_id="codex+gpt-test",
+        spec_sha256=canonical_hash(spec), source_hashes=result["source_sha256"],
+        plan_path=work / "plan.json", runtime_path=work / "runtime.json"))
+    save_result(tmp_path, run, result)
+    return run
+
+
 def test_default_policy_needs_no_quality_packet_or_external_approval_hash(tmp_path):
     data = document(tmp_path)
     report = evaluate(data, base_dir=tmp_path)
@@ -90,6 +148,49 @@ def test_default_policy_needs_no_quality_packet_or_external_approval_hash(tmp_pa
     assert report["formal_ranking"] is True
     assert report["evaluator_certified"] is False
     assert {n["kind"] for n in report["quality_notes"]} == {"rubric_review", "validation", "controls"}
+
+
+@pytest.mark.parametrize("controls", [
+    "not-an-object", [], False,
+    {"negative_controls": {"id": "not-a-list"}},
+    {"positive_control": "not-an-object"},
+    {"negative_controls": ["not-an-object"]},
+    {"positive_control": {"expected": "not-an-object"}},
+    {"positive_control": {"id": "bad-manifest", "directory": "candidate", "files": ["not-a-mapping"],
+                          "expected": {"C1.a1": "PASS"}}},
+])
+def test_malformed_optional_controls_do_not_invalidate_real_candidate_judgments(tmp_path, controls):
+    data = document(tmp_path)
+    data["artifacts"]["checkpoints"][0]["controls"] = controls
+    report = evaluate(data, base_dir=tmp_path)
+    assert report["status"] == "READY", report["failed_reasons"]
+    assert report["result_status"] == "COMPLETED" and report["formal_ranking"] is True
+    assert report["candidate_score"] == 1
+    notes = [row for row in report["quality_notes"] if row["kind"] in {"control", "controls"}]
+    assert len(notes) == 1 and notes[0]["status"] == "invalid"
+
+
+@pytest.mark.parametrize("bad_collection", [True, False])
+def test_malformed_optional_control_keeps_valid_control_siblings(tmp_path, bad_collection):
+    data = archived_release(tmp_path, visual=True)
+    controls = data["artifacts"]["checkpoints"][0]["controls"]
+    good_id = controls["positive_control"]["id"]
+    controls["negative_controls"] = {"id": "not-a-list"} if bad_collection else ["not-an-object"]
+    report = evaluate(data, base_dir=tmp_path)
+    assert report["status"] == "READY" and report["candidate_score"] == 1
+    assert any(row.get("id") == good_id and row["status"] == "matched" for row in report["quality_notes"])
+    assert any(row["status"] == "invalid" for row in report["quality_notes"])
+
+
+def test_malformed_positive_control_does_not_skip_valid_negative_control(tmp_path):
+    data = archived_release(tmp_path, visual=True)
+    controls = data["artifacts"]["checkpoints"][0]["controls"]
+    good_id = controls["negative_controls"][0]["id"]
+    controls["positive_control"] = False
+    report = evaluate(data, base_dir=tmp_path)
+    assert report["status"] == "READY"
+    assert any(row.get("id") == good_id and row["status"] == "matched" for row in report["quality_notes"])
+    assert any(row["status"] == "invalid" for row in report["quality_notes"])
 
 
 def test_stable_fail_and_completed_unknown_sibling_produce_exact_zero(tmp_path):
@@ -459,6 +560,261 @@ def test_unsupported_evidence_can_remain_completed_unknown(tmp_path):
     assert report["status"] == "INCONCLUSIVE", report["failed_reasons"]
     assert report["result_status"] == "COMPLETED" and report["usable_signal"] is False
     assert report["candidate_score"] is None
+    assert report["judgment_completed"] is True and report["capability_unavailable_cases"] == 0
+    assert report["repeatability"]["completed_pairs"] == report["repeatability"]["stable_unknown_pairs"] == 1
+    case = report["verified_checkpoints"][0]["candidate"]["cases"][0]
+    assert case["repeats"] == 2 and case["verdicts"] == ["UNKNOWN", "UNKNOWN"]
+
+
+@pytest.mark.parametrize("kind", ["geometry", "video", "audio"])
+@pytest.mark.parametrize("unplannable", [False, True])
+def test_real_capability_gap_is_processed_without_calls_or_a_stability_vote(tmp_path, kind, unplannable):
+    data = document(tmp_path, individual=True, failing=True)
+    run = unavailable(tmp_path, data, {"C1.a2": kind}, unplannable=unplannable)
+    frozen = (tmp_path / run["directory"] / "result.json").read_bytes()
+    report = evaluate(data, base_dir=tmp_path)
+    assert report["status"] == "READY", report["failed_reasons"]
+    assert report["result_status"] == "COMPLETED" and report["processing_completed"] is True
+    assert report["judgment_completed"] is False and report["capability_unavailable_cases"] == 1
+    assert report["candidate_score"] == report["candidate_score_lower"] == report["candidate_score_upper"] == 0
+    assert report["formal_ranking"] is True
+    checkpoint = report["verified_checkpoints"][0]
+    parent = checkpoint["parents"][0]
+    assert parent["processing_completed"] is True and parent["judgments_completed"] is False
+    assert parent["weight"] == 3 and parent["verdict"] == "FAIL"
+    candidate = checkpoint["candidate"]
+    assert candidate["processing_completed"] is True and candidate["judgment_completed"] is False
+    assert candidate["judge_models"] == ["gpt-test"] and candidate["judge_policies"]["C1.a2"] == {}
+    case = candidate["cases"][1]
+    assert case["processing_completed"] is True and case["judgment_completed"] is False
+    assert case["verdict"] == "UNKNOWN" and case["repeats"] == 0 and case["verdicts"] == []
+    assert case["stable"] is None and case["unknown_reason"] == "capability_unavailable"
+    disposition = case["disposition"]
+    assert disposition["unsupported_evidence"] == [kind]
+    assert disposition["spec_sha256"] == canonical_hash(json.loads((tmp_path / "spec.json").read_text()))
+    assert disposition["plan_sha256"] == run["files"]["plan.json"]
+    assert disposition["runtime_sha256"] == run["files"]["runtime.json"]
+    assert disposition["source_sha256"] == candidate["source_sha256"]
+    assert all(len(disposition[key]) == 64 for key in ("route_sha256", "capability_sha256", "evaluator_code_sha256"))
+    assert report["repeatability"] == {
+        "completed_pairs": 1, "stable_pairs": 1, "stable_unknown_pairs": 0, "flipped_pairs": 0, "agreement": 1}
+    assert (tmp_path / run["directory"] / "result.json").read_bytes() == frozen
+
+
+def test_all_capability_gaps_are_completed_but_inconclusive(tmp_path):
+    data = document(tmp_path, individual=True)
+    run = unavailable(tmp_path, data, {"C1.a1": "audio", "C1.a2": "geometry"}, unplannable=True)
+    assert run["repeats"] == []
+    report = evaluate(data, base_dir=tmp_path)
+    assert report["status"] == "INCONCLUSIVE", report["failed_reasons"]
+    assert report["processing_completed"] is True and report["judgment_completed"] is False
+    assert report["result_status"] == "COMPLETED" and report["usable_signal"] is False
+    assert report["candidate_score"] is None and report["formal_ranking"] is False
+    assert (report["candidate_score_lower"], report["candidate_score_upper"]) == (0, 1)
+    assert report["repeatability"]["completed_pairs"] == report["repeatability"]["stable_unknown_pairs"] == 0
+    assert report["repeatability"]["agreement"] is None and report["capability_unavailable_cases"] == 2
+    candidate = report["verified_checkpoints"][0]["candidate"]
+    assert candidate["repeats"] == 0 and candidate["judge_models"] == []
+    assert candidate["judge_policies"] == {"C1.a1": {}, "C1.a2": {}}
+
+
+def test_supported_pass_and_capability_gap_keep_original_unknown_weight(tmp_path):
+    data = document(tmp_path, individual=True)
+    unavailable(tmp_path, data, {"C1.a2": "geometry"})
+    report = evaluate(data, base_dir=tmp_path)
+    assert report["status"] == "READY"
+    assert report["candidate_score"] is None and report["formal_ranking"] is False
+    assert (report["candidate_score_lower"], report["candidate_score_upper"]) == (0, 1)
+    assert report["verified_checkpoints"][0]["parents"][0]["weight"] == 3
+
+
+@pytest.mark.parametrize("dependent", ["PASS", "FAIL"])
+def test_supported_verdict_depending_on_unavailable_case_is_preserved_and_quarantined(tmp_path, dependent):
+    data = document(tmp_path, individual=True, failing=dependent == "FAIL")
+    unavailable(tmp_path, data, {"C1.a2": "audio"}, unplannable=True)
+    dependencies(tmp_path, data, {("C1.a1", "default"): [("C1.a2", "default")]})
+    report = evaluate(data, base_dir=tmp_path)
+    checkpoint = report["verified_checkpoints"][0]
+    assert checkpoint["candidate"]["statuses"]["C1.a1"] == dependent
+    assert checkpoint["scoring_statuses"] == {"C1.a1": "UNKNOWN", "C1.a2": "UNKNOWN"}
+    assert checkpoint["score_exclusions"][0]["reason"]["kind"] == "unmet_prerequisite"
+    assert report["status"] == "INCONCLUSIVE" and report["candidate_score"] is None
+    assert report["repeatability"]["completed_pairs"] == 1
+
+
+@pytest.mark.parametrize("defect", ["missing_repeat", "supported_unplannable", "forced_route",
+                                    "missing_diagnostic", "false_decisive", "pretend_completed",
+                                    "stale_source", "stale_spec", "stale_plan", "stale_runtime", "stale_code"])
+def test_capability_disposition_cannot_hide_supported_omissions_or_identity_errors(tmp_path, defect):
+    from scripts.plan_evaluation import plan_specification
+
+    data = document(tmp_path, individual=True, failing=True)
+    run = unavailable(tmp_path, data, {"C1.a2": "audio"},
+                      unplannable=defect == "supported_unplannable")
+    work = tmp_path / run["directory"]
+    result = json.loads((work / "result.json").read_text())
+    row = result["results"][0]["diagnostics"][1]
+    if defect == "missing_repeat":
+        run["repeats"].pop()
+    elif defect in {"supported_unplannable", "forced_route"}:
+        path = tmp_path / "spec.json"
+        spec = json.loads(path.read_text())
+        spec["detailed_rubrics"]["rubrics"][0]["atoms"][1]["contract"]["evidence"] = [
+            {"kind": "image", "requirement": "rendered projectile"}]
+        path.write_text(json.dumps(spec))
+        bundle = data["artifacts"]["checkpoints"][0]
+        bundle["specification"]["sha256"] = file_sha256(path)
+        for d in result["results"][0]["diagnostics"]:
+            d["evidence_contract"]["spec_sha256"] = canonical_hash(spec)
+        if defect == "forced_route":
+            plan = plan_specification(spec, bundle["specification"]["sha256"])
+            plan["atoms"][1].update(route="runtime_unsupported", override_reason="No time to judge",
+                                    reviewed_by="fixture-reviewer")
+            path = tmp_path / "evaluation-plan.json"
+            path.write_text(json.dumps(plan))
+            bundle["evaluation_plan"] = {"path": path.name, "sha256": file_sha256(path)}
+    elif defect == "missing_diagnostic":
+        result["results"][0]["diagnostics"].pop()
+    elif defect == "false_decisive":
+        row.update(status="FAIL")
+        row["evidence_contract"].update(observed_verdict="FAIL", coverage=1)
+    elif defect == "pretend_completed":
+        row["judgment_completed"] = True
+        row["evidence_contract"].update(admission_status="accepted", execution_status="completed",
+                                        required_evidence=["audio", "image"])
+    elif defect.startswith("stale_"):
+        field = {"source": "source_sha256", "spec": "spec_sha256", "plan": "plan_sha256",
+                 "runtime": "runtime_sha256", "code": "evaluator_code_sha256"}[defect.removeprefix("stale_")]
+        row["evidence_contract"][field] = "a" * 64
+    save_result(tmp_path, run, result)
+    report = evaluate(data, base_dir=tmp_path)
+    assert report["status"] == "REVIEW_REQUIRED", report
+    assert report["result_status"] == "INCOMPLETE" and report["formal_ranking"] is False
+    expected_reason = {
+        "missing_repeat": "at least two independent", "supported_unplannable": "plan does not bind",
+        "forced_route": "evidence is not formally admitted", "missing_diagnostic": "result does not cover",
+        "false_decisive": "invalid capability-unavailable diagnostic",
+        "pretend_completed": "at least two independent",
+    }.get(defect, f"{defect.removeprefix('stale_')}_sha256 differs from archived files")
+    if defect == "stale_code":
+        expected_reason = "evaluator_code_sha256 differs from archived files"
+    assert any(expected_reason in reason for reason in report["failed_reasons"]), report["failed_reasons"]
+
+
+def test_capability_disposition_does_not_discard_existing_raw_replies(tmp_path):
+    data = document(tmp_path, individual=True)
+    run = candidate_run(data)
+    unsupported_replies = [copy.deepcopy(raw) for raw in _fixture_batches(tmp_path, run)
+                           if raw["scenarios"][0]["checks"][0]["atom_id"] == "C1.a2"]
+    unavailable(tmp_path, data, {"C1.a2": "audio"})
+    for raw in unsupported_replies:
+        raw["scenarios"][0]["checks"][0].update(
+            status="UNKNOWN", unknown_reason="insufficient_evidence", evidence_refs=[])
+    _replace_fixture_batches(tmp_path, run, _fixture_batches(tmp_path, run) + unsupported_replies)
+    report = evaluate(data, base_dir=tmp_path)
+    assert report["status"] == "REVIEW_REQUIRED"
+    assert any("cannot discard raw judge replies" in reason for reason in report["failed_reasons"])
+
+
+def retained_attempt(tmp_path, run, *, status="UNKNOWN", atom_id="C1.a2", acceptance="accepted"):
+    from unittest.mock import patch
+    from app.services.deepseek_judge import invoke_deepseek_json
+    from app.services.judge_provenance import InvocationResult, bind_accepted, record_host_validation, sha256
+    from app.services.scoring import JudgeUnmeasurable
+    from test_release_readiness import _archive_provider_reply
+
+    work = tmp_path / run["directory"]
+    history = work / "retained-attempt"
+    if acceptance == "provider_failed":
+        with patch.dict("os.environ", {"JUDGE_API_KEY": "offline-fixture", "JUDGE_USE_CURL": "0"}), \
+                patch("urllib.request.urlopen", side_effect=TimeoutError("offline transport timeout")), \
+                pytest.raises(JudgeUnmeasurable, match="transport failed"):
+            invoke_deepseek_json(history, "Offline release fixture", "judgment", "gpt-test", 1, [])
+    else:
+        raw = {"valid": True, "issues": [], "scenario_id": "shot", "atom_id": atom_id,
+               "case_id": "default", "status": status, "reasoning": "Retained original response.",
+               "unknown_reason": "insufficient_evidence" if status == "UNKNOWN" else None,
+               "evidence_refs": [] if status == "UNKNOWN" else [{"kind": "state", "event_index": 1}]}
+        repeat = _archive_provider_reply(work, history.name, raw)
+        process = json.loads((work / repeat["process"]).read_text())
+        response = InvocationResult(raw, process["invocation"])
+        diagnostic = {**raw, "judgment_completed": True,
+                      "evidence_refs": [{"scenario_id": "shot", **ref} for ref in raw["evidence_refs"]]}
+        if acceptance != "unvalidated":
+            record_host_validation(history, response, acceptance == "accepted",
+                                   normalized=diagnostic if acceptance == "accepted" else None,
+                                   error=None if acceptance == "accepted" else "Invalid evidence; repair required.")
+        if acceptance == "accepted":
+            prompt = (history / process["invocation"] / "prompt.txt").read_bytes()
+            (history / "prompt.txt").write_bytes(prompt)
+            document = {"atomic_check": response, "diagnostic": diagnostic, "input_prompt_sha256": sha256(prompt)}
+            accepted = bind_accepted(history, "judgment", response, document)
+            (history / "accepted.json").write_text(json.dumps(accepted))
+        # Simulate removing a listed reply while its archived files are retained.
+        run["repeats"].append(repeat)
+        run["repeats"].pop()
+    _refresh_run_manifest(work, run)
+    return history
+
+
+@pytest.mark.parametrize("status", ["UNKNOWN", "FAIL", "PASS"])
+@pytest.mark.parametrize("outer_receipt", [True, False])
+def test_capability_disposition_cannot_hide_retained_accepted_reply_by_omitting_repeat(tmp_path, status, outer_receipt):
+    data = document(tmp_path, individual=True, failing=True)
+    run = unavailable(tmp_path, data, {"C1.a2": "audio"})
+    history = retained_attempt(tmp_path, run, status=status)
+    if not outer_receipt:
+        (history / "accepted.json").unlink()  # The immutable invocation acceptance remains.
+        _refresh_run_manifest(tmp_path / run["directory"], run)
+    assert any(name.endswith("/accepted.json") for name in run["files"])
+    assert all(not row["judgment"].startswith("retained-attempt/") for row in run["repeats"])
+    report = evaluate(data, base_dir=tmp_path)
+    assert report["status"] == "REVIEW_REQUIRED"
+    assert any("retained accepted judgment" in reason for reason in report["failed_reasons"])
+
+
+def test_capability_disposition_cannot_hide_on_disk_acceptance_by_omitting_manifest_entry(tmp_path):
+    data = document(tmp_path, individual=True, failing=True)
+    run = unavailable(tmp_path, data, {"C1.a2": "audio"})
+    history = retained_attempt(tmp_path, run)
+    work = tmp_path / run["directory"]
+    retained = list(history.glob("invocations/*/accepted.json"))
+    assert retained
+    for path in retained:
+        run["files"].pop(str(path.relative_to(work)))
+    assert all(path.is_file() for path in retained)
+    report = evaluate(data, base_dir=tmp_path)
+    assert report["status"] == "REVIEW_REQUIRED"
+    assert any("retained acceptance not in manifest" in reason for reason in report["failed_reasons"])
+
+
+@pytest.mark.parametrize("acceptance", ["provider_failed", "host_rejected", "unvalidated", "other_atom"])
+def test_retained_unaccepted_attempts_and_other_atoms_do_not_become_repeats_or_block_capability_gap(tmp_path, acceptance):
+    data = document(tmp_path, individual=True, failing=True)
+    run = unavailable(tmp_path, data, {"C1.a2": "audio"})
+    retained_attempt(tmp_path, run, status="FAIL", atom_id="C1.a1" if acceptance == "other_atom" else "C1.a2",
+                     acceptance="accepted" if acceptance == "other_atom" else acceptance)
+    log = tmp_path / run["directory"] / "unrelated-log.json"
+    log.write_text(json.dumps({"atom_id": "C1.a2", "status": "FAIL", "note": "Untrusted arbitrary log."}))
+    _refresh_run_manifest(tmp_path / run["directory"], run)
+    report = evaluate(data, base_dir=tmp_path)
+    assert report["status"] == "READY", report["failed_reasons"]
+    assert report["candidate_score"] == 0 and report["capability_unavailable_cases"] == 1
+    assert report["repeatability"]["completed_pairs"] == report["repeatability"]["stable_pairs"] == 1
+    case = report["verified_checkpoints"][0]["candidate"]["cases"][1]
+    assert case["repeats"] == 0 and case["verdicts"] == [] and case["judgment_completed"] is False
+
+
+def test_strict_certification_does_not_accept_a_processing_only_disposition(tmp_path):
+    from app.services.release_artifacts import ArtifactError, _verify_run
+    from scripts.plan_evaluation import plan_specification, verified_plan_rows
+
+    data = document(tmp_path, individual=True, failing=True)
+    run = unavailable(tmp_path, data, {"C1.a2": "audio"})
+    spec = json.loads((tmp_path / "spec.json").read_text())
+    routes = verified_plan_rows(spec, plan_specification(spec, file_sha256(tmp_path / "spec.json")))
+    with pytest.raises(ArtifactError, match="UNKNOWN, missing or inconsistent"):
+        _verify_run(run, tmp_path, spec, set(routes), routes, strict_certification=True)
 
 
 def test_cli_defaults_practical_and_strict_is_explicit(tmp_path, capsys):

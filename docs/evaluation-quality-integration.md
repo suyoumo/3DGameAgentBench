@@ -1,5 +1,7 @@
 # 评估质量整合
 
+> 本文保留两分支最初整合时的取舍和验证记录。当前工作分支为 `codex/evaluation-protocol-quality`，默认采用实用准出：质量审核与对照作为改进意见，完整、可信的重复评分与原题范围仍核验。下文“必须完成语义审核和正负对照”的要求仅属于旧严格认证，现须显式使用 `--strict-certification`。当前入口与规则见[使用指南](evaluation-protocol-quality/README.md)和[流程页面](evaluation-protocol-quality/latest-method.html)。
+
 整合分支：`codex/evidence-quality-integration`。基线为 main `d47b29b3ddfe502788f366f991fd5a1ac2d210fa`。
 
 ## 来源与取舍

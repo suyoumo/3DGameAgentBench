@@ -67,7 +67,7 @@ class Target(Strict):
 
 
 class Evidence(Strict):
-    kind: Literal["state", "event", "geometry", "image", "video", "source"]
+    kind: Literal["state", "event", "geometry", "image", "video", "audio", "source"]
     requirement: Text
     temporal_role: Literal["proof", "context"] | None = Field(
         default=None,

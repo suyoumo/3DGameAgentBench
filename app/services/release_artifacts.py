@@ -1,8 +1,8 @@
 """Verify release inputs against archived files, original repeats and PR89 contracts.
 
 Paths are relative to the release input, while a run's file names are relative to
-its directory. Hashes establish identity, not independent semantic truth: an
-identified reviewer and real positive/negative executions remain required.
+its directory. Hashes establish identity, not independent semantic truth.
+Quality reviews and controls are advisory unless strict certification is requested.
 """
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from datetime import datetime
 import json
 from pathlib import Path
 
-from app.services.judge_provenance import verify_invocation
+from app.services.judge_provenance import verify_accepted, verify_invocation
 from app.services.atomic_scene import _evidence_gap, _runtime_refs
 from app.services.evidence_contract import (
     PROTOCOL_VERSION, REPOSITORY, canonical_hash, evaluator_fingerprint, file_sha256, validate_evidence_contract,
@@ -19,6 +19,7 @@ from app.services.evidence_contract import (
 from app.services.rubric_design.coverage_review import verify
 from app.services.scene_harness import InvalidAttempt, Plan, validate_captured_runtime
 from app.services.rubric_specification import effective_weight, validate_rubric_specification
+from scripts.evidence_routing import UNSUPPORTED_RUNTIME_KINDS
 from scripts.plan_evaluation import plan_specification, verified_plan_rows
 
 
@@ -142,12 +143,54 @@ def _and_status(values):
     return "FAIL" if "FAIL" in values else "PASS" if values and all(v == "PASS" for v in values) else "UNKNOWN"
 
 
+def _check_retained_acceptances(directory, files, dispositions):
+    """An omitted repeat cannot erase an immutable acceptance; failed attempts are not votes."""
+    if not dispositions:
+        return
+    for retained in sorted(directory.rglob("accepted.json")):
+        path = retained.relative_to(directory)
+        name = str(path)
+        if (path.parts[0] == "source" or path.name != "accepted.json"
+                or path.parent.parent.name != "invocations"):
+            continue
+        _require(retained.resolve().is_relative_to(directory), "retained acceptance escapes run directory")
+        document = json.loads((directory / path).read_text(encoding="utf-8"))
+        _require(isinstance(document, dict), "retained acceptance must be an object")
+        claims = [document.get("atomic_check") or document.get("result") or {}]
+        claims.extend(document.get("verdicts") or [])
+        claims.extend(check for scenario in document.get("scenarios", []) for check in scenario["checks"])
+        keys = {(row.get("atom_id"), row.get("case_id", "default")) for row in claims if isinstance(row, dict)}
+        if not keys & dispositions:
+            continue
+        _require(name in files, f"retained acceptance not in manifest: {name}")
+        invocation = directory / path.parent
+        work = invocation.parent.parent
+        for leaf in ("process.json", "request.json", "prompt.txt", "response-wire.bin", "api-response.json",
+                     "raw-response.txt", "parsed.json", "host-validation.json"):
+            _require(str((invocation / leaf).relative_to(directory)) in files,
+                     f"retained acceptance file not in manifest: {leaf}")
+        _require(str((work / "prompt.txt").relative_to(directory)) in files,
+                 "retained acceptance initial prompt not in manifest")
+        process_path = path.parent / "process.json"
+        process = json.loads((directory / process_path).read_text(encoding="utf-8"))
+        # Reconstruct only the receipt envelope for the existing immutable payload;
+        # verify_accepted still checks the original wire, host decision and projection.
+        receipt = {"schema": "accepted-judge/v1", "status": "verified",
+                   "invocation": str(invocation.relative_to(work)), "invocation_id": invocation.name,
+                   "accepted_sha256": canonical_hash(document),
+                   "process_sha256": files[str(process_path)],
+                   "host_validation_sha256": files[str(path.parent / "host-validation.json")],
+                   "parsed_sha256": process.get("parsed_sha256")}
+        verify_accepted(work, {**document, "judge_provenance": receipt})
+        raise ArtifactError(f"capability disposition cannot hide retained accepted judgment: {name}")
+
+
 def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments=None,
                 strict_certification=True):
     _require(isinstance(run, dict) and run.get("id"), "run requires an id")
     directory = (base / run["directory"]).resolve()
     files = run.get("files") or {}
-    _require(files, "run requires an archived file manifest")
+    _require(isinstance(files, dict) and files, "run requires an archived file manifest")
     for name, digest in files.items():
         path = (directory / name).resolve()
         _require(path.is_relative_to(directory), f"run file escapes directory: {name}")
@@ -196,11 +239,18 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
                          "evaluator_code_sha256": canonical_hash(code_hashes)}
     atom_map = _atoms(spec)
     expected_cases = {(aid, case) for aid in selected for case in _case_ids(atom_map[aid][1])}
-    _require(expected_cases <= set(planned), "plan does not bind every selected case")
-    for key in expected_cases:
+    unavailable = {key for key in expected_cases if not strict_certification
+                   and routes[key[0]]["route"] == "runtime_unsupported"
+                   and set(routes[key[0]]["selected_evidence"]) & UNSUPPORTED_RUNTIME_KINDS}
+    unplanned = {(row.atom_id, row.case_id) for row in plan.unplannable}
+    _require(len(unplanned) == len(plan.unplannable) and not unplanned & set(planned),
+             "duplicate or both planned and unplannable case")
+    _require(expected_cases <= set(planned) | (unavailable & unplanned),
+             "plan does not bind every selected case")
+    for key in expected_cases & set(planned):
         _require(all((p.atom_id, p.case_id) in expected_cases for p in bindings[key].prerequisites),
                  f"{key}: selected scope omits a necessary prerequisite")
-    diagnostics = {}
+    diagnostics, dispositions = {}, set()
     for parent in result.get("results", []):
         for diagnostic in parent.get("diagnostics", []):
             key = (diagnostic["atom_id"], diagnostic.get("case_id", "default"))
@@ -211,13 +261,22 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
             validate_evidence_contract(contract, expected_protocol=PROTOCOL_VERSION)
             for name, value in expected_identity.items():
                 _require(contract.get(name) == value, f"{key}: {name} differs from archived files")
-            _require(contract["admission_status"] == "accepted" and contract["execution_status"] == "completed",
-                     f"{key}: evidence is not formally admitted")
             status = diagnostic.get("status")
             allowed = {"PASS", "FAIL"} if strict_certification else {"PASS", "FAIL", "UNKNOWN"}
             _require(status in allowed and contract["observed_verdict"] == status,
                      f"{key}: UNKNOWN, missing or inconsistent observed verdict")
-            _require(diagnostic.get("judgment_completed") is not False, f"{key}: judgment is incomplete")
+            if key in unavailable and diagnostic.get("judgment_completed") is False:
+                # Capability is derived from the frozen contract and verified route,
+                # never from a caller's waiver or a failed/omitted supported call.
+                _require(status == "UNKNOWN" and not diagnostic.get("evidence_refs")
+                         and contract["admission_status"] == "diagnostic"
+                         and contract["execution_status"] in {"not_executed", "unmeasurable"},
+                         f"{key}: invalid capability-unavailable diagnostic")
+                dispositions.add(key)
+            else:
+                _require(contract["admission_status"] == "accepted" and contract["execution_status"] == "completed",
+                         f"{key}: evidence is not formally admitted")
+                _require(diagnostic.get("judgment_completed") is not False, f"{key}: judgment is incomplete")
             _require(contract["coverage"] == (0 if status == "UNKNOWN" else 1)
                      and contract["evidence_refs"] == diagnostic.get("evidence_refs"),
                      f"{key}: coverage/evidence references differ")
@@ -230,7 +289,8 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
                 _require(route["route"] != "runtime_unsupported", f"{key}: unsupported evidence channel")
             required = set(route["selected_evidence"])
             _require(contract.get("dimension") == atom.get("dimension"), f"{key}: dimension differs from specification")
-            _require(required <= set(contract.get("required_evidence") or []), f"{key}: required evidence was weakened")
+            if key not in dispositions:
+                _require(required <= set(contract.get("required_evidence") or []), f"{key}: required evidence was weakened")
             if status != "UNKNOWN":
                 _require(not (required & {"audio", "video", "geometry"}), f"{key}: unsupported evidence channel")
             _require(contract["evidence_method"] not in {"offline_codejudge", "human_review", "manual_source_review"},
@@ -238,11 +298,13 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
             _require(not diagnostic.get("injected") and not contract.get("injected"), f"{key}: injected evidence is diagnostic")
             diagnostics[key] = diagnostic
     _require(set(diagnostics) == expected_cases, "result does not cover every selected case")
+    _check_retained_acceptances(directory, files, dispositions)
     repeats = run.get("repeats") or []
-    _require(len(repeats) >= 2, "at least two independent raw judgments required")
+    _require(not (expected_cases - dispositions) or len(repeats) >= 2,
+             "at least two independent raw judgments required")
     seen_paths, seen_process_paths = set(), set()
     seen_judgments = set() if seen_judgments is None else seen_judgments
-    votes = {key: [] for key in expected_cases}
+    votes = {key: [] for key in expected_cases - dispositions}
     judge_policies = {}
     for repeat in repeats:
         raw_path, process_path = repeat["judgment"], repeat["process"]
@@ -275,6 +337,7 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
         _require(set(checks) <= set(planned), "raw judgment contains unplanned cases")
         selected_checks = expected_cases & set(checks)
         _require(selected_checks, "raw judgment has no selected cases")
+        _require(not selected_checks & dispositions, "capability disposition cannot discard raw judge replies")
         for key in selected_checks:
             check, diagnostic = checks[key], diagnostics[key]
             contract = diagnostic["evidence_contract"]
@@ -324,11 +387,27 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
             _require(stable, f"{key}: repeat flip requires UNKNOWN")
         consensus[key] = values[0] if stable else "UNKNOWN"
         _require(consensus[key] == diagnostics[key]["status"], f"{key}: published verdict differs from repeats")
-        case_results.append({"atom_id": key[0], "case_id": key[1], "judgment_completed": True,
+        case_results.append({"atom_id": key[0], "case_id": key[1],
+                             "processing_completed": True, "judgment_completed": True,
                              "verdict": consensus[key], "repeats": len(values), "verdicts": values,
                              "prerequisites": [p.model_dump() for p in bindings[key].prerequisites],
                              "stable": stable, "unknown_reason": (
                                  "repeat_disagreement" if not stable else diagnostics[key].get("unknown_reason"))})
+    for key in dispositions:
+        route = routes[key[0]]
+        consensus[key] = "UNKNOWN"
+        case_results.append({
+            "atom_id": key[0], "case_id": key[1], "processing_completed": True,
+            "judgment_completed": False, "verdict": "UNKNOWN", "repeats": 0, "verdicts": [],
+            "prerequisites": [p.model_dump() for p in bindings[key].prerequisites] if key in bindings else [],
+            "stable": None, "unknown_reason": "capability_unavailable",
+            "disposition": {"kind": "capability_unavailable", **expected_identity,
+                            "route": route["route"], "route_sha256": canonical_hash(route),
+                            "capability_sha256": code_hashes["scripts/evidence_routing.py"],
+                            "selected_evidence_route": route["selected_evidence_route"],
+                            "selected_evidence": route["selected_evidence"],
+                            "unsupported_evidence": sorted(set(route["selected_evidence"]) & UNSUPPORTED_RUNTIME_KINDS)},
+        })
     repeat_counts = {len(values) for values in votes.values()}
     if strict_certification:
         _require(len(repeat_counts) == 1, "raw judgments must provide equal repeat counts for every selected case")
@@ -344,10 +423,13 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
     statuses = {aid: _and_status([consensus[aid, case] for case in _case_ids(atom_map[aid][1])])
                 for aid in selected}
     return {"run_id": run["id"], "statuses": statuses, "source_sha256": source_sha,
-            "repeats": next(iter(repeat_counts)) if len(repeat_counts) == 1 else None,
+            "processing_completed": True, "judgment_completed": not dispositions,
+            "repeats": next(iter(repeat_counts)) if len(repeat_counts) == 1 else None if votes else 0,
             "cases": sorted(case_results, key=lambda row: (row["atom_id"], row["case_id"])),
-            "judge_models": sorted({d["evidence_contract"]["judge_model"] for d in diagnostics.values()}),
-            "judge_policies": {aid: {case: judge_policies[aid, case] for case in sorted(_case_ids(atom_map[aid][1]))}
+            "judge_models": sorted({d["evidence_contract"]["judge_model"] for key, d in diagnostics.items()
+                                    if key not in dispositions}),
+            "judge_policies": {aid: {case: judge_policies[aid, case] for case in sorted(_case_ids(atom_map[aid][1]))
+                                     if (aid, case) in judge_policies}
                                for aid in sorted(selected)}}
 
 
@@ -491,8 +573,10 @@ def _parent_scores(spec, candidate, selected):
         verdict = _and_status(values)
         if ids & selected:
             selected_parents.add(original["id"])
+        judged = complete and all(row["judgment_completed"] for row in candidate.get("cases", [])
+                                  if row["atom_id"] in ids)
         parents.append({"criterion_id": original["id"], "weight": effective_weight(original.get("weight")),
-                        "verdict": verdict, "judgments_completed": complete,
+                        "verdict": verdict, "processing_completed": complete, "judgments_completed": judged,
                         "missing_decomposition": original["id"] not in detailed,
                         "missing_atom_ids": sorted(ids - selected),
                         "score_lower": int(verdict == "PASS"),
@@ -501,7 +585,7 @@ def _parent_scores(spec, candidate, selected):
     _require(total > 0, "score has no positive parent weights")
     lower = sum(row["weight"] * row["score_lower"] for row in parents) / total
     upper = sum(row["weight"] * row["score_upper"] for row in parents) / total
-    complete = all(row["judgments_completed"] for row in parents)
+    complete = all(row["processing_completed"] for row in parents)
     exact = complete and lower == upper
     return {"parents": parents, "score": lower if exact else None, "score_lower": lower,
             "score_upper": upper, "score_exact": exact, "score_scope_complete": complete,
@@ -599,7 +683,7 @@ def _verify_practical_release_artifacts(document, base, sota_model):
             checked.append({"checkpoint": cp, "atoms": sorted(selected), "candidate": candidate,
                             "scoring_statuses": scoring_statuses, "score_exclusions": exclusions,
                             "usable_signal": any(value in {"PASS", "FAIL"} for value in scoring_statuses.values()),
-                            **_parent_scores(spec, {"statuses": scoring_statuses}, selected)})
+                            **_parent_scores(spec, {"statuses": scoring_statuses, "cases": candidate["cases"]}, selected)})
             audit = spec.get("joint_audit") or spec.get("semantic_review")
             if audit and (spec.get("joint_audit") or any(row.get("issues") for row in audit.get("rubrics", []))):
                 notes.append({"checkpoint": cp, "kind": "specification_audit", "status": "reported", "report": audit})
@@ -614,14 +698,28 @@ def _verify_practical_release_artifacts(document, base, sota_model):
                     notes.append({"checkpoint": cp, "kind": name, "status": "reported", "report": report})
                 except (OSError, ValueError, TypeError, KeyError) as error:
                     notes.append({"checkpoint": cp, "kind": name, "status": "invalid", "reason": str(error)})
-            controls = bundle.get("controls") or {}
-            controls = ([controls["positive_control"]] if controls.get("positive_control") else []) + (
-                controls.get("negative_controls") or [])
-            if not controls:
-                notes.append({"checkpoint": cp, "kind": "controls", "status": "not_provided"})
-            for control in controls:
+            controls = bundle.get("controls")
+            controls = {} if controls is None else controls
+            control_runs = []
+            if not isinstance(controls, dict):
+                notes.append({"checkpoint": cp, "kind": "controls", "status": "invalid",
+                              "reason": "controls must be an object"})
+            else:
+                positive, negatives = controls.get("positive_control"), controls.get("negative_controls")
+                if positive is not None:
+                    control_runs.append(positive)
+                if negatives is not None and not isinstance(negatives, list):
+                    notes.append({"checkpoint": cp, "kind": "controls", "status": "invalid",
+                                  "reason": "negative_controls must be a list"})
+                else:
+                    control_runs.extend(negatives or [])
+                if positive is None and (negatives is None or negatives == []):
+                    notes.append({"checkpoint": cp, "kind": "controls", "status": "not_provided"})
+            for control in control_runs:
                 try:
+                    _require(isinstance(control, dict), "control must be an object")
                     expected = control.get("expected") or {}
+                    _require(isinstance(expected, dict), "control expected verdicts must be an object")
                     control_atoms = selected & set(expected)
                     _require(control_atoms, "control has no selected claims")
                     control_seen = set(seen_judgments)
@@ -639,8 +737,9 @@ def _verify_practical_release_artifacts(document, base, sota_model):
                                   "status": "disagreement" if mismatches else "matched", "mismatches": mismatches,
                                   "expected": expected, "observed": control_statuses, "cases": observed["cases"],
                                   "provider_statuses": observed["statuses"], "score_exclusions": control_exclusions,
-                                  "judge_policy_matches_candidate": observed["judge_policies"] == {
-                                      aid: candidate["judge_policies"][aid] for aid in control_atoms}})
+                                  "judge_policy_matches_candidate": (observed["judge_policies"] == {
+                                      aid: candidate["judge_policies"][aid] for aid in control_atoms}
+                                      if observed["judge_models"] else None)})
                     if mismatches:
                         issues.append({"checkpoint": cp, "kind": "control_disagreement",
                                        "id": control.get("id"), "mismatches": mismatches})
@@ -662,7 +761,9 @@ def verify_release_artifacts(document, base, sota_model, *, trusted_task_scope_s
                              strict_certification=False):
     """Read formal archived runs; legacy diagnostic specs retain their own entry point.
 
-    Practical policy keeps provenance and completed independent judgments mandatory.
+    Practical policy keeps provenance and completed independent judgments mandatory
+    for supported evidence. Frozen unsupported modalities may have verified processing
+    dispositions; these are never judge calls or repeatability observations.
     Review packets and controls are optional reports. Explicit known_judgment_errors
     can name run_id/checkpoint/atom_id/case_id; only matching candidate score effects
     are quarantined, while original verdicts and control disagreements remain visible.

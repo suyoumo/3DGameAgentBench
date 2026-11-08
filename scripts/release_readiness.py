@@ -334,7 +334,8 @@ def _evaluate_practical(document, sota_model, base_dir):
                   else "NEEDS_HARDENING" if lower >= DIFFICULTY_THRESHOLD else "UNCERTAIN")
     complete = bool(verified["checkpoints"]) and not any(
         reason.startswith("artifacts:") for reason in reasons)
-    cases = [case for row in verified["checkpoints"] for case in row["candidate"]["cases"]]
+    processed = [case for row in verified["checkpoints"] for case in row["candidate"]["cases"]]
+    cases = [case for case in processed if case["judgment_completed"]]
     stable = sum(case["stable"] for case in cases)
     return {
         "schema": SCHEMA, "policy": "practical", "task": document.get("task"),
@@ -342,6 +343,9 @@ def _evaluate_practical(document, sota_model, base_dir):
         "status": task_status, "task_status": task_status, "usable_signal": usable_signal,
         "scope_status": "READY" if scope_ready else "REVIEW_REQUIRED",
         "result_status": "COMPLETED" if complete else "INCOMPLETE",
+        "processing_completed": complete,
+        "judgment_completed": complete and len(cases) == len(processed),
+        "capability_unavailable_cases": len(processed) - len(cases),
         "score_status": "EXACT" if exact else "INTERVAL" if final else "INCOMPLETE",
         "candidate_score": final["score"] if exact else None,
         "candidate_score_lower": lower, "candidate_score_upper": upper,
