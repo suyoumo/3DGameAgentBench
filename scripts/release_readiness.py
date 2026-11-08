@@ -311,15 +311,84 @@ def _evaluate_summary(document, sota_model=DEFAULT_SOTA_MODEL):
 
 
 
-def evaluate(document, sota_model=DEFAULT_SOTA_MODEL, *, base_dir=None, trusted_task_scope_sha256=None):
-    """Require file-backed evidence; a declared summary can only diagnose missing work."""
+def _evaluate_practical(document, sota_model, base_dir):
     from app.services.release_artifacts import verify_release_artifacts
 
+    try:
+        verified = verify_release_artifacts(document, base_dir or Path.cwd(), sota_model)
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        verified = {"ready": False, "full_task": False, "failed_reasons": [f"artifacts:{error}"],
+                    "checkpoints": [], "scope": document.get("scope") or {}}
+    reasons = verified["failed_reasons"] + verified.get("task_scope_reasons", [])
+    scope_ready = verified["ready"]
+    usable_signal = any(row["usable_signal"] for row in verified["checkpoints"])
+    task_ready = scope_ready and verified["full_task"] and usable_signal
+    task_status = ("READY" if task_ready else "INCONCLUSIVE"
+                   if scope_ready and verified["full_task"] and not usable_signal else "REVIEW_REQUIRED")
+    final = next((row for row in verified["checkpoints"]
+                  if row["checkpoint"] == document.get("final_checkpoint")), None)
+    exact = bool(final and final["score_exact"])
+    full_exact = task_ready and all(row["score_exact"] for row in verified["checkpoints"])
+    lower, upper = (final["score_lower"], final["score_upper"]) if final else (None, None)
+    difficulty = ("NOT_EVALUATED" if lower is None else "MET" if upper < DIFFICULTY_THRESHOLD
+                  else "NEEDS_HARDENING" if lower >= DIFFICULTY_THRESHOLD else "UNCERTAIN")
+    complete = bool(verified["checkpoints"]) and not any(
+        reason.startswith("artifacts:") for reason in reasons)
+    cases = [case for row in verified["checkpoints"] for case in row["candidate"]["cases"]]
+    stable = sum(case["stable"] for case in cases)
+    return {
+        "schema": SCHEMA, "policy": "practical", "task": document.get("task"),
+        "final_checkpoint": document.get("final_checkpoint"), "sota_model": sota_model,
+        "status": task_status, "task_status": task_status, "usable_signal": usable_signal,
+        "scope_status": "READY" if scope_ready else "REVIEW_REQUIRED",
+        "result_status": "COMPLETED" if complete else "INCOMPLETE",
+        "score_status": "EXACT" if exact else "INTERVAL" if final else "INCOMPLETE",
+        "candidate_score": final["score"] if exact else None,
+        "candidate_score_lower": lower, "candidate_score_upper": upper,
+        "candidate_score_exact": exact, "candidate_score_valid": bool(final),
+        "candidate_score_scope": final["score_scope"] if final else None,
+        "candidate_score_scope_complete": bool(final and final["score_scope_complete"]),
+        "scoped_parent_scores": final["scoped_parent_scores"] if final else [],
+        "full_score_exact": full_exact, "formal_ranking": full_exact,
+        "admission_status": "accepted" if task_ready else "diagnostic",
+        "quality_ready": task_ready, "scope_quality_ready": scope_ready and usable_signal,
+        "infrastructure_ready": complete,
+        # Task usability is not a population evaluator certification or a quality score.
+        "rubric_ready": None, "controls_ready": None, "calibration_ready": None,
+        "evaluator_certified": False,
+        "repeatability": {"completed_pairs": len(cases), "stable_pairs": stable,
+                          "stable_unknown_pairs": sum(c["stable"] and c["verdict"] == "UNKNOWN" for c in cases),
+                          "flipped_pairs": len(cases) - stable,
+                          "agreement": stable / len(cases) if cases else None},
+        "quality_notes": verified.get("quality_notes", []),
+        "evaluation_issues": verified.get("evaluation_issues", []),
+        "difficulty_status": difficulty, "difficulty_met": difficulty == "MET",
+        "recommended_action": ("ACCEPT" if task_ready else "COLLECT_EVIDENCE"
+                               if scope_ready and not usable_signal else "EXPAND_SCOPE"
+                               if scope_ready else "REVIEW_REQUIRED"),
+        "failed_reasons": reasons, "scope": verified["scope"],
+        "verified_checkpoints": verified["checkpoints"],
+    }
+
+
+def evaluate(document, sota_model=DEFAULT_SOTA_MODEL, *, base_dir=None, trusted_task_scope_sha256=None,
+             strict_certification=False):
+    """Evaluate practical task usability by default; strict certification is opt-in.
+
+    UNKNOWN may be a completed judgment and produce a score interval. Task release
+    is separate from an exact whole-task ranking or population evaluator certification.
+    Both policies require retained original responses, not self-declared summary scores.
+    """
+    from app.services.release_artifacts import verify_release_artifacts
+
+    if not strict_certification:
+        return _evaluate_practical(document, sota_model, base_dir)
     report = _evaluate_summary(document, sota_model)
     summary_reasons = list(report["failed_reasons"])
     try:
         verified = verify_release_artifacts(document, base_dir or Path.cwd(), sota_model,
-                                            trusted_task_scope_sha256=trusted_task_scope_sha256)
+                                            trusted_task_scope_sha256=trusted_task_scope_sha256,
+                                            strict_certification=True)
     except (OSError, ValueError, TypeError, KeyError) as error:
         verified = {"ready": False, "full_task": False, "failed_reasons": [f"artifacts:{error}"],
                     "checkpoints": [], "scope": document.get("scope") or {}}
@@ -339,7 +408,7 @@ def evaluate(document, sota_model=DEFAULT_SOTA_MODEL, *, base_dir=None, trusted_
         "EXPAND_SCOPE" if scope_ready else "REVIEW_REQUIRED")
     if report.get("excluded_from_benchmark"):
         action = "DROP_TASK"
-    report.update(status="READY" if task_ready else "REVIEW_REQUIRED",
+    report.update(policy="strict_certification", status="READY" if task_ready else "REVIEW_REQUIRED",
                   task_status="READY" if task_ready else "REVIEW_REQUIRED",
                   scope_status="READY" if scope_ready else "REVIEW_REQUIRED",
                   quality_ready=task_ready, scope_quality_ready=scope_ready,
@@ -358,11 +427,14 @@ def main(argv=None):
     parser.add_argument("input", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--sota-model", default=DEFAULT_SOTA_MODEL)
-    parser.add_argument("--trusted-task-scope-sha256", help="Out-of-band approved full task inventory digest; never copy automatically from a generated report")
+    parser.add_argument("--strict-certification", action="store_true",
+                        help="Opt in to complete semantic review, per-atom controls and decisive stable judgments.")
+    parser.add_argument("--trusted-task-scope-sha256", help="Strict certification only: out-of-band approved full task inventory digest")
     args = parser.parse_args(argv)
     document = json.loads(args.input.read_text(encoding="utf-8-sig"))
     report = evaluate(document, args.sota_model, base_dir=args.input.parent,
-                      trusted_task_scope_sha256=args.trusted_task_scope_sha256)
+                      trusted_task_scope_sha256=args.trusted_task_scope_sha256,
+                      strict_certification=args.strict_certification)
     rendered = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)

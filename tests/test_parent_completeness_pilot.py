@@ -53,6 +53,39 @@ def test_native_prompt_exposes_only_actual_legal_refs_without_sending_source_or_
     assert "other image roles and all video require rendered_sequence" in prompt
 
 
+@pytest.mark.parametrize("records,field", [("events", "event_index"), ("samples", "sample_index")])
+@pytest.mark.parametrize("value", [9, False, 0.0])
+def test_prompt_index_annotations_cannot_overwrite_conflicting_archived_indices(records, field, value):
+    atom, plan, runtime = native_inputs()
+    runtime[0][records][0][field] = value
+    with pytest.raises(ValueError, match="conflicts with its actual array position"):
+        pilot.build_native_prompt(atom, "Timer", plan, runtime)
+
+
+def test_prompt_labels_actual_indices_without_mutating_runtime_or_forcing_context_image_proof():
+    atom, plan, runtime = native_inputs()
+    atom["template"] = {"temporal_mode": "sequence", "throughout": False}
+    original = copy.deepcopy(runtime)
+    prompt, _, _ = pilot.build_native_prompt(atom, "Timer", plan, runtime)
+    payload = json.loads(prompt.split("EVIDENCE JSON:\n", 1)[1])
+    assert runtime == original
+    assert [e["event_index"] for e in payload["runtime"][0]["events"]] == list(range(5))
+    assert [s["sample_index"] for s in payload["runtime"][0]["samples"]] == [0, 1]
+    assert "ATOM-SPECIFIC EVIDENCE RULE" not in prompt
+
+
+def test_temporal_visual_prompt_requires_inspecting_world_not_constant_state():
+    atom, plan, runtime = native_inputs()
+    atom["template"] = {"temporal_mode": None, "throughout": True}
+    atom["contract"]["evidence"][1].pop("temporal_role")
+    prompt, _, _ = pilot.build_native_prompt(atom, "World stationary", plan, runtime)
+    assert "ATOM-SPECIFIC EVIDENCE RULE" in prompt
+    assert "does not require a video container" in prompt
+    assert "cannot replace inspecting the visual target" in prompt
+    assert "including the intermediate captures" in prompt
+    assert "literal video or every-frame obligation" in prompt
+
+
 @pytest.mark.parametrize("extra", [
     {"failure_basis": "source_proven_missing"},
     {"missing_feature_evidence": {"scope": "necessary_behavior_absent"}},

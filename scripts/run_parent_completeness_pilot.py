@@ -27,6 +27,7 @@ from app.services.judge_provenance import sha256
 from app.services.scene_harness import AtomicCheck, Plan, execute_plan
 from app.services.rubric_specification import validate_rubric_specification
 from scripts.static_evidence_judge import aggregate_results
+from scripts.evidence_routing import selected_evidence_requirements
 
 VARIANTS = ("candidate", "decreasing_timer", "delayed_short", "delayed_long")
 AVAILABLE_VARIANTS = VARIANTS + ("positive", "ready_motion", "wrong_start", "decreasing_distance")
@@ -112,6 +113,9 @@ contain the actual timestamped event sequence, not just a phase value. Throughou
 create a new every-frame obligation; apply the literal frozen contract. Conversely, sparse endpoints
 cannot establish a literal continuous rendered invariant, and observations outside the contract's
 window cannot fill it. Structural reference counts are minimums, not sufficient semantic proof.
+When the frozen plan binds required_phase, PASS/FAIL needs a cited native state observation
+in that phase on the same original page. The input alone or another atom's verdict does
+not establish the phase. If that prerequisite never occurred, return UNKNOWN for this atom.
 When the frozen plan binds observe_before_action, all state/image references are restricted to
 complete captures before that native input dispatch. The boundary event may establish the window
 end; its post-input state or image cannot prove the preceding window, even if phase is still ready.
@@ -177,10 +181,47 @@ def build_native_prompt(atom, parent_text, plan_data, runtime):
     native_plan = deepcopy(plan_data)
     for planned in native_plan.get("scenarios", []):
         planned.pop("source_evidence", None)
-    payload = {"atom": atom, "parent_text": parent_text, "plan": native_plan, "runtime": runtime,
+    indexed_runtime = deepcopy(runtime)
+    for recorded in indexed_runtime:
+        for index, event in enumerate(recorded.get("events", [])):
+            if "event_index" in event and (
+                    type(event["event_index"]) is not int or event["event_index"] != index):
+                raise ValueError("Archived event_index conflicts with its actual array position")
+            event["event_index"] = index
+        for index, sample in enumerate(recorded.get("samples", [])):
+            if "sample_index" in sample and (
+                    type(sample["sample_index"]) is not int or sample["sample_index"] != index):
+                raise ValueError("Archived sample_index conflicts with its actual array position")
+            sample["sample_index"] = index
+    payload = {"atom": atom, "parent_text": parent_text, "plan": native_plan, "runtime": indexed_runtime,
                "images": [{"event_index": index, "path": path} for index, path in images],
                "legal_evidence_refs": legal}
-    return NATIVE_JUDGE_PROMPT + "\nEVIDENCE JSON:\n" + json.dumps(payload, ensure_ascii=False), images, legal
+    template = atom.get("template") or {}
+    temporal = template.get("throughout") or template.get("temporal_mode") is not None
+    rendered_proof = any(entry["kind"] == "video" or
+                         (entry["kind"] == "image" and entry.get("temporal_role") != "context")
+                         for entry in selected_evidence_requirements(atom))
+    specific = ""
+    if temporal and rendered_proof:
+        specific = """
+ATOM-SPECIFIC EVIDENCE RULE (derived from this frozen contract, not an expected verdict):
+If you return PASS, temporal_evidence.basis MUST be rendered_sequence. In this protocol,
+rendered_sequence means an ordered sequence of the actual timestamped rendered screenshots/frames.
+The enum does not require a video container. Any literal video or every-frame obligation in the
+contract remains required; do not add either merely from throughout metadata or this enum name.
+First compare the physical visual target in the attached legal images. Describe concrete visible
+objects or spatial relationships across image indices, including the intermediate captures.
+A stationary phase, elapsed_time, distance, empty obstacle list or unchanged HUD/overlay is NOT
+proof that the rendered world is stationary. State observations may establish the ready condition,
+but cannot replace inspecting the visual target. Apply this equally to PASS and FAIL.
+For throughout PASS the existing host floor is three distinct timed non-original image captures;
+cite the actual intermediate images as well as endpoints. A count alone does not establish the
+property. Assess the frozen finite observation protocol and explain its limits; do not substitute
+a demand for an unrequested guarantee over every unsampled frame or all future inputs. If target
+visibility, the required window or an explicit continuous obligation is unsupported, use UNKNOWN.
+Use the host-provided event_index/sample_index on each record exactly; they are different arrays.
+"""
+    return NATIVE_JUDGE_PROMPT + specific + "\nEVIDENCE JSON:\n" + json.dumps(payload, ensure_ascii=False), images, legal
 
 
 def validate_native_response(response, atom_id, legal_refs):
@@ -215,7 +256,8 @@ def plan_for(spec, wait):
                         {"kind": "wait", "ms": 300}, {"kind": "press", "key": "Enter"},
                         {"kind": "wait", "ms": wait}],
             "atomic_checks": [{"atom_id": a["id"], "case_id": "default",
-                **({"observe_before_action": 3} if a["id"] == CHILD_IDS[0] else {})}
+                **({"observe_before_action": 3} if a["id"] == CHILD_IDS[0] else {}),
+                **({"required_phase": "running"} if a["id"] in CHILD_IDS[2:] else {})}
                 for a in atoms(spec)]}]})
 
 

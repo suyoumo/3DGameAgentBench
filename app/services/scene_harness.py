@@ -105,6 +105,9 @@ class AtomicCheck(StrictModel):
     observe_before_action: int | None = Field(
         default=None, ge=0, strict=True,
         description="Reviewed pre-input window: state/images must be captured wholly before this native input action. Only valid on an unprepared original page; event refs may identify the boundary itself.")
+    required_phase: str | None = Field(
+        default=None, min_length=1, strict=True,
+        description="Native state.phase prerequisite on the unprepared original page. PASS/FAIL must cite a state observation in this phase; otherwise UNKNOWN, independently of other atom verdicts.")
 
     @model_validator(mode="after")
     def navigation_deadline(self):
@@ -151,6 +154,8 @@ class Scenario(StrictModel):
             if self.sample_interval_ms:
                 raise ValueError("frame_state_paths and sample_interval_ms are alternative observation modes")
         for check in self.atomic_checks:
+            if check.required_phase is not None and self.prepare_js != "null":
+                raise ValueError("required_phase requires an unprepared original page")
             index = check.observe_before_action
             if index is not None and (self.prepare_js != "null" or index >= len(self.actions)
                     or self.actions[index].kind not in {"press", "hold", "click", "mouse_down", "mouse_up", "wheel"}
@@ -1146,7 +1151,8 @@ def validate_captured_runtime(plan, runtime, work, record_video=False):
         # Only absent defaults are equivalent; retain every recorded binding.
         if isinstance(captured_checks, list) and all(isinstance(c, dict) for c in captured_checks):
             captured_checks = [{"prerequisites": [], "criterion_id": None,
-                                "observe_before_action": None, **c} for c in captured_checks]
+                                "observe_before_action": None, "required_phase": None,
+                                **c} for c in captured_checks]
         if captured_checks != [c.model_dump() for c in scenario.atomic_checks]:
             raise InvalidAttempt(f"{scenario.id}: captured atom/case bindings changed")
         if row.get("sample_observe_js") != scenario.sample_observe_js:

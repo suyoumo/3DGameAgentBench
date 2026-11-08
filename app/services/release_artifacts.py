@@ -18,7 +18,7 @@ from app.services.evidence_contract import (
 )
 from app.services.rubric_design.coverage_review import verify
 from app.services.scene_harness import InvalidAttempt, Plan, validate_captured_runtime
-from app.services.rubric_specification import validate_rubric_specification
+from app.services.rubric_specification import effective_weight, validate_rubric_specification
 from scripts.plan_evaluation import plan_specification, verified_plan_rows
 
 
@@ -137,7 +137,13 @@ def _verify_provider_judgment(directory, files, process_path, process, accepted)
     return {**verified, "judge_policy_sha256": policy, "api_response": provider}
 
 
-def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments=None):
+def _and_status(values):
+    """A proven counterexample settles AND; absence of a verdict never implies PASS."""
+    return "FAIL" if "FAIL" in values else "PASS" if values and all(v == "PASS" for v in values) else "UNKNOWN"
+
+
+def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments=None,
+                strict_certification=True):
     _require(isinstance(run, dict) and run.get("id"), "run requires an id")
     directory = (base / run["directory"]).resolve()
     files = run.get("files") or {}
@@ -162,7 +168,7 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
     plan = Plan.model_validate(read("plan.json"))
     runtime_rows = read("runtime.json", list)
     _require(isinstance(runtime_rows, list), "runtime must be the scene scenario list")
-    if any(check.observe_before_action is not None
+    if any(check.observe_before_action is not None or check.required_phase is not None
            for scenario in plan.scenarios for check in scenario.atomic_checks):
         validate_captured_runtime(plan, runtime_rows, directory)
     runtime = {row["id"]: row for row in runtime_rows}
@@ -208,17 +214,25 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
             _require(contract["admission_status"] == "accepted" and contract["execution_status"] == "completed",
                      f"{key}: evidence is not formally admitted")
             status = diagnostic.get("status")
-            _require(status in {"PASS", "FAIL"} and contract["observed_verdict"] == status,
+            allowed = {"PASS", "FAIL"} if strict_certification else {"PASS", "FAIL", "UNKNOWN"}
+            _require(status in allowed and contract["observed_verdict"] == status,
                      f"{key}: UNKNOWN, missing or inconsistent observed verdict")
-            _require(contract["coverage"] == 1 and contract["evidence_refs"] == diagnostic.get("evidence_refs"),
+            _require(diagnostic.get("judgment_completed") is not False, f"{key}: judgment is incomplete")
+            _require(contract["coverage"] == (0 if status == "UNKNOWN" else 1)
+                     and contract["evidence_refs"] == diagnostic.get("evidence_refs"),
                      f"{key}: coverage/evidence references differ")
+            if status == "UNKNOWN":
+                _require(contract["unknown_reason"] == diagnostic.get("unknown_reason"),
+                         f"{key}: published UNKNOWN reason differs from its contract")
             atom = atom_map[key[0]][1]
             route = routes[key[0]]
-            _require(route["route"] != "runtime_unsupported", f"{key}: unsupported evidence channel")
+            if status != "UNKNOWN":
+                _require(route["route"] != "runtime_unsupported", f"{key}: unsupported evidence channel")
             required = set(route["selected_evidence"])
             _require(contract.get("dimension") == atom.get("dimension"), f"{key}: dimension differs from specification")
             _require(required <= set(contract.get("required_evidence") or []), f"{key}: required evidence was weakened")
-            _require(not (required & {"audio", "video", "geometry"}), f"{key}: unsupported evidence channel")
+            if status != "UNKNOWN":
+                _require(not (required & {"audio", "video", "geometry"}), f"{key}: unsupported evidence channel")
             _require(contract["evidence_method"] not in {"offline_codejudge", "human_review", "manual_source_review"},
                      f"{key}: automated release requires independently repeated execution evidence")
             _require(not diagnostic.get("injected") and not contract.get("injected"), f"{key}: injected evidence is diagnostic")
@@ -267,57 +281,77 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
             _require(actual_model == contract["judge_model"], f"{key}: judge model mismatch")
             policy = verified["judge_policy_sha256"]
             _require(judge_policies.setdefault(key, policy) == policy, f"{key}: repeat judge policy differs")
-            _require(check["status"] in {"PASS", "FAIL"}, f"{key}: raw judgment is not decisive")
+            allowed = {"PASS", "FAIL"} if strict_certification else {"PASS", "FAIL", "UNKNOWN"}
+            _require(check["status"] in allowed, f"{key}: raw judgment is not decisive")
+            if check["status"] == "UNKNOWN":
+                _require(isinstance(check.get("unknown_reason"), str) and check["unknown_reason"].strip(),
+                         f"{key}: raw UNKNOWN requires a reason")
             _require(check["scenario_id"] == planned[key], f"{key}: raw judgment uses a different planned scenario")
             scenario = runtime.get(check["scenario_id"])
             _require(scenario is not None, f"{key}: runtime scenario missing")
             refs = check.get("evidence_refs") or []
-            _require(refs, f"{key}: raw judgment has no evidence")
+            if check["status"] != "UNKNOWN":
+                _require(refs, f"{key}: raw judgment has no evidence")
             if any(ref.get("kind") == "source" for ref in refs if isinstance(ref, dict)):
                 _require("request.json" in files, "source lookup request not hash-bound")
             resolved = _runtime_refs(refs, scenario, directory,
                                      allow_navigation=bindings[key].trigger_phase == "navigation")
-            gap = _evidence_gap(atom_map[key[0]][1], resolved, check["status"], check.get("temporal_evidence"),
-                                binding=bindings[key], navigation=scenario.get("navigation"),
-                                evidence_route=check.get("evidence_route"),
-                                failure_evidence=check.get("failure_evidence"), runtime=scenario)
-            _require(gap is None, f"{key}: {gap}")
+            if check["status"] != "UNKNOWN":
+                gap = _evidence_gap(atom_map[key[0]][1], resolved, check["status"], check.get("temporal_evidence"),
+                                    binding=bindings[key], navigation=scenario.get("navigation"),
+                                    evidence_route=check.get("evidence_route"),
+                                    failure_evidence=check.get("failure_evidence"), runtime=scenario)
+                _require(gap is None, f"{key}: {gap}")
             for ref, event in resolved:
                 if ref["kind"] == "image":
                     _require(event["screenshot"] in files, "referenced screenshot not hash-bound")
                 if ref["kind"] == "source":
                     _require("source/" + ref["path"] in files, "referenced source not hash-bound")
             required = set(contract.get("required_evidence") or [])
-            _require(required <= {ref["kind"] for ref in refs}, f"{key}: required observation absent")
+            if check["status"] != "UNKNOWN":
+                _require(required <= {ref["kind"] for ref in refs}, f"{key}: required observation absent")
             votes[key].append(check["status"])
             if len(votes[key]) == 1:
                 # Published evidence must refer to the preserved judgment, not an unrelated screenshot.
                 published = [{k: v for k, v in ref.items() if k != "scenario_id"}
                              for ref in diagnostic["evidence_refs"]]
                 _require(published == refs, f"{key}: published references differ from original judgment")
+    consensus, case_results = {}, []
     for key, values in votes.items():
         _require(len(values) >= 2, f"{key}: at least two independent raw judgments required for every selected case")
-        _require(len(set(values)) == 1, f"{key}: repeat flip requires UNKNOWN")
-        _require(values[0] == diagnostics[key]["status"], f"{key}: published verdict differs from repeats")
+        stable = len(set(values)) == 1
+        if strict_certification:
+            _require(stable, f"{key}: repeat flip requires UNKNOWN")
+        consensus[key] = values[0] if stable else "UNKNOWN"
+        _require(consensus[key] == diagnostics[key]["status"], f"{key}: published verdict differs from repeats")
+        case_results.append({"atom_id": key[0], "case_id": key[1], "judgment_completed": True,
+                             "verdict": consensus[key], "repeats": len(values), "verdicts": values,
+                             "prerequisites": [p.model_dump() for p in bindings[key].prerequisites],
+                             "stable": stable, "unknown_reason": (
+                                 "repeat_disagreement" if not stable else diagnostics[key].get("unknown_reason"))})
     repeat_counts = {len(values) for values in votes.values()}
-    _require(len(repeat_counts) == 1, "raw judgments must provide equal repeat counts for every selected case")
+    if strict_certification:
+        _require(len(repeat_counts) == 1, "raw judgments must provide equal repeat counts for every selected case")
     # Independent single-case replies may carry prerequisites in other invocations.
     # Require their fully verified, stable PASS across this same archived run.
-    for key in expected_cases:
-        _require(all(set(votes[p.atom_id, p.case_id]) == {"PASS"}
-                     for p in bindings[key].prerequisites),
-                 f"{key}: necessary prerequisite did not pass consistently")
+    if strict_certification:
+        for key in expected_cases:
+            _require(all(set(votes[p.atom_id, p.case_id]) == {"PASS"}
+                         for p in bindings[key].prerequisites),
+                     f"{key}: necessary prerequisite did not pass consistently")
     if model is not None:
         _require(run.get("model") == model, "candidate product model mismatch")
-    statuses = {aid: "FAIL" if any(diagnostics[aid, case]["status"] == "FAIL"
-                                  for case in _case_ids(atom_map[aid][1])) else "PASS" for aid in selected}
-    return {"statuses": statuses, "source_sha256": source_sha, "repeats": repeat_counts.pop(),
+    statuses = {aid: _and_status([consensus[aid, case] for case in _case_ids(atom_map[aid][1])])
+                for aid in selected}
+    return {"run_id": run["id"], "statuses": statuses, "source_sha256": source_sha,
+            "repeats": next(iter(repeat_counts)) if len(repeat_counts) == 1 else None,
+            "cases": sorted(case_results, key=lambda row: (row["atom_id"], row["case_id"])),
             "judge_models": sorted({d["evidence_contract"]["judge_model"] for d in diagnostics.values()}),
             "judge_policies": {aid: {case: judge_policies[aid, case] for case in sorted(_case_ids(atom_map[aid][1]))}
                                for aid in sorted(selected)}}
 
 
-def verify_release_artifacts(document, base, sota_model, *, trusted_task_scope_sha256=None):
+def _verify_strict_release_artifacts(document, base, sota_model, *, trusted_task_scope_sha256=None):
     """Return artifact-backed scope readiness. Never infer task completion from a pilot."""
     base = Path(base).resolve()
     checkpoints = (document.get("artifacts") or {}).get("checkpoints") or []
@@ -421,3 +455,219 @@ def verify_release_artifacts(document, base, sota_model, *, trusted_task_scope_s
     return {"ready": bool(checked) and not reasons, "full_task": full_task,
             "failed_reasons": reasons, "task_scope_reasons": task_scope_reasons, "checkpoints": checked,
             "scope": {"kind": scope.get("kind", "pilot"), "checkpoints": sorted(selected_cps), "atom_ids": sorted(seen_atoms)}}
+
+
+def _exclude_unmet_prerequisites(cases, scoring_cases):
+    """Quarantine score effects transitively; leave every provider judgment intact."""
+    exclusions = []
+    while True:
+        changed = False
+        for row in cases:
+            key = row["atom_id"], row["case_id"]
+            unmet = [{**p, "score_verdict": scoring_cases[p["atom_id"], p["case_id"]]}
+                     for p in row["prerequisites"]
+                     if scoring_cases[p["atom_id"], p["case_id"]] != "PASS"]
+            if scoring_cases[key] != "UNKNOWN" and unmet:
+                exclusions.append({"atom_id": key[0], "case_id": key[1],
+                                   "original_verdict": scoring_cases[key], "score_verdict": "UNKNOWN",
+                                   "reason": {"kind": "unmet_prerequisite", "prerequisites": unmet}})
+                scoring_cases[key] = "UNKNOWN"
+                changed = True
+        if not changed:
+            return exclusions
+
+
+def _parent_scores(spec, candidate, selected):
+    """Keep the original denominator; UNKNOWN is an interval, never a zero verdict."""
+    parents, selected_parents = [], set()
+    detailed = {parent["criterion_id"]: parent for parent in spec["detailed_rubrics"]["rubrics"]}
+    for original in spec["input"]["rubrics"]:
+        parent = detailed.get(original["id"], {})
+        ids = {atom["id"] for atom in parent.get("atoms", [])}
+        complete = bool(ids) and ids <= selected
+        values = [candidate["statuses"].get(aid, "UNKNOWN") for aid in ids]
+        if parent.get("unresolved"):
+            values.append("UNKNOWN")
+        verdict = _and_status(values)
+        if ids & selected:
+            selected_parents.add(original["id"])
+        parents.append({"criterion_id": original["id"], "weight": effective_weight(original.get("weight")),
+                        "verdict": verdict, "judgments_completed": complete,
+                        "missing_decomposition": original["id"] not in detailed,
+                        "missing_atom_ids": sorted(ids - selected),
+                        "score_lower": int(verdict == "PASS"),
+                        "score_upper": int(verdict != "FAIL")})
+    total = sum(row["weight"] for row in parents)
+    _require(total > 0, "score has no positive parent weights")
+    lower = sum(row["weight"] * row["score_lower"] for row in parents) / total
+    upper = sum(row["weight"] * row["score_upper"] for row in parents) / total
+    complete = all(row["judgments_completed"] for row in parents)
+    exact = complete and lower == upper
+    return {"parents": parents, "score": lower if exact else None, "score_lower": lower,
+            "score_upper": upper, "score_exact": exact, "score_scope_complete": complete,
+            "score_scope": "original_parent_rubrics",
+            "scoped_parent_scores": [row for row in parents if row["criterion_id"] in selected_parents]}
+
+
+def _practical_task_scope(document, base, checkpoints, selected):
+    """Check declared original scope, without a second approval/pinned-review ceremony."""
+    if (document.get("scope") or {}).get("kind") != "task":
+        return False, ["scope:pilot_or_undeclared_task_scope"]
+    try:
+        final = document.get("final_checkpoint")
+        _require(type(final) is int and final >= 1, "final checkpoint is invalid")
+        _require({row["checkpoint"] for row in checkpoints} == set(range(1, final + 1)),
+                 "task artifacts omit declared checkpoints")
+        inventory_ref = (document.get("artifacts") or {}).get("task_scope")
+        inventory = _json(inventory_ref, base) if inventory_ref else None
+        if inventory is not None:
+            _require(inventory.get("task") == document.get("task"), "task inventory identity differs")
+            inventory_rows = inventory["checkpoints"]
+            _require(len(inventory_rows) == final and
+                     {r["checkpoint"] for r in inventory_rows} == set(range(1, final + 1)),
+                     "task inventory omits declared checkpoints")
+        for bundle in checkpoints:
+            spec = _json(bundle["specification"], base)
+            parents = {p["criterion_id"] for p in spec["detailed_rubrics"]["rubrics"]}
+            _require(parents == {p["id"] for p in spec["input"]["rubrics"]},
+                     "task scope omits original parent rubrics")
+            _require(set(_atoms(spec)) <= selected, "task scope omits declared atoms")
+            if inventory is not None:
+                row = next(r for r in inventory_rows if r["checkpoint"] == bundle["checkpoint"])
+                _require(row.get("specification_sha256") == bundle["specification"]["sha256"] and
+                         row.get("input_sha256") == canonical_hash(spec["input"]),
+                         "task inventory differs from specification")
+                _require(set(row["parent_ids"]) == parents and set(row["atom_ids"]) == set(_atoms(spec)),
+                         "task inventory differs from original parent/atom scope")
+    except (OSError, ValueError, TypeError, KeyError, StopIteration) as error:
+        return False, [f"scope:{error}"]
+    return True, []
+
+
+def _verify_practical_release_artifacts(document, base, sota_model):
+    base = Path(base).resolve()
+    checkpoints = (document.get("artifacts") or {}).get("checkpoints") or []
+    _require(checkpoints, "artifacts:checkpoint_artifacts_missing")
+    scope = document.get("scope") or {}
+    selected_cps = scope.get("checkpoints") or [row["checkpoint"] for row in checkpoints]
+    _require(len(set(selected_cps)) == len(selected_cps) == len(checkpoints) and
+             set(selected_cps) == {row["checkpoint"] for row in checkpoints},
+             "scope/checkpoint artifacts mismatch or duplicated")
+    selected_ids = set(scope.get("atom_ids") or [])
+    seen_atoms, seen_judgments = set(), set()
+    checked, reasons, notes, issues = [], [], [], []
+    known_errors = document.get("known_judgment_errors") or []
+    issues.extend({"kind": "known_judgment_error", "report": error} for error in known_errors)
+    for bundle in checkpoints:
+        cp = bundle["checkpoint"]
+        try:
+            spec = _json(bundle.get("specification"), base)
+            # Structural validation still runs. Existing semantic findings are advisory;
+            # the original specification and its hash remain unchanged.
+            validate_rubric_specification({**spec, "review_mode": "advisory"})
+            _require(spec["input"]["checkpoint"] == cp and spec["detailed_rubrics"]["checkpoint"] == cp,
+                     "specification/checkpoint mismatch")
+            atoms = _atoms(spec)
+            selected = set(atoms) & selected_ids if selected_ids else set(atoms)
+            _require(selected, "checkpoint has no selected atoms")
+            seen_atoms.update(selected)
+            evaluation = (_json(bundle["evaluation_plan"], base) if bundle.get("evaluation_plan")
+                          else plan_specification(spec, bundle["specification"]["sha256"]))
+            routes = verified_plan_rows(spec, evaluation)
+            candidate = _verify_run(bundle.get("candidate"), base, spec, selected, routes, sota_model,
+                                    seen_judgments=seen_judgments, strict_certification=False)
+            # An identified misjudgment cannot contribute a binary score. Keep the
+            # original verdict and quarantine only its scoring effect, not the task.
+            scoring_cases = {(row["atom_id"], row["case_id"]): row["verdict"] for row in candidate["cases"]}
+            exclusions = []
+            for error in known_errors:
+                if (not isinstance(error, dict) or error.get("atom_id") not in selected
+                        or error.get("checkpoint", cp) != cp
+                        or error.get("run_id", candidate["run_id"]) != candidate["run_id"]):
+                    continue
+                for key, status in scoring_cases.items():
+                    if key[0] == error["atom_id"] and error.get("case_id", key[1]) == key[1] and status != "UNKNOWN":
+                        exclusions.append({"atom_id": key[0], "case_id": key[1], "original_verdict": status,
+                                           "score_verdict": "UNKNOWN", "reason": error})
+                        scoring_cases[key] = "UNKNOWN"
+            dependency_exclusions = _exclude_unmet_prerequisites(candidate["cases"], scoring_cases)
+            exclusions.extend(dependency_exclusions)
+            issues.extend({"checkpoint": cp, "kind": "unmet_prerequisite", **row}
+                          for row in dependency_exclusions)
+            scoring_statuses = {aid: _and_status([scoring_cases[aid, case] for case in _case_ids(atoms[aid][1])])
+                                for aid in selected}
+            checked.append({"checkpoint": cp, "atoms": sorted(selected), "candidate": candidate,
+                            "scoring_statuses": scoring_statuses, "score_exclusions": exclusions,
+                            "usable_signal": any(value in {"PASS", "FAIL"} for value in scoring_statuses.values()),
+                            **_parent_scores(spec, {"statuses": scoring_statuses}, selected)})
+            audit = spec.get("joint_audit") or spec.get("semantic_review")
+            if audit and (spec.get("joint_audit") or any(row.get("issues") for row in audit.get("rubrics", []))):
+                notes.append({"checkpoint": cp, "kind": "specification_audit", "status": "reported", "report": audit})
+            # These reports inform quality and calibration, not whether a real judgment
+            # may be scored. Missing or malformed optional reports stay visible.
+            for name in ("rubric_review", "validation"):
+                if not bundle.get(name):
+                    notes.append({"checkpoint": cp, "kind": name, "status": "not_provided"})
+                    continue
+                try:
+                    report = _json(bundle[name], base)
+                    notes.append({"checkpoint": cp, "kind": name, "status": "reported", "report": report})
+                except (OSError, ValueError, TypeError, KeyError) as error:
+                    notes.append({"checkpoint": cp, "kind": name, "status": "invalid", "reason": str(error)})
+            controls = bundle.get("controls") or {}
+            controls = ([controls["positive_control"]] if controls.get("positive_control") else []) + (
+                controls.get("negative_controls") or [])
+            if not controls:
+                notes.append({"checkpoint": cp, "kind": "controls", "status": "not_provided"})
+            for control in controls:
+                try:
+                    expected = control.get("expected") or {}
+                    control_atoms = selected & set(expected)
+                    _require(control_atoms, "control has no selected claims")
+                    control_seen = set(seen_judgments)
+                    observed = _verify_run(control, base, spec, control_atoms, routes,
+                                           seen_judgments=control_seen, strict_certification=False)
+                    seen_judgments = control_seen
+                    control_cases = {(row["atom_id"], row["case_id"]): row["verdict"] for row in observed["cases"]}
+                    control_exclusions = _exclude_unmet_prerequisites(observed["cases"], control_cases)
+                    control_statuses = {
+                        aid: _and_status([control_cases[aid, case] for case in _case_ids(atoms[aid][1])])
+                        for aid in control_atoms}
+                    mismatches = {aid: {"expected": expected[aid], "observed": control_statuses[aid]}
+                                  for aid in control_atoms if expected[aid] != control_statuses[aid]}
+                    notes.append({"checkpoint": cp, "kind": "control", "id": control.get("id"),
+                                  "status": "disagreement" if mismatches else "matched", "mismatches": mismatches,
+                                  "expected": expected, "observed": control_statuses, "cases": observed["cases"],
+                                  "provider_statuses": observed["statuses"], "score_exclusions": control_exclusions,
+                                  "judge_policy_matches_candidate": observed["judge_policies"] == {
+                                      aid: candidate["judge_policies"][aid] for aid in control_atoms}})
+                    if mismatches:
+                        issues.append({"checkpoint": cp, "kind": "control_disagreement",
+                                       "id": control.get("id"), "mismatches": mismatches})
+                except (OSError, ValueError, TypeError, KeyError, InvalidAttempt) as error:
+                    notes.append({"checkpoint": cp, "kind": "control", "status": "invalid", "reason": str(error)})
+        except (OSError, ValueError, TypeError, KeyError, InvalidAttempt) as error:
+            reasons.append(f"artifacts:cp{cp}:{error}")
+    if selected_ids and selected_ids != seen_atoms:
+        reasons.append("artifacts:scope_contains_unknown_or_unverified_atoms")
+    full_task, scope_reasons = _practical_task_scope(document, base, checkpoints, seen_atoms)
+    return {"ready": bool(checked) and not reasons, "full_task": full_task, "failed_reasons": reasons,
+            "task_scope_reasons": scope_reasons, "checkpoints": checked, "quality_notes": notes,
+            "evaluation_issues": issues,
+            "scope": {"kind": scope.get("kind", "pilot"), "checkpoints": sorted(selected_cps),
+                      "atom_ids": sorted(seen_atoms)}}
+
+
+def verify_release_artifacts(document, base, sota_model, *, trusted_task_scope_sha256=None,
+                             strict_certification=False):
+    """Read formal archived runs; legacy diagnostic specs retain their own entry point.
+
+    Practical policy keeps provenance and completed independent judgments mandatory.
+    Review packets and controls are optional reports. Explicit known_judgment_errors
+    can name run_id/checkpoint/atom_id/case_id; only matching candidate score effects
+    are quarantined, while original verdicts and control disagreements remain visible.
+    """
+    if strict_certification:
+        return _verify_strict_release_artifacts(document, base, sota_model,
+                                                trusted_task_scope_sha256=trusted_task_scope_sha256)
+    return _verify_practical_release_artifacts(document, base, sota_model)

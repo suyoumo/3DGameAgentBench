@@ -40,6 +40,11 @@ exceptions remain repairable adapter errors; reject/retry them, never relabel th
 Temporal PASS must use the actual modality named by temporal_evidence.basis: rendered_sequence
 needs distinct timed images; sampled_state needs distinct timed actual state/geometry reads;
 native_log needs an actual original log or completed host collector covering its stated scope.
+rendered_sequence means ordered timestamped rendered screenshots/frames; the enum itself does
+not require a video container or every-frame capture. Literal video/every-frame obligations
+still apply. Compare the actual visual target across the cited images, including intermediate
+captures. Describe visible objects or spatial relationships; unchanged state fields or HUD
+text cannot prove that the rendered world is stationary. Apply this to both PASS and FAIL.
 Source-runtime invariants require the authorized joint route below and cannot prove rendered appearance.
 Image/sample counts are structural minimums, never proof that the full contract is covered.
 All selected evidence requirements remain mandatory. Only an image entry explicitly marked
@@ -311,6 +316,9 @@ An optional frozen observe_before_action binding restricts state/image proof to 
 captures before that action's first native input dispatch on the unprepared original page.
 Its boundary event may be cited, but post-input state/images cannot support this preceding
 window even if they still show the same phase. This restriction adds no response deadline.
+An optional frozen required_phase binding needs a cited native state.phase observation on
+the same unprepared original page before this atom can receive PASS or FAIL. An input edge
+or another atom's verdict cannot replace that actual prerequisite; if absent, use UNKNOWN.
 Alternatively an event reference may use exactly {"kind":"event","record":"navigation"},
 {"kind":"event","record":"pageerror_collection"} or
 {"kind":"event","record":"console_error_collection"} for the host records documented
@@ -667,8 +675,58 @@ def _pre_input_window_gap(resolved, binding, runtime):
     return None
 
 
+def _required_phase_gap(resolved, binding, runtime):
+    """Require a cited native phase witness; another atom's verdict is not evidence."""
+    phase = getattr(binding, "required_phase", None)
+    if phase is None:
+        return None
+    if not isinstance(runtime, dict):
+        return "Required phase needs the archived native runtime."
+    captured = [check for check in runtime.get("atomic_checks", []) if isinstance(check, dict)
+                and (check.get("atom_id"), check.get("case_id")) == (binding.atom_id, binding.case_id)]
+    if len(captured) != 1 or captured[0].get("required_phase") != phase:
+        return "Required phase differs from the captured atom/case binding."
+    preparation = runtime.get("preparation") or {}
+    if (preparation.get("validated") is not True or preparation.get("expression") != "null"
+            or runtime.get("plugin_preparation")):
+        return "Required phase needs an unprepared original page."
+    origin = (runtime.get("navigation") or {}).get("page_clock", {}).get("time_origin_ms")
+    if type(origin) not in (int, float) or not isfinite(origin):
+        return "Required phase needs the original document clock."
+    witnessed = False
+    for ref, event in resolved:
+        if ref["kind"] not in {"state", "image", "geometry"}:
+            continue
+        # Intermediate samples belong to their native hold/wait action's document.
+        # Event screenshots already carry that document's host-read clock bounds.
+        if "sample_index" in ref:
+            index = event.get("action_index")
+            owners = [row for row in runtime.get("events", [])
+                      if type(index) is int and row.get("stage") == "action"
+                      and row.get("action_index") == index]
+            if len(owners) != 1:
+                return "Required phase sample lacks its native action/document binding."
+            capture = owners[0].get("capture", {}).get("screenshot", {})
+            if event.get("page_clock", {}).get("time_origin_ms", origin) != origin:
+                return "Required phase evidence crosses the original document."
+        else:
+            capture = event.get("capture", {}).get("screenshot", {})
+        clocks = [capture.get(name, {}) for name in ("page_clock_before", "page_clock_after")]
+        if any(clock.get("time_origin_ms") != origin for clock in clocks):
+            return "Required phase evidence crosses or lacks the original document clock."
+        if (ref["kind"] == "state" and isinstance(event.get("state"), dict)
+                and event["state"].get("phase") == phase):
+            witnessed = True
+    if not witnessed:
+        return f"Required phase {phase!r} was not established by a cited native state observation; use UNKNOWN."
+    return None
+
+
 def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=None, navigation=None,
                   evidence_route=None, failure_evidence=None, runtime=None):
+    phase_gap = _required_phase_gap(resolved, binding, runtime)
+    if phase_gap:
+        return phase_gap
     window_gap = _pre_input_window_gap(resolved, binding, runtime)
     if window_gap:
         return window_gap
@@ -854,6 +912,9 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
             if failure_basis is not None and failure_basis != "source_proven_missing":
                 raise InvalidAttempt("unsupported atomic failure_basis")
             if failure_basis == "source_proven_missing":
+                phase_gap = _required_phase_gap(resolved, bindings[key], records[scenario.id])
+                if phase_gap:
+                    raise InvalidAttempt(f"{scenario.id}/{key[0]}/{key[1]}: unsupported {status}: {phase_gap}")
                 _validate_source_proven_missing(raw_check, resolved, work)
             elif raw_check.get("missing_feature_evidence") is not None:
                 raise InvalidAttempt("missing_feature_evidence requires failure_basis=source_proven_missing")

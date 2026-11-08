@@ -1,9 +1,18 @@
 import copy
 import json
+from functools import partial
 
 import pytest
 
-from scripts.release_readiness import _evaluate_summary as evaluate, evaluate as evaluate_release, main
+from scripts.release_readiness import _evaluate_summary as evaluate, evaluate as _evaluate_release, main as _main
+
+# These are the original certification regressions. Daily evaluation now defaults
+# to practical policy, which is exercised separately in test_release_practical.py.
+evaluate_release = partial(_evaluate_release, strict_certification=True)
+
+
+def main(argv):
+    return _main([*argv, "--strict-certification"])
 
 
 def ready_input():
@@ -640,7 +649,7 @@ def _verify_fixture_run(tmp_path, document, *, negative=False):
     spec = json.loads((tmp_path / bundle["specification"]["path"]).read_text())
     routes = verified_plan_rows(spec, plan_specification(spec, bundle["specification"]["sha256"]))
     run = bundle["controls"]["negative_controls"][0] if negative else bundle["candidate"]
-    return _verify_run(run, tmp_path, spec, set(routes), routes)
+    return _verify_run(run, tmp_path, spec, set(routes), routes, strict_certification=True)
 
 
 def _fixture_batches(tmp_path, run):
