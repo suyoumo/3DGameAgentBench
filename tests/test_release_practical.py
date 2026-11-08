@@ -498,6 +498,22 @@ def test_weighted_bounds_keep_unknown_weight_in_original_denominator():
     assert result["score_lower"] == 2 / 3 and result["score_upper"] == 1
 
 
+@pytest.mark.parametrize("sibling_status,expected_exact", [("PASS", False), ("FAIL", True)])
+def test_parent_exactness_does_not_use_rounded_interval_equality(sibling_status, expected_exact):
+    spec = {"input": {"rubrics": [{"id": "C1", "weight": 1}, {"id": "C2", "weight": 1e-18}]},
+            "detailed_rubrics": {"rubrics": [
+        {"criterion_id": "C1", "atoms": [{"id": "a"}]},
+        {"criterion_id": "C2", "atoms": [{"id": "b"}, {"id": "c"}]},
+    ]}}
+    candidate = {"statuses": {"a": "PASS", "b": sibling_status, "c": "UNKNOWN"},
+                 "cases": [{"atom_id": aid, "judgment_completed": True} for aid in ("a", "b", "c")]}
+    result = _parent_scores(spec, candidate, {"a", "b", "c"})
+    assert result["score_lower"] == result["score_upper"] == 1  # Tiny weight rounds away.
+    assert result["parents"][1]["verdict"] == ("FAIL" if expected_exact else "UNKNOWN")
+    assert result["score_exact"] is expected_exact
+    assert result["score"] == (1 if expected_exact else None)
+
+
 @pytest.mark.parametrize("scope", ["task", "pilot"])
 def test_omitted_original_parent_keeps_its_weight_and_explicit_scoped_results(tmp_path, scope):
     data = document(tmp_path)

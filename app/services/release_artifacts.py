@@ -589,7 +589,7 @@ def _parent_scores(spec, candidate, selected):
     lower = sum(row["weight"] * row["score_lower"] for row in parents) / total
     upper = sum(row["weight"] * row["score_upper"] for row in parents) / total
     complete = all(row["processing_completed"] for row in parents)
-    exact = complete and lower == upper
+    exact = complete and all(row["verdict"] in {"PASS", "FAIL"} for row in parents)
     return {"parents": parents, "score": lower if exact else None, "score_lower": lower,
             "score_upper": upper, "score_exact": exact, "score_scope_complete": complete,
             "score_scope": "original_parent_rubrics",

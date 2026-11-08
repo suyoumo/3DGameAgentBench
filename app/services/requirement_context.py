@@ -34,7 +34,15 @@ def requirement_context_by_atom(spec):
     return {
         atom_id: {
             "purpose": "Interpret the existing frozen atom only. These original requirement excerpts "
-                       "are not implementation evidence and do not add scoring obligations.",
+                       "are not implementation evidence and do not add scoring obligations. "
+                       "When this atom requires all/full/complete coverage, enumerate every applicable "
+                       "element explicitly listed in these sources and compare each with the selected "
+                       "implementation evidence before deciding PASS. Distinguish observed, definitely "
+                       "missing, and unreadable/unobserved elements; a partial list of visible items "
+                       "does not establish completeness. An instruction about an action used in a later "
+                       "game phase is not automatically excluded from a requirement to show all controls. "
+                       "Do not import unrelated requirements. Briefly identify each checked element "
+                       "and any missing or unverified element with its evidence.",
             "sources": sources,
         }
         for atom_id, sources in contexts.items()
