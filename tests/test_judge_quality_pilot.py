@@ -67,8 +67,14 @@ def archive(tmp_path, monkeypatch):
         def observed(work, prompt, name, model, timeout, images):
             repeat = next(int(p.removeprefix("repeat-")) for p in work.parts if p.startswith("repeat-"))
             verdict = image_verdicts[repeat - 1] if "visual" in work.parts else "PASS"
-            return provider_call(work, prompt, name, model, timeout, images,
-                                 observation(verdict, label="title", reasoning="captured observation"))
+            answer = observation(verdict, label="title", reasoning="captured observation")
+            if verdict == "FAIL":
+                answer["failure_evidence"] = {
+                    "basis": "observed_counterexample", "contract_quote": "ready",
+                    "observed_violation": "The visible state contradicts ready.",
+                    "preconditions": "The required passive observation is available.",
+                    "why_not_pending": "This tests a present state, not an eventual transition."}
+            return provider_call(work, prompt, name, model, timeout, images, answer)
 
         for name, invoke, model in (("static", evaluate_round, static), ("visual", evaluate_visual, observed),
                                      ("runtime", evaluate_runtime, observed)):

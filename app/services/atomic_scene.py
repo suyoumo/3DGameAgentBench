@@ -7,6 +7,7 @@ import json
 from math import isfinite
 from pathlib import Path
 
+from app.services.failure_evidence import counterexample_gap
 from app.services.scene_harness import InvalidAttempt
 from scripts.evidence_routing import CODE_KINDS, selected_obligations
 from scripts.plan_evaluation import classify_claim
@@ -328,6 +329,19 @@ have viewed the raw video path. Endpoints alone cannot establish a trajectory/th
 claim. Sparse or incomplete but valid observations are UNKNOWN. Model/adapter mistakes,
 generated-code exceptions, invalid preparation, fabricated observations or repairable
 test design errors invalidate the attempt (valid=false), never a game failure/UNKNOWN.
+Every ordinary FAIL must include failure_evidence:
+{"basis":"observed_counterexample","contract_quote":"exact excerpt from contract.expected",
+"observed_violation":"the concrete observed contradictory value or forbidden event",
+"preconditions":"how native evidence establishes the applicable condition and trigger",
+"why_not_pending":"why this is a contradiction, not an expected event merely not seen yet"}.
+All selected evidence kinds remain required for ordinary FAIL. A point counterexample
+does not need full temporal PASS coverage, but short/sparse non-occurrence is not a point
+counterexample. A finite capture cannot disprove an eventual response with no specified
+deadline. Do not turn a still-ready state into FAIL simply because the capture ended.
+The current host has no verified complete-window absence route for ordinary FAIL;
+report UNKNOWN for such absence unless the narrow source_proven_missing route below
+actually proves a necessary implementation absent. Do not invent a deadline or causal
+proof to satisfy the output schema. Structured explanations remain subject to semantic review.
 A scenario missing_reason is an unverified builder hint, never a verdict. Scenarios with
 actions still execute. Older captures, or source-only scenes without actions, may contain
 that hint and no events; those scenes were NOT executed. Judge each check independently.
@@ -586,7 +600,7 @@ def _timed_observation_count(observations, *, images=False):
 
 
 def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=None, navigation=None,
-                  evidence_route=None):
+                  evidence_route=None, failure_evidence=None):
     source_refs = [(ref, event) for ref, event in resolved if ref['kind'] == 'source']
     common = {entry['kind'] for entry in atom['contract']['evidence']}
     routes = atom['contract'].get('evidence_any_of', [])
@@ -598,6 +612,10 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
     except ValueError as error:
         return str(error).replace('selected_evidence_route', 'evidence_route')
     required = {'source' if kind in CODE_KINDS else kind for kind in required}
+    if status == "FAIL":
+        gap = counterexample_gap(atom, failure_evidence)
+        if gap:
+            return gap
     if required == {'source'}:
         template = atom.get('template') or {}
         if (template.get('throughout') or template.get('temporal_mode') is not None
@@ -619,15 +637,15 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
         return "Image/video obligations require rendered evidence after input/time; state alone is insufficient."
     if not logical and not any(ref["kind"] == "image" for ref, _ in actual):
         return "Runtime obligations require genuine observations or contract-required rendered measurements."
-    # A concrete counterexample may falsify an invariant without observing its full window.
-    if status == "FAIL":
-        return None
     kinds = {ref["kind"] for ref, event in resolved
              if ref["kind"] == "image" or event.get("state") not in (None, {}, [], "")}
     if source_refs:
         kinds.add('source')
     if required - {"video"} - kinds:
         return "Missing contract evidence kinds: " + ", ".join(sorted(required - {"video"} - kinds))
+    # A supported point counterexample need not establish temporal PASS coverage.
+    if status == "FAIL":
+        return None
     if "video" in required and not navigation_images and _timed_observation_count(images, images=True) < 2:
         return "Video contract requires a judged sequence of timestamped rendered frames."
     template = atom["template"]
@@ -766,7 +784,8 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
             elif status != "UNKNOWN":
                 gap = _evidence_gap(atom, resolved, status, raw_check.get("temporal_evidence"),
                                     binding=bindings[key], navigation=records[scenario.id].get("navigation"),
-                                    evidence_route=raw_check.get('evidence_route'))
+                                    evidence_route=raw_check.get('evidence_route'),
+                                    failure_evidence=raw_check.get("failure_evidence"))
                 if gap:
                     raise InvalidAttempt(f"{scenario.id}/{key[0]}/{key[1]}: unsupported {status}: {gap}")
             observed_status = status
@@ -788,6 +807,7 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                           "dimension": atom["dimension"], "category": atom["category"],
                           "role": atom["role"], "contract": deepcopy(atom["contract"]),
                           "status": status, "reasoning": reasoning,
+                          "judgment_completed": True,
                           "unknown_reason": unknown_reason if status == "UNKNOWN" else None,
                           "evidence_refs": [{"scenario_id": scenario.id, **ref} for ref in refs]}
             if dependencies:
@@ -802,6 +822,8 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                 diagnostic["console_error_attributions"] = deepcopy(console_attributions)
             if raw_check.get("temporal_evidence") is not None:
                 diagnostic["temporal_evidence"] = deepcopy(raw_check["temporal_evidence"])
+            if raw_check.get("failure_evidence") is not None:
+                diagnostic["failure_evidence"] = deepcopy(raw_check["failure_evidence"])
             if raw_check.get('evidence_route') is not None:
                 diagnostic['evidence_route'] = raw_check['evidence_route']
             if failure_basis is not None:
@@ -817,6 +839,7 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                                 "criterion_id": parent["criterion_id"], "atom_id": None,
                                 "case_id": None, "scenario_id": None, "dimension": None,
                                 "category": None, "role": None, "status": "UNKNOWN",
+                                "judgment_completed": False,
                                 "unknown_reason": "unresolved_specification",
                                 "source_quote": issue["source_quote"], "reasoning": issue["reason"],
                                 "evidence_refs": []})
@@ -828,6 +851,7 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                             "case_id": key[1], "case_text": ref["case_text"],
                             "dimension": ref["atom"]["dimension"], "category": ref["atom"]["category"],
                             "role": ref["atom"]["role"], "status": "UNKNOWN",
+                            "judgment_completed": False,
                             "unknown_reason": "unplannable_adapter_route",
                             "reasoning": "Builder-declared infeasible native route "
                                          "(arbitration pending): " + unplanned.reason,
@@ -840,6 +864,7 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                             "case_text": ref["case_text"], "dimension": ref["atom"]["dimension"],
                             "category": ref["atom"]["category"], "role": ref["atom"]["role"],
                             "status": "BLOCKED_ADAPTER", "cause": "evaluator_error",
+                            "judgment_completed": False,
                             "unknown_reason": None,
                             "reasoning": "Not executed: unsafe/invalid evaluator adapter was withheld. " + blocked["reason"],
                             "evidence_refs": []})
@@ -867,11 +892,20 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                           "dimension": cases[0]["dimension"], "category": cases[0]["category"],
                           "role": cases[0]["role"], "cases": cases})
         adapter_blocked = status == "BLOCKED_ADAPTER"
+        required_cases = [p for p in parts if p["atom_id"] is not None]
+        incomplete = [p["id"] for p in required_cases if not p["judgment_completed"]]
         results.append({"criterion_id": criterion["id"], "passed": status == "PASS",
                         "evidence_type": ("spec_unavailable" if adapter_blocked else
                                           "undiscover" if status == "UNKNOWN" else "scene_harness"),
                         "failure_category": "evaluator_error" if adapter_blocked else "none" if status == "PASS" else "incomplete",
                         "judge_reasoning": "\n".join(f"{p['id']} [{p['status']}]: {p['reasoning']}" for p in parts),
                         "scene_status": "EVALUATION_BLOCKED" if adapter_blocked else status,
+                        "required_case_count": len(required_cases),
+                        "completed_case_count": len(required_cases) - len(incomplete),
+                        "missing_case_ids": incomplete,
+                        "judgments_completed": bool(required_cases) and not incomplete,
+                        "unknown_case_ids": [p["id"] for p in required_cases if p["status"] == "UNKNOWN"],
+                        "all_cases_decisive": bool(required_cases) and all(p["status"] in {"PASS", "FAIL"} for p in parts),
+                        "unresolved_requirement_count": sum(p["atom_id"] is None for p in parts),
                         "diagnostics": parts, "atoms": atoms})
     return results

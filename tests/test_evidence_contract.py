@@ -118,6 +118,17 @@ def test_valid_unknown_is_accepted_but_not_measured(tmp_path):
     assert outcome.declared == 1
 
 
+def test_unexecuted_case_is_diagnostic_and_not_completed(tmp_path):
+    row = result("UNKNOWN")
+    row["diagnostics"][0].update(judgment_completed=False, scenario_id=None,
+                                 unknown_reason="unplannable_adapter_route")
+    contract, metadata = attach(tmp_path, row)
+    assert contract["execution_status"] == "not_executed"
+    assert contract["admission_status"] == "diagnostic"
+    assert metadata["execution_status"] == "partial"
+    assert metadata["admission_status"] == "diagnostic"
+
+
 def test_real_scene_capture_publishes_complete_atomic_contract(tmp_path):
     from test_atomic_scene import candidate, criteria, specification, verdict
     from app.services.scene_harness import evaluate_scenes

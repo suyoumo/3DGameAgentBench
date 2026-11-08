@@ -5,8 +5,12 @@ import pytest
 from app.services.diagnostic_coverage import validate_coverage
 
 
-def observed(verdict="PASS"):
+def observed(verdict="PASS", expected="显示红旗"):
     return {"verdict": verdict, "reasoning": "The required branch is visible.",
+            "failure_evidence": {"basis": "observed_counterexample", "contract_quote": expected,
+                                 "observed_violation": "A blue flag is visible.",
+                                 "preconditions": "Q was pressed in the required branch.",
+                                 "why_not_pending": "The displayed flag has a contradictory color."},
             "evidence_snapshots": ["after"], "coverage": {
                 "trigger": "observed", "branch": "observed", "window": "not_required",
                 "witness": "observed_fact" if verdict == "PASS" else "observed_counterexample",
@@ -96,7 +100,7 @@ def test_existential_occurrence_is_sufficient_but_short_absence_is_not():
     atom = trigger_atom(expected="至少出现一次闪光")
     validate_coverage(atom, observed(), capture(), ["image"], ["window_coverage"])
     with pytest.raises(ValueError, match="complete required"):
-        validate_coverage(atom, observed("FAIL"), capture(), ["image"], ["window_coverage"])
+        validate_coverage(atom, observed("FAIL", expected=atom["contract"]["expected"]), capture(), ["image"], ["window_coverage"])
 
 
 def test_absence_based_fail_needs_complete_window_even_for_plain_claim():
@@ -194,6 +198,25 @@ def test_known_passive_observation_does_not_require_fake_inputs():
     validate_coverage(trigger_atom("仅观察标题画面"), result, evidence, ["image"])
 
 
+@pytest.mark.parametrize("reason", [
+    "No native input was required; the single supplied image fully covers the narrow endpoint obligation.",
+    "No native inputs were required for this visual inspection.",
+])
+def test_real_passive_wording_is_not_missing_required_input(reason):
+    result = observed()
+    result.update(reasoning=reason)
+    result["coverage"].update(trigger="not_required", input_indices=[])
+    evidence = {"inputs": [], "snapshots": [{"label": "after", "path": "after.jpg"}]}
+    validate_coverage(trigger_atom("仅观察标题画面"), result, evidence, ["image"])
+    with pytest.raises(ValueError):
+        validate_coverage(trigger_atom("按Q"), result, evidence, ["image"])
+
+
+def test_passive_observation_cannot_claim_incidental_input_as_trigger():
+    with pytest.raises(ValueError, match="passive observation"):
+        validate_coverage(trigger_atom("仅观察标题画面"), observed(), capture(), ["image"])
+
+
 def test_empty_state_is_not_a_measured_state_obligation():
     evidence = capture()
     evidence["snapshots"][0]["state"] = {}
@@ -214,7 +237,7 @@ def test_negative_existence_pass_requires_complete_window_even_without_planner_r
     with pytest.raises(ValueError, match="sparse"):
         validate_coverage(trigger_atom(expected=expected), result, capture(), ["image"])
     # An actual occurrence disproves absence without observing the whole window.
-    validate_coverage(trigger_atom(expected=expected), observed("FAIL"), capture(), ["image"])
+    validate_coverage(trigger_atom(expected=expected), observed("FAIL", expected=expected), capture(), ["image"])
 
 
 def test_absence_is_not_a_counterexample_to_absence_claim():
@@ -226,3 +249,21 @@ def test_absence_is_not_a_counterexample_to_absence_claim():
 
 def test_displayed_negative_text_is_a_positive_visual_fact():
     validate_coverage(trigger_atom(expected='The label displays "No errors"'), observed(), capture(), ["image"])
+
+
+def test_short_absence_cannot_be_self_reported_as_counterexample_without_proof():
+    result = observed("FAIL")
+    result.pop("failure_evidence")
+    result["reasoning"] = "The phase is still ready in the last frame at 700 ms."
+    result["coverage"]["window"] = "partial"
+    with pytest.raises(ValueError, match="failure_evidence"):
+        validate_coverage(trigger_atom("按Q", expected="phase becomes running"), result, capture(), ["state"])
+
+
+def test_self_declared_continuous_capture_does_not_invent_an_absence_deadline():
+    result = observed("FAIL")
+    result["coverage"].update(witness="complete_absence", window="complete")
+    evidence = capture()
+    evidence["capture_capabilities"]["continuous_state"] = True
+    with pytest.raises(ValueError, match="verified required window"):
+        validate_coverage(trigger_atom(expected="phase becomes running"), result, evidence, ["state"])

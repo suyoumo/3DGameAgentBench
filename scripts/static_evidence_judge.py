@@ -72,29 +72,45 @@ def validate_judgment(expected, judgment, original_sources, planned=None):
 
 
 def aggregate_results(spec, repeats):
-    parent_rows, atom_rows = [], []
+    atoms = [{"atom_id": atom["id"], **summarize_repeats([run.get(atom["id"]) for run in repeats])}
+             for parent in spec["detailed_rubrics"]["rubrics"] for atom in parent["atoms"]]
+    return aggregate_atom_summaries(spec, atoms)
+
+
+def aggregate_atom_summaries(spec, atom_rows):
+    """Parent score and measurement completion have different denominators."""
+    parent_rows = []
+    indexed = {row["atom_id"]: row for row in atom_rows}
     for parent in spec["detailed_rubrics"]["rubrics"]:
-        atom_statuses = []
-        for atom in parent["atoms"]:
-            summary = summarize_repeats([run[atom["id"]] for run in repeats])
-            atom_statuses.append(summary["verdicts"])
-            atom_rows.append({"atom_id": atom["id"], **summary})
-        parent_atoms = atom_rows[-len(parent["atoms"]):]
+        parent_atoms = [indexed[atom["id"]] for atom in parent["atoms"]]
+        atom_statuses = [row["verdicts"] for row in parent_atoms]
         statuses = [row["verdicts"][0] if row["all_state_agreement"] else "UNKNOWN" for row in parent_atoms]
         if "FAIL" in statuses:
             status = "FAIL"
-        elif "UNKNOWN" in statuses or parent.get("unresolved"):
+        elif not statuses or "UNKNOWN" in statuses or parent.get("unresolved"):
             status = "UNKNOWN"
         else:
             status = "PASS"
         parent_rows.append({"criterion_id": parent["criterion_id"], "weight": parent.get("weight") or 1,
-                            "status": status, "atoms": atom_statuses})
+                            "status": status, "atoms": atom_statuses,
+                            "required_atom_ids": [row["atom_id"] for row in parent_atoms],
+                            "missing_atom_ids": [row["atom_id"] for row in parent_atoms if not row["judgments_completed"]],
+                            "unknown_atom_ids": [row["atom_id"] for row, value in zip(parent_atoms, statuses) if value == "UNKNOWN"],
+                            "unstable_atom_ids": [row["atom_id"] for row in parent_atoms
+                                                  if row["judgments_completed"] and not row["all_state_agreement"]],
+                            "expected_judgments": sum(row["expected_repeats"] for row in parent_atoms),
+                            "completed_judgments": sum(row["completed_repeats"] for row in parent_atoms),
+                            "judgments_completed": bool(parent_atoms) and all(row["judgments_completed"] for row in parent_atoms),
+                            "all_atoms_decisive": bool(statuses) and "UNKNOWN" not in statuses and not parent.get("unresolved"),
+                            "unresolved_requirement_count": len(parent.get("unresolved") or [])})
     total = sum(row["weight"] for row in parent_rows)
     measured = sum(row["weight"] for row in parent_rows if row["status"] in {"PASS", "FAIL"})
     passed = sum(row["weight"] for row in parent_rows if row["status"] == "PASS")
     return {
         "score_on_measured_parents": passed / measured if measured else None,
         "weighted_coverage": measured / total if total else 0,
+        "parent_decision_coverage": measured / total if total else 0,
+        "weighted_judgment_completion": sum(row["weight"] for row in parent_rows if row["judgments_completed"]) / total if total else 0,
         "counts": dict(Counter(row["status"] for row in parent_rows)),
         "parents": parent_rows, "atoms": atom_rows,
         **summarize_atoms(atom_rows),

@@ -250,7 +250,8 @@ def _verify_run(run, base, spec, selected, routes, model=None):
                                      allow_navigation=bindings[key].trigger_phase == "navigation")
             gap = _evidence_gap(atom_map[key[0]][1], resolved, check["status"], check.get("temporal_evidence"),
                                 binding=bindings[key], navigation=scenario.get("navigation"),
-                                evidence_route=check.get("evidence_route"))
+                                evidence_route=check.get("evidence_route"),
+                                failure_evidence=check.get("failure_evidence"))
             _require(gap is None, f"{key}: {gap}")
             _require(all(checks[(p.atom_id, p.case_id)]["status"] == "PASS" for p in bindings[key].prerequisites),
                      f"{key}: necessary prerequisite did not pass")

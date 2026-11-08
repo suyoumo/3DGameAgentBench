@@ -35,6 +35,7 @@ def test_one_native_scene_returns_independent_results_to_its_two_frozen_parents(
     plan.check_coverage(fixtures['criteria'](spec), spec)
     verdict = fixtures['verdict'](spec)
     verdict['scenarios'][0]['checks'][0]['status'] = 'FAIL'
+    verdict['scenarios'][0]['checks'][0]['failure_evidence'] = fixtures['failure_evidence'](spec)
     rows = aggregate_atomic(plan, verdict, fixtures['criteria'](spec), spec, fixtures['records']())
     assert [(r['criterion_id'], r['scene_status']) for r in rows] == [('C1', 'FAIL'), ('C2', 'PASS')]
     assert [r['diagnostics'][0]['atom_id'] for r in rows] == ['C1.a1', 'C2.a1']

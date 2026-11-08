@@ -124,6 +124,11 @@ def test_new_risk_drives_existing_host_gate_without_accepting_sparse_endpoints(s
     # complete coverage of all instants; absence by itself is not a contradiction.
     result["verdict"] = "FAIL"
     result["coverage"]["witness"] = "observed_counterexample"
+    result["failure_evidence"] = {
+        "basis": "observed_counterexample", "contract_quote": atom["contract"]["expected"],
+        "observed_violation": "A contrary value is present in the snapshot.",
+        "preconditions": "Passive acquisition of the required branch.",
+        "why_not_pending": "This is an actual contradiction rather than an absence claim."}
     validate_coverage(atom, result, evidence, kinds, planned["risks"])
     result["coverage"]["witness"] = "complete_absence"
     with pytest.raises(ValueError, match="sparse|absence cannot falsify"):

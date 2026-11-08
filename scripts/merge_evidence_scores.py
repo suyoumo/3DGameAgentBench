@@ -10,7 +10,7 @@ from app.services.evidence_contract import canonical_hash
 from app.services.judge_repeat_metrics import first_attempt_for_atom, summarize_atoms, summarize_repeats
 from app.services.judge_provenance import read_first_invocation, verify_accepted
 from scripts.plan_evaluation import plan_specification, verified_plan_rows
-from scripts.static_evidence_judge import aggregate_results
+from scripts.static_evidence_judge import aggregate_atom_summaries
 
 SCHEMA = "merged-evidence-score/v3"
 VERDICTS = {"PASS", "FAIL", "UNKNOWN"}
@@ -322,7 +322,6 @@ def merge_round(spec, static, visual, runtime=None, plan=None, plan_sha256=None,
     known_ids = set(planned)
     if any(set(rows) - known_ids for rows in indexed.values()):
         raise ValueError("channel contains atoms outside the specification")
-    repeats = [dict() for _ in range(repeat_count)]
     merged_atoms = []
     for parent in spec["detailed_rubrics"]["rubrics"]:
         for atom in parent["atoms"]:
@@ -352,8 +351,6 @@ def merge_round(spec, static, visual, runtime=None, plan=None, plan_sha256=None,
                       "Required repeated judgments are missing or failed." if not complete else
                       "Repeated judgments disagreed; no majority promotion." if not stable else
                       "All selected evidence requirements were combined without dropping channels.")
-            for run in repeats:
-                run[atom_id] = {"atom_id": atom_id, "verdict": verdict, "judgment_completed": complete}
             merged = {"criterion_id": parent["criterion_id"], "atom_id": atom_id,
                       "dimension": atom.get("dimension"), "route": route,
                       "source": "+".join({"static": "static_source", "visual": "native_visual",
@@ -370,7 +367,7 @@ def merge_round(spec, static, visual, runtime=None, plan=None, plan_sha256=None,
                 merged["evidence_scopes"] = scopes
                 merged["evidence_scope"] = next(iter(scopes.values()))
             merged_atoms.append(merged)
-    result = aggregate_results(spec, repeats)
+    result = aggregate_atom_summaries(spec, merged_atoms)
     completed = [row for row in merged_atoms if row["judgments_completed"]]
     definitive = [row for row in completed if row["definitive_repeat_sample"]]
     result.update(summarize_atoms(merged_atoms))

@@ -122,7 +122,7 @@ def validate_visual(atom, result, labels, *, evidence=None, planned=None):
             "evidence_kind": "runtime_state" if plan.get("route") == "runtime_state" else "native_visual",
             "evidence_snapshots": refs,
             "reasoning": result.get("reasoning") or "", "judgment_completed": True,
-            "coverage": result.get("coverage")}
+            "coverage": result.get("coverage"), "failure_evidence": result.get("failure_evidence")}
 
 
 def visual_summary(spec, repeats, evidence_scopes=None, planned=None):

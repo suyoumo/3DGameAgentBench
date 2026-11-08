@@ -27,6 +27,51 @@ def test_aggregate_keeps_unknown_out_of_measured_and_reports_stability():
     assert result["all_state_agreement"] is False
 
 
+def test_failed_parent_does_not_hide_missing_or_flipped_siblings():
+    document = spec()
+    document["detailed_rubrics"]["rubrics"] = document["detailed_rubrics"]["rubrics"][:1]
+    completed = lambda value: {"verdict": value, "judgment_completed": True}
+    repeats = [{"a1": completed("FAIL"), "a2": completed("UNKNOWN")},
+               {"a1": completed("FAIL")}]
+    result = aggregate_results(document, repeats)
+    parent = result["parents"][0]
+    assert parent["status"] == "FAIL" and result["score_on_measured_parents"] == 0
+    assert parent["judgments_completed"] is False
+    assert parent["missing_atom_ids"] == ["a2"]
+    assert parent["expected_judgments"] == 4 and parent["completed_judgments"] == 3
+    assert result["parent_decision_coverage"] == 1
+    assert result["weighted_judgment_completion"] == 0
+    repeats[1]["a2"] = completed("PASS")
+    parent = aggregate_results(document, repeats)["parents"][0]
+    assert parent["judgments_completed"] is True
+    assert parent["unstable_atom_ids"] == ["a2"]
+    assert parent["unknown_atom_ids"] == ["a2"]
+    assert parent["all_atoms_decisive"] is False
+
+
+def test_first_child_fail_still_judges_every_sibling_and_repeat(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "index.html").write_text("const value = 42;")
+    specification = tmp_path / "spec.json"
+    specification.write_text(json.dumps(spec()))
+    calls = []
+
+    def model(work, prompt, *args):
+        atom_id = json.loads(prompt.split("\n\n", 1)[1])["atoms"][0]["id"]
+        calls.append(atom_id)
+        return {"verdicts": [{"atom_id": atom_id, "verdict": "FAIL" if atom_id == "a1" else "PASS",
+                              "evidence_kind": "code_static", "source_quote": "const value = 42;"}]}
+
+    result = evaluate_round({"task": "T1", "checkpoint": 1, "model": "opus",
+        "source": str(source), "specification": str(specification), "output": str(tmp_path / "out"),
+        "repeats": 2, "workers": 1}, model_call=model)
+    assert calls == ["a1", "a2", "b1", "a1", "a2", "b1"]
+    assert result["parents"][0]["status"] == "FAIL"
+    assert result["parents"][0]["judgments_completed"] is True
+    assert result["parents"][0]["completed_judgments"] == 4
+
+
 def test_validate_rejects_missing_atoms_and_unverified_quotes():
     expected = [{"id": "a1", "contract": {"evidence": [{"kind": "code"}]}}]
     with pytest.raises(ValueError, match="exactly once"):

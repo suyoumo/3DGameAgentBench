@@ -457,7 +457,7 @@ def test_specification_with_legacy_review_cannot_bypass_verifier(monkeypatch):
 
 def archived_release(tmp_path):
     """Real files with host contracts and independent invocation records; no API calls."""
-    from test_atomic_scene import candidate, specification, verdict
+    from test_atomic_scene import candidate, specification, verdict, failure_evidence
     from test_evidence_contract import result
     from app.services.evidence_contract import attach_evidence_contracts, file_sha256
     from app.services.rubric_design.coverage_review import CoverageReview, fingerprint
@@ -504,6 +504,8 @@ def archived_release(tmp_path):
         for index in (1, 2):
             raw = verdict(spec)
             raw["scenarios"][0]["checks"][0]["status"] = status
+            if status == "FAIL":
+                raw["scenarios"][0]["checks"][0]["failure_evidence"] = failure_evidence(spec)
             save(work / f"repeat-{index}/judgment.json", raw)
             # A real client call with an offline transport fixture retains the complete provider chain.
             from unittest.mock import patch

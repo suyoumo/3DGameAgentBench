@@ -76,6 +76,14 @@ def verdict(spec):
         for row in atomic_cases(spec)]}]}
 
 
+def failure_evidence(spec, index=0):
+    return {"basis": "observed_counterexample",
+            "contract_quote": atomic_cases(spec)[index]["atom"]["contract"]["expected"],
+            "observed_violation": "The observed outcome contradicts the specified property.",
+            "preconditions": "The supplied native action and observations establish the tested branch.",
+            "why_not_pending": "An actual contrary result is present, rather than merely no result yet."}
+
+
 @pytest.mark.parametrize("defect", ["missing_case", "unknown_atom", "duplicate", "wrong_parent"])
 def test_plan_must_bind_exact_frozen_cases(defect):
     spec = specification(cases=["standing", "moving"])
@@ -106,6 +114,8 @@ def test_shared_scene_has_independent_atom_results_and_preserves_metadata(status
     for check, status in zip(raw['scenarios'][0]['checks'], statuses, strict=True):
         check.update(status=status, reasoning=f'Observed child result: {status}',
                      unknown_reason='Insufficient observation coverage' if status == 'UNKNOWN' else None)
+        if status == "FAIL":
+            check["failure_evidence"] = failure_evidence(spec, statuses.index(status))
     result = aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, records())[0]
     assert result["scene_status"] == parent_status
     assert result['passed'] is (parent_status == 'PASS')
@@ -380,6 +390,7 @@ def test_unresolved_requirement_is_preserved_and_fail_still_dominates():
     assert result["diagnostics"][-1]["unknown_reason"] == "unresolved_specification"
     assert result["diagnostics"][-1]["source_quote"] == "displays it"
     raw["scenarios"][0]["checks"][0]["status"] = "FAIL"
+    raw["scenarios"][0]["checks"][0]["failure_evidence"] = failure_evidence(spec)
     result = aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, records())[0]
     assert result["scene_status"] == "FAIL"
 
@@ -478,7 +489,7 @@ def test_missing_hint_does_not_authorize_unproved_fail(tmp_path):
     check = judgment["scenarios"][0]["checks"][0]
     del check["failure_basis"], check["missing_feature_evidence"]
     check["evidence_refs"] = []
-    with pytest.raises(InvalidAttempt, match="No evidence"):
+    with pytest.raises(InvalidAttempt, match="failure_evidence"):
         aggregate_atomic(plan, judgment, criteria(spec), spec, runtime, tmp_path)
 
 
@@ -495,6 +506,8 @@ def test_atomic_dependencies_propagate_without_losing_cases(prerequisite_status)
     checks = judgment["scenarios"][0]["checks"]
     checks[0].update(status=prerequisite_status,
                      unknown_reason="unreachable_target" if prerequisite_status == "UNKNOWN" else None)
+    if prerequisite_status == "FAIL":
+        checks[0]["failure_evidence"] = failure_evidence(spec)
     judgment["scenarios"] = [{"id": "shot", "checks": checks[:1]},
                              {"id": "dependent", "checks": checks[1:]}]
     runtime = records()
@@ -522,6 +535,8 @@ def test_case_prerequisite_ignores_unrelated_unknown_in_shared_scene(prerequisit
     checks = judgment["scenarios"][0]["checks"]
     checks[0].update(status=prerequisite_status,
                      unknown_reason="insufficient_evidence" if prerequisite_status == "UNKNOWN" else None)
+    if prerequisite_status == "FAIL":
+        checks[0]["failure_evidence"] = failure_evidence(spec)
     checks[1].update(status="UNKNOWN", unknown_reason="audio_unavailable")
     judgment["scenarios"] = [{"id": "shot", "checks": checks[:2]},
                              {"id": "dependent", "checks": checks[2:]}]
@@ -585,6 +600,8 @@ def test_advisory_cases_keep_their_own_evidence_judgment(earlier_status, own_sta
     checks = judgment['scenarios'][0]['checks']
     for check, status in zip(checks, [earlier_status, own_status]):
         check.update(status=status, unknown_reason='insufficient_evidence' if status == 'UNKNOWN' else None)
+        if status == "FAIL":
+            check["failure_evidence"] = failure_evidence(spec)
     judgment['scenarios'] = [{'id': 'shot', 'checks': checks[:1]}, {'id': 'reset', 'checks': checks[1:]}]
     runtime = records()
     runtime.append({**copy.deepcopy(runtime[0]), 'id': 'reset'})

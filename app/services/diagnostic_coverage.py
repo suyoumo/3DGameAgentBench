@@ -7,20 +7,32 @@ from __future__ import annotations
 
 import re
 
+from app.services.failure_evidence import counterexample_gap
 from scripts.plan_visual_actions import (NAMED_KEY_ALIASES, NEGATIVE_RE, WAIT_RE,
                                          _key_mentions, plan_visual_actions)
 
 
 COVERAGE_PROMPT = """Also return coverage: {"trigger":"observed|not_required|missing", "branch":"observed|missing", "window":"complete|partial|not_required", "witness":"observed_fact|observed_counterexample|complete_absence", "input_indices":[], "snapshot_labels":[], "missing":[]}. Input indices are zero-based entries in evidence.inputs; cite every actual required input, preserving its order, key, duration and repetitions. Do not cite unrelated inputs. The host compares these records with input_or_trigger; unparsed/unsupported triggers cannot receive PASS/FAIL. not_required is only for an observation needing no interaction or no observation window. For PASS/FAIL, use the host-supplied required_native_inputs to select coverage.trigger: when required_native_inputs is [], coverage.trigger MUST be not_required and coverage.input_indices MUST be []; do not mark incidental navigation or unrelated inputs as required triggers. When required_native_inputs is nonempty, coverage.trigger MUST be observed and coverage.input_indices MUST cite the exact required recorded input sequence in order, preserving keys, durations and repetitions. If that sequence is unavailable, return UNKNOWN. All branch, window, witness and evidence-reference checks still apply. For matching required_native_inputs to evidence.inputs, the existing host comparator normalizes single-letter key labels to uppercase: required key R and recorded key r identify the same physical key. Do not reject an otherwise matching input solely because its single-letter key label differs in case. This rule applies only to key labels in the supported press/hold protocol; it does not describe text-entry case and does not add, infer, or change modifiers. Continue to match action kind, sequence, duration and repetitions exactly. For PASS/FAIL the trigger and branch must be established, missing must be empty, and snapshot_labels must cite the decisive evidence. A short or sparse capture cannot prove a throughout/absence claim. PASS uses observed_fact. FAIL uses observed_counterexample for an actual contradiction or complete_absence when an expected event never occurred in a fully observed window. A PASS claiming an event never occurs also requires a complete observation window. One witnessed occurrence can prove an at-least-once claim; a short no-event capture cannot disprove it. UNKNOWN may omit coverage. For console/event obligations, also supply coverage.record_indices with console or events indices into the corresponding evidence arrays. Do not invent state, event or console records. """
 
+COVERAGE_PROMPT += """For FAIL with witness=observed_counterexample also return failure_evidence:
+{"basis":"observed_counterexample","contract_quote":"exact excerpt of contract.expected",
+"observed_violation":"specific contradictory value or forbidden event in the cited snapshots",
+"preconditions":"native evidence for the applicable condition and trigger",
+"why_not_pending":"why this is a contradiction rather than an expected event not seen yet"}.
+A still-pending response in a short window is UNKNOWN when no deadline is specified.
+The current diagnostic capture protocol does not verify a complete required absence window;
+complete_absence cannot yield FAIL yet, even if continuous capture is self-declared.
+These fields describe actual cited evidence; they do not authorize inventing a deadline or a counterexample. """
+
 MISSING_COVERAGE = re.compile(
     r"never (?:actually )?(?:satisfied|entered|captured|pressed|issued|fired|executed)|"
     r"not (?:captured|exercised|covered|executed)|uncovered|unverified|"
     r"evidence (?:is|was) insufficient|cannot be confirmed|required (?:trigger|branch)[^.]{0,100}"
-    r"(?:never|not|missing|absent)|no [a-z0-9_-]+ (?:keypress|press|input)|"
+    r"(?:never|not|missing|absent)|"
     r"未(?:被)?(?:触发|覆盖|执行|采集|捕获|观察)|没有(?:按|触发|覆盖|执行)|"
     r"证据不足|无法确认|缺少(?:前置|分支|触发|证据)", re.IGNORECASE)
 
+MISSING_INPUT = re.compile(r"\bno [a-z0-9_-]+ (?:keypress|press|input)s?\b", re.IGNORECASE)
 
 
 UNSUPPORTED_TRIGGER = re.compile(
@@ -82,6 +94,8 @@ def _validate_trigger(atom, coverage, inputs, snapshots, refs):
     required = required_native_inputs(atom)
     indices = coverage["input_indices"]
     if not required:
+        if coverage["trigger"] != "not_required" or indices:
+            raise ValueError("passive observation requires not_required and empty input_indices")
         return
     if coverage["trigger"] != "observed":
         raise ValueError("explicit trigger cannot be declared not_required; return UNKNOWN")
@@ -110,7 +124,9 @@ def validate_coverage(atom, result, evidence, selected_evidence, risks=()):
     """Reject unsupported decisive answers; UNKNOWN remains a valid judgment."""
     if result["verdict"] == "UNKNOWN":
         return
-    if MISSING_COVERAGE.search(str(result.get("reasoning") or "")):
+    reasoning = str(result.get("reasoning") or "")
+    if (MISSING_COVERAGE.search(reasoning)
+            or MISSING_INPUT.search(reasoning) and required_native_inputs(atom)):
         raise ValueError("decisive verdict has an untriggered or uncovered branch; return UNKNOWN")
     coverage = result.get("coverage")
     if not isinstance(coverage, dict):
@@ -122,6 +138,10 @@ def validate_coverage(atom, result, evidence, selected_evidence, risks=()):
     witnesses = {"observed_fact"} if result["verdict"] == "PASS" else {"observed_counterexample", "complete_absence"}
     if coverage.get("witness") not in witnesses:
         raise ValueError("coverage must identify an observed fact, counterexample, or complete absence")
+    if result["verdict"] == "FAIL" and coverage["witness"] == "observed_counterexample":
+        gap = counterexample_gap(atom, result.get("failure_evidence"))
+        if gap:
+            raise ValueError(gap)
     refs = coverage.get("snapshot_labels")
     if not isinstance(refs, list) or not refs or any(not isinstance(x, str) for x in refs):
         raise ValueError("coverage requires decisive snapshot labels")
@@ -184,6 +204,8 @@ def validate_coverage(atom, result, evidence, selected_evidence, risks=()):
             raise ValueError("sparse screenshots cannot establish continuous/window visual coverage")
         if "state" in selected and not capabilities.get("continuous_state"):
             raise ValueError("sparse state snapshots cannot establish continuous/window state coverage")
+    if coverage["witness"] == "complete_absence":
+        raise ValueError("complete_absence needs a verified required window, not self-declared capture capabilities; return UNKNOWN")
 
 
 def _record_refs(coverage, evidence, field):

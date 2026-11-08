@@ -75,12 +75,18 @@ def test_visual_round_uses_bound_screenshots_and_cache(tmp_path):
 
 
 def test_visual_fail_cannot_be_inferred_from_missing_required_branch():
-    atom = {"id": "v1", "contract": {"input_or_trigger": "观察当前画面"}}
+    atom = {"id": "v1", "contract": {"input_or_trigger": "观察当前画面", "expected": "Projectile points port"}}
     with pytest.raises(ValueError, match="untriggered or uncovered branch"):
         validate_visual(atom, {"verdict": "FAIL", "evidence_snapshots": ["file-title"],
                                "reasoning": "Q was never pressed and the required branch was not captured"},
                         {"file-title"})
-    row = validate_visual(atom, observation("FAIL", reasoning="The actual visible projectile went starboard"),
+    answer = observation("FAIL", reasoning="The actual visible projectile went starboard")
+    answer["failure_evidence"] = {
+        "basis": "observed_counterexample", "contract_quote": "Projectile points port",
+        "observed_violation": "The visible projectile points starboard.",
+        "preconditions": "The projectile is present in the actual rendering.",
+        "why_not_pending": "The current direction is contrary to the required direction."}
+    row = validate_visual(atom, answer,
                           {"file-title"}, evidence={"snapshots": [{"label": "file-title", "path": "title.jpg"}]})
     assert row["verdict"] == "FAIL"
 

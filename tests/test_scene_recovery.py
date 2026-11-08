@@ -494,7 +494,9 @@ def test_atomic_judgment_repairs_only_verdict_and_archives_each_call(captured, t
             feedback = json.loads(prompt.splitlines()[-1])
             assert feedback['previous_judgment_sha256'] == hashlib.sha256(json.dumps(
                 prior_verdicts[-1], sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
-            assert len(prompt) < 20000 and 'retained-verdict-marker-' not in prompt
+            # Schema instructions can grow; the large original verdict must not be echoed.
+            assert len(prompt) < len(json.dumps(prior_verdicts[0])) // 2
+            assert 'retained-verdict-marker-' not in prompt
         value = verdict(options["rubric_specification"])
         check = value["scenarios"][0]["checks"][0]
         check["evidence_refs"] = [{"kind": "state", "event_index": 2}]

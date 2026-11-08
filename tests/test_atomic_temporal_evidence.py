@@ -138,6 +138,7 @@ def test_actual_counterexample_does_not_require_full_temporal_coverage():
     spec, raw, runtime = temporal_case('rendered_sequence')
     check = raw['scenarios'][0]['checks'][0]
     check.update(status='FAIL', reasoning='The actual state contains two projectiles, violating count one.')
+    check["failure_evidence"] = fixtures["failure_evidence"](spec)
     runtime[0]['events'][1]['state']['count'] = 2
     assert evaluate(spec, raw, runtime)[0]['scene_status'] == 'FAIL'
 

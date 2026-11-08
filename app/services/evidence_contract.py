@@ -19,6 +19,7 @@ EVALUATOR_FILES = (
     "app/services/model_json_envelope.py",
     "app/services/judge_provenance.py",
     "app/services/diagnostic_coverage.py",
+    "app/services/failure_evidence.py",
     "app/services/judge_repeat_metrics.py",
     "app/services/evaluation_identity.py",
     "app/services/atomic_scene.py",
@@ -64,7 +65,7 @@ METHOD_MODES = {
     "human_review": "human",
 }
 VERDICTS = {"PASS", "FAIL", "UNKNOWN", "BLOCKED_ADAPTER", "SPEC_UNAVAILABLE"}
-EXECUTION_STATUSES = {"completed", "blocked_adapter", "unmeasurable"}
+EXECUTION_STATUSES = {"completed", "blocked_adapter", "unmeasurable", "not_executed", "partial"}
 ADMISSION_STATUSES = {"accepted", "diagnostic", "rejected"}
 REQUIRED_FIELDS = (
     "contract_version", "protocol_version", "evaluation_mode", "evidence_method",
@@ -222,8 +223,10 @@ def attach_evidence_contracts(results: list[dict], *, work: Path, harness_id: st
             else:
                 method = "native_scene"
             status = diagnostic["status"]
-            execution_status = "blocked_adapter" if status == "BLOCKED_ADAPTER" else "completed"
-            admission = "rejected" if execution_status == "blocked_adapter" else "accepted"
+            execution_status = ("blocked_adapter" if status == "BLOCKED_ADAPTER" else
+                                "not_executed" if diagnostic.get("judgment_completed") is False else "completed")
+            admission = ("rejected" if execution_status == "blocked_adapter" else
+                         "diagnostic" if execution_status == "not_executed" else "accepted")
             mode = METHOD_MODES[method]
             mode_counts[mode] = mode_counts.get(mode, 0) + 1
             contract = diagnostic.get("contract") or {}
@@ -270,9 +273,11 @@ def attach_evidence_contracts(results: list[dict], *, work: Path, harness_id: st
         "evaluator_code_sha256": code_sha256,
         "evaluator_code_hashes": code_hashes,
         "reviewed_at": reviewed_at,
-        "execution_status": "completed",
+        "execution_status": "partial" if any(
+            part["evidence_contract"]["execution_status"] != "completed"
+            for row in results for part in row.get("diagnostics", [])) else "completed",
         "admission_status": "diagnostic" if any(
-            part["evidence_contract"]["admission_status"] == "rejected"
+            part["evidence_contract"]["admission_status"] != "accepted"
             for row in results for part in row.get("diagnostics", [])) else "accepted",
         "evaluation_mode_counts": mode_counts,
     }
