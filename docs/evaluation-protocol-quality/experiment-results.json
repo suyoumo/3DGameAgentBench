@@ -1,0 +1,2048 @@
+{
+  "schema": "evaluation-protocol-quality-delivery/v1",
+  "generated_at_utc": "2026-11-08T07:29:06.254536+00:00",
+  "branch": "codex/evaluation-protocol-quality",
+  "formal_ranking": false,
+  "population_accuracy_claim": false,
+  "versions": {
+    "v1": {
+      "directory": "calibration",
+      "implementation_commit": "cab6303a",
+      "evaluator_code_sha256": "63536bee7065d946487d67d276c7b3effda7b11037b0adfc70c06f2d72d9b37b",
+      "summary_sha256": "211110dbf7f6089455bb3ca8fa78c79cb275976c09dd40c2c54e6d8434cc7712",
+      "duration_seconds": 1443.1020150410004,
+      "summary": {
+        "schema": "protocol-calibration-summary/v1",
+        "formal_ranking": false,
+        "accuracy_claim_supported": false,
+        "experiments": {
+          "fixed": {
+            "manifest_sha256": "985ce5c24bbfbc9427e02cc2a28aa54f9ba2420df533d616dfa474cc733ea7a4",
+            "report_sha256": "7e82ef887397f88e61dc35b2f6eae51bcda64893b20eaf40568d70ca786807a7",
+            "by_channel": {
+              "all": {
+                "atom_count": 48,
+                "expected_judgments": 96,
+                "successful_judgments": 96,
+                "missing_judgments": 0,
+                "missing_judgment_rate": 0.0,
+                "fully_judged_atoms": 48,
+                "stable_atom_count": 48,
+                "stability": 1.0,
+                "final_stability": 1.0,
+                "all_state_agreement": true,
+                "all_planned_stable_rate": 1.0,
+                "definitive_repeat_atoms": 36,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 96,
+                "first_attempt_valid_judgments": 70,
+                "first_attempt_validity_rate": 0.7291666666666666,
+                "first_attempt_fully_judged_atoms": 35,
+                "first_attempt_stable_atoms": 35,
+                "first_attempt_stability": 1.0,
+                "first_attempt_pair_completion_rate": 0.7291666666666666,
+                "repair_assisted_repeats": 26,
+                "repair_assisted_atoms": 13,
+                "reference_matches": 48,
+                "confusion": {
+                  "PASS->PASS": 18,
+                  "FAIL->FAIL": 18,
+                  "UNKNOWN->UNKNOWN": 12
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_stability_wilson95": [
+                  0.9010990076755959,
+                  0.9999999999999999
+                ],
+                "final_stability_wilson95": [
+                  0.9258998703338824,
+                  0.9999999999999999
+                ]
+              },
+              "static": {
+                "atom_count": 12,
+                "expected_judgments": 24,
+                "successful_judgments": 24,
+                "missing_judgments": 0,
+                "missing_judgment_rate": 0.0,
+                "fully_judged_atoms": 12,
+                "stable_atom_count": 12,
+                "stability": 1.0,
+                "final_stability": 1.0,
+                "all_state_agreement": true,
+                "all_planned_stable_rate": 1.0,
+                "definitive_repeat_atoms": 12,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 24,
+                "first_attempt_valid_judgments": 24,
+                "first_attempt_validity_rate": 1.0,
+                "first_attempt_fully_judged_atoms": 12,
+                "first_attempt_stable_atoms": 12,
+                "first_attempt_stability": 1.0,
+                "first_attempt_pair_completion_rate": 1.0,
+                "repair_assisted_repeats": 0,
+                "repair_assisted_atoms": 0,
+                "reference_matches": 12,
+                "confusion": {
+                  "PASS->PASS": 6,
+                  "FAIL->FAIL": 6
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_stability_wilson95": [
+                  0.7575059933447592,
+                  1
+                ],
+                "final_stability_wilson95": [
+                  0.7575059933447592,
+                  1
+                ]
+              },
+              "visual": {
+                "atom_count": 18,
+                "expected_judgments": 36,
+                "successful_judgments": 36,
+                "missing_judgments": 0,
+                "missing_judgment_rate": 0.0,
+                "fully_judged_atoms": 18,
+                "stable_atom_count": 18,
+                "stability": 1.0,
+                "final_stability": 1.0,
+                "all_state_agreement": true,
+                "all_planned_stable_rate": 1.0,
+                "definitive_repeat_atoms": 12,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 36,
+                "first_attempt_valid_judgments": 18,
+                "first_attempt_validity_rate": 0.5,
+                "first_attempt_fully_judged_atoms": 9,
+                "first_attempt_stable_atoms": 9,
+                "first_attempt_stability": 1.0,
+                "first_attempt_pair_completion_rate": 0.5,
+                "repair_assisted_repeats": 18,
+                "repair_assisted_atoms": 9,
+                "reference_matches": 18,
+                "confusion": {
+                  "PASS->PASS": 6,
+                  "FAIL->FAIL": 6,
+                  "UNKNOWN->UNKNOWN": 6
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_stability_wilson95": [
+                  0.7008549515804559,
+                  1
+                ],
+                "final_stability_wilson95": [
+                  0.8241207763533425,
+                  1
+                ]
+              },
+              "runtime": {
+                "atom_count": 18,
+                "expected_judgments": 36,
+                "successful_judgments": 36,
+                "missing_judgments": 0,
+                "missing_judgment_rate": 0.0,
+                "fully_judged_atoms": 18,
+                "stable_atom_count": 18,
+                "stability": 1.0,
+                "final_stability": 1.0,
+                "all_state_agreement": true,
+                "all_planned_stable_rate": 1.0,
+                "definitive_repeat_atoms": 12,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 36,
+                "first_attempt_valid_judgments": 28,
+                "first_attempt_validity_rate": 0.7777777777777778,
+                "first_attempt_fully_judged_atoms": 14,
+                "first_attempt_stable_atoms": 14,
+                "first_attempt_stability": 1.0,
+                "first_attempt_pair_completion_rate": 0.7777777777777778,
+                "repair_assisted_repeats": 8,
+                "repair_assisted_atoms": 4,
+                "reference_matches": 18,
+                "confusion": {
+                  "PASS->PASS": 6,
+                  "FAIL->FAIL": 6,
+                  "UNKNOWN->UNKNOWN": 6
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_stability_wilson95": [
+                  0.7846891972623643,
+                  1
+                ],
+                "final_stability_wilson95": [
+                  0.8241207763533425,
+                  1
+                ]
+              }
+            },
+            "by_split_channel": {
+              "development/static": {
+                "atom_count": 6,
+                "expected_judgments": 12,
+                "successful_judgments": 12,
+                "missing_judgments": 0,
+                "missing_judgment_rate": 0.0,
+                "fully_judged_atoms": 6,
+                "stable_atom_count": 6,
+                "stability": 1.0,
+                "final_stability": 1.0,
+                "all_state_agreement": true,
+                "all_planned_stable_rate": 1.0,
+                "definitive_repeat_atoms": 6,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 12,
+                "first_attempt_valid_judgments": 12,
+                "first_attempt_validity_rate": 1.0,
+                "first_attempt_fully_judged_atoms": 6,
+                "first_attempt_stable_atoms": 6,
+                "first_attempt_stability": 1.0,
+                "first_attempt_pair_completion_rate": 1.0,
+                "repair_assisted_repeats": 0,
+                "repair_assisted_atoms": 0,
+                "tasks": [
+                  "T003",
+                  "T016",
+                  "T108"
+                ],
+                "task_families": [
+                  "colossus_climbing",
+                  "lane_runner",
+                  "table_tennis"
+                ],
+                "reference_matches": 6,
+                "reference_match_rate_all_planned": 1.0,
+                "reference_match_rate_fully_judged": 1.0,
+                "confusion": {
+                  "PASS->PASS": 3,
+                  "FAIL->FAIL": 3
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_attempt_stability_wilson95": [
+                  0.6096657120978346,
+                  1
+                ],
+                "final_stability_wilson95": [
+                  0.6096657120978346,
+                  1
+                ]
+              },
+              "development/visual": {
+                "atom_count": 9,
+                "expected_judgments": 18,
+                "successful_judgments": 18,
+                "missing_judgments": 0,
+                "missing_judgment_rate": 0.0,
+                "fully_judged_atoms": 9,
+                "stable_atom_count": 9,
+                "stability": 1.0,
+                "final_stability": 1.0,
+                "all_state_agreement": true,
+                "all_planned_stable_rate": 1.0,
+                "definitive_repeat_atoms": 6,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 18,
+                "first_attempt_valid_judgments": 10,
+                "first_attempt_validity_rate": 0.5555555555555556,
+                "first_attempt_fully_judged_atoms": 5,
+                "first_attempt_stable_atoms": 5,
+                "first_attempt_stability": 1.0,
+                "first_attempt_pair_completion_rate": 0.5555555555555556,
+                "repair_assisted_repeats": 8,
+                "repair_assisted_atoms": 4,
+                "tasks": [
+                  "T003",
+                  "T016",
+                  "T108"
+                ],
+                "task_families": [
+                  "colossus_climbing",
+                  "lane_runner",
+                  "table_tennis"
+                ],
+                "reference_matches": 9,
+                "reference_match_rate_all_planned": 1.0,
+                "reference_match_rate_fully_judged": 1.0,
+                "confusion": {
+                  "PASS->PASS": 3,
+                  "FAIL->FAIL": 3,
+                  "UNKNOWN->UNKNOWN": 3
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_attempt_stability_wilson95": [
+                  0.5655175352168251,
+                  1
+                ],
+                "final_stability_wilson95": [
+                  0.7008549515804559,
+                  1
+                ]
+              },
+              "development/runtime": {
+                "atom_count": 9,
+                "expected_judgments": 18,
+                "successful_judgments": 18,
+                "missing_judgments": 0,
+                "missing_judgment_rate": 0.0,
+                "fully_judged_atoms": 9,
+                "stable_atom_count": 9,
+                "stability": 1.0,
+                "final_stability": 1.0,
+                "all_state_agreement": true,
+                "all_planned_stable_rate": 1.0,
+                "definitive_repeat_atoms": 6,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 18,
+                "first_attempt_valid_judgments": 14,
+                "first_attempt_validity_rate": 0.7777777777777778,
+                "first_attempt_fully_judged_atoms": 7,
+                "first_attempt_stable_atoms": 7,
+                "first_attempt_stability": 1.0,
+                "first_attempt_pair_completion_rate": 0.7777777777777778,
+                "repair_assisted_repeats": 4,
+                "repair_assisted_atoms": 2,
+                "tasks": [
+                  "T003",
+                  "T016",
+                  "T108"
+                ],
+                "task_families": [
+                  "colossus_climbing",
+                  "lane_runner",
+                  "table_tennis"
+                ],
+                "reference_matches": 9,
+                "reference_match_rate_all_planned": 1.0,
+                "reference_match_rate_fully_judged": 1.0,
+                "confusion": {
+                  "PASS->PASS": 3,
+                  "FAIL->FAIL": 3,
+                  "UNKNOWN->UNKNOWN": 3
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_attempt_stability_wilson95": [
+                  0.6456695649333126,
+                  1
+                ],
+                "final_stability_wilson95": [
+                  0.7008549515804559,
+                  1
+                ]
+              },
+              "heldout/static": {
+                "atom_count": 6,
+                "expected_judgments": 12,
+                "successful_judgments": 12,
+                "missing_judgments": 0,
+                "missing_judgment_rate": 0.0,
+                "fully_judged_atoms": 6,
+                "stable_atom_count": 6,
+                "stability": 1.0,
+                "final_stability": 1.0,
+                "all_state_agreement": true,
+                "all_planned_stable_rate": 1.0,
+                "definitive_repeat_atoms": 6,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 12,
+                "first_attempt_valid_judgments": 12,
+                "first_attempt_validity_rate": 1.0,
+                "first_attempt_fully_judged_atoms": 6,
+                "first_attempt_stable_atoms": 6,
+                "first_attempt_stability": 1.0,
+                "first_attempt_pair_completion_rate": 1.0,
+                "repair_assisted_repeats": 0,
+                "repair_assisted_atoms": 0,
+                "tasks": [
+                  "T001",
+                  "T005",
+                  "T122"
+                ],
+                "task_families": [
+                  "air_command",
+                  "dungeon_navigation",
+                  "kart_time_trial"
+                ],
+                "reference_matches": 6,
+                "reference_match_rate_all_planned": 1.0,
+                "reference_match_rate_fully_judged": 1.0,
+                "confusion": {
+                  "PASS->PASS": 3,
+                  "FAIL->FAIL": 3
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_attempt_stability_wilson95": [
+                  0.6096657120978346,
+                  1
+                ],
+                "final_stability_wilson95": [
+                  0.6096657120978346,
+                  1
+                ]
+              },
+              "heldout/visual": {
+                "atom_count": 9,
+                "expected_judgments": 18,
+                "successful_judgments": 18,
+                "missing_judgments": 0,
+                "missing_judgment_rate": 0.0,
+                "fully_judged_atoms": 9,
+                "stable_atom_count": 9,
+                "stability": 1.0,
+                "final_stability": 1.0,
+                "all_state_agreement": true,
+                "all_planned_stable_rate": 1.0,
+                "definitive_repeat_atoms": 6,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 18,
+                "first_attempt_valid_judgments": 8,
+                "first_attempt_validity_rate": 0.4444444444444444,
+                "first_attempt_fully_judged_atoms": 4,
+                "first_attempt_stable_atoms": 4,
+                "first_attempt_stability": 1.0,
+                "first_attempt_pair_completion_rate": 0.4444444444444444,
+                "repair_assisted_repeats": 10,
+                "repair_assisted_atoms": 5,
+                "tasks": [
+                  "T001",
+                  "T005",
+                  "T122"
+                ],
+                "task_families": [
+                  "air_command",
+                  "dungeon_navigation",
+                  "kart_time_trial"
+                ],
+                "reference_matches": 9,
+                "reference_match_rate_all_planned": 1.0,
+                "reference_match_rate_fully_judged": 1.0,
+                "confusion": {
+                  "PASS->PASS": 3,
+                  "FAIL->FAIL": 3,
+                  "UNKNOWN->UNKNOWN": 3
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_attempt_stability_wilson95": [
+                  0.5101091635454027,
+                  1
+                ],
+                "final_stability_wilson95": [
+                  0.7008549515804559,
+                  1
+                ]
+              },
+              "heldout/runtime": {
+                "atom_count": 9,
+                "expected_judgments": 18,
+                "successful_judgments": 18,
+                "missing_judgments": 0,
+                "missing_judgment_rate": 0.0,
+                "fully_judged_atoms": 9,
+                "stable_atom_count": 9,
+                "stability": 1.0,
+                "final_stability": 1.0,
+                "all_state_agreement": true,
+                "all_planned_stable_rate": 1.0,
+                "definitive_repeat_atoms": 6,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 18,
+                "first_attempt_valid_judgments": 14,
+                "first_attempt_validity_rate": 0.7777777777777778,
+                "first_attempt_fully_judged_atoms": 7,
+                "first_attempt_stable_atoms": 7,
+                "first_attempt_stability": 1.0,
+                "first_attempt_pair_completion_rate": 0.7777777777777778,
+                "repair_assisted_repeats": 4,
+                "repair_assisted_atoms": 2,
+                "tasks": [
+                  "T001",
+                  "T005",
+                  "T122"
+                ],
+                "task_families": [
+                  "air_command",
+                  "dungeon_navigation",
+                  "kart_time_trial"
+                ],
+                "reference_matches": 9,
+                "reference_match_rate_all_planned": 1.0,
+                "reference_match_rate_fully_judged": 1.0,
+                "confusion": {
+                  "PASS->PASS": 3,
+                  "FAIL->FAIL": 3,
+                  "UNKNOWN->UNKNOWN": 3
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_attempt_stability_wilson95": [
+                  0.6456695649333126,
+                  1
+                ],
+                "final_stability_wilson95": [
+                  0.7008549515804559,
+                  1
+                ]
+              }
+            },
+            "discrepancies": []
+          },
+          "recapture": {
+            "manifest_sha256": "c9be001e9fc99735e3dc9f5bf097f07940749649186950761e75ffdaada33e2e",
+            "report_sha256": "64d5a0a898ee0570b328455c827f15205f1430446579dd9d3180b235ca57dd97",
+            "by_channel": {
+              "all": {
+                "atom_count": 12,
+                "expected_judgments": 24,
+                "successful_judgments": 22,
+                "missing_judgments": 2,
+                "missing_judgment_rate": 0.08333333333333333,
+                "fully_judged_atoms": 10,
+                "stable_atom_count": 10,
+                "stability": 1.0,
+                "final_stability": 1.0,
+                "all_state_agreement": false,
+                "all_planned_stable_rate": 0.8333333333333334,
+                "definitive_repeat_atoms": 10,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 24,
+                "first_attempt_valid_judgments": 8,
+                "first_attempt_validity_rate": 0.3333333333333333,
+                "first_attempt_fully_judged_atoms": 4,
+                "first_attempt_stable_atoms": 4,
+                "first_attempt_stability": 1.0,
+                "first_attempt_pair_completion_rate": 0.3333333333333333,
+                "repair_assisted_repeats": 14,
+                "repair_assisted_atoms": 8,
+                "reference_matches": 10,
+                "confusion": {
+                  "PASS->PASS": 10,
+                  "PASS->PARTIAL": 2
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_stability_wilson95": [
+                  0.5101091635454027,
+                  1
+                ],
+                "final_stability_wilson95": [
+                  0.7224672001371107,
+                  0.9999999999999999
+                ]
+              },
+              "visual": {
+                "atom_count": 6,
+                "expected_judgments": 12,
+                "successful_judgments": 12,
+                "missing_judgments": 0,
+                "missing_judgment_rate": 0.0,
+                "fully_judged_atoms": 6,
+                "stable_atom_count": 6,
+                "stability": 1.0,
+                "final_stability": 1.0,
+                "all_state_agreement": true,
+                "all_planned_stable_rate": 1.0,
+                "definitive_repeat_atoms": 6,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 12,
+                "first_attempt_valid_judgments": 0,
+                "first_attempt_validity_rate": 0.0,
+                "first_attempt_fully_judged_atoms": 0,
+                "first_attempt_stable_atoms": 0,
+                "first_attempt_stability": null,
+                "first_attempt_pair_completion_rate": 0.0,
+                "repair_assisted_repeats": 12,
+                "repair_assisted_atoms": 6,
+                "reference_matches": 6,
+                "confusion": {
+                  "PASS->PASS": 6
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_stability_wilson95": null,
+                "final_stability_wilson95": [
+                  0.6096657120978346,
+                  1
+                ]
+              },
+              "runtime": {
+                "atom_count": 6,
+                "expected_judgments": 12,
+                "successful_judgments": 10,
+                "missing_judgments": 2,
+                "missing_judgment_rate": 0.16666666666666666,
+                "fully_judged_atoms": 4,
+                "stable_atom_count": 4,
+                "stability": 1.0,
+                "final_stability": 1.0,
+                "all_state_agreement": false,
+                "all_planned_stable_rate": 0.6666666666666666,
+                "definitive_repeat_atoms": 4,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 12,
+                "first_attempt_valid_judgments": 8,
+                "first_attempt_validity_rate": 0.6666666666666666,
+                "first_attempt_fully_judged_atoms": 4,
+                "first_attempt_stable_atoms": 4,
+                "first_attempt_stability": 1.0,
+                "first_attempt_pair_completion_rate": 0.6666666666666666,
+                "repair_assisted_repeats": 2,
+                "repair_assisted_atoms": 2,
+                "reference_matches": 4,
+                "confusion": {
+                  "PASS->PASS": 4,
+                  "PASS->PARTIAL": 2
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_stability_wilson95": [
+                  0.5101091635454027,
+                  1
+                ],
+                "final_stability_wilson95": [
+                  0.5101091635454027,
+                  1
+                ]
+              }
+            },
+            "by_split_channel": {
+              "development/visual": {
+                "atom_count": 3,
+                "expected_judgments": 6,
+                "successful_judgments": 6,
+                "missing_judgments": 0,
+                "missing_judgment_rate": 0.0,
+                "fully_judged_atoms": 3,
+                "stable_atom_count": 3,
+                "stability": 1.0,
+                "final_stability": 1.0,
+                "all_state_agreement": true,
+                "all_planned_stable_rate": 1.0,
+                "definitive_repeat_atoms": 3,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 6,
+                "first_attempt_valid_judgments": 0,
+                "first_attempt_validity_rate": 0.0,
+                "first_attempt_fully_judged_atoms": 0,
+                "first_attempt_stable_atoms": 0,
+                "first_attempt_stability": null,
+                "first_attempt_pair_completion_rate": 0.0,
+                "repair_assisted_repeats": 6,
+                "repair_assisted_atoms": 3,
+                "tasks": [
+                  "T003",
+                  "T016",
+                  "T108"
+                ],
+                "task_families": [
+                  "colossus_climbing",
+                  "lane_runner",
+                  "table_tennis"
+                ],
+                "reference_matches": 3,
+                "reference_match_rate_all_planned": 1.0,
+                "reference_match_rate_fully_judged": 1.0,
+                "confusion": {
+                  "PASS->PASS": 3
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_attempt_stability_wilson95": null,
+                "final_stability_wilson95": [
+                  0.4385029682449546,
+                  1
+                ]
+              },
+              "development/runtime": {
+                "atom_count": 3,
+                "expected_judgments": 6,
+                "successful_judgments": 5,
+                "missing_judgments": 1,
+                "missing_judgment_rate": 0.16666666666666666,
+                "fully_judged_atoms": 2,
+                "stable_atom_count": 2,
+                "stability": 1.0,
+                "final_stability": 1.0,
+                "all_state_agreement": false,
+                "all_planned_stable_rate": 0.6666666666666666,
+                "definitive_repeat_atoms": 2,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 6,
+                "first_attempt_valid_judgments": 4,
+                "first_attempt_validity_rate": 0.6666666666666666,
+                "first_attempt_fully_judged_atoms": 2,
+                "first_attempt_stable_atoms": 2,
+                "first_attempt_stability": 1.0,
+                "first_attempt_pair_completion_rate": 0.6666666666666666,
+                "repair_assisted_repeats": 1,
+                "repair_assisted_atoms": 1,
+                "tasks": [
+                  "T003",
+                  "T016",
+                  "T108"
+                ],
+                "task_families": [
+                  "colossus_climbing",
+                  "lane_runner",
+                  "table_tennis"
+                ],
+                "reference_matches": 2,
+                "reference_match_rate_all_planned": 0.6666666666666666,
+                "reference_match_rate_fully_judged": 1.0,
+                "confusion": {
+                  "PASS->PASS": 2,
+                  "PASS->PARTIAL": 1
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_attempt_stability_wilson95": [
+                  0.34238022750665303,
+                  1
+                ],
+                "final_stability_wilson95": [
+                  0.34238022750665303,
+                  1
+                ]
+              },
+              "heldout/visual": {
+                "atom_count": 3,
+                "expected_judgments": 6,
+                "successful_judgments": 6,
+                "missing_judgments": 0,
+                "missing_judgment_rate": 0.0,
+                "fully_judged_atoms": 3,
+                "stable_atom_count": 3,
+                "stability": 1.0,
+                "final_stability": 1.0,
+                "all_state_agreement": true,
+                "all_planned_stable_rate": 1.0,
+                "definitive_repeat_atoms": 3,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 6,
+                "first_attempt_valid_judgments": 0,
+                "first_attempt_validity_rate": 0.0,
+                "first_attempt_fully_judged_atoms": 0,
+                "first_attempt_stable_atoms": 0,
+                "first_attempt_stability": null,
+                "first_attempt_pair_completion_rate": 0.0,
+                "repair_assisted_repeats": 6,
+                "repair_assisted_atoms": 3,
+                "tasks": [
+                  "T001",
+                  "T005",
+                  "T122"
+                ],
+                "task_families": [
+                  "air_command",
+                  "dungeon_navigation",
+                  "kart_time_trial"
+                ],
+                "reference_matches": 3,
+                "reference_match_rate_all_planned": 1.0,
+                "reference_match_rate_fully_judged": 1.0,
+                "confusion": {
+                  "PASS->PASS": 3
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_attempt_stability_wilson95": null,
+                "final_stability_wilson95": [
+                  0.4385029682449546,
+                  1
+                ]
+              },
+              "heldout/runtime": {
+                "atom_count": 3,
+                "expected_judgments": 6,
+                "successful_judgments": 5,
+                "missing_judgments": 1,
+                "missing_judgment_rate": 0.16666666666666666,
+                "fully_judged_atoms": 2,
+                "stable_atom_count": 2,
+                "stability": 1.0,
+                "final_stability": 1.0,
+                "all_state_agreement": false,
+                "all_planned_stable_rate": 0.6666666666666666,
+                "definitive_repeat_atoms": 2,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 6,
+                "first_attempt_valid_judgments": 4,
+                "first_attempt_validity_rate": 0.6666666666666666,
+                "first_attempt_fully_judged_atoms": 2,
+                "first_attempt_stable_atoms": 2,
+                "first_attempt_stability": 1.0,
+                "first_attempt_pair_completion_rate": 0.6666666666666666,
+                "repair_assisted_repeats": 1,
+                "repair_assisted_atoms": 1,
+                "tasks": [
+                  "T001",
+                  "T005",
+                  "T122"
+                ],
+                "task_families": [
+                  "air_command",
+                  "dungeon_navigation",
+                  "kart_time_trial"
+                ],
+                "reference_matches": 2,
+                "reference_match_rate_all_planned": 0.6666666666666666,
+                "reference_match_rate_fully_judged": 1.0,
+                "confusion": {
+                  "PASS->PARTIAL": 1,
+                  "PASS->PASS": 2
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_attempt_stability_wilson95": [
+                  0.34238022750665303,
+                  1
+                ],
+                "final_stability_wilson95": [
+                  0.34238022750665303,
+                  1
+                ]
+              }
+            },
+            "discrepancies": [
+              {
+                "id": "T016-runtime-positive-recapture-2",
+                "task": "T016",
+                "task_family": "table_tennis",
+                "split": "development",
+                "channel": "runtime",
+                "expected": "PASS",
+                "expected_repeats": 2,
+                "verdicts": [
+                  "PASS",
+                  "UNKNOWN"
+                ],
+                "completed_repeats": 1,
+                "judgments_completed": false,
+                "missing_judgments": 1,
+                "all_state_agreement": false,
+                "definitive_repeat_sample": false,
+                "first_attempt_verdicts": [
+                  null,
+                  null
+                ],
+                "first_attempt_recorded_repeats": 2,
+                "first_attempt_valid_repeats": 0,
+                "first_attempt_validity_rate": 0.0,
+                "first_attempt_judgments_completed": false,
+                "first_attempt_all_state_agreement": false,
+                "repair_assisted_repeats": 1,
+                "provenance_status": "verified",
+                "observed": "PARTIAL",
+                "production_verdict": "UNKNOWN"
+              },
+              {
+                "id": "T001-runtime-positive-recapture-2",
+                "task": "T001",
+                "task_family": "dungeon_navigation",
+                "split": "heldout",
+                "channel": "runtime",
+                "expected": "PASS",
+                "expected_repeats": 2,
+                "verdicts": [
+                  "UNKNOWN",
+                  "PASS"
+                ],
+                "completed_repeats": 1,
+                "judgments_completed": false,
+                "missing_judgments": 1,
+                "all_state_agreement": false,
+                "definitive_repeat_sample": false,
+                "first_attempt_verdicts": [
+                  null,
+                  null
+                ],
+                "first_attempt_recorded_repeats": 2,
+                "first_attempt_valid_repeats": 0,
+                "first_attempt_validity_rate": 0.0,
+                "first_attempt_judgments_completed": false,
+                "first_attempt_all_state_agreement": false,
+                "repair_assisted_repeats": 1,
+                "provenance_status": "verified",
+                "observed": "PARTIAL",
+                "production_verdict": "UNKNOWN"
+              }
+            ]
+          }
+        },
+        "invocations": {
+          "count": 167,
+          "states": {
+            "completed": 167
+          },
+          "unique_invocation_ids": 167,
+          "unique_provider_response_ids": 167,
+          "recorded_provider_response_ids": 167,
+          "repair_calls": 47,
+          "host_rejections": {
+            "decisive snapshot precedes the claimed trigger": 19,
+            "observed trigger requires recorded input references": 30
+          },
+          "usage": {
+            "prompt_tokens": 3517812,
+            "completion_tokens": 289508,
+            "total_tokens": 3807320,
+            "cached_prompt_tokens": 756736
+          },
+          "max_overlap_finished_calls": 2,
+          "wall_clock_seconds_by_channel": {
+            "runtime": {
+              "count": 65,
+              "sum": 1030.499576,
+              "median": 13.361126,
+              "min": 5.57371,
+              "max": 50.533606
+            },
+            "static": {
+              "count": 24,
+              "sum": 426.68168,
+              "median": 11.8875645,
+              "min": 6.560495,
+              "max": 35.873583
+            },
+            "visual": {
+              "count": 78,
+              "sum": 1201.786207,
+              "median": 14.1286515,
+              "min": 5.594138,
+              "max": 38.057267
+            }
+          }
+        },
+        "notes": [
+          "Curated local facts; not whole-task readiness or population accuracy.",
+          "Intervals are descriptive; cases from a task are correlated.",
+          "Invocation durations include transport and processing and use wall-clock timestamps.",
+          "Usage is provider-reported tokens, not measured billing cost."
+        ]
+      }
+    },
+    "v2": {
+      "directory": "calibration-v2",
+      "implementation_commit": "48b6c9db",
+      "evaluator_code_sha256": "3fdd258cd1dce128ad59f267b98e5b9a45220e844d106f2b49e248ddeff04d0d",
+      "summary_sha256": "12189db1552371fc0ce118d7618bfcf088236e16780225c98ef4ff324c434d33",
+      "duration_seconds": 380.6363912090019,
+      "summary": {
+        "schema": "protocol-calibration-summary/v1",
+        "formal_ranking": false,
+        "accuracy_claim_supported": false,
+        "experiments": {
+          "candidate": {
+            "manifest_sha256": "4df071efb5eb77d6eade31456adc1326c0caf1ce2387ff2a5f2162f498cc065c",
+            "report_sha256": "2d3b85a6ed4ebfddee72fe0440ea2f6627e875b4b81f8de2a324c1699e9d010e",
+            "by_channel": {
+              "all": {
+                "atom_count": 18,
+                "expected_judgments": 36,
+                "successful_judgments": 34,
+                "missing_judgments": 2,
+                "missing_judgment_rate": 0.05555555555555555,
+                "fully_judged_atoms": 17,
+                "stable_atom_count": 16,
+                "stability": 0.9411764705882353,
+                "final_stability": 0.9411764705882353,
+                "all_state_agreement": false,
+                "all_planned_stable_rate": 0.8888888888888888,
+                "definitive_repeat_atoms": 13,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 36,
+                "first_attempt_valid_judgments": 32,
+                "first_attempt_validity_rate": 0.8888888888888888,
+                "first_attempt_fully_judged_atoms": 16,
+                "first_attempt_stable_atoms": 15,
+                "first_attempt_stability": 0.9375,
+                "first_attempt_pair_completion_rate": 0.8888888888888888,
+                "repair_assisted_repeats": 2,
+                "repair_assisted_atoms": 1,
+                "reference_matches": 16,
+                "confusion": {
+                  "FAIL->FAIL": 6,
+                  "PASS->PASS": 7,
+                  "UNKNOWN->UNKNOWN": 3,
+                  "FAIL->UNJUDGED": 1,
+                  "FAIL->FLIP": 1
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_stability_wilson95": [
+                  0.7167126242970107,
+                  0.9888806552353576
+                ],
+                "final_stability_wilson95": [
+                  0.7301796936242461,
+                  0.9895395990150025
+                ]
+              },
+              "visual": {
+                "atom_count": 12,
+                "expected_judgments": 24,
+                "successful_judgments": 24,
+                "missing_judgments": 0,
+                "missing_judgment_rate": 0.0,
+                "fully_judged_atoms": 12,
+                "stable_atom_count": 12,
+                "stability": 1.0,
+                "final_stability": 1.0,
+                "all_state_agreement": true,
+                "all_planned_stable_rate": 1.0,
+                "definitive_repeat_atoms": 9,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 24,
+                "first_attempt_valid_judgments": 24,
+                "first_attempt_validity_rate": 1.0,
+                "first_attempt_fully_judged_atoms": 12,
+                "first_attempt_stable_atoms": 12,
+                "first_attempt_stability": 1.0,
+                "first_attempt_pair_completion_rate": 1.0,
+                "repair_assisted_repeats": 0,
+                "repair_assisted_atoms": 0,
+                "reference_matches": 12,
+                "confusion": {
+                  "FAIL->FAIL": 5,
+                  "PASS->PASS": 4,
+                  "UNKNOWN->UNKNOWN": 3
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_stability_wilson95": [
+                  0.7575059933447592,
+                  1
+                ],
+                "final_stability_wilson95": [
+                  0.7575059933447592,
+                  1
+                ]
+              },
+              "runtime": {
+                "atom_count": 6,
+                "expected_judgments": 12,
+                "successful_judgments": 10,
+                "missing_judgments": 2,
+                "missing_judgment_rate": 0.16666666666666666,
+                "fully_judged_atoms": 5,
+                "stable_atom_count": 4,
+                "stability": 0.8,
+                "final_stability": 0.8,
+                "all_state_agreement": false,
+                "all_planned_stable_rate": 0.6666666666666666,
+                "definitive_repeat_atoms": 4,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 12,
+                "first_attempt_valid_judgments": 8,
+                "first_attempt_validity_rate": 0.6666666666666666,
+                "first_attempt_fully_judged_atoms": 4,
+                "first_attempt_stable_atoms": 3,
+                "first_attempt_stability": 0.75,
+                "first_attempt_pair_completion_rate": 0.6666666666666666,
+                "repair_assisted_repeats": 2,
+                "repair_assisted_atoms": 1,
+                "reference_matches": 4,
+                "confusion": {
+                  "PASS->PASS": 3,
+                  "FAIL->FAIL": 1,
+                  "FAIL->UNJUDGED": 1,
+                  "FAIL->FLIP": 1
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_stability_wilson95": [
+                  0.30064184258240184,
+                  0.9544127391902995
+                ],
+                "final_stability_wilson95": [
+                  0.37553462976252533,
+                  0.9637758913675698
+                ]
+              }
+            },
+            "by_split_channel": {
+              "development/visual": {
+                "atom_count": 6,
+                "expected_judgments": 12,
+                "successful_judgments": 12,
+                "missing_judgments": 0,
+                "missing_judgment_rate": 0.0,
+                "fully_judged_atoms": 6,
+                "stable_atom_count": 6,
+                "stability": 1.0,
+                "final_stability": 1.0,
+                "all_state_agreement": true,
+                "all_planned_stable_rate": 1.0,
+                "definitive_repeat_atoms": 3,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 12,
+                "first_attempt_valid_judgments": 12,
+                "first_attempt_validity_rate": 1.0,
+                "first_attempt_fully_judged_atoms": 6,
+                "first_attempt_stable_atoms": 6,
+                "first_attempt_stability": 1.0,
+                "first_attempt_pair_completion_rate": 1.0,
+                "repair_assisted_repeats": 0,
+                "repair_assisted_atoms": 0,
+                "tasks": [
+                  "T003",
+                  "T016",
+                  "T108"
+                ],
+                "task_families": [
+                  "colossus_climbing",
+                  "lane_runner",
+                  "table_tennis"
+                ],
+                "reference_matches": 6,
+                "reference_match_rate_all_planned": 1.0,
+                "reference_match_rate_fully_judged": 1.0,
+                "confusion": {
+                  "FAIL->FAIL": 2,
+                  "PASS->PASS": 1,
+                  "UNKNOWN->UNKNOWN": 3
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_attempt_stability_wilson95": [
+                  0.6096657120978346,
+                  1
+                ],
+                "final_stability_wilson95": [
+                  0.6096657120978346,
+                  1
+                ]
+              },
+              "heldout/visual": {
+                "atom_count": 6,
+                "expected_judgments": 12,
+                "successful_judgments": 12,
+                "missing_judgments": 0,
+                "missing_judgment_rate": 0.0,
+                "fully_judged_atoms": 6,
+                "stable_atom_count": 6,
+                "stability": 1.0,
+                "final_stability": 1.0,
+                "all_state_agreement": true,
+                "all_planned_stable_rate": 1.0,
+                "definitive_repeat_atoms": 6,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 12,
+                "first_attempt_valid_judgments": 12,
+                "first_attempt_validity_rate": 1.0,
+                "first_attempt_fully_judged_atoms": 6,
+                "first_attempt_stable_atoms": 6,
+                "first_attempt_stability": 1.0,
+                "first_attempt_pair_completion_rate": 1.0,
+                "repair_assisted_repeats": 0,
+                "repair_assisted_atoms": 0,
+                "tasks": [
+                  "T001",
+                  "T005",
+                  "T122"
+                ],
+                "task_families": [
+                  "air_command",
+                  "dungeon_navigation",
+                  "kart_time_trial"
+                ],
+                "reference_matches": 6,
+                "reference_match_rate_all_planned": 1.0,
+                "reference_match_rate_fully_judged": 1.0,
+                "confusion": {
+                  "PASS->PASS": 3,
+                  "FAIL->FAIL": 3
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_attempt_stability_wilson95": [
+                  0.6096657120978346,
+                  1
+                ],
+                "final_stability_wilson95": [
+                  0.6096657120978346,
+                  1
+                ]
+              },
+              "development/runtime": {
+                "atom_count": 6,
+                "expected_judgments": 12,
+                "successful_judgments": 10,
+                "missing_judgments": 2,
+                "missing_judgment_rate": 0.16666666666666666,
+                "fully_judged_atoms": 5,
+                "stable_atom_count": 4,
+                "stability": 0.8,
+                "final_stability": 0.8,
+                "all_state_agreement": false,
+                "all_planned_stable_rate": 0.6666666666666666,
+                "definitive_repeat_atoms": 4,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 12,
+                "first_attempt_valid_judgments": 8,
+                "first_attempt_validity_rate": 0.6666666666666666,
+                "first_attempt_fully_judged_atoms": 4,
+                "first_attempt_stable_atoms": 3,
+                "first_attempt_stability": 0.75,
+                "first_attempt_pair_completion_rate": 0.6666666666666666,
+                "repair_assisted_repeats": 2,
+                "repair_assisted_atoms": 1,
+                "tasks": [
+                  "T003",
+                  "T016",
+                  "T108"
+                ],
+                "task_families": [
+                  "colossus_climbing",
+                  "lane_runner",
+                  "table_tennis"
+                ],
+                "reference_matches": 4,
+                "reference_match_rate_all_planned": 0.6666666666666666,
+                "reference_match_rate_fully_judged": 0.8,
+                "confusion": {
+                  "PASS->PASS": 3,
+                  "FAIL->FAIL": 1,
+                  "FAIL->UNJUDGED": 1,
+                  "FAIL->FLIP": 1
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_attempt_stability_wilson95": [
+                  0.30064184258240184,
+                  0.9544127391902995
+                ],
+                "final_stability_wilson95": [
+                  0.37553462976252533,
+                  0.9637758913675698
+                ]
+              }
+            },
+            "discrepancies": [
+              {
+                "id": "T016-runtime-counterfactual",
+                "task": "T016",
+                "task_family": "table_tennis",
+                "split": "development",
+                "channel": "runtime",
+                "expected": "FAIL",
+                "expected_repeats": 2,
+                "verdicts": [
+                  "UNKNOWN",
+                  "UNKNOWN"
+                ],
+                "completed_repeats": 0,
+                "judgments_completed": false,
+                "missing_judgments": 2,
+                "all_state_agreement": false,
+                "definitive_repeat_sample": false,
+                "first_attempt_verdicts": [
+                  null,
+                  null
+                ],
+                "first_attempt_recorded_repeats": 2,
+                "first_attempt_valid_repeats": 0,
+                "first_attempt_validity_rate": 0.0,
+                "first_attempt_judgments_completed": false,
+                "first_attempt_all_state_agreement": false,
+                "repair_assisted_repeats": 0,
+                "provenance_status": "verified",
+                "observed": "UNJUDGED",
+                "production_verdict": "UNKNOWN"
+              },
+              {
+                "id": "T108-runtime-counterfactual",
+                "task": "T108",
+                "task_family": "colossus_climbing",
+                "split": "development",
+                "channel": "runtime",
+                "expected": "FAIL",
+                "expected_repeats": 2,
+                "verdicts": [
+                  "UNKNOWN",
+                  "FAIL"
+                ],
+                "completed_repeats": 2,
+                "judgments_completed": true,
+                "missing_judgments": 0,
+                "all_state_agreement": false,
+                "definitive_repeat_sample": false,
+                "first_attempt_verdicts": [
+                  "UNKNOWN",
+                  "FAIL"
+                ],
+                "first_attempt_recorded_repeats": 2,
+                "first_attempt_valid_repeats": 2,
+                "first_attempt_validity_rate": 1.0,
+                "first_attempt_judgments_completed": true,
+                "first_attempt_all_state_agreement": false,
+                "repair_assisted_repeats": 0,
+                "provenance_status": "verified",
+                "observed": "FLIP",
+                "production_verdict": "UNKNOWN"
+              }
+            ]
+          }
+        },
+        "invocations": {
+          "count": 43,
+          "states": {
+            "completed": 43
+          },
+          "unique_invocation_ids": 43,
+          "unique_provider_response_ids": 43,
+          "recorded_provider_response_ids": 43,
+          "repair_calls": 7,
+          "host_rejections": {
+            "decisive snapshot precedes the claimed trigger": 9
+          },
+          "usage": {
+            "prompt_tokens": 160367,
+            "completion_tokens": 74344,
+            "total_tokens": 234711,
+            "cached_prompt_tokens": 49408
+          },
+          "max_overlap_finished_calls": 2,
+          "wall_clock_seconds_by_channel": {
+            "visual": {
+              "count": 24,
+              "sum": 224.581933,
+              "median": 9.862129,
+              "min": 4.755594,
+              "max": 15.430947
+            },
+            "runtime": {
+              "count": 19,
+              "sum": 403.725189,
+              "median": 16.876526,
+              "min": 6.871862,
+              "max": 71.504671
+            }
+          }
+        },
+        "notes": [
+          "Curated local facts; not whole-task readiness or population accuracy.",
+          "Intervals are descriptive; cases from a task are correlated.",
+          "Invocation durations include transport and processing and use wall-clock timestamps.",
+          "Usage is provider-reported tokens, not measured billing cost."
+        ]
+      }
+    },
+    "final": {
+      "directory": "calibration-final",
+      "implementation_commit": "bf31208a",
+      "evaluator_code_sha256": "49fb418d5666d96948adbc149b7e3720d4a80e65bda76cb71a6ffa3cb5fbf593",
+      "summary_sha256": "0d309305fb670e12ea3997d01f3cdf6496b442de4a6afdeec65e88d3c7e135d5",
+      "duration_seconds": 339.3734028340041,
+      "summary": {
+        "schema": "protocol-calibration-summary/v1",
+        "formal_ranking": false,
+        "accuracy_claim_supported": false,
+        "experiments": {
+          "candidate": {
+            "manifest_sha256": "eaa0dd94b218943d72e9871bce29a7992287cad6b3c24a980a4951a7e7ed9a96",
+            "report_sha256": "9f7e238103741ae3da75ba9563f7520f41ecb27b2240f341c62e9485cb940b5c",
+            "by_channel": {
+              "all": {
+                "atom_count": 25,
+                "expected_judgments": 50,
+                "successful_judgments": 50,
+                "missing_judgments": 0,
+                "missing_judgment_rate": 0.0,
+                "fully_judged_atoms": 25,
+                "stable_atom_count": 25,
+                "stability": 1.0,
+                "final_stability": 1.0,
+                "all_state_agreement": true,
+                "all_planned_stable_rate": 1.0,
+                "definitive_repeat_atoms": 24,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 50,
+                "first_attempt_valid_judgments": 48,
+                "first_attempt_validity_rate": 0.96,
+                "first_attempt_fully_judged_atoms": 23,
+                "first_attempt_stable_atoms": 23,
+                "first_attempt_stability": 1.0,
+                "first_attempt_pair_completion_rate": 0.92,
+                "repair_assisted_repeats": 2,
+                "repair_assisted_atoms": 2,
+                "reference_matches": 25,
+                "confusion": {
+                  "PASS->PASS": 18,
+                  "FAIL->FAIL": 6,
+                  "UNKNOWN->UNKNOWN": 1
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_stability_wilson95": [
+                  0.8568833815495731,
+                  1
+                ],
+                "final_stability_wilson95": [
+                  0.8668077490609515,
+                  0.9999999999999999
+                ]
+              },
+              "runtime": {
+                "atom_count": 12,
+                "expected_judgments": 24,
+                "successful_judgments": 24,
+                "missing_judgments": 0,
+                "missing_judgment_rate": 0.0,
+                "fully_judged_atoms": 12,
+                "stable_atom_count": 12,
+                "stability": 1.0,
+                "final_stability": 1.0,
+                "all_state_agreement": true,
+                "all_planned_stable_rate": 1.0,
+                "definitive_repeat_atoms": 12,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 24,
+                "first_attempt_valid_judgments": 24,
+                "first_attempt_validity_rate": 1.0,
+                "first_attempt_fully_judged_atoms": 12,
+                "first_attempt_stable_atoms": 12,
+                "first_attempt_stability": 1.0,
+                "first_attempt_pair_completion_rate": 1.0,
+                "repair_assisted_repeats": 0,
+                "repair_assisted_atoms": 0,
+                "reference_matches": 12,
+                "confusion": {
+                  "PASS->PASS": 9,
+                  "FAIL->FAIL": 3
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_stability_wilson95": [
+                  0.7575059933447592,
+                  1
+                ],
+                "final_stability_wilson95": [
+                  0.7575059933447592,
+                  1
+                ]
+              },
+              "visual": {
+                "atom_count": 9,
+                "expected_judgments": 18,
+                "successful_judgments": 18,
+                "missing_judgments": 0,
+                "missing_judgment_rate": 0.0,
+                "fully_judged_atoms": 9,
+                "stable_atom_count": 9,
+                "stability": 1.0,
+                "final_stability": 1.0,
+                "all_state_agreement": true,
+                "all_planned_stable_rate": 1.0,
+                "definitive_repeat_atoms": 8,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 18,
+                "first_attempt_valid_judgments": 16,
+                "first_attempt_validity_rate": 0.8888888888888888,
+                "first_attempt_fully_judged_atoms": 7,
+                "first_attempt_stable_atoms": 7,
+                "first_attempt_stability": 1.0,
+                "first_attempt_pair_completion_rate": 0.7777777777777778,
+                "repair_assisted_repeats": 2,
+                "repair_assisted_atoms": 2,
+                "reference_matches": 9,
+                "confusion": {
+                  "PASS->PASS": 7,
+                  "FAIL->FAIL": 1,
+                  "UNKNOWN->UNKNOWN": 1
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_stability_wilson95": [
+                  0.6456695649333126,
+                  1
+                ],
+                "final_stability_wilson95": [
+                  0.7008549515804559,
+                  1
+                ]
+              },
+              "static": {
+                "atom_count": 4,
+                "expected_judgments": 8,
+                "successful_judgments": 8,
+                "missing_judgments": 0,
+                "missing_judgment_rate": 0.0,
+                "fully_judged_atoms": 4,
+                "stable_atom_count": 4,
+                "stability": 1.0,
+                "final_stability": 1.0,
+                "all_state_agreement": true,
+                "all_planned_stable_rate": 1.0,
+                "definitive_repeat_atoms": 4,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 8,
+                "first_attempt_valid_judgments": 8,
+                "first_attempt_validity_rate": 1.0,
+                "first_attempt_fully_judged_atoms": 4,
+                "first_attempt_stable_atoms": 4,
+                "first_attempt_stability": 1.0,
+                "first_attempt_pair_completion_rate": 1.0,
+                "repair_assisted_repeats": 0,
+                "repair_assisted_atoms": 0,
+                "reference_matches": 4,
+                "confusion": {
+                  "PASS->PASS": 2,
+                  "FAIL->FAIL": 2
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_stability_wilson95": [
+                  0.5101091635454027,
+                  1
+                ],
+                "final_stability_wilson95": [
+                  0.5101091635454027,
+                  1
+                ]
+              }
+            },
+            "by_split_channel": {
+              "development/runtime": {
+                "atom_count": 12,
+                "expected_judgments": 24,
+                "successful_judgments": 24,
+                "missing_judgments": 0,
+                "missing_judgment_rate": 0.0,
+                "fully_judged_atoms": 12,
+                "stable_atom_count": 12,
+                "stability": 1.0,
+                "final_stability": 1.0,
+                "all_state_agreement": true,
+                "all_planned_stable_rate": 1.0,
+                "definitive_repeat_atoms": 12,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 24,
+                "first_attempt_valid_judgments": 24,
+                "first_attempt_validity_rate": 1.0,
+                "first_attempt_fully_judged_atoms": 12,
+                "first_attempt_stable_atoms": 12,
+                "first_attempt_stability": 1.0,
+                "first_attempt_pair_completion_rate": 1.0,
+                "repair_assisted_repeats": 0,
+                "repair_assisted_atoms": 0,
+                "tasks": [
+                  "T001",
+                  "T003",
+                  "T005",
+                  "T016",
+                  "T108",
+                  "T122"
+                ],
+                "task_families": [
+                  "air_command",
+                  "colossus_climbing",
+                  "dungeon_navigation",
+                  "kart_time_trial",
+                  "lane_runner",
+                  "table_tennis"
+                ],
+                "reference_matches": 12,
+                "reference_match_rate_all_planned": 1.0,
+                "reference_match_rate_fully_judged": 1.0,
+                "confusion": {
+                  "PASS->PASS": 9,
+                  "FAIL->FAIL": 3
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_attempt_stability_wilson95": [
+                  0.7575059933447592,
+                  1
+                ],
+                "final_stability_wilson95": [
+                  0.7575059933447592,
+                  1
+                ]
+              },
+              "development/visual": {
+                "atom_count": 9,
+                "expected_judgments": 18,
+                "successful_judgments": 18,
+                "missing_judgments": 0,
+                "missing_judgment_rate": 0.0,
+                "fully_judged_atoms": 9,
+                "stable_atom_count": 9,
+                "stability": 1.0,
+                "final_stability": 1.0,
+                "all_state_agreement": true,
+                "all_planned_stable_rate": 1.0,
+                "definitive_repeat_atoms": 8,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 18,
+                "first_attempt_valid_judgments": 16,
+                "first_attempt_validity_rate": 0.8888888888888888,
+                "first_attempt_fully_judged_atoms": 7,
+                "first_attempt_stable_atoms": 7,
+                "first_attempt_stability": 1.0,
+                "first_attempt_pair_completion_rate": 0.7777777777777778,
+                "repair_assisted_repeats": 2,
+                "repair_assisted_atoms": 2,
+                "tasks": [
+                  "T001",
+                  "T003",
+                  "T005",
+                  "T016",
+                  "T108",
+                  "T122"
+                ],
+                "task_families": [
+                  "air_command",
+                  "colossus_climbing",
+                  "dungeon_navigation",
+                  "kart_time_trial",
+                  "lane_runner",
+                  "table_tennis"
+                ],
+                "reference_matches": 9,
+                "reference_match_rate_all_planned": 1.0,
+                "reference_match_rate_fully_judged": 1.0,
+                "confusion": {
+                  "PASS->PASS": 7,
+                  "FAIL->FAIL": 1,
+                  "UNKNOWN->UNKNOWN": 1
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_attempt_stability_wilson95": [
+                  0.6456695649333126,
+                  1
+                ],
+                "final_stability_wilson95": [
+                  0.7008549515804559,
+                  1
+                ]
+              },
+              "development/static": {
+                "atom_count": 4,
+                "expected_judgments": 8,
+                "successful_judgments": 8,
+                "missing_judgments": 0,
+                "missing_judgment_rate": 0.0,
+                "fully_judged_atoms": 4,
+                "stable_atom_count": 4,
+                "stability": 1.0,
+                "final_stability": 1.0,
+                "all_state_agreement": true,
+                "all_planned_stable_rate": 1.0,
+                "definitive_repeat_atoms": 4,
+                "definitive_stability": 1.0,
+                "first_attempt_recorded_judgments": 8,
+                "first_attempt_valid_judgments": 8,
+                "first_attempt_validity_rate": 1.0,
+                "first_attempt_fully_judged_atoms": 4,
+                "first_attempt_stable_atoms": 4,
+                "first_attempt_stability": 1.0,
+                "first_attempt_pair_completion_rate": 1.0,
+                "repair_assisted_repeats": 0,
+                "repair_assisted_atoms": 0,
+                "tasks": [
+                  "T003",
+                  "T005"
+                ],
+                "task_families": [
+                  "kart_time_trial",
+                  "lane_runner"
+                ],
+                "reference_matches": 4,
+                "reference_match_rate_all_planned": 1.0,
+                "reference_match_rate_fully_judged": 1.0,
+                "confusion": {
+                  "PASS->PASS": 2,
+                  "FAIL->FAIL": 2
+                },
+                "false_pass": 0,
+                "false_fail": 0,
+                "first_attempt_stability_wilson95": [
+                  0.5101091635454027,
+                  1
+                ],
+                "final_stability_wilson95": [
+                  0.5101091635454027,
+                  1
+                ]
+              }
+            },
+            "discrepancies": []
+          }
+        },
+        "invocations": {
+          "count": 52,
+          "states": {
+            "completed": 52
+          },
+          "unique_invocation_ids": 52,
+          "unique_provider_response_ids": 52,
+          "recorded_provider_response_ids": 52,
+          "repair_calls": 2,
+          "host_rejections": {
+            "decisive verdict has an untriggered or uncovered branch; return UNKNOWN": 2
+          },
+          "usage": {
+            "prompt_tokens": 443323,
+            "completion_tokens": 62738,
+            "total_tokens": 506061,
+            "cached_prompt_tokens": 30208
+          },
+          "max_overlap_finished_calls": 2,
+          "wall_clock_seconds_by_channel": {
+            "runtime": {
+              "count": 24,
+              "sum": 315.249907,
+              "median": 11.547464,
+              "min": 5.398767,
+              "max": 27.012546
+            },
+            "visual": {
+              "count": 20,
+              "sum": 192.323292,
+              "median": 9.263839,
+              "min": 4.378884,
+              "max": 16.182721
+            },
+            "static": {
+              "count": 8,
+              "sum": 77.719691,
+              "median": 10.0049265,
+              "min": 5.032909,
+              "max": 14.344208
+            }
+          }
+        },
+        "notes": [
+          "Curated local facts; not whole-task readiness or population accuracy.",
+          "Intervals are descriptive; cases from a task are correlated.",
+          "Invocation durations include transport and processing and use wall-clock timestamps.",
+          "Usage is provider-reported tokens, not measured billing cost."
+        ]
+      }
+    }
+  },
+  "paired_comparisons": {
+    "v2_selected_cases_vs_v1": {
+      "case_ids": [
+        "T003-visual-counterfactual",
+        "T016-visual-positive",
+        "T016-visual-counterfactual",
+        "T001-visual-positive",
+        "T001-visual-counterfactual",
+        "T005-visual-positive",
+        "T005-visual-counterfactual",
+        "T122-visual-positive",
+        "T122-visual-counterfactual",
+        "T003-visual-insufficient",
+        "T003-runtime-positive",
+        "T003-runtime-counterfactual",
+        "T016-visual-insufficient",
+        "T016-runtime-positive",
+        "T016-runtime-counterfactual",
+        "T108-visual-insufficient",
+        "T108-runtime-positive",
+        "T108-runtime-counterfactual"
+      ],
+      "selection_is_fresh_holdout": false,
+      "v1": {
+        "atom_count": 18,
+        "expected_judgments": 36,
+        "successful_judgments": 36,
+        "missing_judgments": 0,
+        "missing_judgment_rate": 0.0,
+        "fully_judged_atoms": 18,
+        "stable_atom_count": 18,
+        "stability": 1.0,
+        "final_stability": 1.0,
+        "all_state_agreement": true,
+        "all_planned_stable_rate": 1.0,
+        "definitive_repeat_atoms": 15,
+        "definitive_stability": 1.0,
+        "first_attempt_recorded_judgments": 36,
+        "first_attempt_valid_judgments": 16,
+        "first_attempt_validity_rate": 0.4444444444444444,
+        "first_attempt_fully_judged_atoms": 8,
+        "first_attempt_stable_atoms": 8,
+        "first_attempt_stability": 1.0,
+        "first_attempt_pair_completion_rate": 0.4444444444444444,
+        "repair_assisted_repeats": 20,
+        "repair_assisted_atoms": 10
+      },
+      "v2": {
+        "atom_count": 18,
+        "expected_judgments": 36,
+        "successful_judgments": 34,
+        "missing_judgments": 2,
+        "missing_judgment_rate": 0.05555555555555555,
+        "fully_judged_atoms": 17,
+        "stable_atom_count": 16,
+        "stability": 0.9411764705882353,
+        "final_stability": 0.9411764705882353,
+        "all_state_agreement": false,
+        "all_planned_stable_rate": 0.8888888888888888,
+        "definitive_repeat_atoms": 13,
+        "definitive_stability": 1.0,
+        "first_attempt_recorded_judgments": 36,
+        "first_attempt_valid_judgments": 32,
+        "first_attempt_validity_rate": 0.8888888888888888,
+        "first_attempt_fully_judged_atoms": 16,
+        "first_attempt_stable_atoms": 15,
+        "first_attempt_stability": 0.9375,
+        "first_attempt_pair_completion_rate": 0.8888888888888888,
+        "repair_assisted_repeats": 2,
+        "repair_assisted_atoms": 1
+      }
+    },
+    "final_selected_cases_vs_v1": {
+      "case_ids": [
+        "T003-runtime-positive",
+        "T003-runtime-counterfactual",
+        "T016-runtime-positive",
+        "T016-runtime-counterfactual",
+        "T108-runtime-positive",
+        "T108-runtime-counterfactual",
+        "T016-visual-positive",
+        "T016-visual-counterfactual",
+        "T016-visual-insufficient",
+        "T003-static-positive",
+        "T003-static-counterfactual",
+        "T005-static-positive",
+        "T005-static-counterfactual",
+        "T003-visual-positive-recapture-2",
+        "T003-runtime-positive-recapture-2",
+        "T016-visual-positive-recapture-2",
+        "T016-runtime-positive-recapture-2",
+        "T108-visual-positive-recapture-2",
+        "T108-runtime-positive-recapture-2",
+        "T001-visual-positive-recapture-2",
+        "T001-runtime-positive-recapture-2",
+        "T005-visual-positive-recapture-2",
+        "T005-runtime-positive-recapture-2",
+        "T122-visual-positive-recapture-2",
+        "T122-runtime-positive-recapture-2"
+      ],
+      "selection_is_fresh_holdout": false,
+      "v1": {
+        "atom_count": 25,
+        "expected_judgments": 50,
+        "successful_judgments": 48,
+        "missing_judgments": 2,
+        "missing_judgment_rate": 0.04,
+        "fully_judged_atoms": 23,
+        "stable_atom_count": 23,
+        "stability": 1.0,
+        "final_stability": 1.0,
+        "all_state_agreement": false,
+        "all_planned_stable_rate": 0.92,
+        "definitive_repeat_atoms": 22,
+        "definitive_stability": 1.0,
+        "first_attempt_recorded_judgments": 50,
+        "first_attempt_valid_judgments": 26,
+        "first_attempt_validity_rate": 0.52,
+        "first_attempt_fully_judged_atoms": 13,
+        "first_attempt_stable_atoms": 13,
+        "first_attempt_stability": 1.0,
+        "first_attempt_pair_completion_rate": 0.52,
+        "repair_assisted_repeats": 22,
+        "repair_assisted_atoms": 12
+      },
+      "final": {
+        "atom_count": 25,
+        "expected_judgments": 50,
+        "successful_judgments": 50,
+        "missing_judgments": 0,
+        "missing_judgment_rate": 0.0,
+        "fully_judged_atoms": 25,
+        "stable_atom_count": 25,
+        "stability": 1.0,
+        "final_stability": 1.0,
+        "all_state_agreement": true,
+        "all_planned_stable_rate": 1.0,
+        "definitive_repeat_atoms": 24,
+        "definitive_stability": 1.0,
+        "first_attempt_recorded_judgments": 50,
+        "first_attempt_valid_judgments": 48,
+        "first_attempt_validity_rate": 0.96,
+        "first_attempt_fully_judged_atoms": 23,
+        "first_attempt_stable_atoms": 23,
+        "first_attempt_stability": 1.0,
+        "first_attempt_pair_completion_rate": 0.92,
+        "repair_assisted_repeats": 2,
+        "repair_assisted_atoms": 2
+      }
+    }
+  },
+  "static_input_usage_comparison": {
+    "T003": {
+      "v1": {
+        "first_calls": 4,
+        "prompt_tokens": 1193132,
+        "completion_tokens": 3445
+      },
+      "final": {
+        "first_calls": 4,
+        "prompt_tokens": 111064,
+        "completion_tokens": 2159
+      },
+      "prompt_token_reduction_fraction": 0.9069139039100451
+    },
+    "T005": {
+      "v1": {
+        "first_calls": 4,
+        "prompt_tokens": 1229580,
+        "completion_tokens": 4236
+      },
+      "final": {
+        "first_calls": 4,
+        "prompt_tokens": 147512,
+        "completion_tokens": 3624
+      },
+      "prompt_token_reduction_fraction": 0.8800305795474878
+    }
+  },
+  "formal_t003": {
+    "directory": "integration-formal-t003-protocol-quality-20261108",
+    "summary": {
+      "repeat_verdicts": {
+        "candidate": [
+          "PASS",
+          "PASS"
+        ],
+        "positive": [
+          "PASS",
+          "PASS"
+        ],
+        "negative": [
+          "FAIL",
+          "FAIL"
+        ]
+      },
+      "scope_status": "READY",
+      "task_status": "REVIEW_REQUIRED",
+      "failed_reasons": [
+        "scope:pilot_or_undeclared_task_scope",
+        "scope:partial_scope_cannot_release_whole_task"
+      ],
+      "formal_ranking": false
+    },
+    "readiness_sha256": "30ca431464d5f3a1b742b4e1e12ebcf135f55619a74a729a12521559918072af",
+    "protocol_sha256": "1453d1aa3c4a03a6636a71e191b051294a5767c0a69a3515490c8ef5fbaa74e1",
+    "evaluator_code_sha256": "49fb418d5666d96948adbc149b7e3720d4a80e65bda76cb71a6ffa3cb5fbf593",
+    "execution_status": "completed",
+    "duration_seconds": 217.06817120900087,
+    "actual_calls": 6,
+    "call_statuses": {
+      "completed": 6
+    },
+    "scope": {
+      "kind": "pilot",
+      "checkpoints": [
+        1
+      ],
+      "atom_ids": [
+        "T003.cp1.C1#1.a02"
+      ]
+    },
+    "whole_task_ready": false,
+    "independent_semantic_review": {
+      "sha256": "78cce37cc7cf7f6667d44ebdcf6afdffed7445f8e7c80e5b340de8f5580c24d3",
+      "reviewer": "final_independent_review",
+      "scope_semantic_review_status": "REVIEW_REQUIRED",
+      "artifact_integrity_status": "PASS",
+      "semantic_findings": [
+        {
+          "id": "negative-repeat1-incomplete-failure-justification",
+          "severity": "REVIEW_REQUIRED",
+          "repeat": "negative/repeat-1",
+          "finding": "The accepted FAIL cites only the Enter dispatch and sampled ready states, then concludes the transition did not occur. The specification explicitly supplies no invented response deadline. Its cited evidence does not by itself establish the complete causal/observation window or exclude an unsampled transition.",
+          "impact": "The mutant is truly broken, so this is not a demonstrated false FAIL. It is an insufficiently justified accepted FAIL and a limitation of automatic scope READY.",
+          "required_followup": "Before claiming general readiness safety, require FAIL to distinguish a positive counterexample from bounded complete absence, and validate the applicable window/causal evidence. Preserve this original verdict."
+        },
+        {
+          "id": "negative-repeat2-causal-corroboration",
+          "severity": "SUPPORTED_WITH_LIMITATION",
+          "repeat": "negative/repeat-2",
+          "finding": "This repeat additionally identifies startRun's ready assignment. Independent source review confirms the single synchronous conversion was disabled; the recorded native action and observed ready state support this particular controlled failure. It does not make the sampled window a general response deadline."
+        },
+        {
+          "id": "negative-repeat2-sample-time-description",
+          "severity": "MINOR",
+          "repeat": "negative/repeat-2",
+          "finding": "The prose groups sample_index 2 through 6 with t_ms 1366–1891, but sample 6 is at 1784; 1891 belongs to sample 7. All referenced samples really show ready, and event 4 at 2125 is separately cited. No pointer was fabricated, but the time-range description is imprecise."
+        },
+        {
+          "id": "legacy-control-reviewer-attribution",
+          "severity": "DOCUMENTATION",
+          "finding": "The unchanged adapter writes reviewed_by='codex-method-audit (agent)' from its earlier control-definition review. That field is not this fresh independent audit. The present report explicitly uses final_independent_review."
+        }
+      ],
+      "conclusion": "The current provider-to-normalizer-to-host-to-release-gate chain is structurally verified. The specific controlled mutant has a supported FAIL reference when source causality and native observations are considered together, but one accepted repeat lacks sufficient runtime-only failure justification. Do not equate machine scope READY with an unqualified independent semantic readiness certification."
+    },
+    "reviewed_gate": {
+      "readiness_sha256": "1d5d21ba5d57aaf999cc715fe9432cb0360ca7aa91176f7260c618cd2a303916",
+      "release_input_sha256": "08802a06a46260ec707c2602e0ae1aa795a6e3470f7000e45796400d62cf25f5",
+      "scope_status": "REVIEW_REQUIRED",
+      "task_status": "REVIEW_REQUIRED",
+      "formal_ranking": false,
+      "failed_reasons": [
+        "artifacts:cp1:semantic conflicts or untested branches remain",
+        "scope:pilot_or_undeclared_task_scope",
+        "scope:partial_scope_cannot_release_whole_task"
+      ]
+    }
+  },
+  "final_independent_call_audit": {
+    "sha256": "148467cf2cf50f500f6d329b509734b0858a997897c0b4706aee4d39fef30964",
+    "reviewer": "final_independent_review",
+    "summary": {
+      "planned_cases": 25,
+      "planned_slots": 50,
+      "cases_started": 25,
+      "cases_completed_and_verified": 25,
+      "invocations_observed": 52,
+      "invocation_statuses": {
+        "completed": 52
+      },
+      "accepted_bindings_verified": 50,
+      "issues": 0,
+      "artifact_files_scanned_for_credentials": 959,
+      "provider_response_ids_observed": 52,
+      "unique_provider_response_ids": 52,
+      "max_overlap_finished_calls": 2,
+      "same_version_recapture_pairs": 4,
+      "cross_version_descriptive_references": 8
+    }
+  },
+  "all_three_versions_and_formal_calls": {
+    "actual_calls": 268,
+    "unique_invocation_ids": 268,
+    "unique_provider_response_ids": 268,
+    "note": "These are calls across different versions and repeated cases, not independent accuracy samples."
+  },
+  "tests": {
+    "command": ".venv/bin/python -m pytest -q tests",
+    "passed": 2292,
+    "subtests_passed": 31,
+    "warnings": 2,
+    "log_sha256": "077c640ed36bbc579c6cabb9729ea352c46c90671eb82ee7697c7d2cf8116c4e",
+    "collection_note": "Unscoped root discovery initially could not import the separate annotator package; its 37 tests passed separately with annotator on PYTHONPATH.",
+    "annotator_log_sha256": "faebc0de98b6f2ea74c1d0eeea5d77ceae4676e9045c79e613fa3eebd4e7932d"
+  },
+  "limits": [
+    "Reference labels are independently agent-reviewed narrow facts, not a human blind gold standard.",
+    "Final cases were selected using earlier observations; they are regression evidence, not a fresh heldout population.",
+    "Same-task cases are correlated. Two repeats per context do not establish population accuracy or a >90% lower confidence bound for every channel.",
+    "Sparse and separately sampled state/images do not prove continuous visual behavior, frame-identical replay, audio, or precise geometry.",
+    "Formal replay covers one T003 atom only; gate status must be read together with independent semantic review.",
+    "Provider-reported tokens are not a measured bill or a guarantee of reduced latency."
+  ]
+}
