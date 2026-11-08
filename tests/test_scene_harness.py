@@ -192,7 +192,7 @@ def test_large_judgment_supplies_every_image_once(tmp_path, monkeypatch):
         events = []
         for index in range(size):
             filename = f"screenshots/{name}-{index}.png"
-            (tmp_path / filename).write_bytes(b"image")
+            (tmp_path / filename).write_bytes(f"distinct image {name}-{index}".encode())
             events.append({"screenshot": filename})
         runtime.append({"id": name, "events": events})
     (tmp_path / "runtime.json").write_text(json.dumps(runtime))

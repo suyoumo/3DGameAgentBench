@@ -60,14 +60,28 @@ appearance remains UNKNOWN when rendered coverage has unresolved gaps. Source ma
 identity, but cannot fill unobserved visual appearance between images; neither state samples,
 source guards nor an archived unread video close those gaps. Apply this rule consistently to
 all visual checks. Preserve actual subsecond deadlines and tolerances; do not add timing slack.
+For ordinary event state/geometry use capture.observation host_start/host_end, not event.t_ms:
+event.t_ms is the rounded screenshot completion time, after the state read. Images instead use
+capture.screenshot bounds. Input edges bracket driver dispatch, not exact DOM execution.
+A first successful observation gives an upper bound on response completion, not its onset.
+If it arrives after a deadline, that alone cannot prove a late response or justify FAIL.
 For an original page-load response_delay upper bound, bind trigger_phase=navigation and
 navigation_deadline_ms to the deadline already in the frozen contract. Review must verify
-both against that contract. A visible original (before preparation) screenshot can prove
+both against that contract. A visible original (before preparation) screenshot, or a later
+wait-only screenshot on the same unprepared page before any input or reload, can prove
 completion by that deadline only when its host-collected capture.screenshot.page_clock_after
 has the navigation time_origin_ms and now_ms <= the deadline. This is an upper bound,
-not an exact appearance time. No such inference is allowed for prepared state, action
-triggers, trajectories or throughout claims. Judge must cite the image and explain this
-bound with temporal_evidence.basis=rendered_sequence; timestamps alone prove no visibility.
+not an exact appearance time. For navigation PASS with an image proof or video obligation
+in the common/selected requirements, use
+temporal_evidence.basis=rendered_sequence and completion_ref={"kind":"image","event_index":N},
+pointing to an image already in this check's evidence_refs where the target is actually
+visible. A sole cited image may omit completion_ref; multiple images must identify it.
+Late images may remain as context, but cannot prove the deadline. Explain the bound;
+timestamps alone prove no visibility. Missing deadline proof is UNKNOWN or needs better
+acquisition, never automatic FAIL. This point upper bound cannot replace separate
+trajectory/throughout coverage or prove an action-triggered response.
+State/event-only temporal proof keeps its existing evidence rules; a contextual image
+or an unselected visual alternative does not add this rendered completion requirement.
 Host records can be cited as {"kind":"event","record":"navigation|pageerror_collection|console_error_collection"}.
 navigation identifies the original host navigation and is valid only for a check bound to
 trigger_phase=navigation. Completed error collections identify their exact recorded scope
@@ -581,13 +595,8 @@ def _runtime_refs(refs, runtime, work, *, allow_navigation=False):
     return resolved
 
 
-def _navigation_upper_bound(atom, resolved, binding, navigation):
-    """Allow a native launch image only with the host's page-clock capture bounds."""
-    template = atom["template"]
-    if (binding is None or binding.trigger_phase != "navigation"
-            or binding.navigation_deadline_ms is None
-            or template["temporal_mode"] != "response_delay" or template["throughout"]):
-        return []
+def _navigation_upper_bound(resolved, binding, navigation, runtime):
+    """Find deadline-eligible original/wait images without changing their visual meaning."""
     initial = (navigation or {}).get("page_clock", {})
     def finite_number(value):
         return type(value) in (int, float) and isfinite(value)
@@ -595,7 +604,22 @@ def _navigation_upper_bound(atom, resolved, binding, navigation):
         return []
     eligible = []
     for ref, event in resolved:
-        if ref["kind"] != "image" or event.get("stage") != "original":
+        if ref["kind"] != "image":
+            continue
+        if event.get("stage") == "action":
+            row = runtime or {}
+            preparation, actions = row.get("preparation", {}), row.get("actions", [])
+            index = event.get("action_index")
+            if (preparation.get("validated") is not True or preparation.get("expression") != "null"
+                    or row.get("plugin_preparation") or type(index) is not int
+                    or not 0 <= index < len(actions)
+                    or actions[index].get("action") != event.get("action")
+                    or any(action.get("action_index") != position
+                           or action.get("action", {}).get("kind") != "wait"
+                           or action.get("input_edges") != []
+                           for position, action in enumerate(actions[:index + 1]))):
+                continue
+        elif event.get("stage") != "original":
             continue
         capture = event.get("capture", {}).get("screenshot", {})
         before, after = capture.get("page_clock_before", {}), capture.get("page_clock_after", {})
@@ -761,9 +785,35 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
                                            'visual_appearance', 'audio_behavior', 'exact_geometry'}):
             return 'Source-only evidence cannot establish rendered or runtime temporal behavior.'
         return None if source_refs else 'Static source contract requires verified original source references.'
-    navigation_images = (_navigation_upper_bound(atom, resolved, binding, navigation)
-                         if isinstance(temporal_evidence, dict)
-                         and temporal_evidence.get("basis") == "rendered_sequence" else [])
+    template = atom["template"]
+    rendered_proof_required = any(
+        entry["kind"] == "video" or
+        (entry["kind"] == "image" and entry.get("temporal_role") != "context")
+        for entry in requirements)
+    navigation_bound = (rendered_proof_required and binding is not None and binding.trigger_phase == "navigation"
+                        and binding.navigation_deadline_ms is not None
+                        and template["temporal_mode"] == "response_delay")
+    eligible_navigation = (_navigation_upper_bound(resolved, binding, navigation, runtime)
+                           if navigation_bound and isinstance(temporal_evidence, dict)
+                           and temporal_evidence.get("basis") == "rendered_sequence" else [])
+    navigation_images = eligible_navigation if not template["throughout"] else []
+    if status == "PASS" and navigation_bound:
+        if not isinstance(temporal_evidence, dict) or temporal_evidence.get("basis") != "rendered_sequence":
+            return "Image/video obligations require rendered evidence for a navigation deadline PASS."
+        image_refs = [ref for ref, _ in resolved if ref["kind"] == "image"]
+        completion = temporal_evidence.get("completion_ref")
+        if completion is None and len(image_refs) == 1:
+            completion = image_refs[0]
+        if (not isinstance(completion, dict) or set(completion) != {"kind", "event_index"}
+                or completion["kind"] != "image" or type(completion["event_index"]) is not int
+                or completion not in image_refs):
+            return ('Navigation deadline PASS needs temporal_evidence.completion_ref '
+                    '{"kind":"image","event_index":N} pointing to an already cited completion image.')
+        selected = [(ref, event) for ref, event in eligible_navigation if ref == completion]
+        if not selected:
+            return ("Navigation deadline completion image must be on the original unprepared page, "
+                    "before any input/reload, with capture end no later than the frozen deadline.")
+        navigation_images = selected if not template["throughout"] else []
     actual = [(ref, event) for ref, event in resolved
               if event.get("stage") in {"action", "sample", "host_record"}] + navigation_images
     if not actual:
@@ -786,7 +836,6 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
         return None
     if "video" in required and not navigation_images and _timed_observation_count(images, images=True) < 2:
         return "Video contract requires a judged sequence of timestamped rendered frames."
-    template = atom["template"]
     temporal = template["throughout"] or template["temporal_mode"] is not None
     if temporal:
         if (not isinstance(temporal_evidence, dict)
@@ -795,10 +844,6 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
                 or not temporal_evidence["reasoning"].strip()):
             return "Temporal PASS needs temporal_evidence explaining actual window, clock and sampling coverage."
         basis = temporal_evidence["basis"]
-        rendered_proof_required = any(
-            entry["kind"] == "video" or
-            (entry["kind"] == "image" and entry.get("temporal_role") != "context")
-            for entry in requirements)
         if rendered_proof_required and basis != "rendered_sequence":
             return "Image/video temporal coverage requires rendered_sequence evidence."
         if (basis == "rendered_sequence" and not navigation_images

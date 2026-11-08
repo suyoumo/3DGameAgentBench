@@ -34,7 +34,7 @@ from app.config import browser_launch_args, get_harness_spec
 from app.services.folder_eval import snapshot, web_files
 from app.services.scoring import JudgeUnmeasurable
 from app.services.scene_syntax import check_inserted_javascript
-from app.services.scene_payload import compact_judgment_material, scope_judgment_material
+from app.services.scene_payload import compact_judgment_material, judgment_image_material, scope_judgment_material
 from app.services.scene_model_process import finish_cleanup, reap_model_process, start_model_process
 from app.services.frame_state_observer import (
     FRAME_STATE_JS, SOURCE_SHA256 as FRAME_STATE_SOURCE_SHA256,
@@ -621,7 +621,7 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
                     "sampling": "Screenshots and observe_js observations are captured before/after preparation and after each action, with unspecified screenshot I/O gaps. sample_interval_ms=50..1000 adds read-only state samples during hold/wait; 0 disables this mode. Samples use sample_observe_js when specified, otherwise observe_js. The separate sample expression must retain all properties requiring intermediate coverage; rich event observations remain unchanged. Samples contain no images, are not synchronized to animation frames/runtime updates, and cannot cover every update. No generated hooks or custom per-frame logging are permitted. The separate opt-in fixed frame_state_paths observer is documented below.",
                     "frame_state_sampling": {"source_sha256": FRAME_STATE_SOURCE_SHA256,
                         "contract": "frame_state_paths selects 1..64 own data paths BELOW window.__arena_state (e.g. phase, playerPosition.x); no arbitrary expression or getters. This mode is mutually exclusive with sample_interval_ms. A fixed host-owned private rAF closure observes selected JSON data during hold/wait only; no game state/API is patched. frame_collections records exact paths, fixed script hash, whole-sample hash, page clocks, visibility, truncation and gaps. Samples use page_clock.now_ms/raf_timestamp_ms for individual timing; their host observation bounds/t_ms enclose retrieval of the WHOLE collection, not individual frame dispatch. This is one observation per scheduled observer rAF callback, not a render-completion barrier, every game callback, every physics substep, screenshot or navigation coverage. Inspect actual interval, errors, gaps and callback ordering before a throughout/render_frame claim; do not infer between-callback behavior. Missing paths/getters/size overflow are evidence limitations, not healthy values. Legacy captures without this opt-in have no such coverage."},
-                    "timing": "Host timestamps are monotonic_ms since this execute_plan began plus wall_time_ms (Unix epoch). navigation brackets page.goto. Each event capture brackets observation and screenshot separately; screenshot.page_clock_before/after are host-read performance.timeOrigin/now values bounding image acquisition. actions[].input_edges bracket acknowledged Playwright dispatch calls, NOT exact DOM-event execution timestamps. hold_duration_ms_bounds derives conservative key-down/up dispatch bounds. A driver step exceeding its requested wait plus 30 seconds, or a host clock discontinuity over 30 seconds, invalidates the attempt; this is an infrastructure limit, NOT a rubric tolerance.",
+                    "timing": "Host timestamps are monotonic_ms since this execute_plan began plus wall_time_ms (Unix epoch). navigation brackets page.goto. Each event capture brackets observation and screenshot separately. State/geometry timing uses capture.observation.host_start/host_end; image timing uses capture.screenshot.host_start/host_end. event.t_ms is the rounded screenshot end, NOT the state-read time or the time a game transition happened. screenshot.page_clock_before/after are host-read performance.timeOrigin/now values bounding image acquisition. actions[].input_edges bracket acknowledged Playwright dispatch calls, NOT exact DOM-event execution timestamps. hold_duration_ms_bounds derives conservative key-down/up dispatch bounds. A first successful observation bounds completion from above; a late first observation alone does not prove the transition missed a deadline. A driver step exceeding its requested wait plus 30 seconds, or a host clock discontinuity over 30 seconds, invalidates the attempt; this is an infrastructure limit, NOT a rubric tolerance.",
                     "errors": "errors[] retains Playwright pageerror strings; error_events[] records index, name, message, stack and host_received timestamps. error_collection covers uncaught page JavaScript exceptions. console_error_collection separately covers Playwright console messages whose type is error, with console_errors[] text, location and host_received timestamps. Both collectors start before navigation and end after tested actions, with completed flags. They do NOT cover all handled exceptions, network failures not surfaced on the console, every browser error or native game logs. Older captures may lack the console collector; judge only the exact scope actually recorded. Atomic event references may cite record=pageerror_collection or console_error_collection; record=navigation cites the original navigation only for a navigation-bound check.",
                 },
                 "omitted_engine_libraries": [p for p, reason in omitted.items() if reason == "engine_library"],
@@ -640,6 +640,10 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
                                        for name in sources}})
     filenames = ("schema.json",) if data_only else ("schema.json", "plan.json", "runtime.json", "interventions.json", "discovery.json")
     for filename in filenames:
+        if judgment_call and filename == "schema.json":
+            # This is the builder's Plan schema, not the judgment output shape.
+            # The applicable verdict definition is supplied by the judge prompt.
+            continue
         if (work / filename).is_file():
             material[filename] = json.loads((work / filename).read_text(encoding="utf-8"))
     data_note = ("\nAll relevant files are supplied below as DATA. Do not call shell or other tools; "
@@ -649,6 +653,7 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
                   "and criteria are context only; their images will be judged in separate batches. "
                   "Do not reject because images of out-of-scope scenarios are absent. The host "
                   "merges all batches and propagates dependencies before publishing any result.\n")
+    base_prompt = prompt
     prompt += data_note
     image_args = []
     if data_images:
@@ -665,8 +670,8 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
     judgment_image_count = len(list((work / "screenshots").glob("*.png"))) if name == "judgment" else 0
     full_chars = 0
     if name == 'judgment':
-        full_material = compact_judgment_material({**material, 'screenshot_files': [
-            p.relative_to(work).as_posix() for p in sorted((work / 'screenshots').glob('*.png'))]})
+        image_material, _ = judgment_image_material(work, sorted((work / 'screenshots').glob('*.png')))
+        full_material = compact_judgment_material({**material, **image_material})
         full_chars = len(prompt) + len(json.dumps(full_material, ensure_ascii=False, separators=(',', ':')))
     if name == "judgment" and (judgment_image_count > 48 or full_chars > 950_000):
         measured = {}
@@ -678,9 +683,10 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             rows = [row for row in material["runtime.json"] if row["id"] in ids]
             wanted = sorted({event["screenshot"] for row in rows for event in row.get("events", [])
                              if event.get("screenshot")})
-            scoped = {**scope_judgment_material(material, ids), "judgment_scope": ids, "screenshot_files": wanted}
+            image_material, _ = judgment_image_material(work, [work / path for path in wanted])
+            scoped = {**scope_judgment_material(material, ids), "judgment_scope": ids, **image_material}
             scoped = compact_judgment_material(scoped)
-            chars = len(prompt + data_note + batch_note) + len(json.dumps(scoped, ensure_ascii=False, separators=(",", ":")))
+            chars = len(prompt + batch_note) + len(json.dumps(scoped, ensure_ascii=False, separators=(",", ":")))
             measured[key] = {"scenarios": ids, "prompt_chars": chars, "images": len(wanted)}
             return chars
 
@@ -703,7 +709,7 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
         async def judge_batch(index, ids):
             async with semaphore:
                 batch_name = f"judgment-{index:03d}"
-                result = await invoke_json(work, prompt, batch_name, harness_id, timeout, scenario_ids=ids)
+                result = await invoke_json(work, base_prompt, batch_name, harness_id, timeout, scenario_ids=ids)
                 merge_judgments([ids], [result])  # Reject invalid scopes immediately.
                 saved_prompt = json.loads((work / f"{batch_name}-request.json").read_text(encoding="utf-8"))["prompt"]
                 return result, saved_prompt
@@ -737,7 +743,8 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             prompt += batch_note
         if len(images) > 48:
             raise InvalidAttempt("split evaluation: more than 48 judgment images")
-        material["screenshot_files"] = [p.relative_to(work).as_posix() for p in images]
+        image_material, images = judgment_image_material(work, images)
+        material.update(image_material)
         for image in images:
             image_args.extend(["--image", str(image.resolve())])
     if judgment_call:

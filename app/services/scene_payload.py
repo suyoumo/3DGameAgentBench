@@ -1,6 +1,48 @@
-"""Losslessly share repeated runtime JSON subtrees in judge transport only."""
+"""Losslessly share repeated evidence in judge transport only."""
 from collections import Counter
+import hashlib
 import json
+
+
+def judgment_image_material(work, images):
+    """Attach identical PNG bytes once while retaining every original image path."""
+    unique, seen, aliases = [], {}, {}
+    for image in images:
+        path = image.relative_to(work).as_posix()
+        digest = hashlib.sha256(image.read_bytes()).hexdigest()
+        if digest in seen:
+            aliases[path] = seen[digest]
+        else:
+            seen[digest] = path
+            unique.append(image)
+    material = {"screenshot_files": [image.relative_to(work).as_posix() for image in unique]}
+    if aliases:
+        material.update(screenshot_aliases=aliases, screenshot_alias_notice=(
+            "Attached images correspond to screenshot_files in zero-based order. Each "
+            "screenshot_aliases key is an original captured path whose complete PNG bytes "
+            "are identical to its value's attached image. Resolve either path to that image. "
+            "The observations remain distinct: preserve every runtime event, state, timestamp "
+            "and original evidence_ref index. Identical images do not prove continuous coverage "
+            "or simultaneous state/image capture. Original files remain archived."))
+    return material, unique
+
+
+def _compact_request_text(material):
+    request = material.get("request.json", {})
+    specification = request.get("rubric_specification")
+    source = specification.get("input") if isinstance(specification, dict) else None
+    text = request.get("task_prompt")
+    if (not isinstance(text, str) or not text or not isinstance(source, dict)
+            or source.get("task_prompt") != text or "request_text_aliases" in material):
+        return material
+    result = {**material, "request.json": {key: value for key, value in request.items() if key != "task_prompt"},
+              "request_text_aliases": {"task_prompt": "rubric_specification.input.task_prompt"},
+              "request_text_alias_notice": (
+                  "Within request.json, the omitted task_prompt is exactly identical to "
+                  "rubric_specification.input.task_prompt. Read that complete text as both fields. "
+                  "Only this duplicate is shared; the original request and frozen specification "
+                  "remain archived unchanged. No requirements have been summarized or removed.")}
+    return result if len(json.dumps(result, ensure_ascii=False)) < len(json.dumps(material, ensure_ascii=False)) else material
 
 
 def scope_judgment_material(material, scenario_ids):
@@ -81,7 +123,8 @@ def _compact_runtime_subtrees(material):
 
 
 def compact_judgment_material(material):
-    """Choose a smaller reversible transport; original runtime is never mutated."""
+    """Choose a smaller reversible transport; original request/runtime are never mutated."""
+    material = _compact_request_text(material)
     if not material.get('runtime.json') or any(
             key in material for key in ('runtime_value_pool', 'runtime_sample_tables')):
         return material
