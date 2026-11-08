@@ -305,7 +305,9 @@ Return JSON {"valid":true/false,"issues":[strings],"scenarios":[
   "status":"PASS|FAIL|UNKNOWN","reasoning":"concrete evidence and contract comparison",
   "unknown_reason":null,"evidence_refs":[{"kind":"state|event|geometry|image",
   "event_index":2}]}]}]}.
-Each evidence reference names exactly one zero-based runtime events event_index OR
+The example above shows a runtime reference. Source references use the separate
+kind="source" shape below, never an event_index or sample_index.
+Each state/geometry/image or indexed event reference names exactly one zero-based runtime events event_index OR
 runtime samples sample_index in THIS scenario. State/geometry references refer to actual
 observe_js data. Event references may identify native game event records in observe_js,
 or reference an action event whose action_index links to the host-owned actions[].input_edges.
@@ -375,7 +377,12 @@ route failure_basis="source_proven_missing" with missing_feature_evidence:
 target to original code", "missing_behavior":"the necessary implementation that is absent",
 "checked_source_paths":["index.html"], "complete_path_analysis":"explain every relevant
 construction/write/callback/alternate path and why it cannot implement this behavior"}.
-Cite verified original source references with exact quote/hash for EVERY checked path.
+Cite original source in this check's evidence_refs for EVERY checked path, using
+{"kind":"source","path":"index.html","sha256":"exact original file SHA256",
+"quote":"exact contiguous excerpt from that original file"}.
+A path, hash or code quotation written only in complete_path_analysis or reasoning
+is NOT a structured source reference and cannot pass host validation. Keep the
+path analysis as well: a verified quotation alone does not prove all paths absent.
 All relevant implementation paths must be supplied and inspected; omitted or unknown
 paths, failed bindings and missing observations cannot prove absence. This FAIL-only route
 does not authorize judging appearance quality, color, shape, recognizability, audibility
@@ -858,7 +865,11 @@ def _validate_source_proven_missing(check, resolved, work):
     source_paths = {ref["path"] for ref, _ in resolved if ref["kind"] == "source"}
     # _runtime_refs has already verified each original path, hash and exact quote.
     if work is None or set(paths) != source_paths:
-        raise InvalidAttempt("source_proven_missing requires verified original source quotes for every checked path")
+        raise InvalidAttempt(
+            "source_proven_missing requires verified original source quotes for every checked path; "
+            'add to this check.evidence_refs {"kind":"source","path":"original relative path",'
+            '"sha256":"original file hash","quote":"exact contiguous original excerpt"}. '
+            "Quotes or hashes only in complete_path_analysis/reasoning do not satisfy this requirement")
 
 
 def validate_atomic_evidence(atom, check, resolved, *, binding, runtime, work):
