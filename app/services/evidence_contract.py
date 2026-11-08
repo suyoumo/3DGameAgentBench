@@ -155,14 +155,22 @@ def validate_evidence_contract(contract: dict, *, expected_protocol: str | None 
         if "scenario_id" in ref and (not isinstance(ref["scenario_id"], str) or not ref["scenario_id"].strip()):
             raise ValueError("evidence scenario_id must be nonempty")
         if "path" in ref or "sha256" in ref:
-            if set(ref) - {"kind", "path", "sha256", "quote", "scenario_id"} or not isinstance(ref.get("path"), str) or not ref["path"]:
+            allowed = {"kind", "path", "sha256", "quote", "scenario_id"}
+            if ref.get("kind") == "source":
+                allowed |= {"line_start", "line_end"}
+            if set(ref) - allowed or not isinstance(ref.get("path"), str) or not ref["path"]:
                 raise ValueError("invalid evidence file reference")
             if not _valid_hash(ref.get("sha256")):
                 raise ValueError("evidence file reference requires SHA256")
-            if ref.get("kind") == "source" and (
-                    not {"kind", "path", "sha256", "quote"} <= set(ref)
-                    or not isinstance(ref.get("quote"), str) or not ref["quote"]):
-                raise ValueError("source evidence requires an exact quote")
+            if ref.get("kind") == "source":
+                fields = set(ref) - {"scenario_id"}
+                quoted = (fields == {"kind", "path", "sha256", "quote"}
+                          and isinstance(ref.get("quote"), str) and bool(ref["quote"]))
+                lined = (fields == {"kind", "path", "sha256", "line_start", "line_end"}
+                         and type(ref.get("line_start")) is int and type(ref.get("line_end")) is int
+                         and 1 <= ref["line_start"] <= ref["line_end"])
+                if not quoted and not lined:
+                    raise ValueError("source evidence requires an exact quote or a valid inclusive line range")
             if not ref["path"].strip() or Path(ref["path"]).name in {"", ".", ".."}:
                 raise ValueError("evidence file path is invalid")
             continue

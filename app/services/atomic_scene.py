@@ -147,8 +147,15 @@ declare evidence.kind=source. The narrow source_proven_missing FAIL route below 
 establish that a required target or necessary behavior has no implementation; it never
 authorizes source-based appearance judgments or relaxes any PASS evidence requirement. Cite
 {"kind":"source","path":"index.html","sha256":"provided source_file_sha256 value",
-"quote":"exact nonempty original source excerpt"}. The host verifies the ORIGINAL source
-snapshot, exact excerpt, supplied-source scope and hash. Generated game/bridge code is not
+"line_start":10,"line_end":14} for files listed in source_line_references.line_counts.
+Use the displayed original line numbers, one-based and inclusive; the host reads those
+exact original lines. Files changed by source projection cannot use line references.
+Alternatively use {"kind":"source","path":"index.html","sha256":"provided source_file_sha256 value",
+"quote":"exact nonempty original source excerpt"}, without N| display prefixes. Never combine
+quote with line_start/line_end or concatenate separate excerpts. Frozen action_response
+pending_snapshot source refs must retain their exact reviewed quote shape, not line ranges.
+The host verifies the ORIGINAL snapshot, supplied-source scope, file hash and excerpt.
+Generated game/bridge code is not
 source evidence. Source-only checks must be non-temporal and explicitly static,
 e.g. script tags, forbidden external dependencies or a specified implementation rule.
 Read the whole relevant source before claiming absence; one safe excerpt is not proof of
@@ -351,6 +358,10 @@ Return JSON {"valid":true/false,"issues":[strings],"scenarios":[
   "event_index":2}]}]}]}.
 The example above shows a runtime reference. Source references use the separate
 kind="source" shape below, never an event_index or sample_index.
+That abbreviated example is NOT a complete temporal PASS. When atom.template.throughout
+is true or temporal_mode is non-null, put temporal_evidence directly on EACH PASS check
+as a sibling of status and evidence_refs. Explaining time only in reasoning does not
+supply this required field; use the structured temporal examples below.
 Each state/geometry/image or indexed event reference names exactly one zero-based runtime events event_index OR
 runtime samples sample_index in THIS scenario. State/geometry references refer to actual
 observe_js data. Event references may identify native game event records in observe_js,
@@ -429,7 +440,7 @@ Do not put this route in failure_evidence.basis or nest missing_feature_evidence
 failure_evidence. That object describes ordinary observed counterexamples, not this route.
 Cite original source in this check's evidence_refs for EVERY checked path, using
 {"kind":"source","path":"index.html","sha256":"exact original file SHA256",
-"quote":"exact contiguous excerpt from that original file"}.
+"line_start":10,"line_end":14} for line-enabled files, or the strict original quote shape.
 A path, hash or code quotation written only in complete_path_analysis or reasoning
 is NOT a structured source reference and cannot pass host validation. Keep the
 path analysis as well: a verified quotation alone does not prove all paths absent.
@@ -468,6 +479,13 @@ rendered_sequence. A frozen image temporal_role=context retains the mandatory im
 other actual evidence to prove the temporal relation, as described below; the judge cannot set this role.
 Throughout claims based only on snapshots need intermediate evidence, not just endpoints.
 source_runtime instead requires the additional explanations and evidence described below.
+Its complete temporal_evidence shape is {"basis":"source_runtime",
+"reasoning":"actual window, clock and observations",
+"execution_path":"all relevant original writes, callbacks and guards",
+"invariant":"the property those executed paths preserve",
+"interval_scope":"the tested interval and its limits",
+"runtime_binding":"how cited native observations bind to the original target and paths"}.
+Fill these fields from the actual evidence; do not copy placeholders or infer missing proof.
 """ + EVIDENCE_CAPABILITIES
 
 
@@ -565,12 +583,18 @@ def _runtime_refs(refs, runtime, work, *, allow_navigation=False):
             raise InvalidAttempt("unsupported atomic evidence reference")
         if ref['kind'] == 'source':
             location = f"evidence_refs[{index}]"
-            if work is None or set(ref) != {'kind', 'path', 'sha256', 'quote'}:
-                raise InvalidAttempt(f'{location}: source reference requires original snapshot, path, hash and exact quote')
-            if not all(isinstance(ref[key], str) and ref[key] for key in ('path', 'sha256', 'quote')):
+            quote_fields = {'kind', 'path', 'sha256', 'quote'}
+            line_fields = {'kind', 'path', 'sha256', 'line_start', 'line_end'}
+            if work is None or set(ref) not in (quote_fields, line_fields):
+                raise InvalidAttempt(
+                    f'{location}: source reference requires original snapshot, path, hash and exact quote '
+                    'or inclusive line_start/line_end')
+            has_lines = set(ref) == line_fields
+            string_fields = ('path', 'sha256') if has_lines else ('path', 'sha256', 'quote')
+            if not all(isinstance(ref[key], str) and ref[key] for key in string_fields):
                 raise InvalidAttempt(f'{location}: source reference has empty or invalid fields')
             location += f" source {ref['path']!r}"
-            from app.services.scene_harness import source_bundle
+            from app.services.scene_harness import project_source_for_model, source_bundle
             request = json.loads((work / 'request.json').read_text())
             sources, _ = source_bundle(work / 'source', request['entry'])
             text = sources.get(ref['path'])
@@ -579,12 +603,23 @@ def _runtime_refs(refs, runtime, work, *, allow_navigation=False):
                 raise InvalidAttempt(f'{location}: path was not supplied as original source')
             if hashlib.sha256(path.read_bytes()).hexdigest() != ref['sha256']:
                 raise InvalidAttempt(f'{location}: sha256 differs from the original file')
-            if ref['quote'] not in text:
+            if has_lines:
+                lines = text.splitlines(keepends=True)
+                start, end = ref['line_start'], ref['line_end']
+                if type(start) is not int or type(end) is not int or not 1 <= start <= end <= len(lines):
+                    raise InvalidAttempt(f'{location}: line range requires integers 1 <= start <= end <= {len(lines)}')
+                projected, _ = project_source_for_model({ref['path']: text})
+                if projected[ref['path']] != text:
+                    raise InvalidAttempt(f'{location}: projected source cannot use original line ranges; cite an exact visible quote')
+                source_quote = ''.join(lines[start - 1:end])
+            else:
+                source_quote = ref['quote']
+            if source_quote not in text:
                 raise InvalidAttempt(
                     f'{location}: quote is not an exact contiguous excerpt of the original file. '
                     'Copy a short sufficient original excerpt with its whitespace; do not join '
                     'separate fragments or add braces. Keep path analysis in the explanation.')
-            resolved.append((ref, {'stage': 'source', 'source_quote': ref['quote']}))
+            resolved.append((ref, {'stage': 'source', 'source_quote': source_quote}))
             continue
         if "record" in ref:
             if set(ref) != {"kind", "record"} or ref["kind"] != "event":
@@ -961,12 +996,13 @@ def _validate_source_proven_missing(check, resolved, work):
             or len(paths) != len(set(paths))):
         raise InvalidAttempt("source_proven_missing requires distinct checked_source_paths")
     source_paths = {ref["path"] for ref, _ in resolved if ref["kind"] == "source"}
-    # _runtime_refs has already verified each original path, hash and exact quote.
+    # _runtime_refs has already verified each original path, hash and source excerpt.
     if work is None or set(paths) != source_paths:
         raise InvalidAttempt(
-            "source_proven_missing requires verified original source quotes for every checked path; "
+            "source_proven_missing requires verified original source references for every checked path; "
             'add to this check.evidence_refs {"kind":"source","path":"original relative path",'
-            '"sha256":"original file hash","quote":"exact contiguous original excerpt"}. '
+            '"sha256":"original file hash","line_start":1,"line_end":2} for line-enabled files '
+            'or the strict original quote shape. '
             "Quotes or hashes only in complete_path_analysis/reasoning do not satisfy this requirement")
 
 

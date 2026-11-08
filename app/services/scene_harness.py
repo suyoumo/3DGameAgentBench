@@ -519,6 +519,27 @@ def project_source_for_model(sources):
     return sources, {"verified_engine_prefixes": engines, "embedded_base64_payloads": payloads}
 
 
+def project_source_for_judge(sources):
+    """Number only unchanged source; projected files have no original line mapping."""
+    projected, projections = project_source_for_model(sources)
+    line_counts = {}
+    for path, text in sources.items():
+        if projected[path] != text:
+            continue
+        lines = text.splitlines(keepends=True)
+        line_counts[path] = len(lines)
+        projected[path] = "".join(f"{number}|{line}" for number, line in enumerate(lines, 1))
+    return projected, projections, {
+        "encoding": "original_lines_v1",
+        "line_counts": line_counts,
+        "notice": "Only listed files use one-based N| prefixes, which are display labels, not source. "
+                  "Cite inclusive line_start/line_end with the original source_file_sha256; the host "
+                  "reads the exact original lines. Other files were projected and cannot use line references. "
+                  "Legacy quotes must copy original text without display prefixes. Frozen action_response "
+                  "pending_snapshot source references retain their exact reviewed quote shape.",
+    }
+
+
 def source_bundle(source_dir: Path, entry: str):
     """Keep browser source, excluding unreferenced alternate entrypoints and Node tools.
 
@@ -637,7 +658,11 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
         source_dir = (work / "source").resolve()
         sources, omitted = source_bundle(source_dir, request["entry"])
         inventory = source_inventory(source_dir, sources, omitted)
-        sources, source_projections = project_source_for_model(sources)
+        if judgment_call:
+            sources, source_projections, line_references = project_source_for_judge(sources)
+            material["source_line_references"] = line_references
+        else:
+            sources, source_projections = project_source_for_model(sources)
         material.update({
                 "driver_contract": {
                     "transport": "Each scenario defaults to transport=http. Use transport=file only when the frozen criterion actually tests direct file:// opening; the host opens the disposable game entry by file URI without changing browser security flags or falling back to HTTP/assets. A successful HTTP run alone cannot prove file:// compatibility. Runtime records the transport and navigation URL. reload retains this transport. Original source evidence remains distinct from runtime navigation.",
@@ -666,7 +691,8 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
                               "are replaced by markers in model transport. Other executable source and "
                               "original hashes are unchanged. Payload bytes and rendered appearance are "
                               "not supplied as source text; use real runtime images for visual judgments. "
-                              "Source quotes must occur in this projection."},
+                              "Source quotes must match exact visible original text without N| display prefixes; "
+                              "when supplied, source_line_references defines allowed original line ranges."},
                 "source_files": sources,
                 "source_file_sha256": {name: hashlib.sha256((work / 'source' / name).read_bytes()).hexdigest()
                                        for name in sources}})
