@@ -116,6 +116,31 @@ def test_old_measured_only_scene_score_is_visible_but_not_ranked(tmp_path, monke
     assert board["harnesses"][0]["unjudged_count"] == 1
 
 
+@pytest.mark.parametrize("status", ["PASS", "FAIL"])
+def test_unresolved_original_siblings_do_not_disappear_from_completion(tmp_path, monkeypatch, status):
+    from app.services.trajectory_eval import _judgments_completed
+    spec = specification(unresolved=True)
+    raw = verdict(spec)
+    check = raw["scenarios"][0]["checks"][0]
+    check["status"] = status
+    if status == "FAIL":
+        check["failure_evidence"] = failure_evidence(spec)
+    rows = aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, records())
+    run_status, task_status, score, metrics, board = asyncio.run(publish(tmp_path, monkeypatch, spec, rows))
+    assert run_status == task_status == "unmeasurable"
+    assert score is None and board["harnesses"][0]["avg_score"] is None
+    assert metrics["scoring"]["evaluation_completed"] is False
+    # The selected atom was judged; the original unresolved sibling was not.
+    assert rows[0]["completed_case_count"] == rows[0]["required_case_count"] == 1
+    assert rows[0]["unresolved_requirement_count"] == 1
+    assert metrics["scoring"]["score_lower"] == 0
+    assert metrics["scoring"]["score_upper"] == (0 if status == "FAIL" else 1)
+    # Old/imported optimistic completion flags cannot conceal the same gap.
+    optimistic = {**rows[0], "judgments_completed": True}
+    assert _judgments_completed(optimistic, status) is False
+    assert _judgments_completed({"fusion": optimistic}, status) is False
+
+
 def test_actual_scene_assessment_is_published_as_diagnostic_without_repeat_certification(captured, tmp_path, monkeypatch):
     from app.services.scene_harness import evaluate_scenes
     old, options = captured
@@ -129,18 +154,18 @@ def test_actual_scene_assessment_is_published_as_diagnostic_without_repeat_certi
 
     rows, evidence = asyncio.run(evaluate_scenes(
         **options, destination=tmp_path / "new-attempts", recovery_from=old, model_call=model))
-    assert calls == ["judgment"]
+    assert calls == ["judgment", "judgment"]
     saved = json.loads((tmp_path / "new-attempts" / evidence["directory"] / "result.json").read_text())
-    assert saved["independent_judgments"] == 1 and saved["repeatability_verified"] is False
+    assert saved["independent_judgments"] == 2 and saved["repeatability_verified"] is True
     status, task_status, score, metrics, board = asyncio.run(publish(
         tmp_path, monkeypatch, options["rubric_specification"], rows, evidence=evidence))
     assert status == task_status == "completed" and score == 1
     assert metrics["scoring"]["score_lower"] == metrics["scoring"]["score_upper"] == 1
     for record in (metrics["scoring"], metrics["scene_evidence"]):
-        assert record["independent_judgments"] == 1
-        assert record["repeatability_verified"] is False and record["formal_ranking"] is False
+        assert record["independent_judgments"] == 2
+        assert record["repeatability_verified"] is True and record["formal_ranking"] is False
     assert board["harnesses"][0]["avg_score"] is None
-    assert board["harnesses"][0]["repeat_unverified_count"] == 1
+    assert board["harnesses"][0]["diagnostic_count"] == 1
 
 
 @pytest.mark.parametrize("dependency", ["scenario", "case"])

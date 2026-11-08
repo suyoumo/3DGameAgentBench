@@ -165,6 +165,10 @@ def _judgments_completed(row, verdict):
                 and completed == required):
             return False
     diagnostics = row.get("diagnostics", (row.get("fusion") or {}).get("diagnostics", []))
+    if (row.get("unresolved_requirement_count")
+            or (row.get("fusion") or {}).get("unresolved_requirement_count")
+            or any(part.get("unknown_reason") == "unresolved_specification" for part in diagnostics)):
+        return False
     cases = [part for part in diagnostics if part.get("atom_id")]
     if (row.get("missing_case_ids") or row.get("judgments_completed") is False
             or any(part.get("judgment_completed") is False for part in cases)):

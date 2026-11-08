@@ -134,7 +134,12 @@ async def run_scene_judging(task_id, db_factory, emit, *, recovery_from=None):
                             failure_category=row.get("failure_category"), judge_model=task.judge_harness,
                             judge_prompt_hash=evidence.get("judge_prompt_hash"),
                             fusion_metadata_json={"scene_status": row["scene_status"],
-                                                  "diagnostics": row["diagnostics"]}))
+                                "diagnostics": row["diagnostics"],
+                                **{key: row[key] for key in (
+                                    "required_case_count", "completed_case_count", "missing_case_ids",
+                                    "judgments_completed", "unknown_case_ids", "unresolved_requirement_count",
+                                    "repeat_summary") if key in row},
+                                "repeat_slots": evidence.get("repeat_slots", [])}))
                     run.score = outcome.score
                     missing_judgments = outcome.evaluation_completed is False
                     run.status = "unmeasurable" if missing_judgments else "completed"
@@ -146,6 +151,7 @@ async def run_scene_judging(task_id, db_factory, emit, *, recovery_from=None):
                                         "scoring": {**outcome.as_metrics(),
                                             "independent_judgments": evidence.get("independent_judgments", 0),
                                             "repeatability_verified": evidence.get("repeatability_verified") is True,
+                                            "repeat_summary": evidence.get("repeat_summary"),
                                             "score_use": "diagnostic", "formal_ranking": False}}
                     if frozen_mode:
                         run.metrics_json = {**run.metrics_json, "evaluation_attempt": {

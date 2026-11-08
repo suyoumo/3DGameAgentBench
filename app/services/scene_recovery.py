@@ -79,7 +79,8 @@ def _validate_capture(source_attempt: Path, *, source: Path, entry: str, criteri
                        and receipt.get("source_attempt") == str(work)
                        and receipt.get("source_file_sha256") == input_hashes
                        and isinstance(receipt.get("reason"), str) and bool(receipt["reason"].strip())
-                       and any(work.glob("judgment*-request.json")))
+                       and (any(work.glob("judgment*-request.json"))
+                            or any(work.glob("judgment-attempts/*/host-request.json"))))
         if not interrupted:
             raise InvalidAttempt("interrupted recovery requires a stopped worker receipt binding exact saved files")
     if completed and ((work / 'invalid.json').exists() or errors):
@@ -222,14 +223,18 @@ def prepare_recovery(source_attempt: Path, *, destination: Path, **validation):
     shutil.copytree(original, work)
     if _file_hashes(work) != proof["source_file_sha256"] or _file_hashes(original) != proof["source_file_sha256"]:
         raise InvalidAttempt("recovery inputs changed while copying")
-    # The old rejection remains both in its original directory and in provenance.
-    if (work / "invalid.json").exists():
-        (work / "invalid.json").rename(work / "recovery-source-invalid.json")
-    if (work / "judgment-attempts").exists():
-        (work / "judgment-attempts").rename(work / "recovery-source-judgment-attempts")
+    def history_path(name):
+        target = work / ("recovery-source-" + name)
+        return target if not target.exists() else target.with_name(target.name + "-" + uuid.uuid4().hex[:8])
+
+    # Repeated interruptions retain every old slot and recovery receipt. This
+    # recovery performs two fresh judgments; history is never a new observation.
+    for name in ("invalid.json", "judgment-attempts", "repeat-slots.json", "recovery.json"):
+        if (work / name).exists():
+            (work / name).rename(history_path(name))
     prior_judgment = [path for path in work.glob("judgment*") if path.is_file()]
     if prior_judgment:
-        archive = work / "recovery-source-judgment-files"
+        archive = history_path("judgment-files")
         archive.mkdir()
         for path in prior_judgment:
             path.rename(archive / path.name)

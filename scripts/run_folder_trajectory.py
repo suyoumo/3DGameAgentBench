@@ -172,7 +172,7 @@ def prepare(spec_path):
             "judge_sha256": digest(REPOSITORY / "app/services/judge.py"),
             "browser_sha256": digest(REPOSITORY / "app/services/browser_tool.py")}
     if rubric_mode:
-        names = ["app/services/trajectory_eval.py", "app/services/scene_harness.py", "app/services/atomic_scene.py",
+        names = ["app/services/trajectory_eval.py", "app/services/scene_harness.py", "app/services/scene_repeat.py", "app/services/atomic_scene.py",
                  "app/services/scene_evaluation.py", "app/services/scene_recovery.py", "app/services/rubric_specification.py",
                  "app/services/scoring.py", "app/services/score_statistics.py", "app/services/folder_eval.py",
                  "app/routers/folder_eval_router.py", "app/routers/eval_router.py",

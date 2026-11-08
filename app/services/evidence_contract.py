@@ -25,6 +25,9 @@ EVALUATOR_FILES = (
     "app/services/requirement_context.py",
     "app/services/atomic_scene.py",
     "app/services/scene_harness.py",
+    "app/services/scene_repeat.py",
+    "app/services/scene_recovery.py",
+    "app/services/scene_model_process.py",
     "app/services/scene_syntax.py",
     "authoring_module/arena_authoring/vendor/three/build/three.core.min.js",
     "authoring_module/arena_authoring/vendor/three/build/three.module.min.js",
@@ -226,10 +229,13 @@ def attach_evidence_contracts(results: list[dict], *, work: Path, harness_id: st
             else:
                 method = "native_scene"
             status = diagnostic["status"]
+            partial_repeat = (diagnostic.get("judgment_completed") is False
+                              and (diagnostic.get("repeat_summary") or {}).get("completed_repeats", 0) > 0)
             execution_status = ("blocked_adapter" if status == "BLOCKED_ADAPTER" else
+                                "partial" if partial_repeat else
                                 "not_executed" if diagnostic.get("judgment_completed") is False else "completed")
             admission = ("rejected" if execution_status == "blocked_adapter" else
-                         "diagnostic" if execution_status == "not_executed" else "accepted")
+                         "accepted" if execution_status == "completed" else "diagnostic")
             mode = METHOD_MODES[method]
             mode_counts[mode] = mode_counts.get(mode, 0) + 1
             contract = diagnostic.get("contract") or {}

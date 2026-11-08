@@ -48,7 +48,7 @@ def test_repetitions_have_fresh_contexts_no_repair_retries_and_preserve_failed_r
         assert harness == json.loads((original / 'request.json').read_text())['judge_harness']
         assert not (work / 'judgment.json').exists()
         assert not (work / 'result.json').exists()
-        assert len(list((work / 'judgment-attempts').iterdir())) == 1
+        assert not (work / 'judgment-attempts').exists()
         answer = verdict(options['rubric_specification'])
         answer['scenarios'][0]['checks'][0]['evidence_refs'][0]['event_index'] = 2
         if len(calls) == 1:

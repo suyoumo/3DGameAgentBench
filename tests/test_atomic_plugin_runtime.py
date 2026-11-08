@@ -103,7 +103,7 @@ def test_atomic_plugin_browser_native_action_and_original_source_are_preserved(f
     before = digest_files(source)
     invoke, calls = model()
     results, proof = run(fixture, tmp_path / "runs", invoke)
-    assert results[0]["passed"] is True and calls == ["build", "review", "judgment"]
+    assert results[0]["passed"] is True and calls == ["build", "review", "judgment", "judgment"]
     assert digest_files(source) == before
     work = tmp_path / "runs" / proof["directory"]
     runtime = json.loads((work / "runtime.json").read_text())
@@ -195,7 +195,7 @@ def test_plugin_capture_recovery_rejudges_without_navigation_or_mapping(fixture,
         prompt=spec["input"]["task_prompt"], destination=destination, harness_id="fake-model",
         rubric_specification=spec, atomic_start_policies=policies, recovery_from=original,
         record_video=False, model_call=invoke))
-    assert results[0]["passed"] and calls == ["judgment"]
+    assert results[0]["passed"] and calls == ["judgment", "judgment"]
     assert proof["atomic_plugin"]["plugin_job"] == "synthetic-plugin-job"
     assert len(json.loads((destination / "atomic-plugin-epoch-ledger.json").read_text())["allocations"]) == 1
 

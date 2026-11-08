@@ -699,7 +699,7 @@ def test_frozen_specification_is_supplied_to_all_stages_and_all_retries(tmp_path
         rubric_specification=spec))
     assert results[0]["passed"] and proof["attempt"] == 2
     assert proof["rubric_specification_sha256"] == specification_hash(original)
-    assert [name for name, _ in seen] == ["build", "review", "build", "review", "judgment"]
+    assert [name for name, _ in seen] == ["build", "review", "build", "review", "judgment", "judgment"]
     assert all(value == original for _, value in seen)
 
 

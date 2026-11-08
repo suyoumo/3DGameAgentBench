@@ -799,8 +799,8 @@ def test_retry_rebuilds_and_no_result_for_invalid_attempt(tmp_path, monkeypatch,
         destination=Path("attempts"), harness_id="mock", model_call=model,
         progress_harness=progress_harness))
     assert results[0]["passed"] and proof["attempt"] == 2
-    assert proof["independent_judgments"] == proof["judgment_attempts"] == 1
-    assert proof["repeatability_verified"] is False and proof["formal_ranking"] is False
+    assert proof["independent_judgments"] == proof["judgment_attempts"] == 2
+    assert proof["repeatability_verified"] is True and proof["formal_ranking"] is False
     first = next((tmp_path / "attempts").glob("attempt-1-*"))
     assert (first / "invalid.json").is_file() and not (first / "result.json").exists()
     request = json.loads((tmp_path / "attempts" / proof["directory"] / "request.json").read_text())
@@ -809,7 +809,7 @@ def test_retry_rebuilds_and_no_result_for_invalid_attempt(tmp_path, monkeypatch,
     assert request["progress_harness"] == proof["progress_harness"] == (progress_harness or "mock")
     assert request["judge_harness"] == proof["judge_harness"] == "mock"
     assert (source / "index.html").read_text() == "original"
-    assert [name for _, name in calls] == ["build", "review", "build", "review", "judgment"]
+    assert [name for _, name in calls] == ["build", "review", "build", "review", "judgment", "judgment"]
 
 
 @pytest.mark.parametrize("filename", ["plan.json", "build.json"])

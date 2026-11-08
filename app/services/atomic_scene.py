@@ -1045,7 +1045,8 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                         "required_case_count": len(required_cases),
                         "completed_case_count": len(required_cases) - len(incomplete),
                         "missing_case_ids": incomplete,
-                        "judgments_completed": bool(required_cases) and not incomplete,
+                        "judgments_completed": (bool(required_cases) and not incomplete
+                                                and not any(p["atom_id"] is None for p in parts)),
                         "unknown_case_ids": [p["id"] for p in required_cases if p["status"] == "UNKNOWN"],
                         "all_cases_decisive": bool(required_cases) and all(p["status"] in {"PASS", "FAIL"} for p in parts),
                         "unresolved_requirement_count": sum(p["atom_id"] is None for p in parts),

@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -748,9 +749,18 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
     if deepseek_api:
         from app.services.deepseek_judge import invoke_deepseek_json
         images = [Path(image_args[index + 1]) for index in range(0, len(image_args), 2)]
+        call = asyncio.create_task(asyncio.to_thread(
+            invoke_deepseek_json, work, prompt, name, model, timeout, images))
         try:
-            return await asyncio.to_thread(
-                invoke_deepseek_json, work, prompt, name, model, timeout, images)
+            return await asyncio.shield(call)
+        except asyncio.CancelledError as error:
+            # Cancelling an asyncio wrapper does not stop its provider thread.
+            # Keep inputs alive and retain its final writes before outer cleanup.
+            try:
+                await finish_cleanup(call)
+            except Exception as worker_error:
+                error.add_note(f"judge worker finished after cancellation: {type(worker_error).__name__}: {worker_error}")
+            raise
         except ValueError as error:
             raise InvalidAttempt(f"{name}: {error}") from error
     # [probe-2026-10-10 GLM-judge bridge] Judgment calls can be served by an external
@@ -1717,7 +1727,7 @@ def aggregate(plan: Plan, verdict: dict, criteria: list[dict]):
 async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specification,
                                source_hashes, game_hashes, harness_id, progress_harness,
                                timeout, model_call, number, emit, max_judgment_attempts=None,
-                               frozen_evaluator_code=None):
+                               frozen_evaluator_code=None, independent_repeats=2):
     """Shared judgment/publication artifacts for new captures and verified recovery."""
     from app.services.atomic_scene import aggregate_atomic, JUDGE_PROMPT as ATOMIC_JUDGE_PROMPT
     from app.services.rubric_specification import specification_hash
@@ -1728,6 +1738,8 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         max_judgment_attempts = default_attempts
     if type(max_judgment_attempts) is not int or not 1 <= max_judgment_attempts <= default_attempts:
         raise ValueError(f"max_judgment_attempts must be an integer in 1..{default_attempts}")
+    if type(independent_repeats) is not int or independent_repeats not in (1, 2):
+        raise ValueError("independent_repeats must be 1 (external repeat driver) or 2")
     judge_prompt = ATOMIC_JUDGE_PROMPT if atomic_mode else JUDGE_PROMPT
     blocked_cases = []
     if atomic_mode and rubric_specification.get("assurance_mode") == "advisory_audit":
@@ -1798,58 +1810,155 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         if digest_files(source) != source_hashes:
             raise InvalidAttempt("original artifact changed during evaluation")
 
-    invocation_prompt = judge_prompt
-    independent_judgments = 0
-    for judgment_number in range(1, max_judgment_attempts + 1):
-        check_integrity()
-        archive = work / "judgment-attempts" / f"{judgment_number:03d}"
-        archive.mkdir(parents=True)
-        if judgment_number > 1:
-            # Previous output is archived. A failed/new batch must never reuse stale output.
+    from app.services.evidence_contract import judge_identity
+    from app.services.scene_repeat import fusion_repeat_judgments
+    accepted, slots = [], []
+    judgment_number, last_error = 0, None
+    # Each slot starts from the same prompt, with no earlier verdict or repair
+    # feedback. Sequential slots preserve invoke_json's existing batch limit.
+    for repeat_index in range(1, independent_repeats + 1) if plan.scenarios else []:
+        invocation_prompt = judge_prompt
+        slot = {"repeat_index": repeat_index, "accepted_attempt": None, "first_valid": False, "attempts": []}
+        accepted_verdict = None
+        for repair_attempt in range(1, max_judgment_attempts + 1):
+            check_integrity()
+            judgment_number += 1
+            archive = work / "judgment-attempts" / f"{judgment_number:03d}"
+            archive.mkdir(parents=True)
+            slot["attempts"].append(archive.relative_to(work).as_posix())
+            write_json(archive / "host-request.json", {
+                "prompt": invocation_prompt, "repeat_index": repeat_index, "repair_attempt": repair_attempt})
+            await emit("scene_judge", f"Independent judgment {repeat_index}/{independent_repeats}, attempt {repair_attempt}")
+            verdict, call_error = None, None
+            # A fresh cwd contains only input data. No prior responses, logs,
+            # accepted aliases or external-agent verdict files are supplied.
+            with tempfile.TemporaryDirectory(prefix="arena-scene-judge-") as temporary:
+                inputs = Path(temporary).resolve()
+                for directory in ("source", "game", "screenshots"):
+                    if (work / directory).is_dir():
+                        shutil.copytree(work / directory, inputs / directory)
+                for path in protected + [work / "schema.json", work / "discovery.json"]:
+                    if path.is_file() and path.parent == work:
+                        shutil.copy2(path, inputs / path.name)
+                input_hashes = {p.relative_to(inputs).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                                for p in inputs.rglob("*") if p.is_file()}
+                write_json(archive / "input-bindings.json", input_hashes)
+                try:
+                    try:
+                        verdict = await model_call(inputs, invocation_prompt, "judgment", harness_id, timeout)
+                    except (JudgeUnmeasurable, TimeoutError, ValueError) as error:
+                        call_error = error
+                        write_json(archive / "call-error.json", {"type": type(error).__name__, "error": str(error)})
+                finally:
+                    # Keep raw provider invocations as well as all batch aliases.
+                    for path in inputs.glob("judgment*"):
+                        if path.is_file():
+                            shutil.copy2(path, archive / path.name)
+                    if (inputs / "invocations").is_dir():
+                        shutil.copytree(inputs / "invocations", archive / "invocations")
+                    if (any(not (inputs / name).is_file()
+                            or hashlib.sha256((inputs / name).read_bytes()).hexdigest() != digest
+                            for name, digest in input_hashes.items())
+                            or any({p.relative_to(inputs).as_posix() for p in (inputs / directory).rglob("*")
+                                    if p.is_file()} != {name for name in input_hashes if name.startswith(directory + "/")}
+                                   for directory in ("source", "game", "screenshots"))):
+                        raise InvalidAttempt("frozen judgment input changed during invocation")
+                    check_integrity()
+            if call_error is not None:
+                last_error = call_error
+                if isinstance(call_error, JudgeUnmeasurable):
+                    if call_error.kind in {"model_mismatch", "process_cleanup"}:
+                        raise call_error
+                    if not call_error.retryable:
+                        break
+                continue
+            write_json(archive / "parsed-verdict.json", verdict)
+            try:
+                if not isinstance(verdict, dict):
+                    raise InvalidAttempt("judge must return an object")
+                checked = (aggregate_atomic(plan, verdict, criteria, rubric_specification, runtime, work,
+                                            blocked_cases=blocked_cases)
+                           if atomic_mode else aggregate(plan, verdict, criteria))
+            except InvalidAttempt as error:
+                check_integrity()
+                last_error = error
+                write_json(archive / "validation-error.json", {"error": str(error)})
+                # An explicitly invalid adapter requires repair/recapture, not
+                # a synthetic UNKNOWN under a supposedly safe execution.
+                if isinstance(verdict, dict) and verdict.get("valid") is False:
+                    raise
+                invocation_prompt = judge_prompt + (
+                    "\nThe previous judgment failed host validation. Independently review ALL checks and "
+                    "their actual evidence kinds/references against the unchanged contracts and runtime. "
+                    "Return a complete new judgment. Do not preserve earlier statuses by default or invent "
+                    "evidence. You may return UNKNOWN with an explicit reason, FAIL supported by evidence, "
+                    "or valid:false if the attempt is invalid. Validation feedback is not a request for PASS.\n"
+                    + json.dumps({"validation_error": str(error), "previous_judgment_sha256":
+                        hashlib.sha256(json.dumps(verdict, sort_keys=True, ensure_ascii=False,
+                                                  separators=(",", ":")).encode()).hexdigest()}, ensure_ascii=False))
+                continue
+            check_integrity()
+            identity = judge_identity(archive, harness_id)
+            settings = [json.loads(p.read_text()) for p in sorted(archive.glob("judgment*-process.json"))]
+            identity["generation_settings"] = sorted({json.dumps(
+                {key: value.get(key) for key in ("endpoint_sha256", "temperature", "max_output_tokens",
+                                                "reasoning_effort", "actual_model", "model")},
+                sort_keys=True) for value in settings})
+            if slots and any(previous.get("judge_identity", identity) != identity for previous in slots):
+                raise InvalidAttempt("judge identity changed between independent judgments")
+            slot.update(accepted_attempt=repair_attempt, first_valid=repair_attempt == 1,
+                        archive=archive.relative_to(work).as_posix(), judge_identity=identity)
+            request_path = archive / "judgment-request.json"
+            submitted_prompt = (json.loads(request_path.read_text())["prompt"]
+                                if request_path.is_file() else invocation_prompt)
+            slot["prompt_sha256"] = hashlib.sha256(submitted_prompt.encode()).hexdigest()
+            write_json(archive / "host-validation.json", {"valid": True, "results": checked})
+            slot["artifact_sha256"] = {
+                p.relative_to(archive).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                for p in sorted(archive.rglob("*")) if p.is_file()}
+            # These are compatibility aliases only; every raw call stays archived.
             for path in work.glob("judgment*"):
                 if path.is_file():
                     path.unlink()
-        write_json(archive / "host-request.json", {"prompt": invocation_prompt})
-        await emit("scene_judge", f"Judgment {judgment_number}: reviewing runtime observations and image sequences")
-        try:
-            verdict = ({"valid": True, "issues": [], "scenarios": []} if atomic_mode and not plan.scenarios else
-                       await model_call(work, invocation_prompt, "judgment", harness_id, timeout))
-        finally:
-            # Preserve raw model output and every batch before the next invocation can overwrite them.
-            for path in work.glob("judgment*"):
-                if path.is_file():
-                    shutil.copy2(path, archive / path.name)
-            check_integrity()
-        write_json(archive / "parsed-verdict.json", verdict)
-        write_json(work / "judgment.json", verdict)
-        try:
-            results = (aggregate_atomic(plan, verdict, criteria, rubric_specification, runtime, work,
-                                        blocked_cases=blocked_cases)
-                       if atomic_mode else aggregate(plan, verdict, criteria))
-        except InvalidAttempt as error:
-            check_integrity()
-            write_json(archive / "validation-error.json", {"error": str(error)})
-            if not atomic_mode or verdict.get("valid") is not True or judgment_number == max_judgment_attempts:
-                raise
-            invocation_prompt = judge_prompt + (
-                "\nThe previous judgment failed host validation. Independently review ALL checks and "
-                "their actual evidence kinds/references against the unchanged contracts and runtime. "
-                "Return a complete new judgment. Do not preserve earlier statuses by default or invent "
-                "evidence. You may return UNKNOWN with an explicit reason, FAIL supported by evidence, "
-                "or valid:false if the attempt is invalid. Validation feedback is not a request for PASS.\n"
-                + json.dumps({"validation_error": str(error), "previous_judgment_sha256":
-                    hashlib.sha256(json.dumps(verdict, sort_keys=True, ensure_ascii=False,
-                                              separators=(",", ":")).encode()).hexdigest()}, ensure_ascii=False))
-            continue
-        check_integrity()
-        # This entry point stops at its first valid assessment. Rejected repair
-        # attempts and rebuilds are not additional independent measurements.
-        if plan.scenarios:
-            independent_judgments += 1
-        break
-    metadata.update(independent_judgments=independent_judgments,
-                    judgment_attempts=judgment_number if plan.scenarios else 0, repeatability_verified=False,
+            for path in archive.glob("judgment*"):
+                if path.is_file() and path.name != "judgment.json":
+                    shutil.copy2(path, work / path.name)
+            accepted_verdict = verdict
+            break
+        accepted.append(accepted_verdict)
+        slots.append(slot)
+        write_json(work / "repeat-slots.json", {"expected_repeats": independent_repeats, "slots": slots})
+        if isinstance(last_error, JudgeUnmeasurable) and not last_error.retryable:
+            break
+    if plan.scenarios:
+        if not any(value is not None for value in accepted):
+            raise last_error or InvalidAttempt("no independently validated judgment")
+        if independent_repeats == 1:
+            # The dedicated fixed-evidence experiment owns repetition itself.
+            # Do not turn each of its observations into an already-fused pair.
+            verdict, results, repeat_summary = accepted[0], checked, None
+        else:
+            accepted += [None] * (2 - len(accepted))
+            slots += [{"accepted_attempt": None, "first_valid": False}] * (2 - len(slots))
+            results, verdict, repeat_summary = fusion_repeat_judgments(
+                plan, accepted, criteria, rubric_specification, runtime, work,
+                blocked_cases=blocked_cases, attempts=slots)
+    else:
+        verdict = {"valid": True, "issues": [], "scenarios": []}
+        results = aggregate_atomic(plan, verdict, criteria, rubric_specification, runtime, work,
+                                   blocked_cases=blocked_cases)
+        from app.services.judge_repeat_metrics import summarize_atoms
+        repeat_summary = summarize_atoms([])
+    write_json(work / "judgment.json", verdict)
+    metadata.update(independent_judgments=sum(value is not None for value in accepted),
+                    judgment_attempts=judgment_number,
+                    repeatability_verified=bool(repeat_summary and repeat_summary["all_state_agreement"]),
+                    repeat_summary=repeat_summary, repeat_slots=slots,
+                    base_judge_prompt_sha256=hashlib.sha256(judge_prompt.encode()).hexdigest(),
                     score_use="diagnostic", formal_ranking=False)
+    metadata["judgment_archive_sha256"] = {
+        p.relative_to(work).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in sorted((work / "judgment-attempts").rglob("*")) if p.is_file()}
     if atomic_mode:
         from app.services.evidence_contract import attach_evidence_contracts, evaluator_fingerprint
         if frozen_evaluator_code is not None and evaluator_fingerprint()[1] != frozen_evaluator_code:
@@ -1860,13 +1969,11 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
             plan_path=work / "plan.json", runtime_path=work / "runtime.json"))
     write_json(work / "result.json", {"results": results, "attempt": number,
                                        "source_sha256": source_hashes, "game_sha256": game_hashes, **metadata})
-    await emit("scene_valid", "Single assessment completed; repeatability is not verified and the score is diagnostic")
-    invocation = work / "judgment-request.json"
-    judged_prompt = (json.loads(invocation.read_text(encoding="utf-8"))["prompt"]
-                     if invocation.is_file() else invocation_prompt)
+    await emit("scene_valid", "Independent judgments recorded; disagreements remain UNKNOWN and scores remain diagnostic")
+    prompt_identity = json.dumps([slot.get("prompt_sha256") for slot in slots])
     return results, {"directory": work.name, "attempt": number,
                      "progress_harness": progress_harness, "judge_harness": harness_id,
-                     "judge_prompt_hash": hashlib.sha1(judged_prompt.encode("utf-8")).hexdigest()[:12],
+                     "judge_prompt_hash": hashlib.sha1(prompt_identity.encode()).hexdigest()[:12],
                      **metadata}
 
 

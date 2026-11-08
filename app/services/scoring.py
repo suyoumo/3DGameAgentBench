@@ -251,6 +251,9 @@ def score_run(criteria: list[dict], results: list[dict], *,
                             and completed == required):
                         return False
                 return (row.get("evidence_type") != "spec_unavailable"
+                        and not row.get("unresolved_requirement_count")
+                        and not any(part.get("unknown_reason") == "unresolved_specification"
+                                    for part in row.get("diagnostics", []))
                         and row.get("judgments_completed") is not False
                         and not row.get("missing_case_ids")
                         and not any(part.get("atom_id") and part.get("judgment_completed") is False
