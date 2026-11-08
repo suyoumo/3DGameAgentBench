@@ -36,12 +36,22 @@ VISUAL_APPEARANCE = re.compile(
     r"\b(?:visible|appearance|colou?r|font|icon|animation|rendered|display(?:s|ed)?|title|screenshot|image|layout)\b", re.IGNORECASE)
 AUDIO_BEHAVIOR = re.compile(r"声音|音效|音频|\b(?:audio|sound)\b", re.IGNORECASE)
 EXACT_GEOMETRY = re.compile(
-    r"坐标系|坐标|拓扑|邻接|挂点|刻印|局部(?:坐标|空间)|几何|精确位置|"
+    r"坐标系|坐标|拓扑|邻接|挂点|刻印(?:的)?(?:精确|局部|相对)?(?:位置|坐标|朝向|对齐)|局部(?:坐标|空间)|几何|精确位置|"
     r"\b(?:coordinates?|topology|adjacency|geometry|geometric|local\s+(?:space|coordinates?))\b", re.IGNORECASE)
 SOURCE_DECLARATION = re.compile(
     r"(?:源码|源文件|代码).*(?:声明|定义|使用|导入|导出)|(?:常量|变量|字段)\s*[A-Za-z_]|"
     r"\bsource\b.*\b(?:declares?|defines?|imports?|exports?|uses?)\b|\b(?:constant|field|variable)\b", re.IGNORECASE)
 DISPLAYED_TEXT = re.compile(r"文本|文字|文案|教程卡|标签|\b(?:text|label|caption|tutorial\s+card)\b", re.IGNORECASE)
+
+
+# Process continuity is distinct from a static scene containing a continuous road.
+TEMPORAL_OBLIGATION = re.compile(
+    r"逐帧|每(?:个)?(?:对应)?(?:模拟|仿真)?帧|"
+    r"(?:切换|变化|动画|轨迹|运动|镜头|相机|跟随).{0,24}(?:平滑|连续|突跳|抖动)|"
+    r"(?:连续|平滑).{0,12}(?:切换|过渡|动画|轨迹|变化)|"
+    r"\b(?:each|every)\s+(?:(?:corresponding|simulation)\s+)*frame\b|\bframe[- ]by[- ]frame\b|"
+    r"\b(?:follows?|transitions?|moves?|changes?|camera).{0,60}\b(?:smooth(?:ly)?|continuous(?:ly)?|jumps?|shaking)\b|"
+    r"\bremains?\s+unchanged\b.{0,80}\buntil\b", re.IGNORECASE)
 
 
 def classify_claim(atom):
@@ -97,6 +107,8 @@ def atom_plan(parent, atom):
     if template.get("throughout") or template.get("temporal_mode") or observation.get("clock"):
         risks.append("temporal_coverage")
     expected = str(contract.get("expected") or "")
+    if TEMPORAL_OBLIGATION.search(expected + " " + str(template.get("observable") or "")) and "temporal_coverage" not in risks:
+        risks.append("temporal_coverage")
     if UNIVERSAL.search(expected):
         risks.append("universal_claim")
     if re.search(r"至少|全局|整个|全过程|期间|持续", expected):

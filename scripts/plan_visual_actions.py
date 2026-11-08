@@ -32,7 +32,7 @@ SINGLE_KEY_PREFIX_RE = re.compile(
     r"(?:按(?:下|住)?|长按|点按|短按|按键|控制键|键盘|press(?:ing|ed)?|hold(?:ing)?|tap(?:ping|ped)?|key)\s*$", re.IGNORECASE)
 SINGLE_KEY_SUFFIX_RE = re.compile(r"(?:\s*键|\s+key\b)", re.IGNORECASE)
 SINGLE_KEY_GROUP_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(?:[A-Za-z]\s*(?:/|、|,|或|和|及)\s*)+[A-Za-z](?![A-Za-z0-9_])")
+    r"(?<![A-Za-z0-9_])(?:[A-Za-z]\s*(?:/|、|,|或(?:者)?|和|及|\bor\b)\s*)+[A-Za-z](?![A-Za-z0-9_])", re.IGNORECASE)
 QUANTITY_CONTEXT_RE = re.compile(
     r"振幅|参数|变量|系数|常数|常量|质量|冲量|公式|数学|物理量|"
     r"\b(?:amplitude|parameter|variable|coefficient|constant|mass|impulse|formula)\b", re.IGNORECASE)
@@ -61,6 +61,17 @@ WAIT_RE = re.compile(
     r"(?:等待|wait(?:\s+for)?)\s*(?:约|大约|至少|approximately|about|at\s+least)?\s*"
     r"(\d+(?:\.\d+)?)\s*(毫秒|秒|milliseconds?|ms|seconds?|secs?|s)", re.IGNORECASE)
 CLAUSE_DELIMITERS = "，,。；;\n"
+
+
+# These acquisition instructions are not native-key/wait primitives. A trailing
+# "observe/compare" must not erase the movement or conditional work before it.
+UNMAPPED_ACQUISITION_RE = re.compile(
+    r"走入|走进|走到|走出|驶入|驾驶|行驶|飞行|移动到|移动至|站到|站近|退到|跨过|穿过|"
+    r"(?:进入|完成|赢下|输掉|击败|获得|拾取|触发|命中|死亡|结束|到期).{0,24}(?:后|再)|"
+    r"\b(?:walk(?:ing)?|driv(?:e|ing)|fl(?:y|ying)|travel(?:ling|ing)?|cross(?:ing)?)\b|"
+    r"\bmove\s+(?:to|into|through)\b|"
+    r"\bafter\b.{0,40}\b(?:win(?:ning)?|finish(?:ing)?|collect(?:ing)?|acquir(?:e|ing)|dying)\b",
+    re.IGNORECASE)
 
 
 def _duration_ms(number, unit):
@@ -197,6 +208,15 @@ def _repeat_count(text, position, key):
 
 
 def _unsupported_sequence(text, mentions):
+    if UNMAPPED_ACQUISITION_RE.search(text):
+        return "unmapped_movement_or_conditional_acquisition"
+    active = [(position, key) for position, key in mentions
+              if not _is_negated(text[:position]) and not RELEASE_RE.search(text[:position])]
+    for (start, _), (end, _) in zip(active, active[1:]):
+        between = text[start:end]
+        if (re.search(r"或(?:者)?|\bor\b", between, re.IGNORECASE)
+                and not any(delimiter in between for delimiter in CLAUSE_DELIMITERS)):
+            return "alternative_inputs_require_explicit_branch"
     if re.search(r"(?:Shift|Ctrl|Control|Alt|[A-Z])\s*\+\s*[A-Z](?![A-Za-z])", text):
         return "concurrent_inputs_unsupported"
     if len({key for _, key in mentions}) > 1:

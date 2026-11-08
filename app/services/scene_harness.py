@@ -397,6 +397,10 @@ def _engine_library_references():
             references[hashlib.sha256(reference.read_bytes()).hexdigest()] = relative
     # Exact upstream bytes were independently verified; filenames never confer trust.
     references.update({
+        '61ba0df005b05991361d040d8ff670e1aadfd0ce7aeebd1fdb0725957a8957de':
+            'https://github.com/mrdoob/three.js/blob/r180/build/three.core.min.js',
+        'e2b5ee6bccd38fd6d8a2428546b83c5f2426d84b152ef82be8055556e3b40eb6':
+            'https://github.com/mrdoob/three.js/blob/r180/build/three.module.min.js',
         '170c6789f43217c96b3170f4b42fafe135de7f7cd48497a4218f9757ee1d49fa':
             'https://github.com/mrdoob/three.js/blob/r160/build/three.min.js',
         '3718df126d69c125362a03340913204470d8c50238605150e57f808840fb7759':
