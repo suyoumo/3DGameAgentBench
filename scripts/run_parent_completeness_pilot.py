@@ -19,16 +19,17 @@ import shutil
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from app.services.atomic_scene import aggregate_atomic
+from app.services.atomic_scene import aggregate_atomic, _pre_input_window_gap
 from app.services.deepseek_judge import invoke_deepseek_json
 from app.services.evidence_contract import canonical_hash, evaluator_fingerprint, file_sha256
 from app.services.judge_provenance import atomic_write_json, bind_accepted, record_host_validation
 from app.services.judge_provenance import sha256
-from app.services.scene_harness import Plan, execute_plan
+from app.services.scene_harness import AtomicCheck, Plan, execute_plan
 from app.services.rubric_specification import validate_rubric_specification
 from scripts.static_evidence_judge import aggregate_results
 
 VARIANTS = ("candidate", "decreasing_timer", "delayed_short", "delayed_long")
+AVAILABLE_VARIANTS = VARIANTS + ("positive", "ready_motion", "wrong_start", "decreasing_distance")
 CHILD_IDS = tuple(f"T003.cp1.C1#1.a0{i}" for i in range(1, 5))
 POLICY = {"model": "step-5-preview", "base_url": "https://api.stepfun.com/step_plan/v1",
           "max_output_tokens": 32768, "reasoning_effort": "low", "timeout": 600,
@@ -59,7 +60,7 @@ def atoms(spec):
 
 def checked_variants(value):
     if (not isinstance(value, (list, tuple)) or not value
-            or any(not isinstance(name, str) or name not in VARIANTS for name in value)
+            or any(not isinstance(name, str) or name not in AVAILABLE_VARIANTS for name in value)
             or len(set(value)) != len(value)):
         raise ValueError("variants must be a nonempty, unique list of known variants")
     return tuple(value)
@@ -86,7 +87,8 @@ No original source is supplied or authorized in this pilot. Do not use source fa
 source_runtime, failure_basis=source_proven_missing or missing_feature_evidence.
 
 Return exactly one flat JSON object:
-{"atom_id":"supplied atom id","case_id":"default","status":"PASS|FAIL|UNKNOWN",
+{"valid":true,"issues":[],"scenario_id":"start",
+"atom_id":"supplied atom id","case_id":"default","status":"PASS|FAIL|UNKNOWN",
 "reasoning":"evidence and contract comparison","unknown_reason":null,"evidence_refs":[],
 "temporal_evidence":null,"failure_evidence":null}. UNKNOWN needs a nonempty unknown_reason.
 Use only exact entries from legal_evidence_refs. Each names one event_index or sample_index.
@@ -110,6 +112,9 @@ contain the actual timestamped event sequence, not just a phase value. Throughou
 create a new every-frame obligation; apply the literal frozen contract. Conversely, sparse endpoints
 cannot establish a literal continuous rendered invariant, and observations outside the contract's
 window cannot fill it. Structural reference counts are minimums, not sufficient semantic proof.
+When the frozen plan binds observe_before_action, all state/image references are restricted to
+complete captures before that native input dispatch. The boundary event may establish the window
+end; its post-input state or image cannot prove the preceding window, even if phase is still ready.
 For increase/decrease, compare actual signed values in time order. Changing, becoming nonzero or
 entering running does not prove the required direction; magnitude cannot replace the signed relation.
 
@@ -125,6 +130,7 @@ establish the whole obligation or a valid contradiction, return UNKNOWN with a p
 unknown_reason. UNKNOWN is a completed judgment; never lower obligations to force a binary verdict.
 
 FINAL SERIALIZATION RULES: Return only the single flat check with the supplied atom_id and case_id.
+Retain valid=true, issues=[] and scenario_id="start" in that same object for lossless archival.
 Use only the supplied legal reference objects. For temporal PASS, keep frozen context images mandatory
 while allowing actual native state/event proof; other image roles and all video require rendered_sequence.
 For FAIL retain both required images and observed_counterexample proof. No answer labels are supplied.
@@ -155,6 +161,19 @@ def build_native_prompt(atom, parent_text, plan_data, runtime):
     for index, sample in enumerate(scenario.get("samples", [])):
         if sample.get("state") not in (None, {}, [], ""):
             legal.append({"kind": "state", "sample_index": index})
+    binding = next((AtomicCheck.model_validate(check)
+                    for planned in plan_data.get("scenarios", [])
+                    for check in planned.get("atomic_checks", [])
+                    if check.get("atom_id") == atom["id"]), None)
+    if binding is not None and binding.observe_before_action is not None:
+        gap = _pre_input_window_gap([], binding, scenario)
+        if gap:
+            raise ValueError(gap)
+        legal = [ref for ref in legal if not _pre_input_window_gap([
+            (ref, scenario["events"][ref["event_index"]] if "event_index" in ref
+             else scenario["samples"][ref["sample_index"]])], binding, scenario)]
+        images = [(index, path) for index, path in images
+                  if {"kind": "image", "event_index": index} in legal]
     native_plan = deepcopy(plan_data)
     for planned in native_plan.get("scenarios", []):
         planned.pop("source_evidence", None)
@@ -180,6 +199,8 @@ def validate_native_response(response, atom_id, legal_refs):
         if (not isinstance(ref, dict) or ref not in legal_refs
                 or any(type(ref[key]) is not int for key in ("event_index", "sample_index") if key in ref)):
             raise ValueError("Evidence reference is not in the native legal reference catalog")
+    if response.get("valid") is not True or response.get("issues") != [] or response.get("scenario_id") != "start":
+        raise ValueError("Native provider response requires valid=true, issues=[] and scenario_id=start")
 
 
 def plan_for(spec, wait):
@@ -190,9 +211,12 @@ def plan_for(spec, wait):
             "source_evidence": ["index.html native Enter handler and window.__arena_state"],
             "boot_js": "window.__arena_state != null", "prepare_js": "null", "ready_js": "true",
             "observe_js": "window.__arena_state || {}", "sample_interval_ms": 100,
-            "actions": [{"kind": "wait", "ms": 300}, {"kind": "press", "key": "Enter"},
+            "actions": [{"kind": "wait", "ms": 300}, {"kind": "wait", "ms": 300},
+                        {"kind": "wait", "ms": 300}, {"kind": "press", "key": "Enter"},
                         {"kind": "wait", "ms": wait}],
-            "atomic_checks": [{"atom_id": a["id"], "case_id": "default"} for a in atoms(spec)]}]})
+            "atomic_checks": [{"atom_id": a["id"], "case_id": "default",
+                **({"observe_before_action": 3} if a["id"] == CHILD_IDS[0] else {})}
+                for a in atoms(spec)]}]})
 
 
 async def capture(root, source, specification, variants=VARIANTS):
@@ -213,7 +237,14 @@ async def capture(root, source, specification, variants=VARIANTS):
         replacement = (("game.elapsed = game.steps / SIM_HZ;", "game.elapsed = -game.steps / SIM_HZ;")
                        if variant == "decreasing_timer" else
                        ("if (!e.repeat) startRun();", "if (!e.repeat) setTimeout(startRun, 2500);")
-                       if variant.startswith("delayed") else None)
+                       if variant.startswith("delayed") else
+                       ("  renderer.render(scene, camera);",
+                        "  if (game.phase === 'ready') camera.position.x += 3 * Math.sin(performance.now() / 170);\n  renderer.render(scene, camera);")
+                       if variant == "ready_motion" else
+                       ("  game.phase = 'running';", "  game.phase = 'gameover';")
+                       if variant == "wrong_start" else
+                       ("  game.distance += dz;", "  game.distance -= dz;")
+                       if variant == "decreasing_distance" else None)
         if replacement:
             old, new = replacement
             if before.count(old) != 1:
@@ -240,9 +271,14 @@ async def capture(root, source, specification, variants=VARIANTS):
         "source_hashes": original, "variants": list(variants),
         "planned_judgments": len(variants) * len(CHILD_IDS) * POLICY["repeats"],
         "scope": "T003 cp1 C1#1 all four siblings; selected diagnostic regression, not heldout or whole-task READY",
-        "controls": {"decreasing_timer": "Single elapsed-time update sign reversal",
+        "controls": {name: description for name, description in {
+                     "positive": "Same source as candidate, separately executed and independently judged; not an independently authored golden game",
+                     "decreasing_timer": "Single elapsed-time update sign reversal",
                      "delayed_short": "Native Enter schedules original startRun after 2500ms; short observation",
-                     "delayed_long": "Same delayed implementation, longer observation"},
+                     "delayed_long": "Same delayed implementation, longer observation",
+                     "ready_motion": "Native ready render moves the camera while state remains stationary",
+                     "wrong_start": "Native Enter enters an absorbing gameover phase instead of running",
+                     "decreasing_distance": "Single distance increment sign reversal"}.items() if name in variants},
         "reference_labels_sent_to_judge": False})
     print(json.dumps({"status": "captured", "variants": len(variants), "selected_variants": list(variants),
         "planned_judgments": len(variants) * len(CHILD_IDS) * POLICY["repeats"], "root": str(root)}), flush=True)
@@ -289,7 +325,8 @@ def judge(root):
         output.mkdir(parents=True, exist_ok=False)
         runtime = read(work / "runtime.json")
         plan_data = read(work / "plan.json")
-        plan_data["scenarios"][0]["atomic_checks"] = [{"atom_id": atom["id"], "case_id": "default"}]
+        plan_data["scenarios"][0]["atomic_checks"] = [
+            check for check in plan_data["scenarios"][0]["atomic_checks"] if check["atom_id"] == atom["id"]]
         plan_data["unplannable"] = [{"atom_id": a["id"], "case_id": "default",
             "reason": "Outside this single-call scope only; sibling has independent planned calls."}
             for a in atoms(spec) if a["id"] != atom["id"]]
@@ -308,7 +345,10 @@ def judge(root):
                                                POLICY["timeout"], [work / path for _, path in images])
                 atomic_write_json(output / f"provider-check-{attempt:02d}.json", response)
                 validate_native_response(response, atom["id"], legal_refs)
-                envelope = {"valid": True, "issues": [], "scenarios": [{"id": "start", "checks": [response]}]}
+                check = {key: value for key, value in response.items()
+                         if key not in {"valid", "issues", "scenario_id"}}
+                envelope = {"valid": response["valid"], "issues": response["issues"],
+                            "scenarios": [{"id": response["scenario_id"], "checks": [check]}]}
                 rows = aggregate_atomic(plan, envelope, spec["input"]["rubrics"], spec, runtime, work)
                 diagnostic = next(d for p in rows for d in p.get("diagnostics", []) if d["atom_id"] == atom["id"])
             except Exception as error:
@@ -367,7 +407,7 @@ def main():
     parser.add_argument("--source", type=Path)
     parser.add_argument("--specification", type=Path)
     parser.add_argument("--stage", choices=("capture", "judge"), required=True)
-    parser.add_argument("--variants", nargs="+", choices=VARIANTS,
+    parser.add_argument("--variants", nargs="+", choices=AVAILABLE_VARIANTS,
                         help="Capture only these variants; all four siblings always receive both repeats")
     args = parser.parse_args()
     if args.stage == "capture":

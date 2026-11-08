@@ -307,6 +307,10 @@ The latter proves the recorded native driver input and conservative dispatch tim
 NOT an exact DOM-event execution timestamp or a game-internal hit/damage event. Choose the
 event source required by the frozen contract. Image references require events[].screenshot; samples never
 contain images. Include relevant before/after references and actual action evidence.
+An optional frozen observe_before_action binding restricts state/image proof to complete
+captures before that action's first native input dispatch on the unprepared original page.
+Its boundary event may be cited, but post-input state/images cannot support this preceding
+window even if they still show the same phase. This restriction adds no response deadline.
 Alternatively an event reference may use exactly {"kind":"event","record":"navigation"},
 {"kind":"event","record":"pageerror_collection"} or
 {"kind":"event","record":"console_error_collection"} for the host records documented
@@ -612,8 +616,62 @@ def _timed_observation_count(observations, *, images=False):
     return max(map(len, times.values()), default=0)
 
 
+def _pre_input_window_gap(resolved, binding, runtime):
+    """Keep pre-input proof inside actual host capture bounds, never phase labels."""
+    index = getattr(binding, "observe_before_action", None)
+    if index is None:
+        return None
+    if not isinstance(runtime, dict):
+        return "Pre-input observation window requires the archived runtime."
+    preparation = runtime.get("preparation") or {}
+    if (preparation.get("validated") is not True or preparation.get("expression") != "null"
+            or runtime.get("plugin_preparation")):
+        return "Pre-input observation window requires an unprepared original page."
+    actions = runtime.get("actions") or []
+    if index >= len(actions):
+        return "Pre-input observation boundary action is missing."
+    action = actions[index]
+    if (action.get("action_index") != index or action.get("action", {}).get("kind")
+            not in {"press", "hold", "click", "mouse_down", "mouse_up", "wheel"}):
+        return "Pre-input observation boundary must be a native input."
+    # A reload invalidates the original page binding; prior inputs would define a
+    # different precondition from this narrow fresh-page window.
+    if any(row.get("action", {}).get("kind") != "wait" for row in actions[:index]):
+        return "Pre-input observation window permits only waits before its boundary."
+    edges = action.get("input_edges") or []
+    if not edges:
+        return "Pre-input observation boundary has no native input receipt."
+    navigation = runtime.get("navigation") or {}
+
+    def finite(value):
+        return type(value) in (int, float) and isfinite(value)
+
+    start = navigation.get("host_after", {}).get("monotonic_ms")
+    end = edges[0].get("host_start", {}).get("monotonic_ms")
+    origin = navigation.get("page_clock", {}).get("time_origin_ms")
+    if not all(finite(value) for value in (start, end, origin)) or start >= end:
+        return "Pre-input observation window has invalid host/document clocks."
+    for ref, event in resolved:
+        if ref["kind"] not in {"image", "state", "geometry"}:
+            continue  # The Enter event may identify the excluded boundary.
+        capture = event.get("capture", {}).get("screenshot" if ref["kind"] == "image" else "observation", {})
+        before = capture.get("host_start", {}).get("monotonic_ms")
+        after = capture.get("host_end", {}).get("monotonic_ms")
+        if not all(finite(value) for value in (before, after)) or not start <= before <= after < end:
+            return "Observation lies outside the reviewed pre-input window."
+        if ref["kind"] == "image":
+            clocks = [capture.get(name, {}) for name in ("page_clock_before", "page_clock_after")]
+            if (any(clock.get("time_origin_ms") != origin or not finite(clock.get("now_ms"))
+                    for clock in clocks) or not 0 <= clocks[0]["now_ms"] <= clocks[1]["now_ms"]):
+                return "Pre-input screenshot crosses or lacks the original document clock."
+    return None
+
+
 def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=None, navigation=None,
-                  evidence_route=None, failure_evidence=None):
+                  evidence_route=None, failure_evidence=None, runtime=None):
+    window_gap = _pre_input_window_gap(resolved, binding, runtime)
+    if window_gap:
+        return window_gap
     source_refs = [(ref, event) for ref, event in resolved if ref['kind'] == 'source']
     common = {entry['kind'] for entry in atom['contract']['evidence']}
     routes = atom['contract'].get('evidence_any_of', [])
@@ -803,7 +861,8 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                 gap = _evidence_gap(atom, resolved, status, raw_check.get("temporal_evidence"),
                                     binding=bindings[key], navigation=records[scenario.id].get("navigation"),
                                     evidence_route=raw_check.get('evidence_route'),
-                                    failure_evidence=raw_check.get("failure_evidence"))
+                                    failure_evidence=raw_check.get("failure_evidence"),
+                                    runtime=records[scenario.id])
                 if gap:
                     raise InvalidAttempt(f"{scenario.id}/{key[0]}/{key[1]}: unsupported {status}: {gap}")
             observed_status = status

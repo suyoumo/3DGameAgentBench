@@ -82,7 +82,8 @@ def test_refs_cannot_invent_states_images_actions_or_use_action_index(reference)
 
 
 def test_native_unknown_is_completed_without_fabricated_refs():
-    response = {"atom_id": pilot.CHILD_IDS[0], "case_id": "default", "status": "UNKNOWN",
+    response = {"valid": True, "issues": [], "scenario_id": "start",
+                "atom_id": pilot.CHILD_IDS[0], "case_id": "default", "status": "UNKNOWN",
                 "unknown_reason": "insufficient evidence in the frozen window", "evidence_refs": []}
     pilot.validate_native_response(response, pilot.CHILD_IDS[0], [])
 

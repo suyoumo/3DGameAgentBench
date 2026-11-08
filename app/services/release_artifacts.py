@@ -17,7 +17,7 @@ from app.services.evidence_contract import (
     PROTOCOL_VERSION, REPOSITORY, canonical_hash, evaluator_fingerprint, file_sha256, validate_evidence_contract,
 )
 from app.services.rubric_design.coverage_review import verify
-from app.services.scene_harness import InvalidAttempt, Plan
+from app.services.scene_harness import InvalidAttempt, Plan, validate_captured_runtime
 from app.services.rubric_specification import validate_rubric_specification
 from scripts.plan_evaluation import plan_specification, verified_plan_rows
 
@@ -50,8 +50,9 @@ def _atoms(spec):
 
 
 def _case_ids(atom):
-    cases = (atom.get("contract") or {}).get("cases") or ["default"]
-    return {case if isinstance(case, str) else case["id"] for case in cases}
+    # Match atomic_scene.atomic_cases: contract cases are text, not identifiers.
+    cases = (atom.get("contract") or {}).get("cases") or []
+    return {f"case-{index}" for index in range(1, len(cases) + 1)} if cases else {"default"}
 
 
 def _raw_checks(raw):
@@ -125,10 +126,18 @@ def _verify_provider_judgment(directory, files, process_path, process, accepted)
         parsed = {"valid": parsed["valid"], "issues": parsed["issues"],
                   "scenarios": [{"id": parsed["scenario_id"], "checks": [check]}]}
     _require(parsed == accepted, "accepted judgment differs from provider response")
-    return verified["invocation_id"]
+    request = json.loads((invocation / "request.json").read_bytes())
+    provider = json.loads((invocation / "api-response.json").read_bytes())
+    endpoint = process.get("endpoint_sha256")
+    _require(isinstance(endpoint, str) and len(endpoint) == 64 and
+             all(character in "0123456789abcdef" for character in endpoint),
+             "raw judge invocation lacks endpoint identity")
+    policy = canonical_hash({"endpoint_sha256": endpoint, "transport": process.get("transport"),
+                             "request": {key: value for key, value in request.items() if key != "messages"}})
+    return {**verified, "judge_policy_sha256": policy, "api_response": provider}
 
 
-def _verify_run(run, base, spec, selected, routes, model=None):
+def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments=None):
     _require(isinstance(run, dict) and run.get("id"), "run requires an id")
     directory = (base / run["directory"]).resolve()
     files = run.get("files") or {}
@@ -153,6 +162,9 @@ def _verify_run(run, base, spec, selected, routes, model=None):
     plan = Plan.model_validate(read("plan.json"))
     runtime_rows = read("runtime.json", list)
     _require(isinstance(runtime_rows, list), "runtime must be the scene scenario list")
+    if any(check.observe_before_action is not None
+           for scenario in plan.scenarios for check in scenario.atomic_checks):
+        validate_captured_runtime(plan, runtime_rows, directory)
     runtime = {row["id"]: row for row in runtime_rows}
     _require(len(runtime) == len(runtime_rows), "duplicate runtime scenario")
     _require(set(runtime) == {scenario.id for scenario in plan.scenarios}, "plan/runtime scenario mismatch")
@@ -214,11 +226,17 @@ def _verify_run(run, base, spec, selected, routes, model=None):
     _require(set(diagnostics) == expected_cases, "result does not cover every selected case")
     repeats = run.get("repeats") or []
     _require(len(repeats) >= 2, "at least two independent raw judgments required")
-    seen_paths, seen_processes, votes = set(), set(), {key: [] for key in expected_cases}
+    seen_paths, seen_process_paths = set(), set()
+    seen_judgments = set() if seen_judgments is None else seen_judgments
+    votes = {key: [] for key in expected_cases}
+    judge_policies = {}
     for repeat in repeats:
         raw_path, process_path = repeat["judgment"], repeat["process"]
-        _require(raw_path not in seen_paths, "duplicate raw judgment path")
-        seen_paths.add(raw_path)
+        raw_file, process_file = (directory / raw_path).resolve(), (directory / process_path).resolve()
+        _require(raw_file not in seen_paths, "duplicate raw judgment path")
+        _require(process_file not in seen_process_paths, "duplicate raw process path")
+        seen_paths.add(raw_file)
+        seen_process_paths.add(process_file)
         process = read(process_path)
         _require(process.get("status") == "completed", "raw judge invocation did not complete")
         actual_model = process.get("actual_model") or process.get("model")
@@ -229,15 +247,26 @@ def _verify_run(run, base, spec, selected, routes, model=None):
         _require(datetime.fromisoformat(process["finished_at"].replace("Z", "+00:00")) >=
                  datetime.fromisoformat(started.replace("Z", "+00:00")), "invalid invocation timestamps")
         accepted = read(raw_path)
-        invocation = _verify_provider_judgment(directory, files, process_path, process, accepted)
-        _require(invocation not in seen_processes, "reused judge invocation cannot count as a repeat")
-        seen_processes.add(invocation)
+        verified = _verify_provider_judgment(directory, files, process_path, process, accepted)
+        invocation_key = ("invocation", verified["invocation_id"])
+        _require(invocation_key not in seen_judgments, "reused judge invocation cannot count as an independent judgment")
+        seen_judgments.add(invocation_key)
+        response_id = verified["api_response"].get("id")
+        if response_id is not None:
+            _require(isinstance(response_id, str) and response_id, "invalid provider response identity")
+            response_key = ("provider_response", process["endpoint_sha256"], process["model"], response_id)
+            _require(response_key not in seen_judgments, "reused provider response cannot count as an independent judgment")
+            seen_judgments.add(response_key)
         checks = _raw_checks(accepted)
-        _require(expected_cases <= set(checks), "raw judgment misses selected cases")
-        for key in expected_cases:
+        _require(set(checks) <= set(planned), "raw judgment contains unplanned cases")
+        selected_checks = expected_cases & set(checks)
+        _require(selected_checks, "raw judgment has no selected cases")
+        for key in selected_checks:
             check, diagnostic = checks[key], diagnostics[key]
             contract = diagnostic["evidence_contract"]
             _require(actual_model == contract["judge_model"], f"{key}: judge model mismatch")
+            policy = verified["judge_policy_sha256"]
+            _require(judge_policies.setdefault(key, policy) == policy, f"{key}: repeat judge policy differs")
             _require(check["status"] in {"PASS", "FAIL"}, f"{key}: raw judgment is not decisive")
             _require(check["scenario_id"] == planned[key], f"{key}: raw judgment uses a different planned scenario")
             scenario = runtime.get(check["scenario_id"])
@@ -251,10 +280,8 @@ def _verify_run(run, base, spec, selected, routes, model=None):
             gap = _evidence_gap(atom_map[key[0]][1], resolved, check["status"], check.get("temporal_evidence"),
                                 binding=bindings[key], navigation=scenario.get("navigation"),
                                 evidence_route=check.get("evidence_route"),
-                                failure_evidence=check.get("failure_evidence"))
+                                failure_evidence=check.get("failure_evidence"), runtime=scenario)
             _require(gap is None, f"{key}: {gap}")
-            _require(all(checks[(p.atom_id, p.case_id)]["status"] == "PASS" for p in bindings[key].prerequisites),
-                     f"{key}: necessary prerequisite did not pass")
             for ref, event in resolved:
                 if ref["kind"] == "image":
                     _require(event["screenshot"] in files, "referenced screenshot not hash-bound")
@@ -269,14 +296,25 @@ def _verify_run(run, base, spec, selected, routes, model=None):
                              for ref in diagnostic["evidence_refs"]]
                 _require(published == refs, f"{key}: published references differ from original judgment")
     for key, values in votes.items():
+        _require(len(values) >= 2, f"{key}: at least two independent raw judgments required for every selected case")
         _require(len(set(values)) == 1, f"{key}: repeat flip requires UNKNOWN")
         _require(values[0] == diagnostics[key]["status"], f"{key}: published verdict differs from repeats")
+    repeat_counts = {len(values) for values in votes.values()}
+    _require(len(repeat_counts) == 1, "raw judgments must provide equal repeat counts for every selected case")
+    # Independent single-case replies may carry prerequisites in other invocations.
+    # Require their fully verified, stable PASS across this same archived run.
+    for key in expected_cases:
+        _require(all(set(votes[p.atom_id, p.case_id]) == {"PASS"}
+                     for p in bindings[key].prerequisites),
+                 f"{key}: necessary prerequisite did not pass consistently")
     if model is not None:
         _require(run.get("model") == model, "candidate product model mismatch")
     statuses = {aid: "FAIL" if any(diagnostics[aid, case]["status"] == "FAIL"
                                   for case in _case_ids(atom_map[aid][1])) else "PASS" for aid in selected}
-    return {"statuses": statuses, "source_sha256": source_sha, "repeats": len(repeats),
-            "judge_models": sorted({d["evidence_contract"]["judge_model"] for d in diagnostics.values()})}
+    return {"statuses": statuses, "source_sha256": source_sha, "repeats": repeat_counts.pop(),
+            "judge_models": sorted({d["evidence_contract"]["judge_model"] for d in diagnostics.values()}),
+            "judge_policies": {aid: {case: judge_policies[aid, case] for case in sorted(_case_ids(atom_map[aid][1]))}
+                               for aid in sorted(selected)}}
 
 
 def verify_release_artifacts(document, base, sota_model, *, trusted_task_scope_sha256=None):
@@ -291,6 +329,7 @@ def verify_release_artifacts(document, base, sota_model, *, trusted_task_scope_s
     _require(len(checkpoints) == len(selected_cps), "duplicate checkpoint artifacts")
     selected_ids = set(scope.get("atom_ids") or [])
     seen_atoms, all_atoms, reasons, checked = set(), set(), [], []
+    seen_judgments = set()
     for bundle in checkpoints:
         cp = bundle["checkpoint"]
         try:
@@ -322,12 +361,15 @@ def verify_release_artifacts(document, base, sota_model, *, trusted_task_scope_s
             evaluation = (_json(bundle["evaluation_plan"], base) if bundle.get("evaluation_plan")
                           else plan_specification(spec, bundle["specification"]["sha256"]))
             routes = verified_plan_rows(spec, evaluation)
-            candidate = _verify_run(bundle.get("candidate"), base, spec, selected, routes, sota_model)
+            candidate = _verify_run(bundle.get("candidate"), base, spec, selected, routes, sota_model,
+                                    seen_judgments=seen_judgments)
             validation = _json(bundle.get("validation"), base)
             _require(validation.get("schema") == "evaluation-validation/v1", "validation artifact schema mismatch")
             _require(validation.get("model") == sota_model, "validation product model mismatch")
             channels = {"static_source": "static", "native_visual": "visual", "runtime_state": "runtime"}
             actual = Counter(channels[routes[aid]["route"]] for aid in selected)
+            cases = Counter(channels[routes[aid]["route"]]
+                            for aid in selected for _ in _case_ids(atoms[aid][1]))
             for channel in ("static", "visual", "runtime"):
                 row = (validation.get("channels") or {}).get(channel)
                 _require(isinstance(row, dict), f"validation lacks {channel} channel")
@@ -335,7 +377,7 @@ def verify_release_artifacts(document, base, sota_model, *, trusted_task_scope_s
                 _require(row.get("missing_judgments") == 0, f"validation {channel} has missing judgments")
                 if actual[channel]:
                     _require(row.get("stability") == 1.0, f"validation {channel} stability differs from raw repeats")
-                    _require(row.get("expected_judgments") == actual[channel] * candidate["repeats"],
+                    _require(row.get("expected_judgments") == cases[channel] * candidate["repeats"],
                              f"validation {channel} repeat count differs from raw evidence")
             controls = bundle.get("controls") or {}
             positive = controls.get("positive_control")
@@ -347,14 +389,20 @@ def verify_release_artifacts(document, base, sota_model, *, trusted_task_scope_s
                 _require(control.get("reviewed_by") and control.get("reason"), "control requires identified review and rationale")
                 control_atoms = selected if positive_role else selected & set(expected)
                 _require(control_atoms, "control has no selected claims")
-                _require(set(expected) == control_atoms and set(expected.values()) == {"PASS" if positive_role else "FAIL"},
+                _require(set(expected) == control_atoms and set(expected.values()) <= {"PASS", "FAIL"},
                          "control expected verdicts do not cover its claimed scope")
-                observed = _verify_run(control, base, spec, control_atoms, routes)
+                if positive_role:
+                    _require(set(expected.values()) == {"PASS"}, "positive control must expect every selected atom to PASS")
+                else:
+                    _require("FAIL" in expected.values(), "negative control requires at least one FAIL target")
+                observed = _verify_run(control, base, spec, control_atoms, routes, seen_judgments=seen_judgments)
                 _require(observed["statuses"] == expected, "executed control did not satisfy its expected outcomes")
                 _require(observed["judge_models"] == candidate["judge_models"], "control judge differs from candidate judge")
+                _require(observed["judge_policies"] == {aid: candidate["judge_policies"][aid] for aid in control_atoms},
+                         "control judge policy differs from candidate judge policy")
                 if not positive_role:
                     _require(observed["source_sha256"] != candidate["source_sha256"], "negative control source equals candidate")
-                    negative_coverage.update(control_atoms)
+                    negative_coverage.update(aid for aid, status in expected.items() if status == "FAIL")
             _require(negative_coverage == selected, "negative controls do not cover every selected atom")
             parents = spec["detailed_rubrics"]["rubrics"]
             weights = [(float(parent.get("weight", 1)),

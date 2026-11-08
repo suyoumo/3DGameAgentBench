@@ -102,6 +102,9 @@ class AtomicCheck(StrictModel):
     navigation_deadline_ms: float | None = Field(
         default=None, gt=0, allow_inf_nan=False,
         description="Only for a navigation-triggered contract: its original deadline in ms, never an invented tolerance.")
+    observe_before_action: int | None = Field(
+        default=None, ge=0, strict=True,
+        description="Reviewed pre-input window: state/images must be captured wholly before this native input action. Only valid on an unprepared original page; event refs may identify the boundary itself.")
 
     @model_validator(mode="after")
     def navigation_deadline(self):
@@ -147,6 +150,12 @@ class Scenario(StrictModel):
             validate_frame_paths(self.frame_state_paths)
             if self.sample_interval_ms:
                 raise ValueError("frame_state_paths and sample_interval_ms are alternative observation modes")
+        for check in self.atomic_checks:
+            index = check.observe_before_action
+            if index is not None and (self.prepare_js != "null" or index >= len(self.actions)
+                    or self.actions[index].kind not in {"press", "hold", "click", "mouse_down", "mouse_up", "wheel"}
+                    or any(action.kind != "wait" for action in self.actions[:index])):
+                raise ValueError("observe_before_action requires a fresh unprepared page, waits, then a native input")
         return self
 
 
@@ -1136,7 +1145,8 @@ def validate_captured_runtime(plan, runtime, work, record_video=False):
         # Older captures predate optional dependencies and cross-parent owners.
         # Only absent defaults are equivalent; retain every recorded binding.
         if isinstance(captured_checks, list) and all(isinstance(c, dict) for c in captured_checks):
-            captured_checks = [{"prerequisites": [], "criterion_id": None, **c} for c in captured_checks]
+            captured_checks = [{"prerequisites": [], "criterion_id": None,
+                                "observe_before_action": None, **c} for c in captured_checks]
         if captured_checks != [c.model_dump() for c in scenario.atomic_checks]:
             raise InvalidAttempt(f"{scenario.id}: captured atom/case bindings changed")
         if row.get("sample_observe_js") != scenario.sample_observe_js:
