@@ -39,7 +39,7 @@ figure{margin:24px 0}figure img{display:block;max-width:100%;height:auto}figcapt
 <article class="card"><h3>评分记录完整性</h3><p>逐次保留请求、响应、引用、校验和重试。父项的得分、子项完成度、有效 UNKNOWN、未执行与未决语义分别展示。</p><small>输入去掉变体路径等答案暗示；校验日志时间范围及原始失败理由。字段齐全仍需核对实际画面。</small></article>
 </div>
 <div class="note" id="current-conclusion"><strong>目标：能用、评得准、抓得住真实错误。</strong>题目质量评价与准出分开。冗余、覆盖不足、缺少逐项对照或审核材料，不自动否决题目；实际错判隔离评分影响，原始判词保留。有效 UNKNOWN 可以是完成的一次判断，但全部 UNKNOWN 不能被宣传为“题目已测得可用”。父项已有可靠 FAIL 且兄弟完整时，仍可准确计 0。</div>
-<p><strong>最新普通入口试验：T016 正反例四槽全部首答完成，正常 PASS/PASS，负例 FAIL/FAIL。</strong>澄清源码引文格式后，同样本调用由 7 次降至 4 次；另两项未处理兄弟仍明确保留。此前 20-case 复测检出了 4 次旧假 PASS。两批分开记录，均不足以证明所有游戏准确率或整题自动准出。</p>
+<p><strong>新一轮 T016、T108 均识别出真实错误，但首答完成效率仍需改善。</strong>各自正常 PASS/PASS、错误副本 FAIL/FAIL；首答有效分别为 3/4、2/4。导航视觉期限的两帧绕过已修复，重复题面与相同图片无损共享。输入缩小没有自动带来总成本下降；各版本和未评兄弟继续单独记录，不能据此宣称总体准确率或整题自动准出。</p>
 </section>
 
 <section id="requirements">
@@ -52,7 +52,7 @@ figure{margin:24px 0}figure img{display:block;max-width:100%;height:auto}figcapt
 <tr><td>实际能完成</td><td>纯视觉只配置视觉；有效 UNKNOWN 可完成；质量备注与正式准出分开；所有兄弟仍处理</td><td>同通道 DeepSeek→StepFun 自动补缺、整轮余额熔断、逐原子源码裁剪尚未实现</td></tr>
 </tbody></table></div>
 <div class="note"><strong>质量意见用来指导改进，不能成为任意卡题的理由。</strong>有真实信号即可报告其可用范围；全部 UNKNOWN 为 INCONCLUSIVE；缺调用仍未完成。已确认误判隔离该项计分影响，保留原判词。原子子集不输出完整父项分数。</div>
-<p><a href="requirements-audit.md">逐项需求核对、完成状态与剩余缺口</a> · <a href="native-scene-repeats.json">最新普通入口可核验数据</a></p>
+<p><a href="requirements-audit.md">逐项需求核对、完成状态与剩余缺口</a> · <a href="input-and-timing.json">最新输入与时序实验数据</a></p>
 </section>
 
 <section id="workflow">
@@ -69,10 +69,10 @@ figure{margin:24px 0}figure img{display:block;max-width:100%;height:auto}figcapt
 <button type="button" aria-pressed="false" data-step="7"><span class="stepnum">08</span><b>可用性与质量分开</b><span>准出、分数区间、质量评价</span></button>
 </div>
 <div class="detail" id="step-0"><h3>01 · 核对要求与拆分</h3><p>输入原题、历史要求、父评分点与原子。检查遗漏、新增、弱化、加严、重复、错误对象与不可测声明。每个原子绑定目标、前置、触发、预期、窗口、容差和来源。没有来源的“700ms 内响应”等阈值不能成为评分门槛。</p><p><strong>要求不能被裁丢：</strong>“全部操作说明”这类指代须附对应原题摘录及来源哈希；上下文只解释既有评分点，不成为实现证据。<br><strong>输出：</strong>规格、来源与质量意见。优先修会造成真实错判的语义问题；冗余、宽泛和审核未全齐不一律阻止使用。不能在判分阶段悄悄改口径。</p></div>
-<div class="detail" id="step-1" hidden><h3>02 · 冻结路由与身份</h3><p>分别指定静态、图像、状态／事件和不支持通道。VISUAL／LOGIC 只描述语义。公共证据全部保留，替代路线在运行前选择。固定规格、产物、计划、证据、模型、配置和评估器哈希。</p><p><strong>只需实际通道：</strong>纯视觉只提供 visual-config，纯运行时只提供 runtime-config；code AND image 仍需两个通道。先取证，再预检，随后执行或只读汇总。</p><p><strong>输出：</strong>逐原子计划及预期调用槽位。默认单原子、独立两次；当前同身份缓存可复用，跨通道可显式指定模型；同通道 DeepSeek→StepFun 按原子补缺尚未实现，不能算作新模型重复。</p></div>
-<div class="detail" id="step-2" hidden><h3>03 · 原生执行与取证</h3><p>真实 Chromium 执行当前通道支持的原生动作，读取 window.__arena_state；保存截图、输入边界、时钟、页面错误和控制台。取证过程不注入游戏状态。可用原生滚轮缩放目标，保留实际事件；正常与错误变体使用同一动作预算。图像与状态分别采样，不能声称严格同帧。</p><p><strong>缺口处理：</strong>动作无法表达、前置未到达、分支未覆盖，或要求连续／完整窗口证明却只有端点，记录缺口，不硬判 FAIL。计划声明 <code>required_phase</code> 时，决定性判词须引用真实原生阶段证据；别的子项 PASS 不能替代实际进入该阶段。</p></div>
+<div class="detail" id="step-1" hidden><h3>02 · 冻结路由与身份</h3><p>分别指定静态、图像、状态／事件和不支持通道。VISUAL／LOGIC 只描述语义。公共证据全部保留，替代路线在运行前选择。固定规格、产物、计划、证据、模型、配置和评估器哈希。</p><p><strong>只需实际通道：</strong>纯视觉只提供 visual-config，纯运行时只提供 runtime-config；code AND image 仍需两个通道。先取证，再预检，随后执行或只读汇总。</p><p><strong>输出：</strong>逐原子计划及预期调用槽位。三通道工具默认单原子；普通入口仍按场景分批，两者均独立两次。当前同身份缓存可复用，跨通道可显式指定模型；同通道 DeepSeek→StepFun 按原子补缺尚未实现，不能算作新模型重复。</p></div>
+<div class="detail" id="step-2" hidden><h3>03 · 原生执行与取证</h3><p>真实 Chromium 执行当前通道支持的原生动作，读取 window.__arena_state；保存截图、输入边界、时钟、页面错误和控制台。取证过程不注入游戏状态。可用原生滚轮缩放目标，保留实际事件；正常与错误变体使用同一动作预算。图像与状态分别采样，不能声称严格同帧。状态使用 observation 边界，图像使用 screenshot 边界；event.t_ms 是截图结束时间，不能当作状态变化时间。</p><p><strong>缺口处理：</strong>动作无法表达、前置未到达、分支未覆盖，或要求连续／完整窗口证明却只有端点，记录缺口，不硬判 FAIL。计划声明 <code>required_phase</code> 时，决定性判词须引用真实原生阶段证据；别的子项 PASS 不能替代实际进入该阶段。</p></div>
 <div class="detail" id="step-3" hidden><h3>04 · 处理全部子项，可判项独立两次</h3><p>在判分前枚举所有必需子项、case 和通道。即使第一个子项 FAIL 已使父项归零，剩余兄弟仍继续处理。支持的 case 各有两次真实有效判断；经冻结规格与路由核验的能力缺口可以零调用处置，保留 UNKNOWN。共享截图不共享判词，缺口处置不伪造判词。</p><p><strong>依赖仍有效：</strong>实际阶段前置由运行证据证明；声明的 prerequisite 未形成可靠 PASS 时，下游评分影响隔离为 UNKNOWN，并沿依赖传播，原始判词不改。独立兄弟继续评分，不把前置失败复制成所有兄弟 FAIL。</p></div>
-<div class="detail" id="step-4" hidden><h3>05 · 验证证据与 FAIL 的理由</h3><p>验证原始引用、哈希、必需通道、触发顺序和观测范围。普通 FAIL 提供实际反例、原契约引文、前置证据和“为什么不是还没发生”。日志须位于完整所需输入序列开始至所引观察结束的范围；稀疏端点和自报 continuous 标志不能证明连续覆盖。短窗口 absence 当前不能通过普通 FAIL 路线；确实缺少必要实现时才走独立的完整源码缺失证明。</p><p><strong>输出：</strong>接受判词或带原因的拒绝。格式／协议修复另记调用；保留原答。结构化解释不能自动证明语义正确，疑点进入独立复核。</p></div>
+<div class="detail" id="step-4" hidden><h3>05 · 验证证据与 FAIL 的理由</h3><p>验证原始引用、哈希、必需通道、触发顺序和观测范围。普通 FAIL 提供实际反例、原契约引文、前置证据和“为什么不是还没发生”。日志须位于完整所需输入序列开始至所引观察结束的范围；稀疏端点和自报 continuous 标志不能证明连续覆盖。短窗口 absence 当前不能通过普通 FAIL 路线；确实缺少必要实现时才走独立的完整源码缺失证明。</p><p><strong>输出：</strong>接受判词或带原因的拒绝。格式／协议修复另记调用；保留原答。已冻结的导航视觉期限，须指明期限内的实际完成图；晚图不能靠数量补足期限证明，纯状态与无期限原子不新增图片要求。结构化解释不能自动证明语义正确，疑点进入独立复核。</p></div>
 <div class="detail" id="step-5" hidden><h3>06 · 父项分数与子项完成度分开</h3><p>有效且稳定的子项 FAIL 可以使父项为 0；所有子项都 PASS 且无未决要求，父项才 PASS。没有 FAIL 而有 UNKNOWN，父项保留区间。两次翻转直接 UNKNOWN，不以多数票升级。</p><p><strong>分母不删：</strong>总分使用原题 <code>input.rubrics</code> 的父项与权重；未拆分、未选中或未评完的父项仍保留。尚未拆清的原始兄弟要求也不能算已评完；一般质量建议另报。<code>scoped_parent_scores</code> 只展示局部父项。“父项能判 0”不等于“所有孩子已评完”。</p></div>
 <div class="detail" id="step-6" hidden><h3>07 · 代表性正反例验证</h3><p>选择正常实现和真实错误，检验能否通过该通过的、抓住该失败的。参考标签不发送给 judge。优先验证复杂视觉、输入前置和数值关系等实际风险，不要求每个原子重新建立全套认证。</p><p><strong>输出：</strong>假通过、假失败、错误检出率、正常通过率、UNKNOWN 和分母。高一致率可能只是稳定地判错；旧 score.json 也只是参考。</p></div>
 <div class="detail" id="step-7" hidden><h3>08 · 可用性、精确分数与质量评价分开</h3><p>所有计划兄弟均有可核验处理结果后，分别报告处理完成度、真实判分完成度和可用信号。稳定 FAIL 可确定父项 0；没有 FAIL 而有 UNKNOWN 时保留区间。若全部都是 UNKNOWN，可以 COMPLETED，但 <code>usable_signal=false</code>；完整题目状态是 INCONCLUSIVE，继续补证据。</p><p><strong>输出：</strong>局部 scope、整题 task、本次 result、原父项分数区间、质量评价和实质误判清单。局部实验不得称为整题已评完；正式排名还要求完整范围和所有必需轮次的精确分数。</p></div>
@@ -91,6 +91,8 @@ figure{margin:24px 0}figure img{display:block;max-width:100%;height:auto}figcapt
 <tr><td>活跃计分路径</td><td>UNKNOWN 权重被删；父 FAIL 掩盖兄弟缺评；依赖传播伪造 FAIL</td><td>保留原分母及区间；所有兄弟完成度单列；只隔离依赖项的计分影响</td><td>measured_score 仅诊断；未知权重再小也不是精确分数</td></tr>
 <tr><td>普通入口</td><td>无关通道配置缺失也会阻塞；纯视觉目录可能未进入运行</td><td>只核验、执行计划所需通道；单通道合并不再强制 static</td><td>缺失的是必需通道时仍显示未完成</td></tr>
 <tr><td>几何词与截图裁剪</td><td>几何外观误作测量；action-01 与零基索引错位</td><td>区分外观和实际几何义务；统一动作索引，保留目标图与前态</td><td>转折后“但必须保持拓扑”仍受约束；修路由不削弱连续性要求</td></tr>
+<tr><td>判分输入与容量</td><td>混入 Plan schema；题面和相同 PNG 重复；分批说明重复追加</td><td>按阶段提供格式；逐字相同文本与逐字节相同图片显式共享；全部事件、原索引、原文件保留</td><td>共享同图不证明连续覆盖；48 张采集上限仍按原始数量计算</td></tr>
+<tr><td>导航视觉期限</td><td>两张超时截图可能绕过期限检查</td><td>按已选视觉证明路线核对完成引用、原文档时钟和截止时间；允许无污染的纯 wait 图</td><td>没有时限内证据不自动 FAIL；任意精确数值时间尚未全部绑定重算</td></tr>
 <tr><td>限流恢复</td><td>临时 429 被当余额耗尽而不重试</td><td>保留原失败，按 Retry-After 有界等待并使用已有重试预算</td><td>余额／鉴权仍不重试；尚无整轮余额熔断</td></tr>
 <tr><td>子项调度</td><td>已逐项枚举；没有确认到“首败停止”的代码。父项 FAIL 汇总容易遮住兄弟项缺评。</td><td>保留全量调度；新增逐父项缺评、UNKNOWN、翻转和槽位完成数，并有首败后仍全判的回归。</td><td>调度完成不保证证据充分。</td></tr>
 <tr><td>普通 FAIL</td><td>正式路径遇 FAIL 提前返回，可能跳过部分证据要求；诊断可以自报反例。</td><td>正式与诊断共用反例论证结构；普通 FAIL 检查完整选定通道；无验证窗口的 absence 不决定性判分。</td><td>模型填齐字段仍可能解释错，须语义复核。</td></tr>
@@ -193,7 +195,25 @@ figure{margin:24px 0}figure img{display:block;max-width:100%;height:auto}figcapt
 
 <section id="results">
 <span class="section-label">RESULTS / FROZEN COMPARISON</span><h2>用真实正反例检查判断与完成成本</h2>
-<h3>普通入口两判：原生 Enter 启动</h3>
+<h3>新一轮：无损输入、导航期限与提前取消攻击</h3>
+<p>代码 <code>9587b4d1</code> 同时验证 T016 固定证据复测和一个新的 T108 原题原子。两次独立判断使用相同冻结采集；正常与错误副本分别真实执行，不注入游戏状态。</p>
+<div class="scroll"><table><thead><tr><th>指标</th><th>T016 · Enter 启动</th><th>T108 · 松早作废</th></tr></thead><tbody>
+<tr><td>原题原子 / 源码变体</td><td>1 / 2</td><td>1 / 2</td></tr>
+<tr><td>首答有效 / 最终完成</td><td>3/4 · 4/4</td><td>2/4 · 4/4</td></tr>
+<tr><td>正常 / 错误副本</td><td>PASS/PASS · FAIL/FAIL</td><td>PASS/PASS · FAIL/FAIL</td></tr>
+<tr><td>总调用 / 修复</td><td>6 / 2</td><td>6 / 2</td></tr>
+<tr><td>总 tokens / 请求跨度</td><td>345,009 · 582.153 秒</td><td>1,150,201 · 1,047.351 秒</td></tr>
+<tr><td>剩余原始兄弟要求</td><td>2 项</td><td>3 项</td></tr>
+</tbody></table></div>
+<div class="note"><strong>T108 同时显示“Strike voided”，实际结果却不同。</strong>真实输入在约 702–705 ms 提前松开 F，正常产物取消且 HP 保持 3；错误副本仍扣成 2。最终两次 FAIL 均抓住实际伤害，没有只相信提示文本。此例未测试精确 2 秒临界、满蓄力或整个父项。</div>
+<p>独立复核支持八个最终判词，12 次原始调用、图片映射及 136 个冻结输入文件均已核验，无输出截断。参考者知道变体，不能当外部盲审。T016 两次因特殊 FAIL 字段位置错误被拒；T108 两次因改写／拼接源码引文被拒。修复后的重复一致率不代替首答有效率。</p>
+<div class="note warn"><strong>当前瓶颈包含输入量与输出接口。</strong>T016 相同图像从六次观察共享为四张／一张附件，所有观察仍保留，但重试使本轮总成本高于前版。T108 单次约 17.7 万输入 tokens，运行记录占材料文本 60.5%。离线无损压缩候选仅省 6.10%–9.49% 字符，未证实判分收益；仍未静默裁剪取证。</div>
+<p>导航视觉期限修复用浏览器运行的合成测试页验证，不计入在线误判样本：要求 1 秒、目标实际约 1.509 秒才出现，原先两张晚图能误获 PASS，现在被拒。普通状态证据和无期限原子不新增图像要求。更一般的时间数值与引用绑定仍有缺口，不能把截图结束当作状态发生时间，也不能把晚观察本身当超时反证。</p>
+<h3>针对实际拒收修复：只重测 T016 错误版本</h3>
+<p>代码 <code>9361d9ed</code> 补清特殊 FAIL 的 check 级字段示例和反馈，不自动移动字段或放宽证据。使用原控制组 30 个冻结输入文件，两次新判断均首答 FAIL。相同控制两槽由 4 次调用、237,423 tokens 降到 2 次调用、117,231 tokens，无修复；本次请求跨度 201.019 秒。</p>
+<p class="muted">这支持保留具体接口修复；本版没有重判正常变体，不把前版 PASS 借来合成“4/4”。前后并发条件不同，不推断模型服务变快。完整引文与路径证明继续校验，两条未评兄弟继续保留。</p>
+<p>最新代码回归：<strong>2,971 passed、31 subtests passed</strong>，另两条现有依赖警告。父项可确定零分边界仍不代表兄弟全部完成；两题此处均未整题准出。<a href="input-and-timing.md">完整实测、修复与限制</a> · <a href="input-and-timing.json">逐版本机器摘要</a></p>
+<h3>前两版普通入口：原生 Enter 启动</h3>
 <p>新采集 T016 原产物及只禁用 Enter 启动的源码副本，各独立两判。这里只测“Enter 后进入发球状态”一个原题原子，使用真实输入、原生状态与截图；两版复用相同证据与事前参考。</p>
 <div class="scroll"><table><thead><tr><th>指标</th><th>普通两判 97b06550</th><th>引用格式澄清 5af841ee</th></tr></thead><tbody>
 <tr><td>首答有效 / 计划槽</td><td>2 / 4</td><td>4 / 4</td></tr>
@@ -203,9 +223,9 @@ figure{margin:24px 0}figure img{display:block;max-width:100%;height:auto}figcapt
 <tr><td>原父项完成 / 整题完成</td><td>否 / 否</td><td>否 / 否</td></tr>
 </tbody></table></div>
 <div class="note"><strong>改善的是实际完成成本，证据标准没有放松。</strong>首轮三次拒收都因源码引文写在解释里，未写入可校验字段；补清输出形状后四槽首答完成。负例必须证明启动路径确实缺失，仅短时间仍 Ready 不能判 FAIL。父项虽可确定 [0,0]，尚未处理的两个原始兄弟要求仍保留，单分数为空。</div>
-<p>普通入口仍发布诊断结果、仍按场景分批。该试验调用实际判断阶段，不代表自动拆分、计划、审核与整题正式发布全部贯通。还发现错误阶段的 Plan schema、重复题面及相同图片附件；这些输入问题下一步处理，不据此归咎某个模型。后续仅补齐三个输入/采样/审核模块的代码指纹，未改写这两版在线身份。</p>
+<p>普通入口仍发布诊断结果、仍按场景分批。该试验调用实际判断阶段，不代表自动拆分、计划、审核与整题正式发布全部贯通。这两版之后补齐三个输入/采样/审核模块的代码指纹。最新一轮已移除错误阶段的 Plan schema，并无损共享重复题面及相同图片附件；旧实验身份保持不变，不能据此归咎某个模型。</p>
 <p class="muted">独立复核支持四个决定性判断，并核对负例的 13 条精确源码引文。一次 PASS 的解释混用了截图结束时间与状态读取时间；本题无响应期限，正确时间也支持通过，但精确计时题仍需专门验证。参考者知道变体身份，不是人工盲审。</p>
-<p>最新代码 <code>4def26ca</code> 根测试：<strong>2,921 passed、31 subtests passed</strong>，另有两条现有依赖警告。工程规则通过不等于 judge 总体准确率已认证。</p>
+<p>该阶段代码 <code>4def26ca</code> 根测试：<strong>2,921 passed、31 subtests passed</strong>，另有两条现有依赖警告。工程规则通过不等于 judge 总体准确率已认证。</p>
 <p><a href="native-scene-repeats.md">普通入口实验、实际失败与修复结论</a> · <a href="native-scene-repeats.json">逐调用数据与冻结身份</a></p>
 <h3>此前 20-case 同批完整复测</h3>
 <p>两版各 20 个 case、40 槽，使用相同规格、产物、图像、动作与冻结参考。第二版明确“全部要求逐项核对”和“完整触发后的决定性图像”，没有追加评分要求或过滤错误引用后继续接受原判。</p>
