@@ -52,6 +52,20 @@ def test_changed_syntax_checker_invalidates_identity(tmp_path, monkeypatch):
     assert evidence_contract.evaluator_fingerprint()[1] != before
 
 
+@pytest.mark.parametrize("module", [
+    "scene_payload.py", "frame_state_observer.py", "scene_advisory.py",
+])
+def test_changed_scene_evidence_processing_invalidates_identity(tmp_path, monkeypatch, module):
+    root = _snapshot(tmp_path / "evaluator")
+    relative = f"app/services/{module}"
+    target = root / relative
+    shutil.copy2(evidence_contract.REPOSITORY / relative, target)
+    monkeypatch.setattr(evidence_contract, "REPOSITORY", root)
+    before = evidence_contract.evaluator_fingerprint()[1]
+    target.write_bytes(target.read_bytes() + b"\n# Changed evidence processing implementation.\n")
+    assert evidence_contract.evaluator_fingerprint()[1] != before
+
+
 def test_fingerprint_snapshot_preserves_source_omissions(tmp_path, monkeypatch):
     game = tmp_path / "game"
     game.mkdir()
