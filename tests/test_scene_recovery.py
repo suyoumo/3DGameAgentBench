@@ -262,6 +262,8 @@ def test_judgment_capacity_recovery_requires_complete_capture_and_never_reexecut
                                               recovery_from=old, model_call=model))
     assert results[0]["scene_status"] == "PASS"
     assert meta["recovered_from"] == str(old)
+    assert meta["independent_judgments"] == meta["judgment_attempts"] == 1
+    assert meta["repeatability_verified"] is False and meta["formal_ranking"] is False
     recovered = tmp_path / "recovered" / meta["directory"]
     assert (recovered / "recovery-source-judgment-attempts/001/host-request.json").is_file()
     assert (recovered / "judgment-attempts/001/parsed-verdict.json").is_file()
@@ -532,6 +534,8 @@ def test_atomic_judgment_repairs_only_verdict_and_archives_each_call(captured, t
     else:
         results, meta = asyncio.run(evaluate)
         assert results[0]["scene_status"] == correction
+        assert meta["independent_judgments"] == 1 and meta["judgment_attempts"] == 2
+        assert meta["repeatability_verified"] is False and meta["score_use"] == "diagnostic"
         work = destination / meta["directory"]
         assert json.loads((work / "judgment.json").read_text())["valid"] is True
     expected_calls = 3 if correction == "exhausted" else 1 if correction in {"invalid", "model_failure"} else 2

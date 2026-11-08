@@ -131,5 +131,5 @@ def test_new_risk_drives_existing_host_gate_without_accepting_sparse_endpoints(s
         "why_not_pending": "This is an actual contradiction rather than an absence claim."}
     validate_coverage(atom, result, evidence, kinds, planned["risks"])
     result["coverage"]["witness"] = "complete_absence"
-    with pytest.raises(ValueError, match="sparse|absence cannot falsify"):
+    with pytest.raises(ValueError, match="sparse|absence cannot falsify|complete_absence needs a verified required window"):
         validate_coverage(atom, result, evidence, kinds, planned["risks"])

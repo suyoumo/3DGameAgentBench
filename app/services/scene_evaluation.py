@@ -74,6 +74,7 @@ async def run_scene_judging(task_id, db_factory, emit, *, recovery_from=None):
                 task.status = "judging"
                 await db.commit()
             completed = True
+            incomplete = False
             for run in runs:
                 async def on_step(info):
                     await emit(task_id, {"phase": "judge_step", "run_id": run.id, **info})
@@ -134,17 +135,24 @@ async def run_scene_judging(task_id, db_factory, emit, *, recovery_from=None):
                             fusion_metadata_json={"scene_status": row["scene_status"],
                                                   "diagnostics": row["diagnostics"]}))
                     run.score = outcome.score
-                    run.status = "completed"
-                    run.unmeasurable_reason = None
-                    run.error = None
+                    missing_judgments = outcome.evaluation_completed is False
+                    run.status = "unmeasurable" if missing_judgments else "completed"
+                    run.unmeasurable_reason = "incomplete_scene_judgments" if missing_judgments else None
+                    run.error = run.unmeasurable_reason
+                    if missing_judgments:
+                        completed, incomplete = False, True
                     run.metrics_json = {**(run.metrics_json or {}), "scene_evidence": evidence,
-                                        "scoring": outcome.as_metrics()}
+                                        "scoring": {**outcome.as_metrics(),
+                                            "independent_judgments": evidence.get("independent_judgments", 0),
+                                            "repeatability_verified": evidence.get("repeatability_verified") is True,
+                                            "score_use": "diagnostic", "formal_ranking": False}}
                     if frozen_mode:
                         run.metrics_json = {**run.metrics_json, "evaluation_attempt": {
-                            "status": "completed", "start": start_record,
+                            "status": "incomplete" if missing_judgments else "completed", "start": start_record,
                             "directory": evidence.get("directory"), "attempt": evidence.get("attempt")}}
                     await db.commit()
-                    await emit(task_id, {"phase": "judge_done", "run_id": run.id, "score": run.score})
+                    await emit(task_id, {"phase": "judge_done", "run_id": run.id, "score": run.score,
+                                         "evaluation_completed": not missing_judgments})
                 except asyncio.CancelledError:
                     raise
                 except Exception as error:
@@ -171,7 +179,8 @@ async def run_scene_judging(task_id, db_factory, emit, *, recovery_from=None):
                 await db.commit()
                 await emit(task_id, {"phase": "completed"})
             elif frozen_mode:
-                task.status = (previous_status if all((r.metrics_json or {}).get("scene_evidence") for r in runs)
+                task.status = (previous_status if not incomplete and
+                               all((r.metrics_json or {}).get("scene_evidence") for r in runs)
                                else "unmeasurable")
                 await db.commit()
     finally:

@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 
 from app.services.judge_provenance import verify_accepted, verify_invocation
-from app.services.atomic_scene import _evidence_gap, _runtime_refs
+from app.services.atomic_scene import _runtime_refs, validate_atomic_evidence
 from app.services.evidence_contract import (
     PROTOCOL_VERSION, REPOSITORY, canonical_hash, evaluator_fingerprint, file_sha256, validate_evidence_contract,
 )
@@ -218,12 +218,17 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
     _require(len(runtime) == len(runtime_rows), "duplicate runtime scenario")
     _require(set(runtime) == {scenario.id for scenario in plan.scenarios}, "plan/runtime scenario mismatch")
     _require(len({scenario.id for scenario in plan.scenarios}) == len(plan.scenarios), "duplicate plan scenario")
-    planned, bindings = {}, {}
+    planned, bindings, prerequisites, scenario_cases = {}, {}, {}, {}
     for scenario in plan.scenarios:
+        _require(set(scenario.depends_on) <= set(scenario_cases),
+                 "scenario dependencies must reference earlier scenarios")
+        inherited = {key for dependency in scenario.depends_on for key in scenario_cases[dependency]}
         for check in scenario.atomic_checks:
             key = (check.atom_id, check.case_id)
             _require(key not in planned, f"duplicate planned case: {key}")
             planned[key], bindings[key] = scenario.id, check
+            prerequisites[key] = sorted(inherited | {(p.atom_id, p.case_id) for p in check.prerequisites})
+        scenario_cases[scenario.id] = [(c.atom_id, c.case_id) for c in scenario.atomic_checks]
     result = read("result.json")
     _require(result.get("source_sha256") == source_hashes, "result source identity mismatch")
     code_hashes = result.get("evaluator_code_hashes") or {}
@@ -248,7 +253,7 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
     _require(expected_cases <= set(planned) | (unavailable & unplanned),
              "plan does not bind every selected case")
     for key in expected_cases & set(planned):
-        _require(all((p.atom_id, p.case_id) in expected_cases for p in bindings[key].prerequisites),
+        _require(set(prerequisites[key]) <= expected_cases,
                  f"{key}: selected scope omits a necessary prerequisite")
     diagnostics, dispositions = {}, set()
     for parent in result.get("results", []):
@@ -289,7 +294,7 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
                 _require(route["route"] != "runtime_unsupported", f"{key}: unsupported evidence channel")
             required = set(route["selected_evidence"])
             _require(contract.get("dimension") == atom.get("dimension"), f"{key}: dimension differs from specification")
-            if key not in dispositions:
+            if key not in dispositions and diagnostic.get("failure_basis") != "source_proven_missing":
                 _require(required <= set(contract.get("required_evidence") or []), f"{key}: required evidence was weakened")
             if status != "UNKNOWN":
                 _require(not (required & {"audio", "video", "geometry"}), f"{key}: unsupported evidence channel")
@@ -359,19 +364,15 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
                 _require("request.json" in files, "source lookup request not hash-bound")
             resolved = _runtime_refs(refs, scenario, directory,
                                      allow_navigation=bindings[key].trigger_phase == "navigation")
-            if check["status"] != "UNKNOWN":
-                gap = _evidence_gap(atom_map[key[0]][1], resolved, check["status"], check.get("temporal_evidence"),
-                                    binding=bindings[key], navigation=scenario.get("navigation"),
-                                    evidence_route=check.get("evidence_route"),
-                                    failure_evidence=check.get("failure_evidence"), runtime=scenario)
-                _require(gap is None, f"{key}: {gap}")
+            validate_atomic_evidence(atom_map[key[0]][1], check, resolved,
+                                     binding=bindings[key], runtime=scenario, work=directory)
             for ref, event in resolved:
                 if ref["kind"] == "image":
                     _require(event["screenshot"] in files, "referenced screenshot not hash-bound")
                 if ref["kind"] == "source":
                     _require("source/" + ref["path"] in files, "referenced source not hash-bound")
             required = set(contract.get("required_evidence") or [])
-            if check["status"] != "UNKNOWN":
+            if check["status"] != "UNKNOWN" and check.get("failure_basis") != "source_proven_missing":
                 _require(required <= {ref["kind"] for ref in refs}, f"{key}: required observation absent")
             votes[key].append(check["status"])
             if len(votes[key]) == 1:
@@ -379,6 +380,9 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
                 published = [{k: v for k, v in ref.items() if k != "scenario_id"}
                              for ref in diagnostic["evidence_refs"]]
                 _require(published == refs, f"{key}: published references differ from original judgment")
+                for field in ("failure_basis", "missing_feature_evidence"):
+                    _require(diagnostic.get(field) == check.get(field),
+                             f"{key}: published {field} differs from original judgment")
     consensus, case_results = {}, []
     for key, values in votes.items():
         _require(len(values) >= 2, f"{key}: at least two independent raw judgments required for every selected case")
@@ -390,7 +394,7 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
         case_results.append({"atom_id": key[0], "case_id": key[1],
                              "processing_completed": True, "judgment_completed": True,
                              "verdict": consensus[key], "repeats": len(values), "verdicts": values,
-                             "prerequisites": [p.model_dump() for p in bindings[key].prerequisites],
+                             "prerequisites": [{"atom_id": aid, "case_id": case} for aid, case in prerequisites[key]],
                              "stable": stable, "unknown_reason": (
                                  "repeat_disagreement" if not stable else diagnostics[key].get("unknown_reason"))})
     for key in dispositions:
@@ -399,7 +403,7 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
         case_results.append({
             "atom_id": key[0], "case_id": key[1], "processing_completed": True,
             "judgment_completed": False, "verdict": "UNKNOWN", "repeats": 0, "verdicts": [],
-            "prerequisites": [p.model_dump() for p in bindings[key].prerequisites] if key in bindings else [],
+            "prerequisites": [{"atom_id": aid, "case_id": case} for aid, case in prerequisites.get(key, [])],
             "stable": None, "unknown_reason": "capability_unavailable",
             "disposition": {"kind": "capability_unavailable", **expected_identity,
                             "route": route["route"], "route_sha256": canonical_hash(route),
@@ -415,8 +419,7 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
     # Require their fully verified, stable PASS across this same archived run.
     if strict_certification:
         for key in expected_cases:
-            _require(all(set(votes[p.atom_id, p.case_id]) == {"PASS"}
-                         for p in bindings[key].prerequisites),
+            _require(all(set(votes[p]) == {"PASS"} for p in prerequisites[key]),
                      f"{key}: necessary prerequisite did not pass consistently")
     if model is not None:
         _require(run.get("model") == model, "candidate product model mismatch")

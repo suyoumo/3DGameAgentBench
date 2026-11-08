@@ -24,8 +24,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.services.deepseek_judge import invoke_deepseek_json
 from app.services.judge_provenance import bind_accepted, record_host_validation
 from app.services.judge_repeat_metrics import summarize_repeats, summarize_atoms, first_attempt_for_atom
-from app.services.diagnostic_coverage import COVERAGE_PROMPT, validate_coverage, required_native_inputs
+from app.services.diagnostic_coverage import COVERAGE_PROMPT, validate_coverage, required_native_inputs, _matches_input
 from app.services.evidence_contract import canonical_hash, evaluator_fingerprint
+from app.services.requirement_context import requirement_context_by_atom
 from app.services.scene_harness import digest_files, QuietHandler
 from scripts.static_evidence_judge import write_json
 from scripts.plan_evaluation import plan_specification, verified_plan_rows
@@ -66,11 +67,31 @@ def resolve_action_plan(config, spec_raw):
     if plan.get("spec_sha256") != hashlib.sha256(spec_raw).hexdigest():
         raise ValueError("visual action plan is bound to a different specification")
     actions = [dict(action) for action in plan.get("actions", [])]
+    atoms = {atom["id"]: atom for parent in json.loads(spec_raw)["detailed_rubrics"]["rubrics"]
+             for atom in parent["atoms"]}
+    mapped = set()
+    for row in plan.get("atom_coverage", []):
+        if row.get("trigger_mapping") is None:
+            continue
+        atom_id = row.get("atom_id")
+        if atom_id not in atoms or atom_id in mapped:
+            raise ValueError("trigger mapping must bind one known atom exactly once")
+        mapped.add(atom_id)
+        required = required_native_inputs(atoms[atom_id], row["trigger_mapping"])
+        remaining = iter(actions)
+        if any(not any(_matches_input(expected, actual) for actual in remaining) for expected in required):
+            raise ValueError("trigger mapping sequence is absent from the frozen action plan")
     metadata = {"action_plan_sha256": hashlib.sha256(plan_raw).hexdigest(),
                 "action_plan_content_sha256": plan.get("plan_sha256"),
                 "action_plan_uncovered": plan.get("uncovered", []),
                 "action_plan_atom_coverage": plan.get("atom_coverage", [])}
     return actions, metadata
+
+
+def trigger_mapping_for_atom(atom_id, action_plan_metadata):
+    return next((row["trigger_mapping"]
+                 for row in (action_plan_metadata or {}).get("action_plan_atom_coverage", [])
+                 if row.get("atom_id") == atom_id and row.get("trigger_mapping") is not None), None)
 
 
 def scope_evidence_for_atom(atom_id, evidence, action_plan_metadata=None, enabled=False):
@@ -108,7 +129,27 @@ def scope_evidence_for_atom(atom_id, evidence, action_plan_metadata=None, enable
     return dict(evidence, snapshots=snapshots), scope
 
 
-def validate_visual(atom, result, labels, *, evidence=None, planned=None):
+def evidence_for_judge(evidence, *, attach_images):
+    """Keep observations in the prompt; retain local identities only in the audit."""
+    projected = {key: evidence[key] for key in (
+        "inputs", "snapshots", "console", "events", "page_errors",
+        "capture_capabilities", "duration_ms") if key in evidence}
+    projected["inputs"] = [
+        {key: value for key, value in row.items()
+         if key not in {"entry", "source_atom_ids", "input_text_refs", "note"}}
+        for row in evidence.get("inputs", [])]
+    projected["snapshots"] = [
+        {**{key: value for key, value in row.items() if key not in {"path", "image_index"}},
+         **({"image_index": index} if attach_images else {})}
+        for index, row in enumerate(evidence.get("snapshots", []))]
+    if attach_images:
+        projected["image_index_description"] = (
+            "image_index is the zero-based order of the attached images. "
+            "Cite each image using its snapshot label.")
+    return projected
+
+
+def validate_visual(atom, result, labels, *, evidence=None, planned=None, trigger_mapping=None):
     if not isinstance(result, dict) or result.get("verdict") not in VERDICTS:
         raise ValueError("invalid visual verdict")
     refs = result.get("evidence_snapshots") or []
@@ -118,7 +159,7 @@ def validate_visual(atom, result, labels, *, evidence=None, planned=None):
         raise ValueError("decisive visual verdict requires an image reference")
     plan = planned or {}
     validate_coverage(atom, result, evidence, plan.get("selected_evidence", ["image"]),
-                      plan.get("risks", []))
+                      plan.get("risks", []), trigger_mapping=trigger_mapping)
     return {"atom_id": atom["id"], "verdict": result["verdict"],
             "evidence_kind": "runtime_state" if plan.get("route") == "runtime_state" else "native_visual",
             "evidence_snapshots": refs,
@@ -231,6 +272,13 @@ async def capture(config):
                     await page.keyboard.up(key)
                 elif kind == "wait":
                     await page.wait_for_timeout(milliseconds)
+                elif kind == "wheel":
+                    for field in ("x", "y", "delta_x", "delta_y"):
+                        value = action.get(field)
+                        if type(value) not in (int, float) or not math.isfinite(value):
+                            raise ValueError(f"wheel action requires finite {field}")
+                    await page.mouse.move(action["x"], action["y"])
+                    await page.mouse.wheel(action["delta_x"], action["delta_y"])
                 else:
                     raise ValueError("unsupported visual action: " + kind)
                 input_end = elapsed()
@@ -274,6 +322,7 @@ def evaluate_visual(config, *, model_call=invoke_deepseek_json):
     code_hashes, code_sha256 = evaluator_fingerprint()
     spec_raw = Path(config["specification"]).read_bytes()
     spec = json.loads(spec_raw.decode("utf-8-sig"))
+    requirement_contexts = requirement_context_by_atom(spec)
     plan = plan_specification(spec, hashlib.sha256(spec_raw).hexdigest())
     plan_sha256 = canonical_hash(plan)
     if config.get("plan"):
@@ -316,6 +365,7 @@ def evaluate_visual(config, *, model_call=invoke_deepseek_json):
 
     def run(job):
         parent, atom, repeat = job
+        trigger_mapping = trigger_mapping_for_atom(atom["id"], action_plan_metadata)
         atom_evidence = scoped_evidence[atom["id"]]
         scope = evidence_scopes.get(atom["id"])
         scope_sha256 = scope.get("scope_sha256") if scope else None
@@ -324,7 +374,7 @@ def evaluate_visual(config, *, model_call=invoke_deepseek_json):
         work.mkdir(parents=True, exist_ok=True)
         cached = work / "judgment.json"
         try:
-            required_inputs = required_native_inputs(atom)
+            required_inputs = required_native_inputs(atom, trigger_mapping)
         except ValueError as error:
             skipped = {"atom_id": atom["id"], "verdict": "UNKNOWN", "judgment_completed": False,
                        "reasoning": str(error), "failure_kind": "unmapped_trigger",
@@ -332,11 +382,13 @@ def evaluate_visual(config, *, model_call=invoke_deepseek_json):
             write_json(work / "judgment-skip.json", skipped)
             return skipped
         prompt = PROMPT + json.dumps({"atom": atom, "parent_text": parent["original_text"],
+                                      **({"requirement_context": requirement_contexts[atom["id"]]}
+                                         if atom["id"] in requirement_contexts else {}),
                                       "selected_evidence": planned[atom["id"]]["selected_evidence"],
                                       "evidence_route": planned[atom["id"]].get("selected_evidence_route"),
                                       "required_native_inputs": required_inputs,
                                       "allowed_evidence_snapshot_labels": [row["label"] for row in atom_evidence["snapshots"]],
-                                      "evidence": atom_evidence}, ensure_ascii=False)
+                                      "evidence": evidence_for_judge(atom_evidence, attach_images=True)}, ensure_ascii=False)
         initial_prompt = prompt
         immutable_text(work / "prompt.txt", prompt)
         validation_error = None
@@ -346,7 +398,8 @@ def evaluate_visual(config, *, model_call=invoke_deepseek_json):
                           "first_attempt": first_attempt_for_atom(work, atom["id"])}
         if previous is not None:
             return annotated(validate_visual(atom, previous.get("result"), labels,
-                              evidence=atom_evidence, planned=planned[atom["id"]]), previous.get("accepted_attempt"))
+                              evidence=atom_evidence, planned=planned[atom["id"]],
+                              trigger_mapping=trigger_mapping), previous.get("accepted_attempt"))
         images = [image_dir / snapshot["path"] for snapshot in atom_evidence["snapshots"]]
         for attempt in range(1, config.get("max_attempts", 3) + 1):
             if validation_error is not None:
@@ -367,7 +420,8 @@ def evaluate_visual(config, *, model_call=invoke_deepseek_json):
             write_json(work / f"response-{attempt:02d}.json", result)
             try:
                 validated = validate_visual(atom, result, labels,
-                                            evidence=atom_evidence, planned=planned[atom["id"]])
+                                            evidence=atom_evidence, planned=planned[atom["id"]],
+                                            trigger_mapping=trigger_mapping)
             except ValueError as error:
                 record_host_validation(work, result, valid=False, error=str(error))
                 validation_error = error

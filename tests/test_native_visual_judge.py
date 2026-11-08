@@ -74,6 +74,49 @@ def test_visual_round_uses_bound_screenshots_and_cache(tmp_path):
     assert second["all_state_agreement"] == 1.0
 
 
+def test_visual_prompt_excludes_variant_identity_but_preserves_observations(tmp_path):
+    specification = tmp_path / "spec.json"
+    specification.write_text(json.dumps(spec()))
+    prompts = []
+    for name in ("candidate", "known_failure"):
+        output = tmp_path / name
+        (output / "screenshots").mkdir(parents=True)
+        (output / "screenshots" / f"{name}.jpg").write_bytes(b"same image")
+        evidence = {
+            "model": name, "source": f"/private/{name}", "capture_id": name,
+            "source_file_hashes": {}, "evidence_sha256": name,
+            "inputs": [{"kind": "navigation", "entry": f"{name}.html", "start_ms": 0, "end_ms": 1}],
+            "capture_capabilities": {"continuous_visual": False},
+            "snapshots": [{"label": "file-title", "path": f"{name}.jpg",
+                           "state": {"phase": "ready", "hp": 100}, "hud": {"title": "Game"},
+                           "after_input_index": 0, "image_start_ms": 2, "image_end_ms": 3}],
+            "page_errors": [], "console": [{"type": "log", "text": "observed event", "at_ms": 2}],
+        }
+        raw = json.dumps(evidence)
+        (output / "evidence.json").write_text(raw)
+
+        def model(work, prompt, attempt, model, timeout, images):
+            prompts.append(prompt)
+            assert len(images) == 1 and images[0].read_bytes() == b"same image"
+            return observation(label="file-title", reasoning="visible")
+
+        evaluate_visual({"task": "T1", "checkpoint": 1, "model": name,
+                         "specification": str(specification), "output": str(output),
+                         "capture": False, "workers": 1}, model_call=model)
+        assert (output / "evidence.json").read_text() == raw
+    assert len(prompts) == 4 and len(set(prompts)) == 1
+    payload = json.loads(prompts[0].split("\n\n", 1)[1])
+    visible = payload["evidence"]
+    assert not {"model", "source", "source_file_hashes", "capture_id", "evidence_sha256"} & visible.keys()
+    assert "entry" not in visible["inputs"][0]
+    snapshot = visible["snapshots"][0]
+    assert "path" not in snapshot and snapshot["image_index"] == 0
+    assert snapshot["state"] == {"phase": "ready", "hp": 100}
+    assert snapshot["hud"] == {"title": "Game"}
+    assert snapshot["image_end_ms"] == 3
+    assert visible["console"][0]["text"] == "observed event"
+
+
 def test_visual_fail_cannot_be_inferred_from_missing_required_branch():
     atom = {"id": "v1", "contract": {"input_or_trigger": "观察当前画面", "expected": "Projectile points port"}}
     with pytest.raises(ValueError, match="untriggered or uncovered branch"):

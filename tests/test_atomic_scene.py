@@ -494,7 +494,7 @@ def test_missing_hint_does_not_authorize_unproved_fail(tmp_path):
 
 
 @pytest.mark.parametrize("prerequisite_status", ["FAIL", "UNKNOWN"])
-def test_atomic_dependencies_propagate_without_losing_cases(prerequisite_status):
+def test_atomic_dependencies_quarantine_scores_without_overwriting_cases(prerequisite_status):
     spec = specification(cases=["normal", "dependent"])
     raw = candidate(spec)
     first = raw["scenarios"][0]
@@ -514,7 +514,8 @@ def test_atomic_dependencies_propagate_without_losing_cases(prerequisite_status)
     runtime.append({**copy.deepcopy(runtime[0]), "id": "dependent"})
     result = aggregate_atomic(Plan.model_validate(raw), judgment, criteria(spec), spec, runtime)[0]
     assert result["scene_status"] == prerequisite_status
-    assert [part["status"] for part in result["diagnostics"]] == [prerequisite_status] * 2
+    assert [part["status"] for part in result["diagnostics"]] == [prerequisite_status, "PASS"]
+    assert result["diagnostics"][1]["score_status"] == "UNKNOWN"
     assert len(result["atoms"][0]["cases"]) == 2
 
 
@@ -544,7 +545,8 @@ def test_case_prerequisite_ignores_unrelated_unknown_in_shared_scene(prerequisit
     runtime.append({**copy.deepcopy(runtime[0]), "id": "dependent"})
     result = aggregate_atomic(plan, judgment, criteria(spec), spec, runtime)[0]
     downstream = result["diagnostics"][2]
-    assert downstream["status"] == prerequisite_status
+    assert downstream["status"] == "PASS"
+    assert downstream["score_status"] == ("PASS" if prerequisite_status == "PASS" else "UNKNOWN")
     assert downstream["observed_status"] == "PASS"
     assert downstream["prerequisite_cases"] == [{**reference, "status": prerequisite_status}]
     assert downstream["prerequisite_scenarios"] == []
@@ -581,11 +583,12 @@ def test_case_prerequisites_require_distinct_cases_in_earlier_scenes(defect):
 @pytest.mark.parametrize('earlier_status', ['FAIL', 'UNKNOWN'])
 @pytest.mark.parametrize('own_status', ['PASS', 'FAIL', 'UNKNOWN'])
 @pytest.mark.parametrize('dependency', ['case', 'scenario'])
-def test_advisory_cases_keep_their_own_evidence_judgment(earlier_status, own_status, dependency):
+@pytest.mark.parametrize('assurance_mode', ['independent_review', 'advisory_audit'])
+def test_all_modes_keep_their_own_evidence_judgment(earlier_status, own_status, dependency, assurance_mode):
     # Reaching Game Over and observing a reset value need not prove the earlier
     # exact transition-time contract. Conversely, missing own evidence stays unknown.
     spec = specification(cases=['exact transition timing', 'reset value'])
-    spec['assurance_mode'] = 'advisory_audit'
+    spec['assurance_mode'] = assurance_mode
     raw = candidate(spec)
     first = raw['scenarios'][0]
     second = copy.deepcopy(first)
@@ -608,6 +611,7 @@ def test_advisory_cases_keep_their_own_evidence_judgment(earlier_status, own_sta
     rows = aggregate_atomic(Plan.model_validate(raw), judgment, criteria(spec), spec, runtime)
     observed = rows[0]['diagnostics'][1]
     assert observed['status'] == own_status
+    assert observed['score_status'] == 'UNKNOWN'
     assert observed['dependency_policy'] == 'own_evidence'
     assert observed['prerequisite_cases'] or observed['prerequisite_scenarios']
 

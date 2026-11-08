@@ -11,12 +11,17 @@ def row(cid, passed, evidence_type):
 
 
 @pytest.mark.parametrize("evaluator", ["scene_harness", "checkpoint_judge"])
-def test_complete_scene_and_checkpoint_results_use_weights_and_exclude_unknown(evaluator):
+def test_scene_preserves_unknown_weight_while_checkpoint_is_archive_compatibility(evaluator):
     results = [row("a", True, evaluator), row("b", False, evaluator), row("c", False, "undiscover")]
 
     outcome, stored = score_run(CRITERIA, results)
 
-    assert outcome.score == pytest.approx(2 / 3)
+    if evaluator == "checkpoint_judge":
+        assert outcome.score == pytest.approx(2 / 3)
+    else:
+        assert outcome.score is None
+        assert (outcome.score_lower, outcome.score_upper) == pytest.approx((2 / 7, 6 / 7))
+        assert outcome.measured_score == pytest.approx(2 / 3)
     assert (outcome.passed, outcome.judged, outcome.declared) == (1, 2, 3)
     assert outcome.not_evaluated == ["c"]
     assert stored == results

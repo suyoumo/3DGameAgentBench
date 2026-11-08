@@ -12,6 +12,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.services.deepseek_judge import invoke_deepseek_json
 from app.services.judge_provenance import atomic_write_json, bind_accepted, record_host_validation
+from app.services.requirement_context import requirement_context_by_atom
 from app.services.judge_repeat_metrics import summarize_repeats, summarize_atoms, first_attempt_for_atom
 from app.services.evidence_contract import canonical_hash, evaluator_fingerprint
 from app.services.scene_harness import digest_files, project_source_for_model, source_bundle
@@ -128,6 +129,7 @@ def evaluate_round(config, *, model_call=invoke_deepseek_json):
     config = dict(config, chunk_size=chunk_size)
     spec_raw = Path(config["specification"]).read_bytes()
     spec = json.loads(spec_raw.decode("utf-8-sig"))
+    requirement_contexts = requirement_context_by_atom(spec)
     source = Path(config["source"]).resolve()
     entry = config.get("entry", "index.html")
     code_hashes, code_sha256 = evaluator_fingerprint()
@@ -187,6 +189,8 @@ def evaluate_round(config, *, model_call=invoke_deepseek_json):
         work = output / f"repeat-{repeat:02d}" / f"chunk-{index:03d}"
         work.mkdir(parents=True, exist_ok=True)
         atoms = [{"parent_text": parent["original_text"], **atom,
+                  **({"requirement_context": requirement_contexts[atom["id"]]}
+                     if atom["id"] in requirement_contexts else {}),
                   "selected_evidence": planned[atom["id"]]["selected_evidence"],
                   "evidence_route": planned[atom["id"]].get("selected_evidence_route")} for parent, atom in chunk]
         prompt = PROMPT + json.dumps({"atoms": atoms, **json.loads(material)}, ensure_ascii=False)

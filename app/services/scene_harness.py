@@ -1690,28 +1690,27 @@ def aggregate(plan: Plan, verdict: dict, criteria: list[dict]):
     raw = verdict.get("scenarios", [])
     if not isinstance(raw, list) or len(raw) != len(plan.scenarios):
         raise InvalidAttempt("judge must return every diagnostic scenario")
-    judgments = {s.get("id"): s for s in raw}
+    judgments = {s.get("id"): dict(s) for s in raw}
     if set(judgments) != {s.id for s in plan.scenarios}:
         raise InvalidAttempt("duplicate or unknown scenario verdict")
     for s in plan.scenarios:
         row = judgments[s.id]
         if row.get("status") not in {"PASS", "FAIL", "UNDISCOVER"} or not row.get("reasoning"):
             raise InvalidAttempt(f"invalid verdict: {s.id}")
-        deps = [judgments[d]["status"] for d in s.depends_on]
-        if "FAIL" in deps:
-            row.update(status="FAIL", reasoning="Necessary feature/prerequisite missing or failed. " + row["reasoning"])
-        elif "UNDISCOVER" in deps:
-            row.update(status="UNDISCOVER", reasoning="Prerequisite not discovered by CUA. " + row["reasoning"])
+        deps = [judgments[d].get("score_status", judgments[d]["status"]) for d in s.depends_on]
+        if deps:
+            row.update(score_status="UNDISCOVER" if any(value != "PASS" for value in deps) else row["status"],
+                       dependency_policy="own_evidence")
     results = []
     for criterion in criteria:
         parts = [judgments[s.id] for s in plan.scenarios if s.criterion_id == criterion["id"]]
-        statuses = {p["status"] for p in parts}
+        statuses = {p.get("score_status", p["status"]) for p in parts}
         status = "FAIL" if "FAIL" in statuses else "UNDISCOVER" if "UNDISCOVER" in statuses else "PASS"
         results.append({"criterion_id": criterion["id"], "passed": status == "PASS",
                         "evidence_type": "undiscover" if status == "UNDISCOVER" else "scene_harness",
                         "failure_category": "none" if status == "PASS" else "incomplete",
                         "judge_reasoning": "\n".join(f"{p['id']} [{p['status']}]: {p['reasoning']}" for p in parts),
-                        "scene_status": status, "diagnostics": parts})
+                        "scene_status": status, "diagnostics": parts, "judgments_completed": True})
     return results
 
 
@@ -1800,6 +1799,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
             raise InvalidAttempt("original artifact changed during evaluation")
 
     invocation_prompt = judge_prompt
+    independent_judgments = 0
     for judgment_number in range(1, max_judgment_attempts + 1):
         check_integrity()
         archive = work / "judgment-attempts" / f"{judgment_number:03d}"
@@ -1842,7 +1842,14 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                                               separators=(",", ":")).encode()).hexdigest()}, ensure_ascii=False))
             continue
         check_integrity()
+        # This entry point stops at its first valid assessment. Rejected repair
+        # attempts and rebuilds are not additional independent measurements.
+        if plan.scenarios:
+            independent_judgments += 1
         break
+    metadata.update(independent_judgments=independent_judgments,
+                    judgment_attempts=judgment_number if plan.scenarios else 0, repeatability_verified=False,
+                    score_use="diagnostic", formal_ranking=False)
     if atomic_mode:
         from app.services.evidence_contract import attach_evidence_contracts, evaluator_fingerprint
         if frozen_evaluator_code is not None and evaluator_fingerprint()[1] != frozen_evaluator_code:
@@ -1853,7 +1860,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
             plan_path=work / "plan.json", runtime_path=work / "runtime.json"))
     write_json(work / "result.json", {"results": results, "attempt": number,
                                        "source_sha256": source_hashes, "game_sha256": game_hashes, **metadata})
-    await emit("scene_valid", "Validated attempt ready for atomic result publication")
+    await emit("scene_valid", "Single assessment completed; repeatability is not verified and the score is diagnostic")
     invocation = work / "judgment-request.json"
     judged_prompt = (json.loads(invocation.read_text(encoding="utf-8"))["prompt"]
                      if invocation.is_file() else invocation_prompt)

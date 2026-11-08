@@ -65,8 +65,19 @@ def checked_repeats(config):
 def evidence_identity(evidence_dir, evidence):
     """Hash actual files, never trust a stored evidence digest as the cache key."""
     evidence_dir = Path(evidence_dir).resolve()
+    snapshots = evidence.get("snapshots", [])
+    if not isinstance(snapshots, list):
+        raise ValueError("evidence snapshots must be a list")
+    labels = set()
+    for snapshot in snapshots:
+        label = snapshot.get("label") if isinstance(snapshot, dict) else None
+        if not isinstance(label, str) or not label.strip():
+            raise ValueError("snapshot label must be a nonempty string")
+        if label in labels:
+            raise ValueError("duplicate snapshot label makes evidence references ambiguous")
+        labels.add(label)
     images = {}
-    for snapshot in evidence.get("snapshots", []):
+    for snapshot in snapshots:
         name = snapshot["path"]
         path = (evidence_dir / "screenshots" / name).resolve()
         if not path.is_relative_to(evidence_dir / "screenshots"):

@@ -273,6 +273,8 @@ coverage 也要分开读：处理完成率、实际判分完成率、决定性�
 
 诊断与校准始终保持 `formal_ranking=false`；校准报告还明确设置 `accuracy_claim_supported=false`。高一致率不等于高准确率，人工参考匹配也不自动代表总体准确率。旧 score.json 只能用作校准线索。
 
+网页／普通 `evaluate_scenes` 入口在首个有效判词后结束，因此记录实际 `independent_judgments=1`、`repeatability_verified=false`，分数与区间仅作诊断，不进入正式排名。零调用的能力处置记录为 0；失败后的格式修复、重建和证据恢复都不冒充第二次独立判断。单次有效 UNKNOWN 仍可完成处理。需要独立两判时使用前述 `judge_quality_pilot` 通道配置与独立重复输出；需要正式准出时准备正式规格和独立原始判分归档，再运行下面的 `release_readiness`。pilot 诊断不能仅改标签自动转成正式档案，质量建议也不会因此变成新的准出材料门槛。
+
 ### 默认日常准出
 
 [release_readiness.py](../../scripts/release_readiness.py) 与 [release_artifacts.py](../../app/services/release_artifacts.py) 已默认使用 `practical` 策略，重点核对真实范围、独立重复、证据身份和可追溯评分。候选可以正确得到 FAIL，不必每项 PASS；有效 UNKNOWN 和已保守处理的翻转也不自动使整道题失去使用资格。全部完成但没有任何可信的决定性结果时，报告为 INCONCLUSIVE，不将“全部不知道”称为 READY。

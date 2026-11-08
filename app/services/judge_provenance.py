@@ -168,7 +168,7 @@ def _check_projection(parsed, document):
     if "result" in document:
         accepted = document["result"]
         _require(isinstance(accepted, dict), "accepted result is not an object")
-        for key in ("verdict", "evidence_snapshots", "reasoning", "coverage"):
+        for key in ("verdict", "evidence_snapshots", "reasoning", "coverage", "failure_evidence"):
             expected = parsed.get(key)
             if key == "reasoning":
                 expected = expected or ""

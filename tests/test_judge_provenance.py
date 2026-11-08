@@ -64,6 +64,28 @@ def test_acceptance_cannot_change_verdict_even_if_cache_hashes_are_rewritten(tmp
         verify_accepted(tmp_path, accepted)
 
 
+@pytest.mark.parametrize("replacement", [None, {"observed_violation": "A fabricated failure"}])
+def test_failure_evidence_remains_bound_to_provider_when_host_and_cache_hashes_are_rewritten(
+        tmp_path, monkeypatch, replacement):
+    raw = {"verdict": "FAIL", "evidence_snapshots": ["start"], "reasoning": "Seen",
+           "failure_evidence": {"observed_violation": "The flag is blue"}}
+    accepted = accepted_visual(tmp_path, monkeypatch, value=raw)
+    assert verify_accepted(tmp_path, accepted)["parsed"]["failure_evidence"] == raw["failure_evidence"]
+    accepted["result"]["failure_evidence"] = replacement
+    document = {key: value for key, value in accepted.items() if key != "judge_provenance"}
+    receipt = accepted["judge_provenance"]
+    invocation = tmp_path / receipt["invocation"]
+    receipt["accepted_sha256"] = object_sha256(document)
+    atomic_write_json(invocation / "accepted.json", document)
+    validation = json.loads((invocation / "host-validation.json").read_text())
+    validation["normalized"] = accepted["result"]
+    validation["normalized_sha256"] = object_sha256(accepted["result"])
+    atomic_write_json(invocation / "host-validation.json", validation)
+    receipt["host_validation_sha256"] = sha256((invocation / "host-validation.json").read_bytes())
+    with pytest.raises(ValueError, match="failure_evidence differs from provider"):
+        verify_accepted(tmp_path, accepted)
+
+
 def test_unrecorded_mock_is_explicitly_unverified(tmp_path):
     response = {"verdicts": []}
     result = bind_accepted(tmp_path, "judgment", response, response)

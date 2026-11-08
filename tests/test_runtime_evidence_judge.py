@@ -83,6 +83,47 @@ def test_runtime_atoms_exclude_code_only_and_unsupported_geometry():
     assert [row[1]["id"] for row in runtime_atoms(document)] == ["logic"]
 
 
+@pytest.mark.parametrize("with_images", [False, True])
+def test_runtime_prompt_preserves_native_state_without_local_identity(tmp_path, with_images):
+    evidence_dir = tmp_path / "capture"
+    (evidence_dir / "screenshots").mkdir(parents=True)
+    (evidence_dir / "screenshots/known_failure.jpg").write_bytes(b"image")
+    evidence = {
+        "source": "/private/known_failure", "model": "model-to-score",
+        "source_file_hashes": {}, "evidence_sha256": "e" * 64,
+        "snapshots": [{"label": "observed", "path": "known_failure.jpg",
+                       "state": {"hp": 37, "phase": "playing"}}],
+        "events": [{"kind": "damage", "value": 63}],
+    }
+    raw = json.dumps(evidence)
+    (evidence_dir / "evidence.json").write_text(raw)
+    kinds = ("state", "image") if with_images else ("state",)
+    specification = tmp_path / "spec.json"
+    specification.write_text(json.dumps({"detailed_rubrics": {"rubrics": [
+        {"criterion_id": "C1", "original_text": "health", "atoms": [atom(kinds=kinds)]}]}}))
+    calls = []
+
+    def model(work, prompt, name, model, timeout, images):
+        payload = json.loads(prompt.split("\n\n", 1)[1])
+        visible = payload["evidence"]
+        assert "known_failure" not in prompt and "model-to-score" not in prompt
+        snapshot = visible["snapshots"][0]
+        assert snapshot["state"] == {"hp": 37, "phase": "playing"}
+        assert visible["events"] == [{"kind": "damage", "value": 63}]
+        assert ("image_index" in snapshot) is with_images
+        assert len(images) == int(with_images)
+        calls.append(prompt)
+        return observation(label="observed", reasoning="Observed health is 37")
+
+    result = evaluate_runtime({
+        "task": "T1", "checkpoint": 1, "model": "fixture",
+        "specification": str(specification), "evidence_dir": str(evidence_dir),
+        "output": str(tmp_path / "out"), "workers": 1,
+    }, model_call=model)
+    assert len(calls) == 2 and result["successful_judgments"] == 2
+    assert (evidence_dir / "evidence.json").read_text() == raw
+
+
 def test_runtime_cache_does_not_mix_judge_models(tmp_path):
     evidence_dir = tmp_path / "evidence"
     (evidence_dir / "screenshots").mkdir(parents=True)

@@ -16,8 +16,10 @@ from app.services.judge_provenance import bind_accepted, record_host_validation
 from app.services.judge_repeat_metrics import summarize_repeats, summarize_atoms, first_attempt_for_atom
 from app.services.diagnostic_coverage import COVERAGE_PROMPT, required_native_inputs
 from app.services.evidence_contract import canonical_hash, evaluator_fingerprint
+from app.services.requirement_context import requirement_context_by_atom
 from scripts.evidence_routing import atom_route, needs_static_code
-from scripts.native_visual_judge import resolve_action_plan, scope_evidence_for_atom, validate_visual
+from scripts.native_visual_judge import (evidence_for_judge, resolve_action_plan, scope_evidence_for_atom,
+                                         trigger_mapping_for_atom, validate_visual)
 from scripts.plan_evaluation import plan_specification, verified_plan_rows
 from app.services.evaluation_identity import (assert_inputs_unchanged, bind_output, build_identity,
     cache_metadata, cached_response, checked_repeats, exclusive_output, evidence_identity, immutable_text, source_identity)
@@ -49,6 +51,7 @@ def evaluate_runtime(config, *, model_call=invoke_deepseek_json):
     code_hashes, code_sha256 = evaluator_fingerprint()
     spec_raw = Path(config["specification"]).read_bytes()
     spec = json.loads(spec_raw.decode("utf-8-sig"))
+    requirement_contexts = requirement_context_by_atom(spec)
     plan = plan_sha256 = None
     if config.get("plan"):
         plan_raw = Path(config["plan"]).read_bytes()
@@ -61,7 +64,7 @@ def evaluate_runtime(config, *, model_call=invoke_deepseek_json):
         plan_sha256 = canonical_hash(plan)
     planned = verified_plan_rows(spec, plan)
     action_plan_metadata = None
-    if config.get("scope_evidence_by_atom") and config.get("action_plan"):
+    if config.get("action_plan"):
         _, action_plan_metadata = resolve_action_plan(config, spec_raw)
     evidence_dir = Path(config["evidence_dir"]).resolve()
     evidence = json.loads((evidence_dir / "evidence.json").read_text())
@@ -87,6 +90,7 @@ def evaluate_runtime(config, *, model_call=invoke_deepseek_json):
 
     def run(job):
         parent, atom, repeat = job
+        trigger_mapping = trigger_mapping_for_atom(atom["id"], action_plan_metadata)
         atom_evidence = scoped_evidence[atom["id"]]
         scope = evidence_scopes.get(atom["id"])
         scope_sha256 = scope.get("scope_sha256") if scope else None
@@ -95,19 +99,23 @@ def evaluate_runtime(config, *, model_call=invoke_deepseek_json):
         work.mkdir(parents=True, exist_ok=True)
         cached = work / "judgment.json"
         try:
-            required_inputs = required_native_inputs(atom)
+            required_inputs = required_native_inputs(atom, trigger_mapping)
         except ValueError as error:
             skipped = {"atom_id": atom["id"], "verdict": "UNKNOWN", "judgment_completed": False,
                        "reasoning": str(error), "failure_kind": "unmapped_trigger",
                        "run_identity_sha256": identity["identity_sha256"], "remote_call_made": False}
             write_json(work / "judgment-skip.json", skipped)
             return skipped
+        kinds = set(planned[atom["id"]]["selected_evidence"])
         prompt = PROMPT + json.dumps({"atom": atom, "parent_text": parent["original_text"],
+                                      **({"requirement_context": requirement_contexts[atom["id"]]}
+                                         if atom["id"] in requirement_contexts else {}),
                                       "selected_evidence": planned[atom["id"]]["selected_evidence"],
                                       "evidence_route": planned[atom["id"]].get("selected_evidence_route"),
                                       "required_native_inputs": required_inputs,
                                       "allowed_evidence_snapshot_labels": [row["label"] for row in atom_evidence["snapshots"]],
-                                      "evidence": atom_evidence}, ensure_ascii=False)
+                                      "evidence": evidence_for_judge(
+                                          atom_evidence, attach_images="image" in kinds)}, ensure_ascii=False)
         initial_prompt = prompt
         immutable_text(work / "prompt.txt", prompt)
         validation_error = None
@@ -117,8 +125,8 @@ def evaluate_runtime(config, *, model_call=invoke_deepseek_json):
                           "first_attempt": first_attempt_for_atom(work, atom["id"])}
         if previous is not None:
             return annotated(validate_visual(atom, previous.get("result"), labels,
-                              evidence=atom_evidence, planned=planned[atom["id"]]), previous.get("accepted_attempt"))
-        kinds = set(planned[atom["id"]]["selected_evidence"])
+                              evidence=atom_evidence, planned=planned[atom["id"]],
+                              trigger_mapping=trigger_mapping), previous.get("accepted_attempt"))
         images = ([evidence_dir / "screenshots" / snapshot["path"] for snapshot in atom_evidence["snapshots"]]
                   if "image" in kinds else [])
         for attempt in range(1, config.get("max_attempts", 3) + 1):
@@ -140,7 +148,8 @@ def evaluate_runtime(config, *, model_call=invoke_deepseek_json):
             write_json(work / f"response-{attempt:02d}.json", result)
             try:
                 validated = validate_visual(atom, result, labels,
-                                            evidence=atom_evidence, planned=planned[atom["id"]])
+                                            evidence=atom_evidence, planned=planned[atom["id"]],
+                                            trigger_mapping=trigger_mapping)
             except ValueError as error:
                 record_host_validation(work, result, valid=False, error=str(error))
                 validation_error = error

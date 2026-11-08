@@ -113,11 +113,19 @@ def detect_infra_failure(text: str | None) -> tuple[str, str] | None:
 class ScoreOutcome:
     score: float | None
     passed: int
-    judged: int                 # criteria with a real judgment (score denominator)
+    judged: int                 # criteria with a decisive verdict, separate from completion
     declared: int               # criteria the suite asked about
     duplicates_dropped: int = 0
     unknown_ids_dropped: int = 0
     not_evaluated: list[str] = field(default_factory=list)
+    measured_score: float | None = None
+    score_lower: float | None = None
+    score_upper: float | None = None
+    score_exact: bool | None = None
+    evaluation_completed: bool | None = None
+    missing_case_ids: list[str] = field(default_factory=list)
+    required_cases: int | None = None
+    completed_cases: int | None = None
 
     @property
     def coverage(self) -> float:
@@ -125,7 +133,7 @@ class ScoreOutcome:
 
     def as_metrics(self) -> dict:
         """Compact record of how the score was derived, stored on the run."""
-        return {
+        metrics = {
             "score": self.score,
             "passed": self.passed,
             "judged": self.judged,
@@ -135,6 +143,17 @@ class ScoreOutcome:
             "unknown_ids_dropped": self.unknown_ids_dropped,
             "not_evaluated": self.not_evaluated,
         }
+        if self.evaluation_completed is not None:
+            metrics.update(
+                score_scope="original_parent_rubrics", measured_score=self.measured_score,
+                score_lower=self.score_lower, score_upper=self.score_upper,
+                score_exact=self.score_exact, evaluation_completed=self.evaluation_completed,
+                missing_case_ids=self.missing_case_ids,
+                coverage_basis="decisive_original_parents",
+                required_cases=self.required_cases, completed_cases=self.completed_cases,
+                judgment_coverage=(self.completed_cases / self.required_cases if self.required_cases else None),
+            )
+        return metrics
 
 
 def dedupe_results(criteria: list[dict], results: list[dict]) -> tuple[list[dict], int, int]:
@@ -200,6 +219,40 @@ def score_run(criteria: list[dict], results: list[dict]) -> tuple[ScoreOutcome, 
             raise JudgeUnmeasurable("invalid_weights", "Rubric weights must be finite and positive")
         total = sum(weights[r["criterion_id"]] for r in measured)
         earned = sum(weights[r["criterion_id"]] for r in measured if r["passed"])
+        if scene_mode and not checkpoint_mode:
+            # A settled parent FAIL does not prove that every sibling was judged.
+            # Valid UNKNOWN judgments may finish processing, but never shrink the
+            # original rubric denominator or become invented model failures.
+            missing_cases = list(dict.fromkeys(
+                cid for row in rows for cid in (
+                    list(row.get("missing_case_ids", [])) +
+                    [part.get("id") or f"{part.get('atom_id')}/{part.get('case_id', 'default')}"
+                     for part in row.get("diagnostics", [])
+                     if part.get("atom_id") and part.get("judgment_completed") is False])))
+            complete = not missing_cases and all(
+                row.get("evidence_type") != "spec_unavailable"
+                and row.get("judgments_completed") is not False
+                and (row.get("evidence_type") == evaluator or row.get("judgments_completed") is True)
+                for row in rows)
+            original_total = sum(weights.values())
+            lower = earned / original_total
+            undecided = [row for row in rows if row["evidence_type"] != evaluator]
+            unknown_weight = sum(weights[row["criterion_id"]] for row in undecided)
+            upper = (earned + unknown_weight) / original_total
+            exact = complete and not undecided
+            case_counts = all("required_case_count" in row and "completed_case_count" in row for row in rows)
+            return ScoreOutcome(
+                score=lower if exact else None, passed=sum(r["passed"] for r in measured),
+                judged=len(measured), declared=declared,
+                not_evaluated=[r["criterion_id"] for r in rows if r["evidence_type"] != evaluator],
+                measured_score=earned / total if total else None,
+                score_lower=lower, score_upper=upper, score_exact=exact,
+                evaluation_completed=complete, missing_case_ids=missing_cases,
+                required_cases=sum(row["required_case_count"] for row in rows) if case_counts else None,
+                completed_cases=sum(row["completed_case_count"] for row in rows) if case_counts else None,
+            ), rows
+        # Historical checkpoint archives keep their documented measured-only
+        # score. New frozen evaluations cannot select that legacy evaluator.
         return ScoreOutcome(score=earned / total if total else None,
                             passed=sum(r["passed"] for r in measured), judged=len(measured), declared=declared,
                             not_evaluated=[r["criterion_id"] for r in rows if r["evidence_type"] != evaluator]), rows

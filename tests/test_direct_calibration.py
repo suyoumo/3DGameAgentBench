@@ -62,7 +62,10 @@ def test_failed_parent_does_not_erase_independent_native_result(authored, tmp_pa
     assert report['execution_finished'] and not report['all_selected_measured']
     assert report['trials'][0]['status'] == 'CALIBRATION_NOT_SCORED'
     assert report['trials'][0]['game_failure'] is False
-    assert report['scoring']['score'] == 1 and report['scoring']['coverage'] == .5
+    assert report['scoring']['score'] is None and report['scoring']['coverage'] == .5
+    assert report['scoring']['measured_score'] == 1
+    assert report['scoring']['score_lower'] == .5 and report['scoring']['score_upper'] == 1
+    assert report['scoring']['evaluation_completed'] is False
     assert report['score_bounds'] == {'lower': .5, 'upper': 1.0}
     assert report['results'][0]['evidence_type'] == 'spec_unavailable'
     assert report['formal_ranking_ready'] is False

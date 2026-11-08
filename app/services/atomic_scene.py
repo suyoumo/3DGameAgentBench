@@ -205,8 +205,9 @@ an earlier scenario. Scenario depends_on is a legacy ALL-check scoring dependenc
 not execution order (scenarios execute in plan order in independent page contexts).
 Prefer case prerequisites; leave scenario depends_on empty unless every earlier check
 is genuinely necessary. Neither dependency form shares evidence between owners.
-In advisory_audit mode these references record acquisition dependencies, not inherited
-scores. Establish each case's actual preconditions in its own scenario. A prior test of
+Dependencies never overwrite a case's own observed verdict. An unmet necessary
+dependency excludes its score effect as UNKNOWN. Establish actual preconditions in
+each case's own scenario. A prior test of
 the exact Game Over transition time is not necessary to assess visible terminal text
 or the actual lives after reset when this scenario reaches and observes those states.
 Do not make successful grading of another property a substitute for native preconditions.
@@ -383,9 +384,9 @@ parameter, formula, appearance or timing may be incorrect; collect ordinary cont
 evidence. Existing objects whose appearance is unclear still need rendered
 evidence or UNKNOWN. A missing target/necessary behavior can be FAIL without inventing a
 runtime capture; unrelated checks remain independently judged from their own evidence.
-Never confuse inability to bind with missing implementation. The host alone propagates
-declared prerequisite FAIL/UNKNOWN after judgment in legacy strict mode. In advisory_audit
-mode the host preserves independent judgments and records prerequisite results as context.
+Never confuse inability to bind with missing implementation. In every mode the host
+preserves independent judgments and records prerequisite results as context. An unmet
+necessary prerequisite excludes the score effect as UNKNOWN; it never invents a FAIL.
 Judge whether this case's native preconditions were actually established in its own
 evidence; if they were not and no concrete violation is established, report UNKNOWN with
 that acquisition gap. An observed reset value or rendered terminal text is not UNKNOWN
@@ -484,7 +485,7 @@ def check_coverage(plan, specification, *, blocked_cases=None):
 
 
 def _status(parts):
-    statuses = {p["status"] for p in parts}
+    statuses = {p.get("score_status", p["status"]) for p in parts}
     return ("FAIL" if "FAIL" in statuses else "BLOCKED_ADAPTER" if "BLOCKED_ADAPTER" in statuses
             else "UNKNOWN" if "UNKNOWN" in statuses else "PASS")
 
@@ -860,6 +861,28 @@ def _validate_source_proven_missing(check, resolved, work):
         raise InvalidAttempt("source_proven_missing requires verified original source quotes for every checked path")
 
 
+def validate_atomic_evidence(atom, check, resolved, *, binding, runtime, work):
+    """Use the same evidence boundary at live aggregation and archived release."""
+    failure_basis = check.get("failure_basis")
+    if failure_basis is not None and failure_basis != "source_proven_missing":
+        raise InvalidAttempt("unsupported atomic failure_basis")
+    if failure_basis == "source_proven_missing":
+        gap = _required_phase_gap(resolved, binding, runtime)
+        if gap:
+            raise InvalidAttempt(f"unsupported {check['status']}: {gap}")
+        _validate_source_proven_missing(check, resolved, work)
+    elif check.get("missing_feature_evidence") is not None:
+        raise InvalidAttempt("missing_feature_evidence requires failure_basis=source_proven_missing")
+    elif check["status"] != "UNKNOWN":
+        gap = _evidence_gap(
+            atom, resolved, check["status"], check.get("temporal_evidence"),
+            binding=binding, navigation=runtime.get("navigation"),
+            evidence_route=check.get("evidence_route"),
+            failure_evidence=check.get("failure_evidence"), runtime=runtime)
+        if gap:
+            raise InvalidAttempt(f"unsupported {check['status']}: {gap}")
+
+
 def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path | None = None,
                      *, blocked_cases=None):
     """Aggregate cases -> atoms -> original parents, retaining all fixed diagnostics."""
@@ -909,36 +932,15 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
             resolved = _runtime_refs(refs, records[scenario.id], work,
                                      allow_navigation=bindings[key].trigger_phase == "navigation")
             failure_basis = raw_check.get("failure_basis")
-            if failure_basis is not None and failure_basis != "source_proven_missing":
-                raise InvalidAttempt("unsupported atomic failure_basis")
-            if failure_basis == "source_proven_missing":
-                phase_gap = _required_phase_gap(resolved, bindings[key], records[scenario.id])
-                if phase_gap:
-                    raise InvalidAttempt(f"{scenario.id}/{key[0]}/{key[1]}: unsupported {status}: {phase_gap}")
-                _validate_source_proven_missing(raw_check, resolved, work)
-            elif raw_check.get("missing_feature_evidence") is not None:
-                raise InvalidAttempt("missing_feature_evidence requires failure_basis=source_proven_missing")
-            elif status != "UNKNOWN":
-                gap = _evidence_gap(atom, resolved, status, raw_check.get("temporal_evidence"),
-                                    binding=bindings[key], navigation=records[scenario.id].get("navigation"),
-                                    evidence_route=raw_check.get('evidence_route'),
-                                    failure_evidence=raw_check.get("failure_evidence"),
-                                    runtime=records[scenario.id])
-                if gap:
-                    raise InvalidAttempt(f"{scenario.id}/{key[0]}/{key[1]}: unsupported {status}: {gap}")
+            validate_atomic_evidence(atom, raw_check, resolved, binding=bindings[key],
+                                     runtime=records[scenario.id], work=work)
             observed_status = status
             prerequisite_cases = [{"atom_id": p.atom_id, "case_id": p.case_id,
                                    "status": case_status[(p.atom_id, p.case_id)]}
                                   for p in bindings[key].prerequisites]
             dependencies = ([scene_status[dep] for dep in scenario.depends_on]
                             + [p["status"] for p in prerequisite_cases])
-            independent = specification.get('assurance_mode') == 'advisory_audit'
-            if not independent and "FAIL" in dependencies:
-                status, unknown_reason = "FAIL", None
-                reasoning = "Necessary tested prerequisite failed. " + reasoning
-            elif not independent and status != "FAIL" and "UNKNOWN" in dependencies:
-                status, unknown_reason = "UNKNOWN", "unknown_prerequisite"
-                reasoning = "Necessary tested prerequisite is unknown. " + reasoning
+            score_status = "UNKNOWN" if any(value != "PASS" for value in dependencies) else status
             diagnostic = {"id": f"{key[0]}/{key[1]}", "scenario_id": scenario.id,
                           "criterion_id": ref_data["criterion_id"], "atom_id": key[0],
                           "case_id": key[1], "case_text": ref_data["case_text"],
@@ -950,7 +952,9 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                           "evidence_refs": [{"scenario_id": scenario.id, **ref} for ref in refs]}
             if dependencies:
                 diagnostic.update(observed_status=observed_status,
-                                  dependency_policy=('own_evidence' if independent else 'legacy_propagation'),
+                                  dependency_policy='own_evidence',
+                                  score_status=score_status,
+                                  score_exclusion_reason=("unmet_prerequisite" if score_status != status else None),
                                   prerequisite_cases=prerequisite_cases,
                                   prerequisite_scenarios=[{"id": dep, "status": scene_status[dep]}
                                                          for dep in scenario.depends_on])
@@ -968,7 +972,7 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                 diagnostic.update(failure_basis=failure_basis,
                                   missing_feature_evidence=deepcopy(raw_check["missing_feature_evidence"]))
             parts.append(diagnostic)
-            case_status[key] = status
+            case_status[key] = score_status
         diagnostics.extend(parts)
         scene_status[scenario.id] = _status(parts)
     for parent in specification["detailed_rubrics"]["rubrics"]:

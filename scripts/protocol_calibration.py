@@ -13,6 +13,7 @@ from app.services.evidence_contract import canonical_hash, evaluator_fingerprint
 from app.services.evaluation_identity import build_identity, checked_repeats, evidence_identity, source_identity
 from app.services.judge_provenance import atomic_write_json
 from app.services.judge_repeat_metrics import summarize_atoms, summarize_repeats
+from app.services.requirement_context import requirement_context_by_atom
 from scripts.merge_evidence_scores import read_channel
 from scripts.native_visual_judge import PROMPT as VISUAL_PROMPT, evaluate_visual, resolve_action_plan
 from scripts.runtime_evidence_judge import PROMPT as RUNTIME_PROMPT, evaluate_runtime
@@ -66,6 +67,7 @@ def _snapshot(config, channel, code_sha256):
         raise ValueError("calibration requires the actual archived source, not evidence-only hashes")
     spec_raw = Path(config["specification"]).read_bytes()
     spec = json.loads(spec_raw.decode("utf-8-sig"))
+    requirement_context_by_atom(spec)
     if config.get("plan"):
         plan_raw = Path(config["plan"]).read_bytes()
         plan = json.loads(plan_raw)
@@ -82,9 +84,9 @@ def _snapshot(config, channel, code_sha256):
         if type(chunk_size) is not int or chunk_size != 1:
             raise ValueError("calibration requires independent single-atom judgments")
         effective["chunk_size"] = chunk_size
-    if channel == "visual":
+    if channel in {"visual", "runtime"}:
         actions, metadata = resolve_action_plan(config, spec_raw)
-        if metadata is not None:
+        if channel == "visual" and metadata is not None:
             effective.update(actions=actions, action_plan_metadata=metadata)
     evidence = None
     evidence_sha = None

@@ -54,7 +54,9 @@ def test_first_prompt_explicitly_lists_scoped_snapshot_labels(tmp_path, channel,
         payload = json.loads(prompt.split("\n\n", 1)[1])
         assert payload["allowed_evidence_snapshot_labels"] == ["T016-native-03"]
         assert payload["allowed_evidence_snapshot_labels"] == [row["label"] for row in payload["evidence"]["snapshots"]]
-        assert payload["allowed_evidence_snapshot_labels"] != [row["path"] for row in payload["evidence"]["snapshots"]]
+        assert payload["allowed_evidence_snapshot_labels"] != [path.name for path in images]
+        assert all("path" not in row for row in payload["evidence"]["snapshots"])
+        assert [row["image_index"] for row in payload["evidence"]["snapshots"]] == [0]
         assert "never paths, filenames, or invented labels" in prompt
         assert payload["required_native_inputs"] == [{"kind": "press", "key": "Q"}]
         assert payload["evidence"]["inputs"] == payload["required_native_inputs"]

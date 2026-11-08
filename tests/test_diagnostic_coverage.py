@@ -2,7 +2,7 @@ from copy import deepcopy
 
 import pytest
 
-from app.services.diagnostic_coverage import validate_coverage
+from app.services.diagnostic_coverage import required_native_inputs, validate_coverage
 
 
 def observed(verdict="PASS", expected="显示红旗"):
@@ -86,6 +86,8 @@ def test_unknown_does_not_require_invented_coverage():
 def test_valid_observed_endpoints_and_exact_console_record():
     validate_coverage(trigger_atom(), observed(), capture(), ["state", "image"])
     evidence = capture()
+    evidence["inputs"][0].update(start_ms=10, end_ms=15)
+    evidence["snapshots"][0].update(image_start_ms=25, image_end_ms=30)
     evidence["console"] = [{"at_ms": 20, "text": "ready"}]
     result = observed()
     result["coverage"]["record_indices"] = {"console": [0]}
@@ -267,3 +269,213 @@ def test_self_declared_continuous_capture_does_not_invent_an_absence_deadline():
     evidence["capture_capabilities"]["continuous_state"] = True
     with pytest.raises(ValueError, match="verified required window"):
         validate_coverage(trigger_atom(expected="phase becomes running"), result, evidence, ["state"])
+
+
+@pytest.mark.parametrize("kind,field", [("console", "console"), ("event", "events")])
+@pytest.mark.parametrize("at_ms", [20, 99.9, 131, None, True, float("nan"), float("inf")])
+def test_triggered_record_must_have_an_in_window_timestamp(kind, field, at_ms):
+    evidence = capture()
+    evidence["inputs"][0].update(start_ms=100, end_ms=110)
+    evidence["snapshots"][0].update(image_start_ms=120, image_end_ms=130)
+    evidence[field] = [{"at_ms": at_ms, "text": "fired"}]
+    result = observed()
+    result["coverage"]["record_indices"] = {field: [0]}
+    with pytest.raises(ValueError, match="record.*timestamp|record.*window"):
+        validate_coverage(trigger_atom(), result, evidence, [kind])
+
+
+@pytest.mark.parametrize("at_ms", [100, 105, 120, 130])
+def test_synchronous_and_post_trigger_records_within_observation_are_valid(at_ms):
+    evidence = capture()
+    evidence["inputs"][0].update(start_ms=100, end_ms=110)
+    evidence["snapshots"][0].update(image_start_ms=120, image_end_ms=130)
+    evidence["console"] = [{"at_ms": at_ms, "text": "fired"}]
+    result = observed()
+    result["coverage"]["record_indices"] = {"console": [0]}
+    validate_coverage(trigger_atom(), result, evidence, ["console"])
+
+
+@pytest.mark.parametrize("missing", ["trigger", "observation"])
+def test_triggered_records_without_comparable_capture_clock_are_unknown(missing):
+    evidence = capture()
+    if missing != "trigger":
+        evidence["inputs"][0].update(start_ms=100, end_ms=110)
+    if missing != "observation":
+        evidence["snapshots"][0].update(image_start_ms=120, image_end_ms=130)
+    evidence["console"] = [{"at_ms": 120, "text": "fired"}]
+    result = observed()
+    result["coverage"]["record_indices"] = {"console": [0]}
+    with pytest.raises(ValueError, match="comparable trigger/observation timestamps"):
+        validate_coverage(trigger_atom(), result, evidence, ["console"])
+
+
+def test_trailing_wait_does_not_discard_synchronous_trigger_event():
+    evidence = sequence_capture([
+        {"kind": "press", "key": "Q", "start_ms": 100, "end_ms": 110},
+        {"kind": "wait", "ms": 1000, "start_ms": 110, "end_ms": 1110}])
+    evidence["snapshots"][0].update(image_start_ms=1120, image_end_ms=1130)
+    evidence["events"] = [{"at_ms": 105, "type": "fired"}]
+    result = sequence_result(2)
+    result["coverage"]["record_indices"] = {"events": [0]}
+    validate_coverage(trigger_atom("按Q，等待1秒"), result, evidence, ["event"])
+
+
+def test_sequence_events_are_bound_without_discarding_the_first_required_action():
+    evidence = sequence_capture([
+        {"kind": "press", "key": "R", "start_ms": 10, "end_ms": 20},
+        {"kind": "press", "key": "Q", "start_ms": 100, "end_ms": 110}])
+    evidence["snapshots"][0].update(state_start_ms=120, state_end_ms=130)
+    evidence["events"] = [{"at_ms": 5, "type": "ready"}, {"at_ms": 15, "type": "reset"},
+                          {"at_ms": 105, "type": "fired"}]
+    result = sequence_result(2)
+    result["coverage"]["record_indices"] = {"events": [0]}
+    with pytest.raises(ValueError, match="outside the required trigger"):
+        validate_coverage(trigger_atom("按R，再按Q"), result, evidence, ["event"])
+    result["coverage"]["record_indices"] = {"events": [1, 2]}
+    validate_coverage(trigger_atom("按R，再按Q"), result, evidence, ["event"])
+
+
+def test_passive_console_observation_does_not_need_a_fictitious_trigger():
+    evidence = capture()
+    evidence["console"] = [{"at_ms": 5, "text": "ready"}]
+    result = observed()
+    result["coverage"].update(trigger="not_required", input_indices=[],
+                              record_indices={"console": [0]})
+    validate_coverage(trigger_atom("观察控制台"), result, evidence, ["console"])
+
+
+@pytest.mark.parametrize("kind", ["image", "state"])
+@pytest.mark.parametrize("capability", [False, True, "false", "true"])
+def test_self_declared_continuity_never_upgrades_sparse_endpoint_to_throughout_pass(kind, capability):
+    evidence = capture()
+    evidence["capture_capabilities"].update(continuous_visual=capability, continuous_state=capability)
+    atom = trigger_atom()
+    atom["template"] = {"throughout": True}
+    result = observed()
+    result["coverage"]["window"] = "complete"
+    with pytest.raises(ValueError, match="sparse"):
+        validate_coverage(atom, result, evidence, [kind])
+    # A local contradiction is still decisive, independent of claimed continuity.
+    validate_coverage(atom, observed("FAIL"), evidence, [kind])
+
+
+def test_duplicate_snapshot_label_cannot_alias_pre_and_post_trigger_images():
+    evidence = capture()
+    evidence["snapshots"].insert(0, {"label": "after", "path": "before.jpg", "after_input_index": -1})
+    with pytest.raises(ValueError, match="duplicate snapshot label"):
+        validate_coverage(trigger_atom(), observed(), evidence, ["image"])
+
+
+def movement_mapping():
+    return {"input_or_trigger": "观察并原生移动、转向玩家。", "actions": [
+        {"kind": "press", "key": "Enter", "settle_ms": 300},
+        {"kind": "wheel", "x": 640, "y": 360, "delta_x": 0, "delta_y": -120},
+        {"kind": "hold", "key": "d", "ms": 250}]}
+
+
+def test_unmapped_movement_does_not_hide_behind_passive_observation():
+    atom = trigger_atom(movement_mapping()["input_or_trigger"])
+    with pytest.raises(ValueError, match="movement needs a reviewed"):
+        required_native_inputs(atom)
+    result = observed()
+    result["coverage"].update(trigger="not_required", input_indices=[])
+    with pytest.raises(ValueError, match="movement needs a reviewed"):
+        validate_coverage(atom, result, capture(), ["image"])
+
+
+@pytest.mark.parametrize("trigger", ["观察并原生移动、转向玩家，然后按Enter。",
+                                     "按Enter后再原生移动、转向玩家。"])
+def test_unmapped_movement_cannot_be_silently_discarded_beside_an_explicit_key(trigger):
+    with pytest.raises(ValueError, match="movement needs a reviewed"):
+        required_native_inputs(trigger_atom(trigger))
+    mapping = movement_mapping()
+    mapping["input_or_trigger"] = trigger
+    with pytest.raises(ValueError, match="cannot replace explicit native inputs"):
+        required_native_inputs(trigger_atom(trigger), mapping)
+    assert required_native_inputs(trigger_atom("按W移动玩家")) == [{"kind": "press", "key": "W"}]
+
+
+def test_reviewed_movement_mapping_uses_exact_actions_without_mutating_inputs():
+    mapping = movement_mapping()
+    before = deepcopy(mapping)
+    atom = trigger_atom(mapping["input_or_trigger"])
+    expected = [dict(row) for row in mapping["actions"]]
+    expected[0].pop("settle_ms")
+    assert required_native_inputs(atom, mapping) == expected
+    assert mapping == before
+    evidence = sequence_capture(mapping["actions"])
+    result = sequence_result(3)
+    validate_coverage(atom, result, evidence, ["image"], trigger_mapping=mapping)
+    result["coverage"].update(trigger="not_required", input_indices=[])
+    with pytest.raises(ValueError, match="explicit trigger"):
+        validate_coverage(atom, result, evidence, ["image"], trigger_mapping=mapping)
+
+
+@pytest.mark.parametrize("trigger", ["按Q", "按Q并点击按钮", "等待1秒并移动", "打开页面后移动",
+                                     "不输入，只观察", "不要输入，只观察", "do not press; only observe", ""])
+def test_mapping_cannot_override_explicit_inputs_or_negative_preconditions(trigger):
+    mapping = movement_mapping()
+    mapping["input_or_trigger"] = trigger
+    with pytest.raises(ValueError, match="trigger mapping"):
+        required_native_inputs(trigger_atom(trigger), mapping)
+
+
+def test_mapping_cannot_invent_a_trigger_for_genuine_passive_observation():
+    mapping = movement_mapping()
+    mapping["input_or_trigger"] = "观察玩家移动时的轮廓"
+    assert required_native_inputs(trigger_atom(mapping["input_or_trigger"])) == []
+    with pytest.raises(ValueError, match="compiled or passive"):
+        required_native_inputs(trigger_atom(mapping["input_or_trigger"]), mapping)
+
+
+@pytest.mark.parametrize("change", ["trigger", "empty_actions", "unknown_kind", "bad_key",
+                                   "missing_wheel", "nan_wheel", "bool_wheel", "negative_duration"])
+def test_mapping_requires_frozen_text_and_valid_native_primitives(change):
+    mapping = movement_mapping()
+    atom = trigger_atom(mapping["input_or_trigger"])
+    if change == "trigger":
+        mapping["input_or_trigger"] += " changed"
+    elif change == "empty_actions":
+        mapping["actions"] = []
+    elif change == "unknown_kind":
+        mapping["actions"][1]["kind"] = "inject_state"
+    elif change == "bad_key":
+        mapping["actions"][0]["key"] = ""
+    elif change == "missing_wheel":
+        mapping["actions"][1].pop("delta_y")
+    elif change == "nan_wheel":
+        mapping["actions"][1]["x"] = float("nan")
+    elif change == "bool_wheel":
+        mapping["actions"][1]["x"] = True
+    elif change == "negative_duration":
+        mapping["actions"][-1]["ms"] = -1
+    with pytest.raises(ValueError, match="trigger mapping"):
+        required_native_inputs(atom, mapping)
+
+
+@pytest.mark.parametrize("field,value", [("x", 0), ("y", 0), ("delta_x", 1),
+                                        ("delta_y", 120), ("delta_y", True)])
+def test_wheel_mapping_must_match_actual_native_coordinates_and_deltas(field, value):
+    mapping = movement_mapping()
+    atom = trigger_atom(mapping["input_or_trigger"])
+    evidence = sequence_capture(deepcopy(mapping["actions"]))
+    evidence["inputs"][1][field] = value
+    with pytest.raises(ValueError, match="required trigger order"):
+        validate_coverage(atom, sequence_result(3), evidence, ["image"], trigger_mapping=mapping)
+
+
+def test_clear_view_after_minimal_mapping_is_valid_before_later_optional_movement():
+    mapping = movement_mapping()
+    atom = trigger_atom(mapping["input_or_trigger"])
+    evidence = sequence_capture(mapping["actions"] + [{"kind": "hold", "key": "s", "ms": 250}])
+    evidence["snapshots"] = [
+        {"label": "clear", "path": "clear.jpg", "after_input_index": 2},
+        {"label": "occluded", "path": "occluded.jpg", "after_input_index": 3}]
+    result = sequence_result(3)
+    result["evidence_snapshots"] = ["clear", "occluded"]
+    result["coverage"]["snapshot_labels"] = ["clear"]
+    validate_coverage(atom, result, evidence, ["image"], trigger_mapping=mapping)
+    # Later optional motion cannot be silently treated as part of this mapping.
+    result["coverage"]["snapshot_labels"] = ["occluded"]
+    with pytest.raises(ValueError, match="uncited intervening input"):
+        validate_coverage(atom, result, evidence, ["image"], trigger_mapping=mapping)

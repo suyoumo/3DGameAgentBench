@@ -5,6 +5,7 @@ model's description. Independent review remains necessary for accuracy claims.
 """
 from __future__ import annotations
 
+import math
 import re
 
 from app.services.failure_evidence import counterexample_gap
@@ -22,6 +23,11 @@ COVERAGE_PROMPT += """For FAIL with witness=observed_counterexample also return 
 A still-pending response in a short window is UNKNOWN when no deadline is specified.
 The current diagnostic capture protocol does not verify a complete required absence window;
 complete_absence cannot yield FAIL yet, even if continuous capture is self-declared.
+Self-declared continuous_visual/continuous_state flags cannot establish continuous coverage
+from sparse screenshots or state snapshots. Referenced console/event records for an input
+trigger must fall between the required input sequence's start and the cited observation;
+events emitted synchronously during a required input are valid. Explain which required
+input produced each cited event; temporal membership alone does not prove causality.
 These fields describe actual cited evidence; they do not authorize inventing a deadline or a counterexample. """
 
 MISSING_COVERAGE = re.compile(
@@ -44,13 +50,33 @@ NAVIGATION_TRIGGER = re.compile(
     r"\bnavigate\b", re.IGNORECASE)
 PASSIVE_TRIGGER = re.compile(
     r"观察|查看|检查|截图|读取|核对|比较|\b(?:observe|inspect|capture|read|check|compare|screenshot)\b", re.IGNORECASE)
+UNMAPPED_MOVEMENT_TRIGGER = re.compile(
+    r"(?:原生|手动)(?:移动|转向)|(?:并|再|然后)(?:移动|转向)|^(?:移动|转向)|"
+    r"\b(?:move|turn)\s+(?:the\s+)?player\b", re.IGNORECASE)
 NEGATIVE_PRESENCE = re.compile(
     r"从不|未(?:曾)?出现|不(?:会)?出现|没有.*(?:发生|出现|报错)|无(?:错误|报错|异常)|"
     r"\bnever\b|\b(?:does|do|must|should|will)\s+not\s+(?:appear|occur|happen|show|emit|crash|error)\b|"
     r"\bno\s+(?:errors?|crashes?|exceptions?)\b|\bno\b.{0,60}\b(?:appears?|occurs?|happens?)\b", re.IGNORECASE)
 
 
-def required_native_inputs(atom):
+def required_native_inputs(atom, trigger_mapping=None):
+    """Use a spec-bound reviewed mapping only when the trigger cannot be compiled."""
+    try:
+        required = _compile_native_inputs(atom)
+    except ValueError:
+        if trigger_mapping is None:
+            raise
+        text = (atom.get("contract") or {}).get("input_or_trigger")
+        if (not isinstance(text, str) or not text.strip() or NEGATIVE_RE.search(text)
+                or _key_mentions(text) or WAIT_RE.search(text) or NAVIGATION_TRIGGER.search(text)):
+            raise ValueError("trigger mapping cannot replace explicit native inputs; return UNKNOWN")
+        return _mapped_native_inputs(atom, trigger_mapping)
+    if trigger_mapping is not None:
+        raise ValueError("trigger mapping is only allowed for an unmapped trigger, not compiled or passive inputs")
+    return required
+
+
+def _compile_native_inputs(atom):
     """Compile supported trigger primitives; unknown acquisition instructions stay UNKNOWN."""
     text = (atom.get("contract") or {}).get("input_or_trigger")
     if not isinstance(text, str) or not text.strip():
@@ -72,6 +98,42 @@ def required_native_inputs(atom):
         required = [{"kind": "navigation"}, *required]
     if not required and not PASSIVE_TRIGGER.search(text):
         raise ValueError("trigger mapping unavailable: no supported action or explicit passive observation; return UNKNOWN")
+    if UNMAPPED_MOVEMENT_TRIGGER.search(text):
+        raise ValueError("trigger mapping unavailable: movement needs a reviewed native action mapping; return UNKNOWN")
+    return required
+
+
+def _mapped_native_inputs(atom, mapping):
+    text = (atom.get("contract") or {}).get("input_or_trigger")
+    if not isinstance(mapping, dict) or mapping.get("input_or_trigger") != text:
+        raise ValueError("trigger mapping must bind the exact input_or_trigger")
+    actions = mapping.get("actions")
+    if not isinstance(actions, list) or not actions:
+        raise ValueError("trigger mapping requires a nonempty native action sequence")
+    required = []
+    for action in actions:
+        if (not isinstance(action, dict) or not isinstance(action.get("kind"), str)
+                or action["kind"] not in {"navigation", "press", "hold", "wait", "wheel"}):
+            raise ValueError("trigger mapping has an unsupported native action")
+        kind = action["kind"]
+        row = {"kind": kind}
+        if kind in {"press", "hold"}:
+            key = action.get("key")
+            if not isinstance(key, str) or not key.strip():
+                raise ValueError("trigger mapping key must be a nonempty string")
+            row["key"] = key
+        if kind in {"hold", "wait"}:
+            value = action.get("ms")
+            if not _finite_timestamp(value) or kind == "hold" and value == 0:
+                raise ValueError("trigger mapping duration must be finite and nonnegative (positive for hold)")
+            row["ms"] = value
+        if kind == "wheel":
+            for field in ("x", "y", "delta_x", "delta_y"):
+                value = action.get(field)
+                if type(value) not in (int, float) or not math.isfinite(value):
+                    raise ValueError(f"trigger mapping wheel requires finite {field}")
+                row[field] = value
+        required.append(row)
     return required
 
 
@@ -87,11 +149,14 @@ def _matches_input(required, actual):
         return False
     if "ms" in required and (type(actual.get("ms")) not in (int, float) or actual["ms"] != required["ms"]):
         return False
+    for field in ("x", "y", "delta_x", "delta_y"):
+        if field in required and (type(actual.get(field)) not in (int, float) or actual[field] != required[field]):
+            return False
     return True
 
 
-def _validate_trigger(atom, coverage, inputs, snapshots, refs):
-    required = required_native_inputs(atom)
+def _validate_trigger(atom, coverage, inputs, snapshots, refs, trigger_mapping=None):
+    required = required_native_inputs(atom, trigger_mapping)
     indices = coverage["input_indices"]
     if not required:
         if coverage["trigger"] != "not_required" or indices:
@@ -120,13 +185,13 @@ def _negative_presence(expected):
     unquoted = re.sub(r'"[^"\n]*"|\'[^\'\n]*\'|“[^”\n]*”|「[^」\n]*」', "", expected)
     return bool(NEGATIVE_PRESENCE.search(unquoted))
 
-def validate_coverage(atom, result, evidence, selected_evidence, risks=()):
+def validate_coverage(atom, result, evidence, selected_evidence, risks=(), *, trigger_mapping=None):
     """Reject unsupported decisive answers; UNKNOWN remains a valid judgment."""
     if result["verdict"] == "UNKNOWN":
         return
     reasoning = str(result.get("reasoning") or "")
     if (MISSING_COVERAGE.search(reasoning)
-            or MISSING_INPUT.search(reasoning) and required_native_inputs(atom)):
+            or MISSING_INPUT.search(reasoning) and required_native_inputs(atom, trigger_mapping)):
         raise ValueError("decisive verdict has an untriggered or uncovered branch; return UNKNOWN")
     coverage = result.get("coverage")
     if not isinstance(coverage, dict):
@@ -159,13 +224,16 @@ def validate_coverage(atom, result, evidence, selected_evidence, risks=()):
     inputs = evidence.get("inputs") or []
     if any(index >= len(inputs) for index in indices):
         raise ValueError("coverage references an input that was not recorded")
-    snapshots = {row["label"]: row for row in evidence.get("snapshots", [])}
+    snapshot_rows = evidence.get("snapshots", [])
+    snapshots = {row["label"]: row for row in snapshot_rows}
+    if len(snapshots) != len(snapshot_rows):
+        raise ValueError("duplicate snapshot label makes evidence references ambiguous")
     if not set(refs) <= set(snapshots):
         raise ValueError("coverage references an absent snapshot")
     if indices and any(type(snapshots[label].get("after_input_index")) is int
                        and snapshots[label]["after_input_index"] < max(indices) for label in refs):
         raise ValueError("decisive snapshot precedes the claimed trigger")
-    _validate_trigger(atom, coverage, inputs, snapshots, refs)
+    _validate_trigger(atom, coverage, inputs, snapshots, refs, trigger_mapping)
     selected = set(selected_evidence) - {"source", "code"}
     for kind in selected:
         if kind == "image":
@@ -197,20 +265,45 @@ def validate_coverage(atom, result, evidence, selected_evidence, risks=()):
     if window_required:
         if coverage["window"] != "complete":
             raise ValueError("this verdict requires the complete required observation window")
+        if coverage["witness"] == "complete_absence":
+            raise ValueError("complete_absence needs a verified required window, not self-declared capture capabilities; return UNKNOWN")
         # The pilot records discrete endpoints. A self-reported complete window
         # cannot upgrade those into a continuous observation or a universal proof.
-        capabilities = evidence.get("capture_capabilities") or {}
-        if "image" in selected and not capabilities.get("continuous_visual"):
+        if "image" in selected:
             raise ValueError("sparse screenshots cannot establish continuous/window visual coverage")
-        if "state" in selected and not capabilities.get("continuous_state"):
+        if "state" in selected:
             raise ValueError("sparse state snapshots cannot establish continuous/window state coverage")
-    if coverage["witness"] == "complete_absence":
-        raise ValueError("complete_absence needs a verified required window, not self-declared capture capabilities; return UNKNOWN")
 
 
 def _record_refs(coverage, evidence, field):
     indices = (coverage.get("record_indices") or {}).get(field)
     records = evidence.get(field) or []
-    return (isinstance(indices, list) and bool(indices)
-            and all(type(i) is int and 0 <= i < len(records) for i in indices))
+    if not (isinstance(indices, list) and bool(indices)
+            and all(type(i) is int and 0 <= i < len(records) for i in indices)):
+        return False
+    required_indices = coverage["input_indices"]
+    if not required_indices:
+        return True
+    inputs = evidence["inputs"]
+    # A sequence may require events from several actions. Preserve its whole
+    # interval, including synchronous events and events before a trailing wait;
+    # the judge still has to establish each record's semantic relevance.
+    start = inputs[required_indices[0]].get("start_ms")
+    snapshots = {row["label"]: row for row in evidence.get("snapshots", [])}
+    ends = [snapshots[label].get(key) for label in coverage["snapshot_labels"]
+            for key in ("image_end_ms", "state_end_ms")]
+    ends = [value for value in ends if _finite_timestamp(value)]
+    if not _finite_timestamp(start) or not ends or max(ends) < start:
+        raise ValueError(f"referenced {field} records need comparable trigger/observation timestamps; return UNKNOWN")
+    for index in indices:
+        at = records[index].get("at_ms") if isinstance(records[index], dict) else None
+        if not _finite_timestamp(at):
+            raise ValueError(f"referenced {field} record lacks a comparable timestamp; return UNKNOWN")
+        if not start <= at <= max(ends):
+            raise ValueError(f"referenced {field} record is outside the required trigger/observation window; return UNKNOWN")
+    return True
+
+
+def _finite_timestamp(value):
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
 
