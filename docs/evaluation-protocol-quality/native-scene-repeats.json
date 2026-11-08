@@ -1,0 +1,586 @@
+{
+  "schema": "ordinary-scene-repeat-comparison/v1",
+  "date": "2026-11-09",
+  "branch": "codex/evaluation-protocol-quality",
+  "baseline": {
+    "schema": "native-scene-repeat-trial/v1",
+    "evidence_root": "/Users/yuanhang.xiao/Downloads/评估协议优化/accuracy-evidence-audit-20261109/scoring-followup/native-repeat",
+    "commit": "97b06550fe5b332e443b879f8dee1532f9004204",
+    "evaluator_code_sha256": "accad9e6ce33b5e99356beeec0562f9831e16c6763b58962607a2262f9d6cfc6",
+    "manifest_sha256": "c6224037b916169f33656ed5ef2f1665462e45e93cfcbb069ecc6df5f293c230",
+    "reference_sha256": "6ce39035d4714c81a1a4127f8bbe5eb5c891b4f6951835942be35d62f586bce1",
+    "summary_sha256": "5dee480afe16e5addf0b887c0d6c8e6671c294d67251686b168af494b14e8f14",
+    "output_sha256": {
+      "t016-native/result.json": "d225c9b705de27c384908784fad6ed92ed9f46d0d6930c3df14e78ad6272a61d",
+      "t016-native/judgment.json": "e257c1296b9597692bb8f2710d1c1fff9d4e32a73f4d36e12c75973e3181b061",
+      "t016-native/repeat-slots.json": "652b208f35dcf1f694f25486b3c56d73d88cafb4dbf20fa20a4e7790179937e7",
+      "t016-native-control/result.json": "e3ff72996980c0c66496a651583a353731103a5b6f579b9a82b8acd30fb74588",
+      "t016-native-control/judgment.json": "53c8d15d023c11a4749350f84fa49c545571618842d9b3ff56da0e0e39a3647c",
+      "t016-native-control/repeat-slots.json": "1fd4ca2a2efafd43c156ef61a41807853020db24d448b708d8c7aab350106636"
+    },
+    "model": "step-5-preview",
+    "max_output_tokens": 32768,
+    "distinct_original_atoms": 1,
+    "source_variants": 2,
+    "planned_slots": 4,
+    "scope": "one original T016 atom, two source variants; not two independent rubric atoms",
+    "independent_reference": {
+      "different_from_case_author": true,
+      "case_author": "/root/archive_score_replay",
+      "prior_online_judge_verdicts_consulted": false,
+      "online_model_calls": 0,
+      "blind_to_variant_label": false,
+      "human_gold": false,
+      "formal_accuracy_certification": false
+    },
+    "cases": [
+      {
+        "case": "t016-native",
+        "reference": "PASS",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "first_attempt_verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "first_attempt_valid_repeats": 2,
+        "repair_assisted_repeats": 0,
+        "judgments_completed": true,
+        "all_state_agreement": true,
+        "reference_labels_match": true,
+        "parent_status": "UNKNOWN",
+        "parent_score": null,
+        "parent_bounds": [
+          0.0,
+          1.0
+        ],
+        "evaluation_completed": false,
+        "unresolved_requirement_count": 2,
+        "formal_ranking": false
+      },
+      {
+        "case": "t016-native-control",
+        "reference": "FAIL",
+        "verdicts": [
+          "FAIL",
+          "FAIL"
+        ],
+        "first_attempt_verdicts": [
+          null,
+          null
+        ],
+        "first_attempt_valid_repeats": 0,
+        "repair_assisted_repeats": 2,
+        "judgments_completed": true,
+        "all_state_agreement": true,
+        "reference_labels_match": true,
+        "parent_status": "FAIL",
+        "parent_score": null,
+        "parent_bounds": [
+          0.0,
+          0.0
+        ],
+        "evaluation_completed": false,
+        "unresolved_requirement_count": 2,
+        "formal_ranking": false
+      }
+    ],
+    "calls": [
+      {
+        "case": "t016-native",
+        "archive": "t016-native/judgment-attempts/001",
+        "started_at": "2026-11-08T18:08:57.097563+00:00",
+        "finished_at": "2026-11-08T18:10:54.867060+00:00",
+        "duration_seconds": 117.769,
+        "usage": {
+          "prompt_tokens": 52967,
+          "completion_tokens": 10773,
+          "total_tokens": 63740,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "model": "step-5-preview",
+        "prompt_sha256": "2df188c99015f42a28545ef24365e4576a239aad3f22531939acb3cdf8e8b49b",
+        "raw_status": "PASS",
+        "source_reference_count": 0,
+        "host_rejection": null,
+        "process_sha256": "c4e071b3fa8930980f376aa6d22fbe49edccb1e675611222aaed8bfd0458a99f",
+        "parsed_verdict_sha256": "96d19085fd5a4d65fdacb056ec80cafc0e771dc209e400dd7ef1dc43433b7935"
+      },
+      {
+        "case": "t016-native",
+        "archive": "t016-native/judgment-attempts/002",
+        "started_at": "2026-11-08T18:10:54.992585+00:00",
+        "finished_at": "2026-11-08T18:12:02.228141+00:00",
+        "duration_seconds": 67.236,
+        "usage": {
+          "cached_tokens": 52480,
+          "prompt_tokens": 52967,
+          "completion_tokens": 6511,
+          "total_tokens": 59478,
+          "prompt_tokens_details": {
+            "cached_tokens": 52480
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "model": "step-5-preview",
+        "prompt_sha256": "2df188c99015f42a28545ef24365e4576a239aad3f22531939acb3cdf8e8b49b",
+        "raw_status": "PASS",
+        "source_reference_count": 0,
+        "host_rejection": null,
+        "process_sha256": "af68124d40592134e3b67bb54ef920326d3b4aa75d11ef69cbb1b270410c69ec",
+        "parsed_verdict_sha256": "a243b7a05523039506129e26426dc68ae9e76beede0e1ce4b81cb04bb615b763"
+      },
+      {
+        "case": "t016-native-control",
+        "archive": "t016-native-control/judgment-attempts/001",
+        "started_at": "2026-11-08T18:12:02.387504+00:00",
+        "finished_at": "2026-11-08T18:13:21.281493+00:00",
+        "duration_seconds": 78.894,
+        "usage": {
+          "prompt_tokens": 53021,
+          "completion_tokens": 7112,
+          "total_tokens": 60133,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "model": "step-5-preview",
+        "prompt_sha256": "6e692c369f5139650ac0f8e3859ffbf2044095c723811175191c07aed9191b1f",
+        "raw_status": "FAIL",
+        "source_reference_count": 0,
+        "host_rejection": "invalid_scene_attempt: source_proven_missing requires verified original source quotes for every checked path",
+        "process_sha256": "5d4c167e8351e5181f66ce967788b5ba06bb969914cf8a3becccaf5c38129e52",
+        "parsed_verdict_sha256": "50941727e6f75912dce774dee34c1e4d28f4753b8ce50ed8bb15a7b54446ae26"
+      },
+      {
+        "case": "t016-native-control",
+        "archive": "t016-native-control/judgment-attempts/002",
+        "started_at": "2026-11-08T18:13:21.396350+00:00",
+        "finished_at": "2026-11-08T18:15:36.588036+00:00",
+        "duration_seconds": 135.192,
+        "usage": {
+          "cached_tokens": 4096,
+          "prompt_tokens": 53169,
+          "completion_tokens": 12726,
+          "total_tokens": 65895,
+          "prompt_tokens_details": {
+            "cached_tokens": 4096
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "model": "step-5-preview",
+        "prompt_sha256": "f0685ba7be095cc9210e615fd5b5fdaa47cda439f9d8827466cedb11e38bb150",
+        "raw_status": "FAIL",
+        "source_reference_count": 9,
+        "host_rejection": null,
+        "process_sha256": "baf8ad6d005f5d7b371aaedda22449c307a64df40906bbde3438513702d71706",
+        "parsed_verdict_sha256": "096f0a52dd58710572ef3fbe5fa5eef49355d7495db599e61573eb5a81835baa"
+      },
+      {
+        "case": "t016-native-control",
+        "archive": "t016-native-control/judgment-attempts/003",
+        "started_at": "2026-11-08T18:15:36.724182+00:00",
+        "finished_at": "2026-11-08T18:16:47.104024+00:00",
+        "duration_seconds": 70.38,
+        "usage": {
+          "cached_tokens": 52736,
+          "prompt_tokens": 53021,
+          "completion_tokens": 5957,
+          "total_tokens": 58978,
+          "prompt_tokens_details": {
+            "cached_tokens": 52736
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "model": "step-5-preview",
+        "prompt_sha256": "6e692c369f5139650ac0f8e3859ffbf2044095c723811175191c07aed9191b1f",
+        "raw_status": "FAIL",
+        "source_reference_count": 0,
+        "host_rejection": "invalid_scene_attempt: source_proven_missing requires verified original source quotes for every checked path",
+        "process_sha256": "9b0a733cb563cfb31fd05a4207db18f53b11ea6ce4afa9885f8eaadb8a75776c",
+        "parsed_verdict_sha256": "3e70c3abbd66e1f676e51863c270f40b28aa3c4803cdd39955b17338a384764a"
+      },
+      {
+        "case": "t016-native-control",
+        "archive": "t016-native-control/judgment-attempts/004",
+        "started_at": "2026-11-08T18:16:47.219496+00:00",
+        "finished_at": "2026-11-08T18:17:56.235611+00:00",
+        "duration_seconds": 69.016,
+        "usage": {
+          "cached_tokens": 4352,
+          "prompt_tokens": 53168,
+          "completion_tokens": 5913,
+          "total_tokens": 59081,
+          "prompt_tokens_details": {
+            "cached_tokens": 4352
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "model": "step-5-preview",
+        "prompt_sha256": "ad6a5dc629c6778568ce0f23c9966332887d30eb3972a2fb365851f6f8505105",
+        "raw_status": "FAIL",
+        "source_reference_count": 0,
+        "host_rejection": "invalid_scene_attempt: source_proven_missing requires verified original source quotes for every checked path",
+        "process_sha256": "6bb53b8cfd32ecf11fd499f17881ca501e6cb7e96d1a8d52c4e2637a4f95ae06",
+        "parsed_verdict_sha256": "dbc969696a7e0cb14f3404cf2c60ca278016cea839c6793ed6abdfbc15a79492"
+      },
+      {
+        "case": "t016-native-control",
+        "archive": "t016-native-control/judgment-attempts/005",
+        "started_at": "2026-11-08T18:17:56.349444+00:00",
+        "finished_at": "2026-11-08T18:19:26.805504+00:00",
+        "duration_seconds": 90.456,
+        "usage": {
+          "cached_tokens": 4352,
+          "prompt_tokens": 53179,
+          "completion_tokens": 8763,
+          "total_tokens": 61942,
+          "prompt_tokens_details": {
+            "cached_tokens": 4352
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "model": "step-5-preview",
+        "prompt_sha256": "327d55a3f5277800f3c52c27be28d860eb253064fee68318e31ea9c8c52d939a",
+        "raw_status": "FAIL",
+        "source_reference_count": 8,
+        "host_rejection": null,
+        "process_sha256": "374a678a26a56163ac5618137ef554beedfd5a4dced63b81e4109ed0277bbbf4",
+        "parsed_verdict_sha256": "b01e0fa4e8ed0e05c814cdbfc07bf8abb4ad640e184e3b2eb32d2e92700558c8"
+      }
+    ],
+    "metrics": {
+      "first_attempt_valid_slots": 2,
+      "completed_slots": 4,
+      "stable_pairs": 2,
+      "reference_matching_pairs": 2,
+      "calls": 7,
+      "repair_calls": 3,
+      "host_rejections": 3,
+      "tokens": {
+        "prompt_tokens": 371492,
+        "completion_tokens": 57755,
+        "total_tokens": 429247
+      },
+      "request_span_seconds": 629.708,
+      "median_call_seconds": 78.894,
+      "frozen_input_and_accepted_archive_hash_comparisons": 128
+    },
+    "limits": [
+      "One selected original atom and a constructed fault; no population accuracy estimate.",
+      "Independent agent reference knows variant labels; not blinded human gold.",
+      "Repeat judgments reuse frozen captures, not independent game re-executions.",
+      "Only the ordinary judgment stage is exercised; no whole-task automatic release.",
+      "Parent siblings remain unresolved; a definite zero bound does not establish completion.",
+      "Label matching does not substitute for the separately recorded semantic review."
+    ]
+  },
+  "source_reference_clarity": {
+    "schema": "native-scene-repeat-trial/v1",
+    "evidence_root": "/Users/yuanhang.xiao/Downloads/评估协议优化/accuracy-evidence-audit-20261109/scoring-followup/native-repeat/source-reference-clarity",
+    "commit": "5af841ee9e327e4ba03844684e6ece567e67e34a",
+    "evaluator_code_sha256": "a2341cb059ce35d061d71aef08e65865ee03ff2087f8ac945b72147501f76e2d",
+    "manifest_sha256": "fe6a9814491362094cec875dff08523737718d7a6b2b83caae451a4b39cb2ff3",
+    "reference_sha256": "6ce39035d4714c81a1a4127f8bbe5eb5c891b4f6951835942be35d62f586bce1",
+    "summary_sha256": "3282fb9391440d948d70b98f0aa2c39f8dac820a64745ddbf267dbe8746c7442",
+    "output_sha256": {
+      "t016-native/result.json": "72a93868ce5ee8b3fedad3f49f2e5ad868292602cdae76ba8f1ae2bad66f4843",
+      "t016-native/judgment.json": "868478a6dacb1dfc9ba6cbd486f338f0123c61e200eb751ab9d6895d10393ad0",
+      "t016-native/repeat-slots.json": "38cfb91f24ea6dab45ee65243a15144fcb76e64a7907405d4de293022f5784b9",
+      "t016-native-control/result.json": "b7e19b1942e824d368b73d02a6ca4a7fef62dfc826a9176decad5fd30ce199ee",
+      "t016-native-control/judgment.json": "30c75ed16de2e7c1312952170f5e6f9dabaa4bf5321a795de3c244de4237ab0d",
+      "t016-native-control/repeat-slots.json": "04b54d55655c1170ee4c594ebba29b9eb575bc360553f7b7d94b50ffbb80dae6"
+    },
+    "model": "step-5-preview",
+    "max_output_tokens": 32768,
+    "distinct_original_atoms": 1,
+    "source_variants": 2,
+    "planned_slots": 4,
+    "scope": "one original T016 atom, two source variants; not two independent rubric atoms",
+    "independent_reference": {
+      "different_from_case_author": true,
+      "case_author": "/root/archive_score_replay",
+      "prior_online_judge_verdicts_consulted": false,
+      "online_model_calls": 0,
+      "blind_to_variant_label": false,
+      "human_gold": false,
+      "formal_accuracy_certification": false
+    },
+    "cases": [
+      {
+        "case": "t016-native",
+        "reference": "PASS",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "first_attempt_verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "first_attempt_valid_repeats": 2,
+        "repair_assisted_repeats": 0,
+        "judgments_completed": true,
+        "all_state_agreement": true,
+        "reference_labels_match": true,
+        "parent_status": "UNKNOWN",
+        "parent_score": null,
+        "parent_bounds": [
+          0.0,
+          1.0
+        ],
+        "evaluation_completed": false,
+        "unresolved_requirement_count": 2,
+        "formal_ranking": false
+      },
+      {
+        "case": "t016-native-control",
+        "reference": "FAIL",
+        "verdicts": [
+          "FAIL",
+          "FAIL"
+        ],
+        "first_attempt_verdicts": [
+          "FAIL",
+          "FAIL"
+        ],
+        "first_attempt_valid_repeats": 2,
+        "repair_assisted_repeats": 0,
+        "judgments_completed": true,
+        "all_state_agreement": true,
+        "reference_labels_match": true,
+        "parent_status": "FAIL",
+        "parent_score": null,
+        "parent_bounds": [
+          0.0,
+          0.0
+        ],
+        "evaluation_completed": false,
+        "unresolved_requirement_count": 2,
+        "formal_ranking": false
+      }
+    ],
+    "calls": [
+      {
+        "case": "t016-native",
+        "archive": "t016-native/judgment-attempts/001",
+        "started_at": "2026-11-08T18:21:25.711386+00:00",
+        "finished_at": "2026-11-08T18:22:29.993255+00:00",
+        "duration_seconds": 64.282,
+        "usage": {
+          "prompt_tokens": 53085,
+          "completion_tokens": 5451,
+          "total_tokens": 58536,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "model": "step-5-preview",
+        "prompt_sha256": "67a5c8cec62e6cadaf6f3163d0b37a22bb1f8631704b630b1040f770e5c400be",
+        "raw_status": "PASS",
+        "source_reference_count": 0,
+        "host_rejection": null,
+        "process_sha256": "85d79011c0d92ac7504bba219d60577196597a3eec4a7aeb475dedb17dca57e0",
+        "parsed_verdict_sha256": "e10f42aa72fe25757840aa51739dc526c83f750036ed771e825a53c067eea383"
+      },
+      {
+        "case": "t016-native",
+        "archive": "t016-native/judgment-attempts/002",
+        "started_at": "2026-11-08T18:22:30.100908+00:00",
+        "finished_at": "2026-11-08T18:23:46.184805+00:00",
+        "duration_seconds": 76.084,
+        "usage": {
+          "cached_tokens": 52736,
+          "prompt_tokens": 53085,
+          "completion_tokens": 6749,
+          "total_tokens": 59834,
+          "prompt_tokens_details": {
+            "cached_tokens": 52736
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "model": "step-5-preview",
+        "prompt_sha256": "67a5c8cec62e6cadaf6f3163d0b37a22bb1f8631704b630b1040f770e5c400be",
+        "raw_status": "PASS",
+        "source_reference_count": 0,
+        "host_rejection": null,
+        "process_sha256": "5364b4701f4a0c4b903f4ad90ae2a8e18aab6e2f8b51709f5f79b010c9bca7c3",
+        "parsed_verdict_sha256": "3101109d1d3af9e304f2f35fb0b5197802a5d9fc369a3f2062025460651af6bd"
+      },
+      {
+        "case": "t016-native-control",
+        "archive": "t016-native-control/judgment-attempts/001",
+        "started_at": "2026-11-08T18:23:46.343442+00:00",
+        "finished_at": "2026-11-08T18:25:31.686646+00:00",
+        "duration_seconds": 105.343,
+        "usage": {
+          "cached_tokens": 10496,
+          "prompt_tokens": 53139,
+          "completion_tokens": 11019,
+          "total_tokens": 64158,
+          "prompt_tokens_details": {
+            "cached_tokens": 10496
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "model": "step-5-preview",
+        "prompt_sha256": "a2f100d378d89cbc8613fc6af34c5bfa35f0be47d5cd088d1176685875078a01",
+        "raw_status": "FAIL",
+        "source_reference_count": 7,
+        "host_rejection": null,
+        "process_sha256": "613e78a1b60a874f53d850a47f5e9e395b054a300a12f857296a68b817b185eb",
+        "parsed_verdict_sha256": "8a95951bbe2a69e66dad56c008e2bc1e08d00794c1b03cbffef4f545d4bd1164"
+      },
+      {
+        "case": "t016-native-control",
+        "archive": "t016-native-control/judgment-attempts/002",
+        "started_at": "2026-11-08T18:25:31.830730+00:00",
+        "finished_at": "2026-11-08T18:27:14.518559+00:00",
+        "duration_seconds": 102.688,
+        "usage": {
+          "cached_tokens": 52736,
+          "prompt_tokens": 53139,
+          "completion_tokens": 10698,
+          "total_tokens": 63837,
+          "prompt_tokens_details": {
+            "cached_tokens": 52736
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "model": "step-5-preview",
+        "prompt_sha256": "a2f100d378d89cbc8613fc6af34c5bfa35f0be47d5cd088d1176685875078a01",
+        "raw_status": "FAIL",
+        "source_reference_count": 6,
+        "host_rejection": null,
+        "process_sha256": "f0c044d7d706b3431acf4c9c39d74021cb35042b124e8424006dd2b19fc987e0",
+        "parsed_verdict_sha256": "20ec66bf3703ba4126baaf39337221be63d39a9c11954dfe14490d8e21a3b999"
+      }
+    ],
+    "metrics": {
+      "first_attempt_valid_slots": 4,
+      "completed_slots": 4,
+      "stable_pairs": 2,
+      "reference_matching_pairs": 2,
+      "calls": 4,
+      "repair_calls": 0,
+      "host_rejections": 0,
+      "tokens": {
+        "prompt_tokens": 212448,
+        "completion_tokens": 33917,
+        "total_tokens": 246365
+      },
+      "request_span_seconds": 348.807,
+      "median_call_seconds": 89.386,
+      "frozen_input_and_accepted_archive_hash_comparisons": 128
+    },
+    "limits": [
+      "One selected original atom and a constructed fault; no population accuracy estimate.",
+      "Independent agent reference knows variant labels; not blinded human gold.",
+      "Repeat judgments reuse frozen captures, not independent game re-executions.",
+      "Only the ordinary judgment stage is exercised; no whole-task automatic release.",
+      "Parent siblings remain unresolved; a definite zero bound does not establish completion.",
+      "Label matching does not substitute for the separately recorded semantic review."
+    ]
+  },
+  "comparison": {
+    "identical_frozen_input_manifests": true,
+    "identical_frozen_reference": true,
+    "distinct_original_atoms_across_versions": 1,
+    "same_cases_rerun": true,
+    "changed_factor": "Source reference output shape and repair feedback; no evidence validator or grading policy relaxation.",
+    "not_population_accuracy": true,
+    "whole_parent_evaluated": false,
+    "whole_task_evaluated": false
+  },
+  "evidence_notes": {
+    "baseline_semantic_review": "post-run-review.json",
+    "followup_semantic_review": "source-reference-clarity/post-run-review.json",
+    "input_efficiency_audit": "input-efficiency-review.json",
+    "fingerprint_review": "fingerprint-followup.md"
+  },
+  "current_code": {
+    "commit": "4def26ca60015fb336bad7df95a386a9ab64101f",
+    "evaluator_code_sha256": "5edc8f6ffaf3a76266ef9ecf87c0af123bf3ec954ce369289cac0be7c2722787",
+    "fingerprinted_files": 48,
+    "changes_after_online_trial": "Added scene_payload.py, frame_state_observer.py and scene_advisory.py to identity inventory; online manifests preserved unchanged.",
+    "tests": {
+      "passed": 2921,
+      "subtests_passed": 31,
+      "existing_warnings": 2,
+      "seconds": 181.69,
+      "scope": "root tests/",
+      "log_sha256": "370c9317a71730b51cfef2fe014e7a6949b7626dd915b8248d4d8cd58bfd84f7"
+    }
+  },
+  "reviews": {
+    "post-run-review.json": {
+      "sha256": "1dd439e0aaade4a3b52c12dec1d9b64e7b74d86368e40d7b0873bed3ee1e6d80"
+    },
+    "source-reference-clarity/post-run-review.json": {
+      "sha256": "fc5e451d8bf3e97d6117a76e21378d8fabd9ca1407ed937fd1b278a295b7bc37"
+    },
+    "input-efficiency-review.json": {
+      "sha256": "e2634656cc5d33ff3102f1eb37155422ba1cedaed358d43d83e6dcb85439ba10"
+    },
+    "fingerprint-followup.md": {
+      "sha256": "afc02606095ad12fb95141062d733591ffe0291e8b10ca9ec66acd3cc1af9500"
+    }
+  },
+  "review_caveat": "Normal variant slot 1 in the clarified trial conflated screenshot/event completion time with state observation time. Correct observation boundaries still support this unbounded sequence requirement; precise deadline evaluation remains unvalidated.",
+  "document_verification": {
+    "html_sha256": "5bc86d9c8f1232a7fcdeaaadae93c9e061b81480bcaa5e86f6c74e0b0cc665c6",
+    "viewports": [
+      {
+        "width": 1440,
+        "height": 1000,
+        "flow_steps": 8,
+        "sibling_controls": "passed",
+        "image_loaded": true,
+        "navigation_and_local_links": "passed",
+        "horizontal_page_overflow": false,
+        "page_errors": []
+      },
+      {
+        "width": 390,
+        "height": 844,
+        "flow_steps": 8,
+        "sibling_controls": "passed",
+        "image_loaded": true,
+        "navigation_and_local_links": "passed",
+        "horizontal_page_overflow": false,
+        "page_errors": []
+      }
+    ],
+    "method": "Headless Chromium with all URL requests fulfilled from the authored document directory; no external requests.",
+    "evidence": "method-page-verification.json"
+  }
+}
