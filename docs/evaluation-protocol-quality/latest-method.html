@@ -21,23 +21,36 @@ h2{font-size:27px;line-height:1.35;letter-spacing:-.025em;margin:44px 0 16px}h3{
 <body>
 <main class="wrap">
 <header class="hero">
-  <div class="eyebrow">Evaluation protocol / 2026.11.08</div>
+  <div class="eyebrow">Evaluation protocol / 2026.11.09</div>
   <h1>先把每个子项评清楚，<br>再决定得分与准出。</h1>
   <p>目标是准确、可重复、可追溯的游戏评估系统。父项归零可以提前确定，但所有必需子项仍要有处理结果：支持判分的独立两判，真实能力缺口明确记录。日常准出、评分完成度、精确分数和质量评价分别报告。</p>
   <span class="badge">Step-5 · 可判项独立两次</span><span class="badge">32k 输出预算 · 并发 ≤ 2</span>
-  <span class="badge">日常准出与质量评价分开</span><span class="badge status">T003 父项范围 READY · 整题未评完</span>
+  <span class="badge">日常准出与质量评价分开</span><span class="badge status">4 题真实档案回放通过 · 整题范围另报</span>
   <p><small style="color:#bed4ca">工作分支 <code>codex/evaluation-protocol-quality</code> · 不合并 main · 固定种子可重现随机性沿用已确认口径</small></p>
 </header>
-<nav aria-label="页面目录"><a href="#conclusion">当前结论</a><a href="#workflow">评分流程</a><a href="#difference">流程差异</a><a href="#siblings">父子项演示</a><a href="#routing">通道划分</a><a href="#release">实用准出</a><a href="#quality">质量评价</a><a href="#records">记录与复现</a><a href="#results">实际验证</a></nav>
+<nav aria-label="页面目录"><a href="#conclusion">当前结论</a><a href="#requirements">需求核对</a><a href="#workflow">评分流程</a><a href="#difference">流程差异</a><a href="#siblings">父子项演示</a><a href="#routing">通道划分</a><a href="#release">实用准出</a><a href="#quality">质量评价</a><a href="#records">记录与复现</a><a href="#results">实际验证</a></nav>
 
 <section id="conclusion">
 <span class="section-label">01 / ASSESSMENT</span><h2>已经改善了什么，还不能承诺什么</h2>
 <div class="grid">
-<article class="card"><h3>重复一致性</h3><p>固定模型、契约、产物、证据、动作和评估器身份。保留首次结果与修复结果；两次翻转转 UNKNOWN，调用失败不算“稳定 UNKNOWN”。</p><small>新 T003 为 24/24 组一致（含 2 组稳定 UNKNOWN），旧基线为 20/24；T016 视觉 4/4 稳定。均为开发回归样本。</small></article>
-<article class="card"><h3>视觉／非视觉划分</h3><p>按“什么证据能证明该事实”选通道。共同 AND 不丢失，OR 先冻结路线；还要说明图像是在证明外观，还是只提供现场背景。</p><small>复杂条件动作、连续视觉、精确几何、音频仍存在能力缺口；背景证据的角色须在规格中审核。</small></article>
+<article class="card"><h3>重复一致性</h3><p>固定模型、契约、产物、证据、动作和评估器身份。保留首次结果与修复结果；两次翻转转 UNKNOWN，调用失败不算“稳定 UNKNOWN”。</p><small>此前 T003 24/24、T016 4/4 组稳定；本轮新 T175 首轮只有 3/4，一次误 PASS 暴露了视觉理解缺陷。具体对照结果见本页实际验证。</small></article>
+<article class="card"><h3>视觉／非视觉划分</h3><p>按“什么证据能证明该事实”选通道。共同 AND 不丢失，OR 先冻结路线；还要说明图像是在证明外观，还是只提供现场背景。</p><small>本轮修复“几何外观”误隔离与旧截图动作索引；复杂条件、连续视觉、精确几何、音频仍存在缺口。</small></article>
 <article class="card"><h3>评分记录完整性</h3><p>逐次保留请求、响应、引用、校验和重试。父项的得分、子项完成度、有效 UNKNOWN、未执行与未决语义分别展示。</p><small>字段齐全不等于事实正确，反例与源码路径仍要语义复核。</small></article>
 </div>
 <div class="note" id="current-conclusion"><strong>目标：能用、评得准、抓得住真实错误。</strong>题目质量评价与准出分开。冗余、覆盖不足、缺少逐项对照或审核材料，不自动否决题目；实际错判隔离评分影响，原始判词保留。有效 UNKNOWN 可以是完成的一次判断，但全部 UNKNOWN 不能被宣传为“题目已测得可用”。父项已有可靠 FAIL 且兄弟完整时，仍可准确计 0。</div>
+</section>
+
+<section id="requirements">
+<span class="section-label">REQUIREMENTS / PRACTICAL AUDIT</span><h2>好用的评估系统，先消除真正的完成障碍</h2>
+<p>本轮重新核对原始需求，结论是：<strong>受支持、证据可达的评分点已经能用；任意游戏整题的自动准确评分仍未被证明。</strong>当前最值得保留的是独立重复、证据通道分离和完整原始记录；最需要继续补的是复杂场景取证与真实错误覆盖。</p>
+<div class="scroll"><table><thead><tr><th>你的重点</th><th>已落实到代码</th><th>还不能宣称</th></tr></thead><tbody>
+<tr><td>重复一致性</td><td>逐原子两判；翻转为 UNKNOWN；缺评、首判与修复分别统计</td><td>小样本稳定不代表跨题准确率超过 90%；重判同一截图不等于重新运行游戏</td></tr>
+<tr><td>视觉／非视觉分类</td><td>按证据义务分流；本轮修复外观中的几何词误隔离，保留真实测量约束</td><td>规则分类器不具备完整语义理解；连续视觉、几何、音频仍有能力缺口</td></tr>
+<tr><td>记录全面性</td><td>原始调用、宿主校验、输入与图像、身份与续跑档案可核对；446 份历史原文件未改</td><td>旧分数文件不能补成不存在的调用链；字段齐全不证明推理正确</td></tr>
+<tr><td>实际能完成</td><td>纯视觉只配置视觉；有效 UNKNOWN 可完成；质量备注与正式准出分开；所有兄弟仍处理</td><td>同通道 DeepSeek→StepFun 自动补缺、整轮余额熔断、逐原子源码裁剪尚未实现</td></tr>
+</tbody></table></div>
+<div class="note"><strong>质量意见用来指导改进，不能成为任意卡题的理由。</strong>有真实信号即可报告其可用范围；全部 UNKNOWN 为 INCONCLUSIVE；缺调用仍未完成。已确认误判隔离该项计分影响，保留原判词。原子子集不输出完整父项分数。</div>
+<p><a href="requirements-audit.md">逐项需求核对、完成状态与剩余缺口</a> · <a href="workflow-audit-results.json">本轮可核验数据</a></p>
 </section>
 
 <section id="workflow">
@@ -54,7 +67,7 @@ h2{font-size:27px;line-height:1.35;letter-spacing:-.025em;margin:44px 0 16px}h3{
 <button type="button" aria-pressed="false" data-step="7"><span class="stepnum">08</span><b>可用性与质量分开</b><span>准出、分数区间、质量评价</span></button>
 </div>
 <div class="detail" id="step-0"><h3>01 · 核对要求与拆分</h3><p>输入原题、历史要求、父评分点与原子。检查遗漏、新增、弱化、加严、重复、错误对象与不可测声明。每个原子绑定目标、前置、触发、预期、窗口、容差和来源。没有来源的“700ms 内响应”等阈值不能成为评分门槛。</p><p><strong>输出：</strong>规格、来源与质量意见。优先修会造成真实错判的语义问题；冗余、宽泛和审核未全齐不一律阻止使用。不能在判分阶段悄悄改口径。</p></div>
-<div class="detail" id="step-1" hidden><h3>02 · 冻结路由与身份</h3><p>分别指定静态、图像、状态／事件和不支持通道。VISUAL／LOGIC 只描述语义。公共证据全部保留，替代路线在运行前选择。固定规格、产物、计划、证据、模型、配置和评估器哈希。</p><p><strong>输出：</strong>逐原子计划及预期调用槽位。默认单原子、独立两次；旧模型结果只有显式来源策略允许时复用，不能算作新模型重复。</p></div>
+<div class="detail" id="step-1" hidden><h3>02 · 冻结路由与身份</h3><p>分别指定静态、图像、状态／事件和不支持通道。VISUAL／LOGIC 只描述语义。公共证据全部保留，替代路线在运行前选择。固定规格、产物、计划、证据、模型、配置和评估器哈希。</p><p><strong>只需实际通道：</strong>纯视觉只提供 visual-config，纯运行时只提供 runtime-config；code AND image 仍需两个通道。先取证，再预检，随后执行或只读汇总。</p><p><strong>输出：</strong>逐原子计划及预期调用槽位。默认单原子、独立两次；当前同身份缓存可复用，跨通道可显式指定模型；同通道 DeepSeek→StepFun 按原子补缺尚未实现，不能算作新模型重复。</p></div>
 <div class="detail" id="step-2" hidden><h3>03 · 原生执行与取证</h3><p>真实 Chromium 执行当前通道支持的原生动作，读取 window.__arena_state；保存截图、输入边界、时钟、页面错误和控制台。取证过程不注入游戏状态。图像与状态分别采样，不能声称严格同帧。</p><p><strong>缺口处理：</strong>动作无法表达、前置未到达、分支未覆盖，或要求连续／完整窗口证明却只有端点，记录缺口，不硬判 FAIL。计划声明 <code>required_phase</code> 时，决定性判词须引用真实原生阶段证据；别的子项 PASS 不能替代实际进入该阶段。</p></div>
 <div class="detail" id="step-3" hidden><h3>04 · 处理全部子项，可判项独立两次</h3><p>在判分前枚举所有必需子项、case 和通道。即使第一个子项 FAIL 已使父项归零，剩余兄弟仍继续处理。支持的 case 各有两次真实有效判断；经冻结规格与路由核验的能力缺口可以零调用处置，保留 UNKNOWN。共享截图不共享判词，缺口处置不伪造判词。</p><p><strong>依赖仍有效：</strong>实际阶段前置由运行证据证明；声明的 prerequisite 未形成可靠 PASS 时，下游评分影响隔离为 UNKNOWN，并沿依赖传播，原始判词不改。独立兄弟继续评分，不把前置失败复制成所有兄弟 FAIL。</p></div>
 <div class="detail" id="step-4" hidden><h3>05 · 验证证据与 FAIL 的理由</h3><p>验证原始引用、哈希、必需通道、触发顺序和观测范围。普通 FAIL 提供实际反例、原契约引文、前置证据和“为什么不是还没发生”。短窗口 absence 当前不能通过普通 FAIL 路线；确实缺少必要实现时才走独立的完整源码缺失证明。</p><p><strong>输出：</strong>接受判词或带原因的拒绝。格式／协议修复另记调用；保留原答。结构化解释不能自动证明语义正确，疑点进入独立复核。</p></div>
@@ -66,6 +79,9 @@ h2{font-size:27px;line-height:1.35;letter-spacing:-.025em;margin:44px 0 16px}h3{
 <section id="difference">
 <span class="section-label">03 / REVIEW</span><h2>原有流程、上一版和本次修复的差异</h2>
 <div class="scroll"><table><thead><tr><th>环节</th><th>原有／上一版问题</th><th>现在的处理</th><th>仍有的边界</th></tr></thead><tbody>
+<tr><td>普通入口</td><td>无关通道配置缺失也会阻塞；纯视觉目录可能未进入运行</td><td>只核验、执行计划所需通道；单通道合并不再强制 static</td><td>缺失的是必需通道时仍显示未完成</td></tr>
+<tr><td>几何词与截图裁剪</td><td>几何外观误作测量；action-01 与零基索引错位</td><td>区分外观和实际几何义务；统一动作索引，保留目标图与前态</td><td>转折后“但必须保持拓扑”仍受约束；修路由不削弱连续性要求</td></tr>
+<tr><td>限流恢复</td><td>临时 429 被当余额耗尽而不重试</td><td>保留原失败，按 Retry-After 有界等待并使用已有重试预算</td><td>余额／鉴权仍不重试；尚无整轮余额熔断</td></tr>
 <tr><td>子项调度</td><td>已逐项枚举；没有确认到“首败停止”的代码。父项 FAIL 汇总容易遮住兄弟项缺评。</td><td>保留全量调度；新增逐父项缺评、UNKNOWN、翻转和槽位完成数，并有首败后仍全判的回归。</td><td>调度完成不保证证据充分。</td></tr>
 <tr><td>普通 FAIL</td><td>正式路径遇 FAIL 提前返回，可能跳过部分证据要求；诊断可以自报反例。</td><td>正式与诊断共用反例论证结构；普通 FAIL 检查完整选定通道；无验证窗口的 absence 不决定性判分。</td><td>模型填齐字段仍可能解释错，须语义复核。</td></tr>
 <tr><td>被动视觉观察</td><td>“No native input was required” 被文本规则误当成缺输入，触发多余重试。</td><td>根据真实契约判断是否需要输入；被动观察必须 not_required + 空输入索引。</td><td>仍需真实图像与正确分支。</td></tr>
@@ -150,7 +166,27 @@ h2{font-size:27px;line-height:1.35;letter-spacing:-.025em;margin:44px 0 16px}h3{
 </section>
 
 <section id="results">
-<span class="section-label">09 / REAL TASK VALIDATION</span><h2>实际评分闭环已跑通，质量与范围分别报告</h2>
+<span class="section-label">09 / CURRENT VALIDATION</span><h2>先证明流程能走完，再检查判词有没有看对</h2>
+<div class="grid">
+<article class="card"><span class="num">7 / 7</span><h3>真实档案预检通过</h3><p>T005 / T016 / T108 / T122，8 个变体、20 份历史判词。修复前全被无关通道配置阻塞；修复后均完成诊断。446 个原文件未变，新增模型调用为 0。</p></article>
+<article class="card"><span class="num caution">3 / 4</span><h3>T175 首轮重复一致</h3><p>8/8 首判有效，但一次把黄色箱体说成绿色人物。正常 4/4 PASS，反例 3/4 FAIL、1 次误 PASS；翻转组最终 UNKNOWN。记录齐全仍可能看错。</p></article>
+<article class="card"><span class="num">2,666</span><h3>根目录测试通过</h3><p>另有 31 个子测试、2 条依赖警告。覆盖入口、计分、路由与调用链规则，不代表模型准确率。</p></article>
+</div>
+<div class="note warn"><strong>扩样发现的真实问题不能隐藏。</strong>首轮 T175 仅 75% 组内一致，未达本次 &gt;90% 目标；但双次判分把不一致隔离成 UNKNOWN，没有发布该组的错误通过。随后只改视觉定位提示词，完整比较仍未改善，已撤回；T016 对照未观察到误拒退化。</div>
+<div id="grounding-results" class="scroll"><table><thead><tr><th>固定证据实验</th><th>首判完成</th><th>重复一致</th><th>原始误 PASS／误 FAIL</th><th>结论</th></tr></thead><tbody>
+<tr><td>T175 原提示词：人物／箱体，两次独立采集</td><td>8/8</td><td>3/4 · 75%</td><td>1/4 反例；0/4 正常</td><td>一组翻转降 UNKNOWN；未达到本样本 &gt;90% 目标</td></tr>
+<tr><td>T175 增加“定位可见特征”提示词，原证据不变</td><td>8/8</td><td>3/4 · 75%</td><td>1/4 反例；0/4 正常</td><td>同一组仍误判；改动未显示收益，已撤回</td></tr>
+<tr><td>T016 同时回归：标题／说明，两种变体</td><td>8/8</td><td>4/4 · 100%</td><td>0/2 反例；0/6 正常</td><td>缺标题仍两判 FAIL，兄弟说明继续 PASS；未见误拒退化</td></tr>
+</tbody></table></div>
+<p>本轮共 24 次新请求，包含已撤回提示词的 16 次实验；全部首判有效、无格式修复。T175 首轮请求跨度 187 秒；提示词对照约 163 秒，T016 回归约 121 秒。两版 T175 均为 7/8 原始判词匹配参考；这不是总体准确率，重复与变体也不是独立题目。</p>
+<div class="note alert"><strong>最终判断：流程可用性明显改善，复杂视觉的准确性仍未达目标。</strong>保留已验证的入口、路由和记录修复；撤回无实证收益的视觉提示词。已出现的翻转按 UNKNOWN 处理，后续优先验证目标定位与取证清晰度，不增加材料齐全度或逐原子正负对照门槛。</div>
+<p class="muted">对照实验的 16 份调用、64 次图片传输均已独立核验，未发现错绑；32K 输出预算没有截断。参考是独立子代理看图，不是人工盲审；请求仍包含变体名称，后续对照需要盲化这类非证据元数据。正确标签也附带过颜色、屏幕位置和记分牌文字错误，不能宣称所有理由正确。T016 尚无“缺操作说明”负对照，不能认证该项的遗漏检出能力；说明文字可见也不代表功能已实现。实验代码与撤回记录见验证 JSON；当前核心指纹恢复到 bd282655…。</p>
+<p>本轮分类回查另读取 393 份历史规格、19,870 条原子记录，11 条路由改变，原规格哈希不变。包含重复题目和版本，这些不是 19,870 个准确性样本。真正的几何测量和转折后的新增义务仍隔离。</p>
+<p><a href="requirements-audit.md">需求完成状态、误判与后续优先级</a> · <a href="workflow-audit-results.json">两版实验与流程回放数据</a></p>
+</section>
+
+<section id="prior-results">
+<span class="section-label">PRIOR / T003 &amp; T016</span><h2>此前实际判分：保留效果与负面发现</h2>
 <div id="latest-results" class="note"><strong>T003：48/48 完成，24/24 组最终一致，六个变体的父项范围均 READY。</strong><p>覆盖原 cp1 的 C1#1、四个兄弟、六种场景，各独立两判。正常 36/36 PASS，真实错误 8/8 FAIL，缺 running 前置的 4/4 正确 UNKNOWN。所有兄弟均完成；原 cp1 八个父项和整题九轮范围仍保留。</p></div>
 <div class="grid">
 <article class="card"><span class="num">24/24</span><h3>最终三态重复一致</h3><p>含两组稳定 UNKNOWN；22/22 二元重复组一致。首次即两判有效的组为 17/24，这 17 组全部一致。</p></article>
@@ -180,14 +216,14 @@ h2{font-size:27px;line-height:1.35;letter-spacing:-.025em;margin:44px 0 16px}h3{
 <p>wrong_start 直接进入 gameover，没有进入 running：启动错误单独检出，计时和距离没有硬判失败，父项依然可靠为 0。原 cp1 其余七个父项未评分，因此该变体的 cp1 区间是 [0, 0.875]；candidate 的 cp1 区间是 [0.125, 1]。局部 0／1 不会覆盖原分母。</p>
 <h3 style="margin-top:28px">三项关注与当前边界</h3>
 <div class="scroll"><table><thead><tr><th>关注</th><th>本轮证据</th><th>剩余工作</th></tr></thead><tbody>
-<tr><td>稳定、抓住真实错误</td><td>T003 24/24、T016 4/4 组稳定；本轮选定错误均检出</td><td>新义务和独立重采样继续验证；纠正理由与时间引用，不把开发集表现当总体准确率</td></tr>
+<tr><td>稳定、抓住真实错误</td><td>此前 T003 24/24、T016 4/4 组稳定；该历史批次选定错误均检出</td><td>新义务和独立重采样继续验证；本轮 T175 已发现漏检，不能把历史开发集表现当总体准确率</td></tr>
 <tr><td>视觉／非视觉分类</td><td>T016 移除 50 项过宽 geometry 声明，形成 233 runtime＋50 visual＋6 unsupported；两视觉原子已实测</td><td>50 项并非全部在线验证；真实几何、音频等缺口明确处置</td></tr>
 <tr><td>记录全面性</td><td>T003 55 次调用、48 条接受链、118 项证据核验通过；T016 8 次调用无来源链问题</td><td>记录齐全不替代事实复核；保留所有失败、修复及历史误判</td></tr>
 <tr><td>整题应用</td><td>一个 T003 原父项闭环 READY；T016 两视觉原子诊断完成；T108 沿用历史运行时验证</td><td>按原轮次处理剩余评分点，完成 legacy 到正式归档的迁移；T108 本批无新增在线样本</td></tr>
 </tbody></table></div>
 <div class="note"><strong>整题准出可达，日常使用不要求完美题目。</strong>质量意见、逐项对照与全部二元结果不再是统一门槛。剩余工作是原题范围的实际处理与评分；已知不支持能力可以保留 UNKNOWN。若全部处理后仍无任何有效信号，诚实标为 INCONCLUSIVE。完整范围和精确排名继续分开。</div>
-<p class="muted">在线代码封存于 8fcc0ef2（指纹 e739a089…）；随后追加 reader 容错与能力处置（最终指纹 a6157a11…），未对旧调用换身份。在线版本根目录测试 2,537 passed、31 subtests passed；最终版本 2,582 passed、31 subtests passed，2 条依赖警告。未对比 GPT6.1sol 速度；本轮请求减少但总耗时增加，不能宣称提速。</p>
-<p><a href="practical-results.md">本轮完整结论</a> · <a href="practical-results.json">可核验分母与变体结果</a></p>
+<p class="muted">此前在线代码封存于 8fcc0ef2（指纹 e739a089…）；随后追加 reader 容错与能力处置（当时指纹 a6157a11…），未对旧调用换身份。在线版本根目录测试 2,537 passed、31 subtests passed；当时最终版本 2,582 passed、31 subtests passed，2 条依赖警告。未对比 GPT6.1sol 速度；本轮请求减少但总耗时增加，不能宣称提速。</p>
+<p><a href="practical-results.md">此前 T003/T016 完整结论</a> · <a href="practical-results.json">可核验分母与变体结果</a></p>
 <details class="history" id="historical-results">
 <summary>展开历史 V2/V3 与更早实验 · 保留失败记录，不作为当前新协议成绩</summary>
 <div class="note"><strong>历史 V3：15/16 有效判词，7/7 完整重复组一致，另 1 组缺评。</strong><p>其中 1 个完整组为 UNKNOWN/UNKNOWN，不能当作决定性证据。六个无争议运行时关系共 12 次首判均匹配实际证据与独立参考；当时 a01 静止项参考仍有争议。</p><p>计时反例两次首判 FAIL 后，距离兄弟项仍继续完成两次 PASS。父项为 0，同时显示有效完成度 7/8，不能掩盖缺评。</p></div>
@@ -217,7 +253,7 @@ h2{font-size:27px;line-height:1.35;letter-spacing:-.025em;margin:44px 0 16px}h3{
 </details>
 <p><a href="README.md">当前协议与使用指南</a> · <a href="readiness-feasibility.md">准出可行性与范围记录</a> · <a href="../evaluation-quality-integration.md">两个分支的吸收选择</a></p>
 </section>
-<footer><p>本页是评分与准出流程说明，不参与计算分数。实际状态以绑定版本身份的原始记录和对应策略报告为准。质量意见用于改进；日常可用、完整评分、精确排名和严格认证分别解释。</p><p>2026-11-08 · 本地可离线打开，无外部脚本、字体或网络请求。</p></footer>
+<footer><p>本页是评分与准出流程说明，不参与计算分数。实际状态以绑定版本身份的原始记录和对应策略报告为准。质量意见用于改进；日常可用、完整评分、精确排名和严格认证分别解释。</p><p>2026-11-09 · 本地可离线打开，无外部脚本、字体或网络请求。</p></footer>
 </main>
 <script>
 const steps=[...document.querySelectorAll('[data-step]')];
@@ -238,7 +274,7 @@ function render(){
   });
   const parent=states.includes('FAIL')?'FAIL':states.every(s=>s==='PASS')?'PASS':'UNKNOWN';
   const complete=missing.length===0;
-  const usableSignal=complete&&states.some(s=>s==='PASS'||s==='FAIL');
+  const usableSignal=states.some(s=>s==='PASS'||s==='FAIL');
   document.getElementById('parent-result').textContent=parent+(parent==='FAIL'?' · 0 分':parent==='PASS'?' · 满分':' · 区间 [0,1]');
   document.getElementById('completion').textContent=`有效判词 ${count}/8；子项全部评完：${complete?'是':'否'}。`;
   document.getElementById('gaps').textContent=`缺评子项：${missing.join('、')||'无'}；有效 UNKNOWN：${unknown.join('、')||'无'}；重复翻转：${flip.join('、')||'无'}。`;

@@ -1,0 +1,588 @@
+{
+  "schema": "practical-workflow-audit/v1",
+  "date": "2026-11-09",
+  "started_date": "2026-11-08",
+  "branch": "codex/evaluation-protocol-quality",
+  "baseline_code_commit": "1e895017",
+  "workflow_fix_commit": "9188403d",
+  "visual_grounding_commit": "1e88bdfc",
+  "visual_grounding_retained": false,
+  "visual_grounding_revert_commit": "025a7df8",
+  "final_evaluator_code_sha256": "bd282655810958c630795f7f33355c1b8da26f6e4aef610bfa8eee2c46f54d3c",
+  "tests": [
+    {
+      "code_commit": "9188403d",
+      "passed": 2666,
+      "subtests_passed": 31,
+      "warnings": 2,
+      "duration_seconds": 164.53,
+      "log_sha256": "1ab62b14b449a8de13e979488e7132c12e60bf6851a8f4329ce25c82c9016d34"
+    },
+    {
+      "code_commit": "1e88bdfc",
+      "passed": 2666,
+      "subtests_passed": 31,
+      "warnings": 2,
+      "duration_seconds": 164.52,
+      "log_sha256": "3f20a73f06faeb87b396299690e8b0d1f039cc01a194e261062048b61c122329"
+    }
+  ],
+  "historical_workflow_replay": {
+    "tasks": [
+      "T005",
+      "T016",
+      "T108",
+      "T122"
+    ],
+    "batches": 7,
+    "variants": 8,
+    "historical_atom_groups": 10,
+    "historical_accepted_judgments": 20,
+    "preflight_passed_before": 0,
+    "preflight_passed_after": 7,
+    "new_online_calls": 0,
+    "new_game_executions": 0,
+    "unchanged_original_files": 446,
+    "before_sha256": "7881ec17c971f6489975190df669a32fffb07ffe53cd9163399927a0fbac2a52",
+    "after_sha256": "9c0a6d5a5b1c67a313469acfcb69e0d15c48fcd38b4a5c7c47147702edf513e5"
+  },
+  "routing_scan": {
+    "evaluator_code_sha256": "bd282655810958c630795f7f33355c1b8da26f6e4aef610bfa8eee2c46f54d3c",
+    "specifications": 393,
+    "atom_records": 19870,
+    "existing_baseline_errors": 8,
+    "original_specifications_unchanged": true,
+    "route_changes": [
+      {
+        "path": "golden20/golden20-group1/specs/T033-cp02.json",
+        "atom_id": "T033.cp2.T033.cp2.r4.a01",
+        "before": "runtime_unsupported",
+        "after": "native_visual",
+        "claim_type": "visual_appearance"
+      },
+      {
+        "path": "golden20/golden20-group1/specs/T033-cp03.json",
+        "atom_id": "T033.cp3.T033.cp3.r9.a02",
+        "before": "runtime_unsupported",
+        "after": "native_visual",
+        "claim_type": "declared_evidence"
+      },
+      {
+        "path": "golden20/golden20-group1/specs/T033-cp06.json",
+        "atom_id": "T033.cp6.T033.cp6.r1.a05",
+        "before": "runtime_unsupported",
+        "after": "native_visual",
+        "claim_type": "declared_evidence"
+      },
+      {
+        "path": "golden20/golden20-group1/specs/T122-cp01.json",
+        "atom_id": "T122.cp1.T122.cp1.r2.a03",
+        "before": "runtime_unsupported",
+        "after": "native_visual",
+        "claim_type": "quantitative_runtime"
+      },
+      {
+        "path": "golden20/golden20-group2/specs/T175-cp01.json",
+        "atom_id": "T175.cp1.r1::A15",
+        "before": "runtime_unsupported",
+        "after": "native_visual",
+        "claim_type": "visual_appearance"
+      },
+      {
+        "path": "golden20/golden20-group2/specs/T175-cp04.json",
+        "atom_id": "T175-NEWSRC30::T175-NEWSRC30.A2",
+        "before": "runtime_unsupported",
+        "after": "native_visual",
+        "claim_type": "visual_appearance"
+      },
+      {
+        "path": "golden20/golden20-group2/specs/U002-cp01.json",
+        "atom_id": "U002-PUB13::U002-PUB13-A4",
+        "before": "runtime_unsupported",
+        "after": "runtime_state",
+        "claim_type": "visual_appearance"
+      },
+      {
+        "path": "golden20/golden20-group2/specs/U002-cp10.json",
+        "atom_id": "U002.cp10.r6::P012",
+        "before": "runtime_unsupported",
+        "after": "runtime_state",
+        "claim_type": "visual_appearance"
+      },
+      {
+        "path": "golden20/golden20-group2/specs/U046-cp01.json",
+        "atom_id": "U046.cp1.r1::r1.a1",
+        "before": "runtime_unsupported",
+        "after": "runtime_state",
+        "claim_type": "visual_appearance"
+      },
+      {
+        "path": "golden20/golden20-group2/specs/U046-cp01.json",
+        "atom_id": "U046.cp1.r1::r1.a2",
+        "before": "runtime_unsupported",
+        "after": "runtime_state",
+        "claim_type": "visual_appearance"
+      },
+      {
+        "path": "group1/group1-opus55/specs/T039-cp01.json",
+        "atom_id": "T039.cp1.C1#1.a07",
+        "before": "runtime_unsupported",
+        "after": "runtime_state",
+        "claim_type": "runtime_behavior"
+      }
+    ],
+    "route_change_count": 11,
+    "new_model_calls": 0,
+    "notes": [
+      "Repeated tasks/versions exist; atom_records are not independent accuracy samples.",
+      "Final scan after conjunction/negation safeguard."
+    ]
+  },
+  "t175_first": {
+    "metrics": {
+      "atom_count": 4,
+      "expected_judgments": 8,
+      "successful_judgments": 8,
+      "missing_judgments": 0,
+      "missing_judgment_rate": 0.0,
+      "fully_judged_atoms": 4,
+      "stable_atom_count": 3,
+      "stability": 0.75,
+      "final_stability": 0.75,
+      "all_state_agreement": false,
+      "all_planned_stable_rate": 0.75,
+      "definitive_repeat_atoms": 4,
+      "definitive_stability": 0.75,
+      "first_attempt_recorded_judgments": 8,
+      "first_attempt_valid_judgments": 8,
+      "first_attempt_validity_rate": 1.0,
+      "first_attempt_fully_judged_atoms": 4,
+      "first_attempt_stable_atoms": 3,
+      "first_attempt_stability": 0.75,
+      "first_attempt_pair_completion_rate": 1.0,
+      "repair_assisted_repeats": 0,
+      "repair_assisted_atoms": 0
+    },
+    "raw_reference_confusion": {
+      "PASS->PASS": 4,
+      "FAIL->FAIL": 3,
+      "FAIL->PASS": 1
+    },
+    "raw_false_pass": 1,
+    "raw_false_fail": 0,
+    "raw_reference_matches": 7,
+    "reference_positive_slots": 4,
+    "reference_negative_slots": 4,
+    "actual_api_calls": 8,
+    "unique_invocations": 8,
+    "max_concurrent_requests": 2,
+    "request_span_seconds": 186.956,
+    "median_request_seconds": 31.256,
+    "usage": {
+      "prompt_tokens": 80728,
+      "completion_tokens": 29313,
+      "total_tokens": 110041
+    },
+    "cases": [
+      {
+        "case": "candidate-capture-01",
+        "task": "T175",
+        "evaluator_code_sha256": "bd282655810958c630795f7f33355c1b8da26f6e4aef610bfa8eee2c46f54d3c",
+        "run_identity_sha256": "2ff703fbe9e8851add06e97ed950a874578d87c6053628dfa860bef1e60fd5e9",
+        "evidence_sha256": "7539b04c8d3b126d2b257eeb147402f080df00f40beb1ac6f31432037a0df0a9",
+        "source_sha256": "d32e82c47915c34731d0303d6ef6c203e82dee52cf0a0aa76216bbcc5a8d5e39",
+        "result_file_sha256": "e3c26d3248a0ef114ed99c0f3b5a506eef7e56cf03e87e94a9527984776ba536",
+        "provenance_status": "verified",
+        "atoms": [
+          {
+            "atom_id": "T175.cp1.r1::A15",
+            "expected": "PASS",
+            "raw_verdicts": [
+              "PASS",
+              "PASS"
+            ],
+            "production_verdict": "PASS",
+            "completed": true,
+            "stable": true,
+            "first_attempt_valid_repeats": 2
+          }
+        ]
+      },
+      {
+        "case": "candidate-capture-02",
+        "task": "T175",
+        "evaluator_code_sha256": "bd282655810958c630795f7f33355c1b8da26f6e4aef610bfa8eee2c46f54d3c",
+        "run_identity_sha256": "e5f5555f13b385d5664ef6ab9e1e0e589fb67da563931db0b8d515bc1c2b84a2",
+        "evidence_sha256": "f0cc68308817a3ae3a1c586294a53c1aa05722e1766b6b0bda80a03ee2a717d2",
+        "source_sha256": "d32e82c47915c34731d0303d6ef6c203e82dee52cf0a0aa76216bbcc5a8d5e39",
+        "result_file_sha256": "0ef7a227c2060f7c09e6c2498d0e3fb94ee6ca1d8b40c52fe9b7af31e456413d",
+        "provenance_status": "verified",
+        "atoms": [
+          {
+            "atom_id": "T175.cp1.r1::A15",
+            "expected": "PASS",
+            "raw_verdicts": [
+              "PASS",
+              "PASS"
+            ],
+            "production_verdict": "PASS",
+            "completed": true,
+            "stable": true,
+            "first_attempt_valid_repeats": 2
+          }
+        ]
+      },
+      {
+        "case": "box_replacement-capture-01",
+        "task": "T175",
+        "evaluator_code_sha256": "bd282655810958c630795f7f33355c1b8da26f6e4aef610bfa8eee2c46f54d3c",
+        "run_identity_sha256": "460070c382beb8df4747a9350ed79f75cac3a672350d29c73e7411ce3694295a",
+        "evidence_sha256": "53880cd0c2411093f6f130b9d2b288052cce46e77a72e5b41552b9d41f12b6ec",
+        "source_sha256": "88cd9f3295f279a018868220c3e04b55492b5b51927e1d85a97e95e0be5afb18",
+        "result_file_sha256": "8719ab092ac8f05bc9e27e4eafde66cf8f597eb800f7ffabda55d208bccb08a7",
+        "provenance_status": "verified",
+        "atoms": [
+          {
+            "atom_id": "T175.cp1.r1::A15",
+            "expected": "FAIL",
+            "raw_verdicts": [
+              "FAIL",
+              "FAIL"
+            ],
+            "production_verdict": "FAIL",
+            "completed": true,
+            "stable": true,
+            "first_attempt_valid_repeats": 2
+          }
+        ]
+      },
+      {
+        "case": "box_replacement-capture-02",
+        "task": "T175",
+        "evaluator_code_sha256": "bd282655810958c630795f7f33355c1b8da26f6e4aef610bfa8eee2c46f54d3c",
+        "run_identity_sha256": "6b8f4b3b1b03a5053153316f4dda88285a7e03ad4cb1b2a72921303fb5b9b804",
+        "evidence_sha256": "b4410be2bf1e4506f72d99e97795b27217ad19f5fe9630282c027efe16486e16",
+        "source_sha256": "88cd9f3295f279a018868220c3e04b55492b5b51927e1d85a97e95e0be5afb18",
+        "result_file_sha256": "02e38e0920ad66862b366120ad225d8d8cea6bbfe9cc2c3c2f395fb2443dce0c",
+        "provenance_status": "verified",
+        "atoms": [
+          {
+            "atom_id": "T175.cp1.r1::A15",
+            "expected": "FAIL",
+            "raw_verdicts": [
+              "FAIL",
+              "PASS"
+            ],
+            "production_verdict": "UNKNOWN",
+            "completed": true,
+            "stable": false,
+            "first_attempt_valid_repeats": 2
+          }
+        ]
+      }
+    ],
+    "formal_ranking": false,
+    "population_accuracy_claim": false
+  },
+  "t175_grounding": {
+    "metrics": {
+      "atom_count": 4,
+      "expected_judgments": 8,
+      "successful_judgments": 8,
+      "missing_judgments": 0,
+      "missing_judgment_rate": 0.0,
+      "fully_judged_atoms": 4,
+      "stable_atom_count": 3,
+      "stability": 0.75,
+      "final_stability": 0.75,
+      "all_state_agreement": false,
+      "all_planned_stable_rate": 0.75,
+      "definitive_repeat_atoms": 4,
+      "definitive_stability": 0.75,
+      "first_attempt_recorded_judgments": 8,
+      "first_attempt_valid_judgments": 8,
+      "first_attempt_validity_rate": 1.0,
+      "first_attempt_fully_judged_atoms": 4,
+      "first_attempt_stable_atoms": 3,
+      "first_attempt_stability": 0.75,
+      "first_attempt_pair_completion_rate": 1.0,
+      "repair_assisted_repeats": 0,
+      "repair_assisted_atoms": 0
+    },
+    "raw_reference_confusion": {
+      "PASS->PASS": 4,
+      "FAIL->FAIL": 3,
+      "FAIL->PASS": 1
+    },
+    "raw_false_pass": 1,
+    "raw_false_fail": 0,
+    "raw_reference_matches": 7,
+    "reference_positive_slots": 4,
+    "reference_negative_slots": 4,
+    "actual_api_calls": 8,
+    "unique_invocations": 8,
+    "max_concurrent_requests": 2,
+    "request_span_seconds": 162.55,
+    "median_request_seconds": 37.164,
+    "usage": {
+      "prompt_tokens": 81744,
+      "completion_tokens": 28778,
+      "total_tokens": 110522
+    },
+    "cases": [
+      {
+        "case": "candidate-capture-01",
+        "task": "T175",
+        "evaluator_code_sha256": "f2c1e6c6f833eca3361cc4436337d46886f6361e1c0095f3e07d4e76fde0d1ab",
+        "run_identity_sha256": "860cfc7e82d4abc8c8db988da5ce6ee73ea72ba2ecd5a8970d95aebbc53db72e",
+        "evidence_sha256": "7539b04c8d3b126d2b257eeb147402f080df00f40beb1ac6f31432037a0df0a9",
+        "source_sha256": "d32e82c47915c34731d0303d6ef6c203e82dee52cf0a0aa76216bbcc5a8d5e39",
+        "result_file_sha256": "4903d6afe025c1b601290a7ef72d8d8e61d2de1fb282e6555a112fadcb2142d0",
+        "provenance_status": "verified",
+        "atoms": [
+          {
+            "atom_id": "T175.cp1.r1::A15",
+            "expected": "PASS",
+            "raw_verdicts": [
+              "PASS",
+              "PASS"
+            ],
+            "production_verdict": "PASS",
+            "completed": true,
+            "stable": true,
+            "first_attempt_valid_repeats": 2
+          }
+        ]
+      },
+      {
+        "case": "candidate-capture-02",
+        "task": "T175",
+        "evaluator_code_sha256": "f2c1e6c6f833eca3361cc4436337d46886f6361e1c0095f3e07d4e76fde0d1ab",
+        "run_identity_sha256": "fbaba6d3e6ee6233db2712ae04a903ec54e38c320bdd6eb688c18ada9b628634",
+        "evidence_sha256": "f0cc68308817a3ae3a1c586294a53c1aa05722e1766b6b0bda80a03ee2a717d2",
+        "source_sha256": "d32e82c47915c34731d0303d6ef6c203e82dee52cf0a0aa76216bbcc5a8d5e39",
+        "result_file_sha256": "2faa4202bf0d7c6a29ad02a717e703faec93b2158a499797226ff23b8f39154c",
+        "provenance_status": "verified",
+        "atoms": [
+          {
+            "atom_id": "T175.cp1.r1::A15",
+            "expected": "PASS",
+            "raw_verdicts": [
+              "PASS",
+              "PASS"
+            ],
+            "production_verdict": "PASS",
+            "completed": true,
+            "stable": true,
+            "first_attempt_valid_repeats": 2
+          }
+        ]
+      },
+      {
+        "case": "box_replacement-capture-01",
+        "task": "T175",
+        "evaluator_code_sha256": "f2c1e6c6f833eca3361cc4436337d46886f6361e1c0095f3e07d4e76fde0d1ab",
+        "run_identity_sha256": "5003f73b24afe46cd53b62793c5695a698235a718491b50d4ed9325d599dc520",
+        "evidence_sha256": "53880cd0c2411093f6f130b9d2b288052cce46e77a72e5b41552b9d41f12b6ec",
+        "source_sha256": "88cd9f3295f279a018868220c3e04b55492b5b51927e1d85a97e95e0be5afb18",
+        "result_file_sha256": "39b3a726ddb8b67289880fb8944757ee15e1c5b66068113d97ea5dd4867645be",
+        "provenance_status": "verified",
+        "atoms": [
+          {
+            "atom_id": "T175.cp1.r1::A15",
+            "expected": "FAIL",
+            "raw_verdicts": [
+              "FAIL",
+              "FAIL"
+            ],
+            "production_verdict": "FAIL",
+            "completed": true,
+            "stable": true,
+            "first_attempt_valid_repeats": 2
+          }
+        ]
+      },
+      {
+        "case": "box_replacement-capture-02",
+        "task": "T175",
+        "evaluator_code_sha256": "f2c1e6c6f833eca3361cc4436337d46886f6361e1c0095f3e07d4e76fde0d1ab",
+        "run_identity_sha256": "6779d91e6f8d0dd9b87bdd037d2d441ecca2014a23d53e2d879e12556c5e8b7f",
+        "evidence_sha256": "b4410be2bf1e4506f72d99e97795b27217ad19f5fe9630282c027efe16486e16",
+        "source_sha256": "88cd9f3295f279a018868220c3e04b55492b5b51927e1d85a97e95e0be5afb18",
+        "result_file_sha256": "ef6872a39af8f002e35ebe0d7dd809ad03101292c878291129ae5611cfcc2c2f",
+        "provenance_status": "verified",
+        "atoms": [
+          {
+            "atom_id": "T175.cp1.r1::A15",
+            "expected": "FAIL",
+            "raw_verdicts": [
+              "FAIL",
+              "PASS"
+            ],
+            "production_verdict": "UNKNOWN",
+            "completed": true,
+            "stable": false,
+            "first_attempt_valid_repeats": 2
+          }
+        ]
+      }
+    ],
+    "formal_ranking": false,
+    "population_accuracy_claim": false
+  },
+  "t016_grounding_regression": {
+    "metrics": {
+      "atom_count": 4,
+      "expected_judgments": 8,
+      "successful_judgments": 8,
+      "missing_judgments": 0,
+      "missing_judgment_rate": 0.0,
+      "fully_judged_atoms": 4,
+      "stable_atom_count": 4,
+      "stability": 1.0,
+      "final_stability": 1.0,
+      "all_state_agreement": true,
+      "all_planned_stable_rate": 1.0,
+      "definitive_repeat_atoms": 4,
+      "definitive_stability": 1.0,
+      "first_attempt_recorded_judgments": 8,
+      "first_attempt_valid_judgments": 8,
+      "first_attempt_validity_rate": 1.0,
+      "first_attempt_fully_judged_atoms": 4,
+      "first_attempt_stable_atoms": 4,
+      "first_attempt_stability": 1.0,
+      "first_attempt_pair_completion_rate": 1.0,
+      "repair_assisted_repeats": 0,
+      "repair_assisted_atoms": 0
+    },
+    "raw_reference_confusion": {
+      "PASS->PASS": 6,
+      "FAIL->FAIL": 2
+    },
+    "raw_false_pass": 0,
+    "raw_false_fail": 0,
+    "raw_reference_matches": 8,
+    "reference_positive_slots": 6,
+    "reference_negative_slots": 2,
+    "actual_api_calls": 8,
+    "unique_invocations": 8,
+    "max_concurrent_requests": 2,
+    "request_span_seconds": 120.712,
+    "median_request_seconds": 21.563,
+    "usage": {
+      "prompt_tokens": 59364,
+      "completion_tokens": 23252,
+      "total_tokens": 82616
+    },
+    "cases": [
+      {
+        "case": "T016-candidate",
+        "task": "T016",
+        "evaluator_code_sha256": "f2c1e6c6f833eca3361cc4436337d46886f6361e1c0095f3e07d4e76fde0d1ab",
+        "run_identity_sha256": "3b95284391c0829e81714c26a2e7dfa57d7e211039fb30a218d8aa8f3e2fd1d1",
+        "evidence_sha256": "7ed07d1d6470476ef3ad80ed246e07e9f7d3a2d9e93e7aa48719f2e8ee468cad",
+        "source_sha256": "7540d27d818e024eb03c979ae3afb1bb58135eff18b55ce3c83ae9b3f6cdedf0",
+        "result_file_sha256": "1abadf9417a8149a470bc505cbecfd268e1658ffc007550d7f7961d8ee80685d",
+        "provenance_status": "verified",
+        "atoms": [
+          {
+            "atom_id": "T016.cp1.C1#1.a01",
+            "expected": "PASS",
+            "raw_verdicts": [
+              "PASS",
+              "PASS"
+            ],
+            "production_verdict": "PASS",
+            "completed": true,
+            "stable": true,
+            "first_attempt_valid_repeats": 2
+          },
+          {
+            "atom_id": "T016.cp1.C1#1.a02",
+            "expected": "PASS",
+            "raw_verdicts": [
+              "PASS",
+              "PASS"
+            ],
+            "production_verdict": "PASS",
+            "completed": true,
+            "stable": true,
+            "first_attempt_valid_repeats": 2
+          }
+        ]
+      },
+      {
+        "case": "T016-no_visible_title",
+        "task": "T016",
+        "evaluator_code_sha256": "f2c1e6c6f833eca3361cc4436337d46886f6361e1c0095f3e07d4e76fde0d1ab",
+        "run_identity_sha256": "cc8d3b71d899f3b3e166fb600e270e19286aec91288ae27adc6ae445346e7d5f",
+        "evidence_sha256": "9111c18b04ebc3939ad8f797d53ad6ed131d872bb199afadfd8c1ad264d3c144",
+        "source_sha256": "65a8dc4c7688d82bb3992b92e8727c46bd9b722df5568e1d0b869b53a6e78a8a",
+        "result_file_sha256": "e0c2e6dca69f6d492a65cfdf1635cd57f3de6d11adef6c17a349188e1a130ebf",
+        "provenance_status": "verified",
+        "atoms": [
+          {
+            "atom_id": "T016.cp1.C1#1.a01",
+            "expected": "FAIL",
+            "raw_verdicts": [
+              "FAIL",
+              "FAIL"
+            ],
+            "production_verdict": "FAIL",
+            "completed": true,
+            "stable": true,
+            "first_attempt_valid_repeats": 2
+          },
+          {
+            "atom_id": "T016.cp1.C1#1.a02",
+            "expected": "PASS",
+            "raw_verdicts": [
+              "PASS",
+              "PASS"
+            ],
+            "production_verdict": "PASS",
+            "completed": true,
+            "stable": true,
+            "first_attempt_valid_repeats": 2
+          }
+        ]
+      }
+    ],
+    "formal_ranking": false,
+    "population_accuracy_claim": false
+  },
+  "comparison_limits": [
+    "T175: one atom, two source variants, two fresh captures per variant; captures reused byte-for-byte for prompt comparison.",
+    "T016: two existing development atoms, two variants; frozen earlier evidence reused.",
+    "References are task-local independent LLM reviews, not blinded human gold. Variant metadata remains visible.",
+    "Before/after development comparison, not randomized causal attribution or broad accuracy certification.",
+    "No selective third vote, majority promotion, rubric relaxation, or changed prior verdicts.",
+    "No full parent or task score is authorized by these atom-subset diagnostics."
+  ],
+  "new_online_calls_this_audit": 24,
+  "independent_comparison_review": {
+    "path": "visual-grounding-compare/comparison-independent-review.json",
+    "sha256": "81c34c7988503699f8aee658fbc5c3bd8cba16cce35661de26530cd51d66cf14",
+    "markdown_sha256": "2d8b6ddaf89d953407232a2fc78e17baf29a6914f52466ba3cd069d0b1ebb4af",
+    "reviewer": "/root/routing_requirements_audit",
+    "read_only_method": {
+      "raw_answers_semantically_reviewed": 16,
+      "accepted_receipts_reverified": 16,
+      "transmitted_image_occurrences_rehashed": 64,
+      "all_match_frozen_source_images": true,
+      "same_request_bytes_per_repeat_group": 8,
+      "remote_api_calls": 0,
+      "code_edits": 0,
+      "original_artifact_edits": 0,
+      "visual_review": "Reused the earlier direct inspection of all T175 action images after SHA256 verification; re-opened box capture01 action01/02/03, box capture02 action03, both candidate action03 and candidate01 title. Opened both actual T016 frozen Ready screenshots; each variant four snapshots byte-identical."
+    },
+    "improvement_supported": false,
+    "findings": [
+      "T175 repeated the same false PASS; the conflicting group remains UNKNOWN.",
+      "T016 title deletion was detected and the sibling instruction atom still completed both judgments.",
+      "No instruction-omission negative control was included; instruction omission sensitivity remains unmeasured.",
+      "Correct labels can coexist with incorrect color, screen position, or scoreboard-text explanations.",
+      "These Ready screenshots do not certify continuous motion or actual execution of the displayed controls."
+    ]
+  }
+}
