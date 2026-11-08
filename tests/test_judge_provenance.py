@@ -73,6 +73,38 @@ def test_unrecorded_mock_is_explicitly_unverified(tmp_path):
     assert not (tmp_path / "invocations").exists()
 
 
+@pytest.mark.parametrize("tamper", [None, "status", "failure_evidence", "evidence_refs", "normalized"])
+def test_flat_atomic_receipt_binds_provider_and_host_result(tmp_path, monkeypatch, tamper):
+    raw = {"atom_id": "a1", "case_id": "default", "status": "UNKNOWN", "reasoning": "Incomplete capture",
+           "unknown_reason": "insufficient_evidence", "evidence_refs": [{"kind": "state", "event_index": 2}],
+           "temporal_evidence": None, "failure_evidence": None}
+    response = call(tmp_path, monkeypatch, raw)
+    (tmp_path / "prompt.txt").write_text("Original prompt")
+    diagnostic = {**raw, "judgment_completed": True,
+                  "evidence_refs": [{"scenario_id": "scene", "kind": "state", "event_index": 2}]}
+    record_host_validation(tmp_path, response, True, diagnostic)
+    document = {"atomic_check": response, "diagnostic": diagnostic,
+                "input_prompt_sha256": sha256(b"Original prompt")}
+    if tamper == "status":
+        document["diagnostic"] = {**diagnostic, "status": "PASS"}
+    elif tamper == "failure_evidence":
+        document["diagnostic"] = {**diagnostic, "failure_evidence": {"invented": True}}
+    elif tamper == "evidence_refs":
+        document["diagnostic"] = {**diagnostic, "evidence_refs": []}
+    elif tamper == "normalized":
+        document["diagnostic"] = {**diagnostic, "judgment_completed": False}
+    if tamper:
+        with pytest.raises(ValueError, match="differs from provider|differs from host"):
+            bind_accepted(tmp_path, "judgment", response, document)
+    else:
+        receipt = bind_accepted(tmp_path, "judgment", response, document)
+        assert verify_accepted(tmp_path, receipt)["parsed"] == raw
+        from app.services.judge_repeat_metrics import first_attempt_for_atom
+        assert first_attempt_for_atom(tmp_path, "a1") == {"valid": True, "verdict": "UNKNOWN"}
+        with pytest.raises(ValueError, match="differs from host"):
+            first_attempt_for_atom(tmp_path, "other-atom")
+
+
 @pytest.mark.parametrize("file", ["request.json", "prompt.txt", "response-wire.bin", "api-response.json",
                                    "raw-response.txt", "parsed.json", "host-validation.json"])
 def test_verified_receipt_rejects_missing_chain_files(tmp_path, monkeypatch, file):

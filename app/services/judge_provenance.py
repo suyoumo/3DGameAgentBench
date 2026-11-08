@@ -151,6 +151,17 @@ def verify_invocation(path, *, require_completed=True):
 
 
 def _check_projection(parsed, document):
+    if "atomic_check" in document:
+        _require(parsed == document["atomic_check"], "accepted atomic check differs from provider")
+        diagnostic = document.get("diagnostic")
+        _require(isinstance(diagnostic, dict), "accepted atomic diagnostic missing")
+        for key in ("atom_id", "case_id", "status", "reasoning", "unknown_reason",
+                    "temporal_evidence", "failure_evidence", "failure_basis", "missing_feature_evidence"):
+            _require(diagnostic.get(key) == parsed.get(key), f"accepted atomic {key} differs from provider")
+        refs = [{k: v for k, v in ref.items() if k != "scenario_id"}
+                for ref in diagnostic.get("evidence_refs", [])]
+        _require(refs == parsed.get("evidence_refs", []), "accepted atomic evidence differs from provider")
+        return
     if "verdicts" in document:
         _require(parsed.get("verdicts") == document["verdicts"], "accepted static verdicts differ from provider")
         return
@@ -188,7 +199,9 @@ def record_host_validation(work, response, valid, normalized=None, error=None):
 def _check_host_normalized(validation, document):
     _require(validation and validation.get("valid") is True, "accepted result lacks successful host validation")
     normalized = validation.get("normalized")
-    if "result" in document:
+    if "atomic_check" in document:
+        _require(normalized == document.get("diagnostic"), "accepted atomic diagnostic differs from host validation")
+    elif "result" in document:
         _require(normalized == document["result"], "accepted result differs from host validation")
     elif "verdicts" in document:
         _require(isinstance(normalized, dict), "static host validation is not an atom map")

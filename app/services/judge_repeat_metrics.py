@@ -120,6 +120,13 @@ def first_attempt_for_atom(work, atom_id):
     if validation.get("valid") is not True:
         return {"valid": False}
     normalized = validation.get("normalized")
+    parsed = first.get("parsed")
+    if isinstance(parsed, dict) and {"atom_id", "case_id", "status"} <= set(parsed):
+        if (not isinstance(normalized, dict) or parsed["atom_id"] != atom_id
+                or any(normalized.get(key) != parsed[key] for key in ("atom_id", "case_id", "status"))
+                or parsed["status"] not in VERDICTS):
+            raise ValueError("first atomic invocation differs from host validation")
+        return {"valid": True, "verdict": parsed["status"]}
     rows = normalized if isinstance(normalized, list) else (
         normalized.get("verdicts", [normalized] if "atom_id" in normalized else list(normalized.values()))
         if isinstance(normalized, dict) else [])
