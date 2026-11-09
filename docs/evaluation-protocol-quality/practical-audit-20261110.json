@@ -354,6 +354,86 @@
     {
       "path": "reports/public-v4-root-validation.json",
       "sha256": "512a8148d6b82bfa7f686c0de0847abdc694f566ad6e4f3aca604073f84758b1"
+    },
+    {
+      "path": "summarize_experiment_current.py",
+      "sha256": "c8e477f9ba0358e00936ee3a0a95f4b167ad6be7372ee418e98527749cc9c4d9"
+    },
+    {
+      "path": "build_three_track_scope_report_current.py",
+      "sha256": "004ade3e43ffe25eb2da86e1e4ba66b0cca24f6a9a6728ae85c9c2b12267c434"
+    },
+    {
+      "path": "reports/current-verified-20261110/experiment-summary.json",
+      "sha256": "136d57c6318808404a9f2d0258ede30c6a5e936e083f62b72bf3957a07247bf1"
+    },
+    {
+      "path": "reports/current-verified-20261110/three-track-scope-input.json",
+      "sha256": "1ad8ea4819b356bcfb764ae2ad6094070cfb061526a694283470d2003cea3517"
+    },
+    {
+      "path": "reports/current-verified-20261110/three-track-scope-report.json",
+      "sha256": "e28fdb49ede4a95736238b0d6c314e1172a66bb2d79cb6c6bd80e5b5b5d93d33"
+    },
+    {
+      "path": "reports/current-verified-20261110/evaluation-accounting.json",
+      "sha256": "eab4d922c38159a9999dfc21f4d1ee41e9f921e23b7304c35c8c7e0d9c9a5e37"
+    },
+    {
+      "path": "reports/current-verified-20261110/hud-accounting.json",
+      "sha256": "7609c021e8cb7147648f48deee3b7e3cd11c724eb2f5c8b1fdbc42b8b21c6aa4"
+    },
+    {
+      "path": "reports/current-verified-20261110/accounting-union-validation.json",
+      "sha256": "8cbcd014abaa0543d807e7588d7363e3d3c84251886f34505a143c1ec874be3d"
+    },
+    {
+      "path": "original-final-host-revalidated-v6/host-revalidation.json",
+      "sha256": "267493a8291bf3d0fe6b3a0f6d20a6e6ca26d89bb334c5c5242befe540e75b36"
+    },
+    {
+      "path": "original-final-host-revalidated-v6/release-report.json",
+      "sha256": "da0768acc13c291ff220eddc4144da884fa38ba26a97f84b71e8cb59dfef8af6"
+    },
+    {
+      "path": "original-final-host-revalidated-v6/file-manifest.json",
+      "sha256": "a5b0e3e32134b673ababbdaad3abc67d0991ff8c0f9aaaceff41b23df6687ec3"
+    },
+    {
+      "path": "original-final-host-revalidated-v6/protected-original-files.json",
+      "sha256": "1fad1c30f44959c5e1a62d092360ebb949071b8f7decc6e4a51ebbc4e473ed63"
+    },
+    {
+      "path": "reports/original-final-v6-root-validation.json",
+      "sha256": "e675f60f5b261d7815de235b0fa353f30046b5dd5f1d94ce41b40cd3c0f28d84"
+    },
+    {
+      "path": "reports/reaggregate_original_final_v6.py",
+      "sha256": "1832b133fbc4c3b35f00163770f07f392d66b7fe5d82cd0c8e46a972b60f4b33"
+    },
+    {
+      "path": "reports/reconcile-selected-quality-current-20261110.py",
+      "sha256": "9f5340b8c6f63bc04d1315d33bb5af8c3d593b0217dc49a4d154ac682ddf43d5"
+    },
+    {
+      "path": "reports/selected-known-quality-issues-current-20261110.json",
+      "sha256": "a9203eaaaf0eddbd12596cb6bd732e77927f5e8d0a5fd48efd316f53f79e0734"
+    },
+    {
+      "path": "reports/full-goal-completion-audit-20261110.json",
+      "sha256": "5eced364ca3d2e0409eb583eaff5e2807de1bb2b04129a56f908a961fb09ce0b"
+    },
+    {
+      "path": "reports/hidden-source-audit-20261110.json",
+      "sha256": "80adc1ed5cd3e9a43efc8925d978f31b454777d5216f19ebf503d1f9c50b3253"
+    },
+    {
+      "path": "reports/hidden-source-audit-20261110-freshness.json",
+      "sha256": "108edd726fa9bfb11eb04c2c9bbd38943b39436d62794cec5f70d68756bc2902"
+    },
+    {
+      "path": "reports/hidden-authoring-proposal-20261110.json",
+      "sha256": "220a155c36e5fb8d259f5ff06d29ceca43e67e2c44e69ba03a740c367d3c24d1"
     }
   ],
   "limits": [
@@ -362,7 +442,7 @@
     "The contract candidate does not rewrite existing capture identity or accepted judgments.",
     "Finite execution completion is not original-goal completion, exact whole-task ranking readiness, or population accuracy certification."
   ],
-  "updated_at": "2026-11-10T03:40:22.784971+09:00",
+  "updated_at": "2026-11-09T19:04:44.516358+00:00",
   "real_network_resume_snapshot": {
     "observed_at": "2026-11-10T02:20:20+09:00",
     "terminal": false,
@@ -1102,5 +1182,288 @@
     "wind_diagnostic_included": false,
     "combined_score_meaning": "Public-only declared scope; combined follows public here and is not a completed public+hidden score.",
     "remaining_scope_gap": "The final-only hidden table is still unfinalized. The independent original-final 13-parent table is not hidden."
+  },
+  "current_full_scope_delivery": {
+    "status": "ORIGINAL_SCOPES_PROCESSED_HIDDEN_UNFINALIZED",
+    "original_goal_complete": false,
+    "new_judge_calls_during_current_consolidation": 0,
+    "new_captures_during_current_consolidation": 0,
+    "summary_builder": "summarize_experiment_current.py",
+    "receipt_and_accounting_verification_passed": true,
+    "accounting_record_issues": [],
+    "public": {
+      "parent_count": 47,
+      "total_cases": 151,
+      "supported_cases": 93,
+      "unsupported_dispositions": 58,
+      "processing_completed_cases": 151,
+      "supported_completed_pairs": 93,
+      "binary_cases": 70,
+      "binary_coverage_all_original_cases": 0.46357615894039733,
+      "repeat_metrics": {
+        "atom_count": 93,
+        "expected_judgments": 186,
+        "successful_judgments": 186,
+        "missing_judgments": 0,
+        "missing_judgment_rate": 0.0,
+        "fully_judged_atoms": 93,
+        "stable_atom_count": 86,
+        "stability": 0.9247311827956989,
+        "final_stability": 0.9247311827956989,
+        "all_state_agreement": false,
+        "all_planned_stable_rate": 0.9247311827956989,
+        "definitive_repeat_atoms": 70,
+        "definitive_stability": 1.0,
+        "first_attempt_recorded_judgments": 186,
+        "first_attempt_valid_judgments": 181,
+        "first_attempt_validity_rate": 0.9731182795698925,
+        "first_attempt_fully_judged_atoms": 90,
+        "first_attempt_stable_atoms": 83,
+        "first_attempt_stability": 0.9222222222222223,
+        "first_attempt_pair_completion_rate": 0.967741935483871,
+        "repair_assisted_repeats": 5,
+        "repair_assisted_atoms": 3
+      }
+    },
+    "independent_original_final": {
+      "status": "PASSED",
+      "scope": {
+        "kind": "pilot",
+        "checkpoints": [
+          5
+        ]
+      },
+      "formal_reader_replayed_unchanged": true,
+      "report_identical": true,
+      "report_sha256": "da0768acc13c291ff220eddc4144da884fa38ba26a97f84b71e8cb59dfef8af6",
+      "scope_status": "READY",
+      "task_status": "REVIEW_REQUIRED",
+      "result_status": "COMPLETED",
+      "failed_reasons": [
+        "scope:pilot_or_undeclared_task_scope"
+      ],
+      "protected_original_files": 6423,
+      "verified_version_files": 6099,
+      "unchanged_selected_receipts": 146,
+      "parent_count": 13,
+      "case_count": 94,
+      "case_verdicts": {
+        "PASS": 63,
+        "UNKNOWN": 27,
+        "FAIL": 4
+      },
+      "candidate_score_lower": 0.23076923076923078,
+      "candidate_score_upper": 0.9230769230769231,
+      "repeatability": {
+        "completed_pairs": 73,
+        "stable_pairs": 71,
+        "stable_unknown_pairs": 4,
+        "flipped_pairs": 2,
+        "agreement": 0.9726027397260274
+      },
+      "new_judge_calls": 0,
+      "new_captures": 0,
+      "directory": "original-final-host-revalidated-v6",
+      "independent_of_public_cp5": true,
+      "is_hidden": false
+    },
+    "three_tracks": {
+      "status": "REVIEW_REQUIRED",
+      "result_status": "INCOMPLETE",
+      "failed_reasons": [
+        "artifacts:cp5:hidden:declared final hidden table or empty_authoring missing",
+        "scope:final_hidden_table_or_empty_authoring_missing"
+      ],
+      "cp1_to_cp4_hidden": "NOT_APPLICABLE",
+      "cp5_hidden": "MISSING_TABLE",
+      "cp5_combined": "MISSING_TABLE",
+      "cp5_hidden_declared": null,
+      "missing_table_placeholder_bounds_are_measured": false
+    },
+    "selected_known_quality_issues": {
+      "selected_receipts": 332,
+      "known_issue_tickets": 22,
+      "known_issue_atom_cases": 17,
+      "per_category": {
+        "citation_explanation_or_format": 18,
+        "unsupported_pass": 3,
+        "unsupported_fail": 1
+      },
+      "per_table_known_issue_tickets": {
+        "public": 18,
+        "independent_original_final": 4
+      },
+      "unsupported_verdict_pairs_verified_in_release_reports": [
+        {
+          "atom_id": "T145.cp3.r3.a1",
+          "case_id": "case-3",
+          "original_votes": [
+            "PASS",
+            "UNKNOWN"
+          ],
+          "fused_verdict": "UNKNOWN",
+          "processing_completed": true
+        },
+        {
+          "atom_id": "T145.cp4.r1.a5",
+          "case_id": "case-1",
+          "original_votes": [
+            "UNKNOWN",
+            "PASS"
+          ],
+          "fused_verdict": "UNKNOWN",
+          "processing_completed": true
+        },
+        {
+          "atom_id": "T145.cp5.r1.a1",
+          "case_id": "case-2",
+          "original_votes": [
+            "UNKNOWN",
+            "PASS"
+          ],
+          "fused_verdict": "UNKNOWN",
+          "processing_completed": true
+        },
+        {
+          "atom_id": "T145.final.original.R07.a5",
+          "case_id": "case-1",
+          "original_votes": [
+            "PASS",
+            "FAIL"
+          ],
+          "fused_verdict": "UNKNOWN",
+          "processing_completed": true
+        }
+      ],
+      "limits": [
+        "The known-issue list is targeted, not a random sample or an exhaustive audit of332receipts.",
+        "Three unsupportedPASSes establish evidence insufficiency, not three confirmed game violations.",
+        "The unsupported windFAIL establishes an invalid counterexample, not a proof that duration is exactly3.000seconds.",
+        "All four pairs with unsupported verdicts remainUNKNOWN; their original erroneous tickets remain preserved.",
+        "Source-disputed R10 failures are separate from confirmed judge-error counts.",
+        "Public and original-final have overlapping semantics and are not pooled into an overall game score."
+      ]
+    },
+    "main_experiment_accounting": {
+      "calls": 726,
+      "statuses": {
+        "completed": 346,
+        "failed": 380
+      },
+      "requested_models": [
+        "step-5-preview"
+      ],
+      "actual_models": [
+        "step-5-preview"
+      ],
+      "actual_model_unavailable_calls": 373,
+      "model_mismatch_calls": 0,
+      "tokens": {
+        "prompt_tokens": {
+          "known": 79399297,
+          "reported_calls": 353,
+          "unavailable_calls": 373
+        },
+        "completion_tokens": {
+          "known": 1993145,
+          "reported_calls": 353,
+          "unavailable_calls": 373
+        },
+        "total_tokens": {
+          "known": 81392442,
+          "reported_calls": 353,
+          "unavailable_calls": 373
+        }
+      },
+      "tokens_complete": false,
+      "timing": {
+        "call_seconds_sum": 54589.34963409774,
+        "duration_unavailable_calls": 0,
+        "recorded_call_span_seconds": 37877.9876139164,
+        "span_unavailable_calls": 0
+      }
+    },
+    "all_historical_calls_including_hud": {
+      "unique_calls": 730,
+      "status_counts": {
+        "completed": 350,
+        "failed": 380
+      },
+      "known_usage_calls": 357,
+      "unknown_usage_calls": 373,
+      "known_input_tokens": 79768191,
+      "known_output_tokens": 2007818,
+      "known_total_tokens": 81776009,
+      "call_seconds_sum": 54897.71854030475,
+      "wall_span_seconds": 37877.9876139164,
+      "cash_cost": null,
+      "cost_complete": false,
+      "interpretation": "All retained historical formal, failure, recovery, control and diagnostic calls across these two roots. Known-token subtotal only; no invoice or unknown-usage imputation. Copied receipts count once."
+    },
+    "accounting_union_root_validation": {
+      "status": "PASSED",
+      "base_calls": 726,
+      "hud_calls": 4,
+      "all_historical_calls": 730,
+      "known_total_tokens": 81776009,
+      "known_usage_calls": 357,
+      "unknown_usage_calls": 373,
+      "current_summary_record_issues": [],
+      "hud_record_issues": [],
+      "cash_cost": null,
+      "total_human_hours": null,
+      "scope": "All historical and diagnostic calls; not one clean run. Invocation-set disjointness is verified in independent review C.",
+      "new_judge_calls": 0
+    },
+    "repair_assisted_slots": {
+      "public": 5,
+      "independent_original_final": 97,
+      "not_retry_call_count": true
+    },
+    "explicit_a_gt_1_retry_calls": {
+      "named_attempt_gt_1_calls": 380,
+      "statuses": {
+        "completed": 105,
+        "failed": 275
+      },
+      "known_usage_calls": 106,
+      "known_total_tokens": 28366027,
+      "nominal_attempt_histogram": {
+        "1": 350,
+        "2": 102,
+        "3": 95,
+        "4": 92,
+        "5": 90,
+        "6": 1
+      },
+      "interpretation": "Canonical names ending a2/a3/... count explicit retry attempts; new-version a1 calls are separate and are not included. Repair-assisted slots are not call counts; failed/completed is transport status, not semantic correctness."
+    },
+    "total_human_hours": null,
+    "capture_intervention_logs": {
+      "recorded_entries": 0,
+      "does_not_establish_zero_labor": true
+    },
+    "hidden_authoring": {
+      "status": "PROPOSED",
+      "candidate_parent_count": 4,
+      "approved_denominator": null,
+      "proposed_checkpoint": 5,
+      "proposed_weight_per_parent": 1,
+      "unresolved_semantics": [
+        "N01 title R exclusive start gate",
+        "N02 no native actionable window",
+        "N03 additional nonplaying phase requirement"
+      ],
+      "public_overlap_disclosed": [
+        "N04 rendered messages"
+      ],
+      "source_audit_remote_main": "43b6fa932f84f12b638bdac2289e634cb14243e6",
+      "no_authorization_inferred_from_existing_empty_hidden_arrays": true
+    },
+    "remaining_work": [
+      "Author decision on complete supplemental proposal; reuse existing native evidence before any new capture or planned double judgments.",
+      "Known state-table reading errors, motion-image gaps and overbroad contracts remain quality limitations; no new universal release gates."
+    ],
+    "practical_conclusion": "Execution and recovery work for the full original public scope. Wide intervals and known semantic errors do not establish precise full-game ranking or overall accuracy."
   }
 }
