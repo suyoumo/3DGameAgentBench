@@ -767,8 +767,10 @@ def _change_fixture_invocation(tmp_path, run, index, *, request_changes=None, pr
         process["images"] = [{"mime": "image/png", "sha256": sha256(raw)} for raw in images]
     payload = json.dumps(request).encode()
     (invocation / "request.json").write_bytes(payload)
+    from app.services.judge_request_parameters import generation_parameters
     process.update(request_sha256=sha256(payload), temperature=request.get("temperature"),
                    max_output_tokens=request.get("max_tokens"),
+                   request_parameters=generation_parameters(request, source="api_request"),
                    reasoning_effort=("disabled" if request.get("thinking") == {"type": "disabled"}
                                      else request.get("reasoning_effort", "not_applicable")))
     process.update(process_changes or {})

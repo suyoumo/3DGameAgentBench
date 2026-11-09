@@ -640,7 +640,9 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
         else:
             raise JudgeUnmeasurable("binary_missing", "Scene harness requires a Codex judge preset or an explicit deepseek-api model")
         binary = shutil.which("codex")
-        if not binary:
+        external_judgment = os.environ.get("ARENA_JUDGE_TRANSPORT") == "zcode-agent" and (
+            name == "judgment" or name.startswith("judgment-"))
+        if not binary and not external_judgment:
             raise JudgeUnmeasurable("binary_missing", "codex is not on PATH")
     output = work / f"{name}.json"
     request = json.loads((work / "request.json").read_text(encoding="utf-8"))
@@ -837,26 +839,49 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
     # and wait for a verdict file, keeping build/review/decomposition on codex.
     if os.environ.get("ARENA_JUDGE_TRANSPORT") == "zcode-agent" and (
             name == "judgment" or name.startswith("judgment-")):
+        from app.services.local_judge_record import LocalJudgeRecord
         agent_req = work / f"{name}-agent-request.txt"
-        agent_req.write_text(prompt, encoding="utf-8")
         verdict_path = work / f"{name}-agent-verdict.json"
-        write_json(work / f"{name}-process.json",
-                   {"transport": "zcode-agent-glm-5.3", "started_unix": time.time(),
-                    "timeout_seconds": timeout, "status": "waiting_for_agent"})
+        receipt_path = work / f"{name}-agent-receipt.json"
+        if verdict_path.exists():
+            raise InvalidAttempt(f"{name}: stale external verdict; use a fresh invocation directory")
+        images = [Path(image_args[index + 1]) for index in range(0, len(image_args), 2)]
+        record = LocalJudgeRecord(work, name, "glm-5.3", prompt, transport="zcode-agent-glm-5.3",
+                                  parameters=None, images=images)
+        record.process.update(status="waiting_for_agent", timeout_seconds=timeout,
+                              configured_harness=harness_id, duration_scope="host_wait_and_response_read")
+        record.save()
+        write_json(work / f"{name}-request.json", {"model": "glm-5.3", "prompt": prompt})
+        write_json(work / f"{name}-agent-request.json", {
+            **record.request, "verdict_file": verdict_path.name, "optional_receipt_file": receipt_path.name,
+            "receipt_schema": "external-judge-receipt/v1"})
+        agent_req.write_text(prompt, encoding="utf-8")
         deadline = time.monotonic() + timeout
-        while not verdict_path.exists():
-            if time.monotonic() > deadline:
-                raise TimeoutError(f"{name}: agent verdict not produced within {timeout}s")
-            await asyncio.sleep(5)
-        import time as _t
-        write_json(work / f"{name}-process.json",
-                   {"transport": "zcode-agent-glm-5.3", "started_unix": _t.time(),
-                    "finished_unix": _t.time(), "status": "completed"})
-        raw_verdict = verdict_path.read_text(encoding="utf-8-sig").strip()
-        if raw_verdict.startswith("```"):
-            raw_verdict = raw_verdict.split("\n", 1)[1].rsplit("```", 1)[0]
-        write_json(output, json.loads(raw_verdict))
-        return json.loads(raw_verdict)
+        status, answer = "failed", None
+        try:
+            while not verdict_path.exists():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    status = "timeout"
+                    raise TimeoutError(f"{name}: agent verdict not produced within {timeout}s")
+                await asyncio.sleep(min(1, remaining))
+            answer = verdict_path.read_bytes()
+            from app.services.model_json_envelope import parse_model_object
+            parsed, _ = parse_model_object(answer.decode("utf-8-sig"))
+            write_json(output, parsed)
+            status = "completed"
+            return parsed
+        except asyncio.CancelledError:
+            status = "cancelled"
+            raise
+        finally:
+            receipt = None
+            try:
+                receipt = receipt_path.read_bytes() if receipt_path.is_file() else None
+            except OSError as error:
+                # Optional usage metadata must not discard an otherwise valid verdict.
+                record.process["external_receipt_read_error"] = f"{type(error).__name__}: {error}"
+            record.finish(status, answer=answer, external_receipt=receipt)
     log_path = work / f"{name}.log"
     # Route codex through an explicit gateway when requested; --ignore-user-config
     # otherwise drops the user's model_provider and the gateway key hits api.openai.com.
@@ -869,29 +894,39 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
                          "-c", 'model_providers.arena_env.wire_api="responses"',
                          "-c", 'model_providers.arena_env.requires_openai_auth=true']
     # Redirect output to disk so a timeout or worker exit cannot discard diagnostics.
-    with log_path.open("wb") as log:
-        process_record = {"started_unix": time.time(), "timeout_seconds": timeout,
-                          "model": model, "reasoning_effort": "medium", "status": "starting",
-                          "process_scope": "windows_job" if os.name == "nt" else "posix_process_group"}
-        write_json(work / f"{name}-process.json", process_record)
+    from app.services.local_judge_record import LocalJudgeRecord
+    images = [Path(image_args[index + 1]) for index in range(0, len(image_args), 2)]
+    record = LocalJudgeRecord(work, name, model, prompt, transport="codex-cli",
+                              parameters={"reasoning_effort": "medium"}, images=images,
+                              endpoint_sha256=hashlib.sha256(codex_base_url.encode()).hexdigest()
+                              if codex_base_url else None)
+    stderr_path = work / f"{name}-stderr.log"
+    with log_path.open("wb") as log, stderr_path.open("wb") as stderr:
+        process_record = record.process
+        process_record.update(timeout_seconds=timeout, reasoning_effort="medium",
+                              duration_scope="cli_process_including_tools",
+                              process_scope="windows_job" if os.name == "nt" else "posix_process_group")
+        record.save()
         try:
             tree = await start_model_process(
-                binary, "exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check",
+                binary, "exec", "--json", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check",
                 "--sandbox", "read-only", "-m", model, "-c", 'model_reasoning_effort="medium"',
                 *provider_args,
                 "--output-last-message", str(output.resolve()), *image_args, "-",
                 cwd=str(work.resolve()), stdin=asyncio.subprocess.PIPE,
-                stdout=log, stderr=asyncio.subprocess.STDOUT)
+                stdout=log, stderr=stderr)
         except BaseException as error:
             process_record.update(status="cancelled" if isinstance(error, asyncio.CancelledError) else "launch_failed",
                                   error=f"{type(error).__name__}: {error}", finished_unix=time.time())
             if getattr(error, "__notes__", None):
                 process_record["cleanup_notes"] = error.__notes__
-            write_json(work / f"{name}-process.json", process_record)
+            log.flush()
+            stderr.flush()
+            record.finish(process_record["status"], events=log_path.read_bytes(), stderr=stderr_path.read_bytes())
             raise
         proc = tree.process
         process_record.update(pid=proc.pid, status="running")
-        write_json(work / f"{name}-process.json", process_record)
+        record.save()
         try:
             await asyncio.wait_for(proc.communicate(prompt.encode()), timeout)
         except (asyncio.TimeoutError, asyncio.CancelledError) as error:
@@ -916,15 +951,19 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
                 process_record["status"] = ("cleanup_failed"
                     if process_record["process_tree_cleanup"]["status"] == "cleanup_failed"
                     else "completed" if proc.returncode == 0 else "failed")
-            process_record.update(returncode=proc.returncode, finished_unix=time.time())
-            write_json(work / f"{name}-process.json", process_record)
+            log.flush()
+            stderr.flush()
+            record.finish(process_record["status"], returncode=proc.returncode,
+                          events=log_path.read_bytes(), stderr=stderr_path.read_bytes(),
+                          answer=output.read_bytes() if output.is_file() else None)
             if cleanup_cancelled:
                 raise asyncio.CancelledError
     if process_record["status"] == "cleanup_failed":
         raise JudgeUnmeasurable("process_cleanup", process_record["process_tree_cleanup"]["error"])
     if proc.returncode or not output.is_file():
         from app.services.scoring import detect_infra_failure
-        tail = log_path.read_text(encoding="utf-8", errors="replace")[-3000:]
+        tail = (log_path.read_text(encoding="utf-8", errors="replace")
+                + stderr_path.read_text(encoding="utf-8", errors="replace"))[-3000:]
         infra = detect_infra_failure(tail)
         if infra:
             raise JudgeUnmeasurable(*infra)
@@ -1970,8 +2009,11 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
             identity = judge_identity(archive, harness_id)
             settings = [json.loads(p.read_text()) for p in sorted(archive.glob("judgment*-process.json"))]
             identity["generation_settings"] = sorted({json.dumps(
-                {key: value.get(key) for key in ("endpoint_sha256", "temperature", "max_output_tokens",
-                                                "reasoning_effort", "actual_model", "model")},
+                {key: value.get(key) for key in (
+                    ("endpoint_sha256", "model", "configured_parameters")
+                    if value.get("schema") == "local-judge-invocation/v1" else
+                    ("endpoint_sha256", "temperature", "max_output_tokens", "reasoning_effort",
+                     "actual_model", "model", "request_parameters"))},
                 sort_keys=True) for value in settings})
             if slots and any(previous.get("judge_identity", identity) != identity for previous in slots):
                 raise InvalidAttempt("judge identity changed between independent judgments")

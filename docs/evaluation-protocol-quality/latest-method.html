@@ -194,14 +194,15 @@ figure{margin:24px 0}figure img{display:block;max-width:100%;height:auto}figcapt
 <p class="muted">凭据不落盘。旧输出保留；换模型、规格、源码或评估器必须新建身份。缓存命中不增加独立样本数。</p>
 <h3>日常只看四件事：模型 → 消耗 → 耗时 → 复核依据</h3>
 <div class="scroll"><table><thead><tr><th>记录</th><th>现在怎样读取</th><th>避免误解</th></tr></thead><tbody>
-<tr><td>评估模型</td><td>请求judge和实际返回模型、温度、输出预算、推理参数</td><td>被测产物模型另列；没有返回实际模型时为未知</td></tr>
+<tr><td>评估模型与参数</td><td>请求judge和实际返回模型；temperature、top_p、top_k、输出预算、推理参数及来源</td><td>参数区分已发送／未发送／未知，保留原字段名；不猜服务端默认值；被测产物模型另列</td></tr>
 <tr><td>token消耗</td><td>输入、输出、总量，失败与修复计入；历史累计和本次新增分开</td><td>兼容副本、恢复复制不重复计算；缺usage不补零；缓存token不再次加总</td></tr>
 <tr><td>评估耗时</td><td>单次调用、调用累计、调用跨度、本次评估入口墙钟时间</td><td>并发调用累计不等于实际经过时间，旧记录不能推算完整端到端耗时</td></tr>
 <tr><td>准确性复核</td><td>原始请求/响应、图片、动作/状态、源码引用、宿主决定与独立参考</td><td>请求完成不等于有效判词，宿主接受不等于语义正确</td></tr>
 </tbody></table></div>
 <p>普通场景和三通道自动写入 <code>evaluation-record.json</code>，质量页也显示调用统计；历史逐次摘要保留在 <code>evaluation-records/</code>。这些是辅助记录，不新增评分或准出门槛。无需给每个静态点评分强加视频，也不要求所有点都准备全套对照。</p>
 <p>用新工具核验现有88次调用：T016完整父项80次已知5,174,405 tokens，3次用量未知；标题A/B 8次为357,263 tokens。请求、图像和响应绑定无校验问题，旧误判仍保留。本轮只做记录对账，没有新增在线准确性样本。</p>
-<p><a href="record-completeness.md">最小记录要求、真实对账与使用命令</a> · <a href="record-completeness.json">机器摘要</a>。CLI/外部agent尚缺统一usage回执，明确显示未知，不估填。</p>
+<p>CLI现读取结构化usage事件，外部agent可提交绑定本次调用与原答的回执；本机记录核验与provider回执分开。CLI时间包含工具，外部时间包含等待；未返回的实际模型或用量仍为未知。另加T003的2次核验，排除了被误计为判分的取证进程；原88次聚合结果保持一致。</p>
+<p><a href="record-completeness.md">最小记录、参数状态与使用命令</a> · <a href="record-completion.json">本轮机器验收</a> · <a href="visual-review-index.md">本机视觉复核页与证据索引</a>。索引保留8条明确问题、9条单列采样分歧，原判与证据可查；记录改进不等于新增准确率认证。</p>
 </section>
 
 <section id="results">

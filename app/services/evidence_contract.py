@@ -23,6 +23,8 @@ EVALUATOR_FILES = (
     "app/services/judge_repeat_metrics.py",
     "app/services/evaluation_identity.py",
     "app/services/evaluation_record.py",
+    "app/services/local_judge_record.py",
+    "app/services/judge_request_parameters.py",
     "app/services/requirement_context.py",
     "app/services/atomic_scene.py",
     "app/services/scene_harness.py",
@@ -107,18 +109,23 @@ def judge_identity(work: Path, harness_id: str) -> dict:
     request = Path(work) / "judgment-request.json"
     if request.is_file():
         model = json.loads(request.read_text(encoding="utf-8")).get("model") or model
-    efforts, transports, actual_models = set(), set(), set()
+    efforts, transports, identity_models = set(), set(), set()
     for path in Path(work).glob("judgment*-process.json"):
         record = json.loads(path.read_text(encoding="utf-8"))
         if record.get("reasoning_effort"):
             efforts.add(record["reasoning_effort"])
         if record.get("transport"):
             transports.add(record["transport"])
-        actual_model = record.get("actual_model") or EXTERNAL_JUDGE_MODELS.get(record.get("transport"))
-        if actual_model:
-            actual_models.add(actual_model)
-    if actual_models:
-        model = "|".join(sorted(actual_models))
+        if record.get("schema") == "local-judge-invocation/v1":
+            # Local identity follows dispatched configuration. Optional agent
+            # self-reports stay in the resource record, not in scoring identity.
+            identity_model = record.get("model")
+        else:
+            identity_model = record.get("actual_model") or EXTERNAL_JUDGE_MODELS.get(record.get("transport"))
+        if identity_model:
+            identity_models.add(identity_model)
+    if identity_models:
+        model = "|".join(sorted(identity_models))
     return {"judge_model": model, "judge_harness": harness_id,
             "judge_transport": "|".join(sorted(transports)) or None,
             "reasoning_effort": efforts.pop() if len(efforts) == 1 else "unspecified"}
