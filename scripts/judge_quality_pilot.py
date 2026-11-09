@@ -414,6 +414,15 @@ def quality_report(root):
     for row in rows:
         channels = {name: None for name in CHANNELS}
         for name, config in row["_configs"].items():
+            from app.services.evaluation_record import summarize_evaluation
+            try:
+                resources = summarize_evaluation(Path(config["output"]))
+                row["channels"][name]["resources"] = {
+                    "all_recorded": resources["all_recorded"], "record_issues": resources["record_issues"],
+                    "scope": "this channel output only; archived prior runs are listed separately",
+                }
+            except Exception as error:
+                row["channels"][name]["resources"] = {"record_issues": [{"error": str(error)}]}
             try:
                 channels[name] = read_channel(Path(config["output"]) / "result.json")
                 row["channels"][name]["result_status"] = "READ"
@@ -527,6 +536,20 @@ def quality_report(root):
                          f"首次完整重复组 {c['first_attempt_fully_judged_atoms']}/{c['planned_atoms']}；"
                          f"首次一致率 {percent(c['first_attempt_stability'])}；最终一致率 {percent(c['final_stability'])}；"
                          f"修复后接受 {c['repair_assisted_repeats']} 份。")
+            if "all_recorded" in c.get("resources", {}):
+                resources = c["resources"]["all_recorded"]
+                usage, timing = resources["tokens"]["total_tokens"], resources["timing"]
+                lines.append(f"  - 调用记录：{resources['calls']} 次；请求judge "
+                             f"{', '.join(resources['requested_models']) or '未记录'}；实际返回 "
+                             f"{', '.join(resources['actual_models']) or '未记录'}"
+                             f"（{resources['actual_model_unavailable_calls']} 次未知）；"
+                             f"已报告tokens {usage['known'] if usage['known'] is not None else '未知'}"
+                             f"（{usage['unavailable_calls']} 次用量未知）；"
+                             f"调用累计 {timing['call_seconds_sum']} 秒；"
+                             f"记录调用跨度 {timing['recorded_call_span_seconds']} 秒。"
+                             "包含失败与修复；不是整题端到端耗时，未叠加另列的续跑前归档。")
+            elif "resources" in c:
+                lines.append("  - 调用统计暂不可用；原评分结论保留，记录问题见resources.record_issues。")
         lines.extend(f"- 续跑前归档（{archive['channel']}）：{archive['archive_directory']}；哈希索引 {archive['manifest']}。" for archive in row["resume_archives"])
         lines.extend(f"- 独立复核：{review['atom_id']} / {review.get('review_status', 'MISSING_STATUS')}；来源 {review['source_file']}。" for review in row["conflict_reviews"])
         lines.extend(f"- 质量材料：{note['source_file']} / {note['reason']}。" for note in row["quality_notes"])

@@ -149,6 +149,7 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
     invocation = work / "invocations" / invocation_id
     invocation.mkdir(parents=True, exist_ok=False)
     started = datetime.now(timezone.utc).isoformat()
+    started_monotonic = time.monotonic()
     transport = os.environ.get("JUDGE_TRANSPORT") or ("stepfun-openai-chat" if "stepfun" in base_url else TRANSPORT)
     if use_curl:
         transport += "-hard-timeout"
@@ -179,6 +180,7 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
 
     def failed(error, status="failed"):
         process.update(status=status, finished_at=datetime.now(timezone.utc).isoformat(),
+                       duration_seconds=time.monotonic() - started_monotonic,
                        error=f"{type(error).__name__}: {error}")
         save_json("process", process)
 
@@ -220,12 +222,25 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
             save_json("parse-envelope", envelope)
         save_json("parsed", parsed)
         process.update(status="completed", finished_at=datetime.now(timezone.utc).isoformat(),
+                       duration_seconds=time.monotonic() - started_monotonic,
                        parsed_sha256=object_sha256(parsed))
         save_json("process", process)
         return InvocationResult(parsed, invocation.relative_to(work))
     except urllib.error.HTTPError as error:
         raw = error.read()
         retain_response(raw, error.code, error.headers)
+        try:
+            document = json.loads(raw)
+        except (ValueError, UnicodeDecodeError):
+            document = None
+        if isinstance(document, dict):
+            save_json("api-response", document)
+            # Error envelopes can still report consumed tokens and the actual model.
+            # Preserve only provider fields; absent usage is unknown, never zero.
+            if "model" in document:
+                process["actual_model"] = document["model"]
+            if "usage" in document:
+                process["usage"] = document["usage"]
         detail = raw.decode("utf-8", errors="replace")
         infra = detect_infra_failure(detail)
         if error.code in {401, 402}:
@@ -243,6 +258,7 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
         failed(error)
         # Writers own the bounded attempt budget. Retain this as a failed HTTP
         # invocation, then back off before the caller can retry the same slot.
+        # duration_seconds ends with finished_at; this separate wait is excluded.
         if process.get("retry_delay_seconds", 0):
             time.sleep(process["retry_delay_seconds"])
         raise failure from error

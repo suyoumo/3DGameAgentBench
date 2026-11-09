@@ -39,7 +39,7 @@ figure{margin:24px 0}figure img{display:block;max-width:100%;height:auto}figcapt
 <article class="card"><h3>评分记录完整性</h3><p>逐次保留请求、响应、引用、校验和重试。父项的得分、子项完成度、有效 UNKNOWN、未执行与未决语义分别展示。</p><small>输入去掉变体路径等答案暗示；校验日志时间范围及原始失败理由。字段齐全仍需核对实际画面。</small></article>
 </div>
 <div class="note" id="current-conclusion"><strong>目标：能用、评得准、抓得住真实错误。</strong>题目质量评价与准出分开。冗余、覆盖不足、缺少逐项对照或审核材料，不自动否决题目；实际错判隔离评分影响，原始判词保留。有效 UNKNOWN 可以是完成的一次判断，但全部 UNKNOWN 不能被宣传为“题目已测得可用”。父项已有可靠 FAIL 且兄弟完整时，仍可准确计 0。</div>
-<p><strong>不要求视觉100%正确才可使用；用实际错误检出、误伤、完成度和成本判断改进。</strong>最新代码<code>e1612981</code>已修复初始截图误拒和采集时钟误分类，根测试<strong>3,241 passed、31 subtests passed</strong>。修复前完整父项38/48槽有效，确认2次误PASS；随后限定8槽标题对照，窄视觉输入纠正了该反例中的一次误PASS，正常项保持通过。本轮已停止追加调用。质量按类型报告，已知错误只隔离其相应计分影响，不否定其他有效结果。</p>
+<p><strong>不要求视觉100%正确才可使用；用实际错误检出、误伤、完成度和成本判断改进。</strong>初始截图误拒和采集时钟误分类已修复；最新追加模型、tokens、耗时和证据索引自动汇总，88次历史调用对账通过，未新增在线准确性样本。修复前完整父项38/48槽有效，确认2次误PASS；随后限定8槽标题对照，窄视觉输入纠正了该反例中的一次误PASS，正常项保持通过。质量按类型报告，已知错误只隔离其相应计分影响，不否定其他有效结果。工程测试和当前限制见<a href="record-completeness.md">记录检查</a>。</p>
 </section>
 
 <section id="requirements">
@@ -192,6 +192,16 @@ figure{margin:24px 0}figure img{display:block;max-width:100%;height:auto}figcapt
 <article><h3>接受与汇总</h3><p>宿主校验、接受绑定、首判／修复、重复原词、缺评、父项完成度与准出意见。</p></article>
 </div>
 <p class="muted">凭据不落盘。旧输出保留；换模型、规格、源码或评估器必须新建身份。缓存命中不增加独立样本数。</p>
+<h3>日常只看四件事：模型 → 消耗 → 耗时 → 复核依据</h3>
+<div class="scroll"><table><thead><tr><th>记录</th><th>现在怎样读取</th><th>避免误解</th></tr></thead><tbody>
+<tr><td>评估模型</td><td>请求judge和实际返回模型、温度、输出预算、推理参数</td><td>被测产物模型另列；没有返回实际模型时为未知</td></tr>
+<tr><td>token消耗</td><td>输入、输出、总量，失败与修复计入；历史累计和本次新增分开</td><td>兼容副本、恢复复制不重复计算；缺usage不补零；缓存token不再次加总</td></tr>
+<tr><td>评估耗时</td><td>单次调用、调用累计、调用跨度、本次评估入口墙钟时间</td><td>并发调用累计不等于实际经过时间，旧记录不能推算完整端到端耗时</td></tr>
+<tr><td>准确性复核</td><td>原始请求/响应、图片、动作/状态、源码引用、宿主决定与独立参考</td><td>请求完成不等于有效判词，宿主接受不等于语义正确</td></tr>
+</tbody></table></div>
+<p>普通场景和三通道自动写入 <code>evaluation-record.json</code>，质量页也显示调用统计；历史逐次摘要保留在 <code>evaluation-records/</code>。这些是辅助记录，不新增评分或准出门槛。无需给每个静态点评分强加视频，也不要求所有点都准备全套对照。</p>
+<p>用新工具核验现有88次调用：T016完整父项80次已知5,174,405 tokens，3次用量未知；标题A/B 8次为357,263 tokens。请求、图像和响应绑定无校验问题，旧误判仍保留。本轮只做记录对账，没有新增在线准确性样本。</p>
+<p><a href="record-completeness.md">最小记录要求、真实对账与使用命令</a> · <a href="record-completeness.json">机器摘要</a>。CLI/外部agent尚缺统一usage回执，明确显示未知，不估填。</p>
 </section>
 
 <section id="results">

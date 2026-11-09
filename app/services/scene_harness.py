@@ -37,6 +37,7 @@ from app.services.scene_syntax import check_inserted_javascript
 from app.services.scene_payload import (
     compact_judgment_material, judgment_image_material, project_single_image_material, scope_judgment_material)
 from app.services.scene_model_process import finish_cleanup, reap_model_process, start_model_process
+from app.services.evaluation_record import record_scene_evaluation
 from app.services.input_timing import InputDuration
 from app.services.action_timing import ActionResponse
 from app.services.frame_state_observer import (
@@ -2045,6 +2046,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                      **metadata}
 
 
+@record_scene_evaluation
 async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], prompt: str,
                           destination: Path, harness_id: str, timeout=900, record_video=True,
                           on_step=None, max_attempts=3, model_call=invoke_json,

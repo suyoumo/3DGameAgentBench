@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from functools import wraps
 import fcntl
 import threading
+import warnings
 
 from app.services.judge_provenance import atomic_write_bytes, atomic_write_json, verify_accepted
 
@@ -46,7 +47,16 @@ def exclusive_output(function):
     def evaluate(config, *args, **kwargs):
         checked_repeats(config)
         with output_lock(config["output"]):
-            return function(config, *args, **kwargs)
+            from app.services.evaluation_record import record_evaluation
+            with record_evaluation(config["output"]) as record:
+                result = function(config, *args, **kwargs)
+            if "summary" in record:
+                result["evaluation_record"] = record["summary"]
+                try:
+                    atomic_write_json(Path(config["output"]) / "result.json", result)
+                except (OSError, ValueError) as error:
+                    warnings.warn(f"result resource index unavailable: {error}", RuntimeWarning)
+            return result
     return evaluate
 
 

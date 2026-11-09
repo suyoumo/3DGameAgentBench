@@ -177,6 +177,19 @@ def test_stable_unknown_remains_unknown_not_failure(archive):
     assert "首次有效率 100.0%" in (root / "quality-status.md").read_text()
 
 
+def test_optional_resource_scan_failure_does_not_change_quality_conclusion(archive, monkeypatch):
+    root, _, _ = archive()
+    before = pilot.quality_report(root)
+    def broken(*args, **kwargs):
+        raise OSError("receipt scan unavailable")
+    monkeypatch.setattr("app.services.evaluation_record.summarize_evaluation", broken)
+    after = pilot.quality_report(root)
+    assert after["status"] == before["status"]
+    assert after["rows"][0]["verdict_counts"] == before["rows"][0]["verdict_counts"]
+    assert after["rows"][0]["channels"]["static"]["resources"]["record_issues"]
+    assert "调用统计暂不可用" in (root / "quality-status.md").read_text()
+
+
 def test_flips_use_raw_repeats_and_missing_judgments_do_not_count(archive):
     root, variant, _ = archive(image_verdicts=("PASS", "FAIL"))
     row = pilot.quality_report(root)["rows"][0]

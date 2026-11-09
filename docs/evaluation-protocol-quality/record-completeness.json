@@ -1,0 +1,107 @@
+{
+  "schema": "evaluation-record-audit/v1",
+  "date": "2026-11-09",
+  "new_remote_calls": 0,
+  "historical_records_modified": false,
+  "usage_unknown_is_not_zero": true,
+  "accuracy_certified": false,
+  "experiments": {
+    "complete-parent": {
+      "report_sha256": "2198e9cd4fb10eb641156ae2edbaa8460760fd578dab4f65ee31bff27570210a",
+      "all_recorded": {
+        "calls": 80,
+        "statuses": {
+          "completed": 77,
+          "failed": 3
+        },
+        "requested_models": [
+          "step-5-preview"
+        ],
+        "actual_models": [
+          "step-5-preview"
+        ],
+        "actual_model_unavailable_calls": 3,
+        "model_mismatch_calls": 0,
+        "tokens": {
+          "prompt_tokens": {
+            "known": 4568997,
+            "reported_calls": 77,
+            "unavailable_calls": 3
+          },
+          "completion_tokens": {
+            "known": 605408,
+            "reported_calls": 77,
+            "unavailable_calls": 3
+          },
+          "total_tokens": {
+            "known": 5174405,
+            "reported_calls": 77,
+            "unavailable_calls": 3
+          }
+        },
+        "tokens_complete": false,
+        "timing": {
+          "call_seconds_sum": 7962.3579704761505,
+          "duration_unavailable_calls": 0,
+          "recorded_call_span_seconds": 4417.5182321071625,
+          "span_unavailable_calls": 0
+        }
+      },
+      "verified_unique_invocations": 80,
+      "record_issues": []
+    },
+    "title-ab": {
+      "report_sha256": "b809e8fe94f071858723235c0012d5b7968d9f257811bba56eecfe3943ef18d4",
+      "all_recorded": {
+        "calls": 8,
+        "statuses": {
+          "completed": 8
+        },
+        "requested_models": [
+          "step-5-preview"
+        ],
+        "actual_models": [
+          "step-5-preview"
+        ],
+        "actual_model_unavailable_calls": 0,
+        "model_mismatch_calls": 0,
+        "tokens": {
+          "prompt_tokens": {
+            "known": 322972,
+            "reported_calls": 8,
+            "unavailable_calls": 0
+          },
+          "completion_tokens": {
+            "known": 34291,
+            "reported_calls": 8,
+            "unavailable_calls": 0
+          },
+          "total_tokens": {
+            "known": 357263,
+            "reported_calls": 8,
+            "unavailable_calls": 0
+          }
+        },
+        "tokens_complete": true,
+        "timing": {
+          "call_seconds_sum": 382.06368613243103,
+          "duration_unavailable_calls": 0,
+          "recorded_call_span_seconds": 211.8159499168396,
+          "span_unavailable_calls": 0
+        }
+      },
+      "verified_unique_invocations": 8,
+      "record_issues": []
+    }
+  },
+  "verification": {
+    "root_tests_passed": 3267,
+    "subtests_passed": 31,
+    "existing_warnings": 2,
+    "new_regression_instances": 26,
+    "evaluator_code_sha256": "30df462094587c5817b5c20ef52aefde4ff6bf0c179b9a225bd6bc12cc042bf9",
+    "test_log_sha256": "a0b74c3907f621fbfca0274ab51cb4b349102e459171944848ed7fee4c4dd238",
+    "html_static_checks_passed": true,
+    "browser_visual_check": false
+  }
+}

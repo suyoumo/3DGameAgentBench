@@ -399,3 +399,112 @@ def test_static_writer_retries_rate_limit_without_counting_failed_calls_as_repea
     assert result["stability"] == (1 if recover else None)
     processes = [json.loads(path.read_text()) for path in output.glob("repeat-*/chunk-*/invocations/*/process.json")]
     assert sum(process["status"] == "failed" for process in processes) == (1 if recover else 4)
+
+
+@pytest.mark.parametrize("outcome,status", [
+    ("success", "completed"),
+    ("http", "failed"),
+    ("url_error", "failed"),
+    ("timeout", "failed"),
+    ("curl_failure", "failed"),
+    ("invalid_json", "failed"),
+    ("truncated", "failed"),
+    ("model_mismatch", "failed"),
+    ("cancelled", "cancelled"),
+])
+def test_invocation_duration_uses_monotonic_time_for_success_and_failures(
+        tmp_path, monkeypatch, outcome, status):
+    from datetime import datetime, timezone
+    from app.services import deepseek_judge
+
+    monkeypatch.setenv("JUDGE_API_KEY", "offline-secret")
+    monkeypatch.setenv("JUDGE_USE_CURL", "0")
+    clock = iter([100.0, 102.75])
+    monkeypatch.setattr(deepseek_judge.time, "monotonic", lambda: next(clock))
+    wall = iter([datetime(2026, 11, 9, 12, tzinfo=timezone.utc),
+                 datetime(2026, 11, 9, 11, tzinfo=timezone.utc)])
+
+    class Clock:
+        @staticmethod
+        def now(tz):
+            return next(wall)
+
+    monkeypatch.setattr(deepseek_judge, "datetime", Clock)
+
+    def respond(*args, **kwargs):
+        if outcome == "http":
+            raise urllib.error.HTTPError("https://example.invalid", 503, "unavailable", {},
+                                         io.BytesIO(b"Service unavailable"))
+        if outcome == "url_error":
+            raise urllib.error.URLError("TLS EOF")
+        if outcome == "timeout":
+            raise TimeoutError("response timeout")
+        if outcome == "curl_failure":
+            raise deepseek_judge._TransportFailure("curl timeout", b"partial")
+        if outcome == "cancelled":
+            raise asyncio.CancelledError()
+        return Response({
+            "model": "other-model" if outcome == "model_mismatch" else "step-5-preview",
+            "choices": [{"finish_reason": "length" if outcome == "truncated" else "stop",
+                         "message": {"content": "not json" if outcome == "invalid_json" else "{}"}}],
+            "usage": {"total_tokens": 12},
+        })
+
+    monkeypatch.setattr("urllib.request.urlopen", respond)
+    if outcome == "success":
+        assert invoke_deepseek_json(tmp_path, "Return JSON", "judgment", "step-5-preview", 30, []) == {}
+    else:
+        expected = asyncio.CancelledError if outcome == "cancelled" else (
+            ValueError if outcome == "invalid_json" else JudgeUnmeasurable)
+        with pytest.raises(expected):
+            invoke_deepseek_json(tmp_path, "Return JSON", "judgment", "step-5-preview", 30, [])
+    record = json.loads((tmp_path / "judgment-process.json").read_text())
+    assert record["status"] == status
+    assert record["duration_seconds"] == 2.75
+    assert record["started_at"] == "2026-11-09T12:00:00+00:00"
+    assert record["finished_at"] == "2026-11-09T11:00:00+00:00"
+    assert json.loads((tmp_path / record["invocation"] / "process.json").read_text()) == record
+
+
+@pytest.mark.parametrize("body,reported", [
+    ({"error": {"message": "rate limit exceeded"}, "model": "reported-model",
+      "usage": {"prompt_tokens": 70, "completion_tokens": 5, "total_tokens": 75,
+                "prompt_tokens_details": {"cached_tokens": 32}}}, True),
+    ({"error": {"message": "rate limit exceeded"}}, False),
+    ("upstream unavailable", False),
+])
+def test_http_failure_retains_reported_usage_and_model_without_inventing_missing_values(
+        tmp_path, monkeypatch, body, reported):
+    from app.services import deepseek_judge
+
+    monkeypatch.setenv("JUDGE_API_KEY", "offline-secret")
+    monkeypatch.setenv("JUDGE_USE_CURL", "0")
+    now = [100.0]
+    monkeypatch.setattr(deepseek_judge.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(deepseek_judge.time, "sleep", lambda delay: now.__setitem__(0, now[0] + delay))
+    raw = json.dumps(body).encode() if isinstance(body, dict) else body.encode()
+
+    def rejected(*args, **kwargs):
+        now[0] += 2.5
+        raise urllib.error.HTTPError("https://example.invalid", 429, "limited",
+                                     {"Retry-After": "7"}, io.BytesIO(raw))
+
+    monkeypatch.setattr("urllib.request.urlopen", rejected)
+    with pytest.raises(JudgeUnmeasurable) as caught:
+        invoke_deepseek_json(tmp_path, "Return JSON", "judgment", "step-5-preview", 30, [])
+    assert caught.value.kind == "rate_limit"
+    record = json.loads((tmp_path / "judgment-process.json").read_text())
+    assert record["status"] == "failed"
+    assert record["model"] == "step-5-preview"
+    assert record["duration_seconds"] == 2.5
+    assert record["retry_delay_seconds"] == 7
+    assert now[0] == 109.5
+    assert (tmp_path / record["invocation"] / "response-wire.bin").read_bytes() == raw
+    if reported:
+        assert record["actual_model"] == body["model"]
+        assert record["usage"] == body["usage"]
+        assert json.loads((tmp_path / record["invocation"] / "api-response.json").read_text()) == body
+    else:
+        assert record.get("actual_model") is None
+        assert record.get("usage") is None
+    assert not list(tmp_path.rglob("accepted.json"))

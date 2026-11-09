@@ -22,6 +22,7 @@ EVALUATOR_FILES = (
     "app/services/failure_evidence.py",
     "app/services/judge_repeat_metrics.py",
     "app/services/evaluation_identity.py",
+    "app/services/evaluation_record.py",
     "app/services/requirement_context.py",
     "app/services/atomic_scene.py",
     "app/services/scene_harness.py",
