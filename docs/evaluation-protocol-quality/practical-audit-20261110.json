@@ -1,0 +1,181 @@
+{
+  "schema": "evaluation-practical-audit/v1",
+  "reported_at": "2026-11-10T02:08:06.784530+09:00",
+  "experiment_bundle": "full-task-t145-20261109",
+  "author": "suyoumo",
+  "scope": "Independent audit and bounded next-version fixes; active full-task experiment remains frozen.",
+  "audit_and_fix_paid_calls": 0,
+  "active_original_run_still_makes_its_planned_calls": true,
+  "reviewers": {
+    "count": 3,
+    "history_isolated": true,
+    "different_judge_models": false,
+    "human_gold_labels": false
+  },
+  "production_fix": {
+    "problem": "A truncated provider response archived after cancellation could be resent when no slot was committed.",
+    "files": [
+      "scripts/run_full_task_evaluation.py",
+      "tests/test_full_task_resume.py"
+    ],
+    "driver_sha256": "a2080f55976dd787851da55bb790c8195a1db48b95bf7d3ce4e6b24f59375a58",
+    "targeted_tests_passed": 39,
+    "before_fix_reproduction_failed_as_expected": true,
+    "after_fix_extra_identical_calls": 0,
+    "known_completed_later_response_reused": true,
+    "non_api_failure_behavior_preserved": true,
+    "real_receipt_replay": {
+      "total": 3,
+      "truncations_recognized": 1,
+      "non_truncations_not_misclassified": 2,
+      "original_invocations_unchanged": true
+    },
+    "active_frozen_driver_changed": false
+  },
+  "contract_candidate": {
+    "scope": "T145 public CP1 HUD, not a formal evaluation run",
+    "mechanical_checks_passed": 75,
+    "root_semantic_review": "completed; model-assisted",
+    "case_count_before": 34,
+    "case_count_after": 34,
+    "supported_cases_before": 14,
+    "supported_cases_after": 17,
+    "fields": [
+      "Food",
+      "Time",
+      "Berries",
+      "Distance to Camp"
+    ],
+    "mandatory_distance_geometry_preserved": true,
+    "shared_field_presence_not_a_child_precondition": true,
+    "offline_request_preflights": 3,
+    "images_per_request": 23,
+    "events_per_request": 23,
+    "samples_per_request": 120,
+    "actions_per_request": 21,
+    "provider_verdicts": 0,
+    "formal_capture_or_reuse_provenance": "pending",
+    "time_calibration": "pending",
+    "original_candidate_preserved": true
+  },
+  "independent_verdict_review": {
+    "cases": [
+      "T145.final.original.R03.a7",
+      "T145.final.original.R05.a8"
+    ],
+    "existing_votes_reviewed": 4,
+    "expected": [
+      "PASS",
+      "PASS"
+    ],
+    "actual_pairs": [
+      [
+        "PASS",
+        "PASS"
+      ],
+      [
+        "PASS",
+        "PASS"
+      ]
+    ],
+    "expectations_sealed_before_verdict_review": true,
+    "source_files_verified": 31,
+    "confirmed_binary_errors": 0,
+    "confirmed_citation_errors_in_these_two_cases": 0,
+    "population_accuracy_claim": null,
+    "limits": "Two normal cases only; previous confirmed visual errors and citation errors remain in their original reports."
+  },
+  "source_scope_dispute": {
+    "atoms": [
+      "T145.final.original.R10.a1",
+      "T145.final.original.R10.a2",
+      "T145.final.original.R10.a3",
+      "T145.final.original.R10.a4"
+    ],
+    "kind": "original_prompt_vs_final_rubric_scope_ambiguity",
+    "original_verdicts_changed": false,
+    "original_scores_changed": false,
+    "confirmed_judge_error": false,
+    "count_as_confirmed_game_errors": false
+  },
+  "progress_snapshot": {
+    "formal_public_valid_votes": 185,
+    "formal_public_planned_votes": 186,
+    "original_final_valid_votes": 128,
+    "original_final_planned_votes": 146,
+    "authoritative_terminal_report": false,
+    "hidden": "MISSING_TABLE"
+  },
+  "evidence": [
+    {
+      "path": "reports/independent-audit-a/expectations.json",
+      "sha256": "2d7ef56e4b8f123e65b64d076e3b1e25d9abb1d7162bb5a764b7b39436b577b2"
+    },
+    {
+      "path": "reports/independent-audit-a/audit.json",
+      "sha256": "0a50e06ccafc678e336cc20feb17b50c58cb4695b34bf8c83b94525d2de9c223"
+    },
+    {
+      "path": "reports/independent-audit-a/addendum-source-scope.json",
+      "sha256": "85ce622f0d20c3aee24085dc96b8d4da27d1e8b8177797cc03ee71bd4d016682"
+    },
+    {
+      "path": "reports/independent-audit-b/audit.json",
+      "sha256": "56878862051072d51f79b8c2e8cf7b29ba37a6d1dbf5187e7958dc92fdc687bd"
+    },
+    {
+      "path": "reports/independent-audit-c/audit.json",
+      "sha256": "fdb78a7c62bdb27061b1984f2cb2f14100b02b2396e8b36acf77d77144fd2b76"
+    },
+    {
+      "path": "reports/independent-audit-c/fix-validation/before-fix.log",
+      "sha256": "280e9167ce86cb736d685590bdd7f2a266545c65031cf3cded310053c4c7c1ed"
+    },
+    {
+      "path": "reports/independent-audit-c/fix-validation/review-before-fix.log",
+      "sha256": "6043481d22c8a4c3cd24c13acd6f5c8977294725b2402314e4499ca215401b5a"
+    },
+    {
+      "path": "reports/independent-audit-c/fix-validation/review-after-fix.log",
+      "sha256": "69acd3915817fe26036bfc680ecabef8ed5c3faa080f0c31c70420c574ca3bcd"
+    },
+    {
+      "path": "reports/independent-audit-c/fix-validation/real-receipt-replay.json",
+      "sha256": "e5b17f20cc450996c3612dfb78bc4f92ffdeda3a63a1b7609e52352a6786feba"
+    },
+    {
+      "path": "reports/hud-contract-v2/T145-cp01-public.hud-v2.candidate.json",
+      "sha256": "68032e2c47e9390d2b6c2a8f45e4874c99bc0bb3081002f5b7b77358d312d687"
+    },
+    {
+      "path": "reports/hud-contract-v2/cp1.capture-plan.hud-v2.candidate.json",
+      "sha256": "ee5e6d3ac6b0e1eefbbde4c0ba2db3dacf479abb5d051ed4f937866406e26d70"
+    },
+    {
+      "path": "reports/hud-contract-v2/case-mapping.json",
+      "sha256": "ff1aba074c07e3d5d11cf82b4a317e18b8ba2913ac943107595763c928c5ff1e"
+    },
+    {
+      "path": "reports/hud-contract-v2/obligation-union.json",
+      "sha256": "95975fbf372b6efe80399d136751930a2b5b78b805969074e50e172162a36498"
+    },
+    {
+      "path": "reports/hud-contract-v2/validation.json",
+      "sha256": "ea517f02f8f96ca1aa64b40617491fdd3b64e63207d01d30456bee3e7ab2cbdc"
+    },
+    {
+      "path": "reports/hud-contract-v2/root-review.json",
+      "sha256": "71cc1696b2d2a4cb67da545347a73ead55cfe76738be8f92df87d9046ba8fb56"
+    },
+    {
+      "path": "reports/hud-contract-v2/previous-candidate/archive-manifest.json",
+      "sha256": "74e762934726095477c054b4d60a31afb6c69fbfd732b7fa9ecd116cb583e56e"
+    }
+  ],
+  "limits": [
+    "No new release gates or universal negative-control requirements.",
+    "Consistency is not accuracy; valid UNKNOWN is not a failed request.",
+    "The contract candidate does not rewrite existing capture identity or accepted judgments.",
+    "This audit is not the final full-task release assessment."
+  ]
+}

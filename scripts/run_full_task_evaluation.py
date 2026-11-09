@@ -138,6 +138,34 @@ def retained_judgment(work, name):
     return InvocationResult(checked["parsed"], process["invocation"]), validation
 
 
+def retained_truncation(work, name):
+    """Recover a provider truncation even when cancellation prevented slot commit."""
+    process_path = work / f"{name}-process.json"
+    if not process_path.exists():
+        return False
+    process = read(process_path)
+    if process.get("schema") != "judge-invocation/v1" or process.get("status") == "completed":
+        return False
+    invocation = (work / process["invocation"]).resolve()
+    if invocation.parent != work.resolve() / "invocations" or process.get("name") != name:
+        raise ValueError("Cached invocation identity changed")
+    checked = verify_invocation(invocation, require_completed=False)
+    request = read(work / f"{name}-request.json")
+    if (checked["process"] != process or request.get("model") != process["model"]
+            or request.get("prompt") != (invocation / "prompt.txt").read_text()):
+        raise ValueError("Cached invocation bindings changed")
+    if not process.get("response_sha256"):
+        return False
+    try:
+        provider = read(invocation / "response-wire.bin")
+    except (ValueError, UnicodeDecodeError):
+        return False
+    choices = provider.get("choices") if isinstance(provider, dict) else None
+    return bool(isinstance(choices, list) and choices and isinstance(choices[0], dict)
+                and provider.get("model") == process["model"]
+                and choices[0].get("finish_reason") == "length")
+
+
 def build_result(work, spec, plan, runtime, slots, harness):
     """Fuse only per-case observations; missing calls never become judge UNKNOWN."""
     by_case = {}
@@ -341,6 +369,7 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                 return {**slot, "resume_state": "not_started"}
             prompt = JUDGE_PROMPT
             slot.pop("resume_state", None)
+            retained_truncated = False
             for attempt in range(1, limit + 1):
                 name = f"judgment-{index:04d}-r{repeat}-a{attempt}"
                 response, validation = None, None
@@ -349,8 +378,15 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                     if response is not None:
                         verify_judge(name)
                     if response is None:
+                        if retained_truncation(work, name):
+                            verify_judge(name)
+                            retained_truncated = True
                         # Interrupted or rejected attempts still consume their original budget.
                         continue
+                elif retained_truncated:
+                    # Older runners may have archived a valid later response.
+                    # Reuse those receipts, but never send a new identical call.
+                    continue
                 try:
                     verify()
                     if response is None:
@@ -411,6 +447,8 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                             await asyncio.sleep(min(2 ** (attempt - 1), 8))
                 finally:
                     verify()
+            if retained_truncated and not slot["judgment_completed"]:
+                slot.update(last_error_type="JudgeUnmeasurable", last_error_kind="truncated")
             if (interruption and not slot["judgment_completed"]
                     and attempt < limit and slot.get("last_error_kind") in global_failures):
                 slot["resume_state"] = "paused"

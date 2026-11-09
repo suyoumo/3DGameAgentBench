@@ -22,12 +22,12 @@ figure{margin:24px 0}figure img{display:block;max-width:100%;height:auto}figcapt
 <body>
 <main class="wrap">
 <header class="hero">
-  <div class="eyebrow">Evaluation protocol / 2026.11.09</div>
+  <div class="eyebrow">Evaluation protocol / 2026.11.10</div>
   <h1>先把每个子项评清楚，<br>再决定得分与准出。</h1>
   <p>目标是准确、可重复、可追溯的游戏评估系统。父项归零可以提前确定，但所有必需子项仍要有处理结果：支持判分的独立两判，真实能力缺口明确记录。日常准出、评分完成度、精确分数和质量评价分别报告。</p>
   <span class="badge">Step-5 · 可判项独立两次</span><span class="badge">32k 输出预算 · 并发 ≤ 2</span>
   <span class="badge">日常准出与质量评价分开</span><span class="badge status">本轮：T145 整题实践进行中</span>
-  <p><small style="color:#bed4ca">工作分支 <code>codex/evaluation-full-task-validation</code> · 固定种子可重现随机性沿用已确认口径</small></p>
+  <p><small style="color:#bed4ca">新修复分支 <code>codex/evaluation-practical-fixes</code> · T145 活跃批次沿用原冻结版本 · 固定种子可重现随机性沿用已确认口径</small></p>
 </header>
 <nav aria-label="页面目录"><a href="#conclusion">当前结论</a><a href="#requirements">需求核对</a><a href="#workflow">评分流程</a><a href="#difference">流程差异</a><a href="#siblings">父子项演示</a><a href="#scores">每轮与末轮分数</a><a href="#routing">通道划分</a><a href="#unknown">UNKNOWN 与跳过</a><a href="#release">实用准出</a><a href="#quality">质量评价</a><a href="#records">记录与复现</a><a href="#results">实际验证</a></nav>
 
@@ -41,6 +41,16 @@ figure{margin:24px 0}figure img{display:block;max-width:100%;height:auto}figcapt
 <div class="note" id="current-conclusion"><strong>目标：能用、评得准、抓得住真实错误。</strong>题目质量评价与准出分开。冗余、覆盖不足、缺少逐项对照或审核材料，不自动否决题目；实际错判隔离评分影响，原始判词保留。有效 UNKNOWN 可以是完成的一次判断，但全部 UNKNOWN 不能被宣传为“题目已测得可用”。父项已有可靠 FAIL 且兄弟完整时，仍可准确计 0。</div>
 <p><strong>不要求视觉100%正确才可使用；用实际错误检出、误伤、完成度和成本判断改进。</strong>当前在完整 T145 上验证：五轮 public 基线已有185/186份有效判词，独立末轮在网络中断后补跑。新恢复版本复用成功判词，只补实际缺口，尚未宣布整题准出。长证据的输入超限、输出截断和事件错引已取得局部修复结果，但不能代替整题成绩。历史误判及新发现的视觉解释错误继续保留，见<a href="#results">实际验证</a>。</p>
 <div class="note"><strong>复用是默认行为，只补缺口。</strong>同一冻结身份下，核验通过的取证和判词直接复用；继续执行或重启不会额外重判成功项。计划内两次独立判断用于一致性测量，修复调用和专项校准另记。规格、证据或方法变化确实影响结论时，才明确限定复测范围、记录原因并保留旧结果。</div>
+</section>
+
+<section id="practical-audit">
+<span class="section-label">2026.11.10 / INDEPENDENT AUDIT</span><h2>本轮只解决实际暴露的问题</h2>
+<div class="grid">
+<article class="card"><h3>取消后不重复耗尽预算</h3><p>截断响应已归档、槽位未写完时，续跑也能识别原始截断，不再发送相同预算的请求。旧版已经取得的后续有效响应仍核验复用。</p><small>39 项相关回归通过；三份真实回执只读回放相符，原始档案未改。没有新增付费验证。</small></article>
+<article class="card"><h3>不同字段分清证据义务</h3><p>T145 的 Food、Time、Berries 被距离字段的 geometry 要求连带跳过。新版候选按字段拆合同，前三项保留图像与实际状态，距离继续保留几何要求。</p><small>离线请求构建通过；正式启用仍需新版本取证或明确的证据复用记录。没有新增正式判词，父项、权重和全部要求保留。</small></article>
+<article class="card"><h3>稳定结果也要核对题意</h3><p>浆果重复领取的新案例，独立证据预期与 PASS/PASS 相符。但末轮“前四关保留距离”与第五轮全局删除措辞存在范围争议，不能只看四组 FAIL/FAIL 就宣布抓到真实错误。</p><small>保存原票与来源争议，不用再次调用 judge 代替澄清要求。一般质量建议仍不增加准出门槛。</small></article>
+</div>
+<p>三名审核者从隔离历史的上下文分别检查原始证据；这种独立性不等于人工金标或更换 judge 模型。完整范围、成本快照、验证日志及收工条件见<a href="practical-audit-20261110.md">本轮实用优化报告</a>。整题剩余槽位和既定截断恢复完成后，再报告最终完成率、重复一致性、有效覆盖和分数区间。</p>
 </section>
 
 <section id="requirements">

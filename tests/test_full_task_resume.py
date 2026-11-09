@@ -12,6 +12,7 @@ from uuid import uuid4
 
 import pytest
 
+from app.services.local_judge_record import LocalJudgeRecord
 from scripts import run_full_task_evaluation as driver
 from test_atomic_scene import failure_evidence, verdict
 from test_full_task_evaluation import checkpoint, release
@@ -56,6 +57,8 @@ def wire(monkeypatch, spec, outcomes):
         provider = {"id": "chatcmpl-" + uuid4().hex, "model": "gpt-test",
                     "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
                     "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(raw)}}]}
+        if outcome == "TRUNCATED":
+            provider["choices"][0].update(finish_reason="length", message={"content": ""})
         return BytesIO(json.dumps(provider).encode())
 
     monkeypatch.setattr(driver, "invoke_json", invoke)
@@ -333,3 +336,129 @@ def test_cancelled_run_keeps_lock_until_inflight_receipt_is_reusable(tmp_path, m
         assert driver.read(work / "slots/0001-r1.json")["accepted_attempt"] == 1
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("truncated", [True, False])
+def test_cancelled_failed_receipt_only_stops_verified_truncation(tmp_path, monkeypatch, truncated):
+    work, spec, frozen, _ = checkpoint(tmp_path)
+    frozen["manifest"]["policy"]["max_attempts"] = 3
+    started, return_response = threading.Event(), threading.Event()
+    yield_loop = asyncio.sleep
+
+    def outcome(name):
+        if name == "judgment-0001-r1-a1":
+            started.set()
+            assert return_response.wait(timeout=5)
+            return "TRUNCATED" if truncated else urllib.error.URLError("truncated-looking transport failure")
+        return "PASS"
+
+    calls, _ = wire(monkeypatch, spec, outcome)
+
+    async def exercise():
+        running = asyncio.create_task(driver.judge_checkpoint(work, frozen, asyncio.Semaphore(1)))
+        assert await asyncio.to_thread(started.wait, 5)
+        running.cancel()
+        await yield_loop(0)
+        return_response.set()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+        assert len(calls) == 1
+        process = driver.read(work / "judgment-0001-r1-a1-process.json")
+        assert driver.verify_invocation(work / process["invocation"],
+                                        require_completed=False)["process"]["status"] == "failed"
+        assert not (work / "slots/0001-r1.json").exists()
+        retained = driver.files(work / "invocations")
+        slots = await driver.judge_checkpoint(work, frozen, asyncio.Semaphore(1))
+        assert len(calls) == (4 if truncated else 5)
+        if truncated:
+            assert not (work / "judgment-0001-r1-a2-request.json").exists()
+            assert slots[0]["judgment_completed"] is False
+            assert slots[0]["accepted_attempt"] is None
+            assert slots[0]["last_error_kind"] == "truncated"
+        else:
+            assert slots[0]["judgment_completed"] is True
+            assert slots[0]["accepted_attempt"] == 2
+        assert slots[0]["attempt_limit"] == 3
+        assert all(slot["judgment_completed"] for slot in slots[1:])
+        assert all(driver.files(work / "invocations")[name] == digest for name, digest in retained.items())
+        assert await driver.judge_checkpoint(work, frozen, asyncio.Semaphore(1)) == slots
+        assert len(calls) == (4 if truncated else 5)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("changed", ["wire", "identity", "request", "endpoint"])
+def test_retained_truncation_rejects_tampered_evidence_before_new_calls(tmp_path, monkeypatch, changed):
+    work, spec, frozen, _ = checkpoint(tmp_path)
+    frozen["manifest"]["policy"]["max_attempts"] = 3
+    name = "judgment-0001-r1-a1"
+    calls, _ = wire(monkeypatch, spec, {name: "TRUNCATED"})
+    judge(work, frozen)
+    assert len(calls) == 4
+    (work / "slots/0001-r1.json").unlink()
+    process_path = work / f"{name}-process.json"
+    process = driver.read(process_path)
+    invocation = work / process["invocation"]
+    if changed == "wire":
+        path = invocation / "response-wire.bin"
+        path.write_bytes(path.read_bytes() + b" ")
+    elif changed == "identity":
+        process["name"] = "different-slot"
+        driver.write(process_path, process)
+    elif changed == "request":
+        path = work / f"{name}-request.json"
+        request = driver.read(path)
+        request["prompt"] += "\nChanged after the call."
+        driver.write(path, request)
+    else:
+        process["endpoint_sha256"] = "changed-endpoint"
+        driver.write(process_path, process)
+        driver.write(invocation / "process.json", process)
+    with pytest.raises(ValueError):
+        judge(work, frozen)
+    assert len(calls) == 4
+    assert not (work / "slots/0001-r1.json").exists()
+    assert not (work / "judgment-0001-r1-a2-request.json").exists()
+
+
+def test_failed_local_receipt_keeps_existing_resume_behavior(tmp_path, monkeypatch):
+    work, spec, frozen, _ = checkpoint(tmp_path)
+    frozen["manifest"]["policy"]["max_attempts"] = 3
+    name, prompt = "judgment-0001-r1-a1", "Original failed local request."
+    driver.write(work / f"{name}-request.json", {"model": "gpt-test", "prompt": prompt})
+    receipt = LocalJudgeRecord(work, name, "gpt-test", prompt,
+                               transport="codex-cli", parameters={})
+    receipt.finish("failed", stderr=b"Original CLI transport failure")
+    retained = driver.files(receipt.directory)
+    calls, _ = wire(monkeypatch, spec, {})
+    slots = judge(work, frozen)
+    assert len(calls) == 4 and calls[0] == "judgment-0001-r1-a2"
+    assert all(slot["judgment_completed"] for slot in slots)
+    assert slots[0]["accepted_attempt"] == 2 and slots[0]["attempt_limit"] == 3
+    assert driver.files(receipt.directory) == retained
+
+
+def test_retained_truncation_reuses_later_valid_receipt_without_new_calls(tmp_path, monkeypatch):
+    work, spec, frozen, _ = checkpoint(tmp_path)
+    frozen["manifest"]["policy"]["max_attempts"] = 3
+    calls, _ = wire(monkeypatch, spec, {"judgment-0001-r1-a1": "TRUNCATED"})
+    slots = judge(work, frozen)
+    assert len(calls) == 4 and not slots[0]["judgment_completed"]
+    plan = driver.Plan.model_validate(driver.read(work / "plan.json"))
+    scene, binding = plan.scenarios[0], plan.scenarios[0].atomic_checks[0]
+    policy = frozen["manifest"]["policy"]
+    # An older runner could finish a2 after cancellation without committing its slot.
+    asyncio.run(driver.invoke_json(
+        work, driver.JUDGE_PROMPT, "judgment-0001-r1-a2", policy["harness"],
+        policy["timeout_seconds"], scenario_ids=[scene.id],
+        atomic_scope=(binding.atom_id, binding.case_id)))
+    (work / "slots/0001-r1.json").unlink()
+    retained = driver.files(work / "invocations")
+    resumed = judge(work, frozen)
+    assert len(calls) == 5
+    assert all(slot["judgment_completed"] for slot in resumed)
+    assert resumed[0]["accepted_attempt"] == 2 and resumed[0]["attempt_limit"] == 3
+    assert resumed[0].get("last_error_kind") != "truncated"
+    assert all(driver.files(work / "invocations")[name] == digest for name, digest in retained.items())
+    assert judge(work, frozen) == resumed
+    assert len(calls) == 5
