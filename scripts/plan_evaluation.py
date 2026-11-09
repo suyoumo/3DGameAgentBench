@@ -74,7 +74,7 @@ def classify_claim(atom):
     text = expected + " " + observable
     temporal = ((atom.get("template") or {}).get("throughout")
                 or (atom.get("template") or {}).get("temporal_mode")
-                or (contract.get("observation") or {}).get("clock"))
+                or TEMPORAL_OBLIGATION.search(text))
     if (STATIC_FACT.search(text) and not RUNTIME_ACTION.search(text) and not temporal
             and (not RUNTIME_BEHAVIOR.search(text) or SOURCE_DECLARATION.search(text))):
         return "static_fact"
@@ -121,7 +121,7 @@ def atom_plan(parent, atom):
         warnings.append("parent_has_unresolved_requirements")
     template = atom.get("template") or {}
     observation = contract.get("observation") or {}
-    if template.get("throughout") or template.get("temporal_mode") or observation.get("clock"):
+    if template.get("throughout") or template.get("temporal_mode"):
         risks.append("temporal_coverage")
     expected = str(contract.get("expected") or "")
     if TEMPORAL_OBLIGATION.search(expected + " " + str(template.get("observable") or "")) and "temporal_coverage" not in risks:

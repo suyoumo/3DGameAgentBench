@@ -900,8 +900,18 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
             return ("Navigation deadline completion image must be on the original unprepared page, "
                     "before any input/reload, with capture end no later than the frozen deadline.")
         navigation_images = selected if not template["throughout"] else []
+    # A point appearance before input needs no preceding action. Phase/document
+    # and complete pre-input capture bounds were verified above; prepared views,
+    # temporal coverage and video obligations do not gain this exception.
+    initial_view = (binding is not None and binding.observe_before_action is not None
+                    and binding.required_phase is not None and rendered_proof_required
+                    and not template["throughout"] and template["temporal_mode"] is None
+                    and "video" not in required)
+    initial_observations = [(ref, event) for ref, event in resolved
+                            if event.get("stage") == "original" and ref["kind"] in {"image", "state"}
+                            ] if initial_view else []
     actual = [(ref, event) for ref, event in resolved
-              if event.get("stage") in {"action", "sample", "host_record"}] + navigation_images
+              if event.get("stage") in {"action", "sample", "host_record"}] + navigation_images + initial_observations
     if not actual:
         return "No evidence from the original game after an actual input/time action."
     images = [(ref, event) for ref, event in resolved if ref["kind"] == "image"]

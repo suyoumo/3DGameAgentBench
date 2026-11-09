@@ -34,7 +34,8 @@ from app.config import browser_launch_args, get_harness_spec
 from app.services.folder_eval import snapshot, web_files
 from app.services.scoring import JudgeUnmeasurable
 from app.services.scene_syntax import check_inserted_javascript
-from app.services.scene_payload import compact_judgment_material, judgment_image_material, scope_judgment_material
+from app.services.scene_payload import (
+    compact_judgment_material, judgment_image_material, project_single_image_material, scope_judgment_material)
 from app.services.scene_model_process import finish_cleanup, reap_model_process, start_model_process
 from app.services.input_timing import InputDuration
 from app.services.action_timing import ActionResponse
@@ -704,6 +705,8 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             continue
         if (work / filename).is_file():
             material[filename] = json.loads((work / filename).read_text(encoding="utf-8"))
+    if judgment_call:
+        material = project_single_image_material(material)
     data_note = ("\nAll relevant files are supplied below as DATA. Do not call shell or other tools; "
                  "read this supplied material directly. Attached images correspond to screenshot_files in order.\n")
     batch_note = ("\nThis is one batch of a larger evaluation. Judge and return ONLY the scenario IDs "

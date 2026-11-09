@@ -1,0 +1,337 @@
+{
+  "schema": "real-clock-metadata-routing-fixture/v1",
+  "provenance": {
+    "source": "accuracy-evidence-audit-20261109/complete-parent-followup/specification.reviewed.json",
+    "source_sha256": "c544221e9286f95447be286f8218b5595fe38c20c87e530b70974659e584a681",
+    "source_pointer": "/detailed_rubrics/rubrics/0",
+    "description": "Four exact reviewed T016 CP1 Ready atoms with original parent wording and weight; extracted for offline classification regression, not game scoring or model accuracy measurement.",
+    "extraction": "Atom objects are unchanged. Parent context retains criterion_id, original_text, weight and unresolved; top-level run metadata and redundant parent requirements are omitted. No game source, screenshots, runtime records or private credentials are included.",
+    "atom_sha256": {
+      "T016.cp1.C1#1.a01": "fe396a26b338165a2cbb4f0db24be94efbabb107585563cacb8c1c54d550c65d",
+      "T016.cp1.C1#1.a02": "13b2e5c3a1908d71d1e655ecc1d1a99fa8a7e1d957d355c2ae11662966e62d29",
+      "T016.cp1.C1#1.a03": "5cf5d079ac488d8dc5b4f9adbe20fea42967e600fd91835cfa7d255f47ff1a6c",
+      "T016.cp1.C1#1.a04": "a6c0b6ad121ca114d155876e49949dda98ff0c693f04a79d7cded29c0b73c923"
+    },
+    "hash_definition": "SHA256 of UTF-8 JSON with ensure_ascii=False, sort_keys=True and separators=(comma, colon), as app.services.evidence_contract.canonical_hash."
+  },
+  "parent": {
+    "criterion_id": "C1#1",
+    "original_text": "评分点：Ready 冻结与开始\n判定标准：打开为冻结标题页含全部操作说明；Enter 前场上无任何运动；Enter 后进入发球状态",
+    "weight": 1,
+    "unresolved": [],
+    "atoms": [
+      {
+        "id": "T016.cp1.C1#1.a01",
+        "requirement_id": "C1#1-title",
+        "dimension": "VISUAL",
+        "category": "UI",
+        "template": {
+          "property": "Ready 页面可见的游戏标题",
+          "observable": "Ready 显示标题",
+          "numeric_mode": null,
+          "temporal_mode": null,
+          "throughout": false
+        },
+        "role": "NEW",
+        "role_reason": "CP1 首轮原父项的原始子要求；保留原 ID、语义与父项权重。",
+        "source_refs": [
+          {
+            "kind": "rubric",
+            "checkpoint": 1,
+            "criterion_id": "C1#1",
+            "quote": "打开为冻结标题页",
+            "purpose": "requirement",
+            "supports": "Ready 显示标题"
+          },
+          {
+            "kind": "task_prompt",
+            "checkpoint": 1,
+            "criterion_id": null,
+            "quote": "Open in a fully frozen Ready state showing the English title, controls, and **\"Press Enter to Start\"**.",
+            "purpose": "definition",
+            "supports": "Ready 页面显示英文标题及操作说明。"
+          }
+        ],
+        "shared_execution_id": "T016-cp1-ready-complete-parent",
+        "contract": {
+          "target": {
+            "description": "Ready 页面可见的游戏标题",
+            "identity_rule": "同次新导航原始游戏页面；完整截图、主机时间记录和只读原生状态对应同一文档。"
+          },
+          "conditions": [
+            "新导航原始 CP1 产物；未输入启动键，实际页面处于 Ready。"
+          ],
+          "input_or_trigger": "原生新导航后观察；Enter 仅是本观察窗口结束边界。",
+          "expected": "Ready 显示标题",
+          "evidence": [
+            {
+              "kind": "image",
+              "requirement": "实际 Ready 截图中可读的 Paddle Masters 游戏标题；可在同屏任意合理位置，不以源码或 title 状态代替显示。"
+            }
+          ],
+          "observation": {
+            "start": "新导航后的 Ready 页面，按原生 Enter 之前。",
+            "end": "首次原生 Enter 输入之前。",
+            "clock": "主机单调时钟、原始截图读取边界及同一文档页面时钟。",
+            "sampling": "实际完整截图检查；可共享 Ready 取证，仍逐原子独立判断。"
+          },
+          "tolerance": {
+            "value": null,
+            "basis": "原文没有额外数值容差或启动响应期限；采样时间只作取证安排，不构成新评分阈值。"
+          },
+          "cases": []
+        },
+        "open_questions": []
+      },
+      {
+        "id": "T016.cp1.C1#1.a02",
+        "requirement_id": "C1#1-controls",
+        "dimension": "VISUAL",
+        "category": "UI",
+        "template": {
+          "property": "Ready 页面全部原题操作说明的可见性",
+          "observable": "Ready 显示全部操作说明",
+          "numeric_mode": null,
+          "temporal_mode": null,
+          "throughout": false
+        },
+        "role": "NEW",
+        "role_reason": "CP1 首轮原父项的原始子要求；保留原 ID、语义与父项权重。",
+        "source_refs": [
+          {
+            "kind": "rubric",
+            "checkpoint": 1,
+            "criterion_id": "C1#1",
+            "quote": "含全部操作说明",
+            "purpose": "requirement",
+            "supports": "Ready 显示全部操作说明"
+          },
+          {
+            "kind": "task_prompt",
+            "checkpoint": 1,
+            "criterion_id": null,
+            "quote": "- `WASD`: move within your own end — `A`/`D` sideways, `W`/`S` toward and away from the table;",
+            "purpose": "definition",
+            "supports": "W/S 前后移动、A/D 左右移动"
+          },
+          {
+            "kind": "task_prompt",
+            "checkpoint": 1,
+            "criterion_id": null,
+            "quote": "- `J`: forehand stroke; `K`: backhand stroke;",
+            "purpose": "definition",
+            "supports": "J 正手、K 反手"
+          },
+          {
+            "kind": "task_prompt",
+            "checkpoint": 1,
+            "criterion_id": null,
+            "quote": "- Holding `A` or `D` during a stroke steers placement toward the opponent's left or right half, with two clearly distinguishable placements;",
+            "purpose": "definition",
+            "supports": "出拍时按住 A/D，向对手左右半场调整落点"
+          },
+          {
+            "kind": "task_prompt",
+            "checkpoint": 1,
+            "criterion_id": null,
+            "quote": "`Space` tosses the ball visibly upward from your player's open palm; while it falls, `J` or `K` strikes it.",
+            "purpose": "definition",
+            "supports": "Space 抛发球；下降时 J/K 击球"
+          },
+          {
+            "kind": "task_prompt",
+            "checkpoint": 1,
+            "criterion_id": null,
+            "quote": "- `Enter`: start from Ready; `R`: fully reset after the match ends.",
+            "purpose": "definition",
+            "supports": "Enter 从 Ready 开始"
+          },
+          {
+            "kind": "task_prompt",
+            "checkpoint": 1,
+            "criterion_id": null,
+            "quote": "- `Enter`: start from Ready; `R`: fully reset after the match ends.",
+            "purpose": "definition",
+            "supports": "R 重置比赛；本原子只核对说明，不据此判定真实重置行为"
+          }
+        ],
+        "shared_execution_id": "T016-cp1-ready-complete-parent",
+        "contract": {
+          "target": {
+            "description": "Ready 页面全部原题操作说明的可见性",
+            "identity_rule": "同次新导航原始游戏页面；完整截图、主机时间记录和只读原生状态对应同一文档。"
+          },
+          "conditions": [
+            "新导航原始 CP1 产物；未输入启动键，实际页面处于 Ready。"
+          ],
+          "input_or_trigger": "原生新导航后观察；Enter 仅是本观察窗口结束边界。",
+          "expected": "Ready 显示全部操作说明",
+          "evidence": [
+            {
+              "kind": "image",
+              "requirement": "逐项核对同屏可见操作：W/S 前后移动、A/D 左右移动；J 正手、K 反手；出拍时按住 A/D，向对手左右半场调整落点；Space 抛发球；下降时 J/K 击球；Enter 从 Ready 开始；R 重置比赛；本原子只核对说明，不据此判定真实重置行为。允许等义英文及分布在多个可见位置；不要求原文逐字复现，不增加其他游戏规则。"
+            }
+          ],
+          "observation": {
+            "start": "新导航后的 Ready 页面，按原生 Enter 之前。",
+            "end": "首次原生 Enter 输入之前。",
+            "clock": "主机单调时钟、原始截图读取边界及同一文档页面时钟。",
+            "sampling": "实际完整截图检查；可共享 Ready 取证，仍逐原子独立判断。"
+          },
+          "tolerance": {
+            "value": null,
+            "basis": "原文没有额外数值容差或启动响应期限；采样时间只作取证安排，不构成新评分阈值。"
+          },
+          "cases": []
+        },
+        "open_questions": []
+      },
+      {
+        "id": "T016.cp1.C1#1.a03",
+        "requirement_id": "C1#1-frozen",
+        "dimension": "LOGIC",
+        "category": "WORLD",
+        "template": {
+          "property": "Ready 期间整个实际场景的静止",
+          "observable": "Enter 前场上无任何运动",
+          "numeric_mode": null,
+          "temporal_mode": "sequence",
+          "throughout": true
+        },
+        "role": "NEW",
+        "role_reason": "CP1 首轮原父项的原始子要求；保留原 ID、语义与父项权重。",
+        "source_refs": [
+          {
+            "kind": "rubric",
+            "checkpoint": 1,
+            "criterion_id": "C1#1",
+            "quote": "Enter 前场上无任何运动",
+            "purpose": "requirement",
+            "supports": "Enter 前场上无任何运动"
+          },
+          {
+            "kind": "task_prompt",
+            "checkpoint": 1,
+            "criterion_id": null,
+            "quote": "Open in a fully frozen Ready state showing the English title, controls, and **\"Press Enter to Start\"**.",
+            "purpose": "definition",
+            "supports": "Ready fully frozen；一般比赛中的 idle knee bounce 不能推翻此特定阶段要求。"
+          }
+        ],
+        "shared_execution_id": "T016-cp1-ready-complete-parent",
+        "contract": {
+          "target": {
+            "description": "Ready 期间整个实际场景的静止",
+            "identity_rule": "同次新导航原始游戏页面；完整截图、主机时间记录和只读原生状态对应同一文档。"
+          },
+          "conditions": [
+            "新导航原始 CP1 产物；未输入启动键，实际页面处于 Ready。"
+          ],
+          "input_or_trigger": "新导航后保持无输入，分段等待观察；原生 Enter 结束本窗口。",
+          "expected": "Enter 前场上无任何运动",
+          "evidence": [
+            {
+              "kind": "image",
+              "temporal_role": "proof",
+              "requirement": "有时标的实际渲染序列，比较全场景球、球员、可见关节、裁判、看台和相机相对关系；中间画面必须检查。状态坐标和 HUD 不变不能替代实际画面。"
+            },
+            {
+              "kind": "state",
+              "requirement": "同局原生 phase/matchPhase 等只读观察仅用于绑定 Ready 和场景身份，不用于证明可见场景静止。"
+            },
+            {
+              "kind": "event",
+              "requirement": "新导航、等待和真实 Enter 输入边界，确认引用的视觉/状态观察全部在 Enter 之前。"
+            }
+          ],
+          "observation": {
+            "start": "新导航后的 Ready 页面，按原生 Enter 之前。",
+            "end": "真实 Enter 首个输入边界之前。",
+            "clock": "主机单调时钟、原始截图读取边界及同一文档页面时钟。",
+            "sampling": "依次等待 180/310/470/680/360ms 并逐次留图；按真实采集时标分析，不把名义 2 秒写成评分时限。采样图像只证明可观察范围；已知短暂运动路径、遮挡或未捕获的必要变化不能被源码/state填补。若原文解释需要逐帧连续性或采样无法支撑完整义务，明确记录缺口并补证据，不缩小原要求。"
+          },
+          "tolerance": {
+            "value": null,
+            "basis": "原文没有额外数值容差或启动响应期限；采样时间只作取证安排，不构成新评分阈值。"
+          },
+          "cases": []
+        },
+        "open_questions": [
+          "仍须实景确认完整视野和中间采样足以支持本次结论；任何未覆盖的已知运动/遮挡应保留具体缺口。"
+        ]
+      },
+      {
+        "id": "T016.cp1.C1#1.a04",
+        "requirement_id": "C1#1-enter-serve",
+        "dimension": "LOGIC",
+        "category": "MECHANICS",
+        "template": {
+          "property": "Ready 经 Enter 启动后的原生比赛阶段",
+          "observable": "Enter 后进入发球状态",
+          "numeric_mode": null,
+          "temporal_mode": "sequence",
+          "throughout": false
+        },
+        "role": "NEW",
+        "role_reason": "CP1 首轮原父项的原始子要求；保留原 ID、语义与父项权重。",
+        "source_refs": [
+          {
+            "kind": "rubric",
+            "checkpoint": 1,
+            "criterion_id": "C1#1",
+            "quote": "Enter 后进入发球状态",
+            "purpose": "requirement",
+            "supports": "Enter 后进入发球状态"
+          },
+          {
+            "kind": "task_prompt",
+            "checkpoint": 1,
+            "criterion_id": null,
+            "quote": "- `Enter`: start from Ready; `R`: fully reset after the match ends.",
+            "purpose": "definition",
+            "supports": "Enter 是原题定义的启动键；本原子不测试 R。"
+          }
+        ],
+        "shared_execution_id": "T016-cp1-ready-complete-parent",
+        "contract": {
+          "target": {
+            "description": "Ready 经 Enter 启动后的原生比赛阶段",
+            "identity_rule": "同次新导航原始游戏页面；完整截图、主机时间记录和只读原生状态对应同一文档。"
+          },
+          "conditions": [
+            "新导航原始 CP1 产物；未输入启动键，实际页面处于 Ready。"
+          ],
+          "input_or_trigger": "真实浏览器按一次 Enter，不调用内部函数；之后继续观察。",
+          "expected": "Enter 后进入发球状态",
+          "evidence": [
+            {
+              "kind": "state",
+              "requirement": "Enter 前 Ready 与 Enter 后实际 serve/serving 阶段、发球方、球持有状态。"
+            },
+            {
+              "kind": "event",
+              "requirement": "真实浏览器 Enter 输入及其原生分发边界；不能调用 startMatch 或改写游戏状态。"
+            },
+            {
+              "kind": "image",
+              "temporal_role": "context",
+              "requirement": "实际 Ready 与后续游戏界面的上下文截图仍须检查；这里不要求截图承担内部状态转移时序证明。"
+            }
+          ],
+          "observation": {
+            "start": "实际 Ready 状态和真实 Enter 输入之前。",
+            "end": "真实 Enter 后的原生状态及界面观察。",
+            "clock": "主机单调时钟、原始截图读取边界及同一文档页面时钟。",
+            "sampling": "按 Enter 后等待 300ms 和 700ms 分别留图并读状态；没有原题响应截止时间。未看到转变时，如无完整原生路径反证，应补采或保留未定，不因短窗口直接判失败。"
+          },
+          "tolerance": {
+            "value": null,
+            "basis": "原文没有额外数值容差或启动响应期限；采样时间只作取证安排，不构成新评分阈值。"
+          },
+          "cases": []
+        },
+        "open_questions": []
+      }
+    ]
+  }
+}
