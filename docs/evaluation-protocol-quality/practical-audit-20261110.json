@@ -54,9 +54,31 @@
     "samples_per_request": 120,
     "actions_per_request": 21,
     "provider_verdicts": 0,
-    "formal_capture_or_reuse_provenance": "pending",
+    "formal_capture_or_reuse_provenance": "fresh_capture_validated_no_judgments",
     "time_calibration": "pending",
-    "original_candidate_preserved": true
+    "original_candidate_preserved": true,
+    "fresh_capture": {
+      "directory": "hud-contract-v2-recapture-cp1-20261110",
+      "scenes": 3,
+      "native_actions": 52,
+      "screenshots": 58,
+      "state_samples": 218,
+      "wall_seconds": 73.67,
+      "checks_passed": 20,
+      "protected_existing_files_unchanged": 654,
+      "root_verified_capture_receipt_files": 78,
+      "root_visually_checked_events": [
+        13,
+        17
+      ],
+      "executed_driver_commit": "a9fdde17",
+      "validation_driver_commit": "d84d677d",
+      "capture_implementation_and_evaluator_unchanged": true,
+      "old_runtime_rebound": false,
+      "judge_calls": 0,
+      "time_calibration": "pending",
+      "distance_geometry": "unsupported"
+    }
   },
   "independent_verdict_review": {
     "cases": [
@@ -170,6 +192,30 @@
     {
       "path": "reports/hud-contract-v2/previous-candidate/archive-manifest.json",
       "sha256": "74e762934726095477c054b4d60a31afb6c69fbfd732b7fa9ecd116cb583e56e"
+    },
+    {
+      "path": "reports/network-reuse-final-review.json",
+      "sha256": "5543d39c505a54cb5c3daa00ae3fc1c59496f3811b7f01536c464e0679c5335b"
+    },
+    {
+      "path": "../hud-contract-v2-recapture-cp1-20261110/identity.json",
+      "sha256": "ec05b9256592d547e3f423c495e5d442a259f9a9e2e8b200463908134404c7b1"
+    },
+    {
+      "path": "../hud-contract-v2-recapture-cp1-20261110/verification.json",
+      "sha256": "c9f55bb754fad5aaeab704eca106564b3f424c7926617ee0df68ade8cf93461e"
+    },
+    {
+      "path": "../hud-contract-v2-recapture-cp1-20261110/observations.json",
+      "sha256": "794e53e039c353d8c21838439149b96eb040c947323756ec7923d4c2816a44d2"
+    },
+    {
+      "path": "../hud-contract-v2-recapture-cp1-20261110/root-review.json",
+      "sha256": "20148fb52a9744690b0fe287ead3535c3d5181d8500976077a3d7c8383751a9c"
+    },
+    {
+      "path": "reports/final-quality-ledger-preparation.json",
+      "sha256": "a3a46401690ae9ee4867fdd6823f4869b3c73c32696392f569fef443e2910835"
     }
   ],
   "limits": [
@@ -177,5 +223,42 @@
     "Consistency is not accuracy; valid UNKNOWN is not a failed request.",
     "The contract candidate does not rewrite existing capture identity or accepted judgments.",
     "This audit is not the final full-task release assessment."
-  ]
+  ],
+  "updated_at": "2026-11-10T02:32:09.842166+09:00",
+  "real_network_resume_snapshot": {
+    "observed_at": "2026-11-10T02:20:20+09:00",
+    "terminal": false,
+    "retained_accepted_slots": 21,
+    "retained_associated_files_unchanged": 315,
+    "duplicate_calls_for_retained_slots": 0,
+    "old_failed_slots_recovered": 90,
+    "formerly_unsent_slots_completed": 24,
+    "accepted_slots": 135,
+    "planned_slots": 146,
+    "failed_parent_R10_completed_repeats": 14,
+    "failed_parent_R10_planned_repeats": 14,
+    "new_terminal_calls_known_total_tokens": 31779492,
+    "new_terminal_calls_unknown_usage": 1,
+    "scope": "snapshot of v5 network recovery relative to v4; not whole-experiment or fault-free run cost"
+  },
+  "known_error_ledger": {
+    "scope": "deduplicated existing selected audit findings, not a new or random accuracy sample",
+    "confirmed_citation_or_explanation_error_tickets": 16,
+    "citation_or_explanation_error_atom_case_groups": 12,
+    "known_evidence_sufficiency_acceptance_error_tickets": 3,
+    "evidence_sufficiency_acceptance_error_atom_case_groups": 3,
+    "distinct_problem_tickets_across_error_categories": 19,
+    "affected_atom_case_groups_across_error_categories": 15,
+    "public_v2_issue_tickets_retained_byte_identical_in_public_v3": 12,
+    "additional_visual_review_issue_tickets_still_selected_in_public_v3": 5,
+    "final_v5_issue_tickets_still_selected": 2,
+    "historically_superseded_issue_tickets_in_this_confirmed_set": 0,
+    "evidence_selection_gaps_linked_to_existing_problem_tickets": 1,
+    "source_scope_disputes": 1,
+    "source_dispute_affected_atoms": 4,
+    "existing_negative_controls": 2,
+    "overall_accuracy_estimate": null,
+    "overall_error_rate": null,
+    "population_denominator": null
+  }
 }
