@@ -13,6 +13,7 @@ import threading
 import warnings
 
 from app.services.judge_provenance import atomic_write_bytes, atomic_write_json, verify_accepted
+from app.services.judge_request_parameters import generation_parameters
 
 from app.services.evidence_contract import canonical_hash, evaluator_fingerprint
 from app.services.scene_harness import digest_files
@@ -124,10 +125,12 @@ def build_identity(config, spec_raw, prompt, code_sha256, source_hashes, *,
                      navigation_scheme=config.get("navigation_scheme", "http"),
                      initial_wait_ms=config.get("initial_wait_ms", 400), scope_evidence_by_atom=config.get("scope_evidence_by_atom", False))
     # Include transport semantics, not secrets. Hash the endpoint rather than publishing it.
-    from app.services.deepseek_judge import DEFAULT_BASE_URL, MAX_OUTPUT_TOKENS
+    from app.services.deepseek_judge import DEFAULT_BASE_URL, generation_request_parameters
     endpoint = os.environ.get("JUDGE_BASE_URL") or os.environ.get("DEEPSEEK_BASE_URL", DEFAULT_BASE_URL)
+    request_parameters = generation_request_parameters(effective["judge_model"])
     provider = {"endpoint_sha256": hashlib.sha256(endpoint.encode()).hexdigest(),
-                "max_output_tokens": int(os.environ.get("JUDGE_MAX_OUTPUT_TOKENS", MAX_OUTPUT_TOKENS)),
+                "max_output_tokens": request_parameters["max_tokens"],
+                "request_parameters": generation_parameters(request_parameters, source="effective_configuration"),
                 "disable_thinking": os.environ.get("JUDGE_DISABLE_THINKING", ""),
                 "reasoning_effort": os.environ.get("JUDGE_REASONING_EFFORT", ""),
                 "transport": os.environ.get("JUDGE_TRANSPORT", ""),

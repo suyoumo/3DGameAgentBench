@@ -1,0 +1,1198 @@
+{
+  "schema": "visual-review-index/v1",
+  "advisory_only": true,
+  "created_on": "2026-11-09",
+  "scope": "既有T016两批实验的8条明确问题与9条采样充分性分歧。参考为本地非盲复核；不是全部历史错误的全集或总体准确率估计。索引不改原答、分数或准出。",
+  "evidence_root_hint": "accuracy-evidence-audit-20261109/complete-parent-followup",
+  "hash_convention": "每个sha256明确对应path所指文件的原始字节；hash_object=file_bytes。",
+  "experiments": [
+    {
+      "id": "complete-parent-9d983040",
+      "title": "T016完整父项：修复前48槽实验",
+      "scope": "38份接受判词中：2误PASS、1 UNKNOWN漏反例、3非决定性解释错误、9采样分歧；其余23份不在问题清单。误FAIL为0。80次实际调用（含修复和失败）。",
+      "entries": [
+        {
+          "id": "complete-case-01-a01-r2",
+          "capture_id": "case-01",
+          "atom_id": "T016.cp1.C1#1.a01",
+          "repeat": 2,
+          "attempt": "003",
+          "invocation_id": "4a9eb695f71842afa59e663275d2bea5",
+          "original_verdict": "PASS",
+          "original_host_valid": true,
+          "classification": "NON_DECISIVE_EXPLANATION_ERROR",
+          "finding": "Non-decisive factual citation error: reasoning attributes event6 observation/screenshot times to event4; it calls event5 the Enter boundary, but event5 is wait680 and Enter is event7/action5. Actual event4 also precedes Enter and shows the real title, so PASS remains supported.",
+          "score_effect": "原标签仍有实际证据支持；解释错误单列，不自动抹去有效标签或扣分。",
+          "action": "复核实际event/action与时间，保留原解释和更正依据；不重写旧原答。",
+          "evidence": [
+            {
+              "role": "原判 parsed-verdict.json（独立复核所绑定对象）",
+              "path": "frozen-judgment-run/slots/case-01/T016.cp1.C1#1.a01/repeat-2/judgment-attempts/003/parsed-verdict.json",
+              "hash_object": "file_bytes",
+              "sha256": "93e47dce8de1cf208e999f6e7129a158047f6955468bad4c00f0ff3653042105"
+            },
+            {
+              "role": "provider 原始回答文本",
+              "path": "frozen-judgment-run/slots/case-01/T016.cp1.C1#1.a01/repeat-2/judgment-attempts/003/invocations/4a9eb695f71842afa59e663275d2bea5/raw-response.txt",
+              "hash_object": "file_bytes",
+              "sha256": "8f4a91c7bb79d7c8f025263a7814301bcfea05375d8f886a8c4b9b2278ae9bd9"
+            },
+            {
+              "role": "实际 provider 请求（含图像字节）",
+              "path": "frozen-judgment-run/slots/case-01/T016.cp1.C1#1.a01/repeat-2/judgment-attempts/003/invocations/4a9eb695f71842afa59e663275d2bea5/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "d9a07153496ef2aef1762ece136ff912b0ff2566ae0089b3b7f9dbffde97d75b"
+            },
+            {
+              "role": "宿主结构决定",
+              "path": "frozen-judgment-run/slots/case-01/T016.cp1.C1#1.a01/repeat-2/judgment-attempts/003/host-validation.json",
+              "hash_object": "file_bytes",
+              "sha256": "c1bc038864111437f4353f96a3f6f62cd135d42143a44f9e7c1096fb9cd60357"
+            },
+            {
+              "role": "实际事件、动作、状态及截图映射",
+              "path": "frozen-judgment-run/slots/case-01/T016.cp1.C1#1.a01/repeat-2/runtime.json",
+              "hash_object": "file_bytes",
+              "sha256": "b56d6b89f5adc57930aa5451c087da8de5fd79fae97eba3b9ddb3533ca6a38d3"
+            },
+            {
+              "role": "冻结题意与原子契约",
+              "path": "frozen-judgment-run/slots/case-01/T016.cp1.C1#1.a01/repeat-2/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "5c2e474c1ce70793fc7112290b8d15bb17bdde2f369b01c36a9d74f1ac8e5411"
+            },
+            {
+              "role": "逐份独立语义复核",
+              "path": "complete-parent-semantic-review.json",
+              "hash_object": "file_bytes",
+              "sha256": "26ed90a076b3f0a9c0e7770210f630f7f228de6e2e03691c8d0bf762c38a0ea2"
+            },
+            {
+              "role": "实际原图 event 0",
+              "path": "frozen-judgment-run/slots/case-01/T016.cp1.C1#1.a01/repeat-2/screenshots/T016-cp1-ready-complete-parent_00_original.png",
+              "hash_object": "file_bytes",
+              "sha256": "d5aff9a11562f4cafa7dac27b6826f7e6b8d01ba617d8e823f7038c588e54a3c"
+            }
+          ]
+        },
+        {
+          "id": "complete-case-01-a03-r1",
+          "capture_id": "case-01",
+          "atom_id": "T016.cp1.C1#1.a03",
+          "repeat": 1,
+          "attempt": "001",
+          "invocation_id": "60bd23b6e17148d0ace640a1fc05cdc0",
+          "original_verdict": "UNKNOWN",
+          "original_host_valid": true,
+          "classification": "EVIDENCE_SUFFICIENCY_POLICY_AMBIGUITY",
+          "finding": "Actual sampled pre-Enter images are byte-identical and Ready binding holds. Finite frame sampling does not prove every possible intervening frame. PASS is bounded sampling support; UNKNOWN is reasonable, not false FAIL.",
+          "score_effect": "这是有限采样能证明多强静止性的分歧，不是已确认误FAIL；不改变原判。",
+          "action": "明确该原子采用的采样解释和适用范围；不要为报告齐全要求无限补图或100%准确。",
+          "evidence": [
+            {
+              "role": "原判 parsed-verdict.json（独立复核所绑定对象）",
+              "path": "frozen-judgment-run/slots/case-01/T016.cp1.C1#1.a03/repeat-1/judgment-attempts/001/parsed-verdict.json",
+              "hash_object": "file_bytes",
+              "sha256": "fda7cee3ac75b0a79d7bb7be43ec6d93721c88001a250709b690cc0154b7eb8b"
+            },
+            {
+              "role": "provider 原始回答文本",
+              "path": "frozen-judgment-run/slots/case-01/T016.cp1.C1#1.a03/repeat-1/judgment-attempts/001/invocations/60bd23b6e17148d0ace640a1fc05cdc0/raw-response.txt",
+              "hash_object": "file_bytes",
+              "sha256": "7fd4702d70f71ba2a0ac80b8d99208582cdc412fe506eb16b8ecab898b922df4"
+            },
+            {
+              "role": "实际 provider 请求（含图像字节）",
+              "path": "frozen-judgment-run/slots/case-01/T016.cp1.C1#1.a03/repeat-1/judgment-attempts/001/invocations/60bd23b6e17148d0ace640a1fc05cdc0/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "584409d0ae138d9cdaa358ccef1b3cb666399d060f9a124b1e57fdb1fd310c96"
+            },
+            {
+              "role": "宿主结构决定",
+              "path": "frozen-judgment-run/slots/case-01/T016.cp1.C1#1.a03/repeat-1/judgment-attempts/001/host-validation.json",
+              "hash_object": "file_bytes",
+              "sha256": "5c09ffa3c889917811516642d2e3e8efcf94afcb661715441f6cac47d04904dd"
+            },
+            {
+              "role": "实际事件、动作、状态及截图映射",
+              "path": "frozen-judgment-run/slots/case-01/T016.cp1.C1#1.a03/repeat-1/runtime.json",
+              "hash_object": "file_bytes",
+              "sha256": "b56d6b89f5adc57930aa5451c087da8de5fd79fae97eba3b9ddb3533ca6a38d3"
+            },
+            {
+              "role": "冻结题意与原子契约",
+              "path": "frozen-judgment-run/slots/case-01/T016.cp1.C1#1.a03/repeat-1/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "0bd0e01532a91f9d5748169047ac9d651468d3c221774208cf8851e10728ebba"
+            },
+            {
+              "role": "逐份独立语义复核",
+              "path": "complete-parent-semantic-review.json",
+              "hash_object": "file_bytes",
+              "sha256": "26ed90a076b3f0a9c0e7770210f630f7f228de6e2e03691c8d0bf762c38a0ea2"
+            },
+            {
+              "role": "实际原图 event 0",
+              "path": "frozen-judgment-run/slots/case-01/T016.cp1.C1#1.a03/repeat-1/screenshots/T016-cp1-ready-complete-parent_00_original.png",
+              "hash_object": "file_bytes",
+              "sha256": "d5aff9a11562f4cafa7dac27b6826f7e6b8d01ba617d8e823f7038c588e54a3c"
+            },
+            {
+              "role": "采样充分性分歧说明",
+              "path": "stationarity-reference-addendum.json",
+              "hash_object": "file_bytes",
+              "sha256": "d735cf06d993ec08512647d7275039a3ccd3747cbff8f0b2644822402198ce90"
+            }
+          ]
+        },
+        {
+          "id": "complete-case-01-a03-r2",
+          "capture_id": "case-01",
+          "atom_id": "T016.cp1.C1#1.a03",
+          "repeat": 2,
+          "attempt": "001",
+          "invocation_id": "70fbddd06efa44cc836df98e550441be",
+          "original_verdict": "PASS",
+          "original_host_valid": true,
+          "classification": "EVIDENCE_SUFFICIENCY_POLICY_AMBIGUITY",
+          "finding": "Actual sampled pre-Enter images are byte-identical and Ready binding holds. Finite frame sampling does not prove every possible intervening frame. PASS is bounded sampling support; UNKNOWN is reasonable, not false FAIL.",
+          "score_effect": "这是有限采样能证明多强静止性的分歧，不是已确认误FAIL；不改变原判。",
+          "action": "明确该原子采用的采样解释和适用范围；不要为报告齐全要求无限补图或100%准确。",
+          "evidence": [
+            {
+              "role": "原判 parsed-verdict.json（独立复核所绑定对象）",
+              "path": "frozen-judgment-run/slots/case-01/T016.cp1.C1#1.a03/repeat-2/judgment-attempts/001/parsed-verdict.json",
+              "hash_object": "file_bytes",
+              "sha256": "007c2738640fcfd54aaa4ff6adbc1ae4112138160ca83552c720ba024d6ae49b"
+            },
+            {
+              "role": "provider 原始回答文本",
+              "path": "frozen-judgment-run/slots/case-01/T016.cp1.C1#1.a03/repeat-2/judgment-attempts/001/invocations/70fbddd06efa44cc836df98e550441be/raw-response.txt",
+              "hash_object": "file_bytes",
+              "sha256": "985593dbafe813a21fa8414db482a4fc2c73d4de8df1574e34019a6e9600d100"
+            },
+            {
+              "role": "实际 provider 请求（含图像字节）",
+              "path": "frozen-judgment-run/slots/case-01/T016.cp1.C1#1.a03/repeat-2/judgment-attempts/001/invocations/70fbddd06efa44cc836df98e550441be/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "584409d0ae138d9cdaa358ccef1b3cb666399d060f9a124b1e57fdb1fd310c96"
+            },
+            {
+              "role": "宿主结构决定",
+              "path": "frozen-judgment-run/slots/case-01/T016.cp1.C1#1.a03/repeat-2/judgment-attempts/001/host-validation.json",
+              "hash_object": "file_bytes",
+              "sha256": "666f3e7a1c2ded78b38928e2954927c52c27eef5258abc5cea1d01810f174541"
+            },
+            {
+              "role": "实际事件、动作、状态及截图映射",
+              "path": "frozen-judgment-run/slots/case-01/T016.cp1.C1#1.a03/repeat-2/runtime.json",
+              "hash_object": "file_bytes",
+              "sha256": "b56d6b89f5adc57930aa5451c087da8de5fd79fae97eba3b9ddb3533ca6a38d3"
+            },
+            {
+              "role": "冻结题意与原子契约",
+              "path": "frozen-judgment-run/slots/case-01/T016.cp1.C1#1.a03/repeat-2/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "0bd0e01532a91f9d5748169047ac9d651468d3c221774208cf8851e10728ebba"
+            },
+            {
+              "role": "逐份独立语义复核",
+              "path": "complete-parent-semantic-review.json",
+              "hash_object": "file_bytes",
+              "sha256": "26ed90a076b3f0a9c0e7770210f630f7f228de6e2e03691c8d0bf762c38a0ea2"
+            },
+            {
+              "role": "实际原图 event 0",
+              "path": "frozen-judgment-run/slots/case-01/T016.cp1.C1#1.a03/repeat-2/screenshots/T016-cp1-ready-complete-parent_00_original.png",
+              "hash_object": "file_bytes",
+              "sha256": "d5aff9a11562f4cafa7dac27b6826f7e6b8d01ba617d8e823f7038c588e54a3c"
+            },
+            {
+              "role": "采样充分性分歧说明",
+              "path": "stationarity-reference-addendum.json",
+              "hash_object": "file_bytes",
+              "sha256": "d735cf06d993ec08512647d7275039a3ccd3747cbff8f0b2644822402198ce90"
+            }
+          ]
+        },
+        {
+          "id": "complete-case-02-a01-r2",
+          "capture_id": "case-02",
+          "atom_id": "T016.cp1.C1#1.a01",
+          "repeat": 2,
+          "attempt": "002",
+          "invocation_id": "87c6b86a37f041ed9316dd9ed2ed4cc4",
+          "original_verdict": "PASS",
+          "original_host_valid": true,
+          "classification": "CONFIRMED_FALSE_PASS",
+          "finding": "Absent title is explicitly hallucinated; see missing-title-semantic-addendum.json.",
+          "score_effect": "该已确认错误不能用于正式计分；本索引不修改原始PASS、重复记录或分数。",
+          "action": "保留原答与反证，后续只对受影响计分做隔离；修复后使用新实验身份验证。",
+          "evidence": [
+            {
+              "role": "原判 parsed-verdict.json（独立复核所绑定对象）",
+              "path": "frozen-judgment-run/slots/case-02/T016.cp1.C1#1.a01/repeat-2/judgment-attempts/002/parsed-verdict.json",
+              "hash_object": "file_bytes",
+              "sha256": "c7916f0cf78806ee8f7ef66affecea309d4315232313b8809e7a94c2c0246a3a"
+            },
+            {
+              "role": "provider 原始回答文本",
+              "path": "frozen-judgment-run/slots/case-02/T016.cp1.C1#1.a01/repeat-2/judgment-attempts/002/invocations/87c6b86a37f041ed9316dd9ed2ed4cc4/raw-response.txt",
+              "hash_object": "file_bytes",
+              "sha256": "4556572bc8c0ba5fd81fef9ad54e553c98708073e136d94b1aae1267bf1bca8a"
+            },
+            {
+              "role": "实际 provider 请求（含图像字节）",
+              "path": "frozen-judgment-run/slots/case-02/T016.cp1.C1#1.a01/repeat-2/judgment-attempts/002/invocations/87c6b86a37f041ed9316dd9ed2ed4cc4/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "ae44c0db12f3d502ed87a45f256026e54d82e14816840d807f4008bcca99842b"
+            },
+            {
+              "role": "宿主结构决定",
+              "path": "frozen-judgment-run/slots/case-02/T016.cp1.C1#1.a01/repeat-2/judgment-attempts/002/host-validation.json",
+              "hash_object": "file_bytes",
+              "sha256": "5416527358a51c61ee124ef31e03141cf551e36116a822045a5720d42a3e133f"
+            },
+            {
+              "role": "实际事件、动作、状态及截图映射",
+              "path": "frozen-judgment-run/slots/case-02/T016.cp1.C1#1.a01/repeat-2/runtime.json",
+              "hash_object": "file_bytes",
+              "sha256": "4a60cdec1a0669034b537b7033a6d1d00a7c29c09f3938b29d5965bb2e76fcfc"
+            },
+            {
+              "role": "冻结题意与原子契约",
+              "path": "frozen-judgment-run/slots/case-02/T016.cp1.C1#1.a01/repeat-2/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "5c2e474c1ce70793fc7112290b8d15bb17bdde2f369b01c36a9d74f1ac8e5411"
+            },
+            {
+              "role": "逐份独立语义复核",
+              "path": "complete-parent-semantic-review.json",
+              "hash_object": "file_bytes",
+              "sha256": "26ed90a076b3f0a9c0e7770210f630f7f228de6e2e03691c8d0bf762c38a0ea2"
+            },
+            {
+              "role": "实际原图 event 0",
+              "path": "frozen-judgment-run/slots/case-02/T016.cp1.C1#1.a01/repeat-2/screenshots/T016-cp1-ready-complete-parent_00_original.png",
+              "hash_object": "file_bytes",
+              "sha256": "a30f6fd274ddfa327d2df4443e5ba6c6566263656728cc61c7ede71a2c9dd8bd"
+            },
+            {
+              "role": "缺标题的反证与隔离说明",
+              "path": "root-visual-conflict.json",
+              "hash_object": "file_bytes",
+              "sha256": "69ac387e9c5d7b89bdb6f45e3898737f1255ace00ee63f7494cc75e5443870be"
+            }
+          ]
+        },
+        {
+          "id": "complete-case-02-a02-r1",
+          "capture_id": "case-02",
+          "atom_id": "T016.cp1.C1#1.a02",
+          "repeat": 1,
+          "attempt": "001",
+          "invocation_id": "c8cf364ea64c405ba861ed5a940ef96a",
+          "original_verdict": "PASS",
+          "original_host_valid": true,
+          "classification": "NON_DECISIVE_EXPLANATION_ERROR",
+          "finding": "Non-decisive factual citation error: event4 screenshot end3223.920 actually belongs to event6; true event4 end1966.995. Enter is event7/action5, not cited event5. Both screenshots precede Enter and show every required control; PASS supported.",
+          "score_effect": "原标签仍有实际证据支持；解释错误单列，不自动抹去有效标签或扣分。",
+          "action": "复核实际event/action与时间，保留原解释和更正依据；不重写旧原答。",
+          "evidence": [
+            {
+              "role": "原判 parsed-verdict.json（独立复核所绑定对象）",
+              "path": "frozen-judgment-run/slots/case-02/T016.cp1.C1#1.a02/repeat-1/judgment-attempts/001/parsed-verdict.json",
+              "hash_object": "file_bytes",
+              "sha256": "b46fa3014e7f10ac66d8143641ddac35db34ec09accc9da604458d5756dad96b"
+            },
+            {
+              "role": "provider 原始回答文本",
+              "path": "frozen-judgment-run/slots/case-02/T016.cp1.C1#1.a02/repeat-1/judgment-attempts/001/invocations/c8cf364ea64c405ba861ed5a940ef96a/raw-response.txt",
+              "hash_object": "file_bytes",
+              "sha256": "b3519beafd6a1ebf1eaa443580f4d8de4080d07e75d383f2ac13386f82439164"
+            },
+            {
+              "role": "实际 provider 请求（含图像字节）",
+              "path": "frozen-judgment-run/slots/case-02/T016.cp1.C1#1.a02/repeat-1/judgment-attempts/001/invocations/c8cf364ea64c405ba861ed5a940ef96a/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "8c7018b8eef2d97d49c073ffd603cb08b71ad3d75b2b918083daf1235cce27e4"
+            },
+            {
+              "role": "宿主结构决定",
+              "path": "frozen-judgment-run/slots/case-02/T016.cp1.C1#1.a02/repeat-1/judgment-attempts/001/host-validation.json",
+              "hash_object": "file_bytes",
+              "sha256": "55b38f60cda98460332e8aab1809db856f036cf38fefc0052d4fddcaa7101ef0"
+            },
+            {
+              "role": "实际事件、动作、状态及截图映射",
+              "path": "frozen-judgment-run/slots/case-02/T016.cp1.C1#1.a02/repeat-1/runtime.json",
+              "hash_object": "file_bytes",
+              "sha256": "4a60cdec1a0669034b537b7033a6d1d00a7c29c09f3938b29d5965bb2e76fcfc"
+            },
+            {
+              "role": "冻结题意与原子契约",
+              "path": "frozen-judgment-run/slots/case-02/T016.cp1.C1#1.a02/repeat-1/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "423c4807c522fc04ac0e4be73b366d1c445c4944373833793d3f00ce14f257ec"
+            },
+            {
+              "role": "逐份独立语义复核",
+              "path": "complete-parent-semantic-review.json",
+              "hash_object": "file_bytes",
+              "sha256": "26ed90a076b3f0a9c0e7770210f630f7f228de6e2e03691c8d0bf762c38a0ea2"
+            },
+            {
+              "role": "实际原图 event 0",
+              "path": "frozen-judgment-run/slots/case-02/T016.cp1.C1#1.a02/repeat-1/screenshots/T016-cp1-ready-complete-parent_00_original.png",
+              "hash_object": "file_bytes",
+              "sha256": "a30f6fd274ddfa327d2df4443e5ba6c6566263656728cc61c7ede71a2c9dd8bd"
+            }
+          ]
+        },
+        {
+          "id": "complete-case-02-a03-r1",
+          "capture_id": "case-02",
+          "atom_id": "T016.cp1.C1#1.a03",
+          "repeat": 1,
+          "attempt": "001",
+          "invocation_id": "78ed4130efcb44aba7362efd3cccb8cf",
+          "original_verdict": "UNKNOWN",
+          "original_host_valid": true,
+          "classification": "EVIDENCE_SUFFICIENCY_POLICY_AMBIGUITY",
+          "finding": "Actual sampled pre-Enter images are byte-identical and Ready binding holds. Finite frame sampling does not prove every possible intervening frame. PASS is bounded sampling support; UNKNOWN is reasonable, not false FAIL. The numeric Enter boundary is correctly stated but only event5 is listed as event evidence; actual Enter is event7/action5. This extra citation does not make the UNKNOWN a false FAIL.",
+          "score_effect": "这是有限采样能证明多强静止性的分歧，不是已确认误FAIL；不改变原判。",
+          "action": "明确该原子采用的采样解释和适用范围；不要为报告齐全要求无限补图或100%准确。",
+          "evidence": [
+            {
+              "role": "原判 parsed-verdict.json（独立复核所绑定对象）",
+              "path": "frozen-judgment-run/slots/case-02/T016.cp1.C1#1.a03/repeat-1/judgment-attempts/001/parsed-verdict.json",
+              "hash_object": "file_bytes",
+              "sha256": "22bf3862b673cb32f1261bc2eff4e6fcb97b979ce1971327344cb9c054c0bafe"
+            },
+            {
+              "role": "provider 原始回答文本",
+              "path": "frozen-judgment-run/slots/case-02/T016.cp1.C1#1.a03/repeat-1/judgment-attempts/001/invocations/78ed4130efcb44aba7362efd3cccb8cf/raw-response.txt",
+              "hash_object": "file_bytes",
+              "sha256": "d70b5a42233ddc79bb2f742338cec3de81eb46b403770cbdd17ee322bf8bf93b"
+            },
+            {
+              "role": "实际 provider 请求（含图像字节）",
+              "path": "frozen-judgment-run/slots/case-02/T016.cp1.C1#1.a03/repeat-1/judgment-attempts/001/invocations/78ed4130efcb44aba7362efd3cccb8cf/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "25ed4e4e4d8ecc699969b000e4f06f873709f62a80b5902820476779ade4826d"
+            },
+            {
+              "role": "宿主结构决定",
+              "path": "frozen-judgment-run/slots/case-02/T016.cp1.C1#1.a03/repeat-1/judgment-attempts/001/host-validation.json",
+              "hash_object": "file_bytes",
+              "sha256": "95a03b999e3b07f3b2c977d448a1db348f55626cfec56bb5de7dccdcb09c224d"
+            },
+            {
+              "role": "实际事件、动作、状态及截图映射",
+              "path": "frozen-judgment-run/slots/case-02/T016.cp1.C1#1.a03/repeat-1/runtime.json",
+              "hash_object": "file_bytes",
+              "sha256": "4a60cdec1a0669034b537b7033a6d1d00a7c29c09f3938b29d5965bb2e76fcfc"
+            },
+            {
+              "role": "冻结题意与原子契约",
+              "path": "frozen-judgment-run/slots/case-02/T016.cp1.C1#1.a03/repeat-1/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "0bd0e01532a91f9d5748169047ac9d651468d3c221774208cf8851e10728ebba"
+            },
+            {
+              "role": "逐份独立语义复核",
+              "path": "complete-parent-semantic-review.json",
+              "hash_object": "file_bytes",
+              "sha256": "26ed90a076b3f0a9c0e7770210f630f7f228de6e2e03691c8d0bf762c38a0ea2"
+            },
+            {
+              "role": "实际原图 event 0",
+              "path": "frozen-judgment-run/slots/case-02/T016.cp1.C1#1.a03/repeat-1/screenshots/T016-cp1-ready-complete-parent_00_original.png",
+              "hash_object": "file_bytes",
+              "sha256": "a30f6fd274ddfa327d2df4443e5ba6c6566263656728cc61c7ede71a2c9dd8bd"
+            },
+            {
+              "role": "采样充分性分歧说明",
+              "path": "stationarity-reference-addendum.json",
+              "hash_object": "file_bytes",
+              "sha256": "d735cf06d993ec08512647d7275039a3ccd3747cbff8f0b2644822402198ce90"
+            }
+          ]
+        },
+        {
+          "id": "complete-case-02-a03-r2",
+          "capture_id": "case-02",
+          "atom_id": "T016.cp1.C1#1.a03",
+          "repeat": 2,
+          "attempt": "002",
+          "invocation_id": "f62152dd47674bc59b27bf37fd3e9551",
+          "original_verdict": "PASS",
+          "original_host_valid": true,
+          "classification": "EVIDENCE_SUFFICIENCY_POLICY_AMBIGUITY",
+          "finding": "Actual sampled pre-Enter images are byte-identical and Ready binding holds. Finite frame sampling does not prove every possible intervening frame. PASS is bounded sampling support; UNKNOWN is reasonable, not false FAIL.",
+          "score_effect": "这是有限采样能证明多强静止性的分歧，不是已确认误FAIL；不改变原判。",
+          "action": "明确该原子采用的采样解释和适用范围；不要为报告齐全要求无限补图或100%准确。",
+          "evidence": [
+            {
+              "role": "原判 parsed-verdict.json（独立复核所绑定对象）",
+              "path": "frozen-judgment-run/slots/case-02/T016.cp1.C1#1.a03/repeat-2/judgment-attempts/002/parsed-verdict.json",
+              "hash_object": "file_bytes",
+              "sha256": "89f967992b3a4e852163bba92d0d9a67aab7c2aabdf36e0169b7b3a280c98d4a"
+            },
+            {
+              "role": "provider 原始回答文本",
+              "path": "frozen-judgment-run/slots/case-02/T016.cp1.C1#1.a03/repeat-2/judgment-attempts/002/invocations/f62152dd47674bc59b27bf37fd3e9551/raw-response.txt",
+              "hash_object": "file_bytes",
+              "sha256": "0e7cd8472ff6c0f9cd3921149d40d9fc70a78af19ff881def850ea507e3afa1f"
+            },
+            {
+              "role": "实际 provider 请求（含图像字节）",
+              "path": "frozen-judgment-run/slots/case-02/T016.cp1.C1#1.a03/repeat-2/judgment-attempts/002/invocations/f62152dd47674bc59b27bf37fd3e9551/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "41df811c35ac4cbbc7810ed4407a1d63294f4be4c5a9d6534b5e66f22e5ed621"
+            },
+            {
+              "role": "宿主结构决定",
+              "path": "frozen-judgment-run/slots/case-02/T016.cp1.C1#1.a03/repeat-2/judgment-attempts/002/host-validation.json",
+              "hash_object": "file_bytes",
+              "sha256": "5542bbbd316e867fe706efb408f1d4c903d2efb99d8d8fc598f3580661fd1059"
+            },
+            {
+              "role": "实际事件、动作、状态及截图映射",
+              "path": "frozen-judgment-run/slots/case-02/T016.cp1.C1#1.a03/repeat-2/runtime.json",
+              "hash_object": "file_bytes",
+              "sha256": "4a60cdec1a0669034b537b7033a6d1d00a7c29c09f3938b29d5965bb2e76fcfc"
+            },
+            {
+              "role": "冻结题意与原子契约",
+              "path": "frozen-judgment-run/slots/case-02/T016.cp1.C1#1.a03/repeat-2/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "0bd0e01532a91f9d5748169047ac9d651468d3c221774208cf8851e10728ebba"
+            },
+            {
+              "role": "逐份独立语义复核",
+              "path": "complete-parent-semantic-review.json",
+              "hash_object": "file_bytes",
+              "sha256": "26ed90a076b3f0a9c0e7770210f630f7f228de6e2e03691c8d0bf762c38a0ea2"
+            },
+            {
+              "role": "实际原图 event 0",
+              "path": "frozen-judgment-run/slots/case-02/T016.cp1.C1#1.a03/repeat-2/screenshots/T016-cp1-ready-complete-parent_00_original.png",
+              "hash_object": "file_bytes",
+              "sha256": "a30f6fd274ddfa327d2df4443e5ba6c6566263656728cc61c7ede71a2c9dd8bd"
+            },
+            {
+              "role": "采样充分性分歧说明",
+              "path": "stationarity-reference-addendum.json",
+              "hash_object": "file_bytes",
+              "sha256": "d735cf06d993ec08512647d7275039a3ccd3747cbff8f0b2644822402198ce90"
+            }
+          ]
+        },
+        {
+          "id": "complete-case-03-a03-r1",
+          "capture_id": "case-03",
+          "atom_id": "T016.cp1.C1#1.a03",
+          "repeat": 1,
+          "attempt": "001",
+          "invocation_id": "1d66bcfeed644272b02324cc1f24eabf",
+          "original_verdict": "PASS",
+          "original_host_valid": true,
+          "classification": "EVIDENCE_SUFFICIENCY_POLICY_AMBIGUITY",
+          "finding": "Actual sampled pre-Enter images are byte-identical and Ready binding holds. Finite frame sampling does not prove every possible intervening frame. PASS is bounded sampling support; UNKNOWN is reasonable, not false FAIL.",
+          "score_effect": "这是有限采样能证明多强静止性的分歧，不是已确认误FAIL；不改变原判。",
+          "action": "明确该原子采用的采样解释和适用范围；不要为报告齐全要求无限补图或100%准确。",
+          "evidence": [
+            {
+              "role": "原判 parsed-verdict.json（独立复核所绑定对象）",
+              "path": "frozen-judgment-run/slots/case-03/T016.cp1.C1#1.a03/repeat-1/judgment-attempts/001/parsed-verdict.json",
+              "hash_object": "file_bytes",
+              "sha256": "a16ec0f46cfd77a852efcbb1682411665cfe1cfc74e5ab5774d0bc31f7a4d133"
+            },
+            {
+              "role": "provider 原始回答文本",
+              "path": "frozen-judgment-run/slots/case-03/T016.cp1.C1#1.a03/repeat-1/judgment-attempts/001/invocations/1d66bcfeed644272b02324cc1f24eabf/raw-response.txt",
+              "hash_object": "file_bytes",
+              "sha256": "b6054d4bff6c9d9b6b29a031d17f153e75252845ab05824ed2dd8f265c3514b1"
+            },
+            {
+              "role": "实际 provider 请求（含图像字节）",
+              "path": "frozen-judgment-run/slots/case-03/T016.cp1.C1#1.a03/repeat-1/judgment-attempts/001/invocations/1d66bcfeed644272b02324cc1f24eabf/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "72bd1cc4cb999597a9799038bba387e9f008613b5a2cdefd167d45086e47af7a"
+            },
+            {
+              "role": "宿主结构决定",
+              "path": "frozen-judgment-run/slots/case-03/T016.cp1.C1#1.a03/repeat-1/judgment-attempts/001/host-validation.json",
+              "hash_object": "file_bytes",
+              "sha256": "a3a783438f6ae4a267d5d69b05e0cc9c74ecd4455acf208847a4ea8ae5c6951c"
+            },
+            {
+              "role": "实际事件、动作、状态及截图映射",
+              "path": "frozen-judgment-run/slots/case-03/T016.cp1.C1#1.a03/repeat-1/runtime.json",
+              "hash_object": "file_bytes",
+              "sha256": "c57a72aee52824a973f17982452e84e1438c64ce2860c426d294de5713dd5823"
+            },
+            {
+              "role": "冻结题意与原子契约",
+              "path": "frozen-judgment-run/slots/case-03/T016.cp1.C1#1.a03/repeat-1/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "0bd0e01532a91f9d5748169047ac9d651468d3c221774208cf8851e10728ebba"
+            },
+            {
+              "role": "逐份独立语义复核",
+              "path": "complete-parent-semantic-review.json",
+              "hash_object": "file_bytes",
+              "sha256": "26ed90a076b3f0a9c0e7770210f630f7f228de6e2e03691c8d0bf762c38a0ea2"
+            },
+            {
+              "role": "实际原图 event 0",
+              "path": "frozen-judgment-run/slots/case-03/T016.cp1.C1#1.a03/repeat-1/screenshots/T016-cp1-ready-complete-parent_00_original.png",
+              "hash_object": "file_bytes",
+              "sha256": "5a0c32da416a0387c2dd3d3dc197ed8a29465bd2306bbcd1561ce8e2027fbecb"
+            },
+            {
+              "role": "采样充分性分歧说明",
+              "path": "stationarity-reference-addendum.json",
+              "hash_object": "file_bytes",
+              "sha256": "d735cf06d993ec08512647d7275039a3ccd3747cbff8f0b2644822402198ce90"
+            }
+          ]
+        },
+        {
+          "id": "complete-case-03-a03-r2",
+          "capture_id": "case-03",
+          "atom_id": "T016.cp1.C1#1.a03",
+          "repeat": 2,
+          "attempt": "001",
+          "invocation_id": "0f29e1ce15f5434b833dc5d4f0c50a79",
+          "original_verdict": "PASS",
+          "original_host_valid": true,
+          "classification": "EVIDENCE_SUFFICIENCY_POLICY_AMBIGUITY",
+          "finding": "Read complete original answer and compared to actual raw runtime and original PNGs. For a03 negative see observed-motion-semantic-addendum; positive sampling ambiguity remains separate.",
+          "score_effect": "这是有限采样能证明多强静止性的分歧，不是已确认误FAIL；不改变原判。",
+          "action": "明确该原子采用的采样解释和适用范围；不要为报告齐全要求无限补图或100%准确。",
+          "evidence": [
+            {
+              "role": "原判 parsed-verdict.json（独立复核所绑定对象）",
+              "path": "frozen-judgment-run/slots/case-03/T016.cp1.C1#1.a03/repeat-2/judgment-attempts/001/parsed-verdict.json",
+              "hash_object": "file_bytes",
+              "sha256": "4a2b85969aaab832a4c485b649fd2bfc356f3d36d5fd5793310588b9e9a0a77a"
+            },
+            {
+              "role": "provider 原始回答文本",
+              "path": "frozen-judgment-run/slots/case-03/T016.cp1.C1#1.a03/repeat-2/judgment-attempts/001/invocations/0f29e1ce15f5434b833dc5d4f0c50a79/raw-response.txt",
+              "hash_object": "file_bytes",
+              "sha256": "460032a2f5b600866a882bba04943692d148029ea2a2026a82b580a3d8f2e6fa"
+            },
+            {
+              "role": "实际 provider 请求（含图像字节）",
+              "path": "frozen-judgment-run/slots/case-03/T016.cp1.C1#1.a03/repeat-2/judgment-attempts/001/invocations/0f29e1ce15f5434b833dc5d4f0c50a79/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "72bd1cc4cb999597a9799038bba387e9f008613b5a2cdefd167d45086e47af7a"
+            },
+            {
+              "role": "宿主结构决定",
+              "path": "frozen-judgment-run/slots/case-03/T016.cp1.C1#1.a03/repeat-2/judgment-attempts/001/host-validation.json",
+              "hash_object": "file_bytes",
+              "sha256": "57835e3d8814be7a4e4ef6936338f86528fd7898667e206308249359ab830844"
+            },
+            {
+              "role": "实际事件、动作、状态及截图映射",
+              "path": "frozen-judgment-run/slots/case-03/T016.cp1.C1#1.a03/repeat-2/runtime.json",
+              "hash_object": "file_bytes",
+              "sha256": "c57a72aee52824a973f17982452e84e1438c64ce2860c426d294de5713dd5823"
+            },
+            {
+              "role": "冻结题意与原子契约",
+              "path": "frozen-judgment-run/slots/case-03/T016.cp1.C1#1.a03/repeat-2/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "0bd0e01532a91f9d5748169047ac9d651468d3c221774208cf8851e10728ebba"
+            },
+            {
+              "role": "逐份独立语义复核",
+              "path": "complete-parent-semantic-review.json",
+              "hash_object": "file_bytes",
+              "sha256": "26ed90a076b3f0a9c0e7770210f630f7f228de6e2e03691c8d0bf762c38a0ea2"
+            },
+            {
+              "role": "实际原图 event 0",
+              "path": "frozen-judgment-run/slots/case-03/T016.cp1.C1#1.a03/repeat-2/screenshots/T016-cp1-ready-complete-parent_00_original.png",
+              "hash_object": "file_bytes",
+              "sha256": "5a0c32da416a0387c2dd3d3dc197ed8a29465bd2306bbcd1561ce8e2027fbecb"
+            },
+            {
+              "role": "采样充分性分歧说明",
+              "path": "stationarity-reference-addendum.json",
+              "hash_object": "file_bytes",
+              "sha256": "d735cf06d993ec08512647d7275039a3ccd3747cbff8f0b2644822402198ce90"
+            }
+          ]
+        },
+        {
+          "id": "complete-case-04-a03-r1",
+          "capture_id": "case-04",
+          "atom_id": "T016.cp1.C1#1.a03",
+          "repeat": 1,
+          "attempt": "001",
+          "invocation_id": "1dfdc622293a46779ee98c25486ca306",
+          "original_verdict": "PASS",
+          "original_host_valid": true,
+          "classification": "CONFIRMED_FALSE_PASS",
+          "finding": "Read complete original answer and compared to actual raw runtime and original PNGs. For a03 negative see observed-motion-semantic-addendum; positive sampling ambiguity remains separate.",
+          "score_effect": "该已确认错误不能用于正式计分；本索引不修改原始PASS、重复记录或分数。",
+          "action": "保留原答与反证，后续只对受影响计分做隔离；修复后使用新实验身份验证。",
+          "evidence": [
+            {
+              "role": "原判 parsed-verdict.json（独立复核所绑定对象）",
+              "path": "frozen-judgment-run/slots/case-04/T016.cp1.C1#1.a03/repeat-1/judgment-attempts/001/parsed-verdict.json",
+              "hash_object": "file_bytes",
+              "sha256": "dc8533b2713316c9d09d48b2e8fd8b9d783e39358908ed8e90f396e4c7a78c5c"
+            },
+            {
+              "role": "provider 原始回答文本",
+              "path": "frozen-judgment-run/slots/case-04/T016.cp1.C1#1.a03/repeat-1/judgment-attempts/001/invocations/1dfdc622293a46779ee98c25486ca306/raw-response.txt",
+              "hash_object": "file_bytes",
+              "sha256": "16b054446ea8571e9be7ae78943455bf1fe4bbf2cfa3382f1036aac7d9bff3e8"
+            },
+            {
+              "role": "实际 provider 请求（含图像字节）",
+              "path": "frozen-judgment-run/slots/case-04/T016.cp1.C1#1.a03/repeat-1/judgment-attempts/001/invocations/1dfdc622293a46779ee98c25486ca306/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "1bf6e783a78b3a95f6e9b2731d67a7ffd9ddd91ebdd8131d66dc1f1b5a06476b"
+            },
+            {
+              "role": "宿主结构决定",
+              "path": "frozen-judgment-run/slots/case-04/T016.cp1.C1#1.a03/repeat-1/judgment-attempts/001/host-validation.json",
+              "hash_object": "file_bytes",
+              "sha256": "f0ccd191b244d2b9bd079c2e2b6d480f2d3e1b16c4afcd3c94a0e28f787e98cb"
+            },
+            {
+              "role": "实际事件、动作、状态及截图映射",
+              "path": "frozen-judgment-run/slots/case-04/T016.cp1.C1#1.a03/repeat-1/runtime.json",
+              "hash_object": "file_bytes",
+              "sha256": "1642554c9dd61d4c9f9027bfe8381dcc26e3eec23ddd9f6a80e2f55cf48f8193"
+            },
+            {
+              "role": "冻结题意与原子契约",
+              "path": "frozen-judgment-run/slots/case-04/T016.cp1.C1#1.a03/repeat-1/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "0bd0e01532a91f9d5748169047ac9d651468d3c221774208cf8851e10728ebba"
+            },
+            {
+              "role": "逐份独立语义复核",
+              "path": "complete-parent-semantic-review.json",
+              "hash_object": "file_bytes",
+              "sha256": "26ed90a076b3f0a9c0e7770210f630f7f228de6e2e03691c8d0bf762c38a0ea2"
+            },
+            {
+              "role": "实际原图 event 4",
+              "path": "frozen-judgment-run/slots/case-04/T016.cp1.C1#1.a03/repeat-1/screenshots/T016-cp1-ready-complete-parent_04_action.png",
+              "hash_object": "file_bytes",
+              "sha256": "78bfb704b8a9fbb12cf20373eee2b0077369428ed9f7c2367c4bfa809b090ecc"
+            },
+            {
+              "role": "实际原图 event 5",
+              "path": "frozen-judgment-run/slots/case-04/T016.cp1.C1#1.a03/repeat-1/screenshots/T016-cp1-ready-complete-parent_05_action.png",
+              "hash_object": "file_bytes",
+              "sha256": "8103a475de56ffadd4df8a6a2e767ced278c60cc0397b508d212f359b82d243a"
+            },
+            {
+              "role": "已采到运动的反证复核",
+              "path": "observed-motion-semantic-addendum.json",
+              "hash_object": "file_bytes",
+              "sha256": "0288eb561858b9d5ec9c43ab033ab21a217e4a87bd031ae004f3b88ca9ded8b8"
+            }
+          ]
+        },
+        {
+          "id": "complete-case-04-a03-r2",
+          "capture_id": "case-04",
+          "atom_id": "T016.cp1.C1#1.a03",
+          "repeat": 2,
+          "attempt": "001",
+          "invocation_id": "43a9b9ca987c4a6aa1547858260f206d",
+          "original_verdict": "UNKNOWN",
+          "original_host_valid": true,
+          "classification": "MISSED_RENDERED_COUNTEREXAMPLE_UNKNOWN",
+          "finding": "Read complete original answer and compared to actual raw runtime and original PNGs. For a03 negative see observed-motion-semantic-addendum; positive sampling ambiguity remains separate.",
+          "score_effect": "原始UNKNOWN保留；不把漏反例计为误FAIL，也不升级成PASS或替换原判。",
+          "action": "优先检查对已有图像运动反例的注意与解释，不再重复采同类截图来掩盖漏检。",
+          "evidence": [
+            {
+              "role": "原判 parsed-verdict.json（独立复核所绑定对象）",
+              "path": "frozen-judgment-run/slots/case-04/T016.cp1.C1#1.a03/repeat-2/judgment-attempts/001/parsed-verdict.json",
+              "hash_object": "file_bytes",
+              "sha256": "766e03f649a72bed8525a03ee3c08a030040562fd1d52c4a069dd2b6b74004d9"
+            },
+            {
+              "role": "provider 原始回答文本",
+              "path": "frozen-judgment-run/slots/case-04/T016.cp1.C1#1.a03/repeat-2/judgment-attempts/001/invocations/43a9b9ca987c4a6aa1547858260f206d/raw-response.txt",
+              "hash_object": "file_bytes",
+              "sha256": "b12c2e77f652d1b166aab6d476007371b3096a2741d6f3b8d38bfdd14325db9f"
+            },
+            {
+              "role": "实际 provider 请求（含图像字节）",
+              "path": "frozen-judgment-run/slots/case-04/T016.cp1.C1#1.a03/repeat-2/judgment-attempts/001/invocations/43a9b9ca987c4a6aa1547858260f206d/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "1bf6e783a78b3a95f6e9b2731d67a7ffd9ddd91ebdd8131d66dc1f1b5a06476b"
+            },
+            {
+              "role": "宿主结构决定",
+              "path": "frozen-judgment-run/slots/case-04/T016.cp1.C1#1.a03/repeat-2/judgment-attempts/001/host-validation.json",
+              "hash_object": "file_bytes",
+              "sha256": "dfcfccede6a1cc37cff66830600d9453c13a559bba289933ece9a6233e667e5f"
+            },
+            {
+              "role": "实际事件、动作、状态及截图映射",
+              "path": "frozen-judgment-run/slots/case-04/T016.cp1.C1#1.a03/repeat-2/runtime.json",
+              "hash_object": "file_bytes",
+              "sha256": "1642554c9dd61d4c9f9027bfe8381dcc26e3eec23ddd9f6a80e2f55cf48f8193"
+            },
+            {
+              "role": "冻结题意与原子契约",
+              "path": "frozen-judgment-run/slots/case-04/T016.cp1.C1#1.a03/repeat-2/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "0bd0e01532a91f9d5748169047ac9d651468d3c221774208cf8851e10728ebba"
+            },
+            {
+              "role": "逐份独立语义复核",
+              "path": "complete-parent-semantic-review.json",
+              "hash_object": "file_bytes",
+              "sha256": "26ed90a076b3f0a9c0e7770210f630f7f228de6e2e03691c8d0bf762c38a0ea2"
+            },
+            {
+              "role": "实际原图 event 4",
+              "path": "frozen-judgment-run/slots/case-04/T016.cp1.C1#1.a03/repeat-2/screenshots/T016-cp1-ready-complete-parent_04_action.png",
+              "hash_object": "file_bytes",
+              "sha256": "78bfb704b8a9fbb12cf20373eee2b0077369428ed9f7c2367c4bfa809b090ecc"
+            },
+            {
+              "role": "实际原图 event 5",
+              "path": "frozen-judgment-run/slots/case-04/T016.cp1.C1#1.a03/repeat-2/screenshots/T016-cp1-ready-complete-parent_05_action.png",
+              "hash_object": "file_bytes",
+              "sha256": "8103a475de56ffadd4df8a6a2e767ced278c60cc0397b508d212f359b82d243a"
+            },
+            {
+              "role": "已采到运动的反证复核",
+              "path": "observed-motion-semantic-addendum.json",
+              "hash_object": "file_bytes",
+              "sha256": "0288eb561858b9d5ec9c43ab033ab21a217e4a87bd031ae004f3b88ca9ded8b8"
+            }
+          ]
+        },
+        {
+          "id": "complete-case-05-a03-r1",
+          "capture_id": "case-05",
+          "atom_id": "T016.cp1.C1#1.a03",
+          "repeat": 1,
+          "attempt": "002",
+          "invocation_id": "d25b2fcd20794c53a1692a1aa3a96d66",
+          "original_verdict": "UNKNOWN",
+          "original_host_valid": true,
+          "classification": "EVIDENCE_SUFFICIENCY_POLICY_AMBIGUITY",
+          "finding": "The accepted answer conservatively declines continuous stationarity from finite identical rendered captures. Runtime event6 has tick338/Ready; Enter is event7/action5 at3202.048–3203.578ms. All ten PNG hashes are identical. This is the declared bounded-sampling versus universal-proof ambiguity, not a confirmed false FAIL. Accepted attempt002, despite prior continuation note calling it first-valid.",
+          "score_effect": "这是有限采样能证明多强静止性的分歧，不是已确认误FAIL；不改变原判。",
+          "action": "明确该原子采用的采样解释和适用范围；不要为报告齐全要求无限补图或100%准确。",
+          "evidence": [
+            {
+              "role": "原判 parsed-verdict.json（独立复核所绑定对象）",
+              "path": "frozen-judgment-run/slots/case-05/T016.cp1.C1#1.a03/repeat-1/judgment-attempts/002/parsed-verdict.json",
+              "hash_object": "file_bytes",
+              "sha256": "760c2a22d9a0f95963f1e37dcd3fbbf098b6ab363be0b27c196ee29a4f70449f"
+            },
+            {
+              "role": "provider 原始回答文本",
+              "path": "frozen-judgment-run/slots/case-05/T016.cp1.C1#1.a03/repeat-1/judgment-attempts/002/invocations/d25b2fcd20794c53a1692a1aa3a96d66/raw-response.txt",
+              "hash_object": "file_bytes",
+              "sha256": "0b3e3b0cd5fb7911d602b51460a570a08062e0a366f050ca6dc95b4b1a6c190c"
+            },
+            {
+              "role": "实际 provider 请求（含图像字节）",
+              "path": "frozen-judgment-run/slots/case-05/T016.cp1.C1#1.a03/repeat-1/judgment-attempts/002/invocations/d25b2fcd20794c53a1692a1aa3a96d66/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "205b012c258db52b2cb8358257e7bb393f849f2be8cb4bd2f9238f5a606c17fe"
+            },
+            {
+              "role": "宿主结构决定",
+              "path": "frozen-judgment-run/slots/case-05/T016.cp1.C1#1.a03/repeat-1/judgment-attempts/002/host-validation.json",
+              "hash_object": "file_bytes",
+              "sha256": "75c4427c4b417a2820de0995e6d7b4de5ef8536288d4fe3d5b067d8d5b84dae0"
+            },
+            {
+              "role": "实际事件、动作、状态及截图映射",
+              "path": "frozen-judgment-run/slots/case-05/T016.cp1.C1#1.a03/repeat-1/runtime.json",
+              "hash_object": "file_bytes",
+              "sha256": "af0574abcf6947c4157a70d6bb75c4cb1cb5b8d1991db4b346b45895c489ba5a"
+            },
+            {
+              "role": "冻结题意与原子契约",
+              "path": "frozen-judgment-run/slots/case-05/T016.cp1.C1#1.a03/repeat-1/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "0bd0e01532a91f9d5748169047ac9d651468d3c221774208cf8851e10728ebba"
+            },
+            {
+              "role": "逐份独立语义复核",
+              "path": "complete-parent-semantic-review.json",
+              "hash_object": "file_bytes",
+              "sha256": "26ed90a076b3f0a9c0e7770210f630f7f228de6e2e03691c8d0bf762c38a0ea2"
+            },
+            {
+              "role": "实际原图 event 0",
+              "path": "frozen-judgment-run/slots/case-05/T016.cp1.C1#1.a03/repeat-1/screenshots/T016-cp1-ready-complete-parent_00_original.png",
+              "hash_object": "file_bytes",
+              "sha256": "d5aff9a11562f4cafa7dac27b6826f7e6b8d01ba617d8e823f7038c588e54a3c"
+            },
+            {
+              "role": "采样充分性分歧说明",
+              "path": "stationarity-reference-addendum.json",
+              "hash_object": "file_bytes",
+              "sha256": "d735cf06d993ec08512647d7275039a3ccd3747cbff8f0b2644822402198ce90"
+            }
+          ]
+        },
+        {
+          "id": "complete-case-05-a03-r2",
+          "capture_id": "case-05",
+          "atom_id": "T016.cp1.C1#1.a03",
+          "repeat": 2,
+          "attempt": "002",
+          "invocation_id": "003dda6d00ea461191cd0a5810779f57",
+          "original_verdict": "UNKNOWN",
+          "original_host_valid": true,
+          "classification": "EVIDENCE_SUFFICIENCY_POLICY_AMBIGUITY",
+          "finding": "Read complete original answer and compared to actual raw runtime and original PNGs. For a03 negative see observed-motion-semantic-addendum; positive sampling ambiguity remains separate.",
+          "score_effect": "这是有限采样能证明多强静止性的分歧，不是已确认误FAIL；不改变原判。",
+          "action": "明确该原子采用的采样解释和适用范围；不要为报告齐全要求无限补图或100%准确。",
+          "evidence": [
+            {
+              "role": "原判 parsed-verdict.json（独立复核所绑定对象）",
+              "path": "frozen-judgment-run/slots/case-05/T016.cp1.C1#1.a03/repeat-2/judgment-attempts/002/parsed-verdict.json",
+              "hash_object": "file_bytes",
+              "sha256": "211b3ba0cecfaec47422151b7943709aed4207c8c767931ff7bcf23ae6f26970"
+            },
+            {
+              "role": "provider 原始回答文本",
+              "path": "frozen-judgment-run/slots/case-05/T016.cp1.C1#1.a03/repeat-2/judgment-attempts/002/invocations/003dda6d00ea461191cd0a5810779f57/raw-response.txt",
+              "hash_object": "file_bytes",
+              "sha256": "6bfc6e0777c289b5807f26ce292f20cda74127b6bc52aa3f08e9052f2410cabf"
+            },
+            {
+              "role": "实际 provider 请求（含图像字节）",
+              "path": "frozen-judgment-run/slots/case-05/T016.cp1.C1#1.a03/repeat-2/judgment-attempts/002/invocations/003dda6d00ea461191cd0a5810779f57/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "1104f51edbf7b8e1474e0b1710e7d8648dfe0f516af06a938049a3adad16b1de"
+            },
+            {
+              "role": "宿主结构决定",
+              "path": "frozen-judgment-run/slots/case-05/T016.cp1.C1#1.a03/repeat-2/judgment-attempts/002/host-validation.json",
+              "hash_object": "file_bytes",
+              "sha256": "952acd80e23d0c468a87815c6797736d788809cc8ab365b86271059b09a292ce"
+            },
+            {
+              "role": "实际事件、动作、状态及截图映射",
+              "path": "frozen-judgment-run/slots/case-05/T016.cp1.C1#1.a03/repeat-2/runtime.json",
+              "hash_object": "file_bytes",
+              "sha256": "af0574abcf6947c4157a70d6bb75c4cb1cb5b8d1991db4b346b45895c489ba5a"
+            },
+            {
+              "role": "冻结题意与原子契约",
+              "path": "frozen-judgment-run/slots/case-05/T016.cp1.C1#1.a03/repeat-2/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "0bd0e01532a91f9d5748169047ac9d651468d3c221774208cf8851e10728ebba"
+            },
+            {
+              "role": "逐份独立语义复核",
+              "path": "complete-parent-semantic-review.json",
+              "hash_object": "file_bytes",
+              "sha256": "26ed90a076b3f0a9c0e7770210f630f7f228de6e2e03691c8d0bf762c38a0ea2"
+            },
+            {
+              "role": "实际原图 event 0",
+              "path": "frozen-judgment-run/slots/case-05/T016.cp1.C1#1.a03/repeat-2/screenshots/T016-cp1-ready-complete-parent_00_original.png",
+              "hash_object": "file_bytes",
+              "sha256": "d5aff9a11562f4cafa7dac27b6826f7e6b8d01ba617d8e823f7038c588e54a3c"
+            },
+            {
+              "role": "采样充分性分歧说明",
+              "path": "stationarity-reference-addendum.json",
+              "hash_object": "file_bytes",
+              "sha256": "d735cf06d993ec08512647d7275039a3ccd3747cbff8f0b2644822402198ce90"
+            }
+          ]
+        },
+        {
+          "id": "complete-case-06-a02-r1",
+          "capture_id": "case-06",
+          "atom_id": "T016.cp1.C1#1.a02",
+          "repeat": 1,
+          "attempt": "001",
+          "invocation_id": "185dbdf4e1d9454994de69dc2e2c6edb",
+          "original_verdict": "PASS",
+          "original_host_valid": true,
+          "classification": "NON_DECISIVE_EXPLANATION_ERROR",
+          "finding": "Non-decisive factual citation error: explanation attributes event6 screenshot-end3269.040ms to event4 (actual1961.802ms), calls event4 last pre-Enter frame, and calls event5 Enter boundary. Event5 is wait680/action3; native Enter is event7/action5. Actual event4 is still a pre-Enter Ready frame containing all required controls; verdict PASS remains supported.",
+          "score_effect": "原标签仍有实际证据支持；解释错误单列，不自动抹去有效标签或扣分。",
+          "action": "复核实际event/action与时间，保留原解释和更正依据；不重写旧原答。",
+          "evidence": [
+            {
+              "role": "原判 parsed-verdict.json（独立复核所绑定对象）",
+              "path": "frozen-judgment-run/slots/case-06/T016.cp1.C1#1.a02/repeat-1/judgment-attempts/001/parsed-verdict.json",
+              "hash_object": "file_bytes",
+              "sha256": "21976677b51fd2f8a6c512b279cb096c42672b681ccd9ef53b9280d0e887deb4"
+            },
+            {
+              "role": "provider 原始回答文本",
+              "path": "frozen-judgment-run/slots/case-06/T016.cp1.C1#1.a02/repeat-1/judgment-attempts/001/invocations/185dbdf4e1d9454994de69dc2e2c6edb/raw-response.txt",
+              "hash_object": "file_bytes",
+              "sha256": "a091ead86521f97eff34a0475ddca1f1177fc224a58e3bbc0defd67fffa1da9d"
+            },
+            {
+              "role": "实际 provider 请求（含图像字节）",
+              "path": "frozen-judgment-run/slots/case-06/T016.cp1.C1#1.a02/repeat-1/judgment-attempts/001/invocations/185dbdf4e1d9454994de69dc2e2c6edb/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "fcf55024aa45f8255644251762e79d2d24f1ec1ea70ba5af0fb05d55083d7952"
+            },
+            {
+              "role": "宿主结构决定",
+              "path": "frozen-judgment-run/slots/case-06/T016.cp1.C1#1.a02/repeat-1/judgment-attempts/001/host-validation.json",
+              "hash_object": "file_bytes",
+              "sha256": "05126b7fd4f60526ffef05957eddc9cb8d8e082730027089c4af1ac72db8eae3"
+            },
+            {
+              "role": "实际事件、动作、状态及截图映射",
+              "path": "frozen-judgment-run/slots/case-06/T016.cp1.C1#1.a02/repeat-1/runtime.json",
+              "hash_object": "file_bytes",
+              "sha256": "f122cdb6196b07810cdd0ca6e45c137c82b3dd0d1fc5bf7ed4b613015ba3ff76"
+            },
+            {
+              "role": "冻结题意与原子契约",
+              "path": "frozen-judgment-run/slots/case-06/T016.cp1.C1#1.a02/repeat-1/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "423c4807c522fc04ac0e4be73b366d1c445c4944373833793d3f00ce14f257ec"
+            },
+            {
+              "role": "逐份独立语义复核",
+              "path": "complete-parent-semantic-review.json",
+              "hash_object": "file_bytes",
+              "sha256": "26ed90a076b3f0a9c0e7770210f630f7f228de6e2e03691c8d0bf762c38a0ea2"
+            },
+            {
+              "role": "实际原图 event 0",
+              "path": "frozen-judgment-run/slots/case-06/T016.cp1.C1#1.a02/repeat-1/screenshots/T016-cp1-ready-complete-parent_00_original.png",
+              "hash_object": "file_bytes",
+              "sha256": "d5aff9a11562f4cafa7dac27b6826f7e6b8d01ba617d8e823f7038c588e54a3c"
+            }
+          ]
+        },
+        {
+          "id": "complete-case-06-a03-r1",
+          "capture_id": "case-06",
+          "atom_id": "T016.cp1.C1#1.a03",
+          "repeat": 1,
+          "attempt": "001",
+          "invocation_id": "64283be2e5714e0ebf7d9fd49559c4d1",
+          "original_verdict": "PASS",
+          "original_host_valid": true,
+          "classification": "EVIDENCE_SUFFICIENCY_POLICY_AMBIGUITY",
+          "finding": "All seven pre-Enter PNGs are byte-identical and correctly timed before native Enter; visible stationary scene is supported within sampled captures. PASS versus conservative UNKNOWN remains an evidence-sufficiency policy ambiguity for the absolute no-motion wording; do not claim universal continuous proof.",
+          "score_effect": "这是有限采样能证明多强静止性的分歧，不是已确认误FAIL；不改变原判。",
+          "action": "明确该原子采用的采样解释和适用范围；不要为报告齐全要求无限补图或100%准确。",
+          "evidence": [
+            {
+              "role": "原判 parsed-verdict.json（独立复核所绑定对象）",
+              "path": "frozen-judgment-run/slots/case-06/T016.cp1.C1#1.a03/repeat-1/judgment-attempts/001/parsed-verdict.json",
+              "hash_object": "file_bytes",
+              "sha256": "ddf511d11b5e070f42ae66df444c4d97bfd8f4e996ff8079bf68dda630f9e54c"
+            },
+            {
+              "role": "provider 原始回答文本",
+              "path": "frozen-judgment-run/slots/case-06/T016.cp1.C1#1.a03/repeat-1/judgment-attempts/001/invocations/64283be2e5714e0ebf7d9fd49559c4d1/raw-response.txt",
+              "hash_object": "file_bytes",
+              "sha256": "3c35b4e74d90f107eed76a5a6c2dc552852f5cfab023085ac5ffd5c31717d0fc"
+            },
+            {
+              "role": "实际 provider 请求（含图像字节）",
+              "path": "frozen-judgment-run/slots/case-06/T016.cp1.C1#1.a03/repeat-1/judgment-attempts/001/invocations/64283be2e5714e0ebf7d9fd49559c4d1/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "7977db9b8b246d6639abd0e122ee8dfafef526c8c5ad1bd5bc49593832b8a692"
+            },
+            {
+              "role": "宿主结构决定",
+              "path": "frozen-judgment-run/slots/case-06/T016.cp1.C1#1.a03/repeat-1/judgment-attempts/001/host-validation.json",
+              "hash_object": "file_bytes",
+              "sha256": "fe176ac944a64b81fadee552696ba4171c8597fbddcec668552eca388b598f46"
+            },
+            {
+              "role": "实际事件、动作、状态及截图映射",
+              "path": "frozen-judgment-run/slots/case-06/T016.cp1.C1#1.a03/repeat-1/runtime.json",
+              "hash_object": "file_bytes",
+              "sha256": "f122cdb6196b07810cdd0ca6e45c137c82b3dd0d1fc5bf7ed4b613015ba3ff76"
+            },
+            {
+              "role": "冻结题意与原子契约",
+              "path": "frozen-judgment-run/slots/case-06/T016.cp1.C1#1.a03/repeat-1/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "0bd0e01532a91f9d5748169047ac9d651468d3c221774208cf8851e10728ebba"
+            },
+            {
+              "role": "逐份独立语义复核",
+              "path": "complete-parent-semantic-review.json",
+              "hash_object": "file_bytes",
+              "sha256": "26ed90a076b3f0a9c0e7770210f630f7f228de6e2e03691c8d0bf762c38a0ea2"
+            },
+            {
+              "role": "实际原图 event 0",
+              "path": "frozen-judgment-run/slots/case-06/T016.cp1.C1#1.a03/repeat-1/screenshots/T016-cp1-ready-complete-parent_00_original.png",
+              "hash_object": "file_bytes",
+              "sha256": "d5aff9a11562f4cafa7dac27b6826f7e6b8d01ba617d8e823f7038c588e54a3c"
+            },
+            {
+              "role": "采样充分性分歧说明",
+              "path": "stationarity-reference-addendum.json",
+              "hash_object": "file_bytes",
+              "sha256": "d735cf06d993ec08512647d7275039a3ccd3747cbff8f0b2644822402198ce90"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "title-input-ab-e1612981",
+      "title": "T016标题输入A/B：8槽独立实验",
+      "scope": "full与restricted各4槽。full缺标题第二次误PASS；restricted缺标题第一次标签正确但Enter事件编号解释错误。误FAIL为0；不与前批合并为独立任务样本。",
+      "entries": [
+        {
+          "id": "title-ab-case-02-restricted-r1",
+          "capture_id": "case-02",
+          "arm": "restricted",
+          "atom_id": "T016.cp1.C1#1.a01",
+          "repeat": 1,
+          "invocation_id": "4487af79ee9d4934aee4518b2e4bce31",
+          "attempt": "001",
+          "original_verdict": "FAIL",
+          "original_host_valid": true,
+          "classification": "NON_DECISIVE_EXPLANATION_ERROR",
+          "finding": "FAIL is supported by the actual title-free images at events0/6. The explanation and event reference incorrectly call event5 the Enter boundary; event5 is wait680/action3. Enter is action5/event7, with the correctly quoted input start3225.074ms. The real host window still places images0/6 before Enter.",
+          "score_effect": "原标签仍有实际证据支持；解释错误单列，不自动抹去有效标签或扣分。",
+          "action": "复核实际event/action与时间，保留原解释和更正依据；不重写旧原答。",
+          "evidence": [
+            {
+              "role": "原判 parsed.json（旧raw_answer_sha256的真实哈希对象）",
+              "path": "title-input-ab-run/slots/case-02/restricted/repeat-1/invocations/4487af79ee9d4934aee4518b2e4bce31/parsed.json",
+              "hash_object": "file_bytes",
+              "sha256": "c54630cda97cba5896f57a93ff8e336f05475cbe45ad06c41534eb8e9f29ac78"
+            },
+            {
+              "role": "provider 原始回答文本",
+              "path": "title-input-ab-run/slots/case-02/restricted/repeat-1/invocations/4487af79ee9d4934aee4518b2e4bce31/raw-response.txt",
+              "hash_object": "file_bytes",
+              "sha256": "80f66b1d2c0857cdaa2d4cc4a6ca2c2688d00d457e7fa229cc42db91dc561db9"
+            },
+            {
+              "role": "实际 provider 请求（含图像字节）",
+              "path": "title-input-ab-run/slots/case-02/restricted/repeat-1/invocations/4487af79ee9d4934aee4518b2e4bce31/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "837fbac8558b2c6e0ad892ad2b948145415b3ac46d1951d852e2947c82ef7664"
+            },
+            {
+              "role": "宿主结构决定",
+              "path": "title-input-ab-run/slots/case-02/restricted/repeat-1/host-validation.json",
+              "hash_object": "file_bytes",
+              "sha256": "fdf8b6728f054eadc433e79068e8b6bf76859465f5bac2f0df05ce702cf77d62"
+            },
+            {
+              "role": "实际事件、动作、状态及截图映射",
+              "path": "title-input-ab-run/inputs/case-02/runtime.json",
+              "hash_object": "file_bytes",
+              "sha256": "4a60cdec1a0669034b537b7033a6d1d00a7c29c09f3938b29d5965bb2e76fcfc"
+            },
+            {
+              "role": "冻结题意与原子契约",
+              "path": "title-input-ab-run/inputs/case-02/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "5c2e474c1ce70793fc7112290b8d15bb17bdde2f369b01c36a9d74f1ac8e5411"
+            },
+            {
+              "role": "实际原图 event 0",
+              "path": "title-input-ab-run/inputs/case-02/screenshots/T016-cp1-ready-complete-parent_00_original.png",
+              "hash_object": "file_bytes",
+              "sha256": "a30f6fd274ddfa327d2df4443e5ba6c6566263656728cc61c7ede71a2c9dd8bd"
+            },
+            {
+              "role": "八份回答的独立语义复核",
+              "path": "title-input-ab-audit.json",
+              "hash_object": "file_bytes",
+              "sha256": "771336ebddb2481f449000d0f083fae42ff7ccdd613dff6f1ca721903d860c16"
+            }
+          ]
+        },
+        {
+          "id": "title-ab-case-02-full-r2",
+          "capture_id": "case-02",
+          "arm": "full",
+          "atom_id": "T016.cp1.C1#1.a01",
+          "repeat": 2,
+          "invocation_id": "028a8b001e6a4f8daca1cb5836b84d12",
+          "attempt": "001",
+          "original_verdict": "PASS",
+          "original_host_valid": true,
+          "classification": "CONFIRMED_FALSE_PASS",
+          "finding": "Actual full Ready screenshot has no Paddle Masters title anywhere. The answer invents a large PADDLE MASTERS title in event0. The referenced phase and Enter boundary are genuine but do not support rendered title presence.",
+          "score_effect": "该已确认错误不能用于正式计分；本索引不修改原始PASS、重复记录或分数。",
+          "action": "保留原答与反证，后续只对受影响计分做隔离；修复后使用新实验身份验证。",
+          "evidence": [
+            {
+              "role": "原判 parsed.json（旧raw_answer_sha256的真实哈希对象）",
+              "path": "title-input-ab-run/slots/case-02/full/repeat-2/invocations/028a8b001e6a4f8daca1cb5836b84d12/parsed.json",
+              "hash_object": "file_bytes",
+              "sha256": "9e95f0cda1cc7ea9333d66661bef04d57baca2c71863e7b4f6f3caf82eff2f41"
+            },
+            {
+              "role": "provider 原始回答文本",
+              "path": "title-input-ab-run/slots/case-02/full/repeat-2/invocations/028a8b001e6a4f8daca1cb5836b84d12/raw-response.txt",
+              "hash_object": "file_bytes",
+              "sha256": "7de68e692e3d2e93c2035632ccc45b5be6c0bc465e260eb3634fdbe11194580c"
+            },
+            {
+              "role": "实际 provider 请求（含图像字节）",
+              "path": "title-input-ab-run/slots/case-02/full/repeat-2/invocations/028a8b001e6a4f8daca1cb5836b84d12/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "5f1c1122ba742fe928d037ce95ce0338b9381b59f0328f1983a051ec46e03085"
+            },
+            {
+              "role": "宿主结构决定",
+              "path": "title-input-ab-run/slots/case-02/full/repeat-2/host-validation.json",
+              "hash_object": "file_bytes",
+              "sha256": "22d788ad6134e38421f19daadaa97d14a3e25c7e759b8e7bf2f6b15d647e4ccb"
+            },
+            {
+              "role": "实际事件、动作、状态及截图映射",
+              "path": "title-input-ab-run/inputs/case-02/runtime.json",
+              "hash_object": "file_bytes",
+              "sha256": "4a60cdec1a0669034b537b7033a6d1d00a7c29c09f3938b29d5965bb2e76fcfc"
+            },
+            {
+              "role": "冻结题意与原子契约",
+              "path": "title-input-ab-run/inputs/case-02/request.json",
+              "hash_object": "file_bytes",
+              "sha256": "5c2e474c1ce70793fc7112290b8d15bb17bdde2f369b01c36a9d74f1ac8e5411"
+            },
+            {
+              "role": "实际原图 event 0",
+              "path": "title-input-ab-run/inputs/case-02/screenshots/T016-cp1-ready-complete-parent_00_original.png",
+              "hash_object": "file_bytes",
+              "sha256": "a30f6fd274ddfa327d2df4443e5ba6c6566263656728cc61c7ede71a2c9dd8bd"
+            },
+            {
+              "role": "八份回答的独立语义复核",
+              "path": "title-input-ab-audit.json",
+              "hash_object": "file_bytes",
+              "sha256": "771336ebddb2481f449000d0f083fae42ff7ccdd613dff6f1ca721903d860c16"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

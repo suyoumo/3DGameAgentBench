@@ -19,6 +19,7 @@ from uuid import uuid4
 
 from app.services.judge_provenance import (InvocationResult, atomic_write_bytes, atomic_write_json,
                                            object_sha256)
+from app.services.judge_request_parameters import generation_parameters
 from app.services.model_json_envelope import parse_model_object
 from app.services.scoring import JudgeUnmeasurable, detect_infra_failure
 
@@ -27,6 +28,18 @@ DEFAULT_BASE_URL = "https://api.deepseek.com"
 MAX_OUTPUT_TOKENS = 4096
 SYSTEM_PROMPT = ("You are a strict evaluation worker. Return exactly one complete JSON object "
                  "matching the supplied schema. Do not include markdown or explanatory text.")
+
+
+def generation_request_parameters(model: str) -> dict:
+    """The existing provider controls, shared by request construction and run identity."""
+    parameters = {"temperature": 0.0,
+                  "max_tokens": int(os.environ.get("JUDGE_MAX_OUTPUT_TOKENS", MAX_OUTPUT_TOKENS)),
+                  "response_format": {"type": "json_object"}, "stream": False}
+    if model.startswith("deepseek") or os.environ.get("JUDGE_DISABLE_THINKING") == "1":
+        parameters["thinking"] = {"type": "disabled"}
+    elif os.environ.get("JUDGE_REASONING_EFFORT"):
+        parameters["reasoning_effort"] = os.environ["JUDGE_REASONING_EFFORT"]
+    return parameters
 
 
 def _write(path: Path, value) -> None:
@@ -134,16 +147,9 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
                        "mime": mime, "sha256": hashlib.sha256(raw).hexdigest()})
         content.append({"type": "image_url", "image_url": {
             "url": f"data:{mime};base64," + base64.b64encode(raw).decode("ascii")}})
-    max_output_tokens = int(os.environ.get("JUDGE_MAX_OUTPUT_TOKENS", MAX_OUTPUT_TOKENS))
     payload = {"model": model,
                "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": content}],
-               "temperature": 0.0, "max_tokens": max_output_tokens,
-               "response_format": {"type": "json_object"}, "stream": False}
-    disable_thinking = os.environ.get("JUDGE_DISABLE_THINKING") == "1"
-    if model.startswith("deepseek") or disable_thinking:
-        payload["thinking"] = {"type": "disabled"}
-    elif os.environ.get("JUDGE_REASONING_EFFORT"):
-        payload["reasoning_effort"] = os.environ["JUDGE_REASONING_EFFORT"]
+               **generation_request_parameters(model)}
     body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     invocation_id = uuid4().hex
     invocation = work / "invocations" / invocation_id
@@ -156,9 +162,10 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
     process = {"schema": "judge-invocation/v1", "invocation_id": invocation_id, "name": name,
                "invocation": str(invocation.relative_to(work)), "transport": transport, "model": model,
                "endpoint_sha256": hashlib.sha256(base_url.encode()).hexdigest(),
-               "reasoning_effort": ("disabled" if model.startswith("deepseek") or disable_thinking
-                                      else os.environ.get("JUDGE_REASONING_EFFORT", "not_applicable")),
-               "temperature": 0.0, "max_output_tokens": max_output_tokens,
+               "reasoning_effort": ("disabled" if payload.get("thinking") == {"type": "disabled"}
+                                      else payload.get("reasoning_effort", "not_applicable")),
+               "temperature": payload["temperature"], "max_output_tokens": payload["max_tokens"],
+               "request_parameters": generation_parameters(payload, source="api_request"),
                "status": "running", "started_at": started,
                "request_sha256": hashlib.sha256(body).hexdigest(),
                "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(), "images": images}

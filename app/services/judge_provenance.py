@@ -8,6 +8,7 @@ from pathlib import Path
 import tempfile
 
 from app.services.model_json_envelope import parse_model_object
+from app.services.judge_request_parameters import generation_parameters
 
 
 def sha256(raw: bytes) -> str:
@@ -85,6 +86,9 @@ def verify_invocation(path, *, require_completed=True):
     _require(payload.get("model") == process.get("model"), "request model mismatch")
     _require(payload.get("temperature") == process.get("temperature") and
              payload.get("max_tokens") == process.get("max_output_tokens"), "request generation settings mismatch")
+    if "request_parameters" in process:
+        _require(process["request_parameters"] == generation_parameters(payload, source="api_request"),
+                 "request parameter record mismatch")
     effort = ("disabled" if payload.get("thinking") == {"type": "disabled"}
               else payload.get("reasoning_effort", "not_applicable"))
     _require(effort == process.get("reasoning_effort"), "request reasoning settings mismatch")

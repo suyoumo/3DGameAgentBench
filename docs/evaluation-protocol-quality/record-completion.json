@@ -1,0 +1,239 @@
+{
+  "schema": "evaluation-record-completion/v1",
+  "date": "2026-11-09",
+  "branch": "codex/evaluation-usage-receipts",
+  "base_commit": "452ca3d29ff7171ae709448fbc50150c9e69385e",
+  "new_remote_calls": 0,
+  "changes": [
+    "API generation parameters recorded from actual payload and bound to run identity",
+    "Codex CLI JSONL usage, separate stderr, immutable local invocation receipts",
+    "Optional external-agent receipt bound to invocation, prompt and exact verdict bytes",
+    "Configured CLI parameters distinguished from unobserved HTTP parameters",
+    "Optional agent metadata excluded from strict repeat identity; dispatched configuration still checked",
+    "Browser capture processes excluded from judge usage and latency",
+    "Static report with preserved visual findings and hash-checked evidence links"
+  ],
+  "parameter_example": {
+    "scope": "90 retained Step-5 requests, not provider defaults",
+    "temperature": {
+      "status": "sent",
+      "value": 0.0
+    },
+    "top_p": {
+      "status": "not_sent",
+      "value": null
+    },
+    "top_k": {
+      "status": "not_sent",
+      "value": null
+    },
+    "max_output_tokens": {
+      "status": "sent",
+      "request_field": "max_tokens",
+      "value": 32768
+    }
+  },
+  "offline_acceptance": {
+    "schema": "record-completion-final-audit/v1",
+    "generated_at": "2026-11-09T06:58:17.803886+00:00",
+    "new_remote_calls": 0,
+    "browser_opened": false,
+    "accuracy_certified": false,
+    "evaluator_code_sha256": "7b8afa537dff5dc4dd9725ff29b5a7496662995fe646c9fe226d854941fd991a",
+    "recording_code_sha256": {
+      "app/services/evaluation_record.py": "0091857d69f1fa96a02e4527978182659ea9b3458a71d7be82d26b9c34e39a25",
+      "app/services/evaluation_record_report.py": "d333e844273ff7634615bae5bbde7f9c7f7719e9eb8cb3f37ad4151b38206d1d",
+      "app/services/local_judge_record.py": "8ab6c5c73ee44a5f312aa88d13db1e89c76a1867d81a2b2ea04e12b75f996037",
+      "app/services/judge_request_parameters.py": "76f9a81ee36c0e372ddb74d72cb843cf5ce184c69cb5b25c353296e144e31bb9",
+      "app/services/evidence_contract.py": "91d2fb1e8fffbfeee2c44b940d99e5ef052614a37a5c54d3bdaff52d4c201191",
+      "app/services/scene_harness.py": "c19790747ace6dc5b27280e293480248a6fb0f9052a00a76184715b4a3c90930",
+      "app/services/judge_provenance.py": "d7058df25c1b537d24a8073b8a9ef49de30d12f7e396c2a6ee3cde477bf24607"
+    },
+    "experiments": {
+      "t003-negative": {
+        "all_recorded": {
+          "calls": 2,
+          "statuses": {
+            "completed": 2
+          },
+          "requested_models": [
+            "step-5-preview"
+          ],
+          "actual_models": [
+            "step-5-preview"
+          ],
+          "actual_model_unavailable_calls": 0,
+          "model_mismatch_calls": 0,
+          "tokens": {
+            "prompt_tokens": {
+              "known": 93924,
+              "reported_calls": 2,
+              "unavailable_calls": 0
+            },
+            "completion_tokens": {
+              "known": 2807,
+              "reported_calls": 2,
+              "unavailable_calls": 0
+            },
+            "total_tokens": {
+              "known": 96731,
+              "reported_calls": 2,
+              "unavailable_calls": 0
+            }
+          },
+          "tokens_complete": true,
+          "timing": {
+            "call_seconds_sum": 55.712571144104004,
+            "duration_unavailable_calls": 0,
+            "recorded_call_span_seconds": 55.7647340297699,
+            "span_unavailable_calls": 0
+          }
+        },
+        "record_issues": [],
+        "matches_prior_all_recorded": true,
+        "request_parameters_checked": 2,
+        "local_file_links_checked": 12
+      },
+      "complete-parent": {
+        "all_recorded": {
+          "calls": 80,
+          "statuses": {
+            "completed": 77,
+            "failed": 3
+          },
+          "requested_models": [
+            "step-5-preview"
+          ],
+          "actual_models": [
+            "step-5-preview"
+          ],
+          "actual_model_unavailable_calls": 3,
+          "model_mismatch_calls": 0,
+          "tokens": {
+            "prompt_tokens": {
+              "known": 4568997,
+              "reported_calls": 77,
+              "unavailable_calls": 3
+            },
+            "completion_tokens": {
+              "known": 605408,
+              "reported_calls": 77,
+              "unavailable_calls": 3
+            },
+            "total_tokens": {
+              "known": 5174405,
+              "reported_calls": 77,
+              "unavailable_calls": 3
+            }
+          },
+          "tokens_complete": false,
+          "timing": {
+            "call_seconds_sum": 7962.3579704761505,
+            "duration_unavailable_calls": 0,
+            "recorded_call_span_seconds": 4417.5182321071625,
+            "span_unavailable_calls": 0
+          }
+        },
+        "record_issues": [],
+        "matches_prior_all_recorded": true,
+        "request_parameters_checked": 80,
+        "local_file_links_checked": 861
+      },
+      "title-ab": {
+        "all_recorded": {
+          "calls": 8,
+          "statuses": {
+            "completed": 8
+          },
+          "requested_models": [
+            "step-5-preview"
+          ],
+          "actual_models": [
+            "step-5-preview"
+          ],
+          "actual_model_unavailable_calls": 0,
+          "model_mismatch_calls": 0,
+          "tokens": {
+            "prompt_tokens": {
+              "known": 322972,
+              "reported_calls": 8,
+              "unavailable_calls": 0
+            },
+            "completion_tokens": {
+              "known": 34291,
+              "reported_calls": 8,
+              "unavailable_calls": 0
+            },
+            "total_tokens": {
+              "known": 357263,
+              "reported_calls": 8,
+              "unavailable_calls": 0
+            }
+          },
+          "tokens_complete": true,
+          "timing": {
+            "call_seconds_sum": 382.06368613243103,
+            "duration_unavailable_calls": 0,
+            "recorded_call_span_seconds": 211.8159499168396,
+            "span_unavailable_calls": 0
+          }
+        },
+        "record_issues": [],
+        "matches_prior_all_recorded": true,
+        "request_parameters_checked": 8,
+        "local_file_links_checked": 222
+      }
+    },
+    "source_files_checked": 876,
+    "source_files_unchanged": true,
+    "previous_806_hashes_still_match": true,
+    "review_file_references": {
+      "verified": 150
+    },
+    "review_entries": 17,
+    "review_classification_counts": {
+      "complete-parent-9d983040": {
+        "NON_DECISIVE_EXPLANATION_ERROR": 3,
+        "EVIDENCE_SUFFICIENCY_POLICY_AMBIGUITY": 9,
+        "CONFIRMED_FALSE_PASS": 2,
+        "MISSED_RENDERED_COUNTEREXAMPLE_UNKNOWN": 1
+      },
+      "title-input-ab-e1612981": {
+        "NON_DECISIVE_EXPLANATION_ERROR": 1,
+        "CONFIRMED_FALSE_PASS": 1
+      }
+    },
+    "review_index_sha256": "6998eca716375c450502baa842592de521e0c4bc0e5f21b50d70a4c4cb5000fb"
+  },
+  "audit_bundle_reference": {
+    "root": "user-supplied evaluation evidence bundle",
+    "path": "record-review-entry-20261109-final/verification.json",
+    "sha256": "a529c92b60f7b7442a80a1408d82c63928644345253704d18da19e02c2d3ec70"
+  },
+  "engineering_validation": {
+    "final_root_tests": {
+      "command": ".venv/bin/python -m pytest tests -q",
+      "exit_code": 0,
+      "passed": 3358,
+      "subtests_passed": 31,
+      "warnings": 2,
+      "seconds": 188.83,
+      "log_sha256": "c835c1fc5739818d7cdfde7aecac4b67f560e26fc920a8f7532273f84a186bad"
+    },
+    "local_cli": "real local subprocess with structured fixture events; no remote model",
+    "external_agent": "local producer with bound/missing/invalid receipts, timeout and cancellation",
+    "new_online_cli_or_external_agent_validation": false,
+    "browser_visual_check": false,
+    "method_html_static_check": {
+      "local_links": 48,
+      "inline_scripts_syntax_checked": 1
+    }
+  },
+  "limits": [
+    "Three historical network failures still have unknown usage and actual model",
+    "CLI actual model is unknown when structured output does not provide it",
+    "External-agent usage/model/parameters remain self-reported",
+    "Existing visual errors and sampling-policy disagreements are retained; no new accuracy claim",
+    "No scoring threshold or release gate added"
+  ]
+}

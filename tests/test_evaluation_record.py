@@ -108,6 +108,7 @@ def test_parallel_call_sum_is_not_wall_time_and_legacy_missing_is_explicit(tmp_p
     assert totals["timing"]["call_seconds_sum"] == 20
     assert totals["timing"]["recorded_call_span_seconds"] == 10
     assert totals["tokens"]["total_tokens"]["known"] is None
+    assert all(call["duration_scope"] == "legacy_unspecified" for call in report["calls"])
     assert totals["tokens"]["total_tokens"]["unavailable_calls"] == 2
     assert totals["actual_models"] == []
     assert all(c["integrity"] == "legacy_unverified" for c in report["calls"])

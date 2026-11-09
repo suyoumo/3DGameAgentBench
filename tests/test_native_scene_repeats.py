@@ -1,5 +1,6 @@
 """Independent ordinary-entry judgments, repairs and publication boundaries."""
 import asyncio
+import hashlib
 import json
 import shutil
 import threading
@@ -105,6 +106,74 @@ def test_different_actual_judge_models_cannot_form_repeat_pair(captured, tmp_pat
             **options, recovery_from=old, destination=tmp_path / "new", model_call=model))
     assert len(calls) == 2
     assert not list((tmp_path / "new").glob("*/result.json"))
+
+
+@pytest.mark.parametrize("receipt_kind", ["invalid", "parameters_unknown", "parameters_reported", "different_model"])
+def test_optional_external_metadata_cannot_break_an_identical_repeat_pair(captured, tmp_path, receipt_kind):
+    from app.services.local_judge_record import LocalJudgeRecord
+    from app.services.evaluation_record import summarize_evaluation
+
+    old, options = captured
+    calls = []
+
+    async def model(work, prompt, name, *args):
+        calls.append(name)
+        result = reply(options)
+        answer = json.dumps(result).encode()
+        write_json(work / "judgment-request.json", {"model": "glm-5.3", "prompt": prompt})
+        record = LocalJudgeRecord(work, name, "glm-5.3", prompt,
+                                  transport="zcode-agent-glm-5.3", parameters=None)
+        receipt = None
+        if len(calls) == 2:
+            receipt = json.dumps({
+                "schema": "external-judge-receipt/v1", "invocation_id": record.invocation_id,
+                "prompt_sha256": record.request["prompt_sha256"],
+                "verdict_sha256": hashlib.sha256(answer).hexdigest(),
+                "actual_model": "other-reported-model" if receipt_kind == "different_model" else "glm-5.3",
+                "request_parameters": {"top_k": 40} if receipt_kind == "parameters_reported" else None,
+            }).encode()
+            if receipt_kind == "invalid":
+                receipt = b"invalid receipt"
+        record.finish("completed", answer=answer, external_receipt=receipt)
+        return result
+
+    destination = tmp_path / "new"
+    rows, evidence = asyncio.run(evaluate_scenes(
+        **options, recovery_from=old, destination=destination, model_call=model))
+    assert len(calls) == evidence["independent_judgments"] == 2
+    assert rows[0]["scene_status"] == "PASS" and rows[0]["judgments_completed"]
+    assert evidence["formal_ranking"] is False
+    report = summarize_evaluation(destination, verify=True)
+    local_calls = [call for call in report["calls"] if call["integrity"] == "record_verified"]
+    assert len(local_calls) == 2
+    assert {call["actual_model"] for call in local_calls} == {
+        None, "other-reported-model" if receipt_kind == "different_model" else
+        None if receipt_kind == "invalid" else "glm-5.3"}
+
+
+@pytest.mark.parametrize("drift", ["model", "parameters", "endpoint"])
+def test_local_dispatched_configuration_drift_still_rejects_repeat_pair(captured, tmp_path, drift):
+    from app.services.local_judge_record import LocalJudgeRecord
+
+    old, options = captured
+    calls = []
+
+    async def model(work, prompt, name, *args):
+        calls.append(name)
+        second = len(calls) == 2
+        requested = "different" if second and drift == "model" else "requested"
+        parameters = {"reasoning_effort": "high" if second and drift == "parameters" else "medium"}
+        endpoint = "b" * 64 if second and drift == "endpoint" else "a" * 64
+        write_json(work / "judgment-request.json", {"model": requested, "prompt": prompt})
+        record = LocalJudgeRecord(work, name, requested, prompt, transport="codex-cli",
+                                  parameters=parameters, endpoint_sha256=endpoint)
+        record.finish("completed", answer=json.dumps(reply(options)).encode())
+        return reply(options)
+
+    with pytest.raises(InvalidAttempt, match="judge identity"):
+        asyncio.run(evaluate_scenes(
+            **options, recovery_from=old, destination=tmp_path / "new", model_call=model))
+    assert len(calls) == 2
 
 
 @pytest.mark.parametrize("interrupt_slot", [1, 2])
