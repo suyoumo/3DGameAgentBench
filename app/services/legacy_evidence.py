@@ -134,7 +134,13 @@ def import_legacy_evidence(document: dict, source_result_sha256: str) -> dict:
                    or (inputs.get("spec") or {}).get("sha256"))
     plan_sha256 = document.get("plan_sha256") or (inputs.get("capture_plan") or {}).get("sha256")
     runtime_sha256 = document.get("runtime_sha256") or (inputs.get("native_input") or {}).get("sha256")
-    judge_model = document.get("judge_model") or document.get("model") or document.get("judge")
+    source_document_schema = document.get("schema") or document.get("schema_version")
+    source_candidate_model = None
+    model = document.get("model")
+    if source_document_schema == "game-judge-parent-results/v1" and isinstance(document.get("parents"), list):
+        # In this parent-review schema, model identifies the evaluated candidate.
+        source_candidate_model, model = model, None
+    judge_model = document.get("judge_model") or model or document.get("judge")
     gaps = []
     for label, value in (("spec_sha256", spec_sha256), ("source_sha256", source_hashes),
                          ("plan_sha256", plan_sha256),
@@ -147,7 +153,7 @@ def import_legacy_evidence(document: dict, source_result_sha256: str) -> dict:
         "schema": LEGACY_SCHEMA,
         "source_result_sha256": source_result_sha256,
         "source_protocol": source_protocol,
-        "source_document_schema": document.get("schema") or document.get("schema_version"),
+        "source_document_schema": source_document_schema,
         "source_spec_sha256": spec_sha256,
         "source_sha256": source_hashes,
         "source_manifest_sha256": (inputs.get("source_manifest") or {}).get("sha256"),
@@ -163,6 +169,8 @@ def import_legacy_evidence(document: dict, source_result_sha256: str) -> dict:
         "provenance_gaps": gaps,
         "parents": parents,
     }
+    if source_candidate_model:
+        bundle["source_candidate_model"] = source_candidate_model
     if isinstance(document.get("rubric_quality"), dict):
         bundle["rubric_quality"] = document["rubric_quality"]
     validate_legacy_bundle(bundle)

@@ -42,11 +42,59 @@ def test_functional_parent_review_maps_unverifiable_to_unknown():
     assert bundle["parents"][0]["hints"][0]["source_evidence_method"] == "scope_undefined"
 
 
+@pytest.mark.parametrize("schema_field", ["schema", "schema_version"])
+@pytest.mark.parametrize("judge_fields,expected_judge", [
+    ({}, None),
+    ({"judge": "reviewer-test"}, "reviewer-test"),
+    ({"judge_model": "reviewer-test", "judge": "other-reviewer"}, "reviewer-test"),
+])
+def test_game_parent_review_keeps_candidate_separate_from_judge(schema_field, judge_fields, expected_judge):
+    document = {
+        schema_field: "game-judge-parent-results/v1", "model": "opus5.5",
+        "protocol_version": "functional-judge/v1", **judge_fields,
+        "parents": [{"parent_id": "U005.cp6.r3", "status": "FAIL", "reason": "tool intersects arm"}],
+    }
+    original = copy.deepcopy(document)
+    bundle = import_legacy_evidence(document, "f" * 64)
+    assert bundle["judge_model"] == expected_judge
+    assert bundle["source_candidate_model"] == "opus5.5"
+    assert ("judge_model" in bundle["provenance_gaps"]) == (expected_judge is None)
+    assert bundle["reasoning_effort"] is None
+    assert "reasoning_effort" in bundle["provenance_gaps"]
+    assert bundle["parents"][0]["original_verdict"] == "FAIL"
+    assert bundle["admission_status"] == "diagnostic"
+    assert document == original
+
+
+@pytest.mark.parametrize("schema,rows_key", [
+    ("task-functional-review/v1", "parents"),
+    ("game-judge-parent-results/v2", "parents"),
+    ("game-judge-parent-results/v1", "results"),
+])
+def test_other_historical_shapes_keep_the_existing_model_fallback(schema, rows_key):
+    document = {"schema": schema, "model": "historical-model",
+                rows_key: [{"parent_id": "r1", "status": "PASS"}]}
+    bundle = import_legacy_evidence(document, "f" * 64)
+    assert bundle["judge_model"] == "historical-model"
+    assert "judge_model" not in bundle["provenance_gaps"]
+    assert "source_candidate_model" not in bundle
+
+
+def test_source_state_parent_review_candidate_does_not_fill_missing_judge():
+    document = {"schema": "task-source-state-functional-review/v1", "candidate": "opus5.5",
+                "parents": [{"parent_id": "U007.cp6.r1", "status": "UNKNOWN"}]}
+    bundle = import_legacy_evidence(document, "f" * 64)
+    assert bundle["judge_model"] is None
+    assert "judge_model" in bundle["provenance_gaps"]
+    assert bundle["parents"][0]["original_verdict"] == "UNKNOWN"
+
+
 def test_golden_candidate_atoms_keep_original_how_and_quality_findings():
     document = {
         "key": "U008", "checkpoint": 3, "judge": "glm5.3-meth-v1",
         "rubric_quality": {"weak_atoms": [{"id": "r1.a1", "issue": "threshold missing"}]},
         "candidates": {"A": {
+            "model": "candidate-test",
             "atoms": [{"id": "r1.a1", "verdict": "PASS", "evidence": "constant", "how": "code"},
                       {"id": "r1.a2", "verdict": "FAIL", "evidence": "runtime counterexample", "how": "both"}],
             "criteria": [{"id": "U008.cp3.r1", "verdict": "FAIL", "evidence": "runtime counterexample"}],
@@ -55,6 +103,7 @@ def test_golden_candidate_atoms_keep_original_how_and_quality_findings():
     }
     bundle = import_legacy_evidence(document, "0" * 64)
     assert bundle["source_protocol"] == "legacy-review/v1"
+    assert bundle["judge_model"] == "glm5.3-meth-v1"
     assert bundle["task_key"] == "U008" and bundle["checkpoint"] == 3
     parent = bundle["parents"][0]
     assert parent["candidate_id"] == "A"
