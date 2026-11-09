@@ -31,13 +31,22 @@ def scope_atomic_judgment_material(material, scenario_id, atom_id, case_id):
             "actions remain unchanged. Use their original indices. The archived plan "
             "is unchanged; only its requested atomic_checks are projected for this call."),
     }
+    specification = result.get("request.json", {}).get("rubric_specification", {})
+    atoms = [atom for parent in specification.get("detailed_rubrics", {}).get("rubrics", [])
+             for atom in parent.get("atoms", []) if atom.get("id") == atom_id]
+    if len(atoms) == 1:
+        result["judgment_atomic_scope"].update(
+            atom_snapshot=deepcopy(atoms[0]), atom_snapshot_sha256=_judgment_material_digest(atoms[0]),
+            snapshot_notice="Judge this exact atom_snapshot and case_id. It is a verbatim copy of the "
+            "same atom in the complete specification, not a revised contract. Nearby atoms are context; "
+            "do not substitute their triggers, leg numbers, or expected outcomes.")
     return result
 
 
 def project_single_image_material(material):
     """Hide implementation cues only for one native, non-temporal image check."""
     if any(key in material for key in (
-            "evidence_projection", "runtime_value_pool", "runtime_sample_tables", "runtime_row_tables")):
+            "evidence_projection", "runtime_value_pool", "runtime_sample_tables", "runtime_row_tables", "runtime_observation_blocks")):
         return material
     request = material.get("request.json") or {}
     specification = request.get("rubric_specification") or {}
@@ -119,6 +128,66 @@ def project_single_image_material(material):
             "Material hashes identify this function's input/output before this notice and later lossless "
             "transport encoding; they do not replace the full archived evidence identity."),
     }
+    return result
+
+
+def _judgment_material_digest(value):
+    return hashlib.sha256(json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def project_native_evidence_material(material):
+    """Withhold implementation only when all declared evidence is native observations."""
+    if any(key in material for key in ('evidence_projection', 'runtime_value_pool',
+                                      'runtime_sample_tables', 'runtime_row_tables', 'runtime_observation_blocks')):
+        return material
+    request, plan = material.get('request.json') or {}, material.get('plan.json') or {}
+    scenarios, runtime = plan.get('scenarios', []), material.get('runtime.json', [])
+    if len(scenarios) != 1 or len(runtime) != 1:
+        return material
+    scenario, row = scenarios[0], runtime[0]
+    checks = scenario.get('atomic_checks', [])
+    if (len(checks) != 1 or row.get('id') != scenario.get('id') or plan.get('insertions')
+            or material.get('interventions.json') or request.get('atomic_plugin')
+            or scenario.get('depends_on') or row.get('depends_on') or scenario.get('missing_reason')
+            or scenario.get('prepare_js') != 'null' or checks[0].get('action_response') is not None
+            or any(row.get(key) for key in ('plugin_preparation', 'plugin_epoch_allocations', 'errors',
+                                           'error_events', 'console_errors', 'acquisition_failure'))):
+        return material
+    preparation = row.get('preparation') or {}
+    if preparation.get('validated') is not True or preparation.get('expression') != 'null':
+        return material
+    atoms = [atom for parent in request.get('rubric_specification', {}).get('detailed_rubrics', {}).get('rubrics', [])
+             for atom in parent.get('atoms', []) if atom.get('id') == checks[0].get('atom_id')]
+    if len(atoms) != 1:
+        return material
+    contract = atoms[0].get('contract') or {}
+    groups = [contract.get('evidence') or []] + (contract.get('evidence_any_of') or [])
+    if (not any(groups) or any(not isinstance(group, list) for group in groups)
+            or any(not isinstance(entry, dict) or entry.get('kind') not in {'image', 'state', 'event'}
+                   for group in groups for entry in group)):
+        return material
+    removed = [key for key in ('source_files', 'source_line_references', 'source_projections') if key in material]
+    if not removed:
+        return material
+    result = deepcopy({key: value for key, value in material.items() if key not in removed})
+    for entry in result.get('source_inventory', {}).get('files', {}).values():
+        if 'source_text_supplied' in entry:
+            if entry['source_text_supplied']:
+                entry['omission'] = 'native_evidence_transport'
+            entry['source_text_supplied'] = False
+    result['evidence_projection'] = {
+        'schema': 'single-native-evidence-source-transport/v1', 'atom_id': checks[0]['atom_id'],
+        'case_id': checks[0].get('case_id'), 'removed_fields': removed,
+        'input_material_sha256': _judgment_material_digest(material), 'projected_material_sha256': _judgment_material_digest(result),
+        'notice': 'Only implementation source text and its display line/projection tables are withheld. '
+            'The selected contract and every alternative require only image/state/event observations, '
+            'not code evidence. Full source remains archived with inventory/hashes; those are identity '
+            'metadata, not supplied code. The complete task/specification/plan, original event states, '
+            'samples, images, actions, input edges, capture bounds and errors are unchanged. Judge '
+            'the exact atom_snapshot using actual native observations. Never infer a missing observation '
+            'from source labels or constants. This transport projection neither relaxes the contract '
+            'nor asserts evidence sufficiency; retain UNKNOWN for its actual unresolved gaps.'}
     return result
 
 
@@ -379,15 +448,108 @@ def _compact_runtime_rows(material):
     return candidate if len(serialized(candidate)) < len(serialized(material)) else material
 
 
+def _compact_readable_runtime(material):
+    """Store consecutive equal-shape sample/check rows in directly labelled blocks."""
+    if not material.get('runtime.json') or any(key in material for key in (
+            'runtime_value_pool', 'runtime_sample_tables', 'runtime_row_tables', 'runtime_observation_blocks')):
+        return material
+    serialized = lambda value: json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+    keys = set()
+    def collect_keys(value):
+        if isinstance(value, dict):
+            keys.update(value)
+            for child in value.values():
+                collect_keys(child)
+        elif isinstance(value, list):
+            for child in value:
+                collect_keys(child)
+    collect_keys(material['runtime.json'])
+    reference_key = '$arena_observation_blocks'
+    while reference_key in keys:
+        reference_key += '_'
+    def flatten(value, path=()):
+        if isinstance(value, dict) and value:
+            return [entry for key, child in value.items() for entry in flatten(child, (*path, key))]
+        return [(path, value)]
+    def restore(entries):
+        result = {}
+        for path, value in entries:
+            if not path:
+                return value
+            current = result
+            for key in path[:-1]:
+                current = current.setdefault(key, {})
+            current[path[-1]] = value
+        return result
+    tables = []
+    def encode(rows):
+        if not rows or not all(isinstance(row, dict) for row in rows):
+            return rows
+        blocks = []
+        for row_index, row in enumerate(rows):
+            entries = flatten(row)
+            paths, values = tuple(path for path, _ in entries), dict(entries)
+            if not blocks or blocks[-1]['paths'] != paths or len(blocks[-1]['rows']) >= 64:
+                blocks.append({'first_row': row_index, 'paths': paths, 'fixed': dict(entries), 'rows': []})
+            block = blocks[-1]
+            for path in list(block['fixed']):
+                if serialized(block['fixed'][path]) != serialized(values[path]):
+                    del block['fixed'][path]
+            block['rows'].append(values)
+        encoded = []
+        for block in blocks:
+            columns = [path for path in block['paths'] if path not in block['fixed']]
+            encoded.append({'rows_inclusive': [block['first_row'], block['first_row'] + len(block['rows']) - 1],
+                            'field_order': [list(path) for path in block['paths']],
+                            'fixed': restore(list(block['fixed'].items())),
+                            'columns': [list(path) for path in columns],
+                            'rows': [[values[path] for path in columns] for values in block['rows']]})
+        table = {'row_count': len(rows), 'blocks': encoded}
+        replacement = {reference_key: len(tables)}
+        if len(serialized(table)) + len(serialized(replacement)) >= len(serialized(rows)):
+            return rows
+        tables.append(table)
+        return replacement
+    runtime = deepcopy(material['runtime.json'])
+    for row in runtime:
+        if isinstance(row.get('samples'), list):
+            row['samples'] = encode(row['samples'])
+        for action in row.get('actions', []):
+            wait = action.get('condition_wait')
+            if isinstance(wait, dict) and isinstance(wait.get('checks'), list):
+                wait['checks'] = encode(wait['checks'])
+    if not tables:
+        return material
+    candidate = {**material, 'runtime.json': runtime, 'runtime_observation_blocks': {
+        'encoding': 'literal_numeric_rows_with_fixed_fields_v1', 'reference_key': reference_key,
+        'tables': tables, 'instructions': 'Only samples and condition_wait.checks are tabled. All events, '
+        'event.state, event.capture, input edges and screenshot paths remain directly readable. '
+        'Each block declares its original inclusive row-index range. fixed contains exact fields '
+        'common to every row in that range; columns lists literal nested key paths for the changing '
+        'values. rows[k] holds direct JSON values for original index rows_inclusive[0]+k. No value '
+        'dictionary, numeric prefix/suffix, row-schema stream or interpolation is used. Reconstruct '
+        'field_order paths from fixed and that one row. Arrays and empty objects are literal leaves. '
+        'Missing/null, numeric types/precision, timestamps and every observation are preserved. '
+        'Read event states directly first; only inspect the indexed sample blocks needed by the '
+        'contract. Preserve its complete observation window and throughout obligations; event-only '
+        'reading never establishes continuous coverage. Do not expand or enumerate long arrays in '
+        'the response. Cite the actual original indices and observations used.'}}
+    return candidate if len(serialized(candidate)) < len(serialized(material)) else material
+
+
 def compact_judgment_material(material):
     """Choose a smaller reversible transport; original request/runtime are never mutated."""
     material = _compact_request_text(material)
     if not material.get('runtime.json') or any(
-            key in material for key in ('runtime_value_pool', 'runtime_sample_tables', 'runtime_row_tables')):
+            key in material for key in ('runtime_value_pool', 'runtime_sample_tables', 'runtime_row_tables', 'runtime_observation_blocks')):
         return material
 
     def serialized(value):
         return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+
+    if material.get('judgment_atomic_scope') or material.get('evidence_projection', {}).get('schema') in {
+            'single-native-evidence-source-transport/v1', 'single-image-point-transport/v1'}:
+        return _compact_readable_runtime(material)
 
     best = _compact_runtime_subtrees(material)
     row_candidate = _compact_runtime_rows(material)

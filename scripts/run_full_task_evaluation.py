@@ -263,8 +263,12 @@ async def judge_checkpoint(work, frozen, limiter):
                     if isinstance(error, InvalidAttempt):
                         prompt = JUDGE_PROMPT + "\nPrevious response failed host validation. Independently re-evaluate " \
                             "the same unchanged evidence; do not preserve a previous status. Validation feedback:\n" + str(error)[:4000]
-                    if isinstance(error, JudgeUnmeasurable) and not error.retryable:
-                        break
+                    if isinstance(error, JudgeUnmeasurable):
+                        slot["last_error_kind"] = error.kind
+                        # A frozen request budget must not be spent repeatedly on a
+                        # known truncated answer. Change transport/budget explicitly.
+                        if error.kind == "truncated" or not error.retryable:
+                            break
                 finally:
                     verify()
             slot["finished_at"] = datetime.now(timezone.utc).isoformat()

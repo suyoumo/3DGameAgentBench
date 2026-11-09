@@ -36,6 +36,7 @@ from app.services.scoring import JudgeUnmeasurable
 from app.services.scene_syntax import check_inserted_javascript
 from app.services.scene_payload import (
     compact_judgment_material, judgment_image_material, project_single_image_material,
+    project_native_evidence_material,
     scope_atomic_judgment_material, scope_judgment_material)
 from app.services.scene_model_process import finish_cleanup, reap_model_process, start_model_process
 from app.services.evaluation_record import record_scene_evaluation
@@ -722,6 +723,7 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             "separately. Preserve original evidence indices and all frozen obligations.\n")
     if judgment_call:
         material = project_single_image_material(material)
+        material = project_native_evidence_material(material)
     data_note = ("\nAll relevant files are supplied below as DATA. Do not call shell or other tools; "
                  "read this supplied material directly. Attached images correspond to screenshot_files in order.\n")
     batch_note = ("\nThis is one batch of a larger evaluation. Judge and return ONLY the scenario IDs "

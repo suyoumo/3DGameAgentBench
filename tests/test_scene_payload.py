@@ -5,6 +5,37 @@ from app.services.scene_payload import compact_judgment_material, scope_judgment
 
 
 def expand(material):
+    blocks = material.get('runtime_observation_blocks')
+    def decode_blocks(value):
+        if isinstance(value, dict):
+            if blocks and set(value) == {blocks['reference_key']}:
+                table = blocks['tables'][value[blocks['reference_key']]]
+                rows = []
+                def leaves(obj, path=()):
+                    if isinstance(obj, dict) and obj:
+                        return {p: v for key, child in obj.items() for p, v in leaves(child, (*path, key)).items()}
+                    return {path: obj}
+                for block in table['blocks']:
+                    assert block['rows_inclusive'] == [len(rows), len(rows) + len(block['rows']) - 1]
+                    for values in block['rows']:
+                        fields = leaves(block['fixed'])
+                        fields.update(zip(map(tuple, block['columns']), values, strict=True))
+                        row = {}
+                        for path in block['field_order']:
+                            if not path:
+                                row = fields[()]
+                                continue
+                            target = row
+                            for key in path[:-1]:
+                                target = target.setdefault(key, {})
+                            target[path[-1]] = fields[tuple(path)]
+                        rows.append(row)
+                assert len(rows) == table['row_count']
+                return rows
+            return {key: decode_blocks(child) for key, child in value.items()}
+        if isinstance(value, list):
+            return [decode_blocks(child) for child in value]
+        return value
     tables = material.get('runtime_row_tables')
     def row_fields(value, path=()):
         if isinstance(value, dict) and value:
@@ -57,7 +88,7 @@ def expand(material):
         if isinstance(value, list):
             return [decode(v) for v in value]
         return value
-    runtime = decode(decode_rows(material['runtime.json']))
+    runtime = decode(decode_rows(decode_blocks(material['runtime.json'])))
     legacy_tables = material.get('runtime_sample_tables')
     if legacy_tables:
         for row in runtime:

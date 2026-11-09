@@ -298,3 +298,36 @@ def test_local_preflight_failure_is_recorded_once_and_siblings_continue(tmp_path
     assert release(work, spec_path, slots)["result_status"] == "INCOMPLETE"
     assert asyncio.run(driver.judge_checkpoint(work, frozen, asyncio.Semaphore(1))) == slots
     assert len(invocations) == 4
+
+
+def test_truncated_wire_stops_identical_retries_but_siblings_finish_and_resume_keeps_history(
+        tmp_path, monkeypatch):
+    import urllib.request
+
+    work, spec, frozen, spec_path = checkpoint(tmp_path)
+    frozen["manifest"]["policy"]["max_attempts"] = 3
+    calls = provider_replies(monkeypatch, spec)
+    original_reply = urllib.request.urlopen
+
+    def reply(request, **kwargs):
+        response = original_reply(request, **kwargs)
+        if len(calls) != 1:
+            return response
+        payload = json.loads(response.read())
+        payload["choices"][0].update(
+            finish_reason="length", message={"content": "", "reasoning_content": "Incomplete reasoning"})
+        payload["usage"] = {"prompt_tokens": 100, "completion_tokens": 32768, "total_tokens": 32868}
+        return BytesIO(json.dumps(payload).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", reply)
+    slots = asyncio.run(driver.judge_checkpoint(work, frozen, asyncio.Semaphore(1)))
+    assert len(calls) == 4
+    assert [slot["judgment_completed"] for slot in slots] == [False, True, True, True]
+    assert slots[0]["last_error_kind"] == "truncated"
+    assert slots[0]["accepted_attempt"] is None
+    assert not (work / "judgment-0001-r1-a2-request.json").exists()
+    assert release(work, spec_path, slots)["result_status"] == "INCOMPLETE"
+    retained = driver.files(work / "invocations")
+    assert asyncio.run(driver.judge_checkpoint(work, frozen, asyncio.Semaphore(1))) == slots
+    assert len(calls) == 4
+    assert driver.files(work / "invocations") == retained
