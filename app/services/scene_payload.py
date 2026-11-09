@@ -136,6 +136,31 @@ def _judgment_material_digest(value):
         value, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
+def label_judgment_events(material):
+    """Show exact original event indices without changing captured observations."""
+    runtime = material.get('runtime.json') or []
+    if 'runtime_event_indices' in material or not runtime:
+        return material
+    events = [event for row in runtime for event in row.get('events', [])]
+    if not events:
+        return material
+    label = '$arena_event_index'
+    while any(label in event for event in events):
+        label += '_'
+    result = deepcopy(material)
+    for row in result['runtime.json']:
+        if 'events' in row:
+            row['events'] = [{label: index, **event} for index, event in enumerate(row['events'])]
+    result['runtime_event_indices'] = {
+        'schema': 'original-event-index-labels/v1', 'label_key': label,
+        'notice': 'Each event has an explicit transport-only label containing its ORIGINAL zero-based '
+            'runtime.json events index within that scenario. Copy this label into evidence_refs.event_index. '
+            'Do not count input actions or use action_index: original/preparation observations also occupy '
+            'event indices. The label adds no observation, timing, state or proof. All original event fields '
+            'and their order are unchanged; the archived runtime.json has no added labels.'}
+    return result
+
+
 def project_native_evidence_material(material):
     """Withhold implementation only when all declared evidence is native observations."""
     if any(key in material for key in ('evidence_projection', 'runtime_value_pool',

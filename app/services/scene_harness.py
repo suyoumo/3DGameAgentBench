@@ -36,7 +36,7 @@ from app.services.scoring import JudgeUnmeasurable
 from app.services.scene_syntax import check_inserted_javascript
 from app.services.scene_payload import (
     compact_judgment_material, judgment_image_material, project_single_image_material,
-    project_native_evidence_material,
+    label_judgment_events, project_native_evidence_material,
     scope_atomic_judgment_material, scope_judgment_material)
 from app.services.scene_model_process import finish_cleanup, reap_model_process, start_model_process
 from app.services.evaluation_record import record_scene_evaluation
@@ -827,6 +827,8 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             image_args.extend(["--image", str(image.resolve())])
     if judgment_call:
         material = compact_judgment_material(material)
+        if atomic_scope is not None:
+            material = label_judgment_events(material)
     prompt += json.dumps(material, ensure_ascii=False, separators=(",", ":"))
     if len(prompt) > 950_000:
         raise InvalidAttempt("source/evidence bundle exceeds the model input character budget")

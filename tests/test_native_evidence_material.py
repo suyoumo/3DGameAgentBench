@@ -5,7 +5,8 @@ import json
 import pytest
 
 from app.services.scene_payload import (
-    _compact_readable_runtime, project_native_evidence_material, scope_atomic_judgment_material,
+    _compact_readable_runtime, label_judgment_events,
+    project_native_evidence_material, scope_atomic_judgment_material,
 )
 from test_scene_payload import expand
 from test_single_image_material import material
@@ -119,3 +120,38 @@ def test_single_atom_never_falls_back_to_pooling_event_states(compressible):
     assert compact['source_files'] == original['source_files']
     assert 'runtime_value_pool' not in compact and 'runtime_row_tables' not in compact
     assert json.dumps(expand(compact)) == json.dumps(original['runtime.json'])
+
+
+def test_event_labels_use_original_indices_not_action_indices_and_keep_every_field():
+    original = {'runtime.json': [
+        {'id': 'first', 'events': [
+            {'kind': 'original', '$arena_event_index': 'original data', 'state': {'food': 12}},
+            {'kind': 'prepared', '$arena_event_index_': None, 'state': {'food': 12}},
+            {'action_index': 0, 'state': {'food': 7}, 'screenshot': 'third.png'},
+            {'action_index': 1, 'state': {'food': 7}, 'screenshot': 'fourth.png'}]},
+        {'id': 'second', 'events': [{'kind': 'original', 'state': {'food': 20}}]},
+    ]}
+    before = deepcopy(original)
+    labeled = label_judgment_events(original)
+    label = labeled['runtime_event_indices']['label_key']
+    assert label == '$arena_event_index__'
+    assert original == before
+    for old_row, row in zip(original['runtime.json'], labeled['runtime.json'], strict=True):
+        for index, (old, event) in enumerate(zip(old_row['events'], row['events'], strict=True)):
+            assert event[label] == index
+            assert json.dumps({key: value for key, value in event.items() if key != label}) == json.dumps(old)
+    assert labeled['runtime.json'][0]['events'][2][label] == 2
+    assert labeled['runtime.json'][1]['events'][0][label] == 0
+    assert label_judgment_events(labeled) is labeled
+
+
+def test_event_labels_compose_with_lossless_sample_blocks():
+    original = {'runtime.json': [{'events': [{'state': {'food': 7}}],
+                                 'samples': [{'t_ms': i, 'state': {'food': 7},
+                                              'metadata': 'same original metadata ' * 20}
+                                             for i in range(200)]}]}
+    labeled = label_judgment_events(_compact_readable_runtime(original))
+    restored = expand(labeled)
+    label = labeled['runtime_event_indices']['label_key']
+    assert restored[0]['events'][0].pop(label) == 0
+    assert json.dumps(restored) == json.dumps(original['runtime.json'])
