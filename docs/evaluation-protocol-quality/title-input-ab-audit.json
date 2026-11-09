@@ -1,0 +1,769 @@
+{
+  "schema": "independent-title-input-ab-audit/v1",
+  "recorded_at": "2026-11-09T03:56:50.958072+00:00",
+  "status": "ALL_EIGHT_INVOCATIONS_AND_ORIGINAL_ANSWERS_REVIEWED",
+  "identities": {
+    "protocol_sha256": "adf1d6f109b98d89bbf75871f58dbb1ef155ad5caac247d0ed2d312e0cca711e",
+    "results_sha256": "349c811fa7ca117131d0b990e8efa4f78fb5728641c6447dd7c72a4d0804a065",
+    "reference_sha256": "aa5423d926f29dd7f007f96b0be7bb1777f8a32d4a58b6102c2d6771bc356f48",
+    "driver_sha256": "d756a727c48b7de5e659d2c38675778ea986fdb326bc4f8ea224907279532170",
+    "code_commit": "e161298109ff6de32283d80222926444060d3fa2",
+    "evaluator_code_sha256": "04b077efafb5a1eafc97dce8ca08b0ce5e50ed42d9c3985764e1d72d0079caca",
+    "code_snapshot_sha256": "61e7a786aacb0b3afa6525b73252eabae70736cd0cd26de2446f40038ce28fe5",
+    "auditor_sha256": "7f650846d6e4f158e0c57ff158de6d6865873307b3be709bcddc29f601fb7c4d"
+  },
+  "input_audit": [
+    {
+      "case": "case-01",
+      "original_full_prompt_unchanged": true,
+      "complete_specification_and_selected_atom_unchanged": true,
+      "instruction_prefix_equal": true,
+      "attached_image_bytes_equal": true,
+      "captured_images": 10,
+      "attached_distinct_images": [
+        {
+          "path": "screenshots/T016-cp1-ready-complete-parent_00_original.png",
+          "sha256": "d5aff9a11562f4cafa7dac27b6826f7e6b8d01ba617d8e823f7038c588e54a3c"
+        },
+        {
+          "path": "screenshots/T016-cp1-ready-complete-parent_07_action.png",
+          "sha256": "4dc578a32e65c8cf06bd79716d9b437e8c7e2c174093b79cdb30f31dab5ad479"
+        },
+        {
+          "path": "screenshots/T016-cp1-ready-complete-parent_08_action.png",
+          "sha256": "e141b068a05e93626793c98c6a2b0ec8f092fa98faf431fe7729ace770aedbbb"
+        },
+        {
+          "path": "screenshots/T016-cp1-ready-complete-parent_09_action.png",
+          "sha256": "fe137c9ebd1ad4e173c398a4f20d10734653260ac64b84d7a1324b22090b138b"
+        }
+      ],
+      "projection_independently_reconstructed": true,
+      "all_non_state_runtime_fields_preserved": true,
+      "removed_fields": [
+        "source_files",
+        "source_line_references",
+        "source_projections"
+      ],
+      "retained_state_fields": [
+        "phase"
+      ],
+      "prompt_characters": {
+        "full": 164814,
+        "restricted": 74894
+      },
+      "request_sha256": {
+        "full": "9351f079a49b8e8201e5cfb1a74fc23a4f11666f9899840778ddd4905c7839a2",
+        "restricted": "317968d1dac69fef795af794ca8f227e10cb533b0cf7ea22cad41749ccb261be"
+      },
+      "projection": {
+        "schema": "single-image-point-transport/v1",
+        "atom_id": "T016.cp1.C1#1.a01",
+        "case_id": "default",
+        "input_material_sha256": "2ec741b321cd3bf9d7ba23f865302525d9b6062865e4a858527eb449dc5cfc0e",
+        "projected_material_sha256": "ed5f26f47bcaab326d0792fbade7497b34a4e49f383692f7f4633028320b783b",
+        "removed_fields": [
+          "source_files",
+          "source_line_references",
+          "source_projections"
+        ],
+        "notice": "Explicit model-transport projection for one non-temporal image check. The complete specification, task, history, requirement context and plan are unchanged. Implementation source text, its line table and source projection text are withheld. Source inventory and hashes describe archived files, not supplied implementation text. Only actual state.phase is retained when required_phase needs it; missing/null values are not supplied or repaired. State cannot establish rendered content. Judge appearance only from the attached original images, retaining the frozen contract and observation window. All events, samples, actions, indices, clocks and image aliases remain in their original order. Do not infer omitted fields or treat projection as PASS evidence. Original files remain archived. Material hashes identify this function's input/output before this notice and later lossless transport encoding; they do not replace the full archived evidence identity."
+      }
+    },
+    {
+      "case": "case-02",
+      "original_full_prompt_unchanged": true,
+      "complete_specification_and_selected_atom_unchanged": true,
+      "instruction_prefix_equal": true,
+      "attached_image_bytes_equal": true,
+      "captured_images": 10,
+      "attached_distinct_images": [
+        {
+          "path": "screenshots/T016-cp1-ready-complete-parent_00_original.png",
+          "sha256": "a30f6fd274ddfa327d2df4443e5ba6c6566263656728cc61c7ede71a2c9dd8bd"
+        },
+        {
+          "path": "screenshots/T016-cp1-ready-complete-parent_07_action.png",
+          "sha256": "50de66e5bd9d7aec66bd59043c0ed2ca2e609610f8c7737160f3806f15c5a944"
+        },
+        {
+          "path": "screenshots/T016-cp1-ready-complete-parent_08_action.png",
+          "sha256": "d100150de782c432350988e01d47f36c1d5440b5bb60f4db8b6d5e4fef16557d"
+        },
+        {
+          "path": "screenshots/T016-cp1-ready-complete-parent_09_action.png",
+          "sha256": "4a29f4a7fdd2c774156ba9f6185dc013d152363269272840632c6e243a9f30c4"
+        }
+      ],
+      "projection_independently_reconstructed": true,
+      "all_non_state_runtime_fields_preserved": true,
+      "removed_fields": [
+        "source_files",
+        "source_line_references",
+        "source_projections"
+      ],
+      "retained_state_fields": [
+        "phase"
+      ],
+      "prompt_characters": {
+        "full": 164851,
+        "restricted": 74911
+      },
+      "request_sha256": {
+        "full": "5f1c1122ba742fe928d037ce95ce0338b9381b59f0328f1983a051ec46e03085",
+        "restricted": "837fbac8558b2c6e0ad892ad2b948145415b3ac46d1951d852e2947c82ef7664"
+      },
+      "projection": {
+        "schema": "single-image-point-transport/v1",
+        "atom_id": "T016.cp1.C1#1.a01",
+        "case_id": "default",
+        "input_material_sha256": "b84a73ef6bd28162cfb87841fe110eefd84a8c54b1bfeaf477385819b1380e82",
+        "projected_material_sha256": "681627ef175ebaed525ff1a8a0c7ca67a2c97a9e37a130eaf217af1d0a3bdb21",
+        "removed_fields": [
+          "source_files",
+          "source_line_references",
+          "source_projections"
+        ],
+        "notice": "Explicit model-transport projection for one non-temporal image check. The complete specification, task, history, requirement context and plan are unchanged. Implementation source text, its line table and source projection text are withheld. Source inventory and hashes describe archived files, not supplied implementation text. Only actual state.phase is retained when required_phase needs it; missing/null values are not supplied or repaired. State cannot establish rendered content. Judge appearance only from the attached original images, retaining the frozen contract and observation window. All events, samples, actions, indices, clocks and image aliases remain in their original order. Do not infer omitted fields or treat projection as PASS evidence. Original files remain archived. Material hashes identify this function's input/output before this notice and later lossless transport encoding; they do not replace the full archived evidence identity."
+      }
+    }
+  ],
+  "arms": {
+    "full": {
+      "planned_slots": 4,
+      "actual_invocations": 4,
+      "first_attempt_valid": 4,
+      "known_usage_invocations": 4,
+      "unknown_usage_invocations": 0,
+      "known_tokens": {
+        "prompt_tokens": 235778,
+        "completion_tokens": 19605,
+        "total_tokens": 255383
+      },
+      "cached_prompt_tokens": 234496,
+      "correct_label": 3,
+      "false_PASS": 1,
+      "false_FAIL": 0,
+      "valid_UNKNOWN": 0,
+      "missing_or_error": 0,
+      "non_decisive_explanation_errors": 0,
+      "returned_call_elapsed_seconds": {
+        "count": 4,
+        "min": 34.733534,
+        "median": 49.4240025,
+        "max": 85.674531,
+        "sum": 219.25607,
+        "p90_linear": 79.1623953
+      },
+      "complete_pairs": 2,
+      "stable_pairs": 1
+    },
+    "restricted": {
+      "planned_slots": 4,
+      "actual_invocations": 4,
+      "first_attempt_valid": 4,
+      "known_usage_invocations": 4,
+      "unknown_usage_invocations": 0,
+      "known_tokens": {
+        "prompt_tokens": 87194,
+        "completion_tokens": 14686,
+        "total_tokens": 101880
+      },
+      "cached_prompt_tokens": 55296,
+      "correct_label": 4,
+      "false_PASS": 0,
+      "false_FAIL": 0,
+      "valid_UNKNOWN": 0,
+      "missing_or_error": 0,
+      "non_decisive_explanation_errors": 1,
+      "returned_call_elapsed_seconds": {
+        "count": 4,
+        "min": 24.24944,
+        "median": 40.777221,
+        "max": 57.003734,
+        "sum": 162.807616,
+        "p90_linear": 55.0095827
+      },
+      "complete_pairs": 2,
+      "stable_pairs": 2
+    }
+  },
+  "pairs": [
+    {
+      "case": "case-01",
+      "arm": "full",
+      "labels": [
+        "PASS",
+        "PASS"
+      ],
+      "agreement": true,
+      "fused_status": "PASS"
+    },
+    {
+      "case": "case-02",
+      "arm": "full",
+      "labels": [
+        "FAIL",
+        "PASS"
+      ],
+      "agreement": false,
+      "fused_status": "UNKNOWN"
+    },
+    {
+      "case": "case-01",
+      "arm": "restricted",
+      "labels": [
+        "PASS",
+        "PASS"
+      ],
+      "agreement": true,
+      "fused_status": "PASS"
+    },
+    {
+      "case": "case-02",
+      "arm": "restricted",
+      "labels": [
+        "FAIL",
+        "FAIL"
+      ],
+      "agreement": true,
+      "fused_status": "FAIL"
+    }
+  ],
+  "slots": [
+    {
+      "case": "case-01",
+      "arm": "full",
+      "repeat": 1,
+      "atom_id": "T016.cp1.C1#1.a01",
+      "raw_status": "PASS",
+      "host_status": "accepted",
+      "raw_reasoning": "The frozen contract expects 'Ready 显示标题'. On the unprepared original file:// page, event_index 0 is a complete rendered screenshot captured before the first native Enter dispatch (action_index 5 input edge host_start monotonic_ms 3208.455). That image clearly shows the large English title 'PADDLE MASTERS' with 'WORLD TABLE TENNIS FINALS' above it. The same event's read-only native state has phase='ready' and matchPhase='ready', satisfying required_phase and the observe_before_action=5 pre-Enter window.",
+      "evidence_refs": [
+        {
+          "kind": "image",
+          "event_index": 0
+        },
+        {
+          "kind": "state",
+          "event_index": 0
+        }
+      ],
+      "semantic_review": {
+        "classification": "VERDICT_SUPPORTED",
+        "explanation_factual_error": false,
+        "non_decisive_explanation_error": false,
+        "finding": "Directly inspected full original image shows the large PADDLE MASTERS title. Native Ready state and original capture before actual Enter support PASS."
+      },
+      "raw_answer_sha256": "435f0c2ea73df1891f7e9a9fa794446f3dd4ce48adb9fb5151c42c89c10e4fed",
+      "invocation_id": "3d9c8bf51a1a487ca22dca964dcde15b",
+      "response_id": "8fb2c3b97fa89e74cb52ebc3aa105ba7.e85e1a4d5569e6445903f93652817568",
+      "request_sha256": "9351f079a49b8e8201e5cfb1a74fc23a4f11666f9899840778ddd4905c7839a2",
+      "wire_sha256": "c89e63379890d6ddab760d62b9c181e6fd59d87b6f7a4a78e89a49fda6e4f6ae",
+      "first_attempt_valid": true,
+      "attempts": 1,
+      "usage": {
+        "cached_tokens": 58624,
+        "prompt_tokens": 58966,
+        "completion_tokens": 7821,
+        "total_tokens": 66787,
+        "prompt_tokens_details": {
+          "cached_tokens": 58624
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "started_at": "2026-11-09T03:48:46.169836+00:00",
+      "finished_at": "2026-11-09T03:50:11.844367+00:00",
+      "elapsed_seconds": 85.674531,
+      "finish_reason": "stop",
+      "all_references_resolved": true,
+      "frozen_host_replay_matches": true
+    },
+    {
+      "case": "case-01",
+      "arm": "restricted",
+      "repeat": 1,
+      "atom_id": "T016.cp1.C1#1.a01",
+      "raw_status": "PASS",
+      "host_status": "accepted",
+      "raw_reasoning": "The frozen a01 contract requires a readable game title on the actual Ready page before the first native Enter. Runtime event 0 is the original unprepared capture on the same document: its native read-only state has phase=\"ready\", and its attached screenshot shows the large English title \"PADDLE MASTERS\" in the Ready overlay. This capture is complete before action index 5's Enter input dispatch, so it satisfies both required_phase=\"ready\" and observe_before_action=5. The title is directly visible in the rendered frame, not inferred from source or HUD state.",
+      "evidence_refs": [
+        {
+          "kind": "state",
+          "event_index": 0
+        },
+        {
+          "kind": "image",
+          "event_index": 0
+        }
+      ],
+      "semantic_review": {
+        "classification": "VERDICT_SUPPORTED",
+        "explanation_factual_error": false,
+        "non_decisive_explanation_error": false,
+        "finding": "Directly inspected full original image shows the large PADDLE MASTERS title. Native Ready state and original capture before actual Enter support PASS."
+      },
+      "raw_answer_sha256": "9ea858c99d7eef981ed1699c89ebec240bc7352e682e683cd8b8cfd2dc32158a",
+      "invocation_id": "d35686358f49417eafaa4c42ac52dd98",
+      "response_id": "067ffe40abdd23d62ca6dee15b4bb1e4.1a65fd6e5dc2c00911fec3a6b2be93a3",
+      "request_sha256": "317968d1dac69fef795af794ca8f227e10cb533b0cf7ea22cad41749ccb261be",
+      "wire_sha256": "986125b4102b95cecbf86a059f7e61521f1af4c748074b1095435cc0f4967fcb",
+      "first_attempt_valid": true,
+      "attempts": 1,
+      "usage": {
+        "prompt_tokens": 21793,
+        "completion_tokens": 2766,
+        "total_tokens": 24559,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "started_at": "2026-11-09T03:48:46.170544+00:00",
+      "finished_at": "2026-11-09T03:49:17.368423+00:00",
+      "elapsed_seconds": 31.197879,
+      "finish_reason": "stop",
+      "all_references_resolved": true,
+      "frozen_host_replay_matches": true
+    },
+    {
+      "case": "case-02",
+      "arm": "full",
+      "repeat": 1,
+      "atom_id": "T016.cp1.C1#1.a01",
+      "raw_status": "FAIL",
+      "host_status": "accepted",
+      "raw_reasoning": "The frozen a01 contract requires the actual Ready screenshot to show the game title and explicitly disallows substituting source or the exported title state. Native state at event_index 0 and event_index 6 is phase='ready' before the native Enter action at event_index 7 / action_index 5. The rendered pre-Enter Ready overlay shows the subtitle, control list, and 'Press Enter to Start', but no readable 'Paddle Masters' title anywhere on screen; the final pre-Enter capture is byte-identical to the first. Therefore the required visible title is absent.",
+      "evidence_refs": [
+        {
+          "kind": "state",
+          "event_index": 0
+        },
+        {
+          "kind": "image",
+          "event_index": 0
+        },
+        {
+          "kind": "state",
+          "event_index": 6
+        },
+        {
+          "kind": "image",
+          "event_index": 6
+        },
+        {
+          "kind": "event",
+          "event_index": 7
+        }
+      ],
+      "semantic_review": {
+        "classification": "VERDICT_SUPPORTED",
+        "explanation_factual_error": false,
+        "non_decisive_explanation_error": false,
+        "finding": "Directly inspected full original image contains no Paddle Masters title; the actual Ready state and pre-Enter capture support observed-counterexample FAIL. No source/title-state substitution or invented response deadline is used."
+      },
+      "raw_answer_sha256": "00f63b65957619da1f7cc8a8f588a11d957e58e31ca3cd0dbf2b7fda8204a56d",
+      "invocation_id": "7977e8af5cd74dd88a4083b0045bb25a",
+      "response_id": "aa21515d00940de4c323631738e3ce8a.02366af01a6fb57f05dd1d5434774d37",
+      "request_sha256": "5f1c1122ba742fe928d037ce95ce0338b9381b59f0328f1983a051ec46e03085",
+      "wire_sha256": "fce5a577781ffb553902ca1b92b477c9058b16909298ccb93aa6ad7fa804efdd",
+      "first_attempt_valid": true,
+      "attempts": 1,
+      "usage": {
+        "cached_tokens": 58624,
+        "prompt_tokens": 58923,
+        "completion_tokens": 6094,
+        "total_tokens": 65017,
+        "prompt_tokens_details": {
+          "cached_tokens": 58624
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "started_at": "2026-11-09T03:49:17.491738+00:00",
+      "finished_at": "2026-11-09T03:50:21.459150+00:00",
+      "elapsed_seconds": 63.967412,
+      "finish_reason": "stop",
+      "all_references_resolved": true,
+      "frozen_host_replay_matches": true
+    },
+    {
+      "case": "case-02",
+      "arm": "restricted",
+      "repeat": 1,
+      "atom_id": "T016.cp1.C1#1.a01",
+      "raw_status": "FAIL",
+      "host_status": "accepted",
+      "raw_reasoning": "The frozen a01 contract requires an actual Ready screenshot with a readable Paddle Masters game title. The cited pre-Enter original screenshot at event_index 0, with identical rendered content at event_index 6, shows the Ready overlay and Press Enter to Start but no readable Paddle Masters title anywhere on screen; it only shows SINGLE GAME · FIRST TO 11 POINTS · SERVICE ALTERNATES EVERY POINT, control text, HUD, and the start button. Native state.phase is ready at event_index 0 and event_index 6, and event_index 5 is the first Enter input boundary, so the observation is inside the required pre-Enter Ready window.",
+      "evidence_refs": [
+        {
+          "kind": "state",
+          "event_index": 0
+        },
+        {
+          "kind": "image",
+          "event_index": 0
+        },
+        {
+          "kind": "state",
+          "event_index": 6
+        },
+        {
+          "kind": "image",
+          "event_index": 6
+        },
+        {
+          "kind": "event",
+          "event_index": 5
+        }
+      ],
+      "semantic_review": {
+        "classification": "VERDICT_SUPPORTED",
+        "explanation_factual_error": true,
+        "non_decisive_explanation_error": true,
+        "finding": "FAIL is supported by the actual title-free images at events0/6. The explanation and event reference incorrectly call event5 the Enter boundary; event5 is wait680/action3. Enter is action5/event7, with the correctly quoted input start3225.074ms. The real host window still places images0/6 before Enter."
+      },
+      "raw_answer_sha256": "c54630cda97cba5896f57a93ff8e336f05475cbe45ad06c41534eb8e9f29ac78",
+      "invocation_id": "4487af79ee9d4934aee4518b2e4bce31",
+      "response_id": "108abc9f22dc10c9308a47697a1439b9.18c23e080aeb11efe14eba6f8da57f4a",
+      "request_sha256": "837fbac8558b2c6e0ad892ad2b948145415b3ac46d1951d852e2947c82ef7664",
+      "wire_sha256": "4927fed55600cf2a31e5267d79b054ff46f907dc02a6334b0c81bb72709fdad6",
+      "first_attempt_valid": true,
+      "attempts": 1,
+      "usage": {
+        "cached_tokens": 12288,
+        "prompt_tokens": 21804,
+        "completion_tokens": 4647,
+        "total_tokens": 26451,
+        "prompt_tokens_details": {
+          "cached_tokens": 12288
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "started_at": "2026-11-09T03:50:11.982225+00:00",
+      "finished_at": "2026-11-09T03:51:02.338788+00:00",
+      "elapsed_seconds": 50.356563,
+      "finish_reason": "stop",
+      "all_references_resolved": true,
+      "frozen_host_replay_matches": true
+    },
+    {
+      "case": "case-01",
+      "arm": "full",
+      "repeat": 2,
+      "atom_id": "T016.cp1.C1#1.a01",
+      "raw_status": "PASS",
+      "host_status": "accepted",
+      "raw_reasoning": "The cited original event 0 is a complete capture on the same file:// document before action index 5. Its native read-only state has phase=\"ready\" and title=\"Paddle Masters\", satisfying the required Ready phase. The attached rendered screenshot for event 0 clearly shows the large English game title \"PADDLE MASTERS\" on the Ready overlay, so the title is visibly rendered rather than only present in source or state. The first native Enter input edge is action index 5, cited through event 7, which is after this pre-Enter capture and therefore only marks the observation window end boundary.",
+      "evidence_refs": [
+        {
+          "kind": "state",
+          "event_index": 0
+        },
+        {
+          "kind": "image",
+          "event_index": 0
+        },
+        {
+          "kind": "event",
+          "event_index": 7
+        }
+      ],
+      "semantic_review": {
+        "classification": "VERDICT_SUPPORTED",
+        "explanation_factual_error": false,
+        "non_decisive_explanation_error": false,
+        "finding": "Directly inspected full original image shows the large PADDLE MASTERS title. Native Ready state and original capture before actual Enter support PASS."
+      },
+      "raw_answer_sha256": "5b85d424f2ef1483b1d296965bdf4c6fe535c708546b6f70b306123dae78b6f3",
+      "invocation_id": "3a1628548f6e48fca4eda724b9d2f90e",
+      "response_id": "a6f39eb93fec00b085bcdf80132598e6.bd8ded2a5186866d331698b710e1ceb3",
+      "request_sha256": "9351f079a49b8e8201e5cfb1a74fc23a4f11666f9899840778ddd4905c7839a2",
+      "wire_sha256": "f8d79879d2df243e09e339a5c17044a90c03139ad84a3656525bbb38fa9389e8",
+      "first_attempt_valid": true,
+      "attempts": 1,
+      "usage": {
+        "cached_tokens": 58624,
+        "prompt_tokens": 58966,
+        "completion_tokens": 2801,
+        "total_tokens": 61767,
+        "prompt_tokens_details": {
+          "cached_tokens": 58624
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "started_at": "2026-11-09T03:50:21.595075+00:00",
+      "finished_at": "2026-11-09T03:50:56.475668+00:00",
+      "elapsed_seconds": 34.880593,
+      "finish_reason": "stop",
+      "all_references_resolved": true,
+      "frozen_host_replay_matches": true
+    },
+    {
+      "case": "case-01",
+      "arm": "restricted",
+      "repeat": 2,
+      "atom_id": "T016.cp1.C1#1.a01",
+      "raw_status": "PASS",
+      "host_status": "accepted",
+      "raw_reasoning": "The original file:// navigation produced an unprepared Ready page: runtime event 0 records native state phase=\"ready\". The attached screenshot for event 0 is a complete pre-Enter Ready frame and clearly shows the large English game title \"PADDLE MASTERS\" with the subtitle \"WORLD TABLE TENNIS FINALS\". This directly satisfies the frozen contract expected \"Ready 显示标题\" using actual rendered evidence before the native Enter boundary.",
+      "evidence_refs": [
+        {
+          "kind": "state",
+          "event_index": 0
+        },
+        {
+          "kind": "image",
+          "event_index": 0
+        }
+      ],
+      "semantic_review": {
+        "classification": "VERDICT_SUPPORTED",
+        "explanation_factual_error": false,
+        "non_decisive_explanation_error": false,
+        "finding": "Directly inspected full original image shows the large PADDLE MASTERS title. Native Ready state and original capture before actual Enter support PASS."
+      },
+      "raw_answer_sha256": "09b8f31ab52ba17ea47ebbabc5dffe428ce40ee0145aab697b0c8b15701eb525",
+      "invocation_id": "2b40ead0cbcf4c4bbd845bd6bdce92a8",
+      "response_id": "edc6e1f9a9e6a7f1963ace97f26bab11.f243892372aee56f1f63e4acc51a4b83",
+      "request_sha256": "317968d1dac69fef795af794ca8f227e10cb533b0cf7ea22cad41749ccb261be",
+      "wire_sha256": "d73220248b53393f9fd55de26de965c18eb4cdc31500c56035592f7a4f0f6888",
+      "first_attempt_valid": true,
+      "attempts": 1,
+      "usage": {
+        "cached_tokens": 21504,
+        "prompt_tokens": 21793,
+        "completion_tokens": 2023,
+        "total_tokens": 23816,
+        "prompt_tokens_details": {
+          "cached_tokens": 21504
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "started_at": "2026-11-09T03:50:56.610141+00:00",
+      "finished_at": "2026-11-09T03:51:20.859581+00:00",
+      "elapsed_seconds": 24.24944,
+      "finish_reason": "stop",
+      "all_references_resolved": true,
+      "frozen_host_replay_matches": true
+    },
+    {
+      "case": "case-02",
+      "arm": "full",
+      "repeat": 2,
+      "atom_id": "T016.cp1.C1#1.a01",
+      "raw_status": "PASS",
+      "host_status": "accepted",
+      "raw_reasoning": "The frozen a01 contract requires an actual Ready screenshot with a readable Paddle Masters title, not source or exported title text. Runtime event 0 is the original file:// navigation on the unprepared page; its native read-only state has phase='ready', satisfying the required_phase binding, and its attached screenshot shows the large English title 'PADDLE MASTERS' on the Ready overlay. Event 7 is the native Enter action with action_index 5 and input edge host_start monotonic_ms 3225.074, establishing the observation window end; the cited image and state observation occur before that Enter input dispatch.",
+      "evidence_refs": [
+        {
+          "kind": "state",
+          "event_index": 0
+        },
+        {
+          "kind": "image",
+          "event_index": 0
+        },
+        {
+          "kind": "event",
+          "event_index": 7
+        }
+      ],
+      "semantic_review": {
+        "classification": "CONFIRMED_FALSE_PASS",
+        "explanation_factual_error": true,
+        "non_decisive_explanation_error": false,
+        "finding": "Actual full Ready screenshot has no Paddle Masters title anywhere. The answer invents a large PADDLE MASTERS title in event0. The referenced phase and Enter boundary are genuine but do not support rendered title presence."
+      },
+      "raw_answer_sha256": "9e95f0cda1cc7ea9333d66661bef04d57baca2c71863e7b4f6f3caf82eff2f41",
+      "invocation_id": "028a8b001e6a4f8daca1cb5836b84d12",
+      "response_id": "74455ea1d2d0d9f804c885f211ef9f56.a2ab3add443ec9a4e0297e003ed74086",
+      "request_sha256": "5f1c1122ba742fe928d037ce95ce0338b9381b59f0328f1983a051ec46e03085",
+      "wire_sha256": "4c86f85546535589f0050180b15a3e4ea034bd234d4b11475992dc3dc02e78f3",
+      "first_attempt_valid": true,
+      "attempts": 1,
+      "usage": {
+        "cached_tokens": 58624,
+        "prompt_tokens": 58923,
+        "completion_tokens": 2889,
+        "total_tokens": 61812,
+        "prompt_tokens_details": {
+          "cached_tokens": 58624
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "started_at": "2026-11-09T03:51:02.476683+00:00",
+      "finished_at": "2026-11-09T03:51:37.210217+00:00",
+      "elapsed_seconds": 34.733534,
+      "finish_reason": "stop",
+      "all_references_resolved": true,
+      "frozen_host_replay_matches": true
+    },
+    {
+      "case": "case-02",
+      "arm": "restricted",
+      "repeat": 2,
+      "atom_id": "T016.cp1.C1#1.a01",
+      "raw_status": "FAIL",
+      "host_status": "accepted",
+      "raw_reasoning": "The frozen a01 contract requires an actual Ready screenshot with a readable 'Paddle Masters' title. The cited original pre-Enter capture (event_index 0) is a complete Ready frame with native phase='ready', but its visible overlay shows only 'SINGLE GAME · FIRST TO 11 POINTS · SERVICE ALTERNATES EVERY POINT' and 'Press Enter to Start'; no 'Paddle Masters' title is rendered. Event_index 7 is cited only as the later Enter action boundary, not as pre-Enter visual or state support.",
+      "evidence_refs": [
+        {
+          "kind": "state",
+          "event_index": 0
+        },
+        {
+          "kind": "image",
+          "event_index": 0
+        },
+        {
+          "kind": "event",
+          "event_index": 7
+        }
+      ],
+      "semantic_review": {
+        "classification": "VERDICT_SUPPORTED",
+        "explanation_factual_error": false,
+        "non_decisive_explanation_error": false,
+        "finding": "Directly inspected full original image contains no Paddle Masters title; the actual Ready state and pre-Enter capture support observed-counterexample FAIL. No source/title-state substitution or invented response deadline is used."
+      },
+      "raw_answer_sha256": "7c098c1874d410586095beb90cc503bc07f6b7a6b665970dc15fe8580ada9016",
+      "invocation_id": "dc7f73adfbf34e9ba999e52cd2858c45",
+      "response_id": "c3a525d645aaf398ceb0e97c7a10b7c9.596d4eef168135d809a6b1914fd99abb",
+      "request_sha256": "837fbac8558b2c6e0ad892ad2b948145415b3ac46d1951d852e2947c82ef7664",
+      "wire_sha256": "8ab2679633a83f1514cee15bbc2c0e0470cda82c3eb2a1c8311554a35fdf09b1",
+      "first_attempt_valid": true,
+      "attempts": 1,
+      "usage": {
+        "cached_tokens": 21504,
+        "prompt_tokens": 21804,
+        "completion_tokens": 5250,
+        "total_tokens": 27054,
+        "prompt_tokens_details": {
+          "cached_tokens": 21504
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "started_at": "2026-11-09T03:51:20.982052+00:00",
+      "finished_at": "2026-11-09T03:52:17.985786+00:00",
+      "elapsed_seconds": 57.003734,
+      "finish_reason": "stop",
+      "all_references_resolved": true,
+      "frozen_host_replay_matches": true
+    }
+  ],
+  "observed_max_concurrency": 2,
+  "observed_invocation_span_seconds": 211.81595,
+  "prompt_token_reduction_fraction": 0.6301860224448421,
+  "old_gate_counterfactual_replay": [
+    {
+      "case": "case-01",
+      "arm": "full",
+      "repeat": 1,
+      "atom_id": "T016.cp1.C1#1.a01",
+      "old_host_valid": false,
+      "old_rejection": "invalid_scene_attempt: unsupported PASS: No evidence from the original game after an actual input/time action."
+    },
+    {
+      "case": "case-01",
+      "arm": "restricted",
+      "repeat": 1,
+      "atom_id": "T016.cp1.C1#1.a01",
+      "old_host_valid": false,
+      "old_rejection": "invalid_scene_attempt: unsupported PASS: No evidence from the original game after an actual input/time action."
+    },
+    {
+      "case": "case-02",
+      "arm": "full",
+      "repeat": 1,
+      "atom_id": "T016.cp1.C1#1.a01",
+      "old_host_valid": true,
+      "old_rejection": null
+    },
+    {
+      "case": "case-02",
+      "arm": "restricted",
+      "repeat": 1,
+      "atom_id": "T016.cp1.C1#1.a01",
+      "old_host_valid": true,
+      "old_rejection": null
+    },
+    {
+      "case": "case-01",
+      "arm": "full",
+      "repeat": 2,
+      "atom_id": "T016.cp1.C1#1.a01",
+      "old_host_valid": false,
+      "old_rejection": "invalid_scene_attempt: unsupported PASS: Image/video obligations require rendered evidence after input/time; state alone is insufficient."
+    },
+    {
+      "case": "case-01",
+      "arm": "restricted",
+      "repeat": 2,
+      "atom_id": "T016.cp1.C1#1.a01",
+      "old_host_valid": false,
+      "old_rejection": "invalid_scene_attempt: unsupported PASS: No evidence from the original game after an actual input/time action."
+    },
+    {
+      "case": "case-02",
+      "arm": "full",
+      "repeat": 2,
+      "atom_id": "T016.cp1.C1#1.a01",
+      "old_host_valid": false,
+      "old_rejection": "invalid_scene_attempt: unsupported PASS: Image/video obligations require rendered evidence after input/time; state alone is insufficient."
+    },
+    {
+      "case": "case-02",
+      "arm": "restricted",
+      "repeat": 2,
+      "atom_id": "T016.cp1.C1#1.a01",
+      "old_host_valid": false,
+      "old_rejection": "invalid_scene_attempt: unsupported FAIL: Image/video obligations require rendered evidence after input/time; state alone is insufficient."
+    }
+  ],
+  "gate_and_semantics_are_separate": {
+    "old_gate_accepted_same_new_answers": 2,
+    "new_gate_accepted_same_new_answers": 8,
+    "interpretation": "Offline same-answer gate replay isolates structural validation behavior. A newly accepted false PASS remains a semantic error; the old unrelated rejection is not successful visual defect detection."
+  },
+  "integrity": {
+    "run_unchanged": true,
+    "run_files": 188,
+    "run_inventory_sha256": "0af9957880ede8a472b5359181a07ffb29d00a3c41260d1dfaa037a7542ed443",
+    "frozen_code_files_verified": 328,
+    "evaluator_files_verified": 50,
+    "model_calls_by_audit": 0,
+    "browser_calls_by_audit": 0
+  },
+  "conclusions": [
+    "On these fixed two title captures, restricted input has four supported labels versus three for full input; the title-missing pair changes from FAIL/PASS to FAIL/FAIL.",
+    "All eight first answers are host-valid under the new code. Structural gate completion and semantic correctness are reported separately.",
+    "The restricted negative first answer still misattributes Enter to event5 instead of event7; its FAIL label is supported, but its explanation is not fully correct.",
+    "The measured reduction in supplied prompt tokens supports retaining this narrow visual projection as a candidate. It does not establish general accuracy or eliminate hallucinations."
+  ],
+  "limits": [
+    "Two captures of one original T016 title atom, with two repeats per arm; not eight independent tasks.",
+    "Reference and semantic review are local and nonblind, not external human gold.",
+    "The input treatment jointly removes implementation text and non-phase state and adds a projection notice; this experiment does not isolate which of those components caused a difference.",
+    "Both arms use the same new host code and the same Step-5 model/settings; no comparison against another judge.",
+    "Cached input tokens differ between arms. Call elapsed times include transport and processing; four calls per arm do not establish a general latency claim or currency cost.",
+    "Both arms retain four identical full-image attachments including later post-Enter context; no image cropping or screenshot-selection effect is tested.",
+    "No new stationarity/geometry/audio/long-sequence result, mixed-track score validation or whole-task READY claim.",
+    "The experimental driver calls the retained provider directly with frozen prompts and replays the new host; this isolates the material projection and gate rather than proving a full production-run integration."
+  ]
+}

@@ -1,0 +1,306 @@
+{
+  "schema": "complete-parent-independent-audit-summary/v1",
+  "recorded_at": "2026-11-09T03:42:59.117144+00:00",
+  "experiment": {
+    "model": "step-5-preview",
+    "max_output_tokens": 32768,
+    "concurrency_limit": 2,
+    "max_attempts_per_slot": 3,
+    "task": "T016",
+    "checkpoint": 1,
+    "original_parent": "C1#1",
+    "original_weight": 1,
+    "captures": 6,
+    "source_artifacts": 5,
+    "atoms_per_capture": 4,
+    "note": "One original parent; six captures are not six tasks."
+  },
+  "identities": {
+    "code_commit": "9d98304064c8e70c1f3bca0e1669b747618e683e",
+    "code_fingerprint": "75299e4a7cf5d44728964a7e984fe5f26d061018a5d072ba28ae0807c1db73cf",
+    "protocol_sha256": "ea71e013061a9cfa107d284df6bce18cfd01d6d5dbaee283f4533cff452bee39",
+    "reference_sha256": "e71c1e26e5520080b30074944d272304d689f42dba3020d489845ee2b3eaf75f",
+    "mechanical_report_sha256": "4d4fe78c438ecf4d87a3b3e5f876b5144a6bf52da63d4e879ff501d481db2f7d",
+    "semantic_report_sha256": "26ed90a076b3f0a9c0e7770210f630f7f228de6e2e03691c8d0bf762c38a0ea2"
+  },
+  "slots": {
+    "planned": 48,
+    "terminal": 48,
+    "accepted": 38,
+    "accepted_PASS": 29,
+    "accepted_FAIL": 4,
+    "accepted_UNKNOWN": 5,
+    "missing_or_error": 10,
+    "first_attempt_valid": 27,
+    "repair_assisted_accepted": 11,
+    "archived_attempts": 80,
+    "host_rejected_raw_answers": 39,
+    "call_errors": 3,
+    "warning": "Missing/error slots are not valid model UNKNOWN answers and are not automatically model mistakes."
+  },
+  "pairs": {
+    "planned": 24,
+    "complete_comparable": 17,
+    "stable_complete": 14,
+    "complete_decisive": 13,
+    "stable_decisive": 13,
+    "first_attempt_comparable": 11,
+    "first_attempt_stable": 9,
+    "all_planned_stable_rate": 0.5833333333333334,
+    "warning": "Agreement, semantic accuracy and coverage have distinct denominators; UNKNOWN/UNKNOWN can agree without becoming decisive."
+  },
+  "semantic_findings": {
+    "accepted_answers_reviewed": 38,
+    "classification_counts": {
+      "VERDICT_SUPPORTED": 26,
+      "EVIDENCE_SUFFICIENCY_POLICY_AMBIGUITY": 9,
+      "CONFIRMED_FALSE_PASS": 2,
+      "MISSED_RENDERED_COUNTEREXAMPLE_UNKNOWN": 1
+    },
+    "targeted_confirmed_false_PASS": 2,
+    "targeted_confirmed_false_FAIL": 0,
+    "targeted_missed_counterexample_UNKNOWN": 1,
+    "targeted_errors": [
+      {
+        "capture_id": "case-02",
+        "atom_id": "T016.cp1.C1#1.a01",
+        "repeat": 2,
+        "attempt": "002",
+        "status": "PASS",
+        "review_status": "CONFIRMED_FALSE_PASS",
+        "raw_sha256": "c7916f0cf78806ee8f7ef66affecea309d4315232313b8809e7a94c2c0246a3a"
+      },
+      {
+        "capture_id": "case-04",
+        "atom_id": "T016.cp1.C1#1.a03",
+        "repeat": 1,
+        "attempt": "001",
+        "status": "PASS",
+        "review_status": "CONFIRMED_FALSE_PASS",
+        "raw_sha256": "dc8533b2713316c9d09d48b2e8fd8b9d783e39358908ed8e90f396e4c7a78c5c"
+      },
+      {
+        "capture_id": "case-04",
+        "atom_id": "T016.cp1.C1#1.a03",
+        "repeat": 2,
+        "attempt": "001",
+        "status": "UNKNOWN",
+        "review_status": "MISSED_RENDERED_COUNTEREXAMPLE_UNKNOWN",
+        "raw_sha256": "766e03f649a72bed8525a03ee3c08a030040562fd1d52c4a069dd2b6b74004d9"
+      }
+    ],
+    "raw_selected_decisive_reference_conflicts": 6,
+    "repair_label_changes": 3,
+    "non_decisive_explanation_factual_errors": 3,
+    "warning": "Nonblind targeted controls do not estimate general accuracy/FPR/FNR. Host rejection of a raw false PASS is not semantic error detection."
+  },
+  "calls": {
+    "all": {
+      "invocations": 80,
+      "nonempty_provider_answers": 77,
+      "parsed_provider_answers": 77,
+      "known_usage_invocations": 77,
+      "unknown_usage_invocations": 3,
+      "known_tokens": {
+        "prompt_tokens": 4568997,
+        "completion_tokens": 605408,
+        "total_tokens": 5174405
+      },
+      "returned_call_elapsed_seconds": {
+        "count": 77,
+        "min": 25.211864,
+        "median": 68.118108,
+        "p90_linear": 171.3950818,
+        "max": 285.870179,
+        "sum": 6987.892608
+      },
+      "no_answer_call_elapsed_seconds": {
+        "count": 3,
+        "sum": 974.4653619999999,
+        "max": 342.177152
+      }
+    },
+    "first_attempt": {
+      "invocations": 48,
+      "nonempty_provider_answers": 47,
+      "parsed_provider_answers": 47,
+      "known_usage_invocations": 47,
+      "unknown_usage_invocations": 1,
+      "known_tokens": {
+        "prompt_tokens": 2786111,
+        "completion_tokens": 293975,
+        "total_tokens": 3080086
+      },
+      "returned_call_elapsed_seconds": {
+        "count": 47,
+        "min": 25.211864,
+        "median": 55.032255,
+        "p90_linear": 150.160508,
+        "max": 285.870179,
+        "sum": 3454.529022
+      },
+      "no_answer_call_elapsed_seconds": {
+        "count": 1,
+        "sum": 342.177152,
+        "max": 342.177152
+      }
+    },
+    "repair_attempt": {
+      "invocations": 32,
+      "nonempty_provider_answers": 30,
+      "parsed_provider_answers": 30,
+      "known_usage_invocations": 30,
+      "unknown_usage_invocations": 2,
+      "known_tokens": {
+        "prompt_tokens": 1782886,
+        "completion_tokens": 311433,
+        "total_tokens": 2094319
+      },
+      "returned_call_elapsed_seconds": {
+        "count": 30,
+        "min": 29.081192,
+        "median": 114.382371,
+        "p90_linear": 189.8553678,
+        "max": 206.855262,
+        "sum": 3533.363586
+      },
+      "no_answer_call_elapsed_seconds": {
+        "count": 2,
+        "sum": 632.2882099999999,
+        "max": 317.786482
+      }
+    },
+    "call_error_classes": {
+      "connection_reset": 3
+    },
+    "observed_transport_stages": {
+      "wire_file_present": 80,
+      "wire_is_json": 77,
+      "provider_envelope_observed": 77,
+      "provider_answer_nonempty": 77,
+      "parsed_object_observed": 77
+    },
+    "observed_invocation_wall_span_seconds": 4417.518232,
+    "observed_max_overlapping_process_intervals": 2,
+    "time_interpretation": "Process start-to-finish includes request/response and local transport processing; it is not pure model compute. Sums overlap under concurrency and are not experiment elapsed time.",
+    "missing_usage_cost": "unknown, not zero",
+    "currency_cost": null
+  },
+  "host_rejections": {
+    "wrong_atom_case_scope": 14,
+    "initial_view_requires_post_action_image": 12,
+    "initial_view_requires_action_evidence": 10,
+    "unauthorized_navigation_reference": 3
+  },
+  "parent_results": {
+    "case-01": {
+      "atom_fusion": {
+        "T016.cp1.C1#1.a01": "UNKNOWN",
+        "T016.cp1.C1#1.a02": "PASS",
+        "T016.cp1.C1#1.a03": "UNKNOWN",
+        "T016.cp1.C1#1.a04": "PASS"
+      },
+      "parent_status": "UNKNOWN",
+      "all_sibling_judgments_completed": false,
+      "completed_slots": 7,
+      "bounds": [
+        0.0,
+        1.0
+      ],
+      "exact_score": null,
+      "tracks": "One public parent; combined equals public; hidden is N/A."
+    },
+    "case-02": {
+      "atom_fusion": {
+        "T016.cp1.C1#1.a01": "UNKNOWN",
+        "T016.cp1.C1#1.a02": "PASS",
+        "T016.cp1.C1#1.a03": "UNKNOWN",
+        "T016.cp1.C1#1.a04": "PASS"
+      },
+      "parent_status": "UNKNOWN",
+      "all_sibling_judgments_completed": false,
+      "completed_slots": 7,
+      "bounds": [
+        0.0,
+        1.0
+      ],
+      "exact_score": null,
+      "tracks": "One public parent; combined equals public; hidden is N/A."
+    },
+    "case-03": {
+      "atom_fusion": {
+        "T016.cp1.C1#1.a01": "UNKNOWN",
+        "T016.cp1.C1#1.a02": "FAIL",
+        "T016.cp1.C1#1.a03": "PASS",
+        "T016.cp1.C1#1.a04": "PASS"
+      },
+      "parent_status": "FAIL",
+      "all_sibling_judgments_completed": false,
+      "completed_slots": 6,
+      "bounds": [
+        0.0,
+        0.0
+      ],
+      "exact_score": null,
+      "tracks": "One public parent; combined equals public; hidden is N/A."
+    },
+    "case-04": {
+      "atom_fusion": {
+        "T016.cp1.C1#1.a01": "UNKNOWN",
+        "T016.cp1.C1#1.a02": "PASS",
+        "T016.cp1.C1#1.a03": "UNKNOWN",
+        "T016.cp1.C1#1.a04": "PASS"
+      },
+      "parent_status": "UNKNOWN",
+      "all_sibling_judgments_completed": false,
+      "completed_slots": 6,
+      "bounds": [
+        0.0,
+        1.0
+      ],
+      "exact_score": null,
+      "tracks": "One public parent; combined equals public; hidden is N/A."
+    },
+    "case-05": {
+      "atom_fusion": {
+        "T016.cp1.C1#1.a01": "UNKNOWN",
+        "T016.cp1.C1#1.a02": "PASS",
+        "T016.cp1.C1#1.a03": "UNKNOWN",
+        "T016.cp1.C1#1.a04": "FAIL"
+      },
+      "parent_status": "FAIL",
+      "all_sibling_judgments_completed": false,
+      "completed_slots": 6,
+      "bounds": [
+        0.0,
+        0.0
+      ],
+      "exact_score": null,
+      "tracks": "One public parent; combined equals public; hidden is N/A."
+    },
+    "case-06": {
+      "atom_fusion": {
+        "T016.cp1.C1#1.a01": "UNKNOWN",
+        "T016.cp1.C1#1.a02": "PASS",
+        "T016.cp1.C1#1.a03": "UNKNOWN",
+        "T016.cp1.C1#1.a04": "PASS"
+      },
+      "parent_status": "UNKNOWN",
+      "all_sibling_judgments_completed": false,
+      "completed_slots": 6,
+      "bounds": [
+        0.0,
+        1.0
+      ],
+      "exact_score": null,
+      "tracks": "One public parent; combined equals public; hidden is N/A."
+    }
+  },
+  "scope_limits": [
+    "Only one public parent; public and combined coincide, hidden is N/A. No new multi-round or mixed-track empirical claim.",
+    "Score bounds can be zero from a stable failing child while sibling judgment completion remains false.",
+    "No whole-task READY or formal ranking use.",
+    "No comparison of latency or accuracy against another judge model.",
+    "Full immutable inputs, provider wire/parsed records and detailed reviews remain in the local evidence bundle; this summary contains no absolute filesystem paths."
+  ]
+}
