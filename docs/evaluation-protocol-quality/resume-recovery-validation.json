@@ -1,0 +1,80 @@
+{
+  "schema": "resumable-scoring-verification/v1",
+  "generated_at": "2026-11-09T14:38:45.015862+00:00",
+  "branch": "codex/evaluation-full-task-validation",
+  "implementation_sha256": {
+    "scripts/run_full_task_evaluation.py": "6f20f34dd6c3f3d917339e90b470713d6617b802bc67c9062118dcb7ae43ee50",
+    "scripts/run_full_task_batch.py": "11656576167c9707366a580b9dcb6546b8130614fd7bfadc031f6c5c7317ef15",
+    "scripts/inspect_full_task_scope.py": "96e03bff5fe8f083089c443e1f0f7be1d92c13bf32aa285fb545ee1f89bdf732"
+  },
+  "evaluator_code_sha256": "7f6fd99843aaebc5005b073a11d6a432b69ef52c2b75ffdd8beb2770550c6049",
+  "tests": {
+    "command": ".venv/bin/python -m pytest tests -q",
+    "passed": 3460,
+    "subtests_passed": 31,
+    "scope": "scoring backend tests; not every repository subproject"
+  },
+  "input_scope": [
+    {
+      "task": "T145",
+      "checkpoints": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "counts": {
+        "SKIPPED_UNSUPPORTED": 58,
+        "WILL_JUDGE": 93
+      },
+      "planned_initial_judge_calls": 186,
+      "support_scope_sha256": "f1d4a9ad90361e1af53e65f8b787dc2abb1d5a544b22383f4cb190a458c8583f",
+      "judge_calls_made": 0
+    },
+    {
+      "task": "T145",
+      "checkpoints": [
+        5
+      ],
+      "counts": {
+        "SKIPPED_UNSUPPORTED": 21,
+        "WILL_JUDGE": 73
+      },
+      "planned_initial_judge_calls": 146,
+      "support_scope_sha256": "47098e2c0da14dbf1c9067c9f50418f0a44525f24f211b2b163cda42635c0de5",
+      "judge_calls_made": 0
+    }
+  ],
+  "real_recovery": {
+    "baseline": "formal-original-final-v4",
+    "output": "formal-original-final-v5-network-recovery",
+    "status": "RUNNING",
+    "planned_slots": 146,
+    "completed_slots_at_snapshot": 23,
+    "original_accepted_slots": 21,
+    "original_accepted_slot_bytes_unchanged": true,
+    "original_terminal_service_failures": 90,
+    "retry_session": "network-restored-20261109",
+    "additional_attempts_per_selected_failed_slot": 3,
+    "concurrency": 2,
+    "max_output_tokens": 32768,
+    "recaptured_scenes": 0
+  },
+  "public_baseline": {
+    "completed_judgments": 185,
+    "planned_judgments": 186,
+    "supported_cases": 93,
+    "skipped_unsupported_cases": 58,
+    "valid_fused_unknown_cases": 23,
+    "agreeing_unknown_pairs": 16,
+    "disagreeing_pairs": 7,
+    "truncated_missing_judgments": 1
+  },
+  "limitations": [
+    "UNKNOWN caused by missing evidence or disagreement is not a retryable transport failure.",
+    "Skipped support classifications reflect the frozen contract; overbroad evidence obligations still need rubric-quality review.",
+    "T145 whole-task validation remains incomplete; repeat agreement is not accuracy.",
+    "Support inventory does not remove weights or change scoring denominators."
+  ]
+}

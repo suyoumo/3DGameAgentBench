@@ -1,0 +1,335 @@
+"""Exercise outage/recovery through real request archives and formal host checks."""
+import asyncio
+from contextvars import ContextVar
+from io import BytesIO
+import json
+from pathlib import Path
+import shutil
+import threading
+from types import SimpleNamespace
+import urllib.error
+from uuid import uuid4
+
+import pytest
+
+from scripts import run_full_task_evaluation as driver
+from test_atomic_scene import failure_evidence, verdict
+from test_full_task_evaluation import checkpoint, release
+
+
+def wire(monkeypatch, spec, outcomes):
+    """Fake only the network: keep production prompts, archives and validators."""
+    calls, waits = [], []
+    active = ContextVar("active_invocation")
+    original = driver.invoke_json
+    for key, value in {"JUDGE_API_KEY": "offline-fixture", "JUDGE_USE_CURL": "0",
+                       "JUDGE_BASE_URL": "https://offline.invalid/v1"}.items():
+        monkeypatch.setenv(key, value)
+
+    async def invoke(work, prompt, name, *args, **kwargs):
+        token = active.set((name, kwargs["atomic_scope"]))
+        try:
+            return await original(work, prompt, name, *args, **kwargs)
+        finally:
+            active.reset(token)
+
+    async def sleep(delay):
+        waits.append(delay)
+
+    def reply(request, **kwargs):
+        name, target = active.get()
+        calls.append(name)
+        outcome = outcomes(name) if callable(outcomes) else outcomes.get(name, "PASS")
+        if isinstance(outcome, Exception):
+            raise outcome
+        raw = verdict(spec)
+        checks = raw["scenarios"][0]["checks"]
+        index = next(i for i, check in enumerate(checks)
+                     if (check["atom_id"], check["case_id"]) == target)
+        check = checks[index]
+        check["status"] = outcome
+        if outcome == "FAIL":
+            check["failure_evidence"] = failure_evidence(spec, index)
+        elif outcome == "UNKNOWN":
+            check["unknown_reason"] = "insufficient_evidence"
+        raw["scenarios"][0]["checks"] = [check]
+        provider = {"id": "chatcmpl-" + uuid4().hex, "model": "gpt-test",
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+                    "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(raw)}}]}
+        return BytesIO(json.dumps(provider).encode())
+
+    monkeypatch.setattr(driver, "invoke_json", invoke)
+    monkeypatch.setattr(driver.asyncio, "sleep", sleep)
+    monkeypatch.setattr("urllib.request.urlopen", reply)
+    monkeypatch.setattr("app.services.deepseek_judge._curl_response",
+                        lambda url, body, key, timeout: reply(SimpleNamespace(data=body)).read())
+    return calls, waits
+
+
+def judge(work, frozen, **kwargs):
+    return asyncio.run(driver.judge_checkpoint(work, frozen, asyncio.Semaphore(1), **kwargs))
+
+
+def test_three_transient_failures_recover_with_original_four_call_budget(tmp_path, monkeypatch):
+    work, spec, frozen, spec_path = checkpoint(tmp_path)
+    frozen["manifest"]["policy"]["max_attempts"] = 4
+    failures = {f"judgment-0001-r1-a{attempt}": urllib.error.URLError("temporary DNS failure")
+                for attempt in (1, 2, 3)}
+    calls, waits = wire(monkeypatch, spec, failures)
+    slots = judge(work, frozen)
+    assert len(calls) == 7 and waits == [1, 2, 4]
+    assert slots[0]["accepted_attempt"] == 4
+    assert all(slot["judgment_completed"] for slot in slots)
+    assert release(work, spec_path, slots)["status"] == "READY"
+    before = driver.files(work / "invocations")
+    assert judge(work, frozen) == slots
+    assert len(calls) == 7 and driver.files(work / "invocations") == before
+
+
+def test_outage_stops_queue_then_only_failed_and_unsent_slots_resume(tmp_path, monkeypatch):
+    work, spec, frozen, spec_path = checkpoint(tmp_path)
+    frozen["manifest"]["policy"]["max_attempts"] = 4
+    down = True
+    calls, _ = wire(monkeypatch, spec, lambda _: urllib.error.URLError("DNS unavailable") if down else "PASS")
+    with pytest.raises(driver.EvaluationInterrupted):
+        judge(work, frozen)
+    assert len(calls) == 4  # Not four attempts on each of four slots.
+    assert len(list((work / "slots").glob("*.json"))) == 1
+    assert len(driver.read(work / "resume-status.json")["unsent_slots"]) == 3
+    assert driver.read(work / "result.json")["repeat_summary"]["missing_judgments"] == 4
+    retained = driver.files(work / "invocations")
+    down = False
+    slots = judge(work, frozen, retry_failed="network-restored")
+    assert len(calls) == 8 and slots[0]["accepted_attempt"] == 5
+    assert all(slot["judgment_completed"] for slot in slots)
+    assert all(driver.files(work / "invocations")[name] == digest for name, digest in retained.items())
+    assert len(list((work / "slot-history").glob("*.json"))) == 1
+    assert release(work, spec_path, slots)["status"] == "READY"
+    assert judge(work, frozen, retry_failed="network-restored") == slots
+    assert len(calls) == 8  # The same retry id never grants a fresh allowance.
+
+
+def test_completed_pass_fail_and_unknown_are_never_selected_for_retry(tmp_path, monkeypatch):
+    work, spec, frozen, _ = checkpoint(tmp_path)
+    outcomes = {"judgment-0001-r1-a1": "FAIL", "judgment-0001-r2-a1": "UNKNOWN",
+                "judgment-0002-r1-a1": "NOT_A_STATUS"}
+    calls, _ = wire(monkeypatch, spec, outcomes)
+    before = judge(work, frozen)
+    assert [slot["judgment_completed"] for slot in before] == [True, True, False, True]
+    originals = {path.name: path.read_bytes() for path in (work / "slots").glob("*.json")
+                 if driver.read(path)["judgment_completed"]}
+    after = judge(work, frozen, retry_failed="repair-invalid-json")
+    assert calls[-1] == "judgment-0002-r1-a2" and len(calls) == 5
+    assert after[0]["verdict"] == "FAIL" and after[1]["verdict"] == "UNKNOWN"
+    assert all((work / "slots" / name).read_bytes() == raw for name, raw in originals.items())
+    budget = driver.read(work / "retry-budgets/repair-invalid-json.json")
+    assert budget["limits"] == {"0002-r1.json": 4}
+
+
+def test_restart_does_not_refill_exhausted_named_retry_budget(tmp_path, monkeypatch):
+    work, spec, frozen, _ = checkpoint(tmp_path)
+    outcomes = {"judgment-0002-r1-a1": "NOT_A_STATUS"}
+    calls, _ = wire(monkeypatch, spec, outcomes)
+    judge(work, frozen)
+    outcomes.update({f"judgment-0002-r1-a{attempt}": urllib.error.URLError("offline") for attempt in (2, 3, 4)})
+    with pytest.raises(driver.EvaluationInterrupted):
+        judge(work, frozen, retry_failed="bounded")
+    assert len(calls) == 7
+    rows = judge(work, frozen, retry_failed="bounded")
+    assert len(calls) == 7 and rows[2]["judgment_completed"] is False
+    with pytest.raises(ValueError, match="different allowance"):
+        judge(work, frozen, retry_failed="bounded", extra_attempts=4)
+    rows = judge(work, frozen, retry_failed="second-explicit-recovery")
+    assert len(calls) == 8 and rows[2]["accepted_attempt"] == 5
+
+
+def test_success_already_in_flight_is_kept_when_another_request_stops_queue(tmp_path, monkeypatch):
+    work, spec, frozen, _ = checkpoint(tmp_path)
+    both_started = threading.Barrier(2)
+
+    def outcome(name):
+        both_started.wait(timeout=5)
+        return urllib.error.URLError("offline") if "-r1-" in name else "PASS"
+
+    calls, _ = wire(monkeypatch, spec, outcome)
+    with pytest.raises(driver.EvaluationInterrupted):
+        asyncio.run(driver.judge_checkpoint(work, frozen, asyncio.Semaphore(2)))
+    assert sorted(calls) == ["judgment-0001-r1-a1", "judgment-0001-r2-a1"]
+    assert driver.read(work / "slots/0001-r2.json")["judgment_completed"] is True
+    assert not (work / "slots/0002-r1.json").exists()
+
+
+@pytest.mark.parametrize("changed", ["max_tokens", "endpoint", "plan"])
+def test_changed_identity_cannot_reuse_success_or_send_new_calls(tmp_path, monkeypatch, changed):
+    work, spec, frozen, _ = checkpoint(tmp_path)
+    calls, _ = wire(monkeypatch, spec, {})
+    judge(work, frozen)
+    if changed == "max_tokens":
+        monkeypatch.setenv("JUDGE_MAX_OUTPUT_TOKENS", "65536")
+    elif changed == "endpoint":
+        monkeypatch.setenv("JUDGE_BASE_URL", "https://different.invalid/v1")
+    else:
+        plan = driver.read(work / "plan.json")
+        plan["scenarios"][0]["purpose"] = "changed evidence interpretation"
+        driver.write(work / "plan.json", plan)
+    with pytest.raises(ValueError):
+        judge(work, frozen, retry_failed="changed")
+    assert len(calls) == 4
+    assert not (work / "retry-budgets/changed.json").exists()
+
+
+def prepared_task(tmp_path):
+    work, spec, frozen, spec_path = checkpoint(tmp_path)
+    output = tmp_path / "output"
+    output.mkdir()
+    shutil.move(work, output / "cp1")
+    work = output / "cp1"
+    driver.write(work / "capture-completed.json", {"files": driver.files(work), "judge_calls": 0})
+    manifest = {
+        "task": "T001", "model": "opus5.5", "final_checkpoint": 1,
+        "policy": {**frozen["manifest"]["policy"], "base_url": "https://offline.invalid/v1",
+                   "max_output_tokens": 4096, "concurrency": 1},
+        "checkpoints": [{"checkpoint": 1, "source": str(work / "source"),
+                         "specification": str(spec_path), "plan": str(work / "plan.json"),
+                         "review": str(work / "review.json")}],
+    }
+    manifest_path = tmp_path / "manifest.json"
+    driver.write(manifest_path, manifest)
+    return manifest_path, output, spec
+
+
+def test_batch_resumes_completed_failed_and_unstarted_tasks_without_recapture(tmp_path, monkeypatch):
+    from scripts.run_full_task_batch import run_batch
+
+    tasks = [prepared_task(tmp_path / f"task{i}") for i in range(3)]
+    down = True
+    calls, _ = wire(monkeypatch, tasks[0][2],
+                    lambda _: urllib.error.URLError("network down") if down and len(calls) > 4 else "PASS")
+
+    async def no_capture(*args, **kwargs):
+        raise AssertionError("Resume must reuse these original captures")
+
+    monkeypatch.setattr(driver, "execute_plan", no_capture)
+    batch = tmp_path / "batch.json"
+    driver.write(batch, {"tasks": [{"id": str(index), "manifest": str(manifest), "output": str(output)}
+                                 for index, (manifest, output, _) in enumerate(tasks)]})
+    state = tmp_path / "batch-state"
+    progress = asyncio.run(run_batch(batch, state))
+    assert [row["status"] for row in progress["tasks"]] == ["COMPLETED", "PAUSED", "QUEUED"]
+    assert len(calls) == 5
+    original = driver.files(tasks[0][1] / "cp1/invocations")
+    down = False
+    progress = asyncio.run(run_batch(batch, state, retry_failed="restored"))
+    assert progress["status"] == "COMPLETED" and len(calls) == 13
+    assert driver.files(tasks[0][1] / "cp1/invocations") == original
+    progress = asyncio.run(run_batch(batch, state, retry_failed="restored"))
+    assert progress["status"] == "COMPLETED" and len(calls) == 13
+    assert driver.read(tasks[1][1] / "cp1/slots/0001-r1.json")["accepted_attempt"] == 2
+
+
+def test_finished_batch_retries_only_failed_slots_after_all_original_attempts_exhausted(tmp_path, monkeypatch):
+    from scripts.run_full_task_batch import run_batch
+
+    tasks = [prepared_task(tmp_path / f"task{i}") for i in range(3)]
+    for manifest, _, _ in tasks:
+        document = driver.read(manifest)
+        document["policy"]["max_attempts"] = 4
+        driver.write(manifest, document)
+    # The middle task exhausts all four calls on one slot; the rest finish.
+    calls, _ = wire(monkeypatch, tasks[0][2],
+                    lambda _: "NOT_A_STATUS" if 4 < len(calls) <= 8 else "PASS")
+    batch, state = tmp_path / "batch.json", tmp_path / "batch-state"
+    driver.write(batch, {"tasks": [{"id": str(index), "manifest": str(manifest), "output": str(output)}
+                                 for index, (manifest, output, _) in enumerate(tasks)]})
+    progress = asyncio.run(run_batch(batch, state))
+    assert progress["status"] == "NEEDS_RETRY" and len(calls) == 15
+    assert [row["status"] for row in progress["tasks"]] == ["COMPLETED", "NEEDS_RETRY", "COMPLETED"]
+    originals = {index: driver.files(tasks[index][1] / "cp1/invocations") for index in (0, 2)}
+    progress = asyncio.run(run_batch(batch, state, retry_failed="after-complete-batch"))
+    assert progress["status"] == "COMPLETED" and len(calls) == 16
+    assert driver.read(tasks[1][1] / "cp1/slots/0001-r1.json")["accepted_attempt"] == 5
+    assert all(driver.files(tasks[index][1] / "cp1/invocations") == hashes
+               for index, hashes in originals.items())
+    assert asyncio.run(run_batch(batch, state, retry_failed="after-complete-batch"))["status"] == "COMPLETED"
+    assert len(calls) == 16
+
+
+def test_scheduler_migration_preserves_original_freeze_and_refuses_changed_inputs(tmp_path):
+    manifest, output, _ = prepared_task(tmp_path)
+    asyncio.run(driver.run(manifest, output, capture_only=True))
+    frozen = driver.read(output / "frozen-run.json")
+    old_driver = tmp_path / "old-driver.py"
+    old_driver.write_text("# archived old scheduler\n")
+    frozen["driver_sha256"] = driver.file_sha256(old_driver)
+    driver.write(output / "frozen-run.json", frozen)
+    before = (output / "frozen-run.json").read_bytes()
+    with pytest.raises(ValueError, match="previous-driver"):
+        asyncio.run(driver.run(manifest, output, capture_only=True))
+    asyncio.run(driver.run(manifest, output, capture_only=True, previous_driver=old_driver))
+    assert (output / "frozen-run.json").read_bytes() == before
+    asyncio.run(driver.run(manifest, output, capture_only=True))
+    document = driver.read(manifest)
+    document["policy"]["max_output_tokens"] = 65536
+    driver.write(manifest, document)
+    with pytest.raises(ValueError, match="Frozen run inputs/code changed"):
+        asyncio.run(driver.run(manifest, output, capture_only=True, previous_driver=old_driver))
+
+
+def test_concurrent_resumes_of_same_output_cannot_both_run(tmp_path, monkeypatch):
+    entered, release_run = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def blocked(*args, **kwargs):
+        calls.append(1)
+        entered.set()
+        await release_run.wait()
+
+    monkeypatch.setattr(driver, "_run", blocked)
+
+    async def exercise():
+        first = asyncio.create_task(driver.run(Path("unused.json"), tmp_path))
+        await entered.wait()
+        try:
+            with pytest.raises(ValueError, match="already in use"):
+                await driver.run(Path("unused.json"), tmp_path)
+            assert len(calls) == 1
+        finally:
+            release_run.set()
+            await first
+
+    asyncio.run(exercise())
+
+
+def test_cancelled_run_keeps_lock_until_inflight_receipt_is_reusable(tmp_path, monkeypatch):
+    manifest, output, spec = prepared_task(tmp_path)
+    started, return_response = threading.Event(), threading.Event()
+    yield_loop = asyncio.sleep
+
+    def outcome(name):
+        if name == "judgment-0001-r1-a1" and not return_response.is_set():
+            started.set()
+            assert return_response.wait(timeout=5)
+        return "PASS"
+
+    calls, _ = wire(monkeypatch, spec, outcome)
+
+    async def exercise():
+        running = asyncio.create_task(driver.run(manifest, output))
+        assert await asyncio.to_thread(started.wait, 5)
+        running.cancel()
+        await yield_loop(0)
+        with pytest.raises(ValueError, match="already in use"):
+            with driver.output_lock(output):
+                pass
+        return_response.set()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+        assert len(calls) == 1
+        work = output / "cp1"
+        assert driver.read(work / "judgment-0001-r1-a1-process.json")["status"] == "completed"
+        assert not (work / "slots/0001-r1.json").exists()
+        result = await driver.run(manifest, output)
+        assert result["status"] == "COMPLETED" and len(calls) == 4
+        assert driver.read(work / "slots/0001-r1.json")["accepted_attempt"] == 1
+
+    asyncio.run(exercise())

@@ -8,12 +8,16 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 import getpass
+import hashlib
+import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import time
@@ -27,6 +31,8 @@ from app.services.evidence_contract import (
     attach_evidence_contracts, canonical_hash, evaluator_fingerprint, file_sha256,
 )
 from app.services.evaluation_record import summarize_evaluation
+from app.services.deepseek_judge import DEFAULT_BASE_URL, generation_request_parameters
+from app.services.judge_request_parameters import generation_parameters
 from app.services.judge_provenance import (
     InvocationResult, atomic_write_json, record_host_validation, verify_invocation,
 )
@@ -38,6 +44,26 @@ from app.services.scene_harness import (
 from app.services.scoring import JudgeUnmeasurable
 from scripts.plan_evaluation import plan_specification, verified_plan_rows
 from scripts.release_readiness import evaluate
+
+
+class EvaluationInterrupted(RuntimeError):
+    """Infrastructure stopped the queue; retained votes and attempts remain usable."""
+
+
+@contextmanager
+def output_lock(output):
+    """One writer, including concurrent coroutines in the same process."""
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=True)
+    with (output / ".evaluation.lock").open("a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError(f"evaluation output is already in use: {output}") from error
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def read(path):
@@ -176,7 +202,48 @@ def build_result(work, spec, plan, runtime, slots, harness):
                                "repeat_summary": summarize_atoms(summaries.values()), **metadata})
 
 
-async def judge_checkpoint(work, frozen, limiter):
+def attempt_limits(work, jobs, policy, retry_failed=None, extra_attempts=3):
+    """Persist each explicit retry allowance once; resuming never refills it."""
+    base = policy.get("max_attempts", 4)  # Initial call plus three retries.
+    if type(base) is not int or base < 1 or type(extra_attempts) is not int or extra_attempts < 1:
+        raise ValueError("Attempt budgets must be positive integers")
+    limits = {f"{index:04d}-r{repeat}.json": base for index, _, _, repeat in jobs}
+    identity = {name: file_sha256(work / name) for name in ("request.json", "plan.json", "runtime.json")}
+    for path in sorted((work / "retry-budgets").glob("*.json")):
+        receipt = read(path)
+        if receipt["inputs"] != identity or receipt["base_max_attempts"] != base:
+            raise ValueError("Retry budget belongs to different frozen inputs")
+        for name, ceiling in receipt["limits"].items():
+            if name not in limits or type(ceiling) is not int or ceiling < base:
+                raise ValueError("Invalid retained retry budget")
+            limits[name] = max(limits[name], ceiling)
+    if retry_failed is not None:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", retry_failed):
+            raise ValueError("Retry session needs a short filename-safe identifier")
+        path = work / "retry-budgets" / f"{retry_failed}.json"
+        if path.exists():
+            if read(path)["extra_attempts"] != extra_attempts:
+                raise ValueError("Existing retry session has a different allowance")
+        else:
+            selected = {}
+            for name, ceiling in limits.items():
+                slot_path = work / "slots" / name
+                slot = read(slot_path) if slot_path.exists() else None
+                if slot and (slot["judgment_completed"] or slot.get("preflight_error")
+                             or slot.get("last_error_kind") == "truncated"):
+                    continue
+                # Unsent work keeps its original budget. Interrupted sent work can
+                # be selected, but a retained valid response is always reused first.
+                if slot or any(work.glob(f"judgment-{name[:-5]}-a*-request.json")):
+                    selected[name] = ceiling + extra_attempts
+            write(path, {"session": retry_failed, "inputs": identity,
+                         "base_max_attempts": base, "extra_attempts": extra_attempts,
+                         "limits": selected, "created_at": datetime.now(timezone.utc).isoformat()})
+            limits.update(selected)
+    return limits
+
+
+async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_attempts=3):
     request, plan, runtime = read(work / "request.json"), Plan.model_validate(read(work / "plan.json")), read(work / "runtime.json")
     spec, policy = request["rubric_specification"], frozen["manifest"]["policy"]
     atoms = {(r["atom_id"], r["case_id"]): r["atom"] for r in atomic_cases(spec)}
@@ -184,6 +251,18 @@ async def judge_checkpoint(work, frozen, limiter):
     protected = {name: file_sha256(work / name) for name in
                  ("request.json", "plan.json", "runtime.json", "review.json", "interventions.json")}
     image_hashes = files(work / "screenshots")
+    jobs = [(index, scenario, binding, repeat)
+            for index, (scenario, binding) in enumerate(
+                ((s, b) for s in plan.scenarios for b in s.atomic_checks), 1)
+            for repeat in (1, 2)]
+    interruption = {}
+    global_failures = {"service", "rate_limit", "auth", "quota", "access_denied", "binary_missing"}
+    model = policy["harness"].split("+", 1)[-1]
+    endpoint = os.environ.get("JUDGE_BASE_URL") or os.environ.get("DEEPSEEK_BASE_URL", DEFAULT_BASE_URL)
+    judge_settings = {
+        "model": model, "endpoint_sha256": hashlib.sha256(endpoint.encode()).hexdigest(),
+        "parameters": generation_parameters(generation_request_parameters(model), source="api_request")["sent"],
+    } if policy["harness"].startswith("deepseek-api+") else {"harness": policy["harness"]}
 
     def verify():
         if evaluator_fingerprint()[1] != frozen["evaluator_code_sha256"]:
@@ -197,11 +276,38 @@ async def judge_checkpoint(work, frozen, limiter):
         if files(work / "game") != frozen["sources"][str(request["checkpoint"])]:
             raise ValueError("Captured game differs from original source")
 
+    def verify_judge(name):
+        if "parameters" not in judge_settings:
+            return
+        process = read(work / f"{name}-process.json")
+        if (any(process.get(key) != judge_settings[key] for key in ("model", "endpoint_sha256"))
+                or process.get("request_parameters", {}).get("sent") != judge_settings["parameters"]):
+            raise ValueError("Retained judgment uses different judge model/parameters/endpoint")
+
+    verify()
+    resume_identity = {"inputs": protected, "screenshots": image_hashes,
+                       "source": frozen["sources"][str(request["checkpoint"])],
+                       "evaluator": frozen["evaluator_code_sha256"], "judge": judge_settings}
+    identity_path = work / "resume-identity.json"
+    if identity_path.exists() and read(identity_path) != resume_identity:
+        raise ValueError("Resume inputs or judge configuration changed")
+    if not identity_path.exists():
+        for path in (work / "slots").glob("*.json"):
+            cached = read(path)
+            if cached["judgment_completed"]:
+                verify_judge(cached["process"].removesuffix("-process.json"))
+        write(identity_path, resume_identity)
+    limits = attempt_limits(work, jobs, policy, retry_failed, extra_attempts)
+
     async def call(index, scenario, binding, repeat):
         slot_path = work / "slots" / f"{index:04d}-r{repeat}.json"
         key = binding.atom_id, binding.case_id
+        limit = limits[slot_path.name]
         async with limiter:
             verify()
+            slot = {"atom_id": key[0], "case_id": key[1], "scenario_id": scenario.id,
+                    "repeat": repeat, "verdict": "UNKNOWN", "judgment_completed": False,
+                    "accepted_attempt": None, "first_attempt": {"valid": False}}
             if slot_path.exists():
                 slot = read(slot_path)
                 if (slot["atom_id"], slot["case_id"], slot["scenario_id"], slot["repeat"]) != (
@@ -209,9 +315,10 @@ async def judge_checkpoint(work, frozen, limiter):
                     raise ValueError("Cached slot identity changed")
                 if slot["judgment_completed"]:
                     attempt = slot["accepted_attempt"]
-                    if type(attempt) is not int or not 1 <= attempt <= policy["max_attempts"]:
+                    if type(attempt) is not int or not 1 <= attempt <= limit:
                         raise ValueError("Cached attempt budget changed")
                     name = f"judgment-{index:04d}-r{repeat}-a{attempt}"
+                    verify_judge(name)
                     if (slot["judgment"], slot["process"]) != (f"{name}-parsed.json", f"{name}-process.json"):
                         raise ValueError("Cached slot aliases changed")
                     response, validation = retained_judgment(work, name)
@@ -220,25 +327,47 @@ async def judge_checkpoint(work, frozen, limiter):
                     check = validate_single(response, scenario, binding, atoms[key], runtime_map[scenario.id], work)
                     if slot["verdict"] != check["status"] or validation["normalized"] != check:
                         raise ValueError("Cached slot differs from its original judgment")
-                return slot
-            slot = {"atom_id": key[0], "case_id": key[1], "scenario_id": scenario.id,
-                    "repeat": repeat, "verdict": "UNKNOWN", "judgment_completed": False,
-                    "accepted_attempt": None, "first_attempt": {"valid": False}}
+                    return slot
+                if (slot.get("preflight_error") or slot.get("last_error_kind") == "truncated"
+                        or (slot.get("resume_state") != "paused" and limit <=
+                            slot.get("attempt_limit", policy.get("max_attempts", 4)))):
+                    return slot
+                archive = work / "slot-history" / f"{slot_path.stem}-{canonical_hash(slot)}.json"
+                if not archive.exists():
+                    write(archive, slot)
+            if interruption:
+                # A missing provider judgment is not a valid UNKNOWN. Keep queued,
+                # unsent work out of slots so a restart can still execute it.
+                return {**slot, "resume_state": "not_started"}
             prompt = JUDGE_PROMPT
-            for attempt in range(1, policy["max_attempts"] + 1):
+            slot.pop("resume_state", None)
+            for attempt in range(1, limit + 1):
                 name = f"judgment-{index:04d}-r{repeat}-a{attempt}"
                 response, validation = None, None
                 if (work / f"{name}-request.json").exists():
                     response, validation = retained_judgment(work, name)
+                    if response is not None:
+                        verify_judge(name)
                     if response is None:
                         # Interrupted or rejected attempts still consume their original budget.
                         continue
                 try:
                     verify()
                     if response is None:
-                        response = await invoke_json(work, prompt, name, policy["harness"],
-                                                     policy["timeout_seconds"], scenario_ids=[scenario.id],
-                                                     atomic_scope=key)
+                        if interruption:
+                            slot["resume_state"] = "paused"
+                            break
+                        invocation = asyncio.create_task(invoke_json(
+                            work, prompt, name, policy["harness"], policy["timeout_seconds"],
+                            scenario_ids=[scenario.id], atomic_scope=key))
+                        try:
+                            response = await asyncio.shield(invocation)
+                        except asyncio.CancelledError:
+                            # Thread-backed transports can still receive and archive
+                            # an answer after task cancellation. Keep the writer lock
+                            # until they finish; resume can then reuse that receipt.
+                            await asyncio.gather(invocation, return_exceptions=True)
+                            raise
                     check = validate_single(response, scenario, binding, atoms[key], runtime_map[scenario.id], work)
                     if validation is None:
                         record_host_validation(work, response, valid=True, normalized=check)
@@ -254,6 +383,7 @@ async def judge_checkpoint(work, frozen, limiter):
                     if response is not None:
                         record_host_validation(work, response, valid=False, error=str(error))
                     slot["last_error_type"] = type(error).__name__
+                    slot.pop("last_error_kind", None)
                     if isinstance(error, InvalidAttempt) and not (work / f"{name}-request.json").exists():
                         # An unchanged local payload cannot repair itself by repeating it.
                         # Preserve the cause separately from provider/answer failures.
@@ -268,25 +398,54 @@ async def judge_checkpoint(work, frozen, limiter):
                         # A frozen request budget must not be spent repeatedly on a
                         # known truncated answer. Change transport/budget explicitly.
                         if error.kind == "truncated" or not error.retryable:
+                            if error.kind in global_failures:
+                                interruption.update(kind=error.kind, slot=slot_path.name)
                             break
+                    kind = error.kind if isinstance(error, JudgeUnmeasurable) else (
+                        "service" if isinstance(error, TimeoutError) else None)
+                    if kind in global_failures:
+                        slot["last_error_kind"] = kind
+                        if attempt == limit:
+                            interruption.update(kind=kind, slot=slot_path.name)
+                        elif not interruption:
+                            await asyncio.sleep(min(2 ** (attempt - 1), 8))
                 finally:
                     verify()
+            if (interruption and not slot["judgment_completed"]
+                    and attempt < limit and slot.get("last_error_kind") in global_failures):
+                slot["resume_state"] = "paused"
+            slot["attempt_limit"] = limit
             slot["finished_at"] = datetime.now(timezone.utc).isoformat()
             write(slot_path, slot)
             print(json.dumps({"checkpoint": request["checkpoint"], **slot}, ensure_ascii=False), flush=True)
             return slot
 
-    jobs = [(index, scenario, binding, repeat)
-            for index, (scenario, binding) in enumerate(
-                ((s, b) for s in plan.scenarios for b in s.atomic_checks), 1)
-            for repeat in (1, 2)]
-    slots = await asyncio.gather(*(call(*job) for job in jobs))
+    tasks = [asyncio.create_task(call(*job)) for job in jobs]
+    try:
+        slots = await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
     build_result(work, spec, plan, runtime, slots, policy["harness"])
     write(work / "evaluation-record.json", summarize_evaluation(work, verify=True))
+    write(work / "resume-status.json", {
+        "status": "PAUSED" if interruption else "FINISHED",
+        "planned_slots": len(jobs),
+        "completed_slots": sum(slot["judgment_completed"] for slot in slots),
+        "unsent_slots": [f"{index:04d}-r{repeat}.json" for index, _, _, repeat in jobs
+                         if not (work / "slots" / f"{index:04d}-r{repeat}.json").exists()],
+        "interruption": interruption or None,
+    })
+    if interruption:
+        raise EvaluationInterrupted(f"Judge infrastructure interrupted: {interruption}")
     return slots
 
 
-async def run(manifest_path, output, capture_only=False, checkpoints=None):
+async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
+               retry_failed=None, extra_attempts=3, previous_driver=None):
     manifest = read(manifest_path)
     policy = manifest["policy"]
     output.mkdir(parents=True, exist_ok=True)
@@ -298,13 +457,31 @@ async def run(manifest_path, output, capture_only=False, checkpoints=None):
               "inputs": inputs, "driver_sha256": file_sha256(__file__),
               "evaluator_code_sha256": evaluator_fingerprint()[1]}
     if frozen_path.exists():
-        if read(frozen_path) != frozen:
-            raise ValueError("Frozen run inputs/code changed; use a new output root")
+        previous = read(frozen_path)
+        if previous != frozen:
+            # Explicit scheduler-only migration. Evidence/evaluator/judge policy
+            # still have to match exactly; the old frozen manifest is retained.
+            if {k: v for k, v in previous.items() if k != "driver_sha256"} != {
+                    k: v for k, v in frozen.items() if k != "driver_sha256"}:
+                raise ValueError("Frozen run inputs/code changed; use a new output root")
+            transition_path = output / "driver-transitions" / f'{frozen["driver_sha256"]}.json'
+            transition = {"previous_driver_sha256": previous["driver_sha256"],
+                          "driver_sha256": frozen["driver_sha256"],
+                          "frozen_run_sha256": file_sha256(frozen_path)}
+            if transition_path.exists():
+                if read(transition_path) != transition:
+                    raise ValueError("Driver migration identity changed")
+            elif previous_driver and file_sha256(previous_driver) == previous["driver_sha256"]:
+                write(transition_path, transition)
+            else:
+                raise ValueError("Driver changed; explicitly provide --previous-driver with its frozen source")
     else:
         write(frozen_path, frozen)
     expected = list(range(1, manifest["final_checkpoint"] + 1))
     if [r["checkpoint"] for r in manifest["checkpoints"]] != expected:
         raise ValueError("Manifest must contain every original checkpoint in order")
+    if checkpoints and (set(checkpoints) - set(expected) or len(set(checkpoints)) != len(checkpoints)):
+        raise ValueError("Selected checkpoints must exist exactly once in the manifest")
     if not capture_only:
         if not os.environ.get("JUDGE_API_KEY"):
             os.environ["JUDGE_API_KEY"] = getpass.getpass("Step-5 credential (not echoed): ")
@@ -315,6 +492,7 @@ async def run(manifest_path, output, capture_only=False, checkpoints=None):
     limiter = asyncio.Semaphore(policy["concurrency"])
     started = time.monotonic()
     bundles = []
+    completed_slots = missing_slots = 0
     for item in manifest["checkpoints"]:
         cp = item["checkpoint"]
         if checkpoints and cp not in checkpoints:
@@ -352,7 +530,15 @@ async def run(manifest_path, output, capture_only=False, checkpoints=None):
                     raise ValueError("Retained capture changed")
         if capture_only:
             continue
-        slots = await judge_checkpoint(work, frozen, limiter)
+        try:
+            slots = await judge_checkpoint(work, frozen, limiter,
+                                           retry_failed=retry_failed, extra_attempts=extra_attempts)
+        except EvaluationInterrupted:
+            write(output / "progress.json", {"status": "PAUSED", "interrupted_checkpoint": cp,
+                                            "wall_seconds": time.monotonic() - started})
+            raise
+        completed_slots += sum(slot["judgment_completed"] for slot in slots)
+        missing_slots += sum(not slot["judgment_completed"] for slot in slots)
         bundles.append({"checkpoint": cp, "specification": reference(item["specification"]),
                         "candidate": {"id": f'{manifest["task"]}-cp{cp}', "model": manifest["model"],
                                       "directory": str(work.resolve()), "files": files(work),
@@ -367,6 +553,22 @@ async def run(manifest_path, output, capture_only=False, checkpoints=None):
         write(output / "release-report.json", report)
         write(output / "evaluation-record.json", summarize_evaluation(output, verify=True))
         print(json.dumps({"status": report["status"], "failed_reasons": report["failed_reasons"]}), flush=True)
+    status = {"status": "CAPTURED" if capture_only else "NEEDS_RETRY" if missing_slots else "COMPLETED",
+              "completed_slots": completed_slots, "missing_slots": missing_slots,
+              "wall_seconds": time.monotonic() - started}
+    write(output / "progress.json", status)
+    return status
+
+
+async def run(manifest_path, output, capture_only=False, checkpoints=None, **kwargs):
+    with output_lock(output):
+        try:
+            return await _run(manifest_path, output, capture_only, checkpoints, **kwargs)
+        except asyncio.CancelledError:
+            write(output / "progress.json", {"status": "INTERRUPTED",
+                                            "reason": "caller_cancelled",
+                                            "retained_requests_consume_their_original_budget": True})
+            raise
 
 
 if __name__ == "__main__":
@@ -375,5 +577,15 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--capture-only", action="store_true")
     parser.add_argument("--checkpoint", type=int, action="append")
+    parser.add_argument("--resume", action="store_true",
+                        help="Resume retained capture and judgments (also the default for an existing output)")
+    parser.add_argument("--retry-failed", metavar="SESSION",
+                        help="Named, persistent allowance for failed slots; reuse the same name after interruption")
+    parser.add_argument("--extra-attempts", type=int, default=3,
+                        help="Additional calls per failed slot in this retry session (default: 3)")
+    parser.add_argument("--previous-driver", type=Path,
+                        help="Explicitly adopt a scheduler update using the exact archived old driver")
     args = parser.parse_args()
-    asyncio.run(run(args.manifest, args.output, args.capture_only, args.checkpoint))
+    asyncio.run(run(args.manifest, args.output, args.capture_only, args.checkpoint,
+                    retry_failed=args.retry_failed, extra_attempts=args.extra_attempts,
+                    previous_driver=args.previous_driver))
