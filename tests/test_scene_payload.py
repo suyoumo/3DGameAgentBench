@@ -17,7 +17,12 @@ def expand(material):
                     return {path: obj}
                 for block in table['blocks']:
                     assert block['rows_inclusive'] == [len(rows), len(rows) + len(block['rows']) - 1]
-                    for values in block['rows']:
+                    for encoded_row in block['rows']:
+                        if blocks['encoding'] == 'literal_numeric_rows_with_fixed_fields_v2':
+                            assert encoded_row['row_index'] == len(rows)
+                            values = encoded_row['values']
+                        else:
+                            values = encoded_row
                         fields = leaves(block['fixed'])
                         fields.update(zip(map(tuple, block['columns']), values, strict=True))
                         row = {}

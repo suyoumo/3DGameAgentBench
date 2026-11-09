@@ -3,9 +3,9 @@
   "reported_at": "2026-11-10T02:08:06.784530+09:00",
   "experiment_bundle": "full-task-t145-20261109",
   "author": "suyoumo",
-  "scope": "Independent audit and bounded next-version fixes; active full-task experiment remains frozen.",
-  "audit_and_fix_paid_calls": 0,
-  "active_original_run_still_makes_its_planned_calls": true,
+  "scope": "Original five-round public scope completed and READY under unchanged practical policy in a separate host-revalidated version. Hidden scope remains unfinalized; independent original-final table and diagnostics stay separate. Exact ranking and population accuracy are not established.",
+  "initial_read_only_audit_paid_calls": 0,
+  "active_original_run_still_makes_its_planned_calls": false,
   "reviewers": {
     "count": 3,
     "history_isolated": true,
@@ -53,8 +53,8 @@
     "events_per_request": 23,
     "samples_per_request": 120,
     "actions_per_request": 21,
-    "provider_verdicts": 0,
-    "formal_capture_or_reuse_provenance": "fresh_capture_validated_no_judgments",
+    "provider_verdicts": 4,
+    "formal_capture_or_reuse_provenance": "fresh_capture_validated; four separate DIAGNOSTIC_ONLY votes",
     "time_calibration": "pending",
     "original_candidate_preserved": true,
     "fresh_capture": {
@@ -77,8 +77,56 @@
       "old_runtime_rebound": false,
       "judge_calls": 0,
       "time_calibration": "pending",
-      "distance_geometry": "unsupported"
-    }
+      "distance_geometry": "unsupported",
+      "judge_calls_scope": "capture-only phase, before the separate diagnostic"
+    },
+    "hud_diagnostic": {
+      "status": "DIAGNOSTIC_ONLY",
+      "process_exit_code": 0,
+      "accepted_first_attempts": 4,
+      "planned_votes": 4,
+      "stable_pairs": 2,
+      "food_pair": [
+        "PASS",
+        "PASS"
+      ],
+      "berries_pair": [
+        "PASS",
+        "PASS"
+      ],
+      "repair_calls": 0,
+      "formal_scope_and_scores_unchanged": true,
+      "known_total_tokens": 383567,
+      "cumulative_call_seconds": 308.36890620700433,
+      "included_in_main_terminal_accounting": false,
+      "quality_limits": "Final review supports Food/Berries PASS from native event 13/17 states and images, but all four votes misstate event 3 state.phase=title as playing. Events 13/17 follow the native event 8 restart. Not a formal full-HUD parent PASS or population accuracy estimate.",
+      "time": "UNCALIBRATED; excluded only from this diagnostic",
+      "distance": "UNSUPPORTED geometry; full contract retained",
+      "quality_review_status": "DIAGNOSTIC_AUDIT_COMPLETE_WITH_EXPLANATION_ERRORS",
+      "quality_reviewed_at": "2026-11-09T18:18:53.383955+00:00",
+      "explanation_error_tickets": 4,
+      "verified_capture_receipt_files": 78,
+      "verified_source_files": 167,
+      "actual_request_material": {
+        "images_per_request": 23,
+        "events_per_request": 23,
+        "samples_per_request": 119,
+        "reconstructed_material_matches_fresh_runtime": true
+      },
+      "provider_wall_span_seconds": 161.871249,
+      "successful_vote_reuse_validation": {
+        "checked_before_production_patch": true,
+        "actual_run_votes_existing_success_reuse": "PASS",
+        "summary_rebuilt_exactly_equal_terminal_summary": true,
+        "provider_entry_point_blocked": true,
+        "provider_calls": 0,
+        "intercepted_slot_writes_equal_original": 4,
+        "actual_slot_writes": 0,
+        "source_files_unchanged": 167,
+        "rerun_after_production_patch": false
+      }
+    },
+    "request_shape_scope": "The 23 images, 23 events, 120 samples and 21 actions above describe the earlier offline preflights; the later fresh-capture diagnostic requests had 119 samples each."
   },
   "independent_verdict_review": {
     "cases": [
@@ -126,7 +174,9 @@
     "original_final_valid_votes": 128,
     "original_final_planned_votes": 146,
     "authoritative_terminal_report": false,
-    "hidden": "MISSING_TABLE"
+    "hidden": "MISSING_TABLE",
+    "observed_at": "2026-11-10T02:08:06.784530+09:00",
+    "historical": true
   },
   "evidence": [
     {
@@ -216,15 +266,103 @@
     {
       "path": "reports/final-quality-ledger-preparation.json",
       "sha256": "a3a46401690ae9ee4867fdd6823f4869b3c73c32696392f569fef443e2910835"
+    },
+    {
+      "path": "reports/latest-post-recovery/experiment-summary.json",
+      "sha256": "888c941205cb4e3fffc6a07ca1e212a527f3d71d25188732ce9cd841c48378a3"
+    },
+    {
+      "path": "reports/scope-completion-audit.json",
+      "sha256": "f0cc2e72b35eb74a02f9c7f05e9246fcf793c0e6bfe32d8cf52a3f84e4440009"
+    },
+    {
+      "path": "reports/terminal-score-reconciliation.json",
+      "sha256": "81846610ec23160cd40371ddcd651017886600a4851e075688d46858e867334f"
+    },
+    {
+      "path": "reports/final-wind-duration-review.json",
+      "sha256": "e967a33d5cd86b767d2b1cc901ae0ef1d052013aacf26341e448c194a66cf5d9"
+    },
+    {
+      "path": "reports/output-budget-recovery-results.json",
+      "sha256": "69851a40a1d4cb697ca01d88bb2da15b7de3f5e2f8b2dc505ec39a7c56ed0e4b"
+    },
+    {
+      "path": "../hud-contract-v2-recapture-cp1-20261110/hud-diagnostic/summary.json",
+      "sha256": "23ee3648c1280357acd55839b1a53cdfa1c3227a7f161ea3b27baa063a2766f1"
+    },
+    {
+      "path": "reports/transport-v2-offline/results/final-verification.json",
+      "sha256": "988f8098579811bf28e4ea6c9cd15d5b74e5478506d50a621d9bf8f7fdb5852f"
+    },
+    {
+      "path": "reports/transport-v2-offline/root-applied-validation.json",
+      "sha256": "417fe6d7d79607ecc1ac707a7629840828f3e4da246ae5199f7353bda4d79b3b"
+    },
+    {
+      "path": "../hud-contract-v2-recapture-cp1-20261110/hud-diagnostic/root-review.md",
+      "sha256": "6ab8c115225091c50a536bf34e0238deb3cbfe87c0f152eabfb5689b898c78f2"
+    },
+    {
+      "path": "../hud-contract-v2-recapture-cp1-20261110/hud-diagnostic/root-review.json",
+      "sha256": "869c2d4c7e47e69a971d39699c8e4994508d539a4c20d9f56f645fc71050ea85"
+    },
+    {
+      "path": "diagnostics/transport-v2-20261110/run-v2/summary.json",
+      "sha256": "dbb1259082d392a96dcf92ca237f7d4cf17aa0ca753814bfa49d79c85f1abe33"
+    },
+    {
+      "path": "diagnostics/transport-v2-20261110/run-v2/root-review.md",
+      "sha256": "e55b4176ef1b0a35795ea981d0e4adcf439c1c854d31f0899567a686a0decf13"
+    },
+    {
+      "path": "diagnostics/transport-v2-20261110/run-v2/root-review.json",
+      "sha256": "8ce9715e51306045074b076042987fcab421af5dbd22f103deb77f5da6e52d36"
+    },
+    {
+      "path": "diagnostics/transport-v2-20261110/actual-resume-validation.json",
+      "sha256": "38bf27169f86e26a8ec09307df297bc6350431691cbe4b20ce6f92037eec8494"
+    },
+    {
+      "path": "diagnostics/transport-v2-20261110/verify_actual_resume.py",
+      "sha256": "903efe96e4bee8c41b90f354a22805d8cab5e7ad8f166b3d697c4d9079222bd2"
+    },
+    {
+      "path": "public-host-revalidated-v4/release-report.json",
+      "sha256": "4ed07ac5626b4ebda8259a547bb16f8b4bf8fed96ce545f9f2b92402887f1013"
+    },
+    {
+      "path": "public-host-revalidated-v4/release-input.json",
+      "sha256": "ee52058d838fe5adae049e33a8d9751c51737fef907fed29187f7dd7e0396216"
+    },
+    {
+      "path": "public-host-revalidated-v4/host-revalidation.json",
+      "sha256": "22126f2ec3688136ce9921c5b4d26ff09af9f7630348b583e5b32e9e942a9ec8"
+    },
+    {
+      "path": "public-host-revalidated-v4/file-manifest.json",
+      "sha256": "b181061919c5073c87878f5f302e982c694c8a613d27313a54a92be8a8befdaa"
+    },
+    {
+      "path": "public-host-revalidated-v4/revalidation-summary.json",
+      "sha256": "534422f9dd8df5f2d8b12776de9905c19ea6bf58828c40f75c21c23215085b36"
+    },
+    {
+      "path": "reports/reaggregate_public_v4.py",
+      "sha256": "3a0ddb5413218973fc0ed446b731a185fb78968406f5d24692ed137e2a635bab"
+    },
+    {
+      "path": "reports/public-v4-root-validation.json",
+      "sha256": "512a8148d6b82bfa7f686c0de0847abdc694f566ad6e4f3aca604073f84758b1"
     }
   ],
   "limits": [
     "No new release gates or universal negative-control requirements.",
     "Consistency is not accuracy; valid UNKNOWN is not a failed request.",
     "The contract candidate does not rewrite existing capture identity or accepted judgments.",
-    "This audit is not the final full-task release assessment."
+    "Finite execution completion is not original-goal completion, exact whole-task ranking readiness, or population accuracy certification."
   ],
-  "updated_at": "2026-11-10T02:32:09.842166+09:00",
+  "updated_at": "2026-11-10T03:40:22.784971+09:00",
   "real_network_resume_snapshot": {
     "observed_at": "2026-11-10T02:20:20+09:00",
     "terminal": false,
@@ -239,7 +377,8 @@
     "failed_parent_R10_planned_repeats": 14,
     "new_terminal_calls_known_total_tokens": 31779492,
     "new_terminal_calls_unknown_usage": 1,
-    "scope": "snapshot of v5 network recovery relative to v4; not whole-experiment or fault-free run cost"
+    "scope": "snapshot of v5 network recovery relative to v4; not whole-experiment or fault-free run cost",
+    "historical": true
   },
   "known_error_ledger": {
     "scope": "deduplicated existing selected audit findings, not a new or random accuracy sample",
@@ -259,6 +398,709 @@
     "existing_negative_controls": 2,
     "overall_accuracy_estimate": null,
     "overall_error_rate": null,
-    "population_denominator": null
+    "population_denominator": null,
+    "observed_at": "2026-11-10T02:32:09.842166+09:00",
+    "current_comprehensive_total": false,
+    "later_findings": "Wind-duration and HUD diagnostic errors are recorded separately; do not treat 19 as a current comprehensive total."
+  },
+  "terminal_snapshot": {
+    "observed_at": "2026-11-10T03:00:42.723531+09:00",
+    "finite_continuation_finished": true,
+    "original_goal_complete": false,
+    "bounded_64k_calls_returned": 6,
+    "accepted_receipts_verified": true,
+    "public": {
+      "valid_votes": 185,
+      "planned_votes": 186,
+      "original_parents": 47,
+      "original_cases": 151,
+      "processing_completed_cases": 150,
+      "supported_pairs_completed": 92,
+      "supported_cases": 93,
+      "capability_dispositions": 58,
+      "stable_pairs": 85,
+      "consistency": 0.9239130434782609,
+      "binary_cases": 69,
+      "binary_coverage": 0.45695364238410596,
+      "supported_fused": {
+        "PASS": 68,
+        "FAIL": 1,
+        "UNKNOWN": 23,
+        "NOT_COMPLETED": 1
+      },
+      "missing_slot": "cp5/slots/0033-r1.json",
+      "missing_binding": "T145.cp5.r3.a4/case-1",
+      "missing_reason": "64K output truncated; no accepted attempt; not a valid UNKNOWN vote",
+      "result_status": "INCOMPLETE",
+      "whole_trajectory_score_bounds": null,
+      "round_parent_scores": [
+        {
+          "checkpoint": 1,
+          "parents": 8,
+          "pass_fail_unknown": [
+            2,
+            0,
+            6
+          ],
+          "bounds": [
+            0.25,
+            1.0
+          ]
+        },
+        {
+          "checkpoint": 2,
+          "parents": 9,
+          "pass_fail_unknown": [
+            3,
+            0,
+            6
+          ],
+          "bounds": [
+            0.3333333333333333,
+            1.0
+          ]
+        },
+        {
+          "checkpoint": 3,
+          "parents": 10,
+          "pass_fail_unknown": [
+            0,
+            1,
+            9
+          ],
+          "bounds": [
+            0.0,
+            0.9
+          ]
+        },
+        {
+          "checkpoint": 4,
+          "parents": 8,
+          "pass_fail_unknown": [
+            4,
+            0,
+            4
+          ],
+          "bounds": [
+            0.5,
+            1.0
+          ]
+        },
+        {
+          "checkpoint": 5,
+          "parents": 12,
+          "diagnostic_pass_fail_unknown": [
+            8,
+            0,
+            4
+          ],
+          "formal_bounds": null
+        }
+      ]
+    },
+    "independent_original_final": {
+      "valid_votes": 146,
+      "planned_votes": 146,
+      "original_parents": 13,
+      "original_cases": 94,
+      "processing_completed_cases": 94,
+      "supported_pairs_completed": 73,
+      "capability_dispositions": 21,
+      "stable_pairs": 71,
+      "consistency": 0.9726027397260274,
+      "binary_cases": 67,
+      "binary_coverage": 0.7127659574468085,
+      "supported_fused": {
+        "PASS": 63,
+        "FAIL": 4,
+        "UNKNOWN": 6
+      },
+      "parent_pass_fail_unknown": [
+        3,
+        1,
+        9
+      ],
+      "parent_score_bounds": [
+        0.23076923076923078,
+        0.9230769230769231
+      ],
+      "result_status": "COMPLETED",
+      "parent_judgments_completed": false,
+      "score_status": "INTERVAL",
+      "is_hidden": false,
+      "added_to_public_cp5_denominator": false
+    },
+    "hidden_scope": "Final-only policy: CP1–4 hidden N/A and combined=public; CP5 hidden/combined MISSING_TABLE. Supplemental items remain unfinalized.",
+    "main_cumulative_accounting": {
+      "calls": 722,
+      "completed": 342,
+      "failed": 380,
+      "usage_known_calls": 349,
+      "usage_unknown_calls": 373,
+      "known_prompt_tokens": 78017791,
+      "known_completion_tokens": 1944859,
+      "known_total_tokens": 79962650,
+      "cumulative_call_seconds": 53676.39301080772,
+      "call_span_seconds": 35989.84490585327,
+      "accounting_verified": true,
+      "scope": "Retained historical versions, failures, repairs, controls and audits; UUID copies deduplicated. Not a fault-free single-run or cash cost. Separate HUD and later transport diagnostics excluded; unknown usage is not zero."
+    },
+    "interpretation": "Supported, explicitly scoped checks are practically usable. Current original-parent bounds are too wide to claim precise whole-task ranking or population accuracy; this is quality advice, not a new gate."
+  },
+  "wind_duration_review": {
+    "atom": "T145.final.original.R07.a5",
+    "original_pair": [
+      "PASS",
+      "FAIL"
+    ],
+    "fused": "UNKNOWN/repeat_disagreement",
+    "first_gust_bounds_seconds": [
+      2.842084,
+      3.054776
+    ],
+    "three_seconds_compatible": true,
+    "errors_retained": "r2 misreads sample 764 false as true; first off is 728/729. r1 second-gust citations and both event 18 phase descriptions are wrong.",
+    "original_votes_and_scores_unchanged": true
+  },
+  "transport_fix": {
+    "status": "applied_next_version",
+    "scope": "Lossless original case text and explicit native row indices; no evidence rows, values or images removed.",
+    "production_sha256": "cdac59a5719492eb13a46efdc33b0048daffb378b2aa81d156dca11a4c1c9670",
+    "evaluator_code_sha256": "e77a48a49e6c4a776bcb178d16bf534d9aafd2725b0f77111dd5eb9901d95240",
+    "offline_candidate_tests_passed": 116,
+    "root_relevant_tests_passed": 189,
+    "whole_repository_tests_rerun": false,
+    "frozen_payloads_verified": 166,
+    "max_payload_chars": 930419,
+    "payload_limit_chars": 950000,
+    "actual_model_effectiveness": "Four accepted diagnostic votes: public0033 PASS/PASS with correct key facts and one provider explanation-field defect; wind0069 FAIL/PASS with a false early-stop claim and onset citation errors. The two selected pairs do not establish population accuracy or causal effectiveness.",
+    "original_frozen_results_unchanged": true
+  },
+  "transport_diagnostic": {
+    "completed_votes": 4,
+    "planned_votes": 4,
+    "pairs": [
+      {
+        "target": "public0033",
+        "expected_votes": 2,
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "both_completed": true,
+        "agreement": true
+      },
+      {
+        "target": "final0069",
+        "expected_votes": 2,
+        "verdicts": [
+          "FAIL",
+          "PASS"
+        ],
+        "both_completed": true,
+        "agreement": false
+      }
+    ],
+    "new_capture": false,
+    "max_attempts_per_slot": 1,
+    "extra_votes": 0,
+    "model": "step-5-preview",
+    "actual_models": [
+      "step-5-preview"
+    ],
+    "request_parameters": {
+      "source": "api_request",
+      "complete_request": true,
+      "sent": {
+        "temperature": 0.0,
+        "max_tokens": 65536,
+        "response_format": {
+          "type": "json_object"
+        },
+        "stream": false
+      },
+      "fields": {
+        "temperature": {
+          "status": "sent",
+          "value": 0.0
+        },
+        "top_p": {
+          "status": "not_sent",
+          "value": null
+        },
+        "top_k": {
+          "status": "not_sent",
+          "value": null
+        },
+        "reasoning_effort": {
+          "status": "not_sent",
+          "value": null
+        },
+        "reasoning": {
+          "status": "not_sent",
+          "value": null
+        },
+        "thinking": {
+          "status": "not_sent",
+          "value": null
+        },
+        "seed": {
+          "status": "not_sent",
+          "value": null
+        },
+        "stop": {
+          "status": "not_sent",
+          "value": null
+        },
+        "stop_sequences": {
+          "status": "not_sent",
+          "value": null
+        },
+        "frequency_penalty": {
+          "status": "not_sent",
+          "value": null
+        },
+        "presence_penalty": {
+          "status": "not_sent",
+          "value": null
+        },
+        "repetition_penalty": {
+          "status": "not_sent",
+          "value": null
+        },
+        "logit_bias": {
+          "status": "not_sent",
+          "value": null
+        },
+        "n": {
+          "status": "not_sent",
+          "value": null
+        },
+        "response_format": {
+          "status": "sent",
+          "value": {
+            "type": "json_object"
+          }
+        },
+        "stream": {
+          "status": "sent",
+          "value": false
+        },
+        "stream_options": {
+          "status": "not_sent",
+          "value": null
+        },
+        "logprobs": {
+          "status": "not_sent",
+          "value": null
+        },
+        "top_logprobs": {
+          "status": "not_sent",
+          "value": null
+        },
+        "max_output_tokens": {
+          "status": "sent",
+          "value": 65536,
+          "request_field": "max_tokens"
+        }
+      }
+    },
+    "known_input_tokens": 1381506,
+    "known_output_tokens": 48286,
+    "known_total_tokens": 1429792,
+    "cumulative_call_seconds": 912.9566232900252,
+    "call_span_seconds": 538.21507,
+    "cash_cost": null,
+    "all_four_usage_known": true,
+    "main_terminal_accounting_includes_this_diagnostic": false,
+    "wind_actual_onset_offset_sample_indices": [
+      [
+        703,
+        704,
+        728,
+        729
+      ],
+      [
+        835,
+        836,
+        862,
+        863
+      ],
+      [
+        968,
+        969,
+        994,
+        995
+      ]
+    ],
+    "wind_duration_bounds_seconds": [
+      [
+        2.842084,
+        3.054776
+      ],
+      [
+        2.906396,
+        3.120437
+      ],
+      [
+        2.938688,
+        3.155021
+      ]
+    ],
+    "wind_limit": "Bounds contain 3 seconds, not proof of an exact 3.000-second duration. New FAIL reads sample 992 true as false; new PASS has two off-by-one onset citations. No new wind formal result was published.",
+    "resume_validation": {
+      "status": "PASSED",
+      "mode": "actual_run_votes_twice_with_provider_blocked_and_writes_intercepted",
+      "remote_calls": 0,
+      "resume_runs": 2,
+      "completed_votes": 4,
+      "pairs": [
+        {
+          "target": "public0033",
+          "expected_votes": 2,
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "both_completed": true,
+          "agreement": true
+        },
+        {
+          "target": "final0069",
+          "expected_votes": 2,
+          "verdicts": [
+            "FAIL",
+            "PASS"
+          ],
+          "both_completed": true,
+          "agreement": false
+        }
+      ],
+      "all_slots_identical": true,
+      "summary_identical": true,
+      "intercepted_identical_writes": 10,
+      "unchanged_run_files": 539,
+      "protected_originals_verified": true,
+      "identity_sha256": "38c5b94c178a2232d342595f96855e0f9375b81c3cba1bccdf11ec9782259aaf",
+      "summary_sha256": "dbb1259082d392a96dcf92ca237f7d4cf17aa0ca753814bfa49d79c85f1abe33"
+    }
+  },
+  "public_host_revalidated": {
+    "directory": "public-host-revalidated-v4",
+    "release_status": "READY",
+    "result_status": "COMPLETED",
+    "failed_reasons": [],
+    "formal_ranking": false,
+    "full_original_scope": {
+      "parents": 47,
+      "cases": 151,
+      "checkpoints": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ]
+    },
+    "selected_votes": 186,
+    "retained_votes": 184,
+    "new_method_votes": 2,
+    "supported_cases": 93,
+    "capability_dispositions": 58,
+    "fused_cases": {
+      "UNKNOWN": 81,
+      "PASS": 69,
+      "FAIL": 1
+    },
+    "repeatability": {
+      "completed_pairs": 93,
+      "stable_pairs": 86,
+      "stable_unknown_pairs": 16,
+      "flipped_pairs": 7,
+      "agreement": 0.9247311827956989
+    },
+    "binary_coverage_supported": 0.7526881720430108,
+    "binary_coverage_original": 0.46357615894039733,
+    "round_public_scores": [
+      {
+        "checkpoint": 1,
+        "applicable": true,
+        "score": null,
+        "score_lower": 0.25,
+        "score_upper": 1.0,
+        "score_exact": false,
+        "score_bounds": {
+          "lower": 0.25,
+          "upper": 1.0
+        },
+        "measured_score": 1.0,
+        "declared": 8,
+        "passed": 2,
+        "failed": 0,
+        "unknown": 6,
+        "judged": 2,
+        "coverage": 0.25,
+        "not_evaluated": [
+          "T145.cp1.r1",
+          "T145.cp1.r2",
+          "T145.cp1.r3",
+          "T145.cp1.r4",
+          "T145.cp1.r6",
+          "T145.cp1.r7"
+        ],
+        "total_weight": 8.0,
+        "earned_weight": 2.0,
+        "unknown_weight": 6.0,
+        "processing_completed": true,
+        "judgments_completed": false,
+        "criterion_ids": [
+          "T145.cp1.r1",
+          "T145.cp1.r2",
+          "T145.cp1.r3",
+          "T145.cp1.r4",
+          "T145.cp1.r5",
+          "T145.cp1.r6",
+          "T145.cp1.r7",
+          "T145.cp1.r8"
+        ]
+      },
+      {
+        "checkpoint": 2,
+        "applicable": true,
+        "score": null,
+        "score_lower": 0.3333333333333333,
+        "score_upper": 1.0,
+        "score_exact": false,
+        "score_bounds": {
+          "lower": 0.3333333333333333,
+          "upper": 1.0
+        },
+        "measured_score": 1.0,
+        "declared": 9,
+        "passed": 3,
+        "failed": 0,
+        "unknown": 6,
+        "judged": 3,
+        "coverage": 0.3333333333333333,
+        "not_evaluated": [
+          "T145.cp2.r1",
+          "T145.cp2.r3",
+          "T145.cp2.r5",
+          "T145.cp2.r6",
+          "T145.cp2.r8",
+          "T145.cp2.r9"
+        ],
+        "total_weight": 9.0,
+        "earned_weight": 3.0,
+        "unknown_weight": 6.0,
+        "processing_completed": true,
+        "judgments_completed": false,
+        "criterion_ids": [
+          "T145.cp2.r1",
+          "T145.cp2.r2",
+          "T145.cp2.r3",
+          "T145.cp2.r4",
+          "T145.cp2.r5",
+          "T145.cp2.r6",
+          "T145.cp2.r7",
+          "T145.cp2.r8",
+          "T145.cp2.r9"
+        ]
+      },
+      {
+        "checkpoint": 3,
+        "applicable": true,
+        "score": null,
+        "score_lower": 0.0,
+        "score_upper": 0.9,
+        "score_exact": false,
+        "score_bounds": {
+          "lower": 0.0,
+          "upper": 0.9
+        },
+        "measured_score": 0.0,
+        "declared": 10,
+        "passed": 0,
+        "failed": 1,
+        "unknown": 9,
+        "judged": 1,
+        "coverage": 0.1,
+        "not_evaluated": [
+          "T145.cp3.r1",
+          "T145.cp3.r2",
+          "T145.cp3.r3",
+          "T145.cp3.r5",
+          "T145.cp3.r6",
+          "T145.cp3.r7",
+          "T145.cp3.r8",
+          "T145.cp3.r9",
+          "T145.cp3.r10"
+        ],
+        "total_weight": 10.0,
+        "earned_weight": 0.0,
+        "unknown_weight": 9.0,
+        "processing_completed": true,
+        "judgments_completed": false,
+        "criterion_ids": [
+          "T145.cp3.r1",
+          "T145.cp3.r2",
+          "T145.cp3.r3",
+          "T145.cp3.r4",
+          "T145.cp3.r5",
+          "T145.cp3.r6",
+          "T145.cp3.r7",
+          "T145.cp3.r8",
+          "T145.cp3.r9",
+          "T145.cp3.r10"
+        ]
+      },
+      {
+        "checkpoint": 4,
+        "applicable": true,
+        "score": null,
+        "score_lower": 0.5,
+        "score_upper": 1.0,
+        "score_exact": false,
+        "score_bounds": {
+          "lower": 0.5,
+          "upper": 1.0
+        },
+        "measured_score": 1.0,
+        "declared": 8,
+        "passed": 4,
+        "failed": 0,
+        "unknown": 4,
+        "judged": 4,
+        "coverage": 0.5,
+        "not_evaluated": [
+          "T145.cp4.r1",
+          "T145.cp4.r4",
+          "T145.cp4.r7",
+          "T145.cp4.r8"
+        ],
+        "total_weight": 8.0,
+        "earned_weight": 4.0,
+        "unknown_weight": 4.0,
+        "processing_completed": true,
+        "judgments_completed": false,
+        "criterion_ids": [
+          "T145.cp4.r1",
+          "T145.cp4.r2",
+          "T145.cp4.r3",
+          "T145.cp4.r4",
+          "T145.cp4.r5",
+          "T145.cp4.r6",
+          "T145.cp4.r7",
+          "T145.cp4.r8"
+        ]
+      },
+      {
+        "checkpoint": 5,
+        "applicable": true,
+        "score": null,
+        "score_lower": 0.6666666666666666,
+        "score_upper": 1.0,
+        "score_exact": false,
+        "score_bounds": {
+          "lower": 0.6666666666666666,
+          "upper": 1.0
+        },
+        "measured_score": 1.0,
+        "declared": 12,
+        "passed": 8,
+        "failed": 0,
+        "unknown": 4,
+        "judged": 8,
+        "coverage": 0.6666666666666666,
+        "not_evaluated": [
+          "T145.cp5.r1",
+          "T145.cp5.r3",
+          "T145.cp5.r4",
+          "T145.cp5.r12"
+        ],
+        "total_weight": 12.0,
+        "earned_weight": 8.0,
+        "unknown_weight": 4.0,
+        "processing_completed": true,
+        "judgments_completed": true,
+        "criterion_ids": [
+          "T145.cp5.r1",
+          "T145.cp5.r2",
+          "T145.cp5.r3",
+          "T145.cp5.r4",
+          "T145.cp5.r5",
+          "T145.cp5.r6",
+          "T145.cp5.r7",
+          "T145.cp5.r8",
+          "T145.cp5.r9",
+          "T145.cp5.r10",
+          "T145.cp5.r11",
+          "T145.cp5.r12"
+        ]
+      }
+    ],
+    "final_public_score": {
+      "applicable": true,
+      "score": null,
+      "score_lower": 0.6666666666666666,
+      "score_upper": 1.0,
+      "score_exact": false,
+      "score_bounds": {
+        "lower": 0.6666666666666666,
+        "upper": 1.0
+      },
+      "measured_score": 1.0,
+      "declared": 12,
+      "passed": 8,
+      "failed": 0,
+      "unknown": 4,
+      "judged": 8,
+      "coverage": 0.6666666666666666,
+      "not_evaluated": [
+        "T145.cp5.r1",
+        "T145.cp5.r3",
+        "T145.cp5.r4",
+        "T145.cp5.r12"
+      ],
+      "total_weight": 12.0,
+      "earned_weight": 8.0,
+      "unknown_weight": 4.0,
+      "processing_completed": true,
+      "judgments_completed": true,
+      "criterion_ids": [
+        "T145.cp5.r1",
+        "T145.cp5.r2",
+        "T145.cp5.r3",
+        "T145.cp5.r4",
+        "T145.cp5.r5",
+        "T145.cp5.r6",
+        "T145.cp5.r7",
+        "T145.cp5.r8",
+        "T145.cp5.r9",
+        "T145.cp5.r10",
+        "T145.cp5.r11",
+        "T145.cp5.r12"
+      ]
+    },
+    "trajectory_public_score": {
+      "applicable_rounds": 5,
+      "score_exact": false,
+      "score": null,
+      "score_lower": 0.35,
+      "score_upper": 0.9800000000000001
+    },
+    "new_judge_calls_during_reaggregation": 0,
+    "new_capture": false,
+    "formal_reader_unchanged": true,
+    "root_independent_reader_replay_identical": true,
+    "validated_version_files": 3470,
+    "protected_original_files": 3596,
+    "identity_meaning": "New host revalidation/aggregation identity; original judge and capture identities retained separately. No claim that historical calls used new transport.",
+    "hidden_included": false,
+    "independent_final_included": false,
+    "hud_diagnostic_included": false,
+    "wind_diagnostic_included": false,
+    "combined_score_meaning": "Public-only declared scope; combined follows public here and is not a completed public+hidden score.",
+    "remaining_scope_gap": "The final-only hidden table is still unfinalized. The independent original-final 13-parent table is not hidden."
   }
 }

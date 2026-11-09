@@ -25,9 +25,9 @@ figure{margin:24px 0}figure img{display:block;max-width:100%;height:auto}figcapt
   <div class="eyebrow">Evaluation protocol / 2026.11.10</div>
   <h1>先把每个子项评清楚，<br>再决定得分与准出。</h1>
   <p>目标是准确、可重复、可追溯的游戏评估系统。父项归零可以提前确定，但所有必需子项仍要有处理结果：支持判分的独立两判，真实能力缺口明确记录。日常准出、评分完成度、精确分数和质量评价分别报告。</p>
-  <span class="badge">Step-5 · 可判项独立两次</span><span class="badge">32k 输出预算 · 并发 ≤ 2</span>
-  <span class="badge">日常准出与质量评价分开</span><span class="badge status">本轮：T145 整题实践进行中</span>
-  <p><small style="color:#bed4ca">新修复分支 <code>codex/evaluation-practical-fixes</code> · T145 活跃批次沿用原冻结版本 · 固定种子可重现随机性沿用已确认口径</small></p>
+  <span class="badge">Step-5 · 可判项独立两次</span><span class="badge">32K 基线／有限 64K 续跑 · 并发 ≤ 2</span>
+  <span class="badge">日常准出与质量评价分开</span><span class="badge status">完整 public 已准出 · hidden 范围待定</span>
+  <p><small style="color:#bed4ca">新修复分支 <code>codex/evaluation-practical-fixes</code> · T145 原批次保留冻结身份，后续诊断单列 · 固定种子可重现随机性沿用已确认口径</small></p>
 </header>
 <nav aria-label="页面目录"><a href="#conclusion">当前结论</a><a href="#requirements">需求核对</a><a href="#workflow">评分流程</a><a href="#difference">流程差异</a><a href="#siblings">父子项演示</a><a href="#scores">每轮与末轮分数</a><a href="#routing">通道划分</a><a href="#unknown">UNKNOWN 与跳过</a><a href="#release">实用准出</a><a href="#quality">质量评价</a><a href="#records">记录与复现</a><a href="#results">实际验证</a></nav>
 
@@ -39,7 +39,7 @@ figure{margin:24px 0}figure img{display:block;max-width:100%;height:auto}figcapt
 <article class="card"><h3>评分记录完整性</h3><p>逐次保留请求、响应、引用、校验和重试。父项的得分、子项完成度、有效 UNKNOWN、未执行与未决语义分别展示。</p><small>输入去掉变体路径等答案暗示；校验日志时间范围及原始失败理由。字段齐全仍需核对实际画面。</small></article>
 </div>
 <div class="note" id="current-conclusion"><strong>目标：能用、评得准、抓得住真实错误。</strong>题目质量评价与准出分开。冗余、覆盖不足、缺少逐项对照或审核材料，不自动否决题目；实际错判隔离评分影响，原始判词保留。有效 UNKNOWN 可以是完成的一次判断，但全部 UNKNOWN 不能被宣传为“题目已测得可用”。父项已有可靠 FAIL 且兄弟完整时，仍可准确计 0。</div>
-<p><strong>不要求视觉100%正确才可使用；用实际错误检出、误伤、完成度和成本判断改进。</strong>当前在完整 T145 上验证：五轮 public 基线已有185/186份有效判词，独立末轮在网络中断后补跑。新恢复版本复用成功判词，只补实际缺口，尚未宣布整题准出。长证据的输入超限、输出截断和事件错引已取得局部修复结果，但不能代替整题成绩。历史误判及新发现的视觉解释错误继续保留，见<a href="#results">实际验证</a>。</p>
+<p><strong>T145 原五轮 public 已通过现有 practical 准出：READY / COMPLETED。</strong>新宿主复核版本保留47个原父项、151个case，186/186份判词齐全，184份旧有效票原样复用。重复一致率92.47%，稳定二元覆盖70/151＝46.36%；日常可用性已打通，仍报告UNKNOWN区间，不宣称精确排名或总体准确率。hidden表尚未定稿，独立原始末轮13父项仍另报23.08%–92.31%。历史误判与本轮未解决的风时长误读继续保留，见<a href="#results">实际验证</a>。</p>
 <div class="note"><strong>复用是默认行为，只补缺口。</strong>同一冻结身份下，核验通过的取证和判词直接复用；继续执行或重启不会额外重判成功项。计划内两次独立判断用于一致性测量，修复调用和专项校准另记。规格、证据或方法变化确实影响结论时，才明确限定复测范围、记录原因并保留旧结果。</div>
 </section>
 
@@ -47,12 +47,14 @@ figure{margin:24px 0}figure img{display:block;max-width:100%;height:auto}figcapt
 <span class="section-label">2026.11.10 / INDEPENDENT AUDIT</span><h2>本轮只解决实际暴露的问题</h2>
 <div class="grid">
 <article class="card"><h3>取消后不重复耗尽预算</h3><p>截断响应已归档、槽位未写完时，续跑也能识别原始截断，不再发送相同预算的请求。旧版已经取得的后续有效响应仍核验复用。</p><small>39 项相关回归通过；三份真实回执只读回放相符，原始档案未改。没有新增付费验证。</small></article>
-<article class="card"><h3>不同字段分清证据义务</h3><p>T145 的 Food、Time、Berries 被距离字段的 geometry 要求连带跳过。新版候选按字段拆合同，前三项保留图像与实际状态，距离继续保留几何要求。</p><small>已独立重采3场景、58张图，新绑定校验通过；实际Food 20→21→22、Berries 0→1→2。尚无新版正式判词，Time未校准；父项、权重和全部要求保留。</small></article>
+<article class="card"><h3>不同字段分清证据义务</h3><p>T145 的 Food、Time、Berries 被距离字段的 geometry 要求连带跳过。新版候选按字段拆合同，前三项保留图像与实际状态，距离继续保留几何要求。</p><small>独立重采3场景、58张图后，Food/Berries 专项4票均PASS、两组一致；实际20→21→22及0→1→2支持变化。最终复核确认四票均误述event 3阶段；仅诊断，不改正式分数。Time未校准、Distance几何缺口保留。</small></article>
 <article class="card"><h3>稳定结果也要核对题意</h3><p>浆果重复领取的新案例，独立证据预期与 PASS/PASS 相符。但末轮“前四关保留距离”与第五轮全局删除措辞存在范围争议，不能只看四组 FAIL/FAIL 就宣布抓到真实错误。</p><small>保存原票与来源争议，不用再次调用 judge 代替澄清要求。一般质量建议仍不增加准出门槛。</small></article>
 </div>
-<p>三名审核者从隔离历史的上下文分别检查原始证据；这种独立性不等于人工金标或更换 judge 模型。完整范围、成本快照、验证日志及收工条件见<a href="practical-audit-20261110.md">本轮实用优化报告</a>。整题剩余槽位和既定截断恢复完成后，再报告最终完成率、重复一致性、有效覆盖和分数区间。</p>
-<p>真实恢复核对：旧末轮21份有效判词及315份关联文件原样保留，无重复调用；90个旧失败槽位已补齐。父项R10出现FAIL后仍完成全部14份子项判词。以上为02:20快照，不能代替稍后的整题终态。</p>
-<p>既有质量问题没有因版本更新消失：去重台账保留3张证据不足时给出PASS的票，以及16张引用／说明错误票。三组证据不足的分歧最终仍为UNKNOWN；这能隔离风险，但不能把原判词称为正确。上述定向审核没有总体错误率分母。</p>
+<p>三名审核者从隔离历史的上下文分别检查原始证据；这种独立性不等于人工金标或更换 judge 模型。完整范围、成本快照、验证日志及收工条件见<a href="practical-audit-20261110.md">本轮实用优化报告</a>。完成率、重复一致性、有效覆盖和原父项区间分开报告；新版已打通完整public，原冻结基线和独立末轮仍分别保留。</p>
+<p>HUD终态复核核验78份采集收据与167份来源；生产补丁前实际执行成功票复用，summary完全相同，provider调用和实际槽位写入均为0，来源未变。每份实际请求完整保留23张图、23个事件、119个采样；较早离线预检的120个采样属于此前记录。补丁后没有重跑该复用脚本。</p>
+<p>真实恢复核对：旧末轮21份有效判词及315份关联文件原样保留，无重复调用；90个旧失败槽位已补齐。父项R10出现FAIL后仍完成全部14份子项判词。以上保留为2026-11-10 02:20（东京）历史快照，终态见下表。</p>
+<p>2026-11-10 02:32（东京）的历史去重台账保留3张证据不足时给出PASS的票，以及16张引用／说明错误票；后续风时长及HUD专项错误另列，19张不是当前综合总数。三组证据不足的分歧最终仍为UNKNOWN；这能隔离风险，但不能把原判词称为正确。上述定向审核没有总体错误率分母。</p>
+<p>后续传输修复已应用：case原文与状态行原始索引完整保留。189项相关测试通过，166份冻结输入无行／值／图片删减，最大930,419字符低于950,000上限。四次独立64K诊断已完成：食物边界P/P、风时长F/P。食物两票均正确定位关键证据，风项仍有读值和引用错误；不据此宣称总体准确性改善，也不是全仓重测。</p>
 </section>
 
 <section id="requirements">
@@ -243,25 +245,32 @@ figure{margin:24px 0}figure img{display:block;max-width:100%;height:auto}figcapt
 
 <section id="results">
 <span class="section-label">RESULTS / FROZEN COMPARISON</span><h2>用真实正反例检查判断与完成成本</h2>
-<h3>T145 整题实践：public 基线185/186票，独立末轮断网后补跑</h3>
-<p>2026-11-09 阶段快照。五轮 public 原范围为47父项、106原子、151 cases；其中93个支持判分的 cases 计划186票，58个几何能力缺口单列。原始末轮累计表另有73个支持 cases、146计划票和21个能力缺口。全部28个场景已取证，续跑复用682张原始PNG及运行记录。</p>
+<h3>T145 完整 public 已准出；旧版本终态与独立末轮分开保留</h3>
+<p><strong>最新 public-host-revalidated-v4：</strong>正式读取器返回READY / COMPLETED，failed_reasons为空；根代理独立重放结果相同。184份旧有效票加2份新版票，原范围47父项／151 cases不变。93组双判全部完成，86/93一致（92.47%，包含16组UNKNOWN/UNKNOWN），7组分歧；稳定二元结论70/151＝46.36%，按支持范围则为70/93＝75.27%。</p>
+<p>CP1–5正式父项区间依次为25%–100%、33.33%–100%、0%–90%、50%–100%、66.67%–100%；五轮等权区间35%–98%，formal_ranking=false。新版只声明public，combined随该范围的public，不代表hidden已完成。旧双票留档未混用，原取证／判分身份与新宿主复核身份分开记录；3470份新版文件和3596份原件核验一致。HUD与风专项没有混入正式分数。</p>
+<p>以下为保留的旧版本终态主摘要（2026-11-10 03:00:42，东京），不是上述新版完成度；表内另标更早快照。五轮 public 原范围为47父项、106原子、151 cases；其中93个支持判分的 cases 计划186票，58个几何能力缺口单列。原始末轮累计表另有73个支持 cases、146计划票和21个能力缺口。全部28个场景已取证，续跑复用682张原始PNG及运行记录。</p>
 <div class="scroll"><table><thead><tr><th>实际检查</th><th>已有结果</th><th>如何解读</th></tr></thead><tbody>
-<tr><td>五轮 public 槽位</td><td>28/28、16/16、30/30、36/36、75/76；本轮调用阶段已结束</td><td>第五轮一份32K截断缺评；独立累计表仍在执行，不是整题已完成或已准出</td></tr>
-<tr><td>末轮网络中断快照</td><td>切换时21/146票有效、90槽终态网络失败、35槽尚未形成终态</td><td>v5恢复版本保留v4基线，复用成功判词，仅补失败和未完成槽位；网络失败不计作有效 UNKNOWN</td></tr>
+<tr><td>五轮 public 槽位</td><td>28/28、16/16、30/30、36/36、75/76；本轮调用阶段已结束</td><td>旧第五轮0033-r1在64K仍截断、没有有效票；新版完整替换该双判对后已齐，原件不覆盖</td></tr>
+<tr><td>末轮网络中断历史快照</td><td>切换时21/146票有效、90槽终态网络失败、35槽尚未形成终态</td><td>v5恢复版本保留v4基线，复用成功判词，仅补失败和未完成槽位；网络失败不计作有效 UNKNOWN</td></tr>
 <tr><td>public 重复一致性</td><td>85/92完整双判组一致，92.39%，含16组UNKNOWN/UNKNOWN；首答180/186有效</td><td>第四轮16/18＝88.89%，第五轮33/37＝89.19%；总体超过90%不能掩盖分轮不足，也不是准确率</td></tr>
 <tr><td>public 决定性覆盖</td><td>68 PASS、1 FAIL、23有效UNKNOWN、1组未完成；另58个能力处置</td><td>二元结论69/151＝45.70%；不删除UNKNOWN分母，覆盖仍是实用性的主要缺口</td></tr>
-<tr><td>正式成绩读取</td><td>保留前四轮35父项的区间；第五轮12父项未完成；三轨报告已通过真实读取验证</td><td>局部汇总脚本的空轮报错已修复；hidden/combined仍MISSING_TABLE，原始末轮表不冒充hidden</td></tr>
-<tr><td>第五轮成本</td><td>76次调用，含1次失败；17,102,639 tokens，调用跨度约65.7分钟</td><td>记录核验无绑定问题，但长场景仍不经济；含缓存token，不直接等同现金成本</td></tr>
-<tr><td>新的输出截断</td><td>输入756,677字符未超限，但一份回复耗满32,768输出token，没有最终JSON</td><td>没有原样继续重试；64K限定恢复尚未执行，改变预算后须保持每组双判配置相同</td></tr>
-<tr><td>复用只读核验</td><td>19:34（UTC+9）快照：58张历史成功票原样保留，新增重复调用0次；六份checkpoint取证原样复用</td><td>已完成的UNKNOWN也可复用；缓存命中不计新样本，失败与修复成本继续保留</td></tr>
+<tr><td>原父项正式区间</td><td>Public CP1–4：25%–100%、33.33%–100%、0%–90%、50%–100%；CP5及整段区间仍null。独立末轮3/13–12/13＝23.08%–92.31%</td><td>末轮13父项为3 PASS／1 FAIL／9 UNKNOWN，与public CP5的12项分开。CP1–4 hidden N/A；CP5 hidden/combined MISSING_TABLE，不以独立末轮充作hidden</td></tr>
+<tr><td>独立末轮完成与覆盖</td><td>146/146票、94/94 cases处理完成；73组支持双判，21项能力处置；71/73＝97.26%一致，67/94＝71.28%二元覆盖</td><td>回执齐全不等于94项均取得决定性结论；63 PASS／4 FAIL／6 UNKNOWN为支持case融合结果，不能改用它们作为父项分数</td></tr>
+<tr><td>第五轮成本历史快照（2026-11-09）</td><td>76次调用，含1次失败；17,102,639 tokens，调用跨度约65.7分钟</td><td>记录核验无绑定问题，但长场景仍不经济；含缓存token，不直接等同现金成本</td></tr>
+<tr><td>有限64K恢复</td><td>六次限定调用已返回；独立末轮缺票补齐，public一票仍截断；此前32K失败保留</td><td>每组双判配置一致，原失败与修复成本保留；已耗满预算的不完整响应不计分</td></tr>
+<tr><td>主实验累计成本</td><td>722次调用：342 completed、380 failed；349次用量已知，373次未知；已知79,962,650 tokens</td><td>累计调用14.91小时、跨度约10小时；含历史版本、失败、修复与控制／审核，副本已去重，不是单次无故障运行或现金成本</td></tr>
+<tr><td>HUD独立专项</td><td>4/4首答接受，两组PASS/PASS；383,567 tokens、累计调用308.369秒、墙钟跨度161.871秒，进程退出0</td><td>DIAGNOSTIC_ONLY，未混入主摘要；四票阶段说明错误保留，Time未校准、Distance缺几何，不认证完整HUD父项</td></tr>
+<tr><td>末轮风时长复核</td><td>R07.a5为PASS/FAIL→UNKNOWN；首阵风正确边界2.842084–3.054776秒，与3秒相容</td><td>r2误读sample 764，6.8秒反例不成立；r1引用也有错，原票及分数保留，不写成稳定FAIL/FAIL</td></tr>
+<tr><td>复用只读核验</td><td>2026-11-09 19:34（UTC+9）历史快照：58张历史成功票原样保留，新增重复调用0次；六份checkpoint取证原样复用</td><td>已完成的UNKNOWN也可复用；缓存命中不计新样本，失败与修复成本继续保留</td></tr>
 <tr><td>第三轮恢复</td><td>复用12票，新增18槽及1次引用修复；19次调用均未截断，最大输出11,461</td><td>已成功的评分点没有因续跑而重判；修复调用不增加独立重复数</td></tr>
 <tr><td>第三轮一致性</td><td>14/15完整重复组一致，93.33%；首答29/30有效</td><td>包含稳定 UNKNOWN；这是重复一致率，不是准确率</td></tr>
 <tr><td>原始末轮长输入目标</td><td>修复后的两票PASS，输出2,302／1,435 tokens；目标和事件引用均核验正确</td><td>仍使用32,768预算；全部8次历史尝试累计3,290,867 tokens，不只报成功成本</td></tr>
 <tr><td>真实质量缺口</td><td>20秒HUD截图漏过14:00，一票错误用状态支持画面PASS；两票天空FAIL理由均误述夜空颜色</td><td>HUD分歧保留UNKNOWN；白天原图仍支持天空FAIL，但解释错误另列，不能宣传理由全正确</td></tr>
 <tr><td>第四轮运动取证</td><td>穿越通道的两段W输入约5.83秒／2.03秒，期间均无截图；两票UNKNOWN／PASS</td><td>保留UNKNOWN，没有证明游戏抖动；后续应采有限运动序列，不把“全帧零误差”新增为准出要求</td></tr>
 </tbody></table></div>
-<div class="note"><strong>输入上限与输出预算分开解决。</strong>166个实际输入经可读编码与原始事件索引处理后，最大892,273字符，均低于950,000字符上限。输出截断先检查目标、可读性和引用负担；必要时显式扩大到64K，不把不完整响应计分，不在原配置下循环重试。省略正文遵守既有证据路线，原始档案完整保留。</div>
-<p>此前完整工程验证为<strong>3,444 passed、31 subtests passed</strong>；本阶段仅报告脚本修复，五项离线回归通过，未重跑全套。已完成的两个明确错误对照各为FAIL/FAIL，后续复用。预先固定的6例、12份判词已全部独立复核：四组PASS/PASS、两组UNKNOWN/UNKNOWN，未确认结论误判，但保留两处引用错误；有目的小样本不能代表总体准确率。</p>
+<div class="note"><strong>输入上限与输出预算分开解决。</strong>此前166个实际输入经可读编码与原始事件索引处理后，最大892,273字符；新版本补齐case原文和状态行原始索引后最大930,419字符，166份均低于950,000字符上限，行、值与图片完整。输出截断先检查目标、可读性和引用负担；必要时显式扩大到64K，不把不完整响应计分，不在原配置下循环重试。证据路线与原始档案保留；新版本四票已完成：食物边界两次正常结束（输出2484／1712 tokens），风项仍分歧。只证明本次能完成食物项，不证明修复已消除误判。</div>
+<p>新传输专项四票共1,429,792 tokens，累计调用912.957秒、墙钟跨度538.215秒，均另账；请求与返回模型为step-5-preview，temperature=0、max_tokens=65536，top_p/top_k未发送。新风FAIL把sample 992的true误读为false；新PASS仍有起点引用错误，未发布新的风项正式结果。阻断模型入口后连续恢复两次，0调用，四票与摘要相同，539份运行文件内容未变（计数在独立审计新增报告之前）。</p>
+<p>此前评分后端测试为<strong>3,460 passed、31 subtests passed</strong>；本轮case原文、状态行索引及恢复相关测试为<strong>189 passed</strong>，未重跑全仓。已完成的两个明确错误对照各为FAIL/FAIL，后续复用。预先固定的6例、12份判词已全部独立复核：四组PASS/PASS、两组UNKNOWN/UNKNOWN，未确认结论误判，但保留两处引用错误；有目的小样本不能代表总体准确率。</p>
 <p><a href="full-task-public-baseline.md">public基线结果与限制</a> · <a href="full-task-public-baseline.json">阶段统计与原始记录哈希</a> · <a href="full-task-plan.md">固定范围与复用原则</a> · <a href="resume-and-retry.md">断网续评、失败补跑与支持范围</a> · <a href="output-budget-repair.md">此前32K失败、修复和逐次成本</a> · <a href="output-budget-results.json">原始目标的8次调用摘要</a> · <a href="input-transport-repair.md">输入容量修复</a></p>
 <h3>此前：8槽输入对照，保留有实测收益的窄改动</h3>
 <p>同一模型、32K、同一新门控、完整题意与相同原图。窄输入仅移除实现源码及无关状态，保留真实阶段与所有事件时钟；只适用于无依赖、无准备、非时序的单原子纯图像义务。</p>
@@ -452,7 +461,7 @@ figure{margin:24px 0}figure img{display:block;max-width:100%;height:auto}figcapt
 <p><a href="README.md">当前协议与使用指南</a> · <a href="readiness-feasibility.md">准出可行性与范围记录</a> · <a href="../evaluation-quality-integration.md">两个分支的吸收选择</a></p>
 </section>
 </details>
-<footer><p>本页是评分与准出流程说明，不参与计算分数。实际状态以绑定版本身份的原始记录和对应策略报告为准。质量意见用于改进；日常可用、完整评分、精确排名和严格认证分别解释。</p><p>2026-11-09 · 本地可离线打开，无外部脚本、字体或网络请求。</p></footer>
+<footer><p>本页是评分与准出流程说明，不参与计算分数。实际状态以绑定版本身份的原始记录和对应策略报告为准。质量意见用于改进；日常可用、完整评分、精确排名和严格认证分别解释。</p><p>2026-11-10 · 本地可离线打开，无外部脚本、字体或网络请求。</p></footer>
 </main>
 <script>
 const steps=[...document.querySelectorAll('[data-step]')];

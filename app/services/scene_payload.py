@@ -32,14 +32,22 @@ def scope_atomic_judgment_material(material, scenario_id, atom_id, case_id):
             "is unchanged; only its requested atomic_checks are projected for this call."),
     }
     specification = result.get("request.json", {}).get("rubric_specification", {})
-    atoms = [atom for parent in specification.get("detailed_rubrics", {}).get("rubrics", [])
+    atoms = [(parent, atom) for parent in specification.get("detailed_rubrics", {}).get("rubrics", [])
              for atom in parent.get("atoms", []) if atom.get("id") == atom_id]
     if len(atoms) == 1:
+        parent, atom = atoms[0]
         result["judgment_atomic_scope"].update(
-            atom_snapshot=deepcopy(atoms[0]), atom_snapshot_sha256=_judgment_material_digest(atoms[0]),
+            atom_snapshot=deepcopy(atom), atom_snapshot_sha256=_judgment_material_digest(atom),
             snapshot_notice="Judge this exact atom_snapshot and case_id. It is a verbatim copy of the "
             "same atom in the complete specification, not a revised contract. Nearby atoms are context; "
             "do not substitute their triggers, leg numbers, or expected outcomes.")
+        if "cases" in atom.get("contract", {}):
+            from app.services.atomic_scene import atomic_cases
+            cases = atomic_cases({"detailed_rubrics": {"rubrics": [{**parent, "atoms": [atom]}]}})
+            selected_cases = [row for row in cases if row["case_id"] == case_id]
+            if len(selected_cases) != 1:
+                raise ValueError("single-atom judgment requires one existing atom/case binding")
+            result["judgment_atomic_scope"]["case_text"] = selected_cases[0]["case_text"]
     return result
 
 
@@ -528,7 +536,9 @@ def _compact_readable_runtime(material):
                             'field_order': [list(path) for path in block['paths']],
                             'fixed': restore(list(block['fixed'].items())),
                             'columns': [list(path) for path in columns],
-                            'rows': [[values[path] for path in columns] for values in block['rows']]})
+                            'rows': [{'row_index': block['first_row'] + index,
+                                      'values': [values[path] for path in columns]}
+                                     for index, values in enumerate(block['rows'])]})
         table = {'row_count': len(rows), 'blocks': encoded}
         replacement = {reference_key: len(tables)}
         if len(serialized(table)) + len(serialized(replacement)) >= len(serialized(rows)):
@@ -546,12 +556,15 @@ def _compact_readable_runtime(material):
     if not tables:
         return material
     candidate = {**material, 'runtime.json': runtime, 'runtime_observation_blocks': {
-        'encoding': 'literal_numeric_rows_with_fixed_fields_v1', 'reference_key': reference_key,
+        'encoding': 'literal_numeric_rows_with_fixed_fields_v2', 'reference_key': reference_key,
         'tables': tables, 'instructions': 'Only samples and condition_wait.checks are tabled. All events, '
         'event.state, event.capture, input edges and screenshot paths remain directly readable. '
         'Each block declares its original inclusive row-index range. fixed contains exact fields '
         'common to every row in that range; columns lists literal nested key paths for the changing '
-        'values. rows[k] holds direct JSON values for original index rows_inclusive[0]+k. No value '
+        'values. Each rows entry has row_index, the original zero-based index in this table\'s '
+        'samples or condition_wait.checks array, and values, the direct JSON values aligned with '
+        'columns. Read row_index directly; do not count rows or use action/event indices. '
+        'Only samples tables use row_index as an evidence sample_index. No value '
         'dictionary, numeric prefix/suffix, row-schema stream or interpolation is used. Reconstruct '
         'field_order paths from fixed and that one row. Arrays and empty objects are literal leaves. '
         'Missing/null, numeric types/precision, timestamps and every observation are preserved. '
