@@ -257,3 +257,44 @@ def test_unjudged_scene_preserves_later_own_judgment_and_prerequisite_exclusion(
     assert second["score_status"] == "UNKNOWN" and second["score_exclusion_reason"] == "unmet_prerequisite"
     assert result["results"][0]["completed_case_count"] == 1
     assert result["repeat_summary"]["missing_judgments"] == 2
+
+
+def test_complete_archive_source_inventory_reaches_release_and_is_checked_on_resume(tmp_path, monkeypatch):
+    work, spec, frozen, spec_path = checkpoint(tmp_path)
+    # Real game folders also contain non-web metadata; copytree retains it.
+    for directory in ("source", "game"):
+        (work / directory / "AGENTS.md").write_text("Original archive metadata.\n")
+        (work / directory / "LICENSE").write_text("Original license.\n")
+    frozen["sources"]["1"] = driver.files(work / "source")
+    calls = provider_replies(monkeypatch, spec)
+    slots = asyncio.run(driver.judge_checkpoint(work, frozen, asyncio.Semaphore(1)))
+    assert driver.read(work / "result.json")["source_sha256"] == driver.files(work / "source")
+    report = release(work, spec_path, slots)
+    assert report["status"] == "READY", report["failed_reasons"]
+    assert len(calls) == 4
+    assert asyncio.run(driver.judge_checkpoint(work, frozen, asyncio.Semaphore(1))) == slots
+    assert len(calls) == 4
+    (work / "source/LICENSE").write_text("Changed after capture.\n")
+    with pytest.raises(ValueError, match="Frozen source changed"):
+        asyncio.run(driver.judge_checkpoint(work, frozen, asyncio.Semaphore(1)))
+    assert len(calls) == 4
+
+
+def test_local_preflight_failure_is_recorded_once_and_siblings_continue(tmp_path, monkeypatch):
+    work, _, frozen, spec_path = checkpoint(tmp_path)
+    frozen["manifest"]["policy"]["max_attempts"] = 3
+    invocations = []
+
+    async def rejected(work, prompt, name, *args, **kwargs):
+        invocations.append(name)
+        raise driver.InvalidAttempt("source/evidence bundle exceeds the model input character budget")
+
+    monkeypatch.setattr(driver, "invoke_json", rejected)
+    slots = asyncio.run(driver.judge_checkpoint(work, frozen, asyncio.Semaphore(1)))
+    assert len(invocations) == 4
+    assert all(not slot["judgment_completed"] for slot in slots)
+    assert all("input character budget" in slot["preflight_error"] for slot in slots)
+    assert not list(work.glob("*-request.json"))
+    assert release(work, spec_path, slots)["result_status"] == "INCOMPLETE"
+    assert asyncio.run(driver.judge_checkpoint(work, frozen, asyncio.Semaphore(1))) == slots
+    assert len(invocations) == 4

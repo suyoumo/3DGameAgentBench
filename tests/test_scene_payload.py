@@ -5,6 +5,48 @@ from app.services.scene_payload import compact_judgment_material, scope_judgment
 
 
 def expand(material):
+    tables = material.get('runtime_row_tables')
+    def row_fields(value, path=()):
+        if isinstance(value, dict) and value:
+            return {key: item for name, child in value.items()
+                    for key, item in row_fields(child, (*path, name)).items()}
+        return {path: value}
+    def table_rows(table):
+        columns = []
+        for vector in table['vectors']:
+            values = (vector['values'] if 'values' in vector else
+                      [json.loads(vector['number_prefix'] + suffix) for suffix in vector['suffixes']])
+            columns.append([values[i] for i in vector['indices']] if 'indices' in vector else values)
+        rows, seen = [], {}
+        for schema_index in table['record_schemas']:
+            row_index = seen.get(schema_index, 0)
+            seen[schema_index] = row_index + 1
+            schema = table['schemas'][schema_index]
+            fields = row_fields(schema['fixed'])
+            for path, index in zip(schema['columns'], schema['vector_indices'], strict=True):
+                fields[tuple(path)] = columns[index][row_index]
+            row = {}
+            for path in schema['field_order']:
+                if not path:
+                    row = fields[()]
+                    continue
+                current = row
+                for name in path[:-1]:
+                    current = current.setdefault(name, {})
+                current[path[-1]] = fields[tuple(path)]
+            rows.append(row)
+        return rows
+    decoded = [table_rows(table) for table in tables['tables']] if tables else []
+    def decode_rows(value):
+        if isinstance(value, dict):
+            if tables and set(value) == {tables['reference_key']}:
+                reference = value[tables['reference_key']]
+                return copy.deepcopy(decoded[reference] if isinstance(reference, int)
+                                     else decoded[reference[0]][reference[1]])
+            return {key: decode_rows(child) for key, child in value.items()}
+        if isinstance(value, list):
+            return [decode_rows(child) for child in value]
+        return value
     pool = material.get('runtime_value_pool')
     key = pool['reference_key'] if pool else None
     def decode(value):
@@ -15,13 +57,13 @@ def expand(material):
         if isinstance(value, list):
             return [decode(v) for v in value]
         return value
-    runtime = decode(material['runtime.json'])
-    tables = material.get('runtime_sample_tables')
-    if tables:
+    runtime = decode(decode_rows(material['runtime.json']))
+    legacy_tables = material.get('runtime_sample_tables')
+    if legacy_tables:
         for row in runtime:
             marker = row.get('samples')
-            if isinstance(marker, dict) and set(marker) == {tables['reference_key']}:
-                table = tables['tables'][marker[tables['reference_key']]]
+            if isinstance(marker, dict) and set(marker) == {legacy_tables['reference_key']}:
+                table = legacy_tables['tables'][marker[legacy_tables['reference_key']]]
                 row['samples'] = [dict(zip(table['schemas'][schema],
                     [table['values'][index] for index in indices]))
                     for schema, indices in table['records']]
@@ -87,8 +129,9 @@ def test_sample_table_preserves_missing_null_exact_times_errors_and_literal_mark
                 'events': [{'state': geometry, 'screenshot': 'a.png'}, {'state': geometry}]}]}
     before = copy.deepcopy(original)
     compact = compact_judgment_material(original)
-    assert 'runtime_sample_tables' in compact and 'runtime_value_pool' in compact
-    assert compact['runtime_sample_tables']['reference_key'] != '$arena_sample_table'
+    assert 'runtime_sample_tables' in compact or 'runtime_row_tables' in compact
+    if 'runtime_sample_tables' in compact:
+        assert compact['runtime_sample_tables']['reference_key'] != '$arena_sample_table'
     restored = expand(json.loads(json.dumps(compact)))
     assert json.dumps(restored) == json.dumps(original['runtime.json'])
     assert original == before
@@ -97,7 +140,7 @@ def test_sample_table_preserves_missing_null_exact_times_errors_and_literal_mark
 
 
 def test_existing_transport_metadata_is_literal_and_never_overwritten():
-    for field in ['runtime_sample_tables', 'runtime_value_pool']:
+    for field in ['runtime_sample_tables', 'runtime_value_pool', 'runtime_row_tables']:
         material = {'runtime.json': [{'samples': [{'state': 'x' * 500}] * 10}], field: {'literal': 42}}
         assert compact_judgment_material(material) is material
 
@@ -105,3 +148,66 @@ def test_existing_transport_metadata_is_literal_and_never_overwritten():
 def test_samples_with_non_object_entries_or_unprofitable_tables_remain_literal():
     material = {'runtime.json': [{'samples': [None, {'x': 1}]}, {'samples': [{'x': 1}]}]}
     assert compact_judgment_material(material) is material
+
+
+def test_named_runtime_columns_preserve_types_path_collisions_and_nested_key_order():
+    samples = []
+    for i in range(600):
+        state = {'a.b': i, 'a': {'b': -0.0, '': {'nested': []}},
+                 'precise': 0.123456789012345 + i / 7, 'same_clock': 0.123456789012345 + i / 7,
+                 'literal': {'$arena_rows': [0, 1], '$arena_rows_': 0},
+                 'types': [1, 1.0, True, False, None, {}, [], {'nullable': None}],
+                 'text': 'captured text ' * (1 + i % 3)}
+        if i % 2:
+            state['optional_field'] = None
+        samples.append({'sample_index': i, 'state': state, 'empty': {},
+                        'wall_time_ms': 1794212355747.0 + i / 16,
+                        'read_errors': {} if i % 3 else {'a': 'accessor_not_read'}})
+    original = {'runtime.json': [{'id': 's', 'samples': samples}],
+                'request.json': {'rubric_specification': {'keep_all': True}},
+                'source_files': {'game.js': 'exact code'}, 'plan.json': {'scenarios': []}}
+    before = copy.deepcopy(original)
+    compact = compact_judgment_material(original)
+    metadata = compact['runtime_row_tables']
+    assert metadata['encoding'] == 'lossless_named_columns_v1'
+    assert metadata['reference_key'] not in ('$arena_rows', '$arena_rows_')
+    assert any('number_prefix' in vector for table in metadata['tables'] for vector in table['vectors'])
+    assert any('indices' in vector for table in metadata['tables'] for vector in table['vectors'])
+    restored = expand(json.loads(json.dumps(compact, ensure_ascii=False)))
+    assert json.dumps(restored, ensure_ascii=False) == json.dumps(original['runtime.json'], ensure_ascii=False)
+    assert original == before
+    for key in ('request.json', 'source_files', 'plan.json'):
+        assert compact[key] == original[key]
+    assert compact_judgment_material(compact) is compact
+
+
+def test_long_wait_checks_and_event_state_keep_all_input_edges_and_screenshots():
+    checks = [{'satisfied': i == 799, 'capture': {
+        'host_start': {'monotonic_ms': 40000.25 + i / 16, 'wall_time_ms': 1794212355747.0 + i / 16},
+        'host_end': {'monotonic_ms': 40001.75 + i / 16, 'wall_time_ms': 1794212355748.5 + i / 16}}}
+        for i in range(800)]
+    events = [{'event_index': i, 'screenshot': f'screenshots/s_{i}.png',
+               'state': {'clock': i + 0.123456789012345, 'dom': {'text': 'long repeated captured text ' * 25}},
+               'capture': copy.deepcopy(checks[i]['capture'])} for i in range(40)]
+    action = {'kind': 'key', 'key': 'ArrowUp', 'input_edges': [
+        {'event': 'keydown', 't_ms': 123.125}, {'event': 'keyup', 't_ms': 345.875}],
+        'condition_wait': {'checks': checks, 'status': 'satisfied'}}
+    original = {'runtime.json': [{'id': 's', 'events': events, 'actions': [action]}]}
+    compact = compact_judgment_material(original)
+    assert 'runtime_row_tables' in compact
+    observed = compact['runtime.json'][0]
+    assert observed['actions'][0]['input_edges'] == action['input_edges']
+    assert [(event['event_index'], event['screenshot']) for event in observed['events']] == [
+        (event['event_index'], event['screenshot']) for event in events]
+    assert json.dumps(expand(compact)) == json.dumps(original['runtime.json'])
+    assert len(json.dumps(compact)) < len(json.dumps(original)) / 2
+
+
+def test_named_columns_preserve_alternating_integer_float_boolean_and_null():
+    from app.services.scene_payload import _compact_runtime_rows
+    samples = [{'typed': value, 'clock': i, 'literal': {'value': [0, 1]}, 'padding': 'constant ' * 30}
+               for i, value in enumerate([1, 1.0, True, None, -0.0, 0, False, 1e-100] * 100)]
+    original = {'runtime.json': [{'samples': samples}]}
+    compact = _compact_runtime_rows(original)
+    assert json.dumps(expand(compact)) == json.dumps(original['runtime.json'])
+    assert 'runtime_row_tables' in compact

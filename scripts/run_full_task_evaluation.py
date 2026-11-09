@@ -33,7 +33,7 @@ from app.services.judge_provenance import (
 from app.services.judge_repeat_metrics import summarize_atoms, summarize_repeats
 from app.services.rubric_specification import validate_rubric_specification
 from app.services.scene_harness import (
-    InvalidAttempt, Plan, digest_files, execute_plan, invoke_json, validate_captured_runtime,
+    InvalidAttempt, Plan, execute_plan, invoke_json, validate_captured_runtime,
 )
 from app.services.scoring import JudgeUnmeasurable
 from scripts.plan_evaluation import plan_specification, verified_plan_rows
@@ -166,13 +166,13 @@ def build_result(work, spec, plan, runtime, slots, harness):
         parent.update(required_case_count=len(required), completed_case_count=len(required) - len(incomplete),
                       missing_case_ids=incomplete, judgments_completed=(
                           bool(required) and not incomplete and not parent.get("unresolved_requirement_count")))
-    source_hashes = digest_files(work / "source")
+    source_hashes = files(work / "source")
     metadata = attach_evidence_contracts(
         results, work=work, harness_id=harness, spec_sha256=canonical_hash(spec),
         source_hashes=source_hashes, plan_path=work / "plan.json", runtime_path=work / "runtime.json")
     write(work / "judgment.json", fused)
     write(work / "result.json", {"results": results, "source_sha256": source_hashes,
-                               "game_sha256": digest_files(work / "game"),
+                               "game_sha256": files(work / "game"),
                                "repeat_summary": summarize_atoms(summaries.values()), **metadata})
 
 
@@ -192,9 +192,9 @@ async def judge_checkpoint(work, frozen, limiter):
             raise ValueError("Frozen input changed")
         if files(work / "screenshots") != image_hashes:
             raise ValueError("Frozen screenshots changed")
-        if digest_files(work / "source") != frozen["sources"][str(request["checkpoint"])]:
+        if files(work / "source") != frozen["sources"][str(request["checkpoint"])]:
             raise ValueError("Frozen source changed")
-        if digest_files(work / "game") != frozen["sources"][str(request["checkpoint"])]:
+        if files(work / "game") != frozen["sources"][str(request["checkpoint"])]:
             raise ValueError("Captured game differs from original source")
 
     async def call(index, scenario, binding, repeat):
@@ -254,6 +254,11 @@ async def judge_checkpoint(work, frozen, limiter):
                     if response is not None:
                         record_host_validation(work, response, valid=False, error=str(error))
                     slot["last_error_type"] = type(error).__name__
+                    if isinstance(error, InvalidAttempt) and not (work / f"{name}-request.json").exists():
+                        # An unchanged local payload cannot repair itself by repeating it.
+                        # Preserve the cause separately from provider/answer failures.
+                        slot["preflight_error"] = str(error)[:4000]
+                        break
                     # Feedback is a validation error, never a requested verdict.
                     if isinstance(error, InvalidAttempt):
                         prompt = JUDGE_PROMPT + "\nPrevious response failed host validation. Independently re-evaluate " \
@@ -282,7 +287,7 @@ async def run(manifest_path, output, capture_only=False, checkpoints=None):
     policy = manifest["policy"]
     output.mkdir(parents=True, exist_ok=True)
     frozen_path = output / "frozen-run.json"
-    sources = {str(row["checkpoint"]): digest_files(Path(row["source"])) for row in manifest["checkpoints"]}
+    sources = {str(row["checkpoint"]): files(Path(row["source"])) for row in manifest["checkpoints"]}
     inputs = {str(Path(row[field]).resolve()): file_sha256(row[field])
               for row in manifest["checkpoints"] for field in ("specification", "plan", "review")}
     frozen = {"manifest": manifest, "manifest_sha256": file_sha256(manifest_path), "sources": sources,
