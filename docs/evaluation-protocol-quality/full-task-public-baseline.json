@@ -1,0 +1,293 @@
+{
+  "schema": "t145-public-baseline-stage/v1",
+  "generated_at": "2026-11-09T12:02:30.595965+00:00",
+  "scope": "five original public tables; independent original final and unfinalized hidden excluded",
+  "evaluator_code_sha256": "7f6fd99843aaebc5005b073a11d6a432b69ef52c2b75ffdd8beb2770550c6049",
+  "parent_count": 47,
+  "atom_count": 106,
+  "total_cases": 151,
+  "supported_cases": 93,
+  "unsupported_dispositions": 58,
+  "fused_statuses": {
+    "PASS": 68,
+    "UNKNOWN": 23,
+    "FAIL": 1,
+    "NOT_COMPLETED": 1
+  },
+  "repeat_metrics": {
+    "atom_count": 93,
+    "expected_judgments": 186,
+    "successful_judgments": 185,
+    "missing_judgments": 1,
+    "missing_judgment_rate": 0.005376344086021506,
+    "fully_judged_atoms": 92,
+    "stable_atom_count": 85,
+    "stability": 0.9239130434782609,
+    "final_stability": 0.9239130434782609,
+    "all_state_agreement": false,
+    "all_planned_stable_rate": 0.9139784946236559,
+    "definitive_repeat_atoms": 69,
+    "definitive_stability": 1.0,
+    "first_attempt_recorded_judgments": 186,
+    "first_attempt_valid_judgments": 180,
+    "first_attempt_validity_rate": 0.967741935483871,
+    "first_attempt_fully_judged_atoms": 89,
+    "first_attempt_stable_atoms": 82,
+    "first_attempt_stability": 0.9213483146067416,
+    "first_attempt_pair_completion_rate": 0.956989247311828,
+    "repair_assisted_repeats": 5,
+    "repair_assisted_atoms": 3
+  },
+  "binary_coverage_all_original_cases": 0.45695364238410596,
+  "rounds": [
+    {
+      "checkpoint": 1,
+      "parent_count": 8,
+      "total_cases": 34,
+      "supported_cases": 14,
+      "unsupported_dispositions": 20,
+      "provider_fused_statuses": {
+        "PASS": 13,
+        "UNKNOWN": 1
+      },
+      "repeat_metrics": {
+        "atom_count": 14,
+        "expected_judgments": 28,
+        "successful_judgments": 28,
+        "missing_judgments": 0,
+        "missing_judgment_rate": 0.0,
+        "fully_judged_atoms": 14,
+        "stable_atom_count": 14,
+        "stability": 1.0,
+        "final_stability": 1.0,
+        "all_state_agreement": true,
+        "all_planned_stable_rate": 1.0,
+        "definitive_repeat_atoms": 13,
+        "definitive_stability": 1.0,
+        "first_attempt_recorded_judgments": 28,
+        "first_attempt_valid_judgments": 26,
+        "first_attempt_validity_rate": 0.9285714285714286,
+        "first_attempt_fully_judged_atoms": 13,
+        "first_attempt_stable_atoms": 13,
+        "first_attempt_stability": 1.0,
+        "first_attempt_pair_completion_rate": 0.9285714285714286,
+        "repair_assisted_repeats": 2,
+        "repair_assisted_atoms": 1
+      }
+    },
+    {
+      "checkpoint": 2,
+      "parent_count": 9,
+      "total_cases": 22,
+      "supported_cases": 8,
+      "unsupported_dispositions": 14,
+      "provider_fused_statuses": {
+        "PASS": 8
+      },
+      "repeat_metrics": {
+        "atom_count": 8,
+        "expected_judgments": 16,
+        "successful_judgments": 16,
+        "missing_judgments": 0,
+        "missing_judgment_rate": 0.0,
+        "fully_judged_atoms": 8,
+        "stable_atom_count": 8,
+        "stability": 1.0,
+        "final_stability": 1.0,
+        "all_state_agreement": true,
+        "all_planned_stable_rate": 1.0,
+        "definitive_repeat_atoms": 8,
+        "definitive_stability": 1.0,
+        "first_attempt_recorded_judgments": 16,
+        "first_attempt_valid_judgments": 16,
+        "first_attempt_validity_rate": 1.0,
+        "first_attempt_fully_judged_atoms": 8,
+        "first_attempt_stable_atoms": 8,
+        "first_attempt_stability": 1.0,
+        "first_attempt_pair_completion_rate": 1.0,
+        "repair_assisted_repeats": 0,
+        "repair_assisted_atoms": 0
+      }
+    },
+    {
+      "checkpoint": 3,
+      "parent_count": 10,
+      "total_cases": 29,
+      "supported_cases": 15,
+      "unsupported_dispositions": 14,
+      "provider_fused_statuses": {
+        "UNKNOWN": 5,
+        "PASS": 9,
+        "FAIL": 1
+      },
+      "repeat_metrics": {
+        "atom_count": 15,
+        "expected_judgments": 30,
+        "successful_judgments": 30,
+        "missing_judgments": 0,
+        "missing_judgment_rate": 0.0,
+        "fully_judged_atoms": 15,
+        "stable_atom_count": 14,
+        "stability": 0.9333333333333333,
+        "final_stability": 0.9333333333333333,
+        "all_state_agreement": false,
+        "all_planned_stable_rate": 0.9333333333333333,
+        "definitive_repeat_atoms": 10,
+        "definitive_stability": 1.0,
+        "first_attempt_recorded_judgments": 30,
+        "first_attempt_valid_judgments": 29,
+        "first_attempt_validity_rate": 0.9666666666666667,
+        "first_attempt_fully_judged_atoms": 14,
+        "first_attempt_stable_atoms": 13,
+        "first_attempt_stability": 0.9285714285714286,
+        "first_attempt_pair_completion_rate": 0.9333333333333333,
+        "repair_assisted_repeats": 1,
+        "repair_assisted_atoms": 1
+      }
+    },
+    {
+      "checkpoint": 4,
+      "parent_count": 8,
+      "total_cases": 28,
+      "supported_cases": 18,
+      "unsupported_dispositions": 10,
+      "provider_fused_statuses": {
+        "PASS": 12,
+        "UNKNOWN": 6
+      },
+      "repeat_metrics": {
+        "atom_count": 18,
+        "expected_judgments": 36,
+        "successful_judgments": 36,
+        "missing_judgments": 0,
+        "missing_judgment_rate": 0.0,
+        "fully_judged_atoms": 18,
+        "stable_atom_count": 16,
+        "stability": 0.8888888888888888,
+        "final_stability": 0.8888888888888888,
+        "all_state_agreement": false,
+        "all_planned_stable_rate": 0.8888888888888888,
+        "definitive_repeat_atoms": 12,
+        "definitive_stability": 1.0,
+        "first_attempt_recorded_judgments": 36,
+        "first_attempt_valid_judgments": 34,
+        "first_attempt_validity_rate": 0.9444444444444444,
+        "first_attempt_fully_judged_atoms": 17,
+        "first_attempt_stable_atoms": 15,
+        "first_attempt_stability": 0.8823529411764706,
+        "first_attempt_pair_completion_rate": 0.9444444444444444,
+        "repair_assisted_repeats": 2,
+        "repair_assisted_atoms": 1
+      }
+    },
+    {
+      "checkpoint": 5,
+      "parent_count": 12,
+      "total_cases": 38,
+      "supported_cases": 38,
+      "unsupported_dispositions": 0,
+      "provider_fused_statuses": {
+        "PASS": 26,
+        "UNKNOWN": 11,
+        "NOT_COMPLETED": 1
+      },
+      "repeat_metrics": {
+        "atom_count": 38,
+        "expected_judgments": 76,
+        "successful_judgments": 75,
+        "missing_judgments": 1,
+        "missing_judgment_rate": 0.013157894736842105,
+        "fully_judged_atoms": 37,
+        "stable_atom_count": 33,
+        "stability": 0.8918918918918919,
+        "final_stability": 0.8918918918918919,
+        "all_state_agreement": false,
+        "all_planned_stable_rate": 0.868421052631579,
+        "definitive_repeat_atoms": 26,
+        "definitive_stability": 1.0,
+        "first_attempt_recorded_judgments": 76,
+        "first_attempt_valid_judgments": 75,
+        "first_attempt_validity_rate": 0.9868421052631579,
+        "first_attempt_fully_judged_atoms": 37,
+        "first_attempt_stable_atoms": 33,
+        "first_attempt_stability": 0.8918918918918919,
+        "first_attempt_pair_completion_rate": 0.9736842105263158,
+        "repair_assisted_repeats": 0,
+        "repair_assisted_atoms": 0
+      }
+    }
+  ],
+  "formal_public_status": "REVIEW_REQUIRED",
+  "formal_public_result_status": "INCOMPLETE",
+  "formal_ranking": false,
+  "cp5_accounting": {
+    "calls": 76,
+    "statuses": {
+      "completed": 75,
+      "failed": 1
+    },
+    "requested_models": [
+      "step-5-preview"
+    ],
+    "actual_models": [
+      "step-5-preview"
+    ],
+    "actual_model_unavailable_calls": 0,
+    "model_mismatch_calls": 0,
+    "tokens": {
+      "prompt_tokens": {
+        "known": 16764824,
+        "reported_calls": 76,
+        "unavailable_calls": 0
+      },
+      "completion_tokens": {
+        "known": 337815,
+        "reported_calls": 76,
+        "unavailable_calls": 0
+      },
+      "total_tokens": {
+        "known": 17102639,
+        "reported_calls": 76,
+        "unavailable_calls": 0
+      }
+    },
+    "tokens_complete": true,
+    "timing": {
+      "call_seconds_sum": 7830.221515208948,
+      "duration_unavailable_calls": 0,
+      "recorded_call_span_seconds": 3944.0738911628723,
+      "span_unavailable_calls": 0
+    }
+  },
+  "cp5_record_issues": [],
+  "whole_task_completed": false,
+  "hidden_formal_table_finalized": false,
+  "budget_recovery_executed": false,
+  "source_artifacts": [
+    {
+      "path_in_experiment": "reports/public-baseline-summary.json",
+      "sha256": "1f108cf830ef5da748a8e92c983c0ab223971988deddf14bd77087b7ef10e6a0"
+    },
+    {
+      "path_in_experiment": "formal-public-v3/release-report.json",
+      "sha256": "c1ad80306490f244ba21f7d79fdb76f59747824a783e34d2edf845179bfcf426"
+    },
+    {
+      "path_in_experiment": "formal-public-v3/cp5/evaluation-record.json",
+      "sha256": "7b32758218e45db66cd4b527eb6fc50173aca5bca2d14a460d4b4bb01afab047"
+    },
+    {
+      "path_in_experiment": "reports/cp5-output-budget-diagnosis.json",
+      "sha256": "dc0b4fbe4404118494c23811a7b7e4de57d16004d801613dcb9de3b154fd3c27"
+    },
+    {
+      "path_in_experiment": "reports/three-track-builder-incomplete-regression.json",
+      "sha256": "07bd34952d97bcd8f83193fcbdea8f21d6ba34c07956a91ed05eba5d44a0fb14"
+    },
+    {
+      "path_in_experiment": "reports/remaining-scope-review.json",
+      "sha256": "a3bdb94d164f1a3256b8eeeb56fee3daca6627732e1210cfa6ec8aa65ed0900f"
+    }
+  ],
+  "notice": "These are scope-specific baseline observations, not overall accuracy or a completed full-task result. Raw source artifacts remain in the original T145 experiment directory."
+}

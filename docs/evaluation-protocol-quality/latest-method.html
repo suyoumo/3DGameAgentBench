@@ -229,10 +229,15 @@ figure{margin:24px 0}figure img{display:block;max-width:100%;height:auto}figcapt
 
 <section id="results">
 <span class="section-label">RESULTS / FROZEN COMPARISON</span><h2>用真实正反例检查判断与完成成本</h2>
-<h3>T145 整题实践：已完成前三轮，仍在执行</h3>
+<h3>T145 整题实践：public 基线185/186票，独立末轮仍在执行</h3>
 <p>2026-11-09 阶段快照。五轮 public 原范围为47父项、106原子、151 cases；其中93个支持判分的 cases 计划186票，58个几何能力缺口单列。原始末轮累计表另有73个支持 cases、146计划票和21个能力缺口。全部28个场景已取证，续跑复用682张原始PNG及运行记录。</p>
 <div class="scroll"><table><thead><tr><th>实际检查</th><th>已有结果</th><th>如何解读</th></tr></thead><tbody>
-<tr><td>前三轮 public 槽位</td><td>28/28、16/16、30/30完成；后两轮及累计表仍在执行</td><td>不是整题已完成或已准出</td></tr>
+<tr><td>五轮 public 槽位</td><td>28/28、16/16、30/30、36/36、75/76；本轮调用阶段已结束</td><td>第五轮一份32K截断缺评；独立累计表仍在执行，不是整题已完成或已准出</td></tr>
+<tr><td>public 重复一致性</td><td>85/92完整双判组一致，92.39%，含16组UNKNOWN/UNKNOWN；首答180/186有效</td><td>第四轮16/18＝88.89%，第五轮33/37＝89.19%；总体超过90%不能掩盖分轮不足，也不是准确率</td></tr>
+<tr><td>public 决定性覆盖</td><td>68 PASS、1 FAIL、23有效UNKNOWN、1组未完成；另58个能力处置</td><td>二元结论69/151＝45.70%；不删除UNKNOWN分母，覆盖仍是实用性的主要缺口</td></tr>
+<tr><td>正式成绩读取</td><td>保留前四轮35父项的区间；第五轮12父项未完成；三轨报告已通过真实读取验证</td><td>局部汇总脚本的空轮报错已修复；hidden/combined仍MISSING_TABLE，原始末轮表不冒充hidden</td></tr>
+<tr><td>第五轮成本</td><td>76次调用，含1次失败；17,102,639 tokens，调用跨度约65.7分钟</td><td>记录核验无绑定问题，但长场景仍不经济；含缓存token，不直接等同现金成本</td></tr>
+<tr><td>新的输出截断</td><td>输入756,677字符未超限，但一份回复耗满32,768输出token，没有最终JSON</td><td>没有原样继续重试；64K限定恢复尚未执行，改变预算后须保持每组双判配置相同</td></tr>
 <tr><td>复用只读核验</td><td>19:34（UTC+9）快照：58张历史成功票原样保留，新增重复调用0次；六份checkpoint取证原样复用</td><td>已完成的UNKNOWN也可复用；缓存命中不计新样本，失败与修复成本继续保留</td></tr>
 <tr><td>第三轮恢复</td><td>复用12票，新增18槽及1次引用修复；19次调用均未截断，最大输出11,461</td><td>已成功的评分点没有因续跑而重判；修复调用不增加独立重复数</td></tr>
 <tr><td>第三轮一致性</td><td>14/15完整重复组一致，93.33%；首答29/30有效</td><td>包含稳定 UNKNOWN；这是重复一致率，不是准确率</td></tr>
@@ -241,8 +246,8 @@ figure{margin:24px 0}figure img{display:block;max-width:100%;height:auto}figcapt
 <tr><td>第四轮运动取证</td><td>穿越通道的两段W输入约5.83秒／2.03秒，期间均无截图；两票UNKNOWN／PASS</td><td>保留UNKNOWN，没有证明游戏抖动；后续应采有限运动序列，不把“全帧零误差”新增为准出要求</td></tr>
 </tbody></table></div>
 <div class="note"><strong>输入上限与输出预算分开解决。</strong>166个实际输入经可读编码与原始事件索引处理后，最大892,273字符，均低于950,000字符上限。输出截断先检查目标、可读性和引用负担；必要时显式扩大到64K，不把不完整响应计分，不在原配置下循环重试。省略正文遵守既有证据路线，原始档案完整保留。</div>
-<p>完整工程验证为<strong>3,444 passed、31 subtests passed</strong>；工程测试不计入模型准确率。已完成的两个明确错误对照各为FAIL/FAIL，后续复用；另外6例独立复核先冻结选例和证据预期，随实际判词完成再审核，避免只挑已成功样本。</p>
-<p><a href="full-task-plan.md">固定范围与复用原则</a> · <a href="output-budget-repair.md">32K失败、修复和逐次成本</a> · <a href="output-budget-results.json">原始目标的8次调用摘要</a> · <a href="input-transport-repair.md">输入容量修复</a></p>
+<p>此前完整工程验证为<strong>3,444 passed、31 subtests passed</strong>；本阶段仅报告脚本修复，五项离线回归通过，未重跑全套。已完成的两个明确错误对照各为FAIL/FAIL，后续复用。预先固定的6例、12份判词已全部独立复核：四组PASS/PASS、两组UNKNOWN/UNKNOWN，未确认结论误判，但保留两处引用错误；有目的小样本不能代表总体准确率。</p>
+<p><a href="full-task-public-baseline.md">public基线结果与限制</a> · <a href="full-task-public-baseline.json">阶段统计与原始记录哈希</a> · <a href="full-task-plan.md">固定范围与复用原则</a> · <a href="output-budget-repair.md">此前32K失败、修复和逐次成本</a> · <a href="output-budget-results.json">原始目标的8次调用摘要</a> · <a href="input-transport-repair.md">输入容量修复</a></p>
 <h3>此前：8槽输入对照，保留有实测收益的窄改动</h3>
 <p>同一模型、32K、同一新门控、完整题意与相同原图。窄输入仅移除实现源码及无关状态，保留真实阶段与所有事件时钟；只适用于无依赖、无准备、非时序的单原子纯图像义务。</p>
 <div class="scroll"><table><thead><tr><th>指标</th><th>完整输入</th><th>窄视觉输入</th></tr></thead><tbody>
