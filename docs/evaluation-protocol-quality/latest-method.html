@@ -29,7 +29,7 @@ figure{margin:24px 0}figure img{display:block;max-width:100%;height:auto}figcapt
   <span class="badge">日常准出与质量评价分开</span><span class="badge status">本轮：T145 整题实践进行中</span>
   <p><small style="color:#bed4ca">工作分支 <code>codex/evaluation-full-task-validation</code> · 固定种子可重现随机性沿用已确认口径</small></p>
 </header>
-<nav aria-label="页面目录"><a href="#conclusion">当前结论</a><a href="#requirements">需求核对</a><a href="#workflow">评分流程</a><a href="#difference">流程差异</a><a href="#siblings">父子项演示</a><a href="#scores">每轮与末轮分数</a><a href="#routing">通道划分</a><a href="#release">实用准出</a><a href="#quality">质量评价</a><a href="#records">记录与复现</a><a href="#results">实际验证</a></nav>
+<nav aria-label="页面目录"><a href="#conclusion">当前结论</a><a href="#requirements">需求核对</a><a href="#workflow">评分流程</a><a href="#difference">流程差异</a><a href="#siblings">父子项演示</a><a href="#scores">每轮与末轮分数</a><a href="#routing">通道划分</a><a href="#unknown">UNKNOWN 与跳过</a><a href="#release">实用准出</a><a href="#quality">质量评价</a><a href="#records">记录与复现</a><a href="#results">实际验证</a></nav>
 
 <section id="conclusion">
 <span class="section-label">01 / ASSESSMENT</span><h2>已经改善了什么，还不能承诺什么</h2>
@@ -137,6 +137,24 @@ figure{margin:24px 0}figure img{display:block;max-width:100%;height:auto}figcapt
 </tbody></table></div>
 <div class="note"><strong>T016 已修正 50 项过宽 geometry 声明：</strong>六轮仍为 67 个诊断父项（59 原父项＋8 扩展）、289 原子，ID 与顺序不变；只删除没有独立测量义务的裸 geometry 条目，原预期、来源、条件和容差保留。路由从 233 runtime＋56 unsupported 改为 <strong>233 runtime＋50 visual＋6 unsupported</strong>。真实几何与接触前置仍保留。</div>
 <p class="muted">这让原本可用截图判断的标题、说明等不再被错误通道声明挡住；可路由不等于已完成在线验证。六轮规格仍是 legacy 诊断格式。已完成的 T016 两原子／8 槽试点只验证 Ready 标题与说明，不代表 289 原子已评完。</p>
+</section>
+
+<section id="unknown">
+<span class="section-label">UNKNOWN / COMPARABILITY</span><h2>真正不可评估的点跳过调用，其余未知说明原因</h2>
+<p><strong>UNKNOWN 表示当前不能可靠下结论，并不都表示评分点不可评估。</strong>跨被测模型应使用同一规则；各模型的产物、可达分支和实际证据不同，最终 UNKNOWN 不必相同。即使所有模型都 UNKNOWN，也可能是共用取证计划漏了同一分支，不能仅凭一致未知就删除评分点。</p>
+<div class="scroll"><table><thead><tr><th>情况</th><th>跨模型如何处理</th><th>是否跳过 judge</th></tr></thead><tbody>
+<tr><td>本版本没有所需证据通道</td><td>先核实评分点没有错分通道，再按同一冻结规格与能力清单统一处置，标 <code>capability_unavailable</code></td><td>是。零调用、无伪造两票；不是模型失败</td></tr>
+<tr><td>评分点本身有歧义或冲突</td><td>按原题统一修订或明确暂不计分，不能针对某个模型选择有利解释</td><td>先解决语义；不靠反复询问 judge 消除规格冲突，也不冒充通道不支持</td></tr>
+<tr><td>这次没有取到足够证据</td><td>可能只影响某个产物，例如没有进入指定分支、没有拍到运动；不能据此免除其他模型的该评分点</td><td>已有有效 UNKNOWN 可复用；后续仅针对有价值的证据缺口补采，不原样循环调用</td></tr>
+<tr><td>两次判断有分歧</td><td>按同一融合规则保留 UNKNOWN；可能来自误读或证据歧义</td><td>不追加第三票投多数；需要时只读复核已有证据</td></tr>
+<tr><td>超时、截断、无有效回答</td><td>是调用未完成，另计缺评和成本，不是有效 UNKNOWN</td><td>保留尝试预算，处理真实原因后再限定恢复范围</td></tr>
+</tbody></table></div>
+<div class="note"><strong>跳过付费判分，和从总分删掉该项，是两回事。</strong>当前已支持第一种。原题计分仍保留父项权重与未知区间，避免不同模型因未知项不同而改变分母。若另设“可测子集分数”，必须在正式比较前，按评分点和通道能力冻结所有模型共用的集合与权重、另记版本；不能按各模型事后的 UNKNOWN 各删各的，也不能把父项剩余孩子全通过当作原完整父项满分。</div>
+<p>局部有效 UNKNOWN 不自动阻止日常使用，不要求无限补采。展示已测能力、未知原因和分数区间；调用未完成则如实保留缺评。当前没有把事后删除 UNKNOWN 的 <code>measured_score</code> 当作可比较的正式总分。</p>
+<p>例如原表100项中，经复审有20项当前统一不可测，可以在新版中明确另报固定80项的可测子集成绩。某个模型在这80项中又有10项证据不足，仍须保留这10项的未知区间，不能再单独缩成70项。原表覆盖率另报；已有充分证据证明功能不满足时应判 FAIL，不能借 UNKNOWN 免除真实错误。这是可采用的比较口径，当前实验尚未启用子集计分。</p>
+<p>T145 五轮 public 的151个case中，58个按当前冻结geometry合同作零调用处置；原始末轮累计表的94个case另有21个。2026-11-09逐项来源审计将这79个case分为：30个确有空间／运动测量义务，30个geometry证据要求值得复审，15个来源或判据定义待明确，3个HUD字段被共同距离要求连带阻断，1个需补边界事件对齐取证。分类不是修复完成数，也不能据此直接放行其余49个case。</p>
+<p><strong>已确认的拆分问题：</strong><code>T145.cp1.r7.a1</code> 的 Food、Time、Berries 三个case继承了完整原子的geometry要求，被第四个距离case一起挡住。应在新版拆开字段与证据作用域，保留各字段的原始义务；距离仍需真实测量。定性三维外观、方向和“目测约”速度也应按原文复审，不自动提升为精确几何检查。当前保留冻结合同与原判词，不在运行中修改分母。</p>
+<p class="muted">同一冻结规格、证据路线与能力版本生成相同的能力处置清单，这是代码和合同复核结论。当前整题在线验证使用一个被测模型产物，尚未实测多模型的共同可测覆盖。所有模型同时 UNKNOWN 仍不足以证明评分点本身不可评估。</p>
 </section>
 
 <section id="release">
